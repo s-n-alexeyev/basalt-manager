@@ -1,0 +1,19 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+env/
+
+# PyInstaller
+build/
+dist/
+basalt-manager-build/
+*.manifest
+
+# Editors / OS
+.idea/
+.vscode/
+*.swp
+.DS_Store

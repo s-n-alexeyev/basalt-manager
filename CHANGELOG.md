@@ -1,0 +1,39 @@
+# Changelog
+
+All notable changes to `basalt-manager` are documented here.
+The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); the project
+uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [1.3.0] — 2026-12-08
+
+### Changed
+- **Translations were rebuilt from the ground up.** The embedded base64 translation blobs are gone.
+  The app now uses a gettext-style model where the **English text written at each call site is the
+  lookup key**: `tr("Settings")` returns the current language's translation, or the English literal
+  itself when no translation exists. The app therefore always works, even with no catalog at all.
+- **One self-describing file per language** in `locales/<code>.json` (`code`, `name`,
+  `english_name`, `dir`, `order`, and a `strings` map of *English → translation*). Adding or fixing
+  a language is now just editing a JSON file — no code change, no rebuild.
+- **The interface language applies live.** Picking a language in Settings re-translates the tray
+  menu, tooltip and status line, and the Settings dialog immediately; other open windows pick up the
+  new language when reopened.
+- The catalog search order is `$BASALT_LOCALES` → the `locales_dir` setting → a `locales/` folder
+  next to the program. `locales_dir`/`$BASALT_LOCALES` **overlay** the bundled catalog per key, so a
+  distribution can override a handful of strings or add a community language without copying all keys.
+- The application is named `basalt-manager` everywhere (the extra `(basalt)` label in the title and
+  About box was removed).
+- Project home moved to `s-n-alexeyev/basalt-manager`.
+
+### Added
+- `tools/check_locales.py` — validates every `locales/*.json` (schema + `{placeholder}` parity, so
+  a bad translation can never crash string formatting) and reports per-language coverage.
+
+### Removed
+- The base64 locale blobs and the `sync_locales.py` / `export_locales.py` / `add_key_locales.py`
+  build helpers they required (obsolete under the file-based catalog).
+
+## [1.2.0] and earlier
+
+The single-file tray application for managing the **basalt** inference engine: systemd/command-mode
+service control, Hugging Face model downloads with resumable partials and SHA-256 verification,
+engine updates, logs, a web monitor, model-configuration by hardware/architecture, and benchmarks.
