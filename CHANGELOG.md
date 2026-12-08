@@ -17,7 +17,7 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `strings` a map of *English → translation*. The file name is purely for humans; the app keys
   languages by `code`. Adding
   or fixing a language is now just editing a JSON file — no code change, no rebuild. Languages are
-  listed alphabetically by `code`, with *Auto-detect* always first.
+  listed alphabetically by `name`, with *Auto-detect* always first.
 - **The interface language applies live.** Picking a language in Settings re-translates the tray
   menu, tooltip and status line, and the Settings dialog immediately; other open windows pick up the
   new language when reopened.
