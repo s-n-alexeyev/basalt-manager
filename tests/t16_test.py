@@ -204,7 +204,7 @@ check('обзор не превращается в простыню: нет се
 n0 = len(scan_calls)
 ctrl.start_model_download("http://x/fresh", mdir / "Fresh.basalt", mdir, "F1", "готово {cfg}")
 app.processEvents()
-check('строка скачивается', 'Загружается' in st("Fresh.basalt"))
+check('строка скачивается', st("Fresh.basalt").endswith('%'))
 wf = ctrl._transfers["Fresh.basalt"]["worker"]
 (mdir / "Fresh.basalt").write_bytes(b"z" * 500)
 (mdir / ".Fresh.basalt.part").write_bytes(b"z" * 10)  # фиксация: часть съедается os.replace в жизни

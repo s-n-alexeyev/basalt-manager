@@ -77,7 +77,6 @@
     "Resume": "Дозавантажити",
     "Download selected ({count})": "Завантажити вибрані ({count})",
     "Download {count} models totaling {size} to {dir}?": "Завантажити {count} моделей загалом {size} до {dir}?",
-    "Downloading: {detail}": "Завантажується: {detail}",
     "Found {count} unfinished downloads ({size} on disk). Resume them all?": "Знайдено {count} незавершених завантажень ({size} на диску). Відновити всі?",
     "Resume all": "Відновити всі",
     "Not now": "Не зараз",
