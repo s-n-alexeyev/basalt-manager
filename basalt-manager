@@ -135,10 +135,10 @@ LICENSE_NAME = "GNU GPL v3"
 LICENSE_URL = "https://www.gnu.org/licenses/gpl-3.0.html"
 
 DEFAULT_WINDOW_SIZES: dict[str, tuple[int, int]] = {
-    "monitor": (1180, 780),
-    "models": (1040, 620),
-    "log": (860, 520),
-    "settings": (520, 420),
+    "monitor": (980, 640),
+    "models": (940, 580),
+    "log": (760, 460),
+    "settings": (520, 420),  # форма высокая сама по себе — высоту диктует контент
 }
 
 # Порядок по часовой стрелке вокруг центра (32.0, 32.0)
@@ -1197,6 +1197,19 @@ def save_config(cfg: dict) -> None:
     CONFIG_PATH.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
+def _clamp_size_to_screen(w: int, h: int) -> tuple[int, int]:
+    """Окно не должно открываться больше экрана: сохранённый размер мог приехать с большего
+    монитора (или с HD-ноутбука на десктоп). availableGeometry уже без панели задач."""
+    try:
+        screen = QGuiApplication.primaryScreen()
+        if screen is None:
+            return w, h
+        avail = screen.availableGeometry()
+        return min(w, int(avail.width() * 0.9)), min(h, int(avail.height() * 0.9))
+    except Exception:
+        return w, h
+
+
 def _get_saved_window_size(cfg: dict, key: str, fallback: tuple[int, int]) -> tuple[int, int]:
     sizes = cfg.get("window_sizes")
     if isinstance(sizes, dict):
@@ -1205,10 +1218,10 @@ def _get_saved_window_size(cfg: dict, key: str, fallback: tuple[int, int]) -> tu
             try:
                 w, h = int(entry[0]), int(entry[1])
                 if w >= 200 and h >= 150:
-                    return w, h
+                    return _clamp_size_to_screen(w, h)
             except (TypeError, ValueError):
                 pass
-    return fallback
+    return _clamp_size_to_screen(*fallback)
 
 
 def _save_window_size(cfg: dict, key: str, width: int, height: int) -> None:
