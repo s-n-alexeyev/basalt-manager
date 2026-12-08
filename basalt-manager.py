@@ -1,3 +1,4 @@
+#!/usr/bin/env python3
 import base64
 import fcntl
 import hashlib
@@ -45,6 +46,7 @@ from PyQt6.QtGui import (
     QAction,
     QBrush,
     QColor,
+    QDesktopServices,
     QFont,
     QGuiApplication,
     QIcon,
@@ -1970,7 +1972,7 @@ class CancellableWorker(QObject):
 
 
 class ModelTransferWorker(CancellableWorker):
-    progress = pyqtSignal(int, str)
+    progress = pyqtSignal(float, str)
     finished = pyqtSignal(bool, bool, str, str)
     prev_kept = pyqtSignal(str)
 
@@ -2010,13 +2012,12 @@ class ModelTransferWorker(CancellableWorker):
     def _emit_progress(self, downloaded: int, total: int):
         if total > 0:
             exact_pct = (downloaded * 100.0) / total
-            pct = 1 if (downloaded > 0 and exact_pct < 1.0) else min(100, int(exact_pct))
             self.progress.emit(
-                pct,
+                exact_pct,
                 f"{format_bytes(downloaded, self.t)} / {format_bytes(total, self.t)} ({exact_pct:.2f}%)",
             )
         elif downloaded > 0:
-            self.progress.emit(0, format_bytes(downloaded, self.t))
+            self.progress.emit(0.0, format_bytes(downloaded, self.t))
 
     def run(self):
         tmp_path = self.dest_path.parent / f".{self.dest_path.name}.part"
@@ -2277,6 +2278,7 @@ ROW_COLOR_SCHEME: dict[str, tuple[str, str]] = {
     "dup_hash": ("#F87171", "#B91C1C"),
     "models_state_downloading": ("#FBBF24", "#B45309"),
     "st_partial": ("#FB923C", "#C2410C"),
+    "path_link": ("#60A5FA", "#1D4ED8"),
     "loaded": ("#4ADE80", "#15803D"),
 }
 
@@ -3253,7 +3255,7 @@ class ModelsManagerDialog(Retranslatable, QDialog):
         self.rows: list[dict] = []
         self._computed_hashes: dict[str, str] = {}
         self._dl_busy = False
-        self._dl_active: dict[str, tuple[int, str]] = {}
+        self._dl_active: dict[str, tuple[float, str]] = {}
         self._partials: dict[str, int] = {}
         self._partial_src: dict[str, dict] = {}
         self._partials_bad: dict[str, int] = {}
@@ -3280,6 +3282,7 @@ class ModelsManagerDialog(Retranslatable, QDialog):
         self._meta_key: tuple | None = None
         self._meta_cache: dict[tuple, dict] = {}
         self._panel_row: dict | None = None
+        self._panel_current_path: str = ""
         self._panel_repo = ""
         self._panel_entry: dict = {}
         self._panel_payload: dict | None = None
@@ -3394,6 +3397,7 @@ class ModelsManagerDialog(Retranslatable, QDialog):
         file_hdr = self.file_info_table.horizontalHeader()
         file_hdr.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
         file_hdr.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
+        self.file_info_table.cellClicked.connect(self._on_file_info_click)
         file_layout.addWidget(self.file_info_table)
 
         self.sections_caption = QLabel("", self.file_tab)
@@ -3715,13 +3719,13 @@ class ModelsManagerDialog(Retranslatable, QDialog):
 
     def set_active_transfers(self, active: dict):
         """Контроллер сообщает состав одновременных закачек: name -> (pct, detail)."""
-        self._dl_active = {str(n): (int(pct), str(detail)) for n, (pct, detail) in active.items()}
+        self._dl_active = {str(n): (float(pct), str(detail)) for n, (pct, detail) in active.items()}
         self._apply_transfer_view()
 
-    def apply_progress(self, name: str, pct: int, detail: str):
+    def apply_progress(self, name: str, pct: float, detail: str):
         if name not in self._dl_active:
             return
-        self._dl_active[name] = (int(pct), str(detail or ""))
+        self._dl_active[name] = (float(pct), str(detail or ""))
         self._apply_transfer_view()
 
     def _dim_color(self) -> QColor:
@@ -3741,14 +3745,12 @@ class ModelsManagerDialog(Retranslatable, QDialog):
         entry = self._dl_active.get(name)
         if entry:
             pct, detail = entry
-            return "models_state_downloading", f"{pct}%"
+            return "models_state_downloading", f"{pct:.2f}%"
         part_bytes = self._partials.get(name)
         if part_bytes:
             if row.get("installed"):
-                return "st_partial", tr("{status} · partial: {size}").format(
-                    status=self._status_label(row), size=format_bytes(part_bytes, self.t)
-                )
-            return "st_partial", tr("Partial: {size}").format(size=format_bytes(part_bytes, self.t))
+                return "st_partial", tr("{status} · partial").format(status=self._status_label(row))
+            return "st_partial", tr("Partial")
         bad_bytes = self._partials_bad.get(name)
         if bad_bytes:
             return "st_sha_bad", tr("Corrupt part: {size}").format(size=format_bytes(bad_bytes, self.t))
@@ -3760,7 +3762,9 @@ class ModelsManagerDialog(Retranslatable, QDialog):
             entry = self._dl_active.get(name)
             return str(entry[1]) if entry and entry[1] else ""
         if key == "st_partial" and self.models_dir is not None:
-            return str(self._partial_paths.get(name) or (self.models_dir / f".{name}.part"))
+            path = str(self._partial_paths.get(name) or (self.models_dir / f".{name}.part"))
+            part_bytes = self._partials.get(name)
+            return f"{path} ({format_bytes(part_bytes, self.t)})" if part_bytes else path
         if key == "st_sha_bad":
             path = self._partial_paths.get(name)
             if path is None and self.models_dir is not None:
@@ -4147,18 +4151,6 @@ class ModelsManagerDialog(Retranslatable, QDialog):
         return f"{value:,}".replace(",", " ")
 
     @staticmethod
-    def _elide_path(text: str, keep: int = 22) -> str:
-        """Путь в узкой панели: начало и имя файла, середина под «…». Без невидимых символов —
-        строку можно выделить и скопировать; полный путь — на вкладке «Файл и секции»."""
-        if len(text) <= keep * 2 + 1:
-            return text
-        head, sep, tail = text.rstrip("/").rpartition("/")
-        if sep and len(tail) > keep:
-            return f"{text[:keep]}…{text[-keep:]}"
-        head_keep = head[: max(1, keep - len(sep))] if sep else text[:keep]
-        return f"{head_keep}{sep}…{sep}{tail[-keep:]}" if sep else text
-
-    @staticmethod
     def _meta_value_text(value: object) -> tuple[str, str]:
         """(что показать, тултип) для значения gguf_kv: списки и длинные строки не распирывают панель."""
         if isinstance(value, list):
@@ -4237,7 +4229,7 @@ class ModelsManagerDialog(Retranslatable, QDialog):
         if row.get("installed"):
             facts.append((esc(tr("Local size")), esc(format_bytes(int(row.get("local_size") or 0), t))))
             facts.append((esc(tr("Modified")), esc(str(row.get("mtime") or "—"))))
-            facts.append((esc(tr("Path")), esc(self._elide_path(str(row.get("path") or "")))))
+            facts.append((esc(tr("Path")), esc(str(row.get("path") or ""))))
         facts.append((esc(tr("HF size")), esc(format_bytes(row.get("remote_size"), t))))
         parts.append(self._facts_html(facts))
 
@@ -4288,6 +4280,7 @@ class ModelsManagerDialog(Retranslatable, QDialog):
         self._panel_sections = []
         if not isinstance(row, dict) or not row.get("installed"):
             self.sections_caption.setText(tr("The model is not installed — only the overview is available."))
+            self._panel_current_path = ""
             return
 
         fields: list[tuple[str, str]] = [
@@ -4304,6 +4297,8 @@ class ModelsManagerDialog(Retranslatable, QDialog):
         sha = self._computed_hashes.get(str(row.get("name") or ""))
         if sha:
             fields.append((tr("SHA-256"), sha))
+        path_value = str(row.get("path") or "")
+        self._panel_current_path = path_value
         self.file_info_table.setRowCount(len(fields))
         for idx, (label, value) in enumerate(fields):
             name_it = QTableWidgetItem(label)
@@ -4315,6 +4310,14 @@ class ModelsManagerDialog(Retranslatable, QDialog):
                 Qt.ItemDataRole.TextAlignmentRole,
             )
             value_it.setToolTip(value)
+            if value == path_value and path_value:
+                link_color = _theme_row_color(self.file_info_table, "path_link")
+                if link_color is not None:
+                    value_it.setForeground(link_color)
+                font = QFont(value_it.font())
+                font.setUnderline(True)
+                value_it.setFont(font)
+                value_it.setToolTip(tr("Click to open the folder"))
             self.file_info_table.setItem(idx, 1, value_it)
 
         header = inspect_basalt_header(Path(row["path"])) if isinstance(row.get("path"), Path) else {}
@@ -4328,6 +4331,14 @@ class ModelsManagerDialog(Retranslatable, QDialog):
         else:
             self.sections_caption.setText(tr("File sections"))
         self._populate_sections_table()
+
+    def _on_file_info_click(self, row: int, _col: int) -> None:
+        """Клик по полному пути модели в таблице файла — открыть каталог с файлом."""
+        if row != 0:
+            return
+        path = self._panel_current_path
+        if path:
+            QDesktopServices.openUrl(QUrl.fromLocalFile(str(Path(path).parent)))
 
     def _on_section_header_click(self, col: int) -> None:
         prev_col, prev_desc = self._sections_sort
@@ -7984,16 +7995,16 @@ class ServiceTrayController:
         jobs = [job for job in (self._transfers.get(name) for name in names) if job is not None]
         return bool(jobs) and all(bool(job.get("cancelling")) for job in jobs)
 
-    def _on_transfer_progress(self, name: str, pct: int, detail: str):
+    def _on_transfer_progress(self, name: str, pct: float, detail: str):
         job = self._transfers.get(name)
         if job is None:
             return
-        job["pct"] = int(pct)
+        job["pct"] = float(pct)
         job["detail"] = detail
         self._sync_tray_visuals()
         dlg = self.models_window
         if dlg is not None:
-            dlg.apply_progress(name, int(pct), detail)
+            dlg.apply_progress(name, float(pct), detail)
 
     def _on_prev_kept(self, name: str, prev_path: str) -> None:
         """Воркер сохранил предыдущую версию заменяемого файла — помечаем в задаче для итога."""
