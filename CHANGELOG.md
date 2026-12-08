@@ -20,6 +20,9 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   sort order, and pre-release / no-archive notes live in the row tooltip.
 
 ### Changed
+- **The script file is now `basalt-manager.py`** (was the extension-less `basalt-manager`) and all
+  comments — including the `#!` shebang — were removed from it, so it is started with
+  `python3 basalt-manager.py`. The bundled onefile binary is still named `basalt-manager`.
 - **Settings dialog size follows its content** (width 520, height from the form) and is no longer
   remembered — stale saved sizes only made the window open stretched or clipped. `settings` was
   removed from the window-size defaults (an old entry left in a config file is simply ignored).

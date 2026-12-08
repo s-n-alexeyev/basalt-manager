@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 import base64
 import fcntl
 import hashlib
@@ -105,22 +104,15 @@ except ImportError:
 
 DEFAULT_SERVICE = "basalt"
 DEFAULT_HF_OWNER = "jesdga"
-# Дефолтный запрос поиска по всему HF (поле поиска в окне моделей).
 DEFAULT_HF_SEARCH_FILTER = "basalt"
 DEFAULT_MONITOR_URL = "http://127.0.0.1:8080"
 
-# Состояния модели в движке, которые считаем «загружена» (таблица и тултип трея).
 ENGINE_LOADED_STATES = frozenset({"loaded", "ready", "running"})
 ENGINE_REPO_URL = "https://github.com/jesdga95/basalt"
 CONFIG_DIR = Path.home() / ".config" / "basalt-manager"
 CONFIG_PATH = CONFIG_DIR / "config.json"
-# До переименования приложение называлось basalt-manage: при первом запуске старый каталог
-# настроек переносим целиком (иначе пользователь потерял бы sudo-хэш, размеры окон и т.п.).
 LEGACY_CONFIG_DIR = Path.home() / ".config" / "basalt-manage"
-# Реестр недокачанных файлов: путь .part -> {url, oid, repo, ts}. Нужен, чтобы докачивать
-# файлы из сторонних репозиториев (в официальном каталоге их нет) и показывать их в списке.
 PARTIAL_SOURCES_PATH = CONFIG_DIR / "partial_sources.json"
-# История прогонов бенчмарка: имя модели -> последние прогоны (пресет, время, длительность).
 BENCH_HISTORY_PATH = CONFIG_DIR / "bench_history.json"
 
 APP_NAME = "basalt-manager"
@@ -142,7 +134,6 @@ DEFAULT_WINDOW_SIZES: dict[str, tuple[int, int]] = {
     "engine_version": (560, 420),
 }
 
-# Порядок по часовой стрелке вокруг центра (32.0, 32.0)
 HEX_POLYGONS = """
   <polygon points="42.27,3.70 51.52,9.04 51.52,19.72 42.27,25.06 33.02,19.72 33.02,9.04" fill="{h1}"/>
   <polygon points="52.55,21.50 61.80,26.84 61.80,37.52 52.55,42.86 43.30,37.52 43.30,26.84" fill="{h2}"/>
@@ -203,7 +194,6 @@ def build_svg_icon(
             "h4": rotated[3],
             "h5": rotated[4],
             "h6": rotated[5],
-            # Цвет центрального индикатора не меняем при загрузке модели
             "center": base_center,
         }
     else:
@@ -244,14 +234,8 @@ def build_svg_icon(
 """
 
 
-# --- Локализация (gettext-модель) ---------------------------------------------------------
-# Английский литерал прямо в месте вызова = ключ перевода: tr("Save changes"). При выбранном
-# языке берётся значение из locales/<code>.json["strings"][<английский>]; нет перевода — виден
-# английский (поэтому приложение всегда работоспособно, даже без каталога). Никакого base64.
-# Каталог языков: $BASALT_LOCALES → cfg["locales_dir"] → ./locales рядом со скриптом/бинарником.
 _BASE_LANG = "en"
 
-# Динамические переводы по коду → английский-литерал (те же строки, что и ключи locales/*.json).
 _NET_ERR_EN = {
     "timeout": "The connection to the server timed out.",
     "reset": "The connection to the server dropped during the download.",
@@ -278,8 +262,8 @@ _BENCH_PRESET_EN = {
     "hardware": ("Hardware only", "basalt-bench --hardware: CPU, RAM read speed, PCIe and copy speed per GPU. The engine is not started."),
 }
 
-_LANGS: dict[str, dict] = {}   # code -> {name, strings:{English: перевод}}
-_CURRENT: dict[str, str] = {}  # активный язык: English -> перевод (пусто = английский)
+_LANGS: dict[str, dict] = {}
+_CURRENT: dict[str, str] = {}
 
 
 def _program_dir() -> Path:
@@ -326,7 +310,7 @@ def load_languages(cfg: dict | None = None) -> int:
     Возвращает число найденных языков, кроме en."""
     global _LANGS
     langs: dict[str, dict] = {}
-    for d in _locale_dirs(cfg):  # низкий приоритет → высокий: поздние переопределяют по ключам
+    for d in _locale_dirs(cfg):
         if not d.is_dir():
             continue
         for p in sorted(d.glob("*.json")):
@@ -341,7 +325,7 @@ def load_languages(cfg: dict | None = None) -> int:
                 continue
             strings = data.get("strings")
             if not isinstance(strings, dict):
-                continue  # не формат gettext-каталога — пропускаем
+                continue
             base = langs.get(code, {})
             merged_strings = dict(base.get("strings", {}))
             merged_strings.update({str(k): str(v) for k, v in strings.items()})
@@ -395,7 +379,6 @@ def tr_dict(lang_pref: str) -> dict[str, str]:
     return dict(_LANGS.get(resolve_lang(lang_pref), {}).get("strings", {}))
 
 
-# Совместимость: старые имена (worker default / проверки). TRANSLATIONS["en"] == {}.
 TRANSLATIONS: dict[str, dict] = {}
 BASE_TEMPLATE: dict[str, str] = {}
 
@@ -426,7 +409,7 @@ def compute_file_sha256(path: Path) -> str:
 BASALTMF_HEADER_SIZE = 65536
 BASALTMF_ENTRY_SIZE = 128
 BASALTMF_FIRST_ENTRY = 64
-BASALTMF_META_MAX_BYTES = 24 * 1024 * 1024  # секция meta читаем целиком, но с потолком: там лицензии
+BASALTMF_META_MAX_BYTES = 24 * 1024 * 1024
 
 
 def inspect_basalt_header(path: Path) -> dict:
@@ -495,7 +478,6 @@ def read_basalt_pack_meta(path: Path) -> dict:
 
     gguf_kv = _raw_decode_at("gguf_kv")
     if gguf_kv is None:
-        # ключ мог встретиться внутри строки — пробуем полный парсинг, потом точечный повтор
         try:
             parsed = json.loads(text)
         except ValueError:
@@ -597,12 +579,6 @@ def engine_registry_entry(registry: list[dict], row: dict, pack_name: str = "") 
     return best[1] if best else {}
 
 
-# --- Параметры запуска модели по железу и архитектуре пака -------------------------------
-# Знание о движке basalt v0.7.1 (docs/models/index.md, configuration/{gpus,examples}.md).
-# Набор допустимых kv СВОЙ у каждой архитектуры, и неверное значение ОСТАНАВЛИВАЕТ старт
-# движка («another value stops the start»), поэтому kv берём только из этого списка.
-# allowed — допустимые значения; rec — рекомендованное/дефолтное (много VRAM); small —
-# наименьшее из принятых (мало VRAM). Числа контекста и режимы карт — по той же таблице.
 ARCH_KV: dict[str, dict] = {
     "qwen4exp":   {"allowed": ["fp16", "int8", "nvfp4", "q4_0", "k8v4", "k8v5"], "rec": "int8", "small": "q4_0"},
     "qwen35":     {"allowed": ["fp16", "int8", "nvfp4", "k8v5"], "rec": "int8", "small": "k8v5"},
@@ -614,17 +590,14 @@ ARCH_KV: dict[str, dict] = {
     "gemma4":     {"allowed": ["fp16", "fp8"], "rec": "fp8", "small": "fp8"},
     "glm5next":   {"allowed": ["fp16"], "rec": "fp16", "small": "fp16"},
 }
-# vision поддерживают все, кроме ERNIE (только текст) и GLM (не портировано).
 ARCH_VISION: dict[str, bool] = {
     "qwen4exp": True, "qwen35": True, "qwen35moe": True, "deepseek41": True, "hy4flash": True,
     "inkling2": True, "gemma4": True, "ernie55": False, "glm5next": False,
 }
-# gpu-mode peer поддерживают все, кроме gemma4 (движок отказывает).
 ARCH_PEER: dict[str, bool] = {
     "qwen4exp": True, "qwen35": True, "qwen35moe": True, "deepseek41": True, "hy4flash": True,
     "inkling2": True, "ernie55": True, "glm5next": True, "gemma4": False,
 }
-# Ступени контекста для выбора (≤ максимуму всех поддерживаемых моделью).
 CTX_STEPS = [4096, 8192, 16384, 32768, 65536, 131072, 262144, 1048576]
 
 _HARDWARE_CACHE: dict = {}
@@ -678,8 +651,6 @@ def suggest_model_entry(arch: str, summary: dict, hardware: dict) -> dict:
     if spec:
         entry["max-context"] = 65536 if profile["low_vram"] else 262144
     else:
-        # Неизвестная arch: ставим контекст из самого пака (всегда ≤ максимуму модели), иначе —
-        # встроенный дефолт движка. Остальное не трогаем, чтобы не сорвать старт.
         entry["max-context"] = int(summary.get("context") or 8192)
     if profile["low_vram"]:
         entry["vram-reserve-mib"] = 1024
@@ -715,7 +686,6 @@ def gguf_summary(pack_meta: dict) -> dict:
     head_dim = _gguf_int(kv, arch, "attention.key_length", "attention.value_length", "head_dim")
     if not head_dim and n_head and emb:
         head_dim = emb // n_head
-    # гибрид: полноценный KV-кэш ведут не все слои (у Qwen4 — каждый четвёртый), это важно для оценки
     interval = max(1, _gguf_int(kv, arch, "full_attention_interval"))
     kv_layers = block_count // interval if block_count and interval > 1 else block_count
     return {
@@ -794,7 +764,6 @@ def build_model_advice(t: dict, size: int, summary: dict, pack_meta: dict, hw: d
     blackwell = [g for g in gpus if str(g.get("cc", "")).startswith("12.")]
     if not blackwell:
         g = gpus[0]
-        # Это не прогноз производительности, а жёсткое ограничение движка: GPU-инференс только на Blackwell.
         advice.append(tr("{gpu} (sm {cc}) is not Blackwell: the engine runs GPU inference on Blackwell only (older cards serve as a second peer card for some models).").format(gpu=g["name"], cc=g.get("cc") or "?"))
         return advice
 
@@ -807,7 +776,6 @@ def build_model_advice(t: dict, size: int, summary: dict, pack_meta: dict, hw: d
 
     kv_rate = estimate_kv_per_token(summary)
     if kv_rate:
-        # Удельная величина на токен — факт из архитектуры, а не прогноз «поместится ли контекст».
         advice.append(tr("KV cache estimate (--kv int8): up to {kv} per 1024 tokens.").format(kv=format_bytes(kv_rate * 1024, t)))
     return advice
 
@@ -891,7 +859,6 @@ def _backup_text_file(path: Path, sudo_fn=None) -> str:
     bak = path.with_name(f"{path.name}.bak-{time.strftime('%Y%m%d-%H%M%S')}")
     n = 1
     while bak.exists():
-        # Две записи за одну секунду (редактор + регистрация) не должны затирать друг друга.
         bak = path.with_name(f"{path.name}.bak-{time.strftime('%Y%m%d-%H%M%S')}-{n}")
         n += 1
     direct_err = ""
@@ -943,7 +910,6 @@ def make_sudo_password_salt() -> str:
     return secrets.token_hex(16)
 
 
-# Токены в имени файла, которые не входят в alias: формат хранения, тюнинг-варианты, служебные слова.
 MODEL_NAME_NOISE_TOKENS = {
     "nvfp4", "mxfp4", "fp8only", "ud", "fn", "it", "instruct", "chat", "base", "sft",
     "slim", "official", "gguf", "ggml", "unquantized", "original", "safetensors", "nohypo",
@@ -1061,8 +1027,6 @@ def register_model_in_config(
 
         models_list = data.get("models")
         entries = [entry for entry in models_list if isinstance(entry, dict)] if isinstance(models_list, list) else []
-        # Запись создаём словарём, если в списке уже есть записи ИЛИ вызывающий явно передал
-        # подобранные поля (entry_defaults) — иначе модель легла бы голой строкой без параметров.
         if isinstance(models_list, list) and (entries or entry_defaults is not None):
             final_alias = (alias or "").strip() or suggest_model_alias(
                 model_path, [str(entry.get("alias") or "") for entry in entries]
@@ -1153,7 +1117,7 @@ def _migrate_legacy_config() -> None:
             new_dir.mkdir(parents=True, exist_ok=True)
             shutil.copy2(LEGACY_CONFIG_DIR / "config.json", CONFIG_PATH)
     except OSError:
-        pass  # не удалось — работаем с новыми путями, это не повод не запускаться
+        pass
 
 
 def load_config() -> dict:
@@ -1513,8 +1477,8 @@ def search_hf_basalt_models(query: str, cancel=None, progress=None) -> tuple[lis
         return [], ""
     q = query.strip().lower()
 
-    repos: dict[str, int] = {}  # id репо -> порядок открытия (выдача отсортирована по скачиваниям)
-    tag_repos: set[str] = set()  # найдены тегом filter= — доверяем целиком, файлы не фильтруем по имени
+    repos: dict[str, int] = {}
+    tag_repos: set[str] = set()
     first_err = ""
 
     def _page(url: str):
@@ -1533,7 +1497,7 @@ def search_hf_basalt_models(query: str, cancel=None, progress=None) -> tuple[lis
     def _collect(src: str, is_tag: bool):
         nonlocal first_err
         url = f"https://huggingface.co/api/models?{src}&sort=downloads&direction=-1&limit=100"
-        for _ in range(15):  # страховка: не более 1500 репозиториев на источник
+        for _ in range(15):
             if cancel is not None and cancel():
                 return
             try:
@@ -1554,8 +1518,8 @@ def search_hf_basalt_models(query: str, cancel=None, progress=None) -> tuple[lis
 
     sources = [(f"search={quote(query.strip())}", False)]
     if len(tokens) > 1:
-        sources += [(f"search={quote(t)}", False) for t in tokens]  # многословный запрос — объединение слов
-    sources.append((f"filter={quote(tokens[0])}", True))  # если слово — тег (напр. basalt), попадание точное
+        sources += [(f"search={quote(t)}", False) for t in tokens]
+    sources.append((f"filter={quote(tokens[0])}", True))
     for src, is_tag in sources:
         _collect(src, is_tag)
     if not repos:
@@ -1576,15 +1540,15 @@ def search_hf_basalt_models(query: str, cancel=None, progress=None) -> tuple[lis
             ).read().decode("utf-8", errors="replace")
             entries = json.loads(tree_raw)
         except Exception:
-            return idx, []  # один недоступный репо не роняет весь поиск
+            return idx, []
         out: list[dict] = []
         for x in entries if isinstance(entries, list) else []:
             path = str(x.get("path") or "") if isinstance(x, dict) else ""
             if not path.endswith(".basalt") or "/" in path:
-                continue  # только файлы верхнего уровня: dest = models_dir/<имя>
+                continue
             pl = path.lower()
             if not (keep_all or any(t in pl for t in tokens)):
-                continue  # слово запроса должно встречаться где-то в имени файла (регистр не важен)
+                continue
             lfs = (x.get("lfs") or {}) if isinstance(x.get("lfs"), dict) else {}
             out.append(
                 {
@@ -1614,7 +1578,7 @@ def search_hf_basalt_models(query: str, cancel=None, progress=None) -> tuple[lis
             if cancel is not None and cancel():
                 break
 
-    found: dict[str, dict] = {}  # имя файла в нижнем регистре -> первая (самая скачиваемая) находка
+    found: dict[str, dict] = {}
     for i in range(total):
         for item in per_repo.get(i, []):
             key = str(item["name"]).lower()
@@ -1633,7 +1597,6 @@ def scan_local_and_remote_models(models_dir: Path, owner: str = DEFAULT_HF_OWNER
     try:
         repos, trees = fetch_hf_models_catalog(owner=owner)
     except Exception as exc:
-        # Сбой сети/HF не должен лишать пользователя списка локальных файлов.
         repos, trees = [], {}
         hf_error = str(exc)
         hf_kind = classify_net_error(exc)[0]
@@ -1761,7 +1724,6 @@ def register_partial_source(part_path: Path, url: str, oid: str = "", size: int 
         "ts": time.strftime("%Y-%m-%dT%H:%M:%S"),
     }
     try:
-        # Полный размер нужен списку: без него «Недокачана» показывала бы байты части как размер модели.
         if size and int(size) > 0:
             entry["size"] = int(size)
     except (TypeError, ValueError):
@@ -1810,8 +1772,6 @@ def find_partial_downloads(models_dir: Path) -> list[dict]:
                 "oid": oid,
             }
         )
-    # Побитые части (не совпал SHA-256): воркер переименовывает их в .<имя>.part.sha-bad-<дата>.
-    # Раньше они были невидимы — пользователь терял скачанные гигабайты «в никуда».
     for bad_file in sorted(models_dir.glob(".*.part.sha-bad-*")):
         marker = ".part.sha-bad-"
         base_name = bad_file.name[1:]
@@ -1831,8 +1791,6 @@ def find_partial_downloads(models_dir: Path) -> list[dict]:
                 "bad": True,
             }
         )
-    # Реестр источников: подмешиваем url/oid/repo сохранённые при старте закачки, и заодно
-    # выбрасываем записи, чьих .part уже нет на диске (файл реестра сам себя не копит).
     sources = _load_partial_sources()
     alive = {str(item["part_path"]) for item in found}
     stale = [key for key in sources if key not in alive]
@@ -1976,7 +1934,6 @@ def _classify_url_reason(reason: object) -> tuple[str, bool, str]:
         return "refused", True, str(reason)
     if isinstance(reason, socket.gaierror):
         return "dns", True, str(reason)
-    # URLError всегда про соединение (диск сюда не доводит), значит любую ОС-причину считаем сетевой.
     return "network", True, str(reason)
 
 
@@ -1988,36 +1945,36 @@ def classify_net_error(exc: Exception) -> tuple[str, bool, str]:
     status = getattr(exc, "status", None) or getattr(exc, "code", None)
     if isinstance(exc, urllib.error.HTTPError) and status is not None:
         code = int(status)
-        if 500 <= code < 600:  # сбой сервера — transient, один реконнект уместен
+        if 500 <= code < 600:
             return "server", True, f"HTTP {code}: {exc}"
         return "http4xx", False, f"HTTP {code}: {exc}"
     if isinstance(exc, (TimeoutError, socket.timeout)):
         return "timeout", True, str(exc) or "read timeout"
-    if isinstance(exc, urllib.error.URLError):  # до ConnectionError/OSError: URLError сам их подкласс
+    if isinstance(exc, urllib.error.URLError):
         reason = getattr(exc, "reason", None)
         if reason is not None:
             return _classify_url_reason(reason)
         return "network", True, str(exc) or "connection failed"
     if isinstance(exc, (ConnectionResetError, BrokenPipeError)) or type(exc).__name__ == "RemoteDisconnected":
         return "reset", True, str(exc) or "connection reset"
-    if isinstance(exc, http.client.HTTPException):  # IncompleteRead и прочая магия обрыва HTTP-потока
+    if isinstance(exc, http.client.HTTPException):
         return "reset", True, f"{type(exc).__name__}: {exc}"
     if isinstance(exc, ConnectionRefusedError):
         return "refused", True, str(exc) or "connection refused"
     if isinstance(exc, socket.gaierror):
         return "dns", True, str(exc) or "name resolution failed"
-    if isinstance(exc, OSError):  # остаётся диск/права: повтор бессилен
+    if isinstance(exc, OSError):
         return "io", False, f"{type(exc).__name__}: {exc}"
     return "network", False, str(exc) or type(exc).__name__
 
 
 class ModelTransferWorker(QObject):
     progress = pyqtSignal(int, str)
-    finished = pyqtSignal(bool, bool, str, str)  # ok, cancelled, detail(техническая строка), kind(код)
-    prev_kept = pyqtSignal(str)  # путь, куда сохранили предыдущую версию заменённого файла
+    finished = pyqtSignal(bool, bool, str, str)
+    prev_kept = pyqtSignal(str)
 
-    MAX_ATTEMPTS = 2  # первая попытка + один прозрачный реконнект при сетевом обрыве
-    RECONNECT_DELAY = 2.5  # пауза перед реконнектом, отменяемая кнопкой «Остановить»
+    MAX_ATTEMPTS = 2
+    RECONNECT_DELAY = 2.5
 
     def __init__(
         self,
@@ -2044,7 +2001,7 @@ class ModelTransferWorker(QObject):
         self.resume = resume
         self.t = t or {}
         self._cancelled = False
-        self._last_downloaded = 0  # чтобы на паузе реконнекта показать честный процент
+        self._last_downloaded = 0
         self._last_total = 0
 
     def set_translations(self, t: dict[str, str]):
@@ -2078,21 +2035,18 @@ class ModelTransferWorker(QObject):
                     self._stream_to(tmp_path)
                     break
                 except TransferError as exc:
-                    # Один прозрачный реконнект — только на обрыв сети. Детерминированные сбои
-                    # (SHA/размер/смещение Range) и ошибки диска повторятся так же → сразу наружу.
                     if attempt + 1 >= self.MAX_ATTEMPTS or not exc.retryable or self._cancelled:
                         raise
                     if not self._wait_reconnect():
                         raise InterruptedError("cancelled")
                     self._emit_reconnecting()
-                    # Следующая попытка подхватит фактический .part через Range — байты не теряются.
 
             self._finalize(tmp_path)
         except InterruptedError:
             self.finished.emit(False, True, "", "cancelled")
         except TransferError as exc:
             self.finished.emit(False, False, exc.detail, exc.kind)
-        except Exception as exc:  # noqa: BLE001 — сообщить в трей лучше, чем уронить процесс из слота
+        except Exception as exc:
             kind, _retry, detail = classify_net_error(exc)
             self.finished.emit(False, False, detail, kind)
 
@@ -2113,8 +2067,6 @@ class ModelTransferWorker(QObject):
                     crange = (resp.headers.get("Content-Range") or "").strip()
                     range_start = re.search(r"bytes\s+(\d+)-", crange)
                     if range_start and int(range_start.group(1)) != existing_size:
-                        # Сервер продолжил не с того байта, что у нас в .part: дописывать нельзя —
-                        # файл гарантированно побьётся. Оставляем .part целым и выходим с ошибкой.
                         raise TransferError(
                             "http4xx",
                             f"server resumed at offset {range_start.group(1)}, not {existing_size}; part left intact",
@@ -2149,13 +2101,10 @@ class ModelTransferWorker(QObject):
                         self._emit_progress(downloaded, total)
         except (InterruptedError, TransferError):
             raise
-        except Exception as exc:  # noqa: BLE001 — соединение/чтение: классифицируем и пробуем один раз продолжить
+        except Exception as exc:
             kind, retry, detail = classify_net_error(exc)
             raise TransferError(kind, detail, retryable=retry) from exc
 
-        # Поток завершился без исключения — проверяем полноту. Сервер мог закрыть раньше
-        # Content-Length: это НЕ успех (обрезанный файл иначе заменил бы рабочую модель), а обрыв,
-        # который прозрачный реконнект догрузит с .part.
         written = tmp_path.stat().st_size if tmp_path.is_file() else 0
         if total > 0 and written < total:
             raise TransferError(
@@ -2171,7 +2120,6 @@ class ModelTransferWorker(QObject):
         written = tmp_path.stat().st_size if tmp_path.is_file() else 0
         sha_known = bool(self.expected_oid and len(self.expected_oid) == 64)
         if not sha_known and self.expected_size and written != self.expected_size:
-            # Хеш неизвестен (не LFS-файл) — сверяем хотя бы размер.
             raise TransferError(
                 "verify", f"size mismatch: got {written}, expected {self.expected_size}; part kept", retryable=False
             )
@@ -2179,8 +2127,6 @@ class ModelTransferWorker(QObject):
         if sha_known:
             actual_sha256 = compute_file_sha256(tmp_path).lower()
             if actual_sha256 != self.expected_oid:
-                # Никогда не удаляем скачанные гигабайты молча: побитый .part переименовываем,
-                # чтобы пользователь мог разобраться или удалить сам.
                 bad_path = tmp_path.with_name(f"{tmp_path.name}.sha-bad-{time.strftime('%Y%m%d-%H%M%S')}")
                 if tmp_path.exists():
                     os.replace(tmp_path, bad_path)
@@ -2191,14 +2137,10 @@ class ModelTransferWorker(QObject):
                     retryable=False,
                 )
 
-        # Единственная копия модели не должна погибнуть из-за неудачного обновления — но только если
-        # пользователь включил резерв (keep_prev_versions>0). По умолчанию резерв НЕ ведём: копии
-        # предыдущих версий молча копились бесконечно и забивали носитель.
         prev_path = _keep_previous_version(self.dest_path) if self.keep_prev > 0 else None
         os.replace(tmp_path, self.dest_path)
         if prev_path is not None:
             self.prev_kept.emit(str(prev_path))
-            # Даже с включённым резервом не плодим бесконечную историю: держим не больше keep самых новых.
             prune_prev_backups(self.dest_path.parent, self.keep_prev, self.dest_path.name)
 
         meta_dir = self.dest_path.parent / ".cache" / "huggingface" / "download"
@@ -2231,7 +2173,7 @@ class ModelTransferWorker(QObject):
 class EngineUpdateCheckWorker(QObject):
     """Фоновая проверка версии движка: чтобы сетевой GitHub не вешал старт трея."""
 
-    done = pyqtSignal(bool, str, str, str, str)  # ok, local, remote, url, err
+    done = pyqtSignal(bool, str, str, str, str)
 
     def __init__(self, service: str, sudo_fn):
         super().__init__()
@@ -2254,7 +2196,7 @@ def _github_owner_repo(repo_url: str) -> tuple[str, str]:
     return gh_repo.group(1), gh_repo.group(2)
 
 
-ENGINE_RELEASES_LIMIT = 15  # сколько последних версий показывать в диалоге выбора
+ENGINE_RELEASES_LIMIT = 15
 
 
 def parse_engine_releases(data: list) -> list[dict]:
@@ -2295,7 +2237,7 @@ def fetch_all_engine_releases(repo_url: str = ENGINE_REPO_URL) -> list[dict]:
 class EngineReleasesWorker(QObject):
     """Фоновый запрос ВСЕХ релизов движка + локальной версии (сеть — вне UI-потока)."""
 
-    done = pyqtSignal(bool, list, str, str)  # ok, releases, local, err
+    done = pyqtSignal(bool, list, str, str)
 
     def __init__(self, service: str, sudo_fn, known_local: str = ""):
         super().__init__()
@@ -2331,9 +2273,6 @@ class EngineLocalVersionWorker(QObject):
         self.done.emit(ver or "")
 
 
-# Цвета статусов строк парами (тёмная/светлая тема): янтарь/лайм на светлом фоне нечитаемы,
-# тёмные варианты на тёмном — поэтому никаких константных hex. Схема одна на все таблицы:
-# «loaded» — подсветка загруженной модели в окне моделей и установленной версии в диалоге движка.
 ROW_COLOR_SCHEME: dict[str, tuple[str, str]] = {
     "up_to_date": ("#4ADE80", "#15803D"),
     "update_available": ("#F59E0B", "#B45309"),
@@ -2379,7 +2318,6 @@ class EngineVersionDialog(QDialog):
         self.head_lbl.setFont(bold)
         layout.addWidget(self.head_lbl)
 
-        # Сообщение об ошибке загрузки (пусто, пока всё хорошо).
         self.status_lbl = QLabel("", self)
         self.status_lbl.setWordWrap(True)
         self.status_lbl.hide()
@@ -2408,7 +2346,6 @@ class EngineVersionDialog(QDialog):
         btns.addWidget(self.cancel_btn)
         layout.addLayout(btns)
 
-        # Данные ещё не пришли — крутим оверлей поверх всего окна.
         self.busy_overlay = BusyOverlay(self, tr("Loading data…"))
         self.busy_overlay.start()
         self._sync_button()
@@ -2449,7 +2386,6 @@ class EngineVersionDialog(QDialog):
                 if not rel["url"]:
                     item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsSelectable & ~Qt.ItemFlag.ItemIsEnabled)
                 if installed:
-                    # Та же подсветка всей строки, что у загруженной модели в окне моделей: без текста статуса.
                     item.setBackground(loaded_bg)
                 if tooltip:
                     item.setToolTip(tooltip)
@@ -2502,7 +2438,6 @@ class AboutDialog(QDialog):
         super().__init__(parent)
         self.setWindowTitle(tr("About {app}").format(app=APP_NAME))
         self.setModal(True)
-        # Справочное окно: само закрывается, когда теряет фокус.
         self._was_active = False
         self._closing_soon = False
         self._deactivate_pending = False
@@ -2591,8 +2526,6 @@ class AboutDialog(QDialog):
             Qt.TextInteractionFlag.TextBrowserInteraction
         )
         body_label.setOpenExternalLinks(True)
-        # Размер — строго по содержимому: ширина по самой длинной строке текста (в текущем
-        # шрифте), высота по фактическому числу строк при этой ширине; никаких констант.
         doc = QTextDocument()
         doc.setDefaultFont(body_label.font())
         doc.setDocumentMargin(0)
@@ -2610,7 +2543,7 @@ class AboutDialog(QDialog):
         quit_shortcut.activated.connect(self.reject)
 
         self.adjustSize()
-        self.setFixedSize(self.size())  # размер посчитан по строкам — тянуть окно не за что
+        self.setFixedSize(self.size())
         self._center_on_screen()
 
     def _center_on_screen(self) -> None:
@@ -2722,7 +2655,6 @@ class EngineConfigDialog(QDialog):
         self.t = t
         self.sudo_fn = sudo_fn
         self.models_dir = models_dir
-        # Железо для подбора параметров недостающих моделей; пустой = подбор выключен (старое поведение).
         self.hardware = hardware or {}
         self.changed = False
 
@@ -2754,8 +2686,6 @@ class EngineConfigDialog(QDialog):
         self.missing_btn.clicked.connect(self._on_missing_clicked)
         self.missing_btn.setVisible(self.models_dir is not None and self.models_dir.is_dir())
         btns.insertWidget(0, self.missing_btn)
-        # Спросить про недостающие модели уже после того, как диалог отрисован.
-        # isVisible() тут всегда False (диалог ещё не показан) — проверяем isHidden().
         if not self.missing_btn.isHidden():
             QTimer.singleShot(0, self._check_missing_on_open)
 
@@ -2831,8 +2761,6 @@ class EngineConfigDialog(QDialog):
         for f in missing:
             alias = suggest_model_alias(f, aliases)
             entry: dict = {"alias": alias, "model": str(f)}
-            # Подбор по железу и архитектуре пака (как при скачивании). Читаем метаданные пака —
-            # только ради arch/контекста; при любой ошибке arch пуст → консервативный минимум.
             arch = ""
             summary: dict = {}
             hw = self.hardware if self.hardware.get("gpus") else None
@@ -3050,7 +2978,6 @@ class BusyOverlay(QWidget):
         self.hide()
 
     def event(self, e):
-        # Оверлей лежит поверх всех контролов и перехватывает клики, пока загрузка идёт.
         if e.type() in (
             QEvent.Type.MouseButtonPress,
             QEvent.Type.MouseButtonRelease,
@@ -3067,7 +2994,6 @@ class BusyOverlay(QWidget):
 
         cx, cy = self.width() / 2, self.height() / 2 - 16
         r = 22.0
-        # Дуга с постепенно светлеющим хвостом: 3 секции разной прозрачности.
         for start, span, alpha in ((0, 100, 70), (100, 90, 140), (190, 160, 235)):
             pen = QPen(QColor(96, 165, 250, alpha))
             pen.setWidthF(4.5)
@@ -3093,7 +3019,7 @@ class ModelsInitWorker(QObject):
         self.owner = owner
         self.service = service
         self.sudo_fn = sudo_fn
-        self.models_dir = models_dir  # None — разрешить самому
+        self.models_dir = models_dir
         self._cancelled = False
 
     def cancel(self):
@@ -3105,7 +3031,6 @@ class ModelsInitWorker(QObject):
             if models_dir is None:
                 models_dir = resolve_models_dir(self.cfg, self.sudo_fn)
             if self._cancelled:
-                # done ЭМИТИМ В ЛЮБОМ СЛУЧАЕ: на него подключён thread.quit, без эмита поток не завершится.
                 self.done.emit({"ok": False, "err": "cancelled", "models_dir": str(models_dir)})
                 return
             if not models_dir.exists() or not models_dir.is_dir():
@@ -3115,8 +3040,6 @@ class ModelsInitWorker(QObject):
             if self._cancelled:
                 self.done.emit({"ok": False, "err": "cancelled", "models_dir": str(models_dir)})
                 return
-            # Резервные копии предыдущих версий (.prev-*) невидимы в списке и забивают носитель:
-            # молча держим не больше keep_prev_versions самых новых на модель (0 — не храним вовсе).
             try:
                 prune_prev_backups(models_dir, self.cfg.get("keep_prev_versions", 0))
             except OSError:
@@ -3158,11 +3081,10 @@ class ModelMetaWorker(QObject):
     def run(self):
         try:
             if self._cancelled:
-                # done ЭМИТИМ В ЛЮБОМ СЛУЧАЕ: на него подключён thread.quit.
                 self.done.emit({"ok": False, "err": "cancelled", "path": str(self.path)})
                 return
             pack_meta = read_basalt_pack_meta(self.path)
-            hw = warm_hardware()  # заодно греет кэш get_hardware() для подбора параметров
+            hw = warm_hardware()
             if self._cancelled:
                 self.done.emit({"ok": False, "err": "cancelled", "path": str(self.path)})
                 return
@@ -3175,7 +3097,7 @@ class ModelSearchWorker(QObject):
     """Поиск .basalt по всему HF вне UI-потока (тот же паттерн отмены, что у ModelsInitWorker)."""
 
     done = pyqtSignal(dict)
-    progress = pyqtSignal(int, int)  # проверено репозиториев, всего
+    progress = pyqtSignal(int, int)
 
     def __init__(self, query: str):
         super().__init__()
@@ -3194,12 +3116,11 @@ class ModelSearchWorker(QObject):
                     None if self._cancelled else self.progress.emit(int(done), int(total))
                 ),
             )
-            err_kind = "network" if err else ""  # частичный сбой поиска — почти всегда сеть
+            err_kind = "network" if err else ""
         except Exception as exc:
             rows, err = [], str(exc)
             err_kind = classify_net_error(exc)[0]
         if self._cancelled:
-            # done ЭМИТИМ В ЛЮБОМ СЛУЧАЕ: на него подключён thread.quit.
             self.done.emit({"ok": False, "err": "cancelled", "rows": [], "query": self.query})
             return
         self.done.emit({"ok": True, "err": err, "err_kind": err_kind, "rows": rows, "query": self.query})
@@ -3226,14 +3147,13 @@ class RowProgressDelegate(QStyledItemDelegate):
         try:
             self._paint_progress(painter, option, index)
         except Exception:
-            pass  # исключение в paint() роняет процесс без traceback — тут оно дорого стоит
+            pass
 
     def _paint_progress(self, painter, option, index):
         d = self.dialog
         rows = d.rows
         if index.row() >= len(rows):
             return
-        # Заполнение рисуем на КАЖДОЙ скачиваемой строке — закачки идут одновременно.
         pct = d._dl_active.get(str(rows[index.row()].get("name") or ""), (0, ""))[0]
         if pct <= 0:
             return
@@ -3256,9 +3176,9 @@ class RowProgressDelegate(QStyledItemDelegate):
 
 
 class ModelsManagerDialog(QDialog):
-    _zombie_workers: list = []  # незавершённые фоновые загрузки закрытых окон: держим до конца потока
+    _zombie_workers: list = []
 
-    data_ready = pyqtSignal(str)  # каталог моделей загружен (путь), для вопросов о докачке при открытии
+    data_ready = pyqtSignal(str)
 
     def __init__(
         self,
@@ -3282,14 +3202,14 @@ class ModelsManagerDialog(QDialog):
         self.remote_models: list[dict] = []
         self._local_raw: list[dict] = []
         self._remote_raw: list[dict] = []
-        self.rows: list[dict] = []  # объединённый список: установленные + каталог HF
-        self._computed_hashes: dict[str, str] = {}  # name -> SHA-256, посчитанный кнопкой
+        self.rows: list[dict] = []
+        self._computed_hashes: dict[str, str] = {}
         self._dl_busy = False
-        self._dl_active: dict[str, tuple[int, str]] = {}  # name -> (pct, detail) одновременных закачек
-        self._partials: dict[str, int] = {}  # name -> байты недокачанного .part на диске
-        self._partial_src: dict[str, dict] = {}  # name -> {url, oid, repo} из реестра докачки
-        self._partials_bad: dict[str, int] = {}  # name -> байты побитой части (SHA-256 не совпал)
-        self._partial_paths: dict[str, Path] = {}  # name -> фактический путь части (у побитой — с датой)
+        self._dl_active: dict[str, tuple[int, str]] = {}
+        self._partials: dict[str, int] = {}
+        self._partial_src: dict[str, dict] = {}
+        self._partials_bad: dict[str, int] = {}
+        self._partial_paths: dict[str, Path] = {}
         self._server_url = ""
         self._api_key = ""
         self._model_ids: dict[str, str] = {}
@@ -3304,25 +3224,25 @@ class ModelsManagerDialog(QDialog):
         self._closing = False
         self._load_thread: QThread | None = None
         self._load_worker: ModelsInitWorker | None = None
-        self._reload_pending = False  # запрос перезагрузки во время идущего скана: исполним один раз следом
+        self._reload_pending = False
         self._search_thread: QThread | None = None
         self._search_worker: ModelSearchWorker | None = None
-        self._search_rows: list[dict] = []  # находки поиска по сторонним HF-репо (живут до закрытия окна)
+        self._search_rows: list[dict] = []
         self._meta_thread: QThread | None = None
         self._meta_worker: ModelMetaWorker | None = None
-        self._meta_key: tuple | None = None  # (path, size, mtime_ns) строки, чьи метаданные читаем/показываем
-        self._meta_cache: dict[tuple, dict] = {}  # key -> payload секции meta + железо (иначе каждый клик = 32 МБ с диска)
+        self._meta_key: tuple | None = None
+        self._meta_cache: dict[tuple, dict] = {}
         self._panel_row: dict | None = None
         self._panel_repo = ""
         self._panel_entry: dict = {}
         self._panel_payload: dict | None = None
-        self._panel_dirty: set[int] = set()  # вкладки, которые пора перерисовать
+        self._panel_dirty: set[int] = set()
         self._panel_sections: list[dict] = []
-        self._sections_sort: tuple[int, bool] = (1, True)  # колонка «Размер», по убыванию
-        self._remote_catalog_raw: list[dict] = []  # официальный каталог без примеси поиска
-        self._sort_col = 0  # сортировка таблицы: номер столбца заголовка и направление
+        self._sections_sort: tuple[int, bool] = (1, True)
+        self._remote_catalog_raw: list[dict] = []
+        self._sort_col = 0
         self._sort_desc = False
-        self._group_signature: tuple[frozenset, frozenset] | None = None  # состав «верхних» групп для пересортировки
+        self._group_signature: tuple[frozenset, frozenset] | None = None
 
         dir_text = str(models_dir) if models_dir is not None else "…"
         self.setWindowTitle(tr("Models — {dir}").format(dir=dir_text))
@@ -3336,12 +3256,10 @@ class ModelsManagerDialog(QDialog):
         splitter.setChildrenCollapsible(False)
         self.splitter = splitter
 
-        # Две одинаковые панели: рамка с заголовком, контент сверху, кнопки действий снизу.
         left_group = QGroupBox(dir_text, splitter)
         self.models_group = left_group
         left_layout = QVBoxLayout(left_group)
 
-        # Единая таблица: установленные модели и доступные на HF, статус — последняя колонка.
         self.table = QTableWidget(0, 4, left_group)
         self.table.setHorizontalHeaderLabels([
             tr("Model"),
@@ -3354,13 +3272,11 @@ class ModelsManagerDialog(QDialog):
         self.table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         header = self.table.horizontalHeader()
         header.setStretchLastSection(True)
-        # Сортировка по клику на заголовок: сама сортировка — в _build_rows, блоки закреплены сверху.
         header.setSectionsClickable(True)
         header.setSortIndicatorShown(True)
         header.setSortIndicator(self._sort_col, Qt.SortOrder.AscendingOrder)
         header.sectionClicked.connect(self._on_header_sort)
         self.table.itemSelectionChanged.connect(self.on_row_selected)
-        # Контекстное меню строки: пока только бенчмарк (кнопка и меню ведут в одно окно).
         self.table.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.table.customContextMenuRequested.connect(self._show_table_menu)
         self.table.setMinimumHeight(120)
@@ -3368,7 +3284,6 @@ class ModelsManagerDialog(QDialog):
         self.table.setItemDelegate(self.progress_delegate)
         left_layout.addWidget(self.table, stretch=1)
 
-        # Файловые действия: глагол «скачать» — только про HF-репозиторий.
         table_actions_row = QHBoxLayout()
         self.refresh_btn = QPushButton(theme_icon(["view-refresh"], "🔄"), tr("Refresh / Check"), left_group)
         self.refresh_btn.clicked.connect(self.reload_models)
@@ -3381,9 +3296,7 @@ class ModelsManagerDialog(QDialog):
         self.delete_btn = QPushButton(theme_icon(["edit-delete", "list-remove"], "🗑"), tr("Delete Selected"), left_group)
         self.delete_btn.clicked.connect(self.delete_selected_model)
         table_actions_row.addWidget(self.delete_btn)
-        # Кнопка бенчмарка — в панели «Параметры модели» (правый нижний ряд), не в списке моделей.
 
-        # Поиск по всему HF: поле «съедает» свободное место и сжимается первым, кнопки не обрезаются.
         self.search_edit = QLineEdit(left_group)
         self.search_edit.setPlaceholderText(
             tr("Search all Hugging Face (Enter: {filter})").format(filter=str(cfg.get("hf_search_filter") or DEFAULT_HF_SEARCH_FILTER))
@@ -3404,9 +3317,6 @@ class ModelsManagerDialog(QDialog):
         right_group = QGroupBox(tr("Model Parameters"), splitter)
         right_layout = QVBoxLayout(right_group)
 
-        # Панель — три вкладки: обзор, точные поля файла с секциями, метаданные пака.
-        # Обзор — обычным шрифтом и с переносом: раньше всё шло моноширинной портянкой с
-        # горизонтальной прокруткой. Таблицы и дерево оставлены моноширинными — там важны колонки.
         self.params_tabs = QTabWidget(right_group)
         self.params_tabs.setDocumentMode(True)
         right_layout.addWidget(self.params_tabs, stretch=1)
@@ -3414,7 +3324,7 @@ class ModelsManagerDialog(QDialog):
         mono.setStyleHint(QFont.StyleHint.Monospace)
 
         self.params_view = QTextBrowser(self.params_tabs)
-        self.params_view.setOpenExternalLinks(True)  # репозиторий модели открывается в браузере
+        self.params_view.setOpenExternalLinks(True)
         self.tab_overview = self.params_tabs.addTab(self.params_view, tr("Overview"))
 
         self.file_tab = QWidget(self.params_tabs)
@@ -3423,7 +3333,6 @@ class ModelsManagerDialog(QDialog):
         self.file_info_table = QTableWidget(0, 2, self.file_tab)
         self.file_info_table.horizontalHeader().hide()
         self.file_info_table.verticalHeader().hide()
-        # Строки полей подстраиваются при раскладке: значения длинных путей и хешей переносятся.
         self.file_info_table.verticalHeader().setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
         self.file_info_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.file_info_table.setSelectionMode(QAbstractItemView.SelectionMode.NoSelection)
@@ -3449,7 +3358,7 @@ class ModelsManagerDialog(QDialog):
         sec_hdr.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
         sec_hdr.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
         sec_hdr.setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
-        sec_hdr.setSortIndicatorShown(False)  # порядок считаем сами (числа сортируются числами)
+        sec_hdr.setSortIndicatorShown(False)
         sec_hdr.sectionClicked.connect(self._on_section_header_click)
         file_layout.addWidget(self.sections_table, stretch=1)
         self.tab_file = self.params_tabs.addTab(self.file_tab, tr("File & Sections"))
@@ -3475,11 +3384,9 @@ class ModelsManagerDialog(QDialog):
         meta_layout.addWidget(self.meta_tree, stretch=1)
         self.tab_meta = self.params_tabs.addTab(self.meta_tab, tr("Pack Metadata"))
         self.params_tabs.currentChanged.connect(self._on_panel_tab)
-        # Детали есть только у установленной модели — вкладки пока скрыты, их включит on_row_selected.
         self.params_tabs.setTabVisible(self.tab_file, False)
         self.params_tabs.setTabVisible(self.tab_meta, False)
 
-        # Одна кнопка действий на всё: движок (одна кнопка и «в движок», и «из движка») + конфиг + SHA-256.
         engine_actions_row = QHBoxLayout()
         self.engine_btn = QPushButton(theme_icon(["system-run", "media-playback-start"], "▶"), tr("Load into Engine"), right_group)
         self.engine_btn.setToolTip(tr("Start the selected model in the running engine's memory"))
@@ -3513,10 +3420,7 @@ class ModelsManagerDialog(QDialog):
         splitter.setSizes([640, 400])
         main_layout.addWidget(splitter, stretch=1)
 
-        # Прогресс и статусы — прямо в строках таблицы (RowProgressDelegate + колонка «Статус»);
-        # остановка закачки — та же контекстная кнопка слева, отдельной полосы внизу нет.
 
-        # Заметка: серверный URL/ключ и данные грузит воркер (start_initial_load), окно открывается сразу.
         self.busy_overlay = BusyOverlay(self, tr("Loading data…"))
 
         self._state_timer = QTimer(self)
@@ -3545,8 +3449,6 @@ class ModelsManagerDialog(QDialog):
 
     def _start_data_load(self):
         if self._load_thread is not None:
-            # Запрос во время скана (закачка завершилась, «Проверить актуальность»): не выбрасываем,
-            # а повторим ровно один раз хвостом, когда текущий скан закончится.
             self._reload_pending = True
             return
         self._set_inputs_enabled(False)
@@ -3573,7 +3475,7 @@ class ModelsManagerDialog(QDialog):
             self.cfg.get("hf_search_filter") or DEFAULT_HF_SEARCH_FILTER
         )
         self.search_edit.setText(query)
-        self.cfg["hf_search_filter"] = query  # последний запрос = дефолт для следующих окон
+        self.cfg["hf_search_filter"] = query
         save_config(self.cfg)
         self._set_inputs_enabled(False)
         self.busy_overlay.start(tr("Searching Hugging Face…"))
@@ -3604,7 +3506,7 @@ class ModelsManagerDialog(QDialog):
         if self._dl_busy:
             self._apply_transfer_view()
         if not payload.get("ok"):
-            return  # отмена или ошибка сети без частичного результата
+            return
         self._search_rows = payload.get("rows") or []
         self._populate_models({"local": self._local_raw, "remote_only": self._remote_catalog_raw})
         if payload.get("err"):
@@ -3625,7 +3527,6 @@ class ModelsManagerDialog(QDialog):
         self.busy_overlay.stop()
         self._set_inputs_enabled(True)
         if self._dl_busy:
-            # Reload («Обновить») завершился посреди докачки: кнопки остаются заблокированными.
             self._apply_transfer_view()
 
         if not payload.get("ok"):
@@ -3674,9 +3575,6 @@ class ModelsManagerDialog(QDialog):
         self.data_ready.emit(str(self.models_dir))
 
         if self._reload_pending:
-            # Пока скан шёл, на диск лёг новый файл (закачка завершилась) — данные устарели в моменте
-            # запуска скана, перечитываем ещё раз. Повтор помечен снятым ДО запуска, чтобы любая
-            # будущая ошибка скана не могла столкнуть бесконечные автоперезагрузки.
             self._reload_pending = False
             self._start_data_load()
 
@@ -3715,7 +3613,6 @@ class ModelsManagerDialog(QDialog):
         return None
 
     def _prompt_partial_action(self, dest_path: Path) -> str | None:
-        # Выбор только «докачать/позже»: удалить .part можно лишь кнопкой «Удалить».
         part_path = dest_path.parent / f".{dest_path.name}.part"
         if not part_path.is_file():
             return "resume"
@@ -3761,11 +3658,9 @@ class ModelsManagerDialog(QDialog):
         )
 
     def set_busy_state(self, busy: bool):
-        # Таблица намеренно остаётся активной: список HF можно листать и во время скачивания.
         self._dl_busy = busy
         if not busy:
             self._dl_active = {}
-            # Передача закончилась (в т.ч. остановлена) — перечитать .part, чтобы статус «Недокачана» был свежим.
             self._refresh_partials()
         self._apply_transfer_view()
 
@@ -3781,13 +3676,11 @@ class ModelsManagerDialog(QDialog):
         self._apply_transfer_view()
 
     def _dim_color(self) -> QColor:
-        # «Не установлено» и неизвестный статус — приглушение штатного цвета текста: читаемо в любой теме.
         dim = QColor(self.table.palette().color(QPalette.ColorRole.Text))
         dim.setAlpha(140)
         return dim
 
     def _row_color(self, key: str) -> QColor:
-        # Палитра статусов — общая (ROW_COLOR_SCHEME на уровне модуля), вместе с диалогом версий движка.
         color = _theme_row_color(self.table, key)
         return color if color is not None else self._dim_color()
 
@@ -3801,12 +3694,9 @@ class ModelsManagerDialog(QDialog):
             pct, detail = entry
             detail_text = detail or (f"{pct}%" if pct > 0 else "…")
             return "models_state_downloading", tr("Downloading: {detail}").format(detail=detail_text)
-        # Остался недокачанный .part — строка помечается даже без активной закачки.
         part_bytes = self._partials.get(name)
         if part_bytes:
             if row.get("installed"):
-                # Модель на диске никуда не делась: показываем её настоящий статус + осевшую часть,
-                # иначе установленная модель выглядит пропавшей (статус «Недокачана» вместо «Актуальна»).
                 return "st_partial", tr("{status} · partial: {size}").format(
                     status=self._status_label(row), size=format_bytes(part_bytes, self.t)
                 )
@@ -3830,7 +3720,7 @@ class ModelsManagerDialog(QDialog):
     def _refresh_row_status(self, idx: int, row: dict):
         key, text = self._row_override(row)
         item = self.table.item(idx, 3)
-        if item is None or not item.text():  # строка ещё не заполнена — перекрёт _rebuild_rows
+        if item is None or not item.text():
             return
         if key:
             item.setText(text)
@@ -3845,13 +3735,9 @@ class ModelsManagerDialog(QDialog):
                 item.setToolTip(tr(hint[0]).format(name=hint[1]) if hint else "")
 
     def _apply_transfer_view(self):
-        # Изменился состав закреплённых групп (закачка стартовала/встала, .part появился/удалён) —
-        # строки должны переехать в свой блок сразу, точечная перекраска тут не спасает.
         if self._current_group_sig() != self._group_signature:
             self._rebuild_rows()
             return
-        # Во время передачи блокируется только «Удалить» (нельзя снести качаемый файл); «Проверить актуальность»
-        # активна всегда — reload во время закачки безопасен, прогресс строк сохраняется.
         self._apply_model_action_state()
         for idx, row in enumerate(self.rows):
             self._refresh_row_status(idx, row)
@@ -3873,7 +3759,6 @@ class ModelsManagerDialog(QDialog):
         self._local_raw = data["local"]
         self._remote_catalog_raw = data["remote_only"]
         self._refresh_partials()
-        # Находки стороннего поиска — после официального каталога; официальные и локальные имена главнее.
         merged = list(self._remote_catalog_raw)
         known = {r["name"] for r in merged} | {r["name"] for r in self._local_raw}
         for r in sorted(self._search_rows, key=lambda s: str(s.get("name") or "").lower()):
@@ -3881,8 +3766,6 @@ class ModelsManagerDialog(QDialog):
                 continue
             known.add(r["name"])
             merged.append(r)
-        # Осиротевшие .part (например, недокачанная модель из стороннего репо после перезапуска):
-        # в каталоге её нет, но строка обязана быть — источник докачки берём из реестра partial_sources.json.
         for name in sorted(set(self._partials) | set(self._partials_bad)):
             if name in known:
                 continue
@@ -3940,10 +3823,9 @@ class ModelsManagerDialog(QDialog):
             row["installed"] = True
             digest = self._computed_hashes.get(row["name"])
             if digest:
-                row["etag"] = digest  # фактически посчитанный хеш важнее записи в метаданных
+                row["etag"] = digest
             rows.append(row)
 
-        # Первый файл на oid — «основной»; остальные с тем же хешем — дубликаты.
         local_by_oid: dict[str, str] = {}
         for row in rows:
             oid = str(row.get("etag") or "")
@@ -3957,16 +3839,13 @@ class ModelsManagerDialog(QDialog):
 
         for row in rows:
             row.setdefault("hint", None)
-            # Имя есть в каталоге: перечитываем вердикт уже с учётом фактического хеша.
             if row["status"] in ("up_to_date", "update_available"):
                 r_oid = str(row.get("remote_oid") or "")
                 etag = str(row.get("etag") or "")
-                # Совпавший SHA-256 сильнее размера: он и есть критерий актуальности.
                 if r_oid and etag:
                     row["status"] = "up_to_date" if etag == r_oid else "update_available"
                     row["has_update"] = row["status"] == "update_available"
                 continue
-            # 1) Тот же контент (hash) под другим именем в каталоге — файл переименован на HF.
             etag = str(row.get("etag") or "")
             match = remote_by_oid.get(etag) if etag else None
             if (
@@ -3983,12 +3862,10 @@ class ModelsManagerDialog(QDialog):
                 row["download_url"] = match.get("download_url") or row.get("download_url")
                 row["hint"] = ("File renamed on HF: {name}", match["name"])
                 continue
-            # 2) Такой же хеш уже есть у другого локального файла.
             if etag and local_by_oid.get(etag) != row["name"]:
                 row["status"] = "dup_hash"
                 row["hint"] = ("Hash duplicate of {name}", local_by_oid[etag])
                 continue
-            # 3) Имя исчезло из каталога, но там есть файл того же семейства с другим квантом.
             fam = _model_family(row["name"])
             if fam:
                 cands = sorted(
@@ -4009,7 +3886,7 @@ class ModelsManagerDialog(QDialog):
             if r.get("orphan_part") and not (
                 self._partials.get(str(r["name"])) or self._partials_bad.get(str(r["name"]))
             ):
-                continue  # часть удалена — строка-осирот больше не нужна
+                continue
             rows.append(
                 {
                     "name": r["name"],
@@ -4027,8 +3904,6 @@ class ModelsManagerDialog(QDialog):
                     "official": bool(r.get("official", True)),
                 }
             )
-        # Блоки сверху вниз — см. _row_group (загруженные/качающиеся/недокачанные закреплены);
-        # внутри блоков — сортировка по кликнутому столбцу заголовка (по умолчанию по имени).
         rows.sort(key=self._row_sort_key, reverse=self._sort_desc)
         rows.sort(key=self._row_group)
         return rows
@@ -4075,7 +3950,7 @@ class ModelsManagerDialog(QDialog):
             try:
                 return (1, float(size))
             except (TypeError, ValueError):
-                return (0, 0.0)  # без размера — при возрастании выше остальных
+                return (0, 0.0)
         if col == 2:
             return str(row.get("repo") or "").lower()
         if col == 3:
@@ -4113,7 +3988,6 @@ class ModelsManagerDialog(QDialog):
             repo_it = QTableWidgetItem(row.get("repo") or "—")
             if row.get("official") is False:
                 repo_it.setToolTip(tr("Third-party repository: {repo}").format(repo=row.get("repo") or ""))
-            # Идёт скачивание/ожидание в очереди — статус строки перекрывается.
             key, override = self._row_override(row)
             st_it = QTableWidgetItem(override or self._status_label(row))
 
@@ -4130,7 +4004,6 @@ class ModelsManagerDialog(QDialog):
                 for it in (name_it, sz_it, repo_it):
                     it.setForeground(dim)
             elif self._row_is_loaded(row):
-                # Загружена в движок — цвет строки вместо всяких подписей «загружена/не загружена».
                 loaded_color = self._row_color("loaded")
                 for it in (name_it, sz_it, repo_it, st_it):
                     it.setForeground(loaded_color)
@@ -4158,7 +4031,6 @@ class ModelsManagerDialog(QDialog):
         else:
             self.params_view.clear()
         self.on_row_selected()
-        # Прогресс идущей загрузки не должен «теряться» после перестроения таблицы (refresh во время докачки).
         self.table.viewport().update()
 
     def on_row_selected(self):
@@ -4192,8 +4064,6 @@ class ModelsManagerDialog(QDialog):
                     if payload is None:
                         self._start_meta_load(path, key)
 
-        # Состояние панели ставим ДО переключения вкладок: скрытие активной вкладки
-        # вызывает currentChanged, и обработчик обязан увидеть уже новые данные.
         self._panel_row = row
         self._panel_repo = repo
         self._panel_entry = engine_registry_entry(self._engine_registry(), row) if installed else {}
@@ -4218,7 +4088,7 @@ class ModelsManagerDialog(QDialog):
                 self._render_meta_tab()
             else:
                 self._render_overview()
-        except Exception as exc:  # PyQt6 абортует процесс из слота — панель не стоит того
+        except Exception as exc:
             self.params_view.setPlainText(tr("Failed to check models: {err}").format(err=str(exc)))
 
     @staticmethod
@@ -4329,7 +4199,6 @@ class ModelsManagerDialog(QDialog):
         elif row.get("installed") and payload is None:
             parts.append("<p>" + esc(tr("Reading pack metadata…")) + "</p>")
 
-        # Советы имеют смысл, только когда известно железо (для строк каталога его не читали).
         advice = build_model_advice(
             t,
             int(row.get("local_size") or row.get("remote_size") or 0),
@@ -4506,7 +4375,7 @@ class ModelsManagerDialog(QDialog):
         try:
             self._apply_meta_filter_rows(needle)
         except Exception:
-            pass  # фильтр — косметика; ронять приложение из-за него нельзя
+            pass
 
     def _apply_meta_filter_rows(self, needle: str) -> None:
         self.meta_tree.setUpdatesEnabled(False)
@@ -4540,8 +4409,6 @@ class ModelsManagerDialog(QDialog):
         self.meta_tree.setUpdatesEnabled(True)
 
     def _start_meta_load(self, path: Path, key: tuple) -> None:
-        # Прошлая читалка ещё жива: отпускаем её (результат по ключу будет проигнорирован) и
-        # паркуем в зомби, как загрузку списка: QThread нельзя гасить посреди чтения.
         if self._meta_thread is not None:
             if self._meta_worker is not None:
                 self._meta_worker.cancel()
@@ -4593,7 +4460,6 @@ class ModelsManagerDialog(QDialog):
     def _params_repo_html(self, row: dict, repo: str, entry: dict | None = None) -> str:
         label = html_mod.escape(tr("Repository"))
         if not repo:
-            # локальный файл без metadata: официальный пак умеем найти по реестру движка (models.json)
             pack = str((entry or {}).get("pack") or "")
             if pack.startswith("http"):
                 repo = pack.split("://", 1)[-1].rstrip("/")
@@ -4631,8 +4497,6 @@ class ModelsManagerDialog(QDialog):
             return ""
         return self._row_server_state(str(row.get("name") or ""))
 
-    # Статусы из /v1/models переводятся, неизвестные показываются как есть.
-    # норм. состояние сервера → английский-литерал перевода (ключ gettext); «покой» = пусто снаружи
     MODEL_STATE_KEYS = {
         "loaded": "Model loaded",
         "ready": "Model loaded",
@@ -4649,7 +4513,6 @@ class ModelsManagerDialog(QDialog):
         "unsupported": "The server does not support loading this model",
     }
 
-    # «Загружена/не загружена» в таблице не пишем — строка загруженной модели зелёная (цвет от темы).
     LOADED_STATES = ENGINE_LOADED_STATES
 
     def _row_is_loaded(self, row: dict) -> bool:
@@ -4672,7 +4535,6 @@ class ModelsManagerDialog(QDialog):
 
     def _apply_row_colors(self):
         """Перекраска строк по серверному состоянию без перестроения таблицы (тик поллера)."""
-        # Сброс «в цвет темы» — только QBrush() (NoBrush): невалидный QColor() Qt рисует почти чёрным.
         default_brush = QBrush()
         for idx, row in enumerate(self.rows):
             name = str(row.get("name") or "")
@@ -4724,7 +4586,6 @@ class ModelsManagerDialog(QDialog):
         installed = bool(single and single.get("installed"))
         loaded = bool(single and self._row_is_loaded(single))
 
-        # Кнопка движка одна: «в движок»/«из движка» — подпись, иконка и действие по серверному состоянию.
         icon_run = theme_icon(["system-run", "media-playback-start"], "▶")
         icon_eject = theme_icon(["media-eject", "process-stop"], "⏏")
         if pending:
@@ -4740,38 +4601,30 @@ class ModelsManagerDialog(QDialog):
             self.engine_btn.setText(tr("Load into Engine"))
             self.engine_btn.setIcon(icon_run)
             self.engine_btn.setToolTip(tr("Start the selected model in the running engine's memory"))
-            # Пока сервер сам грузит/выгружает модель — повторный запрос не нужен.
             self.engine_btn.setEnabled(installed and str(state).strip().lower() not in ("loading", "unloading"))
         self.sha_btn.setEnabled(installed)
         self.bench_btn.setEnabled(installed)
 
-        # В выделении есть качающаяся строка → контекстная кнопка превращается в «Остановить загрузку».
         stopping = self._selected_downloading_names()
         if stopping:
             self.update_btn.setText(tr("Stop Download"))
             self.update_btn.setIcon(theme_icon(["dialog-cancel", "process-stop"], "✖"))
-            # Всё выбранное уже останавливается — жать повторно не за чем.
             self.update_btn.setEnabled(not self.controller.transfer_cancelling(stopping))
         else:
             icon_dl = theme_icon(["folder-download", "document-save"], "⬇")
             icon_upd = theme_icon(["system-software-update", "view-refresh"], "⬆")
             if multi:
-                # Множественное выделение — только скачивание/обновление файлов из репозитория.
                 can_dl = any(self._row_download_spec(r) is not None for r in rows_sel)
                 self.update_btn.setText(tr("Download selected ({count})").format(count=len(rows_sel)))
                 self.update_btn.setIcon(icon_dl)
             else:
-                # Контекстная кнопка: для строк каталога и «устаревших» — скачать, для остальных — обновить.
-                # can_dl — из _row_download_spec: на «Актуальна»/«Обновить нельзя» кнопка неактивна.
                 can_dl = row is not None and self._row_download_spec(row) is not None
                 wants_download = row is not None and (
                     not row.get("installed") or row["status"] == "obsolete"
                 )
                 self.update_btn.setText(tr("Download Model") if wants_download else tr("Update Selected"))
                 self.update_btn.setIcon(icon_dl if wants_download else icon_upd)
-            # Скачивание доступно и во время передачи: новые модели стартуют «на лету».
             self.update_btn.setEnabled(can_dl)
-        # «Удалить» — для установленной строки и для «Недокачана» (её .part), но не для качающейся.
         sel_name = str(single.get("name") or "") if single is not None else ""
         partial_del = (
             bool(sel_name)
@@ -4830,7 +4683,6 @@ class ModelsManagerDialog(QDialog):
         self._apply_model_action_state()
 
     def engine_toggle(self):
-        # Одна кнопка движка: модель в движке → выгрузить, не в движке → загрузить.
         row = self._selected_row()
         self._model_action("unload" if row is not None and self._row_is_loaded(row) else "load")
 
@@ -4962,10 +4814,8 @@ class ModelsManagerDialog(QDialog):
             digest = compute_file_sha256(path)
         finally:
             QApplication.restoreOverrideCursor()
-        # Фактический хеш участвует в сопоставлении с каталогом: пересчитываем статусы без повторного скана.
         self._computed_hashes[row["name"]] = digest
         self._rebuild_rows()
-        # Хеш — в точные поля файла: пользователю сразу виден результат, а не строка в конце простыни.
         self.params_tabs.setCurrentWidget(self.file_tab)
         self._panel_dirty.add(self.tab_file)
         self._render_panel_tab(self.tab_file)
@@ -5045,7 +4895,6 @@ class ModelsManagerDialog(QDialog):
         if not ask_question(self, tr("Download Model"), multi_text):
             return
 
-        # Один вопрос про недокачанные .part для всей пачки — только «докачать/позже» (удаление — кнопкой «Удалить»).
         part_items = []
         for s in specs:
             part_path = s["dest"].parent / f".{s['dest'].name}.part"
@@ -5086,7 +4935,6 @@ class ModelsManagerDialog(QDialog):
             )
 
     def on_update_btn_clicked(self):
-        # Кнопка-трансформер: в выделении есть качающаяся строка → «Остановить», иначе → скачать/обновить.
         if self._selected_downloading_names():
             self.stop_selected_downloads()
             return
@@ -5153,7 +5001,6 @@ class ModelsManagerDialog(QDialog):
             return
         name = str(row.get("name") or "")
         if not row.get("installed"):
-            # «Недокачана»/«Побитая часть» — удаляем только её файл (единственный способ это сделать).
             bad_bytes = int(self._partials_bad.get(name) or 0)
             part_path = self._partial_paths.get(name) or (self.models_dir / f".{name}.part")
             part_bytes = int(self._partials.get(name) or 0) or bad_bytes
@@ -5186,8 +5033,6 @@ class ModelsManagerDialog(QDialog):
         prev_files: list[Path] = []
         leftover = int(self._partials.get(name) or 0) or int(self._partials_bad.get(name) or 0)
         if leftover:
-            # Модель с осевшей недокачанной частью: предупреждаем, что удаляем оба файла, —
-            # иначе «убрать мусор после неудачного обновления» стоит потерянной модели.
             confirm_text += "\n\n" + tr("The unfinished part ({size}) will be deleted together with the model.").format(
                 size=format_bytes(leftover, self.t)
             )
@@ -5200,8 +5045,6 @@ class ModelsManagerDialog(QDialog):
             return
 
         try:
-            # Скрытые prev-ссылки этой модели удерживают её блоки на диске: при удалении
-            # модели они больше не нужны и мешают освободить место.
             prev_files = sorted(path.parent.glob(f".{name}.prev-*"))
             if prev_files:
                 confirm_text += "\n\n" + tr("{count} hidden previous version(s) of this file will be deleted too.").format(count=len(prev_files))
@@ -5241,7 +5084,6 @@ class ModelsManagerDialog(QDialog):
         _save_window_size(self.cfg, "models", self.width(), self.height())
         _save_split_sizes(self.cfg, "models_main", self.splitter.sizes())
 
-        # Идёт фоновая загрузка/поиск: ждать сетевой запрос нельзя — отпускаем поток, диалог он больше не тронет.
         for thread, worker in (
             (self._load_thread, self._load_worker),
             (self._search_thread, self._search_worker),
@@ -5508,15 +5350,13 @@ class SettingsDialog(QDialog):
         service = cfg.get("service", DEFAULT_SERVICE)
         self._service = service
         self._title_en = "Settings — {service}"
-        # Реестры живой смены языка: retranslate() перерисовывает ВСЁ окно по ним.
-        self._tr_labels: list[tuple[QLabel, str]] = []    # подписи строк (setText)
-        self._tr_texts: list[tuple[object, str]] = []     # чекбоксы/кнопки (setText)
-        self._tr_tooltips: list[tuple[object, str]] = []  # виджеты с языкозависимым тултипом
+        self._tr_labels: list[tuple[QLabel, str]] = []
+        self._tr_texts: list[tuple[object, str]] = []
+        self._tr_tooltips: list[tuple[object, str]] = []
         self.setWindowTitle(tr(self._title_en).format(service=service))
         self.setWindowIcon(icon)
 
         layout = QVBoxLayout(self)
-        # Единая сетка: подписи правым краем в один столбец и по центру строки, поля — во втором.
         form = QGridLayout()
         form.setColumnStretch(0, 0)
         form.setColumnStretch(1, 1)
@@ -5537,7 +5377,6 @@ class SettingsDialog(QDialog):
         self.service_edit = QLineEdit(service, self)
         add_row("Systemd service name:", self.service_edit)
 
-        # sudo-пароль хранится только как salt + SHA-256; сам пароль спрашиваем по мере надобности.
         self.sudo_status_lbl = QLabel("", self)
         sudo_row = QHBoxLayout()
         sudo_row.addWidget(self.sudo_status_lbl, 1)
@@ -5564,7 +5403,6 @@ class SettingsDialog(QDialog):
         self._tr_texts.append((self.autostart_cb, "Load the engine on app start"))
         add_row("", self.autostart_cb)
 
-        # Каталог моделей: пусто = автодетект; placeholder показывает разрешённый путь, «…» — выбрать вручную.
         self.models_dir_edit = QLineEdit(str(cfg.get("models_dir") or ""), self)
         detected_dir = resolve_models_dir(cfg, None)
         self.models_dir_edit.setPlaceholderText(str(detected_dir))
@@ -5576,10 +5414,8 @@ class SettingsDialog(QDialog):
         models_row.addWidget(models_browse_btn)
         add_row("Models directory (auto if empty):", models_row)
 
-        # Путь к конфигу движка: пусто = автодетект по команде запуска/системному юниту.
         self.basalt_config_edit = QLineEdit(str(cfg.get("basalt_config") or ""), self)
         detected = resolve_basalt_config_path(cfg, None)
-        # Путь-заполнитель языконезависим; fallback-текст — зависима, её переставляет retranslate.
         self._basalt_ph_en = None if detected is not None else "Engine config file was not found"
         self.basalt_config_edit.setPlaceholderText(str(detected) if detected is not None else tr(self._basalt_ph_en))
         config_row = QHBoxLayout()
@@ -5628,7 +5464,6 @@ class SettingsDialog(QDialog):
         self._fill_update_interval_combo(self.update_interval_combo, cfg.get("update_check_interval_h", 24))
         add_row("Periodic update check:", self.update_interval_combo)
 
-        # Сколько резервных копий предыдущей версии хранить при обновлении модели (0 — не хранить).
         self.keep_prev_combo = QComboBox(self)
         self._keep_prev_tip_en = "How many copies of the previous model version to keep after an update (0 = keep none, saves disk space)"
         self.keep_prev_combo.setToolTip(tr(self._keep_prev_tip_en))
@@ -5639,11 +5474,8 @@ class SettingsDialog(QDialog):
         self.lang_combo = QComboBox(self)
         self._fill_lang_combo(self.lang_combo, cfg.get("lang", "auto"))
         add_row("Interface language:", self.lang_combo)
-        # Живая смена языка: примениться ко всему приложению сразу, не дожидаясь «ОК».
         self.lang_combo.currentIndexChanged.connect(self._on_lang_changed)
 
-        # Каталог переводов: пусто = только встроенные переводы. Если задан — файлы *.json из него
-        # накладываются поверх встроенных по ключам (патчить язык можно без пересборки).
         self.locales_dir_edit = QLineEdit(str(cfg.get("locales_dir") or ""), self)
         self._locales_placeholder()
         self._locales_tip_en = "If set, <lang>.json files from this folder override built-in translations key by key (edit a language without rebuilding); invalid files are ignored. Env BASALT_LOCALES takes priority."
@@ -5674,8 +5506,6 @@ class SettingsDialog(QDialog):
         btns.addWidget(self.cancel_btn)
         layout.addLayout(btns)
 
-        # Размер диктует контент формы: фиксированная ширина, высота по сетке. Не запоминается —
-        # старые сохранённые размеры только портили вид (окно открывалось растянутым/обрезанным).
         self.resize(520, self.sizeHint().height())
 
     def _sync_launch_mode_fields(self):
@@ -5704,7 +5534,6 @@ class SettingsDialog(QDialog):
             combo.setCurrentIndex(idx)
 
     def _fill_lang_combo(self, combo: QComboBox, current):
-        # Названия языков — нативные (не переводятся); переводится только пункт «Автоопределение».
         combo.addItem(tr("Auto-detect"), "auto")
         for code, label in available_languages():
             combo.addItem(label, code)
@@ -5724,8 +5553,6 @@ class SettingsDialog(QDialog):
             self.locales_dir_edit.setPlaceholderText(tr("Empty = built-in translations only"))
 
     def _retranslate_combo(self, combo: QComboBox, fill):
-        # Пересобрать пункты на новом языке, сохранив выбор. Сигналы глушим: пересборка
-        # не должна выглядеть как смена значения (иначе ложные срабатывания слотов, в т.ч. рекурсия).
         cur = combo.currentData()
         combo.blockSignals(True)
         combo.clear()
@@ -5810,15 +5637,12 @@ class SettingsDialog(QDialog):
         self.sudo_reset_btn.setEnabled(stored or entered)
 
     def _on_lang_changed(self):
-        # Смена языка в комбо: примениться мгновенно (трей + другие окна + сам диалог).
         code = self.lang_combo.currentData()
         if self.controller is not None:
             self.controller.set_app_language(code, persist=False)
         self.retranslate()
 
     def retranslate(self):
-        # Живая смена языка: перерисовать ВСЁ окно — заголовок, подписи, чекбоксы, кнопки,
-        # пункты всех комбо, языкозависимые placeholder'ы/тултипы, статус sudo-пароля.
         self.setWindowTitle(tr(self._title_en).format(service=self._service))
         for lbl, en in self._tr_labels:
             lbl.setText(tr(en))
@@ -6904,7 +6728,7 @@ def _command_output_log_path(cfg: dict) -> Path | None:
     )[0]
 
 
-BENCH_HISTORY_LIMIT = 50  # записей на модель; старше — отбрасываем
+BENCH_HISTORY_LIMIT = 50
 BENCH_PRESET_IDS = ("quick", "full", "community", "probe", "hardware")
 _BENCH_SUBMITTER_RE = re.compile(r"\S{1,40}")
 
@@ -6914,7 +6738,6 @@ def _shlex_args(text: str) -> list[str]:
     try:
         return shlex.split(text)
     except ValueError:
-        # Незакрытая кавычка — делим по пробелам, чтобы не ронять ввод.
         return text.split()
 
 
@@ -6970,7 +6793,6 @@ def resolve_bench_tools(cfg: dict, sudo_fn=None) -> dict:
 def bench_presets(tools: dict, t: dict) -> list[dict]:
     """Пять режимов прогона: подпись, пояснение, обычная длительность, доступность утилиты."""
     defs = (
-        # id, утилита-бинарь, доп. аргументы, минуты (min,max), нужен ли движок/модель
         ("quick", "bench", ["-p", "16384", "-t", "conv,struct,prose", "-o", "json"], (3, 10), True, True),
         ("full", "bench", ["-p", "16384,32768,65536", "-t", "conv,struct,prose", "-o", "json", "-r", "2"], (10, 25), True, True),
         ("community", "bench", ["--community"], (5, 20), True, True),
@@ -7023,7 +6845,6 @@ def build_bench_command(
         name = submitter.strip()
         if not _BENCH_SUBMITTER_RE.fullmatch(name):
             return None, "bench_submitter_bad"
-        # Утилита запрещает с --community любые другие опции (повторы/seed/-o) — только эти поля.
         argv += ["--community", "--submitter", name]
         if community_dir is not None:
             argv += ["--community-dir", str(community_dir)]
@@ -7307,7 +7128,6 @@ class BenchDialog(QDialog):
         self._mode_group.buttonToggled.connect(self._on_mode_toggled)
         root.addWidget(mode_box)
 
-        # Поля эталонного прогона (имя отправителя) — только для него.
         self.community_row = QWidget(self)
         crow = QHBoxLayout(self.community_row)
         crow.setContentsMargins(0, 0, 0, 0)
@@ -7320,7 +7140,6 @@ class BenchDialog(QDialog):
         self.community_row.setVisible(False)
         root.addWidget(self.community_row)
 
-        # Редактируемые параметры: поле предзаполнено штатными аргументами пресета, ниже — собранная команда.
         root.addWidget(QLabel(tr("Arguments (editable)"), self))
         self.args_edit = QLineEdit(self)
         self.args_edit.textChanged.connect(self._refresh_cmd)
@@ -7339,7 +7158,6 @@ class BenchDialog(QDialog):
         self.result_view.setPlaceholderText(tr("The result will appear here after a run."))
         self.tab_results = self.tabs.addTab(self.result_view, tr("Results"))
 
-        # История: таблица + ряд кнопок удаления/экспорта выбранного прогона (дублирует контекстное меню).
         hist_widget = QWidget(self.tabs)
         hist_lay = QVBoxLayout(hist_widget)
         hist_lay.setContentsMargins(0, 0, 0, 0)
@@ -7379,7 +7197,6 @@ class BenchDialog(QDialog):
         self.log_view.setFont(mono)
         self.tab_log = self.tabs.addTab(self.log_view, tr("Log"))
 
-        # Действия — ВНИЗУ, под вкладками: одна кнопка пуск/стоп + прошедшее время + экспорт текущего результата.
         action_row = QHBoxLayout()
         self._run_icon = theme_icon(["system-run", "media-playback-start"], "▶")
         self._stop_icon = theme_icon(["process-stop", "dialog-cancel"], "⏹")
@@ -7405,12 +7222,10 @@ class BenchDialog(QDialog):
         if not any(p["available"] for p in self.presets):
             self.run_btn.setEnabled(False)
             self.run_btn.setToolTip(tr("basalt-bench / basalt-probe not found next to the engine binary."))
-        # Если прогон уже идёт (окно переоткрыли) — подхватываем живое состояние.
         live = self.controller.active_bench() if hasattr(self.controller, "active_bench") else None
         if live is not None and live.get("model_name") == self.model_name:
             self._adopt_live(live)
 
-    # ---------- состояние режимов ----------
     def _current_preset(self) -> dict | None:
         for pid, rb in self._mode_buttons.items():
             if rb.isChecked():
@@ -7471,7 +7286,6 @@ class BenchDialog(QDialog):
         else:
             self.cmd_lbl.setText(tr("Command:") + " " + " ".join(argv or []))
 
-    # ---------- запуск / остановка (одна кнопка-трансформер) ----------
     def _on_run_stop(self) -> None:
         if self._running:
             if hasattr(self.controller, "cancel_bench"):
@@ -7501,7 +7315,6 @@ class BenchDialog(QDialog):
             self._start_ts = time.time()
             self._elapsed_timer.start()
             self._tick()
-            # Смотрим выполнение: переключаемся на живой лог.
             self.tabs.setCurrentWidget(self.log_view)
         else:
             self.run_btn.setIcon(self._run_icon)
@@ -7510,7 +7323,7 @@ class BenchDialog(QDialog):
                 preset = next((p for p in self.presets if p["id"] == pid), None)
                 rb.setEnabled(bool(preset and preset["available"]))
             self._elapsed_timer.stop()
-            self._refresh_desc()  # вернёт активность полю параметров и перерисует команду
+            self._refresh_desc()
 
     def _tick(self) -> None:
         secs = int(time.time() - getattr(self, "_start_ts", time.time()))
@@ -7522,7 +7335,6 @@ class BenchDialog(QDialog):
         for line in live.get("log_tail", [])[-500:]:
             self.log_view.appendPlainText(line)
 
-    # ---------- колбэки контроллера ----------
     def append_log(self, line: str) -> None:
         self.log_view.appendPlainText(line)
 
@@ -7564,7 +7376,6 @@ class BenchDialog(QDialog):
         self.result_view.setHtml("<div>" + "".join(parts) + "</div>")
         self.tabs.setCurrentWidget(self.result_view)
 
-    # ---------- история ----------
     def _load_history(self) -> None:
         rows = load_bench_history().get(self.model_name, []) or []
         self._history_rows = rows
@@ -7583,8 +7394,8 @@ class BenchDialog(QDialog):
             ]
             for c, val in enumerate(cells):
                 it = QTableWidgetItem(val)
-                it.setToolTip(val if c == 4 else state)  # состояние больше не колонка — оно в тултипе
-                if not rec.get("ok"):  # сбой — красным, отмена — приглушённо
+                it.setToolTip(val if c == 4 else state)
+                if not rec.get("ok"):
                     it.setForeground(QColor("#b3261e") if not rec.get("cancelled") else QColor(150, 150, 150))
                 self.history_table.setItem(i, c, it)
         self._sync_history_buttons()
@@ -7678,7 +7489,6 @@ class BenchDialog(QDialog):
         except OSError as exc:
             QMessageBox.critical(self, tr("Error"), str(exc))
 
-    # ---------- экспорт ----------
     def _on_export(self) -> None:
         result = self._last_result
         if result is None:
@@ -7717,7 +7527,7 @@ class ServiceTrayController:
         self._pass_denied_until = 0.0
         self._pass_prompt_open = False
         self.cfg = cfg
-        set_language(self.cfg.get("lang", "auto"), self.cfg)  # загрузить каталог + включить язык (locales_dir/переопределения)
+        set_language(self.cfg.get("lang", "auto"), self.cfg)
         self.t = tr_dict(self.cfg.get("lang", "auto"))
         self.log_window: LogWindow | None = None
         self.monitor_window: MonitorWindow | None = None
@@ -7726,7 +7536,6 @@ class ServiceTrayController:
         self.about_window: AboutDialog | None = None
         self.settings_window: SettingsDialog | None = None
         self._engine_ver_window: EngineVersionDialog | None = None
-        # Кэш локальной версии движка для пункта меню «Движок (X)…»: читается фоном, не в тиках.
         self._engine_ver = ""
         self._engine_releases_thread: QThread | None = None
         self._engine_releases_worker: EngineReleasesWorker | None = None
@@ -7736,13 +7545,12 @@ class ServiceTrayController:
         self._cmd_proc: subprocess.Popen | None = None
         self._cmd_group_id: int | None = None
 
-        # Одновременные закачки: name -> job (worker, thread, pct, detail, …). Очереди нет — всё качается параллельно.
         self._transfers: dict[str, dict] = {}
         self._transfer_quitting = False
-        self._bench: dict | None = None  # активный прогон бенчмарка (один одновременно)
+        self._bench: dict | None = None
         self._bench_window: BenchDialog | None = None
-        self._stopped_parts: list[Path] = []  # .part остановленных закачек: общий вопрос об удалении, когда все встали
-        self._cancel_notice = False  # была остановка без .part — одно уведомление на исходе
+        self._stopped_parts: list[Path] = []
+        self._cancel_notice = False
         self._spin_step = 0
         self._service_active_cache = False
 
@@ -7807,7 +7615,6 @@ class ServiceTrayController:
         self.spin_timer.setInterval(120)
         self.spin_timer.timeout.connect(self._on_spin_tick)
 
-        # Строка «В движке: …» в тултипе: асинхронный опрос /v1/models, только пока сервис активен.
         self._engine_nam = QNetworkAccessManager(app)
         self._engine_models_reply: QNetworkReply | None = None
         self._loaded_models: list[str] = []
@@ -7840,7 +7647,6 @@ class ServiceTrayController:
         self.timer.start(int(self.cfg.get("poll_ms", 2000)))
         self.refresh_status()
 
-        # Проверки обновления движка: при запуске (если включено) и периодически по таймеру.
         self._update_timer = QTimer(app)
         self._update_timer.timeout.connect(self._run_update_check)
         self._update_check_thread: QThread | None = None
@@ -7851,7 +7657,7 @@ class ServiceTrayController:
         self._apply_update_timer()
         if bool(self.cfg.get("check_updates_on_start", True)):
             QTimer.singleShot(4000, self._run_update_check)
-        QTimer.singleShot(1200, self._warm_engine_version)  # версия движка для пункта меню — фоном
+        QTimer.singleShot(1200, self._warm_engine_version)
 
     def _current_tray_icon(self) -> QIcon:
         if self._transfers:
@@ -7893,7 +7699,6 @@ class ServiceTrayController:
         return len(self._transfers)
 
     def _cached_monitor_access(self) -> tuple[str, str]:
-        # Резолв monitor URL/ключа дергает systemd и файлы — кэшируем на минуту.
         now = time.monotonic()
         ts, url, key = self._monitor_cache
         if now - ts > 60.0:
@@ -7903,7 +7708,6 @@ class ServiceTrayController:
         return url, key
 
     def _refresh_loaded_models(self):
-        # «Какая модель сейчас в движке» для тултипа: GET /v1/models не блокирует UI.
         if not self._service_active_cache or self._engine_models_reply is not None:
             return
         url, key = self._cached_monitor_access()
@@ -7949,7 +7753,6 @@ class ServiceTrayController:
             self._sync_tray_visuals()
 
     def _engine_models_tooltip(self) -> str:
-        # Показываем только первую загруженную модель (обычно она и есть одна).
         if not self._loaded_models:
             return ""
         return tr("Loaded model: {models}").format(models=self._loaded_models[0])
@@ -8022,11 +7825,8 @@ class ServiceTrayController:
         if self._transfer_quitting:
             return
         name = dest_path.name
-        # Та же модель уже качается — не дублируем (защита от двойного клика/пересечений выделений).
         if name in self._transfers:
             return
-        # Запоминаем источник докачки: после перезапуска официального каталога для
-        # сторонних репо может и не быть — URL живёт в реестре partial_sources.json.
         register_partial_source(dest_path.parent / f".{name}.part", url, expected_oid, expected_size)
         self._transfers[name] = {
             "url": url,
@@ -8043,7 +7843,6 @@ class ServiceTrayController:
             "cancelling": False,
             "worker": None,
             "thread": None,
-            # Стартует не одна: финальные боксы не плодим, итоги — в уведомления и один reload.
             "multi": bool(self._transfers),
         }
         self._start_transfer(name)
@@ -8128,7 +7927,6 @@ class ServiceTrayController:
         if not self._transfers:
             self.spin_timer.stop()
         self._sync_tray_visuals()
-        # Состав активных закачек изменился — окно должно снять оверрайд с этой строки сразу.
         self._sync_transfers_view()
         if self._transfer_quitting:
             return
@@ -8136,18 +7934,14 @@ class ServiceTrayController:
         dlg = self.models_window
         dest_path: Path = job["dest_path"]
         models_dir: Path = job["models_dir"]
-        # При нескольких одновременных закачках модалки не плодим: итог — уведомление,
-        # вопросы об остановке/удалении .part — один общий, когда все встали.
         broadcast = bool(job.get("multi")) or bool(self._transfers)
 
         try:
             if cancelled:
-                # Остановленная закачка ничего не теряет: .part молча остаётся на диске
-                # («Недокачана» в строке), удаляется только кнопкой «Удалить».
                 self._cancel_notice = True
             elif ok:
                 try:
-                    remove_partial_source(dest_path.parent / f".{name}.part")  # часть стала файлом — запись не нужна
+                    remove_partial_source(dest_path.parent / f".{name}.part")
                     cfg_path = ""
                     skip_note = ""
                     try:
@@ -8170,24 +7964,17 @@ class ServiceTrayController:
                         QMessageBox.information(dlg, tr("Models Manager"), msg)
                     else:
                         self.notify(self.service, msg)
-                except Exception as exc:  # noqa: BLE001 - файл уже на диске: сбой отчёта не имеет права оставить таблицу устаревшей
+                except Exception as exc:
                     self.notify(
                         self.service,
                         tr("Failed to check models: {err}").format(err=f"{type(exc).__name__}: {exc}"),
                         QSystemTrayIcon.MessageIcon.Warning,
                     )
-                # Файл уже на диске: перечитываем список СРАЗУ, не дожидаясь остальных закачек.
-                # Иначе завершённая строка показывала бы старый статус («Есть обновление») до конца
-                # всех параллельных закачек — с многочасовой докачкой это выглядит как вечная поломка.
                 if dlg is not None:
                     dlg.reload_models()
             else:
-                # Локализуем сбой по коду; техническую (обычно английскую) строку — второй строкой окна,
-                # чтобы пользователь видел понятную причину, а деталь осталась доступной.
                 text = net_error_text(kind, self.t)
                 if kind in RESUMABLE_KINDS and not broadcast and dlg is not None:
-                    # Одна закачка и сеть отвалилась — честно предлагаем продолжить с того же байта
-                    # (.part цел), а не заставляем открывать окно и жать «Скачать» заново.
                     if ask_question(
                         dlg, tr("Models Manager"), tr("{err}\n\nResume the download from where it stopped?").format(err=text), default_yes=True
                     ):
@@ -8198,7 +7985,7 @@ class ServiceTrayController:
                         self._transfers[name] = job
                         self._start_transfer(name)
                         self._sync_transfers_view()
-                        return  # занятость не снимаем: докачка продолжается
+                        return
                 if broadcast or dlg is None:
                     self.notify(self.service, text, QSystemTrayIcon.MessageIcon.Critical)
                 else:
@@ -8211,8 +7998,6 @@ class ServiceTrayController:
                     box.setStandardButtons(QMessageBox.StandardButton.Ok)
                     box.exec()
         finally:
-            # Освобождение занятости и уведомления о завершении — даже если отчёт выше бросил исключение:
-            # зависевшая «занятая» таблица без хода статусов куда хуже, чем пропущенный диалог.
             if not self._transfers:
                 self._transfers_settled()
 
@@ -8224,8 +8009,6 @@ class ServiceTrayController:
         self._cancel_notice = False
 
         if dlg is not None:
-            # Статусы уже обновила немедленная перезагрузка на завершении каждой закачки
-            # (_on_transfer_finished) — здесь остаётся только снять занятость.
             dlg.set_busy_state(False)
         self._flush_pending_update_checks()
 
@@ -8237,7 +8020,6 @@ class ServiceTrayController:
         entries = [entry for entry in raw_models if isinstance(entry, dict)] if isinstance(raw_models, list) else []
         suggested = suggest_model_alias(dest_path, [str(entry.get("alias") or "") for entry in entries])
 
-        # Архитектура пака + железо: стартовые параметры подбираются под машину (см. suggest_model_entry).
         summary: dict = {}
         try:
             summary = gguf_summary(read_basalt_pack_meta(dest_path))
@@ -8246,15 +8028,11 @@ class ServiceTrayController:
         arch = str(summary.get("arch") or "")
         hardware = get_hardware()
         if not hardware.get("gpus"):
-            # Кэш ещё не прогрет (окно моделей могло открыться без выбора модели) — мёржим один раз.
             try:
                 hardware = warm_hardware()
             except Exception:
                 hardware = {}
         profile = _hardware_profile(hardware)
-        # Движок даёт GPU-инференс только на Blackwell sm_120. Если карта другая — честно
-        # предупреждаем и НЕ добавляем (модель не заработает). Карт вообще не видно (нет
-        # nvidia-smi / кэш не прогрет) → не блокируем ложно, добавляем как обычно.
         if hardware.get("gpus") and not profile["blackwell"]:
             if not ask_question(self.models_window, tr("Models Manager"), tr("This machine has no Blackwell GPU (sm_120), so the engine cannot run this model on the GPU. Add it to the config anyway?"), default_yes=False):
                 return ""
@@ -8272,7 +8050,6 @@ class ServiceTrayController:
             return ""
         final_alias = alias.strip() or suggested
 
-        # Форма параметров: предзаполнена подбором, пользователь правит что угодно. Отмена — не регистрируем.
         form = ModelParamsForm(
             self.models_window,
             self.t,
@@ -8329,7 +8106,6 @@ class ServiceTrayController:
         ):
             action.setIconVisibleInMenu(show_icons)
 
-    # Действия по кликам на значок в трее: default — левая кнопка = мониторинг, средняя = логи.
     TRAY_ACTIONS = ("monitor", "log", "toggle", "models", "settings")
 
     def _tray_click_action(self, key: str, default: str) -> str:
@@ -8407,7 +8183,6 @@ class ServiceTrayController:
                 if not verify_password(password):
                     QMessageBox.warning(parent, tr("Error"), tr("Incorrect password! Exiting."))
                     if self.sudo_password_stored():
-                        # Сохранённый хэш больше не совпадает с системным паролем — просим ввести заново.
                         self.cfg.pop("sudo_pass_hash", None)
                         self.cfg.pop("sudo_pass_salt", None)
                         stored_hash = stored_salt = ""
@@ -8430,7 +8205,6 @@ class ServiceTrayController:
         if self.password:
             return True
         if force:
-            # Явное действие пользователя: повторять запрос можно сразу, без паузы после отказа.
             self._pass_denied_until = 0.0
         if not interactive or QThread.currentThread() is not self._gui_thread:
             return False
@@ -8484,7 +8258,6 @@ class ServiceTrayController:
                     return True
                 self._cmd_group_id = None
             return False
-        # Статус читаем без root: иначе опрос каждые пару секунд выматывал бы запросом пароля.
         try:
             plain = subprocess.run(
                 ["systemctl", "is-active", "--quiet", self.service], text=True, capture_output=True
@@ -8640,7 +8413,7 @@ class ServiceTrayController:
         show_icons = bool(self.cfg.get("show_menu_icons", False))
         self._service_active_cache = self.is_active()
         if not self._service_active_cache and self._loaded_models:
-            self._loaded_models = []  # движок погас — в нём точно никого нет
+            self._loaded_models = []
         self.status_action.setIcon(self.ic_active if self._service_active_cache else self.ic_inactive)
         self.status_action.setIconVisibleInMenu(True)
         if self._service_active_cache:
@@ -8732,8 +8505,6 @@ class ServiceTrayController:
             except (TypeError, ValueError):
                 pass
 
-        # Один вопрос на все недокачанные файлы вместо N последовательных диалогов;
-        # вариантов только «докачать/позже» — удаляются частичные загрузки кнопкой «Удалить».
         box = QMessageBox(parent)
         box.setIcon(QMessageBox.Icon.Question)
         box.setWindowIcon(make_question_icon())
@@ -8780,7 +8551,6 @@ class ServiceTrayController:
 
     def open_models_manager(self):
         owner = str(self.cfg.get("hf_owner") or DEFAULT_HF_OWNER)
-        # Окно показываем сразу: резолв каталога, скан и HF грузятся внутри него под оверлеем.
         self.open_models_manager_window(None, owner)
 
     def open_models_manager_window(self, models_dir: Path | None, owner: str):
@@ -8832,7 +8602,7 @@ class ServiceTrayController:
             self._update_check_pending = True
             return
         if self._update_check_thread is not None:
-            return  # предыдущая проверка ещё не закончилась
+            return
         thread = QThread(self.app)
         worker = EngineUpdateCheckWorker(self.service, self._sudo_noninteractive)
         worker.moveToThread(thread)
@@ -8849,12 +8619,12 @@ class ServiceTrayController:
         self._update_check_thread = None
         self._update_check_worker = None
         if ok and local and local != self._engine_ver:
-            self._engine_ver = local  # заодно обновляем кэш версии для пункта меню
+            self._engine_ver = local
             self.update_action.setText(self._engine_menu_text())
         if not ok or not _is_newer_version(remote, local):
-            return  # автопроверки (старт/период) молчат при ошибках и актуальной версии
+            return
         if remote == self._update_prompted_version:
-            return  # это же предложение уже было в этой сессии
+            return
         self._update_prompted_version = remote
         if self.transfer_busy():
             self._update_pending_offer = (remote, url, local)
@@ -8911,7 +8681,6 @@ class ServiceTrayController:
             self.update_action.setText(self._engine_menu_text())
 
     def open_engine_versions(self):
-        # «Движок (X)…»: окно открывается сразу, список релизов подгружается фоном (как окно моделей).
         if self._engine_releases_thread is not None:
             return
         dlg = EngineVersionDialog(self._engine_ver, self._current_tray_icon(), self.cfg)
@@ -8940,7 +8709,7 @@ class ServiceTrayController:
             self.update_action.setText(self._engine_menu_text())
         dlg = self._engine_ver_window
         if dlg is None:
-            return  # окно закрыли во время загрузки — только обновили кэш версии
+            return
         if local:
             dlg.set_current(local)
         if not ok:
@@ -9010,7 +8779,6 @@ class ServiceTrayController:
         self.refresh_status()
 
     def _perform_engine_update(self, remote_ver: str, download_url: str) -> bool:
-        # Установка движка почти всегда требует root — спрашиваем пароль до начала работы.
         self.ensure_sudo_password(force=True)
         try:
             if not download_url:
@@ -9026,7 +8794,6 @@ class ServiceTrayController:
             )
             return False
 
-        # Движок установлен и (в daemon-режиме) перезапущен юнитом — предлагаем обновить и приложение.
         if self.transfer_busy():
             self.notify(self.service, tr("Engine updated. Restart the app after the download finishes."))
             return True
@@ -9043,18 +8810,13 @@ class ServiceTrayController:
         if self._restart_pending:
             return
         self._restart_pending = True
-        # Блокировка единственного экземпляра отпускается ДО спавна, а задержка в 0.5 с даёт
-        # старому процессу уйти из трея: иначе новый экземпляр увидит занятой лок и молча выйдет.
         if _is_frozen():
-            # Собранный файл: __file__ указывает во временную распаковку — перезапускать надо сам
-            # исполняемый файл, иначе новый процесс стартует из каталога, которого уже нет.
             argv = [sys.executable, *sys.argv[1:]]
         else:
             argv = [sys.executable, os.path.realpath(__file__), *sys.argv[1:]]
         cmd = "sleep 0.5; exec " + " ".join(shlex.quote(p) for p in argv)
         _release_instance_lock()
         if not QProcess.startDetached("/bin/sh", ["-c", cmd]):
-            # Спавн не удался: восстанавливаем блокировку и остаёмся работать.
             handle = acquire_single_instance_lock()
             global _APP_LOCK_HANDLES
             _APP_LOCK_HANDLES = handle
@@ -9070,7 +8832,6 @@ class ServiceTrayController:
     def toggle_service(self):
         svc = self.service
         if self.launch_mode == "daemon":
-            # Явная команда: пароль спрашиваем сразу, а не молча возвращаем ошибку.
             self.ensure_sudo_password(force=True)
         if self.is_active():
             ok, err = self._stop_backend()
@@ -9126,7 +8887,7 @@ class ServiceTrayController:
         for job in self._transfers.values():
             if job["worker"] is not None:
                 job["worker"].set_translations(self.t)
-        self.refresh_status()  # переставляет тексты ВСЕХ пунктов меню + тултип
+        self.refresh_status()
         self._rebuild_tray_icons()
         self._rebuild_menu_icons()
         for w in (self.settings_window, self.about_window, self.log_window,
@@ -9147,20 +8908,19 @@ class ServiceTrayController:
         prev_lang = self.cfg.get("lang", "auto")
         current_icon = self._current_tray_icon()
         dlg = SettingsDialog(self.cfg, self.t, current_icon, self)
-        self.settings_window = dlg  # чтобы живая смена языка перерисовала и это окно
+        self.settings_window = dlg
         try:
             accepted = dlg.exec() == QDialog.DialogCode.Accepted
         finally:
             self.settings_window = None
         if not accepted:
-            # пользователь отменил — вернуть язык, который был до живой смены в комбо
             if self.cfg.get("lang", "auto") != prev_lang:
                 self.set_app_language(prev_lang, persist=False)
             return
         updated = dlg.get_values()
         self.cfg.update(updated)
         save_config(self.cfg)
-        set_language(self.cfg.get("lang", "auto"), self.cfg)  # locales_dir/язык могли измениться — пересобрать
+        set_language(self.cfg.get("lang", "auto"), self.cfg)
         self.t = tr_dict(self.cfg.get("lang", "auto"))
         for job in self._transfers.values():
             if job["worker"] is not None:
@@ -9200,7 +8960,6 @@ class ServiceTrayController:
         self.about_window.raise_()
         self.about_window.activateWindow()
 
-    # ---------- бенчмарк движком ----------
     def active_bench(self):
         """Текущий прогон (или None): окно подхватывает живое состояние при повторном открытии."""
         return self._bench
@@ -9380,7 +9139,6 @@ class ServiceTrayController:
                 QSystemTrayIcon.MessageIcon.Critical,
             )
 
-        # Обновляем строку «Последний бенчмарк…» в открытом обзоре модели.
         mw = self.models_window
         if mw is not None:
             try:
@@ -9418,8 +9176,6 @@ class ServiceTrayController:
             self._bench = None
 
     def quit_app(self, skip_backend_stop: bool = False):
-        # При выходе спрашиваем только про сам выход; закачки останавливаем молча и все.
-        # skip_backend_stop — путь перезапуска после обновления движка: выход уже подтверждён отдельно.
         if not skip_backend_stop:
             question = (
                 tr("Quitting will stop the \"{service}\" engine. Quit?").format(service=self.service)
@@ -9470,10 +9226,8 @@ class ServiceTrayController:
         self.app.quit()
 
 
-_APP_LOCK_HANDLES = None  # держатели файл-блокировки; нужны, чтобы отпустить их при рестарте
+_APP_LOCK_HANDLES = None
 _APP_LOCK_PATH = f"/tmp/basalt-manager-{os.getuid()}.lock"
-# Старое имя блокировки держим тоже: запущенный старый экземпляр (basalt-manage) должен
-# оставаться виден новому до полного обновления копии.
 _LEGACY_LOCK_PATH = f"/tmp/basalt-manage-{os.getuid()}.lock"
 
 
@@ -9546,12 +9300,9 @@ def _running_instance_script() -> str | None:
         if not argv:
             continue
         first = os.path.basename(argv[0])
-        # Префикс намеренно старый: он покрывает и новые имена (basalt-manager…),
-        # и ещё не перезапущенные старые копии — иначе двойной экземпляр пройдёт unnoticed.
         if not (first.startswith("python") or first.startswith("basalt-manage")):
             continue
         if _is_frozen():
-            # Собранный экземпляр: приложение — это и есть argv[0], скриптовых аргументов нет.
             return argv[0] if pid == holder else (fallback or argv[0])
         for arg in argv:
             base = os.path.basename(arg)
@@ -9561,12 +9312,10 @@ def _running_instance_script() -> str | None:
                 if fallback is None:
                     fallback = arg
                 break
-    # pid владелец не записал (очень старые копии) — берём единственный найденный запуск.
     return fallback
 
 
 def _lock_holder_pid() -> int | None:
-    # Новый лок и старый (basalt-manage): владельцем может быть экземпляр любой из копий.
     for path_str in (_APP_LOCK_PATH, _LEGACY_LOCK_PATH):
         try:
             pid = int(Path(path_str).read_text().strip())
@@ -9647,10 +9396,10 @@ def _self_test() -> None:
     from PyQt6 import QtCore
 
     try:
-        from PyQt6 import QtWebEngineWidgets  # noqa: F401
+        from PyQt6 import QtWebEngineWidgets
 
         webengine = "yes"
-    except Exception as exc:  # noqa: BLE001 - диагностируем любую причину
+    except Exception as exc:
         webengine = f"no: {type(exc).__name__}: {exc}"
     print(f"app={APP_NAME}/{APP_VERSION}")
     print(f"frozen={_is_frozen()} program={_own_program_path()}")
@@ -9659,8 +9408,8 @@ def _self_test() -> None:
     print(f"config={CONFIG_PATH}")
     print(f"partial_registry={PARTIAL_SOURCES_PATH}")
     print(f"lock={_APP_LOCK_PATH}")
-    cfg = load_config()  # read-only
-    n_ext = load_languages(cfg)  # читает каталог (BASALT_LOCALES / locales_dir / ./locales)
+    cfg = load_config()
+    n_ext = load_languages(cfg)
     set_language(cfg.get("lang", "auto"), cfg)
     codes = [c for c, _ in available_languages()]
     print(
@@ -9690,15 +9439,12 @@ def main():
 
     cfg = load_config()
 
-    # Иконка окон по умолчанию: без неё Wayland рисует в заголовке системный значок Qt.
     app.setWindowIcon(make_tray_badge_icon(active=False, icon_theme=str(cfg.get("icon_theme", "color")), size=64))
 
     user = os.environ.get("USER")
     if user:
         subprocess.run(["faillock", "--user", user, "--reset"], capture_output=True)
 
-    # Пароль не спрашиваем на старте: он запрашивается при первом привилегированном действии
-    # и запоминается только как salt + SHA-256 в config.json.
     password = sys.argv[1] if len(sys.argv) > 1 and sys.argv[1] else ""
 
     _controller = ServiceTrayController(app, password, cfg)

@@ -48,7 +48,7 @@ executable). No daemon, no web server of its own.
 ## Run
 
 ```bash
-python3 basalt-manager        # or: ./basalt-manager
+python3 basalt-manager.py
 ```
 
 A second copy of the running instance is blocked by a single-instance lock. If a *different* file is
@@ -73,7 +73,7 @@ top of `build.sh`.
 ### Self-check without starting the tray
 
 ```bash
-python3 basalt-manager --self-test
+python3 basalt-manager.py --self-test
 ```
 
 Prints the resolved paths, Python/Qt/WebEngine status and the number of languages found in the
@@ -154,7 +154,7 @@ skipped rather than aborting startup.
 
 ## Development
 
-- Verify edits with `python3 -m py_compile basalt-manager`.
+- Verify edits with `python3 -m py_compile basalt-manager.py`.
 - `tools/check_locales.py` validates the translation catalog.
 - There is no test suite, CI, or dependency manifest committed here; the project intentionally stays
   a single self-contained script plus a `locales/` catalog.
@@ -162,7 +162,7 @@ skipped rather than aborting startup.
 ## Repository layout
 
 ```
-basalt-manager          # the application (single file)
+basalt-manager.py       # the application (single file)
 locales/*.json          # one translation file per language (English file name; identity = "code" field)
 tools/check_locales.py  # catalog validator
 basalt-manager.spec     # PyInstaller spec (bundles locales/ into the onefile binary)
