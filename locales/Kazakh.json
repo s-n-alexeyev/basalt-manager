@@ -120,7 +120,6 @@
     "Modified": "Өзгертілді",
     "Engine limits: {type} model, context up to {ctx} tokens, up to {gpus} GPU(s), inputs: {inputs}.": "Қозғалтқыш шектеулері: {type} модель, контекст {ctx} токенине дейін, {gpus} GPU-ге дейін, кіріс: {inputs}.",
     "Overview": "Шолу",
-    "File & Sections": "Файл және секциялар",
     "Pack Metadata": "Пак метадеректері",
     "MoE": "MoE",
     "dense": "dense",
@@ -197,7 +196,6 @@
     "basalt-probe: rates, decode speeds and recommended values for this machine and model. Nothing is saved.": "basalt-probe: бұл машина мен модель үшін жылдамдықтар, декод және ұсынылған мәндер. Ештеңе сақталмайды.",
     "Hardware only": "Тек темір",
     "basalt-bench --hardware: CPU, RAM read speed, PCIe and copy speed per GPU. The engine is not started.": "basalt-bench --hardware: CPU, ОЖ оқу жылдамдығы, PCIe және GPU бойынша көшіру жылдамдығы. Қозғалтқыш қосылмайды.",
-    "File sections": "Файл секциялары",
     "Reading pack metadata…": "Пак метадеректері оқылып жатыр…",
     "No readable pack metadata (not a .basalt v2 file?)": "Пак метадеректері оқылмады (файл .basalt v2 форматында емес?)",
     "Hardware": "Жабдықтау",
@@ -322,6 +320,11 @@
     "Version": "Нұсқа",
     "Version {version} is lower than the installed {current}. After installing it, automatic engine update checks will be disabled (otherwise the app will immediately offer to update back to {latest}). Install anyway?": "{version} нұсқасы орнатылған {current} нұсқасынан төмен. Орнатқаннан кейін қозғалтқыш жаңартуларын тексеру автоматты түрде өшіріледі (әйтпесе қосымша бірден {latest} нұсқасына жаңартуды ұсынады). Орнату керек пе?",
     "installed": "орнатылған",
-    "pre-release": "пререлиз"
+    "pre-release": "пререлиз",
+    "Sections": "Секциялар",
+    "Click to open the folder": "Қапашаны ашу үшін түртіңіз",
+    "Not enough free space on the volume \"{dir}\": {needed} required, only {free} free.": "\"{dir}\" томында бос орын жеткіліксіз: {needed} қажет, тек {free} бос.",
+    "Low Disk Space": "Дискіде орын аз",
+    "After this download only {free} of {total} ({pct}%) will remain free on \"{dir}\".\nDownload anyway?": "Бұл жүктеуден кейін \"{dir}\" томында {total} ішінен тек {free} ({pct}%) қалады.\nДегенмен жүктеу бе?"
   }
 }

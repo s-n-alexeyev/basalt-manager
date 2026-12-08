@@ -120,7 +120,6 @@
     "Modified": "Geändert",
     "Engine limits: {type} model, context up to {ctx} tokens, up to {gpus} GPU(s), inputs: {inputs}.": "Engine-Grenzen: {type}-Modell, Kontext bis {ctx} Token, bis zu {gpus} GPU(s), Eingaben: {inputs}.",
     "Overview": "Übersicht",
-    "File & Sections": "Datei & Sektionen",
     "Pack Metadata": "Pack-Metadaten",
     "MoE": "MoE",
     "dense": "dense",
@@ -197,7 +196,6 @@
     "basalt-probe: rates, decode speeds and recommended values for this machine and model. Nothing is saved.": "basalt-probe: Raten, Decode-Tempi und empfohlene Werte für diese Maschine und das Modell. Nichts wird gespeichert.",
     "Hardware only": "Nur Hardware",
     "basalt-bench --hardware: CPU, RAM read speed, PCIe and copy speed per GPU. The engine is not started.": "basalt-bench --hardware: CPU, RAM-Leserate, PCIe und Kopiertemp pro GPU. Der Engine wird nicht gestartet.",
-    "File sections": "Datei-Sektionen",
     "Reading pack metadata…": "Pack-Metadaten werden gelesen…",
     "No readable pack metadata (not a .basalt v2 file?)": "Keine lesbaren Pack-Metadaten (keine .basalt-v2-Datei?)",
     "Hardware": "Hardware",
@@ -322,6 +320,11 @@
     "Version": "Version",
     "Version {version} is lower than the installed {current}. After installing it, automatic engine update checks will be disabled (otherwise the app will immediately offer to update back to {latest}). Install anyway?": "Die Version {version} ist niedriger als die installierte {current}. Nach der Installation werden die automatischen Engine-Update-Prüfungen deaktiviert (sonst bietet die App sofort ein Update auf {latest} an). Trotzdem installieren?",
     "installed": "installiert",
-    "pre-release": "Vorabversion"
+    "pre-release": "Vorabversion",
+    "Sections": "Bereiche",
+    "Click to open the folder": "Klicken, um den Ordner zu öffnen",
+    "Not enough free space on the volume \"{dir}\": {needed} required, only {free} free.": "Zu wenig freier Speicherplatz auf dem Datenträger \"{dir}\": {needed} erforderlich, nur noch {free} frei.",
+    "Low Disk Space": "Wenig Speicherplatz",
+    "After this download only {free} of {total} ({pct}%) will remain free on \"{dir}\".\nDownload anyway?": "Nach diesem Download bleiben auf \"{dir}\" nur {free} von {total} ({pct}%) frei.\nTrotzdem herunterladen?"
   }
 }

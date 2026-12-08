@@ -120,7 +120,6 @@
     "Modified": "Зменена",
     "Engine limits: {type} model, context up to {ctx} tokens, up to {gpus} GPU(s), inputs: {inputs}.": "Абмежаванні рухавіка: мадэль {type}, кантэкст да {ctx} токенаў, да {gpus} GPU, уваход: {inputs}.",
     "Overview": "Агляд",
-    "File & Sections": "Файл і секцыі",
     "Pack Metadata": "Метаданыя пака",
     "MoE": "MoE",
     "dense": "dense",
@@ -197,7 +196,6 @@
     "basalt-probe: rates, decode speeds and recommended values for this machine and model. Nothing is saved.": "basalt-probe: хуткасці, дэкад і рэкамендаваныя значэнні для гэтай машыны і мадэлі. Нічога не захоўваецца.",
     "Hardware only": "Толькі залатіца",
     "basalt-bench --hardware: CPU, RAM read speed, PCIe and copy speed per GPU. The engine is not started.": "basalt-bench --hardware: CPU, хуткасць чытання АЗП, PCIe і хуткасць капіявання па GPU. Рухавік не запускаецца.",
-    "File sections": "Секцыі файла",
     "Reading pack metadata…": "Чытаем метаданыя пака…",
     "No readable pack metadata (not a .basalt v2 file?)": "Метаданыя пака не прачытаныя (файл не ў фармаце .basalt v2?)",
     "Hardware": "Абсталяванне",
@@ -322,6 +320,11 @@
     "Version": "Версія",
     "Version {version} is lower than the installed {current}. After installing it, automatic engine update checks will be disabled (otherwise the app will immediately offer to update back to {latest}). Install anyway?": "Версія {version} ніжэйшая за ўсталяваную {current}. Пасля ўсталявання аўтаматычную праверку абнаўленняў рухавіка будзе выключана (інакш праграма адразу прапануе абнавіцца да {latest}). Усталяваць?",
     "installed": "усталявана",
-    "pre-release": "прэрэліз"
+    "pre-release": "прэрэліз",
+    "Sections": "Секцыі",
+    "Click to open the folder": "Націсніце, каб адкрыць папку",
+    "Not enough free space on the volume \"{dir}\": {needed} required, only {free} free.": "Недастаткова свабоднага месца на таме \"{dir}\": патрабуецца {needed}, свабодна толькі {free}.",
+    "Low Disk Space": "Мала месца на дыску",
+    "After this download only {free} of {total} ({pct}%) will remain free on \"{dir}\".\nDownload anyway?": "Пасля гэтай загрузкі на таме \"{dir}\" застанецца толькі {free} з {total} ({pct}%).\nУсё роўна загрузіць?"
   }
 }

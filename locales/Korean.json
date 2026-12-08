@@ -120,7 +120,6 @@
     "Modified": "수정됨",
     "Engine limits: {type} model, context up to {ctx} tokens, up to {gpus} GPU(s), inputs: {inputs}.": "엔진 제한: {type} 모델, 컨텍스트 최대 {ctx} 토큰, GPU 최대 {gpus}개, 입력: {inputs}.",
     "Overview": "개요",
-    "File & Sections": "파일 및 섹션",
     "Pack Metadata": "팩 메타데이터",
     "MoE": "MoE",
     "dense": "dense",
@@ -197,7 +196,6 @@
     "basalt-probe: rates, decode speeds and recommended values for this machine and model. Nothing is saved.": "basalt-probe: 이 머신과 모델의 속도, 디코드 속도, 권장 값. 아무것도 저장되지 않습니다.",
     "Hardware only": "하드웨어만",
     "basalt-bench --hardware: CPU, RAM read speed, PCIe and copy speed per GPU. The engine is not started.": "basalt-bench --hardware: CPU, RAM 읽기 속도, GPU별 PCIe 및 복사 속도. 엔진을 시작하지 않습니다.",
-    "File sections": "파일 섹션",
     "Reading pack metadata…": "팩 메타데이터 읽는 중…",
     "No readable pack metadata (not a .basalt v2 file?)": "팩 메타데이터를 읽을 수 없음 (.basalt v2 파일이 아님?)",
     "Hardware": "하드웨어",
@@ -322,6 +320,11 @@
     "Version": "버전",
     "Version {version} is lower than the installed {current}. After installing it, automatic engine update checks will be disabled (otherwise the app will immediately offer to update back to {latest}). Install anyway?": "버전 {version}이(가) 설치된 {current}보다 낮습니다. 설치하면 엔진 업데이트 자동 검사가 비활성화됩니다(그렇지 않으면 앱이 즉시 {latest}로의 업데이트를 제안합니다). 그래도 설치할까요?",
     "installed": "설치됨",
-    "pre-release": "프리릴리스"
+    "pre-release": "프리릴리스",
+    "Sections": "섹션",
+    "Click to open the folder": "클릭하여 폴더 열기",
+    "Not enough free space on the volume \"{dir}\": {needed} required, only {free} free.": "\"{dir}\" 볼륨에 여유 공간이 부족합니다: {needed} 필요, 여유 공간 {free}뿐.",
+    "Low Disk Space": "디스크 공간 부족",
+    "After this download only {free} of {total} ({pct}%) will remain free on \"{dir}\".\nDownload anyway?": "이 다운로드 후 \"{dir}\"에 {total} 중 {free}({pct}%)만 남습니다.\n그래도 다운로드하시겠습니까?"
   }
 }
