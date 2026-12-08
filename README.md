@@ -25,8 +25,11 @@ executable). No daemon, no web server of its own.
   (`kv`, `max-context`, `gpu`, `gpu-mode`, `vision`, `vram-reserve-mib`) are suggested from the GGUF
   pack's architecture and the detected GPUs/VRAM. A model already loaded into the engine is shown by
   row colour; you can load/unload it from the same window.
-- **Engine updates.** Resolves the newest GitHub release (architecture-matched), replaces the install
-  directory (keeping `config`), and restarts the service. Optional background update checks.
+- **Engine version.** Pick any release from the repository («Движок (0.7.1)…» shows the installed
+  version): install, reinstall, or downgrade to an older release (architecture-matched archive). The
+  install directory is replaced (keeping `config`), the service is restarted. Downgrading turns off
+  the automatic background update checks (the app would otherwise offer to go back to the newest
+  version); they turn back on when you install a recent version again.
 - **Logs & monitor.** The first engine log view is the engine's own in-memory log (`/api/logs`), with
   the API key taken from the launch command/unit; `journalctl` and the command stdout log are used as
   fallbacks. The web monitor opens in an embedded QtWebEngine view (with an install hint when

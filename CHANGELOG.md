@@ -6,6 +6,15 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [1.3.0] — 2026-12-08
 
+### Added
+- **Engine version selection.** The tray item «Update Engine» became **«Движок (0.7.1)…»** — it shows
+  the installed version and opens a dialog listing **all** releases from the repository (version,
+  date, and whether each is the installed one, newer, or older; releases without an archive for this
+  platform are shown but not selectable). Any version can be installed — including a **downgrade**.
+  Installing an older version warns and then turns off the automatic update checks (otherwise the app
+  would immediately offer to go back to the newest version); installing a version at least as new as
+  the latest release turns them back on. Checks can always be re-enabled manually in Settings.
+
 ### Changed
 - **Window defaults target HD screens (1366×768):** monitor 980×640, models 940×580, log 760×460
   (the monitor window used to be taller than a whole HD screen). Restored window sizes are now

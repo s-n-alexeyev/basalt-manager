@@ -2246,6 +2246,185 @@ class EngineUpdateCheckWorker(QObject):
             self.done.emit(False, "", "", "", str(exc))
 
 
+def _github_owner_repo(repo_url: str) -> tuple[str, str]:
+    gh_repo = re.match(r"^https?://github\.com/([^/]+)/([^/#?]+?)(?:\.git)?/?$", repo_url.strip())
+    if not gh_repo:
+        raise ValueError("invalid github repository url")
+    return gh_repo.group(1), gh_repo.group(2)
+
+
+def parse_engine_releases(data: list) -> list[dict]:
+    """JSON ответа /releases → нормализованный список {tag,url,date,prerelease} по версии убыванию.
+    Черновики пропускаются, дубликаты тегов — первый выигрывает; url пуст, если архива под
+    архитектуру хоста нет (такую версию нельзя установить)."""
+    out: list[dict] = []
+    seen: set[str] = set()
+    for rel in data or []:
+        if not isinstance(rel, dict) or rel.get("draft"):
+            continue
+        tag = str(rel.get("tag_name") or rel.get("name") or "").strip()
+        if not tag or tag.lower() in seen:
+            continue
+        seen.add(tag.lower())
+        out.append(
+            {
+                "tag": tag,
+                "url": _select_arch_asset(rel.get("assets") or []) or "",
+                "date": str(rel.get("published_at") or rel.get("created_at") or "")[:10],
+                "prerelease": bool(rel.get("prerelease")),
+            }
+        )
+    out.sort(key=lambda r: (_parse_version_tuple(r["tag"]), r["date"]), reverse=True)
+    return out
+
+
+def fetch_all_engine_releases(repo_url: str = ENGINE_REPO_URL) -> list[dict]:
+    owner, repo = _github_owner_repo(repo_url)
+    api_url = f"https://api.github.com/repos/{owner}/{repo}/releases?per_page=100"
+    req = urllib.request.Request(api_url, headers={"User-Agent": "basalt-manager"})
+    with urllib.request.urlopen(req, timeout=10) as resp:
+        data = json.loads(resp.read().decode("utf-8", errors="replace"))
+    return parse_engine_releases(data if isinstance(data, list) else [])
+
+
+class EngineReleasesWorker(QObject):
+    """Фоновый запрос ВСЕХ релизов движка + локальной версии (сеть — вне UI-потока)."""
+
+    done = pyqtSignal(bool, list, str, str)  # ok, releases, local, err
+
+    def __init__(self, service: str, sudo_fn, known_local: str = ""):
+        super().__init__()
+        self.service = service
+        self.sudo_fn = sudo_fn
+        self.known_local = known_local
+
+    def run(self):
+        try:
+            releases = fetch_all_engine_releases()
+            local = self.known_local or _detect_local_engine_version(self.service, self.sudo_fn)
+            self.done.emit(True, releases, local or "", "")
+        except Exception as exc:
+            self.done.emit(False, [], self.known_local or "", str(exc))
+
+
+class EngineLocalVersionWorker(QObject):
+    """Разовое чтение локальной версии движка (файл VERSION может принадлежать root — sudo noninteractive)."""
+
+    done = pyqtSignal(str)
+
+    def __init__(self, service: str, sudo_fn):
+        super().__init__()
+        self.service = service
+        self.sudo_fn = sudo_fn
+
+    def run(self):
+        ver = ""
+        try:
+            ver = _detect_local_engine_version(self.service, self.sudo_fn)
+        except Exception:
+            pass
+        self.done.emit(ver or "")
+
+
+class EngineVersionDialog(QDialog):
+    """Выбор версии движка из релизов GitHub: установить любую — и понижение тоже."""
+
+    def __init__(self, current: str, releases: list[dict], icon: QIcon, parent=None):
+        super().__init__(parent)
+        self.current = str(current or "").strip()
+        self.releases = releases
+        self.picked: dict | None = None
+        self.setWindowTitle(tr("Engine Version"))
+        if not icon.isNull():
+            self.setWindowIcon(icon)
+        self.resize(560, 420)
+
+        layout = QVBoxLayout(self)
+        head = QLabel(tr("Current version: {version}").format(version=self.current or "unknown"), self)
+        bold = head.font()
+        bold.setBold(True)
+        head.setFont(bold)
+        layout.addWidget(head)
+
+        self.table = QTableWidget(len(releases), 3, self)
+        self.table.setHorizontalHeaderLabels([tr("Version"), tr("Date"), tr("Status")])
+        self.table.verticalHeader().setVisible(False)
+        self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        header = self.table.horizontalHeader()
+        header.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
+        header.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
+        header.setStretchLastSection(True)
+        first_selectable = -1
+        for row, rel in enumerate(releases):
+            installed = self.is_installed(rel["tag"])
+            if installed:
+                status = tr("installed")
+            elif _is_newer_version(rel["tag"], self.current):
+                status = tr("newer")
+            else:
+                status = tr("older")
+            if rel.get("prerelease"):
+                status += " · " + tr("pre-release")
+            for col, text in enumerate((rel["tag"], rel["date"], status)):
+                item = QTableWidgetItem(text)
+                if not rel["url"]:
+                    item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsSelectable & ~Qt.ItemFlag.ItemIsEnabled)
+                    item.setToolTip(tr("No archive for this platform"))
+                if installed:
+                    bold_item = item.font()
+                    bold_item.setBold(True)
+                    item.setFont(bold_item)
+                self.table.setItem(row, col, item)
+            if first_selectable < 0 and rel["url"]:
+                first_selectable = row
+        self.table.itemSelectionChanged.connect(self._sync_button)
+        layout.addWidget(self.table, 1)
+
+        btns = QHBoxLayout()
+        btns.addStretch()
+        self.install_btn = QPushButton(tr("Install"), self)
+        self.install_btn.clicked.connect(self._on_install)
+        self.cancel_btn = QPushButton(tr("Cancel"), self)
+        self.cancel_btn.clicked.connect(self.reject)
+        btns.addWidget(self.install_btn)
+        btns.addWidget(self.cancel_btn)
+        layout.addLayout(btns)
+
+        if first_selectable >= 0:
+            self.table.selectRow(first_selectable)
+        self._sync_button()
+
+    def is_installed(self, tag: str) -> bool:
+        return bool(self.current) and not _is_newer_version(self.current, tag) and not _is_newer_version(tag, self.current)
+
+    def _selected(self) -> dict | None:
+        rows = self.table.selectionModel().selectedRows()
+        if not rows:
+            return None
+        return self.releases[rows[0].row()]
+
+    def _sync_button(self):
+        rel = self._selected()
+        if rel is None:
+            self.install_btn.setEnabled(False)
+            self.install_btn.setText(tr("Install"))
+            return
+        self.install_btn.setEnabled(bool(rel["url"]))
+        if self.is_installed(rel["tag"]):
+            self.install_btn.setText(tr("Reinstall {version}").format(version=rel["tag"]))
+        else:
+            self.install_btn.setText(tr("Install {version}").format(version=rel["tag"]))
+
+    def _on_install(self):
+        rel = self._selected()
+        if rel is None or not rel["url"]:
+            return
+        self.picked = rel
+        self.accept()
+
+
 class AboutDialog(QDialog):
     def __init__(
         self,
@@ -5817,10 +5996,7 @@ def _verify_elf_matches_host(bin_path: Path) -> None:
 
 
 def _fetch_remote_engine_info(repo_url: str = ENGINE_REPO_URL) -> tuple[str, str | None]:
-    gh_repo = re.match(r"^https?://github\.com/([^/]+)/([^/#?]+?)(?:\.git)?/?$", repo_url.strip())
-    if not gh_repo:
-        raise ValueError("invalid github repository url")
-    owner, repo = gh_repo.group(1), gh_repo.group(2)
+    owner, repo = _github_owner_repo(repo_url)
     api_url = f"https://api.github.com/repos/{owner}/{repo}/releases/latest"
     req = urllib.request.Request(api_url, headers={"User-Agent": "basalt-manager"})
     try:
@@ -7552,6 +7728,13 @@ class ServiceTrayController:
         self._partial_prompted_for: "ModelsManagerDialog | None" = None
         self.about_window: AboutDialog | None = None
         self.settings_window: SettingsDialog | None = None
+        self._engine_ver_window: EngineVersionDialog | None = None
+        # Кэш локальной версии движка для пункта меню «Движок (X)…»: читается фоном, не в тиках.
+        self._engine_ver = ""
+        self._engine_releases_thread: QThread | None = None
+        self._engine_releases_worker: EngineReleasesWorker | None = None
+        self._local_ver_thread: QThread | None = None
+        self._local_ver_worker: EngineLocalVersionWorker | None = None
 
         self._cmd_proc: subprocess.Popen | None = None
         self._cmd_group_id: int | None = None
@@ -7602,8 +7785,8 @@ class ServiceTrayController:
         self.models_action.triggered.connect(self.open_models_manager)
         self.menu.addAction(self.models_action)
 
-        self.update_action = QAction(tr("Update Engine"), self.menu)
-        self.update_action.triggered.connect(self.update_engine)
+        self.update_action = QAction(self._engine_menu_text(), self.menu)
+        self.update_action.triggered.connect(self.open_engine_versions)
         self.menu.addAction(self.update_action)
 
         self.settings_action = QAction(tr("Settings"), self.menu)
@@ -7671,6 +7854,7 @@ class ServiceTrayController:
         self._apply_update_timer()
         if bool(self.cfg.get("check_updates_on_start", True)):
             QTimer.singleShot(4000, self._run_update_check)
+        QTimer.singleShot(1200, self._warm_engine_version)  # версия движка для пункта меню — фоном
 
     def _current_tray_icon(self) -> QIcon:
         if self._transfers:
@@ -8481,7 +8665,7 @@ class ServiceTrayController:
         self.models_action.setIcon(self.ic_models if show_icons else QIcon())
         self.models_action.setText(tr("Models Manager"))
         self.update_action.setIcon(self.ic_update if show_icons else QIcon())
-        self.update_action.setText(tr("Update Engine"))
+        self.update_action.setText(self._engine_menu_text())
         self.settings_action.setIcon(self.ic_settings if show_icons else QIcon())
         self.settings_action.setText(tr("Settings"))
         self.about_action.setIcon(self.ic_about if show_icons else QIcon())
@@ -8667,6 +8851,9 @@ class ServiceTrayController:
     def _on_update_check_done(self, ok: bool, local: str, remote: str, url: str, err: str):
         self._update_check_thread = None
         self._update_check_worker = None
+        if ok and local and local != self._engine_ver:
+            self._engine_ver = local  # заодно обновляем кэш версии для пункта меню
+            self.update_action.setText(self._engine_menu_text())
         if not ok or not _is_newer_version(remote, local):
             return  # автопроверки (старт/период) молчат при ошибках и актуальной версии
         if remote == self._update_prompted_version:
@@ -8695,59 +8882,162 @@ class ServiceTrayController:
             self._update_check_pending = False
             QTimer.singleShot(1500, self._run_update_check)
 
-    def update_engine(self):
-        local_ver = _detect_local_engine_version(self.service, self._run_sudo)
-        try:
-            remote_ver, download_url = _fetch_remote_engine_info(ENGINE_REPO_URL)
-        except Exception as exc:
+    def _engine_menu_text(self) -> str:
+        if self._engine_ver:
+            return tr("Engine ({version})…").format(version=self._engine_ver)
+        return tr("Engine…")
+
+    def _run_threaded(self, thread: QThread, worker) -> QThread:
+        worker.moveToThread(thread)
+        thread.started.connect(worker.run)
+        thread.finished.connect(worker.deleteLater)
+        thread.finished.connect(thread.deleteLater)
+        thread.start()
+        return thread
+
+    def _warm_engine_version(self):
+        """Фоновое чтение локальной версии движка — только неинтерактивный sudo, без всплывающих паролей."""
+        if self._local_ver_thread is not None:
+            return
+        thread = QThread(self.app)
+        worker = EngineLocalVersionWorker(self.service, self._sudo_noninteractive)
+        worker.done.connect(self._on_local_engine_ver)
+        self._run_threaded(thread, worker)
+        self._local_ver_thread = thread
+        self._local_ver_worker = worker
+
+    def _on_local_engine_ver(self, ver: str):
+        self._local_ver_thread = None
+        self._local_ver_worker = None
+        if ver and ver != self._engine_ver:
+            self._engine_ver = ver
+            self.update_action.setText(self._engine_menu_text())
+
+    def open_engine_versions(self):
+        # «Движок (X)…»: список релизов тянется фоном; окно открывается, когда данные пришли.
+        if self._engine_releases_thread is not None:
+            return
+        thread = QThread(self.app)
+        worker = EngineReleasesWorker(self.service, self._sudo_noninteractive, self._engine_ver)
+        worker.done.connect(self._on_engine_releases)
+        self._run_threaded(thread, worker)
+        self._engine_releases_thread = thread
+        self._engine_releases_worker = worker
+
+    def _on_engine_releases(self, ok: bool, releases: list, local: str, err: str):
+        self._engine_releases_thread = None
+        self._engine_releases_worker = None
+        if not ok:
             self.notify(
                 self.service,
-                tr("Failed to check engine version: {err}").format(err=str(exc)),
+                tr("Failed to load engine releases: {err}").format(err=err or "error"),
                 QSystemTrayIcon.MessageIcon.Critical,
             )
             return
-
-        if _is_newer_version(remote_ver, local_ver):
-            prompt = tr("New engine version available: {remote} (current: {local}). Update now?").format(
-                remote=remote_ver,
-                local=local_ver or "unknown",
-            )
-        else:
-            ver_label = local_ver or remote_ver or "unknown"
-            prompt = tr("Version {version} is already installed. Reinstall anyway?").format(version=ver_label)
-
-        if not ask_question(self, tr("Update Engine"), prompt):
+        if local and local != self._engine_ver:
+            self._engine_ver = local
+            self.update_action.setText(self._engine_menu_text())
+        if not releases:
+            self.notify(self.service, tr("No engine releases found in the repository."))
             return
+        dlg = EngineVersionDialog(self._engine_ver, releases, self._current_tray_icon())
+        self._engine_ver_window = dlg
+        try:
+            accepted = dlg.exec() == QDialog.DialogCode.Accepted
+        finally:
+            self._engine_ver_window = None
+        if not accepted or not dlg.picked:
+            return
+        rel = dlg.picked
+        latest = str(releases[0].get("tag") or "") if releases else ""
+        self._install_engine_version(str(rel.get("tag") or ""), str(rel.get("url") or ""), self._engine_ver, latest)
 
-        self._perform_engine_update(remote_ver, download_url)
+    def _engine_checks_disabled(self) -> bool:
+        return not bool(self.cfg.get("check_updates_on_start", True)) or self._update_check_interval_h() <= 0
 
-    def _perform_engine_update(self, remote_ver: str, download_url: str):
+    def _set_engine_update_checks(self, enabled: bool):
+        if enabled:
+            self.cfg["check_updates_on_start"] = True
+            if self._update_check_interval_h() <= 0:
+                self.cfg["update_check_interval_h"] = 24
+        else:
+            self.cfg["check_updates_on_start"] = False
+            self.cfg["update_check_interval_h"] = 0
+        save_config(self.cfg)
+        self._apply_update_timer()
+
+    def _install_engine_version(self, tag: str, url: str, local: str, latest: str):
+        if not tag or not url:
+            return
+        downgrade = bool(local) and _is_newer_version(local, tag)
+        title = tr("Engine Version")
+        if downgrade:
+            if not ask_question(
+                self,
+                title,
+                tr(
+                    "Version {version} is lower than the installed {current}. After installing it, "
+                    "automatic engine update checks will be disabled (otherwise the app will immediately "
+                    "offer to update back to {latest}). Install anyway?"
+                ).format(version=tag, current=local, latest=latest or tag),
+            ):
+                return
+        elif local and not _is_newer_version(tag, local):
+            if not ask_question(self, title, tr("Version {version} is already installed. Reinstall anyway?").format(version=tag)):
+                return
+        else:
+            if not ask_question(
+                self,
+                title,
+                tr("Install engine version {version}? The currently installed version is {current}.").format(
+                    version=tag, current=local or "unknown"
+                ),
+            ):
+                return
+        checks_were_off = self._engine_checks_disabled()
+        if not self._perform_engine_update(tag, url):
+            return
+        self._engine_ver = tag
+        self.update_action.setText(self._engine_menu_text())
+        if downgrade:
+            self._set_engine_update_checks(False)
+            self.notify(
+                self.service,
+                tr("Automatic engine update checks were disabled after downgrading. Turn them back on in Settings when needed."),
+            )
+        elif checks_were_off and latest and not _is_newer_version(latest, tag):
+            self._set_engine_update_checks(True)
+            self.notify(self.service, tr("Engine is now at {version}; automatic update checks were turned back on.").format(version=tag))
+        self.refresh_status()
+
+    def _perform_engine_update(self, remote_ver: str, download_url: str) -> bool:
         # Установка движка почти всегда требует root — спрашиваем пароль до начала работы.
         self.ensure_sudo_password(force=True)
         try:
             if not download_url:
                 raise RuntimeError("No download URL found in release/repository")
             _download_and_apply_engine(download_url, remote_ver, self.service, self._run_sudo)
-            self.notify(self.service, tr("Engine updated to {version}").format(version=remote_ver))
+            self.notify(self.service, tr("Engine version {version} installed.").format(version=remote_ver))
             self.refresh_status()
         except Exception as exc:
             self.notify(
                 self.service,
-                tr("Engine update failed: {err}").format(err=str(exc)),
+                tr("Failed to install engine version {version}: {err}").format(version=remote_ver, err=str(exc)),
                 QSystemTrayIcon.MessageIcon.Critical,
             )
-            return
+            return False
 
-        # Движок обновлён и (в daemon-режиме) перезапущен юнитом — предлагаем обновить и приложение.
+        # Движок установлен и (в daemon-режиме) перезапущен юнитом — предлагаем обновить и приложение.
         if self.transfer_busy():
             self.notify(self.service, tr("Engine updated. Restart the app after the download finishes."))
-            return
+            return True
         if ask_question(
             self,
-            tr("Update Engine"),
-            tr("Engine updated to {version}. Restart the app?").format(version=remote_ver),
+            tr("Engine Version"),
+            tr("Engine version {version} installed. Restart the app?").format(version=remote_ver),
         ):
             self._restart_application()
+        return True
 
     def _restart_application(self):
         """Перезапуск приложения ПОСЛЕ обновления движка: новый процесс + выход без остановки бэкенда."""
