@@ -277,7 +277,7 @@ _BENCH_PRESET_EN = {
     "hardware": ("Hardware only", "basalt-bench --hardware: CPU, RAM read speed, PCIe and copy speed per GPU. The engine is not started."),
 }
 
-_LANGS: dict[str, dict] = {}   # code -> {name, english_name, dir, order, strings:{English: перевод}}
+_LANGS: dict[str, dict] = {}   # code -> {name, strings:{English: перевод}}
 _CURRENT: dict[str, str] = {}  # активный язык: English -> перевод (пусто = английский)
 
 
@@ -308,6 +308,17 @@ def _locale_dirs(cfg: dict | None) -> list[Path]:
     return out
 
 
+def builtin_locales_dir() -> Path | None:
+    """Каталог, откуда берутся переводы, когда locales_dir не задан: ./locales рядом с программой
+    (или рядом с распакованным onefile). None, если каталога нет (тогда переводов нет вовсе)."""
+    if getattr(sys, "frozen", False):
+        mp = getattr(sys, "_MEIPASS", None)
+        d = Path(mp) / "locales" if mp else _program_dir() / "locales"
+    else:
+        d = _program_dir() / "locales"
+    return d if d.is_dir() else None
+
+
 def load_languages(cfg: dict | None = None) -> int:
     """Прочитать каталог языков: встроенный ./locales как база, поверх — locales_dir и $BASALT_LOCALES
     (по ключам; новый code = новый язык). Английский добавляется всегда (identity).
@@ -335,23 +346,20 @@ def load_languages(cfg: dict | None = None) -> int:
             merged_strings.update({str(k): str(v) for k, v in strings.items()})
             langs[code] = {
                 "name": str(data.get("name") or base.get("name") or code),
-                "english_name": str(data.get("english_name") or base.get("english_name") or code),
-                "dir": str(data.get("dir") or base.get("dir") or "ltr").lower(),
-                "order": int(data.get("order", base.get("order", 99))),
                 "strings": merged_strings,
             }
     en_strings = langs.get(_BASE_LANG, {}).get("strings", {})
     langs.setdefault(
         _BASE_LANG,
-        {"name": "English", "english_name": "English", "dir": "ltr", "order": 0, "strings": en_strings},
+        {"name": "English", "strings": en_strings},
     )
     _LANGS = langs
     return len(langs) - 1
 
 
 def available_languages() -> list[tuple[str, str]]:
-    """Список (code, native_name) для комбо, по order→code. English включён всегда."""
-    items = sorted(_LANGS.items(), key=lambda kv: (int(kv[1].get("order", 99)), kv[0]))
+    """Список (code, native_name) для комбо, отсортирован по code. English включён всегда."""
+    items = sorted(_LANGS.items(), key=lambda kv: kv[0])
     return [(code, str(meta.get("name") or code)) for code, meta in items]
 
 
@@ -5450,7 +5458,13 @@ class SettingsDialog(QDialog):
         # Каталог переводов: пусто = только встроенные переводы. Если задан — файлы *.json из него
         # накладываются поверх встроенных по ключам (патчить язык можно без пересборки).
         self.locales_dir_edit = QLineEdit(str(cfg.get("locales_dir") or ""), self)
-        self.locales_dir_edit.setPlaceholderText(tr("Empty = built-in translations only"))
+        _bl = builtin_locales_dir()
+        if getattr(sys, "frozen", False):
+            self.locales_dir_edit.setPlaceholderText(tr("Built into the executable"))
+        elif _bl is not None:
+            self.locales_dir_edit.setPlaceholderText(str(_bl))
+        else:
+            self.locales_dir_edit.setPlaceholderText(tr("Empty = built-in translations only"))
         self.locales_dir_edit.setToolTip(tr("If set, <lang>.json files from this folder override built-in translations key by key (edit a language without rebuilding); invalid files are ignored. Env BASALT_LOCALES takes priority."))
         locales_row = QHBoxLayout()
         locales_row.addWidget(self.locales_dir_edit)

@@ -1,9 +1,6 @@
 {
   "code": "pl",
   "name": "Polski",
-  "english_name": "Polish",
-  "dir": "ltr",
-  "order": 14,
   "strings": {
     "Authentication": "Uwierzytelnianie",
     "Enter root password:": "Podaj hasło root:",
@@ -327,6 +324,7 @@
     "Licensed under <a href=\"{license_url}\">{license_name}</a>. <br>Source code: <a href=\"{repo_url}\">{repo_url}</a>.": "Licencja <a href=\"{license_url}\">{license_name}</a>. <br>Kod źródłowy: <a href=\"{repo_url}\">{repo_url}</a>.",
     "Author: {author} (<a href=\"mailto:{email}\">{email}</a>) · <a href=\"{docs_url}\">Documentation</a>": "Autor: {author} (<a href=\"mailto:{email}\">{email}</a>) · <a href=\"{docs_url}\">Dokumentacja</a>",
     "Copy Email": "Kopiuj e-mail",
-    "Copied to clipboard: {text}": "Skopiowano do schowka: {text}"
+    "Copied to clipboard: {text}": "Skopiowano do schowka: {text}",
+    "Built into the executable": "Wbudowane w plik wykonywalny"
   }
 }

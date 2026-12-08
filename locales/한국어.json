@@ -1,9 +1,6 @@
 {
   "code": "ko",
   "name": "한국어",
-  "english_name": "Korean",
-  "dir": "ltr",
-  "order": 19,
   "strings": {
     "Authentication": "인증",
     "Enter root password:": "root 비밀번호를 입력하세요:",
@@ -327,6 +324,7 @@
     "Licensed under <a href=\"{license_url}\">{license_name}</a>. <br>Source code: <a href=\"{repo_url}\">{repo_url}</a>.": "<a href=\"{license_url}\">{license_name}</a> 라이선스로 배포됩니다. <br>소스 코드: <a href=\"{repo_url}\">{repo_url}</a>",
     "Author: {author} (<a href=\"mailto:{email}\">{email}</a>) · <a href=\"{docs_url}\">Documentation</a>": "작성자: {author} (<a href=\"mailto:{email}\">{email}</a>) · <a href=\"{docs_url}\">문서</a>",
     "Copy Email": "이메일 복사",
-    "Copied to clipboard: {text}": "클립보드에 복사됨: {text}"
+    "Copied to clipboard: {text}": "클립보드에 복사됨: {text}",
+    "Built into the executable": "실행 파일에 내장됨"
   }
 }

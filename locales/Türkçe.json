@@ -1,9 +1,6 @@
 {
   "code": "tr",
   "name": "Türkçe",
-  "english_name": "Turkish",
-  "dir": "ltr",
-  "order": 16,
   "strings": {
     "Authentication": "Kimlik Doğrulama",
     "Enter root password:": "Root parolasını girin:",
@@ -327,6 +324,7 @@
     "Licensed under <a href=\"{license_url}\">{license_name}</a>. <br>Source code: <a href=\"{repo_url}\">{repo_url}</a>.": "<a href=\"{license_url}\">{license_name}</a> lisansı altında. <br>Kaynak kodu: <a href=\"{repo_url}\">{repo_url}</a>.",
     "Author: {author} (<a href=\"mailto:{email}\">{email}</a>) · <a href=\"{docs_url}\">Documentation</a>": "Yazar: {author} (<a href=\"mailto:{email}\">{email}</a>) · <a href=\"{docs_url}\">Belgeler</a>",
     "Copy Email": "E-postayı kopyala",
-    "Copied to clipboard: {text}": "Panoya kopyalandı: {text}"
+    "Copied to clipboard: {text}": "Panoya kopyalandı: {text}",
+    "Built into the executable": "Yürütülebilir dosyaya gömülü"
   }
 }

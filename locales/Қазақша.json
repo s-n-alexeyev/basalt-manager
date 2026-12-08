@@ -1,9 +1,6 @@
 {
   "code": "kk",
   "name": "Қазақша",
-  "english_name": "Kazakh",
-  "dir": "ltr",
-  "order": 3,
   "strings": {
     "Authentication": "Аутентификация",
     "Enter root password:": "Root құпия сөзін енгізіңіз:",
@@ -327,6 +324,7 @@
     "Licensed under <a href=\"{license_url}\">{license_name}</a>. <br>Source code: <a href=\"{repo_url}\">{repo_url}</a>.": "<a href=\"{license_url}\">{license_name}</a> лицензиясы бойынша таратылады. <br>Бастапқы код: <a href=\"{repo_url}\">{repo_url}</a>.",
     "Author: {author} (<a href=\"mailto:{email}\">{email}</a>) · <a href=\"{docs_url}\">Documentation</a>": "Авторы: {author} (<a href=\"mailto:{email}\">{email}</a>) · <a href=\"{docs_url}\">Құжаттама</a>",
     "Copy Email": "E-mail көшіру",
-    "Copied to clipboard: {text}": "Алмасу буферіне көшірілді: {text}"
+    "Copied to clipboard: {text}": "Алмасу буферіне көшірілді: {text}",
+    "Built into the executable": "Орындалатын файлға орнатылған"
   }
 }

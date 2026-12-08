@@ -1,9 +1,6 @@
 {
   "code": "uk",
   "name": "Українська",
-  "english_name": "Ukrainian",
-  "dir": "ltr",
-  "order": 2,
   "strings": {
     "Authentication": "Авторизація",
     "Enter root password:": "Введіть пароль root:",
@@ -327,6 +324,7 @@
     "Licensed under <a href=\"{license_url}\">{license_name}</a>. <br>Source code: <a href=\"{repo_url}\">{repo_url}</a>.": "Ліцензія <a href=\"{license_url}\">{license_name}</a>. <br>Вихідний код: <a href=\"{repo_url}\">{repo_url}</a>.",
     "Author: {author} (<a href=\"mailto:{email}\">{email}</a>) · <a href=\"{docs_url}\">Documentation</a>": "Автор: {author} (<a href=\"mailto:{email}\">{email}</a>) · <a href=\"{docs_url}\">Документація</a>",
     "Copy Email": "Копіювати e-mail",
-    "Copied to clipboard: {text}": "Скопійовано до буфера обміну: {text}"
+    "Copied to clipboard: {text}": "Скопійовано до буфера обміну: {text}",
+    "Built into the executable": "Вбудовано у виконуваний файл"
   }
 }

@@ -1,9 +1,6 @@
 {
   "code": "zh",
   "name": "中文",
-  "english_name": "Chinese",
-  "dir": "ltr",
-  "order": 17,
   "strings": {
     "Authentication": "身份验证",
     "Enter root password:": "输入 root 密码：",
@@ -327,6 +324,7 @@
     "Licensed under <a href=\"{license_url}\">{license_name}</a>. <br>Source code: <a href=\"{repo_url}\">{repo_url}</a>.": "基于 <a href=\"{license_url}\">{license_name}</a> 许可。<br>源代码：<a href=\"{repo_url}\">{repo_url}</a>。",
     "Author: {author} (<a href=\"mailto:{email}\">{email}</a>) · <a href=\"{docs_url}\">Documentation</a>": "作者：{author}（<a href=\"mailto:{email}\">{email}</a>） · <a href=\"{docs_url}\">文档</a>",
     "Copy Email": "复制邮箱",
-    "Copied to clipboard: {text}": "已复制到剪贴板：{text}"
+    "Copied to clipboard: {text}": "已复制到剪贴板：{text}",
+    "Built into the executable": "已内置于可执行文件"
   }
 }

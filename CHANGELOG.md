@@ -11,9 +11,12 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   The app now uses a gettext-style model where the **English text written at each call site is the
   lookup key**: `tr("Settings")` returns the current language's translation, or the English literal
   itself when no translation exists. The app therefore always works, even with no catalog at all.
-- **One self-describing file per language** in `locales/<code>.json` (`code`, `name`,
-  `english_name`, `dir`, `order`, and a `strings` map of *English → translation*). Adding or fixing
-  a language is now just editing a JSON file — no code change, no rebuild.
+- **One self-describing file per language** in `locales/` — a readable file name (e.g. `Русский.json`)
+  containing `{code, name, strings}`: `code` is the language's ISO 639-1 tag (the machine identity and
+  how *Auto-detect* matches the system language), `name` the picker label, and `strings` a map of
+  *English → translation*. The file name is purely for humans; the app keys languages by `code`. Adding
+  or fixing a language is now just editing a JSON file — no code change, no rebuild. Languages are
+  listed alphabetically by `code`, with *Auto-detect* always first.
 - **The interface language applies live.** Picking a language in Settings re-translates the tray
   menu, tooltip and status line, and the Settings dialog immediately; other open windows pick up the
   new language when reopened.
