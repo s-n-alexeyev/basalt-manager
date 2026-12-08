@@ -10,8 +10,9 @@
 3) Паритет плейсхолдеров: перевод не должен использовать полей ({name}), которых нет в
    английском-ключе (лишнее = KeyError в .format → PyQt абортит процесс). Меньше полей — предупреждение.
 4) Дубликаты ключей в JSON (схлопываются молча — теряется перевод).
-5) Покрытие: сколько английских строк приложения (литералы tr("…")) переведено на каждый язык.
-   Плюс печатает список кодов — шпаргалка для переводчика.
+5) Покрытие: все ключи, которые приложение запрашивает у каталога (литералы tr("…"), подписи
+   add_row("…"), values динамических словарей _NET_ERR_EN/_BENCH_ERR_EN/_BENCH_PRESET_EN) — должны
+   быть переведены на каждый язык (промах = ошибка). Плюс печатает список кодов — шпаргалка переводчику.
 
 Запуск: python3 tools/check_locales.py    (код возврата 0 — чисто)
 """
@@ -35,18 +36,35 @@ def ph(text: str) -> set[str]:
     return set(PLACEHOLDER.findall(text or ""))
 
 
-def app_english_literals() -> set[str]:
-    """Все английские литералы, переданные в tr(...) из первого аргумента (статические)."""
+def app_required_keys() -> set[str]:
+    """Все ключи, которые приложение может запросить у каталога:
+    - литералы tr("...");
+    - литералы подписей add_row("...") (SettingsDialog; tr вызывается уже переменной);
+    - values динамических словарей _NET_ERR_EN/_BENCH_ERR_EN/_BENCH_PRESET_EN
+      (их ключи — коды, в каталог уходит английский текст из value)."""
     tree = ast.parse(SRC.read_text(encoding="utf-8"))
     out: set[str] = set()
     for node in ast.walk(tree):
         if isinstance(node, ast.Call):
             fn = node.func
             name = fn.id if isinstance(fn, ast.Name) else getattr(fn, "attr", None)
-            if name == "tr" and node.args and isinstance(node.args[0], ast.Constant):
+            if name in ("tr", "add_row") and node.args and isinstance(node.args[0], ast.Constant):
                 v = node.args[0].value
-                if isinstance(v, str):
+                if isinstance(v, str) and v:
                     out.add(v)
+        if isinstance(node, ast.Assign) and node.targets and isinstance(node.targets[0], ast.Name):
+            tid = node.targets[0].id
+            if tid in ("_NET_ERR_EN", "_BENCH_ERR_EN"):
+                try:
+                    out.update(str(v) for v in ast.literal_eval(node.value).values())
+                except (ValueError, TypeError):
+                    pass
+            elif tid == "_BENCH_PRESET_EN":
+                try:
+                    for a, b in ast.literal_eval(node.value).values():
+                        out.add(str(a)); out.add(str(b))
+                except (ValueError, TypeError):
+                    pass
     return out
 
 
@@ -113,13 +131,18 @@ def main() -> int:
             if missing:
                 warnings.append(f"{p.name}: перевод «{en[:40]}…» потерял поля {sorted(missing)}")
 
-    app_en = app_english_literals()
-    print(f"английских литералов tr() в коде: {len(app_en)}")
+    app_en = app_required_keys()
+    print(f"запрашиваемых приложением ключей (tr + add_row + динамические): {len(app_en)}")
     print(f"языков в каталоге: {len(langs)} | коды: {', '.join(sorted(langs))}")
     for code, meta in sorted(langs.items()):
         s = meta["strings"]
-        hit = sum(1 for e in app_en if e in s)
-        print(f"  {code:>3}  {meta['name']:<16} строк={len(s):>4}  покрытие tr()-литералов: {hit}/{len(app_en)}")
+        miss = sorted(k for k in app_en if k not in s)
+        hit = len(app_en) - len(miss)
+        line = f"  {code:>3}  {meta['name']:<16} строк={len(s):>4}  покрытие: {hit}/{len(app_en)}"
+        if miss:
+            line += "  | нет: " + "; ".join(repr(m)[:48] for m in miss[:5]) + ("" if len(miss) <= 5 else f" … +{len(miss) - 5}")
+            errors.append(f"{code}: {len(miss)} ключей приложения без перевода")
+        print(line)
 
     if warnings:
         print(f"\nПРЕДУПРЕЖДЕНИЯ ({len(warnings)}):")

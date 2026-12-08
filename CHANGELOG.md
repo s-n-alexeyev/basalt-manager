@@ -30,7 +30,16 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 - `tools/check_locales.py` — validates every `locales/*.json` (schema + `{placeholder}` parity, so
-  a bad translation can never crash string formatting) and reports per-language coverage.
+  a bad translation can never crash string formatting) and reports coverage of **every key the app
+  asks the catalog for** — `tr("…")` literals, `add_row("…")` settings labels and the English values
+  of the dynamic lookup dicts — with a missing translation reported as an error.
+
+### Fixed
+- Live language switching re-translated **the entire Settings dialog** — previously only the title
+  and row labels followed the new language while checkboxes, buttons, combo items and tooltips stayed
+  in the old one, so switching produced a mixed-language window. All combos are now rebuilt in the
+  new language keeping the selected value (signals blocked, so the rebuild cannot re-trigger a
+  language change).
 
 ### Removed
 - The base64 locale blobs and the `sync_locales.py` / `export_locales.py` / `add_key_locales.py`

@@ -87,8 +87,8 @@ external **translations folder**. An optional partial-download registry lives be
 ## Translations
 
 basalt-manager is localized into 16 languages, and the language applies **live** — pick one in
-Settings and the tray menu, tooltip and status line update immediately (other open windows update
-when reopened).
+Settings and the tray menu, tooltip, status line and the whole Settings dialog re-translate
+immediately (other open windows update when reopened).
 
 The model is **gettext-style with English-as-key**: the English text you see at a call site *is* the
 lookup key. `tr("Settings")` returns the current language's translation for "Settings", or the
