@@ -177,10 +177,23 @@ def st(name):
     return "<нет строки>"
 
 
+def st_tooltip(name):
+    for i in range(dlg.table.rowCount()):
+        if dlg.table.item(i, 0).text() == name:
+            it = dlg.table.item(i, 3)
+            return it.toolTip() if it else ""
+    return ""
+
+
 check('строки: установленная + каталожная', set(names()) == {"Old.basalt", "Fresh.basalt"})
 sz100 = m.format_bytes(100, t)
-check('установленная с частью: «…· недокачано …»',
-      t['st_partial_installed'].split('{')[0].strip() in st("Old.basalt") and sz100 in st("Old.basalt"))
+_base = m.tr("Update available")
+_val = st("Old.basalt")
+_partial_lbl = _val[len(_base) + 3:]
+_installed_partial = m.tr("{status} · partial").format(status=_base)[len(_base) + 3:]
+_expected_installed_partial = _base + " · " + _installed_partial
+check('установленная с частью: «…· недокачано» без байт в ячейке',
+      _val == _expected_installed_partial and "ГБ" not in _val and sz100 in (st_tooltip("Old.basalt") or ""))
 check('каталожная: «Не установлена»', st("Fresh.basalt") == t['st_not_installed'])
 
 # выбор установленной строки → панель с репо-ссылкой (файл не BASALTMF → meta «не прочитаны» после фона)
@@ -221,7 +234,8 @@ wf2 = ctrl._transfers["Old.basalt"]["worker"]
 wf2.finished.emit(False, True, "", "cancelled")
 pump(0.2)
 wait_load(dlg)
-check('остановка: строка снова с недокачанной частью', sz100 in st("Old.basalt"))
+check('остановка: установленная строка снова «…· недокачано», байт в ячейке нет',
+      st("Old.basalt") == _expected_installed_partial and sz100 in st_tooltip("Old.basalt"))
 
 # ---------- закрытие с живым потоком перезагрузки ----------
 dlg._meta_cache.clear()

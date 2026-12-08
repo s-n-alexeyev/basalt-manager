@@ -7,9 +7,15 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [1.3.0] — 2026-12-08
 
 ### Changed
-- **The status column of a downloading row shows just the percent** (e.g. «99%») — the long
-  «Downloading: 262.42 GB / 265.86 GB» text was cut off by the column width anyway; the full byte
-  line moved to the row tooltip. The amber color and the row-wide progress fill are unchanged.
+- **The status column of a downloading row shows just the percent with two decimals** (e.g. «99.34%») —
+  the long «Downloading: 262.42 GB / 265.86 GB» text was cut off by the column width anyway; the full
+  byte line moved to the row tooltip. The amber color and the row-wide progress fill are unchanged.
+- **A partial download row says just «Partial» / «Недокачана»** (installed rows: «Up to date ·
+  недокачано») — the byte size was dropped from the cell and moved to the row tooltip together with
+  the `.part` file path.
+- **File paths are no longer abbreviated**: the model Overview shows the full path, and the «Path» row
+  on the *File & sections* tab is now a link — clicking it opens the model's folder in the system file
+  manager.
 
 ### Added
 - **Engine version selection.** The tray item «Update Engine» became **«Движок (0.7.1)…»** — it shows
