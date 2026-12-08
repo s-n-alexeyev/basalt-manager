@@ -7,6 +7,10 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [1.3.0] — 2026-12-08
 
 ### Changed
+- **Window defaults target HD screens (1366×768):** monitor 980×640, models 940×580, log 760×460
+  (the monitor window used to be taller than a whole HD screen). Restored window sizes are now
+  clamped to ~90% of the screen's available area when a window opens, so a config carried over from
+  a bigger monitor — or a maximized window — no longer opens off-screen or oversized.
 - **Translations were rebuilt from the ground up.** The embedded base64 translation blobs are gone.
   The app now uses a gettext-style model where the **English text written at each call site is the
   lookup key**: `tr("Settings")` returns the current language's translation, or the English literal
