@@ -77,7 +77,6 @@
     "Resume": "Reprendre",
     "Download selected ({count})": "Télécharger la sélection ({count})",
     "Download {count} models totaling {size} to {dir}?": "Télécharger {count} modèles pour {size} au total vers {dir} ?",
-    "Downloading: {detail}": "Téléchargement : {detail}",
     "Found {count} unfinished downloads ({size} on disk). Resume them all?": "{count} téléchargements inachevés trouvés ({size} sur disque). Tout reprendre ?",
     "Resume all": "Tout reprendre",
     "Not now": "Pas maintenant",

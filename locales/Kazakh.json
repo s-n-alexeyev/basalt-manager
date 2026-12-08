@@ -77,7 +77,6 @@
     "Resume": "Жалғастыру",
     "Download selected ({count})": "Таңдалғанды жүктеу ({count})",
     "Download {count} models totaling {size} to {dir}?": "{count} модельді жалпы {size} көлемде {dir} жүктеу керек пе?",
-    "Downloading: {detail}": "Жүктелуде: {detail}",
     "Found {count} unfinished downloads ({size} on disk). Resume them all?": "{count} аяқталмаған жүктеу табылды (дискіде {size}). Барлығын жалғастыру керек пе?",
     "Resume all": "Барлығын жалғастыру",
     "Not now": "Кейінірек",

@@ -77,7 +77,6 @@
     "Resume": "继续下载",
     "Download selected ({count})": "下载所选项（{count}）",
     "Download {count} models totaling {size} to {dir}?": "将 {count} 个模型（共 {size}）下载到 {dir}？",
-    "Downloading: {detail}": "下载中：{detail}",
     "Found {count} unfinished downloads ({size} on disk). Resume them all?": "发现 {count} 个未完成下载（磁盘上 {size}）。全部继续？",
     "Resume all": "全部继续",
     "Not now": "暂不",

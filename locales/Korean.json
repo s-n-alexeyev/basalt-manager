@@ -77,7 +77,6 @@
     "Resume": "이어받기",
     "Download selected ({count})": "선택 항목 다운로드 ({count})",
     "Download {count} models totaling {size} to {dir}?": "{count}개 모델(합계 {size})을(를) {dir}에 다운로드할까요?",
-    "Downloading: {detail}": "다운로드 중: {detail}",
     "Found {count} unfinished downloads ({size} on disk). Resume them all?": "미완료 다운로드 {count}개를 찾았습니다(디스크 {size}). 모두 다시 시작할까요?",
     "Resume all": "모두 계속",
     "Not now": "나중에",

@@ -3741,8 +3741,7 @@ class ModelsManagerDialog(Retranslatable, QDialog):
         entry = self._dl_active.get(name)
         if entry:
             pct, detail = entry
-            detail_text = detail or (f"{pct}%" if pct > 0 else "…")
-            return "models_state_downloading", tr("Downloading: {detail}").format(detail=detail_text)
+            return "models_state_downloading", f"{pct}%"
         part_bytes = self._partials.get(name)
         if part_bytes:
             if row.get("installed"):
@@ -3757,6 +3756,9 @@ class ModelsManagerDialog(Retranslatable, QDialog):
 
     def _override_tooltip(self, key: str | None, row: dict) -> str:
         name = str(row.get("name") or "")
+        if key == "models_state_downloading":
+            entry = self._dl_active.get(name)
+            return str(entry[1]) if entry and entry[1] else ""
         if key == "st_partial" and self.models_dir is not None:
             return str(self._partial_paths.get(name) or (self.models_dir / f".{name}.part"))
         if key == "st_sha_bad":

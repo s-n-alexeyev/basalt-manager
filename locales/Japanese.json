@@ -77,7 +77,6 @@
     "Resume": "再開する",
     "Download selected ({count})": "選択項目をダウンロード ({count})",
     "Download {count} models totaling {size} to {dir}?": "{count} 件（合計 {size}）を {dir} にダウンロードしますか?",
-    "Downloading: {detail}": "ダウンロード中: {detail}",
     "Found {count} unfinished downloads ({size} on disk). Resume them all?": "未完了のダウンロードが {count} 件見つかりました（ディスク上 {size}）。すべて再開しますか?",
     "Resume all": "すべて再開",
     "Not now": "あとで",

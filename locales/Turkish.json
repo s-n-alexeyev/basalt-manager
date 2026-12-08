@@ -77,7 +77,6 @@
     "Resume": "Devam Et",
     "Download selected ({count})": "Seçilenleri indir ({count})",
     "Download {count} models totaling {size} to {dir}?": "{count} model toplam {size} olarak {dir} indirilsin mi?",
-    "Downloading: {detail}": "İndiriliyor: {detail}",
     "Found {count} unfinished downloads ({size} on disk). Resume them all?": "{count} yarım indirme bulundu (diskte {size}). Tümü sürdürülsün mü?",
     "Resume all": "Tümünü sürdür",
     "Not now": "Şimdi değil",

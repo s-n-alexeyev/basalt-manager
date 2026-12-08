@@ -77,7 +77,6 @@
     "Resume": "Дагрузіць",
     "Download selected ({count})": "Спампаваць выбраныя ({count})",
     "Download {count} models totaling {size} to {dir}?": "Спампаваць {count} мадэляў агулам {size} у {dir}?",
-    "Downloading: {detail}": "Загружаецца: {detail}",
     "Found {count} unfinished downloads ({size} on disk). Resume them all?": "Знойдзена {count} незавершаных спампоўванняў ({size} на дыску). Працягнуць усе?",
     "Resume all": "Працягнуць усе",
     "Not now": "Не зараз",
