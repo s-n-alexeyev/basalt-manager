@@ -1,9 +1,6 @@
 {
   "code": "ar",
   "name": "العربية",
-  "english_name": "Arabic",
-  "dir": "rtl",
-  "order": 20,
   "strings": {
     "Authentication": "المصادقة",
     "Enter root password:": "أدخل كلمة مرور root:",
@@ -327,6 +324,7 @@
     "Licensed under <a href=\"{license_url}\">{license_name}</a>. <br>Source code: <a href=\"{repo_url}\">{repo_url}</a>.": "مرخّص بموجب <a href=\"{license_url}\">{license_name}</a>. <br>الشيفرة المصدرية: <a href=\"{repo_url}\">{repo_url}</a>.",
     "Author: {author} (<a href=\"mailto:{email}\">{email}</a>) · <a href=\"{docs_url}\">Documentation</a>": "المؤلف: {author} (<a href=\"mailto:{email}\">{email}</a>) · <a href=\"{docs_url}\">التوثيق</a>",
     "Copy Email": "نسخ البريد الإلكتروني",
-    "Copied to clipboard: {text}": "تم النسخ إلى الحافظة: {text}"
+    "Copied to clipboard: {text}": "تم النسخ إلى الحافظة: {text}",
+    "Built into the executable": "مضمّن في الملف القابل للتنفيذ"
   }
 }

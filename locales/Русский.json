@@ -1,9 +1,6 @@
 {
   "code": "ru",
   "name": "Русский",
-  "english_name": "Russian",
-  "dir": "ltr",
-  "order": 1,
   "strings": {
     "Authentication": "Авторизация",
     "Enter root password:": "Введите root пароль:",
@@ -327,6 +324,7 @@
     "Licensed under <a href=\"{license_url}\">{license_name}</a>. <br>Source code: <a href=\"{repo_url}\">{repo_url}</a>.": "Лицензия <a href=\"{license_url}\">{license_name}</a>. <br>Исходный код: <a href=\"{repo_url}\">{repo_url}</a>.",
     "Author: {author} (<a href=\"mailto:{email}\">{email}</a>) · <a href=\"{docs_url}\">Documentation</a>": "Автор: {author} (<a href=\"mailto:{email}\">{email}</a>) · <a href=\"{docs_url}\">Документация</a>",
     "Copy Email": "Копировать e-mail",
-    "Copied to clipboard: {text}": "Скопировано в буфер обмена: {text}"
+    "Copied to clipboard: {text}": "Скопировано в буфер обмена: {text}",
+    "Built into the executable": "Вшито в исполняемый файл"
   }
 }

@@ -1,9 +1,6 @@
 {
   "code": "pt",
   "name": "Português",
-  "english_name": "Portuguese",
-  "dir": "ltr",
-  "order": 15,
   "strings": {
     "Authentication": "Autenticação",
     "Enter root password:": "Digite a senha de root:",
@@ -327,6 +324,7 @@
     "Licensed under <a href=\"{license_url}\">{license_name}</a>. <br>Source code: <a href=\"{repo_url}\">{repo_url}</a>.": "Licenciado sob <a href=\"{license_url}\">{license_name}</a>. <br>Código-fonte: <a href=\"{repo_url}\">{repo_url}</a>.",
     "Author: {author} (<a href=\"mailto:{email}\">{email}</a>) · <a href=\"{docs_url}\">Documentation</a>": "Autor: {author} (<a href=\"mailto:{email}\">{email}</a>) · <a href=\"{docs_url}\">Documentação</a>",
     "Copy Email": "Copiar e-mail",
-    "Copied to clipboard: {text}": "Copiado para a área de transferência: {text}"
+    "Copied to clipboard: {text}": "Copiado para a área de transferência: {text}",
+    "Built into the executable": "Integrado no executável"
   }
 }

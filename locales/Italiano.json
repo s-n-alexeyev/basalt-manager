@@ -1,9 +1,6 @@
 {
   "code": "it",
   "name": "Italiano",
-  "english_name": "Italian",
-  "dir": "ltr",
-  "order": 13,
   "strings": {
     "Authentication": "Autenticazione",
     "Enter root password:": "Inserisci la password di root:",
@@ -327,6 +324,7 @@
     "Licensed under <a href=\"{license_url}\">{license_name}</a>. <br>Source code: <a href=\"{repo_url}\">{repo_url}</a>.": "Distribuito con licenza <a href=\"{license_url}\">{license_name}</a>. <br>Codice sorgente: <a href=\"{repo_url}\">{repo_url}</a>.",
     "Author: {author} (<a href=\"mailto:{email}\">{email}</a>) · <a href=\"{docs_url}\">Documentation</a>": "Autore: {author} (<a href=\"mailto:{email}\">{email}</a>) · <a href=\"{docs_url}\">Documentazione</a>",
     "Copy Email": "Copia e-mail",
-    "Copied to clipboard: {text}": "Copiato negli appunti: {text}"
+    "Copied to clipboard: {text}": "Copiato negli appunti: {text}",
+    "Built into the executable": "Incorporato nell’eseguibile"
   }
 }

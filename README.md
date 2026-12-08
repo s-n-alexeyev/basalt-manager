@@ -98,15 +98,14 @@ English, one string at a time.
 
 ### File format
 
-Each language is one file, `locales/<code>.json`:
+Each language is one JSON file in `locales/`. The **file name is for humans** — name it however
+reads best, ideally in the language itself (e.g. `Русский.json`, `Deutsch.json`, `العربية.json`). The
+application identifies the language by the **`code` field inside the file**, not by the file name.
 
 ```json
 {
   "code": "de",
   "name": "Deutsch",
-  "english_name": "German",
-  "dir": "ltr",
-  "order": 10,
   "strings": {
     "Settings": "Einstellungen",
     "Quit": "Beenden"
@@ -114,22 +113,35 @@ Each language is one file, `locales/<code>.json`:
 }
 ```
 
-- `code` — the language code and the file's name (`de.json` ⇄ `"code": "de"`); `en` is the built-in
-  fallback and has no file.
-- `name` — shown in the language picker; `english_name` — a latin name for tooling.
-- `dir` — `ltr` or `rtl` (e.g. Arabic).
-- `order` — sort order in the picker (lower first).
+- `code` — the language's **ISO 639-1** tag (see [Language codes](#language-codes-for-translators)). It
+  is the machine identity: how the language is stored in the config and how *Auto-detect* matches your
+  system language. `en` is the built-in fallback and has no file.
+- `name` — the label shown in the language picker (and the natural choice for the file name).
 - `strings` — a map of the **exact English text** → your translation. Only the strings you list are
-  translated; everything else stays English.
+  translated; everything else falls back to English, one string at a time.
+
+The picker lists languages alphabetically by `code`, and *Auto-detect* is always listed first.
+
+### Language codes (for translators)
+
+The `code` is **not invented here** — it is the ISO 639-1 tag, the same two-letter code every OS,
+browser and toolkit uses (`ru`, `de`, `es`, `pt`, `ja`, `ar`, `uk`, …; regional variants use BCP 47,
+e.g. `pt-BR`). Find your language's code in the [ISO 639-1 list](https://en.wikipedia.org/wiki/List_of_ISO_639-1_codes),
+or check what your system already reports (your locale is exactly this code plus a region). You usually
+do not need to look it up at all: **copy an existing file** and keep its `code`. If the `code` is
+missing or wrong, the language **still appears in the menu and works when selected by hand** — you only
+lose automatic selection. `tools/check_locales.py` prints the current codes and warns about ones that do
+not look like a language tag, so a typo is caught, not a crash.
 
 ### Add a language
 
-1. Copy an existing file (e.g. `locales/fr.json`) to `locales/<code>.json`, set `code`, `name`,
-   `english_name`, `dir` and `order`, and translate the values in `strings`. You do **not** have to
-   translate every string — untranslated ones fall back to English.
-2. Validate: `python3 tools/check_locales.py`. It checks the schema and, importantly, that every
-   `{placeholder}` used in a translation also exists in its English key (an extra placeholder would
-   crash string formatting at runtime) and reports per-language coverage.
+1. Copy an existing file (e.g. `locales/Deutsch.json`) to a readable name of your own (`locales/Marathi.json`),
+   set `code` to your language's ISO 639-1 tag, set `name` to the language as its speakers write it,
+   and translate the values in `strings`. You do **not** have to translate every string — untranslated
+   ones fall back to English.
+2. Validate: `python3 tools/check_locales.py`. It checks the schema and unique codes and, importantly,
+   that every `{placeholder}` used in a translation also exists in its English key (an extra placeholder
+   would crash string formatting at runtime); it also reports per-language coverage.
 
 You can also keep translations **outside** the install: point the `locales_dir` setting (or the
 `$BASALT_LOCALES` environment variable, which wins) at a folder of these files. Such a folder is
@@ -148,7 +160,7 @@ skipped rather than aborting startup.
 
 ```
 basalt-manager          # the application (single file)
-locales/<code>.json     # one translation file per language (gettext-style, English-as-key)
+locales/*.json          # one translation file per language (readable file name; identity = "code" field)
 tools/check_locales.py  # catalog validator
 basalt-manager.spec     # PyInstaller spec (bundles locales/ into the onefile binary)
 build.sh                # builds dist/basalt-manager

@@ -1,9 +1,6 @@
 {
   "code": "be",
   "name": "Беларуская",
-  "english_name": "Belarusian",
-  "dir": "ltr",
-  "order": 4,
   "strings": {
     "Authentication": "Аўтарызацыя",
     "Enter root password:": "Увядзіце пароль root:",
@@ -327,6 +324,7 @@
     "Licensed under <a href=\"{license_url}\">{license_name}</a>. <br>Source code: <a href=\"{repo_url}\">{repo_url}</a>.": "Ліцэнзія <a href=\"{license_url}\">{license_name}</a>. <br>Зыходны код: <a href=\"{repo_url}\">{repo_url}</a>.",
     "Author: {author} (<a href=\"mailto:{email}\">{email}</a>) · <a href=\"{docs_url}\">Documentation</a>": "Аўтар: {author} (<a href=\"mailto:{email}\">{email}</a>) · <a href=\"{docs_url}\">Дакументацыя</a>",
     "Copy Email": "Капіяваць e-mail",
-    "Copied to clipboard: {text}": "Скапіявана ў буфер абмену: {text}"
+    "Copied to clipboard: {text}": "Скапіявана ў буфер абмену: {text}",
+    "Built into the executable": "Убудавана ў выканальны файл"
   }
 }

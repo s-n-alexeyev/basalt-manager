@@ -1,12 +1,17 @@
 #!/usr/bin/env python3
 """Проверка gettext-каталога locales/*.json.
 
-1) Схема файла: code==имени файла, name/english_name — непустые строки, dir∈{ltr,rtl},
-   order — int, strings — словарь str→str.
-2) Паритет плейсхолдеров: перевод не должен использовать полей ({name}), которых нет в
-   английском-ключе (это KeyError в .format → PyQt абортит процесс). Меньше полей — предупреждение.
-3) Дубликаты ключей в JSON (молча схлопываются — теряется перевод).
-4) Покрытие: сколько английских строк приложения (литералы tr("…")) переведено на каждый язык.
+Формат файла языка: {"code": "...", "name": "...", "strings": {"<английский>": "<перевод>"}}.
+Идентификатор языка — поле `code` (имя файла читаемое и приложением не используется).
+
+Проверки:
+1) Схема: code — непустая строка-тег, name — непустая строка, strings — словарь str→str.
+2) Уникальность `code` (два файла с одним кодом — ошибка; приложение схлопнет их в один).
+3) Паритет плейсхолдеров: перевод не должен использовать полей ({name}), которых нет в
+   английском-ключе (лишнее = KeyError в .format → PyQt абортит процесс). Меньше полей — предупреждение.
+4) Дубликаты ключей в JSON (схлопываются молча — теряется перевод).
+5) Покрытие: сколько английских строк приложения (литералы tr("…")) переведено на каждый язык.
+   Плюс печатает список кодов — шпаргалка для переводчика.
 
 Запуск: python3 tools/check_locales.py    (код возврата 0 — чисто)
 """
@@ -23,6 +28,7 @@ LOCALES = ROOT / "locales"
 SRC = ROOT / "basalt-manager"
 
 PLACEHOLDER = re.compile(r"\{([a-zA-Z_][a-zA-Z0-9_]*)[^}]*\}")
+CODE_RE = re.compile(r"^[a-z]{2,3}(?:-[A-Za-z0-9]{2,4})*(?:-[A-Za-z0-9]{2,8})*$")
 
 
 def ph(text: str) -> set[str]:
@@ -47,7 +53,7 @@ def app_english_literals() -> set[str]:
 def main() -> int:
     errors: list[str] = []
     warnings: list[str] = []
-    langs: dict[str, dict] = {}
+    langs: dict[str, dict] = {}   # code -> {file, name, strings}
 
     for p in sorted(LOCALES.glob("*.json")):
         try:
@@ -73,30 +79,32 @@ def main() -> int:
             for k in strings_node.keys:
                 if isinstance(k, ast.Constant) and isinstance(k.value, str):
                     if k.value in seen:
-                        errors.append(f"{p.name}: дубликат ключа {k.value!r} — часть перевода теряется")
+                        errors.append(f"{p.name}: дубликат ключа в strings {k.value!r} — часть перевода теряется")
                     seen.add(k.value)
 
         if not isinstance(data, dict):
             errors.append(f"{p.name}: корень должен быть объектом")
             continue
-        code = data.get("code")
-        if code != p.stem:
-            errors.append(f"{p.name}: code={code!r} != имени файла {p.stem!r}")
-        for f in ("name", "english_name"):
-            if not isinstance(data.get(f), str) or not str(data.get(f)).strip():
-                errors.append(f"{p.name}: поле {f} должно быть непустой строкой")
-        if str(data.get("dir")) not in ("ltr", "rtl"):
-            errors.append(f"{p.name}: dir должен быть ltr или rtl, получено {data.get('dir')!r}")
-        if not isinstance(data.get("order"), int):
-            errors.append(f"{p.name}: order должен быть целым числом")
+        code = str(data.get("code") or "").strip().lower()
+        if not code:
+            errors.append(f"{p.name}: нет поля code — язык нельзя выбрать/сохранить")
+            continue
+        if not CODE_RE.match(code):
+            warnings.append(f"{p.name}: code={code!r} не похож на тег языка (ISO 639-1, напр. ru, de, pt-BR); "
+                            "язык виден в меню, но автоопределение по нему не сработает")
+        if code in langs:
+            errors.append(f"{p.name}: code={code!r} уже задан в {langs[code]['file']} — будут схлопнуты в один язык")
+        name = data.get("name")
+        if not isinstance(name, str) or not name.strip():
+            errors.append(f"{p.name}: поле name должно быть непустой строкой")
         strings = data.get("strings")
         if not isinstance(strings, dict):
             errors.append(f"{p.name}: strings должен быть объектом")
             continue
-        langs[p.stem] = {"strings": strings, "name": data.get("name")}
+        langs[code] = {"file": p.name, "name": name, "strings": strings}
         for en, trv in strings.items():
             if not isinstance(en, str) or not isinstance(trv, str):
-                errors.append(f"{p.name}: ключ/значение должны быть строками")
+                errors.append(f"{p.name}: ключ/значение в strings должны быть строками")
                 continue
             extra = ph(trv) - ph(en)
             if extra:
@@ -107,10 +115,9 @@ def main() -> int:
 
     app_en = app_english_literals()
     print(f"английских литералов tr() в коде: {len(app_en)}")
-    print(f"языков в каталоге: {len(langs)} ({', '.join(sorted(langs))})")
+    print(f"языков в каталоге: {len(langs)} | коды: {', '.join(sorted(langs))}")
     for code, meta in sorted(langs.items()):
         s = meta["strings"]
-        # покрытие только статических литералов; динамические (net/bench/state) всегда переведены файлом
         hit = sum(1 for e in app_en if e in s)
         print(f"  {code:>3}  {meta['name']:<16} строк={len(s):>4}  покрытие tr()-литералов: {hit}/{len(app_en)}")
 

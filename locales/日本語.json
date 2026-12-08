@@ -1,9 +1,6 @@
 {
   "code": "ja",
   "name": "日本語",
-  "english_name": "Japanese",
-  "dir": "ltr",
-  "order": 18,
   "strings": {
     "Authentication": "認証",
     "Enter root password:": "root パスワードを入力してください：",
@@ -327,6 +324,7 @@
     "Licensed under <a href=\"{license_url}\">{license_name}</a>. <br>Source code: <a href=\"{repo_url}\">{repo_url}</a>.": "<a href=\"{license_url}\">{license_name}</a> ライセンスで提供されています。<br>ソースコード: <a href=\"{repo_url}\">{repo_url}</a>",
     "Author: {author} (<a href=\"mailto:{email}\">{email}</a>) · <a href=\"{docs_url}\">Documentation</a>": "作者: {author} (<a href=\"mailto:{email}\">{email}</a>) · <a href=\"{docs_url}\">ドキュメント</a>",
     "Copy Email": "メールをコピー",
-    "Copied to clipboard: {text}": "クリップボードにコピーしました: {text}"
+    "Copied to clipboard: {text}": "クリップボードにコピーしました: {text}",
+    "Built into the executable": "実行ファイルに組み込み済み"
   }
 }
