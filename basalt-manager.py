@@ -46,7 +46,6 @@ from PyQt6.QtGui import (
     QAction,
     QBrush,
     QColor,
-    QDesktopServices,
     QFont,
     QGuiApplication,
     QIcon,
@@ -2278,7 +2277,6 @@ ROW_COLOR_SCHEME: dict[str, tuple[str, str]] = {
     "dup_hash": ("#F87171", "#B91C1C"),
     "models_state_downloading": ("#FBBF24", "#B45309"),
     "st_partial": ("#FB923C", "#C2410C"),
-    "path_link": ("#60A5FA", "#1D4ED8"),
     "loaded": ("#4ADE80", "#15803D"),
 }
 
@@ -3282,7 +3280,6 @@ class ModelsManagerDialog(Retranslatable, QDialog):
         self._meta_key: tuple | None = None
         self._meta_cache: dict[tuple, dict] = {}
         self._panel_row: dict | None = None
-        self._panel_current_path: str = ""
         self._panel_repo = ""
         self._panel_entry: dict = {}
         self._panel_payload: dict | None = None
@@ -3385,21 +3382,6 @@ class ModelsManagerDialog(Retranslatable, QDialog):
         self.file_tab = QWidget(self.params_tabs)
         file_layout = QVBoxLayout(self.file_tab)
         file_layout.setContentsMargins(4, 4, 4, 4)
-        self.file_info_table = QTableWidget(0, 2, self.file_tab)
-        self.file_info_table.horizontalHeader().hide()
-        self.file_info_table.verticalHeader().hide()
-        self.file_info_table.verticalHeader().setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
-        self.file_info_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
-        self.file_info_table.setSelectionMode(QAbstractItemView.SelectionMode.NoSelection)
-        self.file_info_table.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self.file_info_table.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self.file_info_table.setFont(mono)
-        file_hdr = self.file_info_table.horizontalHeader()
-        file_hdr.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
-        file_hdr.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
-        self.file_info_table.cellClicked.connect(self._on_file_info_click)
-        file_layout.addWidget(self.file_info_table)
-
         self.sections_caption = QLabel("", self.file_tab)
         file_layout.addWidget(self.sections_caption)
         self.sections_table = QTableWidget(0, 3, self.file_tab)
@@ -4227,10 +4209,14 @@ class ModelsManagerDialog(Retranslatable, QDialog):
         esc = html_mod.escape
         facts: list[tuple[str, str]] = [(esc(tr("Status")), esc(self._status_label(row)))]
         if row.get("installed"):
-            facts.append((esc(tr("Local size")), esc(format_bytes(int(row.get("local_size") or 0), t))))
+            facts.append((esc(tr("Disk size")), esc(format_bytes(int(row.get("local_size") or 0), t))))
+        facts.append((esc(tr("HF size")), esc(format_bytes(row.get("remote_size"), t))))
+        if row.get("installed"):
             facts.append((esc(tr("Modified")), esc(str(row.get("mtime") or "—"))))
             facts.append((esc(tr("Path")), esc(str(row.get("path") or ""))))
-        facts.append((esc(tr("HF size")), esc(format_bytes(row.get("remote_size"), t))))
+        sha = self._computed_hashes.get(str(row.get("name") or ""))
+        if sha:
+            facts.append((esc(tr("SHA-256")), esc(sha)))
         parts.append(self._facts_html(facts))
 
         if hw:
@@ -4272,53 +4258,14 @@ class ModelsManagerDialog(Retranslatable, QDialog):
         self.params_view.setHtml("<div>" + "".join(parts) + "</div>")
 
     def _render_file_tab(self) -> None:
-        """Вкладка «Файл и секции»: точные поля файла и таблица секций пака."""
+        """Вкладка «Файл и секции»: только секции пака — поля файла живут в обзоре и не дублируются."""
         t = self.t
         row = self._panel_row
-        self.file_info_table.setRowCount(0)
         self.sections_table.setRowCount(0)
         self._panel_sections = []
         if not isinstance(row, dict) or not row.get("installed"):
             self.sections_caption.setText(tr("The model is not installed — only the overview is available."))
-            self._panel_current_path = ""
             return
-
-        fields: list[tuple[str, str]] = [
-            (tr("Path"), str(row.get("path") or "")),
-            (
-                tr("Local size"),
-                f"{format_bytes(int(row.get('local_size') or 0), t)} · {row.get('local_size')} {tr('B')}",
-            ),
-            (tr("HF size"), format_bytes(row.get("remote_size"), t)),
-            (tr("Modified"), str(row.get("mtime") or "—")),
-            (tr("Remote OID"), str(row.get("etag") or "—")),
-            (tr("URL"), str(row.get("download_url") or "—")),
-        ]
-        sha = self._computed_hashes.get(str(row.get("name") or ""))
-        if sha:
-            fields.append((tr("SHA-256"), sha))
-        path_value = str(row.get("path") or "")
-        self._panel_current_path = path_value
-        self.file_info_table.setRowCount(len(fields))
-        for idx, (label, value) in enumerate(fields):
-            name_it = QTableWidgetItem(label)
-            name_it.setToolTip(label)
-            self.file_info_table.setItem(idx, 0, name_it)
-            value_it = QTableWidgetItem(value)
-            value_it.setData(
-                Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop | Qt.TextFlag.TextWrapAnywhere,
-                Qt.ItemDataRole.TextAlignmentRole,
-            )
-            value_it.setToolTip(value)
-            if value == path_value and path_value:
-                link_color = _theme_row_color(self.file_info_table, "path_link")
-                if link_color is not None:
-                    value_it.setForeground(link_color)
-                font = QFont(value_it.font())
-                font.setUnderline(True)
-                value_it.setFont(font)
-                value_it.setToolTip(tr("Click to open the folder"))
-            self.file_info_table.setItem(idx, 1, value_it)
 
         header = inspect_basalt_header(Path(row["path"])) if isinstance(row.get("path"), Path) else {}
         self._panel_sections = list(header.get("sections") or [])
@@ -4331,14 +4278,6 @@ class ModelsManagerDialog(Retranslatable, QDialog):
         else:
             self.sections_caption.setText(tr("File sections"))
         self._populate_sections_table()
-
-    def _on_file_info_click(self, row: int, _col: int) -> None:
-        """Клик по полному пути модели в таблице файла — открыть каталог с файлом."""
-        if row != 0:
-            return
-        path = self._panel_current_path
-        if path:
-            QDesktopServices.openUrl(QUrl.fromLocalFile(str(Path(path).parent)))
 
     def _on_section_header_click(self, col: int) -> None:
         prev_col, prev_desc = self._sections_sort
@@ -4697,7 +4636,9 @@ class ModelsManagerDialog(Retranslatable, QDialog):
             and bool(self._partials.get(sel_name) or self._partials_bad.get(sel_name))
             and sel_name not in self._dl_active
         )
-        self.delete_btn.setEnabled((installed or partial_del) and not self._dl_busy)
+        sel_names = {str(r.get("name") or "") for r in rows_sel if r.get("name")}
+        sel_downloading = bool(sel_names & set(self._dl_active))
+        self.delete_btn.setEnabled((installed or partial_del) and not sel_downloading)
         if not hasattr(self, "server_status_lbl"):
             return
         self.server_status_lbl.setText(self._server_hint_text(state) if installed else "")
@@ -4863,7 +4804,8 @@ class ModelsManagerDialog(Retranslatable, QDialog):
             QApplication.restoreOverrideCursor()
         self._computed_hashes[row["name"]] = digest
         self._rebuild_rows()
-        self.params_tabs.setCurrentWidget(self.file_tab)
+        self._panel_dirty.add(self.tab_overview)
+        self._render_panel_tab(self.tab_overview)
         self._panel_dirty.add(self.tab_file)
         self._render_panel_tab(self.tab_file)
 
@@ -6074,11 +6016,16 @@ def make_mono_menu_icon(kind: str, size: int = 20) -> QIcon:
             h = size * 0.24
             rh = QRectF(c.x() - w / 2.0, c.y() - h / 2.0, w, h)
             painter.drawRoundedRect(rh, 2.0, 2.0)
-    elif kind == "update":
-        arc_rect = box.adjusted(size * 0.04, size * 0.04, -size * 0.04, -size * 0.04)
-        painter.drawArc(arc_rect, 45 * 16, 250 * 16)
-        painter.drawLine(QPointF(size * 0.72, size * 0.20), QPointF(size * 0.76, size * 0.34))
-        painter.drawLine(QPointF(size * 0.62, size * 0.34), QPointF(size * 0.76, size * 0.34))
+    elif kind == "engine":
+        chip = QRectF(size * 0.28, size * 0.28, size * 0.44, size * 0.44)
+        painter.drawRoundedRect(chip, 2.0, 2.0)
+        painter.drawEllipse(chip.center(), size * 0.09, size * 0.09)
+        for frac in (0.38, 0.62):
+            x = size * frac
+            painter.drawLine(QPointF(x, size * 0.14), QPointF(x, size * 0.28))
+            painter.drawLine(QPointF(x, size * 0.72), QPointF(x, size * 0.86))
+            painter.drawLine(QPointF(size * 0.14, x), QPointF(size * 0.28, x))
+            painter.drawLine(QPointF(size * 0.72, x), QPointF(size * 0.86, x))
     elif kind == "settings":
         c = box.center()
         r_outer = size * 0.26
@@ -8177,7 +8124,7 @@ class ServiceTrayController:
         self.ic_logs = make_mono_menu_icon("logs", 20)
         self.ic_monitor = make_mono_menu_icon("monitor", 20)
         self.ic_models = make_mono_menu_icon("models", 20)
-        self.ic_update = make_mono_menu_icon("update", 20)
+        self.ic_engine = make_mono_menu_icon("engine", 20)
         self.ic_settings = make_mono_menu_icon("settings", 20)
         self.ic_about = make_mono_menu_icon("about", 20)
         self.ic_quit = make_mono_menu_icon("quit", 20)
@@ -8550,7 +8497,7 @@ class ServiceTrayController:
         self._set_action_text(self.monitor_action, tr("Monitoring"))
         self.models_action.setIcon(self.ic_models if show_icons else QIcon())
         self._set_action_text(self.models_action, tr("Models Manager"))
-        self.update_action.setIcon(self.ic_update if show_icons else QIcon())
+        self.update_action.setIcon(self.ic_engine if show_icons else QIcon())
         self._set_action_text(self.update_action, self._engine_menu_text())
         self.settings_action.setIcon(self.ic_settings if show_icons else QIcon())
         self._set_action_text(self.settings_action, tr("Settings"))
