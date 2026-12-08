@@ -10,9 +10,13 @@
 3) Паритет плейсхолдеров: перевод не должен использовать полей ({name}), которых нет в
    английском-ключе (лишнее = KeyError в .format → PyQt абортит процесс). Меньше полей — предупреждение.
 4) Дубликаты ключей в JSON (схлопываются молча — теряется перевод).
-5) Покрытие: все ключи, которые приложение запрашивает у каталога (литералы tr("…"), подписи
-   add_row("…"), values динамических словарей _NET_ERR_EN/_BENCH_ERR_EN/_BENCH_PRESET_EN) — должны
-   быть переведены на каждый язык (промах = ошибка). Плюс печатает список кодов — шпаргалка переводчику.
+5) Покрытие: все ключи, которые приложение запрашивает у каталога (литералы tr("…") и реестров
+   _reg_text/_reg_title/_reg_tip/_reg_ph("…"), подписи add_row("…"), присваивания *_en,
+   tuple-подсказки row["k"] = ("англ", …), values динамических словарей
+   _NET_ERR_EN/_BENCH_ERR_EN/_BENCH_PRESET_EN/MODEL_STATE_KEYS) — должны быть переведены на
+   каждый язык (промах = ошибка). Обратное направление (ключ в каталоге не запрашивается кодом) —
+   предупреждение: вероятно, это мёртвая строка удалённой функции. Плюс печатает список кодов —
+   шпаргалка переводчику.
 
 Запуск: python3 tools/check_locales.py    (код возврата 0 — чисто)
 """
@@ -38,9 +42,11 @@ def ph(text: str) -> set[str]:
 
 def app_required_keys() -> set[str]:
     """Все ключи, которые приложение может запросить у каталога:
-    - литералы tr("...");
+    - литералы tr("...") и реестров живой смены языка _reg_text/_reg_title/_reg_tip/_reg_ph("...");
     - литералы подписей add_row("...") (SettingsDialog; tr вызывается уже переменной);
-    - values динамических словарей _NET_ERR_EN/_BENCH_ERR_EN/_BENCH_PRESET_EN
+    - литералы присваиваний атрибутов/переменных с суффиксом _en (self._title_en = "...");
+    - литералы-кортежей ("английский", аргументы) — подсказки статусов строк;
+    - values динамических словарей _NET_ERR_EN/_BENCH_ERR_EN/_BENCH_PRESET_EN/MODEL_STATE_KEYS
       (их ключи — коды, в каталог уходит английский текст из value)."""
     tree = ast.parse(SRC.read_text(encoding="utf-8"))
     out: set[str] = set()
@@ -52,19 +58,36 @@ def app_required_keys() -> set[str]:
                 v = node.args[0].value
                 if isinstance(v, str) and v:
                     out.add(v)
-        if isinstance(node, ast.Assign) and node.targets and isinstance(node.targets[0], ast.Name):
-            tid = node.targets[0].id
-            if tid in ("_NET_ERR_EN", "_BENCH_ERR_EN"):
+            if name in ("_reg_text", "_reg_title", "_reg_tip", "_reg_ph") \
+                    and len(node.args) >= 2 and isinstance(node.args[1], ast.Constant):
+                v = node.args[1].value
+                if isinstance(v, str) and v:
+                    out.add(v)
+        if isinstance(node, ast.Assign) and node.targets:
+            tgt = node.targets[0]
+            tname = None
+            if isinstance(tgt, ast.Name):
+                tname = tgt.id
+            elif isinstance(tgt, ast.Attribute):
+                tname = tgt.attr
+            if tname and tname.lower().endswith("_en") and isinstance(node.value, ast.Constant) \
+                    and isinstance(node.value.value, str) and node.value.value:
+                out.add(node.value.value)
+            if tname in ("_NET_ERR_EN", "_BENCH_ERR_EN", "MODEL_STATE_KEYS"):
                 try:
                     out.update(str(v) for v in ast.literal_eval(node.value).values())
                 except (ValueError, TypeError):
                     pass
-            elif tid == "_BENCH_PRESET_EN":
+            if tname == "_BENCH_PRESET_EN":
                 try:
                     for a, b in ast.literal_eval(node.value).values():
                         out.add(str(a)); out.add(str(b))
                 except (ValueError, TypeError):
                     pass
+            if isinstance(tgt, ast.Subscript) and isinstance(node.value, ast.Tuple) \
+                    and node.value.elts and isinstance(node.value.elts[0], ast.Constant) \
+                    and isinstance(node.value.elts[0].value, str) and node.value.elts[0].value:
+                out.add(node.value.elts[0].value)
     return out
 
 
@@ -142,6 +165,12 @@ def main() -> int:
         if miss:
             line += "  | нет: " + "; ".join(repr(m)[:48] for m in miss[:5]) + ("" if len(miss) <= 5 else f" … +{len(miss) - 5}")
             errors.append(f"{code}: {len(miss)} ключей приложения без перевода")
+        dead = sorted(k for k in s if k not in app_en)
+        if dead:
+            line += f"  | мёртвых: {len(dead)}"
+            warnings.append(f"{code}: {len(dead)} ключей каталога не запрашиваются приложением "
+                            "(возможно, удалённый функционал — например: "
+                            + "; ".join(repr(d)[:48] for d in dead[:3]) + ")")
         print(line)
 
     if warnings:

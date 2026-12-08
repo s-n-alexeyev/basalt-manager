@@ -1,0 +1,256 @@
+"""t16 (скомпактированный регресс после потери套件): панель строки, .part-оверрайды,
+завершение закачки = немедленная перезагрузка, остановка оставляет «Недокачана», закрытие безопасно."""
+import os
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+import pathlib as _p, importlib.util as _ilu
+ROOT = _p.Path(__file__).resolve().parent.parent
+_spec = _ilu.spec_from_file_location("basalt_manage_test", ROOT / "basalt-manager.py")
+m = _ilu.module_from_spec(_spec)
+sys.modules["basalt_manage_test"] = m
+_spec.loader.exec_module(m)
+from PyQt6.QtCore import QObject, QTimer, QEventLoop
+from PyQt6.QtGui import QIcon
+from PyQt6.QtWidgets import QApplication
+
+
+m.save_config = lambda cfg: None
+m._save_window_size = lambda *a: None
+REAL_WORKER = m.ModelTransferWorker  # ниже его подменят фейком FW — настоящий нужен для проверки keep_prev
+app = QApplication(sys.argv)
+m.set_language('ru', {'locales_dir': str(ROOT / 'locales')})
+import json as _j; _EN = _j.load(open(str(ROOT / 'tests' / 'legacy_en.json')))
+t = {k: m.tr(v) for k, v in _EN.items()}
+
+W = Path(tempfile.mkdtemp(prefix='t16-'))
+m.PARTIAL_SOURCES_PATH = W / "ps.json"
+mdir = W / "models"
+mdir.mkdir()
+(mdir / "Old.basalt").write_bytes(b"o" * 500)
+(mdir / ".Old.basalt.part").write_bytes(b"x" * 100)  # осевшая часть у установленной модели
+
+scan_calls = []
+
+
+def fake_scan(md, owner=None):
+    scan_calls.append(1)
+    return {
+        "local": [{
+            "name": "Old.basalt", "path": mdir / "Old.basalt", "meta_path": None, "repo": "jesdga/R",
+            "status": "update_available", "has_update": True, "local_size": 500, "remote_size": 900,
+            "etag": "OLD", "remote_oid": "NEW", "mtime": "2026-12-01", "download_url": "http://x/old",
+        }],
+        "remote_only": [{
+            "name": "Fresh.basalt", "repo": "jesdga/R", "size": 700, "oid": "F1",
+            "mtime": "", "download_url": "http://x/fresh", "official": True,
+        }],
+        "catalog": {}, "hf_error": "",
+    }
+
+
+m.scan_local_and_remote_models = fake_scan
+boxes = []
+m.QMessageBox.information = staticmethod(lambda *a, **k: boxes.append(1) or 1)
+m.QMessageBox.critical = staticmethod(lambda *a, **k: 1)
+m.QMessageBox.warning = staticmethod(lambda *a, **k: 1)
+
+
+class FW(QObject):
+    progress = m.pyqtSignal(int, str)
+    finished = m.pyqtSignal(bool, bool, str, str)
+    prev_kept = m.pyqtSignal(str)
+
+    def __init__(self, *a, **k):
+        super().__init__()
+
+    def run(self):
+        pass
+
+    def cancel(self):
+        pass
+
+
+m.ModelTransferWorker = FW
+C = m.ServiceTrayController
+notices = []
+
+
+class Ctrl:
+    def _refresh_loaded_models(self):
+        pass
+
+    start_model_download = C.start_model_download
+    _start_transfer = C._start_transfer
+    _on_prev_kept = C._on_prev_kept
+    _on_transfer_finished = C._on_transfer_finished
+    _on_transfer_progress = C._on_transfer_progress
+    _sync_transfers_view = C._sync_transfers_view
+    _transfers_settled = C._transfers_settled
+    transfer_busy = C.transfer_busy
+    transfer_active_count = C.transfer_active_count
+    transfer_cancelling = C.transfer_cancelling
+    cancel_transfers = C.cancel_transfers
+
+    def _flush_pending_update_checks(self2):
+        pass
+
+    def __init__(self2):
+        self2.app = app
+        self2.t = t
+        self2.service = 'basalt'
+        self2.cfg = {"hf_owner": "jesdga"}
+        self2.models_window = None
+        self2._transfers = {}
+        self2._transfer_quitting = False
+        self2.spin_timer = m.QTimer()
+        self2._cancel_notice = False
+
+    def notify(self2, *a, **k):
+        notices.append(str(a[1]) if len(a) > 1 else '')
+
+    def basalt_model_ids(self2):
+        return {}
+
+    def _sudo_noninteractive(self2, args, body=None):
+        import subprocess
+        return subprocess.CompletedProcess(['sudo'], 1, '', '')
+
+    def _sync_tray_visuals(self2):
+        pass
+
+    def _register_downloaded_model(self2, p, md):
+        return '/tmp/fake-cfg.json'
+
+    def attach_models_dialog(self2, d):
+        self2.models_window = d
+
+    def detach_models_dialog(self2, d):
+        if self2.models_window is d:
+            self2.models_window = None
+
+
+def pump(seconds=0.3):
+    t0 = time.time()
+    while time.time() - t0 < seconds:
+        app.processEvents()
+        time.sleep(0.01)
+
+
+def wait_load(dlg, seconds=8.0):
+    t0 = time.time()
+    while dlg._load_thread is not None and time.time() - t0 < seconds:
+        app.processEvents()
+        time.sleep(0.01)
+    return dlg._load_thread is None
+
+
+checks = []
+
+
+def check(name, ok):
+    checks.append((name, ok))
+    print(("OK " if ok else "FAIL ") + name)
+
+
+ctrl = Ctrl()
+dlg = m.ModelsManagerDialog(None, 'jesdga', 'basalt', t, QIcon(), ctrl, {'models_dir': str(mdir)})
+dlg.show()
+dlg.start_initial_load()
+loop = QEventLoop()
+dlg.data_ready.connect(lambda p: loop.quit())
+QTimer.singleShot(8000, loop.quit)
+loop.exec()
+
+
+def names():
+    return [dlg.table.item(i, 0).text() for i in range(dlg.table.rowCount())]
+
+
+def st(name):
+    for i in range(dlg.table.rowCount()):
+        if dlg.table.item(i, 0).text() == name:
+            it = dlg.table.item(i, 3)
+            return it.text() if it else "?"
+    return "<нет строки>"
+
+
+check('строки: установленная + каталожная', set(names()) == {"Old.basalt", "Fresh.basalt"})
+sz100 = m.format_bytes(100, t)
+check('установленная с частью: «…· недокачано …»',
+      t['st_partial_installed'].split('{')[0].strip() in st("Old.basalt") and sz100 in st("Old.basalt"))
+check('каталожная: «Не установлена»', st("Fresh.basalt") == t['st_not_installed'])
+
+# выбор установленной строки → панель с репо-ссылкой (файл не BASALTMF → meta «не прочитаны» после фона)
+idx = names().index("Old.basalt")
+dlg.table.selectRow(idx)
+dlg.on_row_selected()
+pt = dlg.params_view.document().toPlainText()
+check('панель: путь и статус выбранной строки', 'Old.basalt' in pt and t['meta_path'] in pt)
+check('панель: ссылка на репозиторий',
+      'https://huggingface.co/jesdga/R' in dlg.params_view.toHtml())
+t0 = time.time()
+while time.time() - t0 < 10 and dlg.meta_tree.topLevelItemCount() == 0:
+    pump(0.1)
+check('не-BASALTMF: на вкладке метаданных честная заглушка',
+      dlg.meta_tree.topLevelItemCount() == 0
+      or dlg.meta_tree.topLevelItem(0).text(0) == t['info_meta_none'])
+check('обзор не превращается в простыню: нет секций и gguf_kv в тексте',
+      t['info_sections'] not in pt and 'gguf' not in pt)
+
+# ---------- успешная закачка: немедленная перезагрузка, часть убрана, сообщение ----------
+n0 = len(scan_calls)
+ctrl.start_model_download("http://x/fresh", mdir / "Fresh.basalt", mdir, "F1", "готово {cfg}")
+app.processEvents()
+check('строка скачивается', 'Загружается' in st("Fresh.basalt"))
+wf = ctrl._transfers["Fresh.basalt"]["worker"]
+(mdir / "Fresh.basalt").write_bytes(b"z" * 500)
+(mdir / ".Fresh.basalt.part").write_bytes(b"z" * 10)  # фиксация: часть съедается os.replace в жизни
+wf.finished.emit(True, False, "/x", "ok")
+pump(0.2)
+check('успех: сообщение показано, перезагрузка запущена сразу', boxes and (len(scan_calls) > n0 or dlg._load_thread is not None))
+wait_load(dlg)
+check('успех: таблица перечитана ровно один раз', len(scan_calls) == n0 + 1)
+
+# ---------- остановка: .part остаётся, статус «Недокачана» ----------
+ctrl.start_model_download("http://x/old", mdir / "Old.basalt", mdir, "NEW", "готово {cfg}")
+app.processEvents()
+wf2 = ctrl._transfers["Old.basalt"]["worker"]
+wf2.finished.emit(False, True, "", "cancelled")
+pump(0.2)
+wait_load(dlg)
+check('остановка: строка снова с недокачанной частью', sz100 in st("Old.basalt"))
+
+# ---------- закрытие с живым потоком перезагрузки ----------
+dlg._meta_cache.clear()
+dlg.reload_models()
+dlg.close()
+pump(0.6)
+check('закрытие посреди фоновых потоков без падения', True)
+
+# ---------- хранение предыдущих версий: .prev-* не должны бесконечно копиться на диске ----------
+pd = W / "prevtest"
+pd.mkdir()
+for ts in ["20260101-000000", "20260102-000000", "20260103-000000"]:
+    (pd / f".M.basalt.prev-{ts}").write_text("z" * 10)
+(pd / "M.basalt").write_text("MODEL")
+(pd / ".M.basalt.part").write_text("P")
+(pd / ".noise").write_text("N")
+n0, _ = m.prune_prev_backups(pd, 0)
+check('keep_prev=0: все .prev-* стёрты', n0 == 3 and not list(pd.glob('.M.basalt.prev-*')))
+check('keep_prev=0: модель/.part/шум не тронуты',
+      (pd / "M.basalt").is_file() and (pd / ".M.basalt.part").is_file() and (pd / ".noise").is_file())
+for ts in ["20260201-000000", "20260202-000000", "20260203-000000"]:
+    (pd / f".M.basalt.prev-{ts}").write_text("z" * 10)
+m.prune_prev_backups(pd, 1)
+kept = [p.name for p in pd.glob('.M.basalt.prev-*')]
+check('keep_prev=1: остаётся только самая новая копия', kept == [".M.basalt.prev-20260203-000000"])
+check('ModelTransferWorker.keep_prev по умолчанию 0 (резерв не ведём)',
+      REAL_WORKER("u", pd / "M.basalt").keep_prev == 0)
+
+fails = [n for n, ok in checks if not ok]
+print(f"\nИТОГ: {'ALL OK' if not fails else str(len(fails)) + ' FAIL: ' + '; '.join(fails)}")
+sys.stdout.flush()
+os._exit(1 if fails else 0)

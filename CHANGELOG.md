@@ -46,8 +46,10 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   or fixing a language is now just editing a JSON file — no code change, no rebuild. Languages are
   listed alphabetically by `name`, with *Auto-detect* always first.
 - **The interface language applies live.** Picking a language in Settings re-translates the tray
-  menu, tooltip and status line, and the Settings dialog immediately; other open windows pick up the
-  new language when reopened.
+  menu, tooltip and status line, and **every open window immediately** — Models, Benchmark, Log,
+  Monitor and About included (titles, buttons, tabs, table headers, placeholders and tooltips; the
+  models panel and table rows rebuild in place keeping the selection; the About window re-computes
+  its size from the new text).
 - The catalog search order is `$BASALT_LOCALES` → the `locales_dir` setting → a `locales/` folder
   next to the program. `locales_dir`/`$BASALT_LOCALES` **overlay** the bundled catalog per key, so a
   distribution can override a handful of strings or add a community language without copying all keys.
@@ -58,10 +60,29 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Added
 - `tools/check_locales.py` — validates every `locales/*.json` (schema + `{placeholder}` parity, so
   a bad translation can never crash string formatting) and reports coverage of **every key the app
-  asks the catalog for** — `tr("…")` literals, `add_row("…")` settings labels and the English values
-  of the dynamic lookup dicts — with a missing translation reported as an error.
+  asks the catalog for** — `tr("…")` literals, live-language widget registries (`_reg_text` etc.),
+  `add_row("…")` settings labels, `*_en` assignments, tuple row-hints and the English values of the
+  dynamic lookup dicts — with a missing translation reported as an error. The reverse direction (a
+  catalog key no longer requested by the code) is reported as a warning so dead strings surface.
+- The offscreen test suite now lives in the repo: `tests/t15..t23_test.py` + `tools/run_tests.sh`
+  (loads `basalt-manager.py` directly via importlib; `./tools/run_tests.sh` runs all, or pass
+  numbers). Test 23 covers live language switching of all windows (zero Cyrillic after ru→en).
+
+### Changed
+- **One status poller.** `/v1/models` is fetched once per tick and shared between the tray tooltip
+  and the models window (the window's own second poller is gone). The status tick now defaults to
+  5 s and automatically tightens to 2 s while any window is open; tray menu items are rewritten
+  only when their text actually changes.
+- Dead code removed: unused helpers (`suggest_context`, `bench_busy`), the `TRANSLATIONS`/
+  `BASE_TEMPLATE` compatibility shims, and 23 obsolete translation keys per language (old updater
+  messages, removed buttons, retired advice texts) — 345 catalog lines across all 15 languages.
+  The eight background workers now share a `CancellableWorker` base (cancel flag + `cancel()`).
+- The `--self-test` failure message is in English (it was the last Cyrillic UI-adjacent string).
 
 ### Fixed
+- The model **Overview panel** could show «Failed to check models» instead of the architecture facts
+  (layers / hidden size / heads / experts): a few label lookups still used the pre-gettext dictionary
+  keys and failed at runtime; they now go through `tr()` like everything else.
 - Live language switching re-translated **the entire Settings dialog** — previously only the title
   and row labels followed the new language while checkboxes, buttons, combo items and tooltips stayed
   in the old one, so switching produced a mixed-language window. All combos are now rebuilt in the
