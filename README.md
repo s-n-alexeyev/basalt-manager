@@ -120,7 +120,7 @@ the **`code` field inside the file**, not by the file name.
 - `strings` — a map of the **exact English text** → your translation. Only the strings you list are
   translated; everything else falls back to English, one string at a time.
 
-The picker lists languages alphabetically by `code`, and *Auto-detect* is always listed first.
+The picker lists languages alphabetically by their `name`, and *Auto-detect* is always listed first.
 
 ### Language codes (for translators)
 

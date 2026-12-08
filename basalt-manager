@@ -358,8 +358,8 @@ def load_languages(cfg: dict | None = None) -> int:
 
 
 def available_languages() -> list[tuple[str, str]]:
-    """Список (code, native_name) для комбо, отсортирован по code. English включён всегда."""
-    items = sorted(_LANGS.items(), key=lambda kv: kv[0])
+    """Список (code, native_name) для комбо, отсортирован по name (регистронезависимо). English включён всегда."""
+    items = sorted(_LANGS.items(), key=lambda kv: str(kv[1].get("name") or kv[0]).casefold())
     return [(code, str(meta.get("name") or code)) for code, meta in items]
 
 
