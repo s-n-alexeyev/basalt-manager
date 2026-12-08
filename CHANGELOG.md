@@ -16,6 +16,10 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   the latest release turns them back on. Checks can always be re-enabled manually in Settings.
 
 ### Changed
+- **The About window got leaner:** the «Close» and «Copy Email» buttons are gone (Esc/Ctrl+Q or
+  clicking away closes it) and the window no longer has a hard-coded width — its fixed size is
+  computed from the text itself (longest line, real line count, current font), so it looks right
+  in every language.
 - **Window defaults target HD screens (1366×768):** monitor 980×640, models 940×580, log 760×460
   (the monitor window used to be taller than a whole HD screen). Restored window sizes are now
   clamped to ~90% of the screen's available area when a window opens, so a config carried over from
