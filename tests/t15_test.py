@@ -277,15 +277,19 @@ check('обзор: рекомендации списком, без горизо�
 check('обзор: нет моноширинной простыни (обычный шрифт)',
       dlg.params_view.font().family().lower() != 'monospace')
 
-# ---------- 3. вкладка «Файл и секции» ----------
+# ---------- 3. вкладка «Файл и секции»: только секции ----------
 dlg.params_tabs.setCurrentWidget(dlg.file_tab)
 pump(0.1)
-check('файл: путь в таблице полный, размер в байтах',
-      dlg.file_info_table.item(0, 1).text() == str(fake)
-      and f"{fake.stat().st_size} {t['unit_b']}" in dlg.file_info_table.item(1, 1).text())
 ZWSP = chr(0x200B)
-check('обзор: путь без невидимых символов копируется целиком или сокращён по краю',
-      ZWSP not in ptext() and (str(fake) in ptext() or ('…' in ptext() and ptext().count('…') == 1)))
+check('обзор: полный путь и размер на диске, без невидимых символов',
+      ZWSP not in ptext() and str(fake) in ptext()
+      and m.format_bytes(fake.stat().st_size, t) in ptext())
+check('обзор: «Размер на диске» над «HF размером»',
+      ptext().find(t['meta_local_size']) < ptext().find(t['meta_hf_size']))
+check('вкладка файла: больше не дублирует путь', str(fake) not in
+      dlg.sections_caption.text() + " ".join(
+          dlg.sections_table.item(i, j).text() or ""
+          for i in range(dlg.sections_table.rowCount()) for j in range(3)))
 order = [dlg.sections_table.item(i, 0).text() for i in range(dlg.sections_table.rowCount())]
 check('секции: все три, по размеру по убыванию', order == ["meta", "weights", "vision/mmproj"])
 check('секции: колонка доли заполнена', dlg.sections_table.item(0, 2).text().endswith('%'))
@@ -300,9 +304,9 @@ check('таблица секций без горизонтальной прок�
 
 dlg.compute_selected_sha256()
 pump(0.1)
-sha_rows = [dlg.file_info_table.item(i, 0).text() for i in range(dlg.file_info_table.rowCount())]
-check('SHA-256 попадает в поля файла, а не в конец текста', t['sha_value'] in sha_rows
-      and dlg.params_tabs.currentWidget() is dlg.file_tab)
+sha_expected = m.compute_file_sha256(fake)
+check('SHA-256 попадает в обзор (секция файла удалена)',
+      t['sha_value'] in ptext() and sha_expected.lower() in ptext().lower())
 
 # ---------- 4. вкладка «Метаданные» ----------
 dlg.params_tabs.setCurrentWidget(dlg.meta_tab)

@@ -13,9 +13,16 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **A partial download row says just «Partial» / «Недокачана»** (installed rows: «Up to date ·
   недокачано») — the byte size was dropped from the cell and moved to the row tooltip together with
   the `.part` file path.
-- **File paths are no longer abbreviated**: the model Overview shows the full path, and the «Path» row
-  on the *File & sections* tab is now a link — clicking it opens the model's folder in the system file
-  manager.
+- **File paths are no longer abbreviated** — the model Overview shows the full path.
+- **The «File & sections» tab no longer duplicates the Overview** — it now contains only the pack's
+  section table. The computed **SHA-256** moved into the Overview facts (it appears right after
+  «Compute SHA-256»), and the facts list was ordered as *Status → Disk size → HF size → Modified →
+  Path → SHA-256* (the size labels are now «Размер на диске» / «HF размер»).
+- **«Удалить выбранную» is no longer blocked by an unrelated download** — the delete button is disabled
+  only when one of the *selected* rows is itself downloading (previously any active transfer disabled
+  deleting any model).
+- The tray item «Движок (version)…» got a matching icon: a **chip glyph** instead of the circular
+  update arrow.
 
 ### Added
 - **Engine version selection.** The tray item «Update Engine» became **«Движок (0.7.1)…»** — it shows
