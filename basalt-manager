@@ -5317,7 +5317,10 @@ class SettingsDialog(QDialog):
         service = cfg.get("service", DEFAULT_SERVICE)
         self._service = service
         self._title_en = "Settings — {service}"
-        self._tr_labels: list[tuple[QLabel, str]] = []  # (подпись, английский-ключ) — для живой смены языка
+        # Реестры живой смены языка: retranslate() перерисовывает ВСЁ окно по ним.
+        self._tr_labels: list[tuple[QLabel, str]] = []    # подписи строк (setText)
+        self._tr_texts: list[tuple[object, str]] = []     # чекбоксы/кнопки (setText)
+        self._tr_tooltips: list[tuple[object, str]] = []  # виджеты с языкозависимым тултипом
         self.setWindowTitle(tr(self._title_en).format(service=service))
         self.setWindowIcon(icon)
         w, h = _get_saved_window_size(cfg, "settings", DEFAULT_WINDOW_SIZES["settings"])
@@ -5355,15 +5358,13 @@ class SettingsDialog(QDialog):
         self.sudo_reset_btn = QPushButton(tr("Forget"), self)
         self.sudo_reset_btn.clicked.connect(self._reset_sudo_password)
         sudo_row.addWidget(self.sudo_reset_btn)
+        self._tr_texts.append((self.sudo_set_btn, "Set…"))
+        self._tr_texts.append((self.sudo_reset_btn, "Forget"))
         add_row("sudo password:", sudo_row)
         self._refresh_sudo_status()
 
         self.launch_mode_combo = QComboBox(self)
-        self.launch_mode_combo.addItem(tr("Systemd daemon service"), "daemon")
-        self.launch_mode_combo.addItem(tr("Direct command (no daemon)"), "command")
-        mode_idx = self.launch_mode_combo.findData(cfg.get("launch_mode", "daemon"))
-        if mode_idx >= 0:
-            self.launch_mode_combo.setCurrentIndex(mode_idx)
+        self._fill_launch_mode_combo(self.launch_mode_combo, cfg.get("launch_mode", "daemon"))
         add_row("Launch mode:", self.launch_mode_combo)
 
         self.launch_cmd_edit = QLineEdit(str(cfg.get("launch_command") or ""), self)
@@ -5371,6 +5372,7 @@ class SettingsDialog(QDialog):
 
         self.autostart_cb = QCheckBox(tr("Load the engine on app start"), self)
         self.autostart_cb.setChecked(bool(cfg.get("autostart_on_launch", True)))
+        self._tr_texts.append((self.autostart_cb, "Load the engine on app start"))
         add_row("", self.autostart_cb)
 
         # Каталог моделей: пусто = автодетект; placeholder показывает разрешённый путь, «…» — выбрать вручную.
@@ -5388,7 +5390,9 @@ class SettingsDialog(QDialog):
         # Путь к конфигу движка: пусто = автодетект по команде запуска/системному юниту.
         self.basalt_config_edit = QLineEdit(str(cfg.get("basalt_config") or ""), self)
         detected = resolve_basalt_config_path(cfg, None)
-        self.basalt_config_edit.setPlaceholderText(str(detected) if detected is not None else tr("Engine config file was not found"))
+        # Путь-заполнитель языконезависим; fallback-текст — зависима, её переставляет retranslate.
+        self._basalt_ph_en = None if detected is not None else "Engine config file was not found"
+        self.basalt_config_edit.setPlaceholderText(str(detected) if detected is not None else tr(self._basalt_ph_en))
         config_row = QHBoxLayout()
         config_row.addWidget(self.basalt_config_edit)
         browse_btn = QPushButton("…", self)
@@ -5410,16 +5414,12 @@ class SettingsDialog(QDialog):
         add_row("Initial log lines:", self.lines_spin)
 
         self.icon_combo = QComboBox(self)
-        self.icon_combo.addItem(tr("Color"), "color")
-        self.icon_combo.addItem(tr("Dark theme"), "dark")
-        self.icon_combo.addItem(tr("Light theme"), "light")
-        icon_idx = self.icon_combo.findData(cfg.get("icon_theme", "color"))
-        if icon_idx >= 0:
-            self.icon_combo.setCurrentIndex(icon_idx)
+        self._fill_icon_combo(self.icon_combo, cfg.get("icon_theme", "color"))
         add_row("Tray icon style:", self.icon_combo)
 
         self.menu_icons_cb = QCheckBox(tr("Show menu item icons"), self)
         self.menu_icons_cb.setChecked(bool(cfg.get("show_menu_icons", False)))
+        self._tr_texts.append((self.menu_icons_cb, "Show menu item icons"))
         add_row("", self.menu_icons_cb)
 
         self.click_left_combo = QComboBox(self)
@@ -5432,6 +5432,7 @@ class SettingsDialog(QDialog):
 
         self.check_update_start_cb = QCheckBox(tr("Check for engine updates on startup"), self)
         self.check_update_start_cb.setChecked(bool(cfg.get("check_updates_on_start", True)))
+        self._tr_texts.append((self.check_update_start_cb, "Check for engine updates on startup"))
         add_row("", self.check_update_start_cb)
 
         self.update_interval_combo = QComboBox(self)
@@ -5440,17 +5441,14 @@ class SettingsDialog(QDialog):
 
         # Сколько резервных копий предыдущей версии хранить при обновлении модели (0 — не хранить).
         self.keep_prev_combo = QComboBox(self)
-        self.keep_prev_combo.setToolTip(tr("How many copies of the previous model version to keep after an update (0 = keep none, saves disk space)"))
+        self._keep_prev_tip_en = "How many copies of the previous model version to keep after an update (0 = keep none, saves disk space)"
+        self.keep_prev_combo.setToolTip(tr(self._keep_prev_tip_en))
+        self._tr_tooltips.append((self.keep_prev_combo, self._keep_prev_tip_en))
         self._fill_keep_prev_combo(self.keep_prev_combo, cfg.get("keep_prev_versions", 0))
         add_row("Keep old versions", self.keep_prev_combo)
 
         self.lang_combo = QComboBox(self)
-        self.lang_combo.addItem(tr("Auto-detect"), "auto")
-        for code, label in available_languages():
-            self.lang_combo.addItem(label, code)
-        idx = self.lang_combo.findData(cfg.get("lang", "auto"))
-        if idx >= 0:
-            self.lang_combo.setCurrentIndex(idx)
+        self._fill_lang_combo(self.lang_combo, cfg.get("lang", "auto"))
         add_row("Interface language:", self.lang_combo)
         # Живая смена языка: примениться ко всему приложению сразу, не дожидаясь «ОК».
         self.lang_combo.currentIndexChanged.connect(self._on_lang_changed)
@@ -5458,14 +5456,10 @@ class SettingsDialog(QDialog):
         # Каталог переводов: пусто = только встроенные переводы. Если задан — файлы *.json из него
         # накладываются поверх встроенных по ключам (патчить язык можно без пересборки).
         self.locales_dir_edit = QLineEdit(str(cfg.get("locales_dir") or ""), self)
-        _bl = builtin_locales_dir()
-        if getattr(sys, "frozen", False):
-            self.locales_dir_edit.setPlaceholderText(tr("Built into the executable"))
-        elif _bl is not None:
-            self.locales_dir_edit.setPlaceholderText(str(_bl))
-        else:
-            self.locales_dir_edit.setPlaceholderText(tr("Empty = built-in translations only"))
-        self.locales_dir_edit.setToolTip(tr("If set, <lang>.json files from this folder override built-in translations key by key (edit a language without rebuilding); invalid files are ignored. Env BASALT_LOCALES takes priority."))
+        self._locales_placeholder()
+        self._locales_tip_en = "If set, <lang>.json files from this folder override built-in translations key by key (edit a language without rebuilding); invalid files are ignored. Env BASALT_LOCALES takes priority."
+        self.locales_dir_edit.setToolTip(tr(self._locales_tip_en))
+        self._tr_tooltips.append((self.locales_dir_edit, self._locales_tip_en))
         locales_row = QHBoxLayout()
         locales_row.addWidget(self.locales_dir_edit)
         locales_browse_btn = QPushButton("…", self)
@@ -5481,17 +5475,69 @@ class SettingsDialog(QDialog):
 
         btns = QHBoxLayout()
         btns.addStretch()
-        save_btn = QPushButton(theme_icon(["document-save", "dialog-ok-apply"], "💾"), tr("Save"), self)
-        save_btn.clicked.connect(self.accept)
-        cancel_btn = QPushButton(theme_icon(["dialog-cancel"], "✖"), tr("Cancel"), self)
-        cancel_btn.clicked.connect(self.reject)
-        btns.addWidget(save_btn)
-        btns.addWidget(cancel_btn)
+        self.save_btn = QPushButton(theme_icon(["document-save", "dialog-ok-apply"], "💾"), tr("Save"), self)
+        self.save_btn.clicked.connect(self.accept)
+        self.cancel_btn = QPushButton(theme_icon(["dialog-cancel"], "✖"), tr("Cancel"), self)
+        self.cancel_btn.clicked.connect(self.reject)
+        self._tr_texts.append((self.save_btn, "Save"))
+        self._tr_texts.append((self.cancel_btn, "Cancel"))
+        btns.addWidget(self.save_btn)
+        btns.addWidget(self.cancel_btn)
         layout.addLayout(btns)
 
     def _sync_launch_mode_fields(self):
         is_cmd = self.launch_mode_combo.currentData() == "command"
         self.launch_cmd_edit.setEnabled(is_cmd)
+
+    def _fill_launch_mode_combo(self, combo: QComboBox, current):
+        for value, label in (
+            ("daemon", tr("Systemd daemon service")),
+            ("command", tr("Direct command (no daemon)")),
+        ):
+            combo.addItem(label, value)
+        idx = combo.findData(str(current or "daemon"))
+        if idx >= 0:
+            combo.setCurrentIndex(idx)
+
+    def _fill_icon_combo(self, combo: QComboBox, current):
+        for value, label in (
+            ("color", tr("Color")),
+            ("dark", tr("Dark theme")),
+            ("light", tr("Light theme")),
+        ):
+            combo.addItem(label, value)
+        idx = combo.findData(str(current or "color"))
+        if idx >= 0:
+            combo.setCurrentIndex(idx)
+
+    def _fill_lang_combo(self, combo: QComboBox, current):
+        # Названия языков — нативные (не переводятся); переводится только пункт «Автоопределение».
+        combo.addItem(tr("Auto-detect"), "auto")
+        for code, label in available_languages():
+            combo.addItem(label, code)
+        idx = combo.findData(str(current or "auto"))
+        if idx >= 0:
+            combo.setCurrentIndex(idx)
+
+    def _locales_placeholder(self):
+        """Placeholder поля «Каталог переводов»: встроенный каталог/бинарь — зависит от языка."""
+        if getattr(sys, "frozen", False):
+            self.locales_dir_edit.setPlaceholderText(tr("Built into the executable"))
+            return
+        bl = builtin_locales_dir()
+        if bl is not None:
+            self.locales_dir_edit.setPlaceholderText(str(bl))
+        else:
+            self.locales_dir_edit.setPlaceholderText(tr("Empty = built-in translations only"))
+
+    def _retranslate_combo(self, combo: QComboBox, fill):
+        # Пересобрать пункты на новом языке, сохранив выбор. Сигналы глушим: пересборка
+        # не должна выглядеть как смена значения (иначе ложные срабатывания слотов, в т.ч. рекурсия).
+        cur = combo.currentData()
+        combo.blockSignals(True)
+        combo.clear()
+        fill(combo, cur)
+        combo.blockSignals(False)
 
     def _fill_click_combo(self, combo: QComboBox, current):
         items = [
@@ -5578,13 +5624,26 @@ class SettingsDialog(QDialog):
         self.retranslate()
 
     def retranslate(self):
-        # Обновить тексты на текущий язык: заголовок, подписи строк, пункт «Auto-detect».
+        # Живая смена языка: перерисовать ВСЁ окно — заголовок, подписи, чекбоксы, кнопки,
+        # пункты всех комбо, языкозависимые placeholder'ы/тултипы, статус sudo-пароля.
         self.setWindowTitle(tr(self._title_en).format(service=self._service))
         for lbl, en in self._tr_labels:
             lbl.setText(tr(en))
-        ai = self.lang_combo.findData("auto")
-        if ai >= 0:
-            self.lang_combo.setItemText(ai, tr("Auto-detect"))
+        for w, en in self._tr_texts:
+            w.setText(tr(en))
+        for w, en in self._tr_tooltips:
+            w.setToolTip(tr(en))
+        self._retranslate_combo(self.launch_mode_combo, self._fill_launch_mode_combo)
+        self._retranslate_combo(self.icon_combo, self._fill_icon_combo)
+        self._retranslate_combo(self.click_left_combo, self._fill_click_combo)
+        self._retranslate_combo(self.click_middle_combo, self._fill_click_combo)
+        self._retranslate_combo(self.update_interval_combo, self._fill_update_interval_combo)
+        self._retranslate_combo(self.keep_prev_combo, self._fill_keep_prev_combo)
+        self._retranslate_combo(self.lang_combo, self._fill_lang_combo)
+        if self._basalt_ph_en:
+            self.basalt_config_edit.setPlaceholderText(tr(self._basalt_ph_en))
+        self._locales_placeholder()
+        self._refresh_sudo_status()
 
     def _set_sudo_password(self):
         if self.controller is None:
