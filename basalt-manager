@@ -140,6 +140,7 @@ DEFAULT_WINDOW_SIZES: dict[str, tuple[int, int]] = {
     "models": (940, 580),
     "log": (760, 460),
     "settings": (520, 420),  # форма высокая сама по себе — высоту диктует контент
+    "engine_version": (560, 420),
 }
 
 # Порядок по часовой стрелке вокруг центра (32.0, 32.0)
@@ -2335,15 +2336,17 @@ class EngineVersionDialog(QDialog):
     """Выбор версии движка из релизов GitHub: установить любую — и понижение тоже.
     Окно открывается сразу, список релизов подгружается фоном (как окно моделей)."""
 
-    def __init__(self, current: str, icon: QIcon, parent=None):
+    def __init__(self, current: str, icon: QIcon, cfg: dict, parent=None):
         super().__init__(parent)
+        self.cfg = cfg if isinstance(cfg, dict) else {}
         self.current = str(current or "").strip()
         self.releases: list[dict] = []
         self.picked: dict | None = None
         self.setWindowTitle(tr("Engine Version"))
         if not icon.isNull():
             self.setWindowIcon(icon)
-        self.resize(560, 420)
+        w, h = _get_saved_window_size(self.cfg, "engine_version", DEFAULT_WINDOW_SIZES["engine_version"])
+        self.resize(w, h)
 
         layout = QVBoxLayout(self)
         self.head_lbl = QLabel(tr("Current version: {version}").format(version=self.current or "unknown"), self)
@@ -2459,6 +2462,10 @@ class EngineVersionDialog(QDialog):
             return
         self.picked = rel
         self.accept()
+
+    def closeEvent(self, event):
+        _save_window_size(self.cfg, "engine_version", self.width(), self.height())
+        super().closeEvent(event)
 
 
 class AboutDialog(QDialog):
@@ -8900,7 +8907,7 @@ class ServiceTrayController:
         # «Движок (X)…»: окно открывается сразу, список релизов подгружается фоном (как окно моделей).
         if self._engine_releases_thread is not None:
             return
-        dlg = EngineVersionDialog(self._engine_ver, self._current_tray_icon())
+        dlg = EngineVersionDialog(self._engine_ver, self._current_tray_icon(), self.cfg)
         self._engine_ver_window = dlg
         thread = QThread(self.app)
         worker = EngineReleasesWorker(self.service, self._sudo_noninteractive, self._engine_ver)
