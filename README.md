@@ -98,9 +98,9 @@ English, one string at a time.
 
 ### File format
 
-Each language is one JSON file in `locales/`. The **file name is for humans** — name it however
-reads best, ideally in the language itself (e.g. `Русский.json`, `Deutsch.json`, `العربية.json`). The
-application identifies the language by the **`code` field inside the file**, not by the file name.
+Each language is one JSON file in `locales/`. The **file name is for humans** — give it an English
+name (e.g. `Russian.json`, `German.json`, `Arabic.json`). The application identifies the language by
+the **`code` field inside the file**, not by the file name.
 
 ```json
 {
@@ -135,7 +135,7 @@ not look like a language tag, so a typo is caught, not a crash.
 
 ### Add a language
 
-1. Copy an existing file (e.g. `locales/Deutsch.json`) to a readable name of your own (`locales/Marathi.json`),
+1. Copy an existing file (e.g. `locales/German.json`) to an English name of your own (`locales/Marathi.json`),
    set `code` to your language's ISO 639-1 tag, set `name` to the language as its speakers write it,
    and translate the values in `strings`. You do **not** have to translate every string — untranslated
    ones fall back to English.
@@ -160,7 +160,7 @@ skipped rather than aborting startup.
 
 ```
 basalt-manager          # the application (single file)
-locales/*.json          # one translation file per language (readable file name; identity = "code" field)
+locales/*.json          # one translation file per language (English file name; identity = "code" field)
 tools/check_locales.py  # catalog validator
 basalt-manager.spec     # PyInstaller spec (bundles locales/ into the onefile binary)
 build.sh                # builds dist/basalt-manager
