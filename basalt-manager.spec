@@ -1,13 +1,13 @@
 # -*- coding: utf-8 -*-
 # PyInstaller-спецификация basalt-manager: один переносимый файл вместе с Qt и QtWebEngine.
-# Оригинальный скрипт `basalt-manager` НЕ меняется: сюда он копируется под имя .py
-# (PyInstaller требует расширение .py у точки входа).
+# Оригинальный скрипт `basalt-manager.py` НЕ меняется: он копируется во временную
+# рабочую папку (там же лежат собранные данные Analysis).
 import os
 import shutil
 
 APP = "basalt-manager"
 SRC_DIR = os.path.abspath(SPECPATH)                       # каталог репозитория (где лежит этот spec)
-SRC = os.path.join(SRC_DIR, APP)                          # исходник без расширения — как он живёт в проекте
+SRC = os.path.join(SRC_DIR, APP + ".py")                   # исходник проекта (он уже с .py)
 # В namespace spec-файла нет переменной рабочей папки, поэтому каталог копии передаёт build.sh.
 BUILD_SRC_DIR = os.environ.get("BASALT_BUILD_SRC", os.path.join("/tmp", "basalt-manager-build-src"))
 os.makedirs(BUILD_SRC_DIR, exist_ok=True)

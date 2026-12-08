@@ -13,7 +13,7 @@
 set -eu
 
 VENV=${VENV:-/tmp/opencode/pack-venv}
-SRC=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)/basalt-manager
+SRC=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)/basalt-manager.py
 OUT=${OUT:-$(pwd)/dist}
 
 [ -x "$VENV/bin/pyinstaller" ] || { echo "нет PyInstaller в $VENV: python3 -m venv $VENV && $VENV/bin/pip install pyinstaller PyQt6 PyQt6-WebEngine" >&2; exit 1; }
