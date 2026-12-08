@@ -9,15 +9,20 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Added
 - **Engine version selection.** The tray item «Update Engine» became **«Движок (0.7.1)…»** — it shows
   the installed version and opens a dialog (instantly, releases load in the background) listing the
-  **15 newest** releases from the repository (version, date, and whether each is the installed one,
-  newer, or older; releases without an archive for this platform are shown but not selectable). Any
-  version can be installed — including a **downgrade**.
+  **15 newest** releases from the repository (releases without an archive for this platform are shown
+  but not selectable). Any version can be installed — including a **downgrade**.
   Installing an older version warns and then turns off the automatic update checks (otherwise the app
   would immediately offer to go back to the newest version); installing a version at least as new as
   the latest release turns them back on. Checks can always be re-enabled manually in Settings. The
   dialog's size is remembered like other windows (`engine_version` added to the window defaults).
+  The table is just «Version | Date» — the installed version is **highlighted by row color** (the same
+  green as a loaded model in the models window), no status column; newer/older is obvious from the
+  sort order, and pre-release / no-archive notes live in the row tooltip.
 
 ### Changed
+- **Settings dialog size follows its content** (width 520, height from the form) and is no longer
+  remembered — stale saved sizes only made the window open stretched or clipped. `settings` was
+  removed from the window-size defaults (an old entry left in a config file is simply ignored).
 - **The About window got leaner:** the «Close» and «Copy Email» buttons are gone (Esc/Ctrl+Q or
   clicking away closes it) and the window no longer has a hard-coded width — its fixed size is
   computed from the text itself (longest line, real line count, current font), so it looks right

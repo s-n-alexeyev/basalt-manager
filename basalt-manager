@@ -139,7 +139,6 @@ DEFAULT_WINDOW_SIZES: dict[str, tuple[int, int]] = {
     "monitor": (980, 640),
     "models": (940, 580),
     "log": (760, 460),
-    "settings": (520, 420),  # форма высокая сама по себе — высоту диктует контент
     "engine_version": (560, 420),
 }
 
@@ -2332,6 +2331,31 @@ class EngineLocalVersionWorker(QObject):
         self.done.emit(ver or "")
 
 
+# Цвета статусов строк парами (тёмная/светлая тема): янтарь/лайм на светлом фоне нечитаемы,
+# тёмные варианты на тёмном — поэтому никаких константных hex. Схема одна на все таблицы:
+# «loaded» — подсветка загруженной модели в окне моделей и установленной версии в диалоге движка.
+ROW_COLOR_SCHEME: dict[str, tuple[str, str]] = {
+    "up_to_date": ("#4ADE80", "#15803D"),
+    "update_available": ("#F59E0B", "#B45309"),
+    "obsolete": ("#F59E0B", "#B45309"),
+    "dup_hash": ("#F87171", "#B91C1C"),
+    "models_state_downloading": ("#FBBF24", "#B45309"),
+    "st_partial": ("#FB923C", "#C2410C"),
+    "loaded": ("#4ADE80", "#15803D"),
+}
+
+
+def _is_dark_widget(widget: QWidget) -> bool:
+    return widget.palette().color(QPalette.ColorRole.Base).lightness() < 128
+
+
+def _theme_row_color(widget: QWidget, key: str) -> QColor | None:
+    pair = ROW_COLOR_SCHEME.get(key)
+    if pair is None:
+        return None
+    return QColor(pair[0] if _is_dark_widget(widget) else pair[1])
+
+
 class EngineVersionDialog(QDialog):
     """Выбор версии движка из релизов GitHub: установить любую — и понижение тоже.
     Окно открывается сразу, список релизов подгружается фоном (как окно моделей)."""
@@ -2361,8 +2385,8 @@ class EngineVersionDialog(QDialog):
         self.status_lbl.hide()
         layout.addWidget(self.status_lbl)
 
-        self.table = QTableWidget(0, 3, self)
-        self.table.setHorizontalHeaderLabels([tr("Version"), tr("Date"), tr("Status")])
+        self.table = QTableWidget(0, 2, self)
+        self.table.setHorizontalHeaderLabels([tr("Version"), tr("Date")])
         self.table.verticalHeader().setVisible(False)
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
@@ -2408,26 +2432,27 @@ class EngineVersionDialog(QDialog):
         self.busy_overlay.stop()
         self.status_lbl.hide()
         self.table.setRowCount(len(releases))
+        loaded_bg = QBrush(_theme_row_color(self.table, "loaded"))
         first_selectable = -1
         for row, rel in enumerate(releases):
             installed = self.is_installed(rel["tag"])
+            tip_parts: list[str] = []
             if installed:
-                status = tr("installed")
-            elif _is_newer_version(rel["tag"], self.current):
-                status = tr("newer")
-            else:
-                status = tr("older")
+                tip_parts.append(tr("installed"))
             if rel.get("prerelease"):
-                status += " · " + tr("pre-release")
-            for col, text in enumerate((rel["tag"], rel["date"], status)):
+                tip_parts.append(tr("pre-release"))
+            if not rel["url"]:
+                tip_parts.append(tr("No archive for this platform"))
+            tooltip = " · ".join(tip_parts)
+            for col, text in enumerate((rel["tag"], rel["date"])):
                 item = QTableWidgetItem(text)
                 if not rel["url"]:
                     item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsSelectable & ~Qt.ItemFlag.ItemIsEnabled)
-                    item.setToolTip(tr("No archive for this platform"))
                 if installed:
-                    bold_item = item.font()
-                    bold_item.setBold(True)
-                    item.setFont(bold_item)
+                    # Та же подсветка всей строки, что у загруженной модели в окне моделей: без текста статуса.
+                    item.setBackground(loaded_bg)
+                if tooltip:
+                    item.setToolTip(tooltip)
                 self.table.setItem(row, col, item)
             if first_selectable < 0 and rel["url"]:
                 first_selectable = row
@@ -3755,21 +3780,6 @@ class ModelsManagerDialog(QDialog):
         self._dl_active[name] = (int(pct), str(detail or ""))
         self._apply_transfer_view()
 
-    # Статусы скачивания перекрывают обычный статус строки. Все цвета — парами (тёмная/светлая тема):
-    # янтарь/лайм на светлом фоне нечитаемы, а тёмные варианты на тёмном — поэтому никаких константных hex.
-    ROW_COLOR_SCHEME = {
-        "up_to_date": ("#4ADE80", "#15803D"),
-        "update_available": ("#F59E0B", "#B45309"),
-        "obsolete": ("#F59E0B", "#B45309"),
-        "dup_hash": ("#F87171", "#B91C1C"),
-        "models_state_downloading": ("#FBBF24", "#B45309"),
-        "st_partial": ("#FB923C", "#C2410C"),
-        "loaded": ("#4ADE80", "#15803D"),
-    }
-
-    def _is_dark_theme(self) -> bool:
-        return self.table.palette().color(QPalette.ColorRole.Base).lightness() < 128
-
     def _dim_color(self) -> QColor:
         # «Не установлено» и неизвестный статус — приглушение штатного цвета текста: читаемо в любой теме.
         dim = QColor(self.table.palette().color(QPalette.ColorRole.Text))
@@ -3777,10 +3787,9 @@ class ModelsManagerDialog(QDialog):
         return dim
 
     def _row_color(self, key: str) -> QColor:
-        pair = self.ROW_COLOR_SCHEME.get(key)
-        if pair is None:
-            return self._dim_color()
-        return QColor(pair[0] if self._is_dark_theme() else pair[1])
+        # Палитра статусов — общая (ROW_COLOR_SCHEME на уровне модуля), вместе с диалогом версий движка.
+        color = _theme_row_color(self.table, key)
+        return color if color is not None else self._dim_color()
 
     def _row_status_color(self, row: dict) -> QColor:
         return self._row_color(str(row.get("status") or ""))
@@ -5505,8 +5514,6 @@ class SettingsDialog(QDialog):
         self._tr_tooltips: list[tuple[object, str]] = []  # виджеты с языкозависимым тултипом
         self.setWindowTitle(tr(self._title_en).format(service=service))
         self.setWindowIcon(icon)
-        w, h = _get_saved_window_size(cfg, "settings", DEFAULT_WINDOW_SIZES["settings"])
-        self.resize(w, h)
 
         layout = QVBoxLayout(self)
         # Единая сетка: подписи правым краем в один столбец и по центру строки, поля — во втором.
@@ -5666,6 +5673,10 @@ class SettingsDialog(QDialog):
         btns.addWidget(self.save_btn)
         btns.addWidget(self.cancel_btn)
         layout.addLayout(btns)
+
+        # Размер диктует контент формы: фиксированная ширина, высота по сетке. Не запоминается —
+        # старые сохранённые размеры только портили вид (окно открывалось растянутым/обрезанным).
+        self.resize(520, self.sizeHint().height())
 
     def _sync_launch_mode_fields(self):
         is_cmd = self.launch_mode_combo.currentData() == "command"
@@ -5838,10 +5849,6 @@ class SettingsDialog(QDialog):
             return
         self.controller.forget_sudo_password()
         self._refresh_sudo_status()
-
-    def done(self, result: int):
-        _save_window_size(self.cfg, "settings", self.width(), self.height())
-        super().done(result)
 
     def get_values(self) -> dict:
         svc = self.service_edit.text().strip() or DEFAULT_SERVICE
