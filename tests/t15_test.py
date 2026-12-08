@@ -1,0 +1,378 @@
+"""t15: панель «Параметры модели» — парсер BASALTMF, секция meta, gguf_summary, рекомендации,
+и трёхвкладочное представление (обзор / файл и секции / метаданные с фильтром)."""
+import json
+import os
+import struct
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+import pathlib as _p, importlib.util as _ilu
+ROOT = _p.Path(__file__).resolve().parent.parent
+_spec = _ilu.spec_from_file_location("basalt_manage_test", ROOT / "basalt-manager.py")
+m = _ilu.module_from_spec(_spec)
+sys.modules["basalt_manage_test"] = m
+_spec.loader.exec_module(m)
+from PyQt6.QtCore import QTimer, QEventLoop
+from PyQt6.QtGui import QIcon
+from PyQt6.QtWidgets import QApplication
+
+
+m.save_config = lambda cfg: None
+m._save_window_size = lambda *a: None
+app = QApplication(sys.argv)
+m.set_language('ru', {'locales_dir': str(ROOT / 'locales')})
+import json as _j; _EN = _j.load(open(str(ROOT / 'tests' / 'legacy_en.json')))
+t = {k: m.tr(v) for k, v in _EN.items()}
+
+checks = []
+
+
+def check(name, ok):
+    checks.append((name, ok))
+    print(("OK " if ok else "FAIL ") + name)
+
+
+# ---------- синтетический .basalt ----------
+GGUF_KV = {
+    "general.architecture": "qwen4test",
+    "general.name": "Qwen4-Test",
+    "general.sampling.temp": 1.0,
+    "general.sampling.top_k": 20,
+    "qwen4test.block_count": 40,
+    "qwen4test.context_length": 262144,
+    "qwen4test.embedding_length": 2048,
+    "qwen4test.attention.head_count": 16,
+    "qwen4test.attention.head_count_kv": 2,
+    "qwen4test.attention.key_length": 256,
+    "qwen4test.expert_count": 256,
+    "qwen4test.expert_used_count": 8,
+    "qwen4test.ple.layer_multipliers": [9000000000000000001, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12],
+    "tokenizer.ggml.tokens": ["a"] * 100,
+}
+META_JSON = json.dumps({
+    "format": "basalt", "version": 2, "name": "Qwen4-Test",
+    "sources": [{"path": "x.safetensors"}],
+    "gguf_kv": GGUF_KV,
+    "license": {"name": "Apache 2.0", "text": "…" * 50},
+    "tensors": {"w": {"type": "NVFP4"}},
+}, ensure_ascii=False).encode("utf-8")
+
+SEC = [(b"meta", 65536, len(META_JSON)), (b"weights", 1 << 20, 10), (b"vision/mmproj", 2 << 20, 5)]
+END = (2 << 20) + 5
+
+
+def build_fake_basalt(path: Path) -> None:
+    head = bytearray(65536)
+    head[0:8] = b"BASALTMF"
+    struct.pack_into("<II", head, 8, 2, len(SEC))
+    struct.pack_into("<Q", head, 16, END)
+    for i, (name, off, size) in enumerate(SEC):
+        base = 64 + i * 128
+        head[base:base + 64] = name + b"\0" * (64 - len(name))
+        struct.pack_into("<QQ", head, base + 64, off, size)
+        head[base + 80:base + 112] = bytes(range(32))
+    data = bytearray(head)
+    data.extend(META_JSON)
+    while len(data) < END:
+        data.extend(b"\0" * 4096)
+    path.write_bytes(bytes(data))
+
+
+WORK = Path(tempfile.mkdtemp(prefix='t15-'))
+mdir = WORK / "models"
+mdir.mkdir()
+fake = mdir / "Qwen4-Test-NVFP4.basalt"
+build_fake_basalt(fake)
+
+# ---------- 1. заголовок и meta ----------
+hdr = m.inspect_basalt_header(fake)
+check('BASALTMF распознан (v2, 3 секции)', hdr.get("version") == 2 and len(hdr.get("sections") or []) == 3)
+secs = {s["name"]: s for s in hdr["sections"]}
+check('секции прочитаны с размерами',
+      secs["meta"]["size"] == len(META_JSON) and secs["weights"]["size"] == 10
+      and secs["vision/mmproj"]["offset"] == 2 << 20)
+bad = WORK / "not-a-pack.basalt"
+bad.write_bytes(b"GGUF" + b"\0" * 1000)
+check('чужой файл → пустой dict', m.inspect_basalt_header(bad) == {})
+
+pm = m.read_basalt_pack_meta(fake)
+check('meta: имя, лицензия, gguf_kv, vision',
+      pm.get("pack_name") == "Qwen4-Test" and pm.get("license") == "Apache 2.0"
+      and pm.get("has_vision") is True and pm.get("gguf_kv", {}).get("general.architecture") == "qwen4test")
+check('meta: не-паки дают {}', m.read_basalt_pack_meta(bad) == {})
+
+summ = m.gguf_summary(pm)
+check('gguf_summary: слои/heads/kv/experts из attention.*',
+      summ["block_count"] == 40 and summ["n_head"] == 16 and summ["n_kv"] == 2
+      and summ["head_dim"] == 256 and summ["experts"] == 256 and summ["expert_used"] == 8
+      and summ["context"] == 262144 and summ["kv_layers"] == 40)
+check('оценка KV: 2*слои*kv*head_dim', m.estimate_kv_per_token(summ) == 2 * 40 * 2 * 256)
+
+HW_BW = {"gpus": [{"name": "RTX 5090", "vram": 32 * 1024**3, "cc": "12.0"}],
+         "ram_total": 64 * 1024**3, "ram_avail": 60 * 1024**3, "cpus": 16}
+HW_BW_SMALL = {"gpus": [{"name": "RTX 5070 Ti", "vram": 16 * 1024**3, "cc": "12.0"}],
+               "ram_total": 64 * 1024**3, "ram_avail": 40 * 1024**3, "cpus": 16}
+HW_NOGPU = {"gpus": [], "ram_total": 64 * 1024**3, "ram_avail": 60 * 1024**3, "cpus": 16}
+HW_OLD = {"gpus": [{"name": "RTX 3090", "vram": 24 * 1024**3, "cc": "8.6"}],
+          "ram_total": 64 * 1024**3, "ram_avail": 60 * 1024**3, "cpus": 16}
+ENTRY_MOE = {"id": "Qwen4-Test", "type": "moe", "maxContext": 1048576, "maxGpus": 1,
+             "input": ["text", "image"], "expertsInRam": True,
+             "pack": "https://huggingface.co/jesdga/Qwen4-Test-Basalt"}
+
+# Новая логика: только факты, без предсказаний «влезет/не влезет».
+SUMM_DENSE = dict(summ)
+SUMM_DENSE["experts"] = 0
+SUMM_DENSE["expert_used"] = 0
+FIT_KEYS = [t["rec_fits_vram"], t["rec_moe_ram"], t["rec_ram_only"], t["rec_ram_tight"]]
+
+a = m.build_model_advice(t, 50 * 1024**3, summ, pm, HW_BW, ENTRY_MOE)
+check('MoE на Blackwell → факты про экспертов + KV, без приговоров',
+      any(t['rec_moe_facts'].split('{')[0] in x for x in a)
+      and any(t['rec_kv_note'].split('{')[0] in x for x in a)
+      and '256' in " ".join(a) and '8' in " ".join(a))
+check('MoE сверх «VRAM» → НЕТ ни одного предсказателя fit',
+      not any(any(fk in x for fk in FIT_KEYS) for x in a))
+# Огромный MoE на маленьком железе НЕ должен называться «тесно/возьмите легче».
+a_big = m.build_model_advice(t, 120 * 1024**3, summ, pm, HW_BW_SMALL, ENTRY_MOE)
+check('гигантский MoE на малом железе → те же факты, без «впритык»',
+      any(t['rec_moe_facts'].split('{')[0] in x for x in a_big)
+      and not any(any(fk in x for fk in FIT_KEYS) for x in a_big))
+# Dense — факт «весь объём в памяти», тоже без fit-приговоров.
+a_d = m.build_model_advice(t, 24 * 1024**3, SUMM_DENSE, pm, HW_BW, {})
+check('dense → факт про весь объём весов, без fit-приговоров',
+      any(t['rec_dense_facts'].split('{')[0] in x for x in a_d)
+      and not any(any(fk in x for fk in FIT_KEYS) for x in a_d))
+a = m.build_model_advice(t, 50 * 1024**3, summ, pm, HW_NOGPU, ENTRY_MOE)
+check('без GPU → совет только про отсутствие GPU', a == [t['rec_no_gpu']])
+check('лимиты движка не дублируются в советах',
+      not any(m.engine_entry_notes(t, ENTRY_MOE)[0] in x for x in a))
+a = m.build_model_advice(t, 5 * 1024**3, summ, pm, HW_OLD, ENTRY_MOE)
+check('не-Blackwell → предупреждение про sm', any(t['rec_gpu_not_blackwell'].split('{')[0] in x for x in a))
+
+check('лимиты движка одной строкой', m.engine_entry_notes(t, ENTRY_MOE)
+      and '1 048 576' in m.engine_entry_notes(t, ENTRY_MOE)[0])
+check('пустой реестр → никаких выдуманных лимитов', m.engine_entry_notes(t, {}) == [])
+check('реестр: совпадение по pack-URL',
+      m.engine_registry_entry([ENTRY_MOE], {"repo": "jesdga/Qwen4-Test-Basalt", "name": "x.basalt"}).get("id") == "Qwen4-Test")
+check('реестр: совпадение по имени файла',
+      m.engine_registry_entry([ENTRY_MOE], {"repo": "", "name": "Qwen4-Test-NVFP4.basalt"}).get("id") == "Qwen4-Test")
+
+real_run = m.subprocess.run
+
+
+class _R:
+    def __init__(self, out):
+        self.stdout = out
+
+
+m.subprocess.run = lambda *a, **k: _R("NVIDIA GeForce RTX 5070 Ti, 16303, 12.0\n")
+hw_real = m.detect_hardware()
+m.subprocess.run = real_run
+check('detect_hardware: парсит nvidia-smi',
+      hw_real["gpus"] and hw_real["gpus"][0]["vram"] == 16303 * 1024 * 1024
+      and hw_real["gpus"][0]["cc"] == "12.0" and hw_real["ram_total"] > 0)
+
+# ---------- 2. диалог: вкладки панели ----------
+m.PARTIAL_SOURCES_PATH = WORK / "ps.json"
+m.QMessageBox.information = staticmethod(lambda *a, **k: 1)
+m.QMessageBox.critical = staticmethod(lambda *a, **k: 1)
+
+
+def fake_scan(md, owner=None):
+    return {
+        "local": [{
+            "name": fake.name, "path": fake, "meta_path": None, "repo": "jesdga/Qwen4-Test-Basalt",
+            "status": "up_to_date", "has_update": False, "local_size": fake.stat().st_size,
+            "remote_size": fake.stat().st_size, "etag": "E", "remote_oid": "E", "mtime": "2026-12-08",
+            "download_url": "https://huggingface.co/jesdga/Qwen4-Test-Basalt/resolve/main/x.basalt",
+        }],
+        "remote_only": [{
+            "name": "Catalog.basalt", "repo": "other/Catalog", "size": 700, "oid": "C1",
+            "mtime": "", "download_url": "https://huggingface.co/other/Catalog/resolve/main/Catalog.basalt",
+            "official": True,
+        }],
+        "catalog": {}, "hf_error": "",
+    }
+
+
+m.scan_local_and_remote_models = fake_scan
+m.load_engine_model_registry = lambda cfg, sudo_fn: [ENTRY_MOE]
+
+
+class Ctrl:
+    def _refresh_loaded_models(self):
+        pass
+
+    def __init__(self2):
+        self2.app = app
+        self2.t = t
+        self2.service = 'basalt'
+        self2.cfg = {"hf_owner": "jesdga"}
+        self2.models_window = None
+        self2._transfers = {}
+
+    def notify(self2, *a, **k):
+        pass
+
+    def _sudo_noninteractive(self2, args, body=None):
+        import subprocess
+        return subprocess.CompletedProcess(['sudo'], 1, '', '')
+
+    def attach_models_dialog(self2, d):
+        self2.models_window = d
+
+    def detach_models_dialog(self2, d):
+        if self2.models_window is d:
+            self2.models_window = None
+
+
+def pump(seconds=0.2):
+    t0 = time.time()
+    while time.time() - t0 < seconds:
+        app.processEvents()
+        time.sleep(0.01)
+
+
+def ptext():
+    return dlg.params_view.document().toPlainText()
+
+
+def names():
+    return [dlg.table.item(i, 0).text() for i in range(dlg.table.rowCount())]
+
+
+ctrl = Ctrl()
+dlg = m.ModelsManagerDialog(None, 'jesdga', 'basalt', t, QIcon(), ctrl, {'models_dir': str(mdir)})
+dlg.show()
+dlg.start_initial_load()
+loop = QEventLoop()
+dlg.data_ready.connect(lambda p: loop.quit())
+QTimer.singleShot(8000, loop.quit)
+loop.exec()
+
+check('три вкладки панели', dlg.params_tabs.count() == 3
+      and dlg.params_tabs.tabText(dlg.tab_overview) == t['tab_overview'])
+dlg.table.selectRow(names().index(fake.name))
+dlg.on_row_selected()
+check('у установленной строки все вкладки показаны',
+      dlg.params_tabs.isTabVisible(dlg.tab_file) and dlg.params_tabs.isTabVisible(dlg.tab_meta))
+
+check('обзор: ссылка на репозиторий',
+      'https://huggingface.co/jesdga/Qwen4-Test-Basalt' in dlg.params_view.toHtml())
+# ждём метаданные из фонового потока
+t0 = time.time()
+while time.time() - t0 < 20 and t['info_meta_loading'] in ptext():
+    pump(0.1)
+pump(0.2)
+check('обзор: имя пака и значки MoE/vision', 'Qwen4-Test' in ptext()
+      and t['ov_badge_moe'] in ptext() and t['ov_badge_vision'] in ptext())
+check('обзор: архитектура и слои из gguf_kv', summ['arch'] in ptext() and f"{t['ov_layers']} 40" in ptext())
+check('обзор: лимиты движка', '1 048 576' in ptext())
+check('обзор: железо одной строкой', t['info_hw_title'] in ptext() and 'RTX' in ptext())
+check('обзор: рекомендации списком, без горизонтальной прокрутки',
+      t['info_rec_title'] in ptext()
+      and dlg.params_view.horizontalScrollBar().maximum() == 0)
+check('обзор: нет моноширинной простыни (обычный шрифт)',
+      dlg.params_view.font().family().lower() != 'monospace')
+
+# ---------- 3. вкладка «Файл и секции» ----------
+dlg.params_tabs.setCurrentWidget(dlg.file_tab)
+pump(0.1)
+check('файл: путь в таблице полный, размер в байтах',
+      dlg.file_info_table.item(0, 1).text() == str(fake)
+      and f"{fake.stat().st_size} {t['unit_b']}" in dlg.file_info_table.item(1, 1).text())
+ZWSP = chr(0x200B)
+check('обзор: путь без невидимых символов копируется целиком или сокращён по краю',
+      ZWSP not in ptext() and (str(fake) in ptext() or ('…' in ptext() and ptext().count('…') == 1)))
+order = [dlg.sections_table.item(i, 0).text() for i in range(dlg.sections_table.rowCount())]
+check('секции: все три, по размеру по убыванию', order == ["meta", "weights", "vision/mmproj"])
+check('секции: колонка доли заполнена', dlg.sections_table.item(0, 2).text().endswith('%'))
+check('секции: подпись с числом и размером',
+      str(len(SEC)) in dlg.sections_caption.text() and t['info_sections'] in dlg.sections_caption.text())
+dlg.sections_table.horizontalHeader().sectionClicked.emit(0)
+pump(0.1)
+check('секции: клик по заголовку сортирует по имени',
+      [dlg.sections_table.item(i, 0).text() for i in range(3)] == ["meta", "vision/mmproj", "weights"])
+check('таблица секций без горизонтальной прокрутки',
+      dlg.sections_table.horizontalScrollBar().maximum() == 0)
+
+dlg.compute_selected_sha256()
+pump(0.1)
+sha_rows = [dlg.file_info_table.item(i, 0).text() for i in range(dlg.file_info_table.rowCount())]
+check('SHA-256 попадает в поля файла, а не в конец текста', t['sha_value'] in sha_rows
+      and dlg.params_tabs.currentWidget() is dlg.file_tab)
+
+# ---------- 4. вкладка «Метаданные» ----------
+dlg.params_tabs.setCurrentWidget(dlg.meta_tab)
+pump(0.1)
+def group_name(item):
+    return item.text(0).split(" · ")[0]
+
+
+groups = [group_name(dlg.meta_tree.topLevelItem(i)) for i in range(dlg.meta_tree.topLevelItemCount())]
+check('метаданные: группы по префиксам', 'general' in groups and 'qwen4test.attention' in groups)
+kids = {}
+for i in range(dlg.meta_tree.topLevelItemCount()):
+    it = dlg.meta_tree.topLevelItem(i)
+    kids[group_name(it)] = {it.child(j).text(0): it.child(j).text(1) for j in range(it.childCount())}
+check('метаданные: ключ без префикса и значение', kids['qwen4test.attention'].get('head_count_kv') == '2')
+check('метаданные: длинный список показан размером', kids['tokenizer.ggml'].get('tokens') == '[100]')
+check('метаданные: общее имя ключа — в тултипе',
+      'tokenizer.ggml.tokens' in [dlg.meta_tree.topLevelItem(i).child(j).toolTip(0)
+                                 for i in range(dlg.meta_tree.topLevelItemCount())
+                                 for j in range(dlg.meta_tree.topLevelItem(i).childCount())])
+
+
+def visible_children():
+    out = []
+    for i in range(dlg.meta_tree.topLevelItemCount()):
+        it = dlg.meta_tree.topLevelItem(i)
+        for j in range(it.childCount()):
+            if not it.child(j).isHidden():
+                out.append(it.child(j).text(0))
+    return out
+
+
+all_rows = len(visible_children())
+dlg.meta_filter.setText("head_count")
+pump(0.1)
+vis = visible_children()
+check('фильтр оставляет только подходящие ключи',
+      0 < len(vis) < all_rows and all('head_count' in v for v in vis))
+dlg.meta_filter.setText("")
+pump(0.1)
+check('пустой фильтр возвращает все ключи', len(visible_children()) == all_rows)
+check('дерево метаданных без горизонтальной прокрутки',
+      dlg.meta_tree.horizontalScrollBar().maximum() == 0)
+
+# ---------- 5. кэш, чужая строка, закрытие ----------
+dlg.table.clearSelection()
+pump(0.1)
+dlg.table.selectRow(names().index(fake.name))
+dlg.on_row_selected()
+pump(0.1)
+check('повторный выбор — из кэша, без «читаём…»', t['info_meta_loading'] not in ptext())
+
+dlg.table.selectRow(names().index("Catalog.basalt"))
+dlg.on_row_selected()
+pump(0.1)
+check('для строки каталога деталей нет — только обзор',
+      not dlg.params_tabs.isTabVisible(dlg.tab_file) and not dlg.params_tabs.isTabVisible(dlg.tab_meta)
+      and 'other/Catalog' in dlg.params_view.toHtml())
+
+dlg.table.selectRow(names().index(fake.name))
+dlg.on_row_selected()
+dlg._meta_cache.clear()
+dlg.table.clearSelection()
+dlg.table.selectRow(names().index(fake.name))
+dlg.on_row_selected()
+dlg.close()
+pump(0.5)
+check('закрытие посреди чтения метаданных не роняет приложение', True)
+
+fails = [n for n, ok in checks if not ok]
+print(f"\nИТОГ: {'ALL OK' if not fails else str(len(fails)) + ' FAIL: ' + '; '.join(fails)}")
+sys.stdout.flush()
+os._exit(1 if fails else 0)

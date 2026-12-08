@@ -359,12 +359,21 @@ def resolve_lang(lang_pref: str) -> str:
     return lang if lang in _LANGS else _BASE_LANG
 
 
+_CURRENT_CODE = "en"
+
+
+def current_lang() -> str:
+    """Код активного языка (после set_language)."""
+    return _CURRENT_CODE
+
+
 def set_language(lang_pref: str, cfg: dict | None = None) -> str:
     """(Пере)загрузить каталог и включить язык; вернуть фактический код. Обновляет _CURRENT."""
     load_languages(cfg)
     code = resolve_lang(lang_pref)
-    global _CURRENT
+    global _CURRENT, _CURRENT_CODE
     _CURRENT = dict(_LANGS.get(code, {}).get("strings", {}))
+    _CURRENT_CODE = code
     return code
 
 
@@ -377,10 +386,6 @@ def tr(text: str, **fmt) -> str:
 def tr_dict(lang_pref: str) -> dict[str, str]:
     """English-keyed карта языка (для self.t-наследия и проверки вхождений)."""
     return dict(_LANGS.get(resolve_lang(lang_pref), {}).get("strings", {}))
-
-
-TRANSLATIONS: dict[str, dict] = {}
-BASE_TEMPLATE: dict[str, str] = {}
 
 
 def format_bytes(num: int | None, t: dict | None = None) -> str:
@@ -713,21 +718,6 @@ def estimate_kv_per_token(summary: dict) -> int:
     if not layers or not summary.get("n_kv") or not summary.get("head_dim"):
         return 0
     return 2 * int(layers) * summary["n_kv"] * summary["head_dim"]
-
-
-def suggest_context(t: dict, file_size: int, kv_per_token: int, budget: int, max_context: int) -> int:
-    """Наибольший «помещающийся» контекст из стандартных шагов; бюджет — свободная память под модель и KV."""
-    cap = max_context or 262144
-    for ctx in (1048576, 524288, 262144, 131072, 65536, 32768, 16384, 8192, 4096):
-        if ctx > cap:
-            continue
-        free = budget - file_size
-        if kv_per_token:
-            if free > 0 and ctx * kv_per_token <= free:
-                return ctx
-        elif free > 0:
-            return ctx
-    return 4096
 
 
 def engine_entry_notes(t: dict, entry: dict) -> list[str]:
@@ -1138,7 +1128,7 @@ def load_config() -> dict:
         "check_updates_on_start": True,
         "update_check_interval_h": 24,
         "keep_prev_versions": 0,
-        "poll_ms": 2000,
+        "poll_ms": 5000,
         "log_lines": 150,
         "lang": "auto",
         "locales_dir": "",
@@ -1968,7 +1958,18 @@ def classify_net_error(exc: Exception) -> tuple[str, bool, str]:
     return "network", False, str(exc) or type(exc).__name__
 
 
-class ModelTransferWorker(QObject):
+class CancellableWorker(QObject):
+    """Общая база фоновых воркеров: флаг отмены + cancel()."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._cancelled = False
+
+    def cancel(self) -> None:
+        self._cancelled = True
+
+
+class ModelTransferWorker(CancellableWorker):
     progress = pyqtSignal(int, str)
     finished = pyqtSignal(bool, bool, str, str)
     prev_kept = pyqtSignal(str)
@@ -2000,15 +2001,11 @@ class ModelTransferWorker(QObject):
             self.keep_prev = 0
         self.resume = resume
         self.t = t or {}
-        self._cancelled = False
         self._last_downloaded = 0
         self._last_total = 0
 
     def set_translations(self, t: dict[str, str]):
         self.t = t
-
-    def cancel(self):
-        self._cancelled = True
 
     def _emit_progress(self, downloaded: int, total: int):
         if total > 0:
@@ -2170,7 +2167,7 @@ class ModelTransferWorker(QObject):
         self.progress.emit(pct, tr("reconnecting after a drop…"))
 
 
-class EngineUpdateCheckWorker(QObject):
+class EngineUpdateCheckWorker(CancellableWorker):
     """Фоновая проверка версии движка: чтобы сетевой GitHub не вешал старт трея."""
 
     done = pyqtSignal(bool, str, str, str, str)
@@ -2234,7 +2231,7 @@ def fetch_all_engine_releases(repo_url: str = ENGINE_REPO_URL) -> list[dict]:
     return parse_engine_releases(data if isinstance(data, list) else [])
 
 
-class EngineReleasesWorker(QObject):
+class EngineReleasesWorker(CancellableWorker):
     """Фоновый запрос ВСЕХ релизов движка + локальной версии (сеть — вне UI-потока)."""
 
     done = pyqtSignal(bool, list, str, str)
@@ -2254,7 +2251,7 @@ class EngineReleasesWorker(QObject):
             self.done.emit(False, [], self.known_local or "", str(exc))
 
 
-class EngineLocalVersionWorker(QObject):
+class EngineLocalVersionWorker(CancellableWorker):
     """Разовое чтение локальной версии движка (файл VERSION может принадлежать root — sudo noninteractive)."""
 
     done = pyqtSignal(str)
@@ -2429,14 +2426,57 @@ class EngineVersionDialog(QDialog):
         super().closeEvent(event)
 
 
-class AboutDialog(QDialog):
+class Retranslatable:
+    """Реестр переводимых текстов окна: статика запоминается при создании и переставляется при смене языка."""
+
+    def _init_tr_registry(self) -> None:
+        self._tr_registry: list[tuple[object, str, str, dict]] = []
+
+    def _reg_text(self, w, en: str, **fmt) -> None:
+        self._tr_registry.append((w, "text", en, fmt))
+        self._set_widget_text(w, tr(en, **fmt))
+
+    @staticmethod
+    def _set_widget_text(w, text: str) -> None:
+        if isinstance(w, QGroupBox):
+            w.setTitle(text)
+        else:
+            w.setText(text)
+
+    def _reg_title(self, w, en: str, **fmt) -> None:
+        self._tr_registry.append((w, "title", en, fmt))
+        w.setWindowTitle(tr(en, **fmt))
+
+    def _reg_tip(self, w, en: str, **fmt) -> None:
+        self._tr_registry.append((w, "tip", en, fmt))
+        w.setToolTip(tr(en, **fmt))
+
+    def _reg_ph(self, w, en: str, **fmt) -> None:
+        self._tr_registry.append((w, "ph", en, fmt))
+        w.setPlaceholderText(tr(en, **fmt))
+
+    def _apply_tr_registry(self) -> None:
+        for w, kind, en, fmt in self._tr_registry:
+            text = tr(en, **fmt)
+            if kind == "text":
+                self._set_widget_text(w, text)
+            elif kind == "title":
+                w.setWindowTitle(text)
+            elif kind == "tip":
+                w.setToolTip(text)
+            else:
+                w.setPlaceholderText(text)
+
+
+class AboutDialog(Retranslatable, QDialog):
     def __init__(
         self,
         icon: QIcon,
         parent=None,
     ):
         super().__init__(parent)
-        self.setWindowTitle(tr("About {app}").format(app=APP_NAME))
+        self._init_tr_registry()
+        self._reg_title(self, "About {app}", app=APP_NAME)
         self.setModal(True)
         self._was_active = False
         self._closing_soon = False
@@ -2490,7 +2530,8 @@ class AboutDialog(QDialog):
         title_font.setBold(True)
         title_label.setFont(title_font)
 
-        version_label = QLabel(tr("Version {version}").format(version=APP_VERSION))
+        version_label = QLabel()
+        self._reg_text(version_label, "Version {version}", version=APP_VERSION)
         version_font = QFont(version_label.font())
         version_font.setPointSize(max(version_font.pointSize() - 1, 9))
         version_label.setFont(version_font)
@@ -2503,6 +2544,28 @@ class AboutDialog(QDialog):
 
         root_layout.addLayout(header_layout)
 
+        body_label = QLabel()
+        self.body_label = body_label
+        body_label.setWordWrap(True)
+        body_label.setTextFormat(Qt.TextFormat.RichText)
+        body_label.setTextInteractionFlags(
+            Qt.TextInteractionFlag.TextBrowserInteraction
+        )
+        body_label.setOpenExternalLinks(True)
+        self._rebuild_body()
+        root_layout.addWidget(body_label)
+
+        escape_shortcut = QShortcut(QKeySequence(Qt.Key.Key_Escape), self)
+        escape_shortcut.activated.connect(self.reject)
+        quit_shortcut = QShortcut(QKeySequence("Ctrl+Q"), self)
+        quit_shortcut.activated.connect(self.reject)
+
+        self.adjustSize()
+        self.setFixedSize(self.size())
+        self._center_on_screen()
+
+    def _rebuild_body(self) -> None:
+        """Тело окна: переводы пересобираются и размер пересчитывается по новому тексту."""
         desc_html = tr("System tray controller and model manager for the <b>basalt</b> engine.")
         license_html = tr("Licensed under <a href=\"{license_url}\">{license_name}</a>. <br>Source code: <a href=\"{repo_url}\">{repo_url}</a>.").format(
             license_url=LICENSE_URL,
@@ -2514,37 +2577,26 @@ class AboutDialog(QDialog):
             email=AUTHOR_EMAIL,
             docs_url=DOCS_URL,
         )
-
-        body_label = QLabel(
+        self.body_label.setText(
             f"<p style='margin: 0 0 12px 0; line-height: 1.45;'>{desc_html}</p>"
             f"<p style='margin: 0 0 12px 0; line-height: 1.45;'>{license_html}</p>"
             f"<p style='margin: 0 0 12px 0; line-height: 1.45;'>{author_html}</p>"
         )
-        body_label.setWordWrap(True)
-        body_label.setTextFormat(Qt.TextFormat.RichText)
-        body_label.setTextInteractionFlags(
-            Qt.TextInteractionFlag.TextBrowserInteraction
-        )
-        body_label.setOpenExternalLinks(True)
         doc = QTextDocument()
-        doc.setDefaultFont(body_label.font())
+        doc.setDefaultFont(self.body_label.font())
         doc.setDocumentMargin(0)
-        doc.setHtml(body_label.text())
+        doc.setHtml(self.body_label.text())
         screen = QGuiApplication.primaryScreen()
         max_w = int(screen.availableGeometry().width() * 0.5) if screen else 640
         width = min(max(doc.idealWidth(), 240.0), float(max_w))
         doc.setTextWidth(width)
-        body_label.setFixedSize(math.ceil(width), math.ceil(doc.size().height()))
-        root_layout.addWidget(body_label)
+        self.body_label.setFixedSize(math.ceil(width), math.ceil(doc.size().height()))
 
-        escape_shortcut = QShortcut(QKeySequence(Qt.Key.Key_Escape), self)
-        escape_shortcut.activated.connect(self.reject)
-        quit_shortcut = QShortcut(QKeySequence("Ctrl+Q"), self)
-        quit_shortcut.activated.connect(self.reject)
-
+    def retranslate(self) -> None:
+        self._apply_tr_registry()
+        self._rebuild_body()
         self.adjustSize()
         self.setFixedSize(self.size())
-        self._center_on_screen()
 
     def _center_on_screen(self) -> None:
         screen = (
@@ -2595,12 +2647,13 @@ class AboutDialog(QDialog):
         QTimer.singleShot(0, finish)
 
 
-class MonitorWindow(QDialog):
+class MonitorWindow(Retranslatable, QDialog):
     def __init__(self, url: str, service: str, t: dict[str, str], icon: QIcon, cfg: dict, parent=None):
         super().__init__(parent)
+        self._init_tr_registry()
         self.url = url
         self.cfg = cfg
-        self.setWindowTitle(tr("{service} Monitoring").format(service=service))
+        self._reg_title(self, "{service} Monitoring", service=service)
         self.setWindowIcon(icon)
         w, h = _get_saved_window_size(cfg, "monitor", DEFAULT_WINDOW_SIZES["monitor"])
         self.resize(w, h)
@@ -2613,7 +2666,8 @@ class MonitorWindow(QDialog):
             layout.addWidget(self.web_view, stretch=1)
         else:
             self.web_view = None
-            info_lbl = QLabel(tr("PyQt6-WebEngine is not installed. Install python-pyqt6-webengine to view monitoring in a standalone window."), self)
+            info_lbl = QLabel(self)
+            self._reg_text(info_lbl, "PyQt6-WebEngine is not installed. Install python-pyqt6-webengine to view monitoring in a standalone window.")
             info_lbl.setWordWrap(True)
             layout.addWidget(info_lbl, stretch=1)
 
@@ -2622,14 +2676,19 @@ class MonitorWindow(QDialog):
         btn_row.addStretch()
 
         if self.web_view is not None:
-            reload_btn = QPushButton(theme_icon(["view-refresh"], "🔄"), tr("Reload"), self)
+            reload_btn = QPushButton(theme_icon(["view-refresh"], "🔄"), "", self)
+            self._reg_text(reload_btn, "Reload")
             reload_btn.clicked.connect(self.web_view.reload)
             btn_row.addWidget(reload_btn)
 
-        close_btn = QPushButton(theme_icon(["window-close", "dialog-close"], "❌"), tr("Close"), self)
+        close_btn = QPushButton(theme_icon(["window-close", "dialog-close"], "❌"), "", self)
+        self._reg_text(close_btn, "Close")
         close_btn.clicked.connect(self.close)
         btn_row.addWidget(close_btn)
         layout.addLayout(btn_row)
+
+    def retranslate(self):
+        self._apply_tr_registry()
 
     def closeEvent(self, event):
         _save_window_size(self.cfg, "monitor", self.width(), self.height())
@@ -3008,7 +3067,7 @@ class BusyOverlay(QWidget):
         p.end()
 
 
-class ModelsInitWorker(QObject):
+class ModelsInitWorker(CancellableWorker):
     """Данные окна моделей готовятся вне UI-потока: резолв каталога, скан файлов, HF, URL/key сервера."""
 
     done = pyqtSignal(dict)
@@ -3020,10 +3079,6 @@ class ModelsInitWorker(QObject):
         self.service = service
         self.sudo_fn = sudo_fn
         self.models_dir = models_dir
-        self._cancelled = False
-
-    def cancel(self):
-        self._cancelled = True
 
     def run(self):
         try:
@@ -3065,7 +3120,7 @@ class ModelsInitWorker(QObject):
             self.done.emit({"ok": False, "err": str(exc), "err_kind": classify_net_error(exc)[0], "models_dir": str(self.models_dir or "")})
 
 
-class ModelMetaWorker(QObject):
+class ModelMetaWorker(CancellableWorker):
     """Метаданные пака (секция meta) + железо — вне UI-потока: чтение десятков МБ и nvidia-smi."""
 
     done = pyqtSignal(dict)
@@ -3073,10 +3128,6 @@ class ModelMetaWorker(QObject):
     def __init__(self, path: Path):
         super().__init__()
         self.path = path
-        self._cancelled = False
-
-    def cancel(self):
-        self._cancelled = True
 
     def run(self):
         try:
@@ -3093,7 +3144,7 @@ class ModelMetaWorker(QObject):
             self.done.emit({"ok": False, "err": str(exc), "path": str(self.path)})
 
 
-class ModelSearchWorker(QObject):
+class ModelSearchWorker(CancellableWorker):
     """Поиск .basalt по всему HF вне UI-потока (тот же паттерн отмены, что у ModelsInitWorker)."""
 
     done = pyqtSignal(dict)
@@ -3102,10 +3153,6 @@ class ModelSearchWorker(QObject):
     def __init__(self, query: str):
         super().__init__()
         self.query = query
-        self._cancelled = False
-
-    def cancel(self):
-        self._cancelled = True
 
     def run(self):
         try:
@@ -3175,7 +3222,7 @@ class RowProgressDelegate(QStyledItemDelegate):
         painter.restore()
 
 
-class ModelsManagerDialog(QDialog):
+class ModelsManagerDialog(Retranslatable, QDialog):
     _zombie_workers: list = []
 
     data_ready = pyqtSignal(str)
@@ -3192,6 +3239,7 @@ class ModelsManagerDialog(QDialog):
         parent=None,
     ):
         super().__init__(parent)
+        self._init_tr_registry()
         self.models_dir = models_dir
         self.owner = owner
         self.service = service
@@ -3214,7 +3262,6 @@ class ModelsManagerDialog(QDialog):
         self._api_key = ""
         self._model_ids: dict[str, str] = {}
         self._server_model_states: dict[str, str] = {}
-        self._models_reply = None
         self._action_reply = None
         self._action_pending = ""
         self._action_model_name = ""
@@ -3285,7 +3332,8 @@ class ModelsManagerDialog(QDialog):
         left_layout.addWidget(self.table, stretch=1)
 
         table_actions_row = QHBoxLayout()
-        self.refresh_btn = QPushButton(theme_icon(["view-refresh"], "🔄"), tr("Refresh / Check"), left_group)
+        self.refresh_btn = QPushButton(theme_icon(["view-refresh"], "🔄"), "", left_group)
+        self._reg_text(self.refresh_btn, "Refresh / Check")
         self.refresh_btn.clicked.connect(self.reload_models)
         table_actions_row.addWidget(self.refresh_btn)
 
@@ -3293,13 +3341,15 @@ class ModelsManagerDialog(QDialog):
         self.update_btn.clicked.connect(self.on_update_btn_clicked)
         table_actions_row.addWidget(self.update_btn)
 
-        self.delete_btn = QPushButton(theme_icon(["edit-delete", "list-remove"], "🗑"), tr("Delete Selected"), left_group)
+        self.delete_btn = QPushButton(theme_icon(["edit-delete", "list-remove"], "🗑"), "", left_group)
+        self._reg_text(self.delete_btn, "Delete Selected")
         self.delete_btn.clicked.connect(self.delete_selected_model)
         table_actions_row.addWidget(self.delete_btn)
 
         self.search_edit = QLineEdit(left_group)
-        self.search_edit.setPlaceholderText(
-            tr("Search all Hugging Face (Enter: {filter})").format(filter=str(cfg.get("hf_search_filter") or DEFAULT_HF_SEARCH_FILTER))
+        self._reg_ph(
+            self.search_edit, "Search all Hugging Face (Enter: {filter})",
+            filter=str(cfg.get("hf_search_filter") or DEFAULT_HF_SEARCH_FILTER),
         )
         self.search_edit.setMinimumWidth(120)
         self.search_edit.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
@@ -3314,7 +3364,9 @@ class ModelsManagerDialog(QDialog):
         left_layout.addLayout(table_actions_row)
         splitter.addWidget(left_group)
 
-        right_group = QGroupBox(tr("Model Parameters"), splitter)
+        right_group = QGroupBox("", splitter)
+        self.right_group = right_group
+        self._reg_text(self.right_group, "Model Parameters")
         right_layout = QVBoxLayout(right_group)
 
         self.params_tabs = QTabWidget(right_group)
@@ -3367,7 +3419,7 @@ class ModelsManagerDialog(QDialog):
         meta_layout = QVBoxLayout(self.meta_tab)
         meta_layout.setContentsMargins(4, 4, 4, 4)
         self.meta_filter = QLineEdit(self.meta_tab)
-        self.meta_filter.setPlaceholderText(tr("Filter parameters…"))
+        self._reg_ph(self.meta_filter, "Filter parameters…")
         self.meta_filter.setClearButtonEnabled(True)
         self.meta_filter.setFont(mono)
         self.meta_filter.textChanged.connect(self._apply_meta_filter)
@@ -3395,17 +3447,20 @@ class ModelsManagerDialog(QDialog):
         engine_actions_row.addWidget(self.engine_btn)
 
         self.config_btn = QPushButton(
-            theme_icon(["document-edit", "accessories-text-editor"], "📝"), tr("Edit Config"), right_group
+            theme_icon(["document-edit", "accessories-text-editor"], "📝"), "", right_group
         )
+        self._reg_text(self.config_btn, "Edit Config")
         self.config_btn.clicked.connect(self.edit_engine_config)
         engine_actions_row.addWidget(self.config_btn)
 
-        self.sha_btn = QPushButton(theme_icon(["accessories-calculator", "applications-utilities"], "🔢"), tr("Compute SHA-256"), right_group)
+        self.sha_btn = QPushButton(theme_icon(["accessories-calculator", "applications-utilities"], "🔢"), "", right_group)
+        self._reg_text(self.sha_btn, "Compute SHA-256")
         self.sha_btn.clicked.connect(self.compute_selected_sha256)
         engine_actions_row.addWidget(self.sha_btn)
 
-        self.bench_btn = QPushButton(theme_icon(["speedometer", "system-run"], "📊"), tr("Benchmark"), right_group)
-        self.bench_btn.setToolTip(tr("Measure the model with the engine's own benchmark utilities"))
+        self.bench_btn = QPushButton(theme_icon(["speedometer", "system-run"], "📊"), "", right_group)
+        self._reg_text(self.bench_btn, "Benchmark")
+        self._reg_tip(self.bench_btn, "Measure the model with the engine's own benchmark utilities")
         self.bench_btn.clicked.connect(self._on_bench_clicked)
         self.bench_btn.setEnabled(False)
         engine_actions_row.addWidget(self.bench_btn)
@@ -3422,10 +3477,6 @@ class ModelsManagerDialog(QDialog):
 
 
         self.busy_overlay = BusyOverlay(self, tr("Loading data…"))
-
-        self._state_timer = QTimer(self)
-        self._state_timer.setInterval(2000)
-        self._state_timer.timeout.connect(self._refresh_server_models)
 
         self.controller.attach_models_dialog(self)
 
@@ -3569,9 +3620,7 @@ class ModelsManagerDialog(QDialog):
                 QSystemTrayIcon.MessageIcon.Warning,
             )
 
-        if not self._state_timer.isActive():
-            self._state_timer.start()
-            self._refresh_server_models()
+        self.controller._refresh_loaded_models()
         self.data_ready.emit(str(self.models_dir))
 
         if self._reload_pending:
@@ -4162,15 +4211,15 @@ class ModelsManagerDialog(QDialog):
         if summary.get("arch"):
             arch_bits.append(str(summary["arch"]))
         if summary.get("block_count"):
-            arch_bits.append(f"{t['ov_layers']} {summary['block_count']}")
+            arch_bits.append(f"{tr('layers')} {summary['block_count']}")
         if summary.get("embedding"):
-            arch_bits.append(f"{t['ov_hidden']} {summary['embedding']}")
+            arch_bits.append(f"{tr('hidden')} {summary['embedding']}")
         if summary.get("n_head"):
-            arch_bits.append(f"{t['ov_heads']} {summary['n_head']}/{summary.get('n_kv') or summary['n_head']}")
+            arch_bits.append(f"{tr('heads')} {summary['n_head']}/{summary.get('n_kv') or summary['n_head']}")
         if summary.get("experts"):
-            bits = f"{t['ov_experts']} {summary['experts']}"
+            bits = f"{tr('experts')} {summary['experts']}"
             if summary.get("expert_used"):
-                bits += f" ({t['ov_experts_used']} {summary['expert_used']})"
+                bits += f" ({tr('active')} {summary['expert_used']})"
             arch_bits.append(bits)
         if arch_bits:
             parts.append("<p>" + html_mod.escape(" · ".join(arch_bits)) + "</p>")
@@ -4243,7 +4292,7 @@ class ModelsManagerDialog(QDialog):
             (tr("Path"), str(row.get("path") or "")),
             (
                 tr("Local size"),
-                f"{format_bytes(int(row.get('local_size') or 0), t)} · {row.get('local_size')} {t['unit_b']}",
+                f"{format_bytes(int(row.get('local_size') or 0), t)} · {row.get('local_size')} {tr('B')}",
             ),
             (tr("HF size"), format_bytes(row.get("remote_size"), t)),
             (tr("Modified"), str(row.get("mtime") or "—")),
@@ -4271,7 +4320,7 @@ class ModelsManagerDialog(QDialog):
         total = int(header.get("total_size") or 0) or int(row.get("local_size") or 0)
         if self._panel_sections:
             self.sections_caption.setText(
-                f"{t['info_sections']} · "
+                f"{tr('File sections')} · "
                 + tr("total {n} · {size}").format(n=len(self._panel_sections), size=format_bytes(total, t))
             )
         else:
@@ -4447,7 +4496,11 @@ class ModelsManagerDialog(QDialog):
             self._panel_dirty = {self.tab_overview, self.tab_file, self.tab_meta}
             self._render_panel_tab(self.params_tabs.currentIndex())
 
-    def _park_zombie(self, thread: QThread, worker) -> None:
+    def _park_zombie(self, thread: QThread | None, worker) -> None:
+        if thread is None or not thread.isRunning():
+            return
+        if worker is not None:
+            worker.cancel()
         thread.setParent(None)
         zombie = (thread, worker)
         ModelsManagerDialog._zombie_workers.append(zombie)
@@ -4639,48 +4692,29 @@ class ModelsManagerDialog(QDialog):
     def _selected_downloading_names(self) -> list[str]:
         return [str(r.get("name") or "") for r in self._selected_rows() if str(r.get("name") or "") in self._dl_active]
 
-    def _refresh_server_models(self):
-        if not self._server_url or self._models_reply is not None or self._action_reply is not None:
+    def apply_server_states(self, states: dict[str, str]):
+        if states == self._server_model_states:
             return
-        request = QNetworkRequest(QUrl(self._server_url.rstrip("/") + "/v1/models"))
-        request.setTransferTimeout(2500)
-        if self._api_key:
-            request.setRawHeader(b"Authorization", f"Bearer {self._api_key}".encode("utf-8"))
-        reply = self._api_nam.get(request)
-        self._models_reply = reply
-        reply.finished.connect(self._on_server_models)
-
-    def _on_server_models(self):
-        reply = self._models_reply
-        self._models_reply = None
-        if reply is None:
-            return
-
-        status = reply.attribute(QNetworkRequest.Attribute.HttpStatusCodeAttribute)
-        raw = bytes(reply.readAll())
-        reply.deleteLater()
-
-        states: dict[str, str] = {}
-        if status == 200:
-            try:
-                payload = json.loads(raw.decode("utf-8", errors="replace"))
-            except (TypeError, ValueError):
-                payload = {}
-            rows = payload.get("data") if isinstance(payload, dict) else None
-            if not isinstance(rows, list) and isinstance(payload, dict):
-                rows = payload.get("models")
-            for row in rows if isinstance(rows, list) else []:
-                if not isinstance(row, dict):
-                    continue
-                state = row.get("status")
-                value = str(state.get("value") or "") if isinstance(state, dict) else str(state or "")
-                model_id = str(row.get("id") or "")
-                if model_id:
-                    states[model_id] = value
-
         self._server_model_states = states
         self._apply_row_colors()
         self._apply_model_action_state()
+
+    def retranslate(self):
+        self.t = tr_dict(current_lang())
+        self._apply_tr_registry()
+        self.setWindowTitle(tr("Models — {dir}").format(dir=str(self.models_dir) if self.models_dir is not None else "…"))
+        self.table.setHorizontalHeaderLabels([tr("Model"), tr("Size"), tr("Repository"), tr("Status")])
+        self.sections_table.setHorizontalHeaderLabels([tr("Section"), tr("Size"), tr("Share")])
+        self.meta_tree.setHeaderLabels([tr("Parameter"), tr("Value")])
+        self.params_tabs.setTabText(self.tab_overview, tr("Overview"))
+        self.params_tabs.setTabText(self.tab_file, tr("File & Sections"))
+        self.params_tabs.setTabText(self.tab_meta, tr("Pack Metadata"))
+        self.busy_overlay.set_text(tr("Loading data…"))
+        self._rebuild_rows()
+        self._apply_row_colors()
+        self._apply_model_action_state()
+        self._panel_dirty.update(range(self.params_tabs.count()))
+        self._render_panel_tab(self.params_tabs.currentIndex())
 
     def engine_toggle(self):
         row = self._selected_row()
@@ -4763,7 +4797,7 @@ class ModelsManagerDialog(QDialog):
                 tr("Models Manager"),
                 tr("Model action failed: {err}").format(err=self._response_error(raw, status)),
             )
-        QTimer.singleShot(500, self._refresh_server_models)
+        QTimer.singleShot(500, self.controller._refresh_loaded_models)
 
     @staticmethod
     def _response_error(raw: bytes, status) -> str:
@@ -5073,8 +5107,7 @@ class ModelsManagerDialog(QDialog):
 
     def closeEvent(self, event):
         self._closing = True
-        self._state_timer.stop()
-        for attr in ("_models_reply", "_action_reply"):
+        for attr in ("_action_reply",):
             reply = getattr(self, attr, None)
             if reply is not None:
                 setattr(self, attr, None)
@@ -5089,13 +5122,7 @@ class ModelsManagerDialog(QDialog):
             (self._search_thread, self._search_worker),
             (self._meta_thread, self._meta_worker),
         ):
-            if thread is not None and thread.isRunning():
-                if worker is not None:
-                    worker.cancel()
-                thread.setParent(None)
-                zombie = (thread, worker)
-                self._zombie_workers.append(zombie)
-                thread.finished.connect(lambda: self._zombie_workers.remove(zombie))
+            self._park_zombie(thread, worker)
         self._load_thread = None
         self._load_worker = None
         self._search_thread = None
@@ -5107,7 +5134,7 @@ class ModelsManagerDialog(QDialog):
         super().closeEvent(event)
 
 
-class LogWindow(QDialog):
+class LogWindow(Retranslatable, QDialog):
     def __init__(
         self,
         service: str,
@@ -5121,12 +5148,13 @@ class LogWindow(QDialog):
         parent=None,
     ):
         super().__init__(parent)
+        self._init_tr_registry()
         self.cfg = cfg
         self.t = t
         self._monitor_url_override = (monitor_url or "").strip()
         self._api_key_override = api_key
         self._limit = max(1, int(lines))
-        self.setWindowTitle(tr("{service} Service Log").format(service=service))
+        self._reg_title(self, "{service} Service Log", service=service)
         self.setWindowIcon(icon)
         w, h = _get_saved_window_size(cfg, "log", DEFAULT_WINDOW_SIZES["log"])
         self.resize(w, h)
@@ -5142,7 +5170,8 @@ class LogWindow(QDialog):
 
         btn_layout = QHBoxLayout()
         btn_layout.addStretch()
-        close_btn = QPushButton(theme_icon(["window-close", "dialog-close"], "❌"), tr("Close"), self)
+        close_btn = QPushButton(theme_icon(["window-close", "dialog-close"], "❌"), "", self)
+        self._reg_text(close_btn, "Close")
         close_btn.clicked.connect(self.close)
         btn_layout.addWidget(close_btn)
         layout.addLayout(btn_layout)
@@ -5172,7 +5201,7 @@ class LogWindow(QDialog):
         if self._command_mode:
             self._start_api_logs()
         else:
-            self.text_edit.setPlaceholderText(tr("{service} Service Log").format(service=service))
+            self._reg_ph(self.text_edit, "{service} Service Log", service=service)
             self.proc.start("sudo", ["-S", "journalctl", "-u", service, "-n", str(self._limit), "-f"])
             self.proc.write((password + "\n").encode("utf-8"))
             self.proc.closeWriteChannel()
@@ -5192,7 +5221,7 @@ class LogWindow(QDialog):
             else _launch_command_api_key(self.cfg)
         )
         self._api_nam = QNetworkAccessManager(self)
-        self.text_edit.setPlaceholderText(tr("Waiting for Basalt logs at {url}…").format(url=self._api_url))
+        self._reg_ph(self.text_edit, "Waiting for Basalt logs at {url}…", url=self._api_url)
         self._api_timer.start()
         self._poll_api_logs()
 
@@ -5326,6 +5355,9 @@ class LogWindow(QDialog):
             self.text_edit.appendPlainText("\n".join(lines))
             self.text_edit.moveCursor(QTextCursor.MoveOperation.End)
 
+    def retranslate(self):
+        self._apply_tr_registry()
+
     def closeEvent(self, event):
         _save_window_size(self.cfg, "log", self.width(), self.height())
         self._api_timer.stop()
@@ -5429,7 +5461,7 @@ class SettingsDialog(QDialog):
         self.poll_spin = QSpinBox(self)
         self.poll_spin.setRange(500, 60000)
         self.poll_spin.setSingleStep(500)
-        self.poll_spin.setValue(int(cfg.get("poll_ms", 2000)))
+        self.poll_spin.setValue(int(cfg.get("poll_ms", 5000)))
         add_row("Status poll interval (ms):", self.poll_spin)
 
         self.lines_spin = QSpinBox(self)
@@ -6989,7 +7021,7 @@ def delete_bench_run(model_name: str, run_dir: str) -> None:
             pass
 
 
-class BenchWorker(QObject):
+class BenchWorker(CancellableWorker):
     """Один прогон утилиты движка вне UI-потока: живой лог из stderr, результат в файл, отмена всей группой."""
 
     line = pyqtSignal(str)
@@ -7000,7 +7032,6 @@ class BenchWorker(QObject):
         self.argv = argv
         self.run_dir = run_dir
         self._proc: subprocess.Popen | None = None
-        self._cancelled = False
 
     def cancel(self) -> None:
         self._cancelled = True
@@ -7078,18 +7109,19 @@ class BenchWorker(QObject):
         )
 
 
-class BenchDialog(QDialog):
+class BenchDialog(Retranslatable, QDialog):
     """Окно бенчмарка: выбор режима, живой лог, разобранный результат, история прогонов по модели."""
 
     def __init__(self, cfg: dict, t: dict, icon: QIcon, controller, model_row: dict | None, parent=None):
         super().__init__(parent)
+        self._init_tr_registry()
         self.cfg = cfg
         self.t = t
         self.controller = controller
         self.row = model_row or {}
         self.model_name = str(self.row.get("name") or "")
         self.model_path = self.row.get("path") if isinstance(self.row.get("path"), Path) else None
-        self.setWindowTitle(tr("Benchmark · {model}").format(model=self.model_name or "—"))
+        self._reg_title(self, "Benchmark · {model}", model=self.model_name or "—")
         self.setWindowIcon(icon)
         self.setMinimumSize(760, 560)
 
@@ -7099,11 +7131,13 @@ class BenchDialog(QDialog):
 
         root = QVBoxLayout(self)
 
-        head = QLabel(tr("Model: {model}").format(model=self.model_name or "—"), self)
+        head = QLabel(self)
+        self._reg_text(head, "Model: {model}", model=self.model_name or "—")
         head.setStyleSheet("font-weight: bold;")
         root.addWidget(head)
 
-        mode_box = QGroupBox(tr("Run mode"), self)
+        mode_box = QGroupBox("", self)
+        self._reg_text(mode_box, "Run mode")
         mode_lay = QVBoxLayout(mode_box)
         self._mode_buttons: dict[str, QRadioButton] = {}
         self._mode_group = QButtonGroup(self)
@@ -7131,16 +7165,20 @@ class BenchDialog(QDialog):
         self.community_row = QWidget(self)
         crow = QHBoxLayout(self.community_row)
         crow.setContentsMargins(0, 0, 0, 0)
-        crow.addWidget(QLabel(tr("Submitter"), self.community_row))
+        submitter_lbl = QLabel(self.community_row)
+        self._reg_text(submitter_lbl, "Submitter")
+        crow.addWidget(submitter_lbl)
         self.submit_edit = QLineEdit(self.community_row)
-        self.submit_edit.setPlaceholderText(tr("Your name for the community table"))
-        self.submit_edit.setToolTip(tr("One word, up to 40 characters. Shown in the public benchmark table."))
+        self._reg_ph(self.submit_edit, "Your name for the community table")
+        self._reg_tip(self.submit_edit, "One word, up to 40 characters. Shown in the public benchmark table.")
         self.submit_edit.textChanged.connect(self._refresh_cmd)
         crow.addWidget(self.submit_edit, 1)
         self.community_row.setVisible(False)
         root.addWidget(self.community_row)
 
-        root.addWidget(QLabel(tr("Arguments (editable)"), self))
+        args_lbl = QLabel(self)
+        self._reg_text(args_lbl, "Arguments (editable)")
+        root.addWidget(args_lbl)
         self.args_edit = QLineEdit(self)
         self.args_edit.textChanged.connect(self._refresh_cmd)
         root.addWidget(self.args_edit)
@@ -7155,7 +7193,7 @@ class BenchDialog(QDialog):
 
         self.result_view = QTextBrowser(self.tabs)
         self.result_view.setOpenExternalLinks(True)
-        self.result_view.setPlaceholderText(tr("The result will appear here after a run."))
+        self._reg_ph(self.result_view, "The result will appear here after a run.")
         self.tab_results = self.tabs.addTab(self.result_view, tr("Results"))
 
         hist_widget = QWidget(self.tabs)
@@ -7177,11 +7215,13 @@ class BenchDialog(QDialog):
         self.history_table.itemSelectionChanged.connect(self._on_history_pick)
         hist_lay.addWidget(self.history_table, 1)
         hist_btn_row = QHBoxLayout()
-        self.hist_delete_btn = QPushButton(theme_icon(["edit-delete", "list-remove"], "🗑"), tr("Delete"), hist_widget)
+        self.hist_delete_btn = QPushButton(theme_icon(["edit-delete", "list-remove"], "🗑"), "", hist_widget)
+        self._reg_text(self.hist_delete_btn, "Delete")
         self.hist_delete_btn.clicked.connect(self._on_delete_history)
         self.hist_delete_btn.setEnabled(False)
         hist_btn_row.addWidget(self.hist_delete_btn)
-        self.hist_export_btn = QPushButton(theme_icon(["document-save", "document-save-as"], "💾"), tr("Export"), hist_widget)
+        self.hist_export_btn = QPushButton(theme_icon(["document-save", "document-save-as"], "💾"), "", hist_widget)
+        self._reg_text(self.hist_export_btn, "Export")
         self.hist_export_btn.clicked.connect(self._on_export_history)
         self.hist_export_btn.setEnabled(False)
         hist_btn_row.addWidget(self.hist_export_btn)
@@ -7200,13 +7240,15 @@ class BenchDialog(QDialog):
         action_row = QHBoxLayout()
         self._run_icon = theme_icon(["system-run", "media-playback-start"], "▶")
         self._stop_icon = theme_icon(["process-stop", "dialog-cancel"], "⏹")
-        self.run_btn = QPushButton(self._run_icon, tr("Run"), self)
+        self.run_btn = QPushButton(self._run_icon, "", self)
+        self._reg_text(self.run_btn, "Run")
         self.run_btn.clicked.connect(self._on_run_stop)
         action_row.addWidget(self.run_btn)
         self.elapsed_lbl = QLabel("", self)
         action_row.addWidget(self.elapsed_lbl)
         action_row.addStretch()
-        self.export_btn = QPushButton(theme_icon(["document-save", "document-save-as"], "💾"), tr("Export"), self)
+        self.export_btn = QPushButton(theme_icon(["document-save", "document-save-as"], "💾"), "", self)
+        self._reg_text(self.export_btn, "Export")
         self.export_btn.clicked.connect(self._on_export)
         self.export_btn.setEnabled(False)
         action_row.addWidget(self.export_btn)
@@ -7324,6 +7366,38 @@ class BenchDialog(QDialog):
                 rb.setEnabled(bool(preset and preset["available"]))
             self._elapsed_timer.stop()
             self._refresh_desc()
+
+    def _sync_run_btn(self) -> None:
+        self.run_btn.setText(tr("Stop") if self._running else tr("Run"))
+
+    def _reload_presets(self) -> None:
+        self.presets = bench_presets(self.tools, self.t)
+        for preset in self.presets:
+            rb = self._mode_buttons.get(preset["id"])
+            if rb is None:
+                continue
+            rb.setText(f"{preset['label']}  ·  {t_est(self.t, preset['mins'])}")
+            tip = preset["desc"]
+            if not preset["available"]:
+                tip += "\n" + tr("basalt-bench / basalt-probe not found next to the engine binary.")
+            rb.setToolTip(tip)
+            if not self._running:
+                rb.setEnabled(bool(preset["available"]))
+
+    def retranslate(self) -> None:
+        self.t = tr_dict(current_lang())
+        self._apply_tr_registry()
+        self._reload_presets()
+        self._refresh_desc()
+        self._sync_run_btn()
+        self.tabs.setTabText(self.tab_results, tr("Results"))
+        self.tabs.setTabText(self.tab_history, tr("History"))
+        self.tabs.setTabText(self.tab_log, tr("Log"))
+        self.history_table.setHorizontalHeaderLabels(
+            [tr("Mode"), tr("Model"), tr("When"), tr("Duration"), tr("Folder")]
+        )
+        self._load_history()
+        self._refresh_cmd()
 
     def _tick(self) -> None:
         secs = int(time.time() - getattr(self, "_start_ts", time.time()))
@@ -7644,7 +7718,8 @@ class ServiceTrayController:
 
         self.timer = QTimer(app)
         self.timer.timeout.connect(self.refresh_status)
-        self.timer.start(int(self.cfg.get("poll_ms", 2000)))
+        self.timer.setInterval(self._effective_poll_ms())
+        self.timer.start()
         self.refresh_status()
 
         self._update_timer = QTimer(app)
@@ -7731,6 +7806,7 @@ class ServiceTrayController:
         reply.deleteLater()
 
         loaded: list[str] = []
+        states: dict[str, str] = {}
         if status == 200:
             try:
                 payload = json.loads(raw.decode("utf-8", errors="replace"))
@@ -7744,13 +7820,16 @@ class ServiceTrayController:
                     continue
                 state = row.get("status")
                 value = str(state.get("value") or "") if isinstance(state, dict) else str(state or "")
-                if value.strip().lower().replace("-", "_") in ENGINE_LOADED_STATES:
-                    model_id = str(row.get("id") or "")
-                    if model_id:
+                model_id = str(row.get("id") or "")
+                if model_id:
+                    states[model_id] = value
+                    if value.strip().lower().replace("-", "_") in ENGINE_LOADED_STATES:
                         loaded.append(model_id)
         if loaded != self._loaded_models:
             self._loaded_models = loaded
             self._sync_tray_visuals()
+        if self.models_window is not None:
+            self.models_window.apply_server_states(states)
 
     def _engine_models_tooltip(self) -> str:
         if not self._loaded_models:
@@ -8408,40 +8487,65 @@ class ServiceTrayController:
         res = self._run_sudo(["systemctl", "stop", self.service])
         return (res.returncode == 0), res.stderr.strip()
 
+    def _any_window_open(self) -> bool:
+        return any(
+            w is not None and w.isVisible()
+            for w in (self.settings_window, self.about_window, self.log_window,
+                      self.monitor_window, self.models_window, self._bench_window)
+        )
+
+    def _effective_poll_ms(self) -> int:
+        base = max(int(self.cfg.get("poll_ms", 5000)), 500)
+        return min(base, 2000) if self._any_window_open() else base
+
+    def _apply_poll_interval(self) -> None:
+        interval = self._effective_poll_ms()
+        if interval != self.timer.interval():
+            self.timer.setInterval(interval)
+
+    @staticmethod
+    def _set_action_text(action, text: str) -> None:
+        if action.text() != text:
+            action.setText(text)
+
     def refresh_status(self):
         svc = self.service
         show_icons = bool(self.cfg.get("show_menu_icons", False))
         self._service_active_cache = self.is_active()
-        if not self._service_active_cache and self._loaded_models:
-            self._loaded_models = []
+        if not self._service_active_cache:
+            if self._loaded_models:
+                self._loaded_models = []
+            if self.models_window is not None:
+                self.models_window.apply_server_states({})
         self.status_action.setIcon(self.ic_active if self._service_active_cache else self.ic_inactive)
         self.status_action.setIconVisibleInMenu(True)
         if self._service_active_cache:
-            self.status_action.setText(tr("Service status: active"))
+            self._set_action_text(self.status_action, tr("Service status: active"))
             self.toggle_action.setIcon(self.ic_stop if show_icons else QIcon())
-            self.toggle_action.setText(tr("Stop {service}").format(service=svc))
+            self._set_action_text(self.toggle_action, tr("Stop {service}").format(service=svc))
         else:
-            self.status_action.setText(tr("Service status: inactive"))
+            self._set_action_text(self.status_action, tr("Service status: inactive"))
             self.toggle_action.setIcon(self.ic_start if show_icons else QIcon())
-            self.toggle_action.setText(tr("Start {service}").format(service=svc))
+            self._set_action_text(self.toggle_action, tr("Start {service}").format(service=svc))
 
         self._sync_tray_visuals()
         self._refresh_loaded_models()
 
         self.log_action.setIcon(self.ic_logs if show_icons else QIcon())
-        self.log_action.setText(tr("View Logs"))
+        self._set_action_text(self.log_action, tr("View Logs"))
         self.monitor_action.setIcon(self.ic_monitor if show_icons else QIcon())
-        self.monitor_action.setText(tr("Monitoring"))
+        self._set_action_text(self.monitor_action, tr("Monitoring"))
         self.models_action.setIcon(self.ic_models if show_icons else QIcon())
-        self.models_action.setText(tr("Models Manager"))
+        self._set_action_text(self.models_action, tr("Models Manager"))
         self.update_action.setIcon(self.ic_update if show_icons else QIcon())
-        self.update_action.setText(self._engine_menu_text())
+        self._set_action_text(self.update_action, self._engine_menu_text())
         self.settings_action.setIcon(self.ic_settings if show_icons else QIcon())
-        self.settings_action.setText(tr("Settings"))
+        self._set_action_text(self.settings_action, tr("Settings"))
         self.about_action.setIcon(self.ic_about if show_icons else QIcon())
-        self.about_action.setText(tr("About"))
+        self._set_action_text(self.about_action, tr("About"))
         self.quit_action.setIcon(self.ic_quit if show_icons else QIcon())
-        self.quit_action.setText(tr("Quit"))
+        self._set_action_text(self.quit_action, tr("Quit"))
+        self._apply_poll_interval()
 
     def notify(self, title: str, message: str, icon_type=QSystemTrayIcon.MessageIcon.Information):
         self.tray.showMessage(title, message, icon_type, 4000)
@@ -8942,7 +9046,7 @@ class ServiceTrayController:
         self._rebuild_tray_icons()
         self._rebuild_menu_icons()
         self._apply_menu_icons_visibility()
-        self.timer.setInterval(int(self.cfg.get("poll_ms", 2000)))
+        self.timer.setInterval(self._effective_poll_ms())
         self.refresh_status()
 
     def open_about(self):
@@ -8989,9 +9093,6 @@ class ServiceTrayController:
         if dlg is None or not hasattr(dlg, "_selected_row"):
             return None
         return dlg._selected_row()
-
-    def bench_busy(self) -> bool:
-        return self._bench is not None
 
     def run_bench(self, preset: dict, dlg, row: dict, submitter: str, manual_args: list[str] | None = None) -> bool:
         """Запускает один прогон утилиты движка. True — процесс пошёл (диалог включает «идёт»-состояние)."""
@@ -9417,7 +9518,7 @@ def _self_test() -> None:
         f"dir={_locale_dirs(cfg)[0] if _locale_dirs(cfg) else ''}"
     )
     if len(codes) < 2:
-        raise SystemExit(" каталог переводов пуст — найден только en")
+        raise SystemExit("translation catalog is empty — only 'en' was found")
 
 
 def main():

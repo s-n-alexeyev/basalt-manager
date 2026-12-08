@@ -1,0 +1,138 @@
+import os
+import sys
+import re
+
+import pathlib as _p, importlib.util as _ilu
+ROOT = _p.Path(__file__).resolve().parent.parent
+_spec = _ilu.spec_from_file_location("basalt_manage_test", ROOT / "basalt-manager.py")
+m = _ilu.module_from_spec(_spec)
+sys.modules["basalt_manage_test"] = m
+_spec.loader.exec_module(m)
+os.environ.pop("BASALT_LOCALES", None)
+from PyQt6.QtGui import QIcon
+from PyQt6.QtWidgets import QApplication
+
+# Не трогать реальные настройки.
+m.save_config = lambda cfg: None
+m._save_window_size = lambda *a, **k: None
+
+PROJ = str(ROOT / 'locales')
+app = QApplication.instance() or QApplication(sys.argv)
+ok = 0
+fail = 0
+CYR = re.compile(r"[\u0400-\u04FF]")
+
+
+def check(cond, label):
+    global ok, fail
+    if cond:
+        ok += 1
+        print("ok:", label)
+    else:
+        fail += 1
+        print("FAIL:", label)
+
+
+class StubCtrl:
+    def __init__(self):
+        self.calls = []
+        self.password = ""
+
+    def sudo_password_stored(self):
+        return False
+
+    def set_app_language(self, code, persist=True):
+        m.set_language(code, {"locales_dir": PROJ})  # реальная смена глобального языка
+        self.calls.append(code)
+
+
+cfg = {"service": "basalt", "lang": "en"}
+
+# 1) Конструируем диалог при английском: подписи — английские литералы.
+m.set_language("en", {"locales_dir": PROJ})
+stub = StubCtrl()
+dlg = m.SettingsDialog(cfg, {}, QIcon(), stub)
+
+
+def label_for(en):
+    return next((l.text() for (l, e) in dlg._tr_labels if e == en), None)
+
+
+check(label_for("Systemd service name:") == "Systemd service name:", "при en подписи = английский литерал")
+title_en = dlg.windowTitle()
+check("Settings" in title_en, "заголовок при en на английском")
+
+# 2) retranslate() после смены глобального языка на ru меняет подписи и заголовок.
+m.set_language("ru", {"locales_dir": PROJ})
+dlg.retranslate()
+ru_label = label_for("Systemd service name:")
+check(ru_label != "Systemd service name:" and bool(CYR.search(ru_label)), "retranslate() → подпись по-русски")
+check(bool(CYR.search(dlg.windowTitle())), "retranslate() → заголовок по-русски")
+ai = dlg.lang_combo.findData("auto")
+check(dlg.lang_combo.itemText(ai) == m.tr("Auto-detect"), "пункт «Auto-detect» перерисован")
+
+# 3) Живая смена через комбо языка: currentIndexChanged → контроллер.set_app_language + retranslate.
+#    Вернём диалогу английский глобальный язык, чтобы смена была заметна.
+m.set_language("en", {"locales_dir": PROJ})
+dlg.retranslate()
+idx_ru = dlg.lang_combo.findData("ru")
+check(idx_ru >= 0, "в комбо есть язык ru")
+# Выберем несвязанное комбо на нестандартное значение — пересборка обязана сохранить выбор.
+dlg.update_interval_combo.setCurrentIndex(dlg.update_interval_combo.findData(6))
+dlg.lang_combo.setCurrentIndex(idx_ru)  # триггерит _on_lang_changed
+check("ru" in stub.calls, "комбо вызвал controller.set_app_language('ru')")
+check(bool(CYR.search(label_for("Systemd service name:") or "")), "после смены комбо подписи стали русскими")
+
+# 3b) В ТОМ ЖЕ окне после живого переключения ВСЕ тексты русские (не только подписи/заголовок).
+ru_texts = [
+    dlg.autostart_cb.text(), dlg.menu_icons_cb.text(), dlg.check_update_start_cb.text(),
+    dlg.save_btn.text(), dlg.cancel_btn.text(), dlg.sudo_set_btn.text(), dlg.sudo_reset_btn.text(),
+    dlg.sudo_status_lbl.text(), dlg.keep_prev_combo.toolTip(),
+    *[dlg.launch_mode_combo.itemText(i) for i in range(dlg.launch_mode_combo.count())],
+    *[dlg.icon_combo.itemText(i) for i in range(dlg.icon_combo.count())],
+    *[dlg.click_left_combo.itemText(i) for i in range(dlg.click_left_combo.count())],
+    *[dlg.update_interval_combo.itemText(i) for i in range(dlg.update_interval_combo.count())],
+    *[dlg.keep_prev_combo.itemText(i) for i in range(dlg.keep_prev_combo.count())],
+]
+bad_ru = [t for t in ru_texts if not CYR.search(t)]
+check(not bad_ru, f"после живого переключения всё по-русски (остались: {bad_ru[:3]})")
+
+# 3c) Обратная смена на en — так же полная; выбор комбо сохранён; пересборка не гоняет смену по кругу.
+before_calls = len(stub.calls)
+i_en = dlg.lang_combo.findData("en")
+dlg.lang_combo.setCurrentIndex(i_en)
+texts_en = (
+    dlg.autostart_cb.text() == "Load the engine on app start"
+    and dlg.save_btn.text() == "Save"
+    and dlg.launch_mode_combo.itemText(dlg.launch_mode_combo.findData("daemon")) == "Systemd daemon service"
+    and dlg.update_interval_combo.itemText(dlg.update_interval_combo.findData(6)) == "Every 6 hours"
+    and not CYR.search(dlg.keep_prev_combo.toolTip())
+)
+check(texts_en, "обратная смена на en — все тексты английские")
+check(dlg.update_interval_combo.currentData() == 6, "пересборка комбо сохранила выбранный пункт")
+check(len(stub.calls) - before_calls == 1, "нет ложных срабатываний смены языка (рекурсии нет)")
+
+# 3d) Диалог, собранный под русским языком, сразу полностью русский (без retranslate()).
+m.set_language("ru", {"locales_dir": PROJ})
+dlg_ru = m.SettingsDialog({"service": "basalt", "lang": "ru"}, {}, QIcon(), StubCtrl())
+ru_construct = [dlg_ru.windowTitle(), dlg_ru.autostart_cb.text(), dlg_ru.save_btn.text(),
+                dlg_ru.launch_mode_combo.itemText(0), dlg_ru._tr_labels[0][0].text()]
+bad_c = [t for t in ru_construct if not CYR.search(t)]
+check(not bad_c, f"диалог под ru сразу русский (остались: {bad_c[:3]})")
+
+# 4) controller=None не роняет смену (safe guard).
+dlg2 = m.SettingsDialog({"service": "basalt", "lang": "en"}, {}, QIcon(), None)
+i = dlg2.lang_combo.findData("de")
+dlg2.lang_combo.setCurrentIndex(i)  # не должно бросить
+check(True, "смена языка без контроллера не роняет диалог")
+
+# 5) размер Настроек диктует контент; он не сохраняется (старые размеры не воскресают).
+cfg_sz = {"service": "basalt", "lang": "en", "window_sizes": {}}
+dlg_sz = m.SettingsDialog(cfg_sz, {}, QIcon(), None)
+check(dlg_sz.width() == 520 and abs(dlg_sz.height() - dlg_sz.sizeHint().height()) <= 1,
+      f"размер Настроек по контенту: {dlg_sz.width()}x{dlg_sz.height()}")
+dlg_sz.done(1)
+check("settings" not in cfg_sz["window_sizes"], "размер Настроек не пишется в window_sizes")
+
+print(f"\nT21: ok={ok} fail={fail}")
+os._exit(0 if fail == 0 else 1)
