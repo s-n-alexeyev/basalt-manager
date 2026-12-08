@@ -8,12 +8,14 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 - **Engine version selection.** The tray item «Update Engine» became **«Движок (0.7.1)…»** — it shows
-  the installed version and opens a dialog listing **all** releases from the repository (version,
-  date, and whether each is the installed one, newer, or older; releases without an archive for this
-  platform are shown but not selectable). Any version can be installed — including a **downgrade**.
+  the installed version and opens a dialog (instantly, releases load in the background) listing the
+  **15 newest** releases from the repository (version, date, and whether each is the installed one,
+  newer, or older; releases without an archive for this platform are shown but not selectable). Any
+  version can be installed — including a **downgrade**.
   Installing an older version warns and then turns off the automatic update checks (otherwise the app
   would immediately offer to go back to the newest version); installing a version at least as new as
-  the latest release turns them back on. Checks can always be re-enabled manually in Settings.
+  the latest release turns them back on. Checks can always be re-enabled manually in Settings. The
+  dialog's size is remembered like other windows (`engine_version` added to the window defaults).
 
 ### Changed
 - **The About window got leaner:** the «Close» and «Copy Email» buttons are gone (Esc/Ctrl+Q or
