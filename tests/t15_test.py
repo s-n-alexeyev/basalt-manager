@@ -197,6 +197,7 @@ def fake_scan(md, owner=None):
     }
 
 
+_REAL_SCAN = m.scan_local_and_remote_models
 m.scan_local_and_remote_models = fake_scan
 m.load_engine_model_registry = lambda cfg, sudo_fn: [ENTRY_MOE]
 
@@ -277,9 +278,11 @@ check('обзор: рекомендации списком, без горизо�
 check('обзор: нет моноширинной простыни (обычный шрифт)',
       dlg.params_view.font().family().lower() != 'monospace')
 
-# ---------- 3. вкладка «Файл и секции»: только секции ----------
+# ---------- 3. вкладка «Секции»: только секции ----------
 dlg.params_tabs.setCurrentWidget(dlg.file_tab)
 pump(0.1)
+check('вкладка называется просто «Секции»',
+      dlg.params_tabs.tabText(dlg.tab_file) == t['info_sections'])
 ZWSP = chr(0x200B)
 check('обзор: полный путь и размер на диске, без невидимых символов',
       ZWSP not in ptext() and str(fake) in ptext()
@@ -307,6 +310,40 @@ pump(0.1)
 sha_expected = m.compute_file_sha256(fake)
 check('SHA-256 попадает в обзор (секция файла удалена)',
       t['sha_value'] in ptext() and sha_expected.lower() in ptext().lower())
+check('обзор: путь — ссылка «открыть папку»',
+      dlg.PATH_LINK_SCHEME in dlg.params_view.toHtml()
+      and m.tr("Click to open the folder") in dlg.params_view.toHtml())
+_opened: list = []
+_orig_open = m.QDesktopServices.openUrl
+m.QDesktopServices.openUrl = lambda u: _opened.append(u.toString()) or True
+dlg._on_overview_anchor(m.QUrl(dlg.PATH_LINK_SCHEME + m.quote(str(fake))))
+m.QDesktopServices.openUrl = _orig_open
+check('клик по пути открывает каталог модели',
+      any(str(fake.parent) in u for u in _opened))
+
+# ---------- 3b. сторонний репозиторий из metadata (чистая функция сканирования) ----------
+third_repo = "klee100/DeepSeek-Test-Basalt"
+third_name = fake.name
+sd = WORK / "scan-third"
+(sd / ".cache" / "huggingface" / "download").mkdir(parents=True, exist_ok=True)
+(sd / third_name).write_bytes(b"x" * 10)
+(sd / ".cache" / "huggingface" / "download" / f"{third_name}.metadata").write_text(
+    f"https://huggingface.co/{third_repo}/resolve/main/{third_name}\n"
+    "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n",
+    encoding="utf-8",
+)
+_real_fetch = m.fetch_hf_models_catalog
+m.fetch_hf_models_catalog = lambda owner="jesdga": ([], {})
+try:
+    scan = _REAL_SCAN(sd, "jesdga")
+finally:
+    m.fetch_hf_models_catalog = _real_fetch
+srow = [r for r in scan["local"] if r["name"] == third_name]
+check('сторонний файл: репозиторий и «не найдена на HF» из metadata',
+      len(srow) == 1 and srow[0]["repo"] == third_repo and srow[0]["status"] == "not_on_hf"
+      and srow[0].get("official") is False)
+check('сторонний файл: URL докачки из metadata',
+      srow and srow[0]["download_url"] == f"https://huggingface.co/{third_repo}/resolve/main/{third_name}")
 
 # ---------- 4. вкладка «Метаданные» ----------
 dlg.params_tabs.setCurrentWidget(dlg.meta_tab)
@@ -317,6 +354,9 @@ def group_name(item):
 
 groups = [group_name(dlg.meta_tree.topLevelItem(i)) for i in range(dlg.meta_tree.topLevelItemCount())]
 check('метаданные: группы по префиксам', 'general' in groups and 'qwen4test.attention' in groups)
+check('метаданные: по умолчанию всё свёрнуто',
+      all(not dlg.meta_tree.topLevelItem(i).isExpanded()
+          for i in range(dlg.meta_tree.topLevelItemCount())))
 kids = {}
 for i in range(dlg.meta_tree.topLevelItemCount()):
     it = dlg.meta_tree.topLevelItem(i)

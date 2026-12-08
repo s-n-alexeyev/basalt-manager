@@ -26,7 +26,7 @@ from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime
 from pathlib import Path
-from urllib.parse import quote, urlencode, urlsplit
+from urllib.parse import quote, unquote, urlencode, urlsplit
 
 from PyQt6.QtCore import (
     QByteArray,
@@ -46,6 +46,7 @@ from PyQt6.QtGui import (
     QAction,
     QBrush,
     QColor,
+    QDesktopServices,
     QFont,
     QGuiApplication,
     QIcon,
@@ -1619,7 +1620,7 @@ def scan_local_and_remote_models(models_dir: Path, owner: str = DEFAULT_HF_OWNER
                 meta_url = mlines[0].strip()
             if len(mlines) > 1:
                 etag = mlines[1].strip().strip('"')
-            m = re.search(rf"https://huggingface\.co/({re.escape(owner)}/[^/\s]+)/(?:resolve|raw)/", "\n".join(mlines))
+            m = re.search(r"https://huggingface\.co/([\w.-]+/[\w.-]+)/(?:resolve|raw)/", "\n".join(mlines))
             if m:
                 repo = m.group(1)
 
@@ -1647,6 +1648,7 @@ def scan_local_and_remote_models(models_dir: Path, owner: str = DEFAULT_HF_OWNER
                 "path": f,
                 "meta_path": meta_path if meta_path.exists() else None,
                 "repo": found_repo,
+                **({"official": False} if found_repo and not found_repo.startswith(owner + "/") else {}),
                 "status": status,
                 "has_update": has_update,
                 "local_size": l_size,
@@ -3224,6 +3226,7 @@ class RowProgressDelegate(QStyledItemDelegate):
 
 class ModelsManagerDialog(Retranslatable, QDialog):
     _zombie_workers: list = []
+    PATH_LINK_SCHEME = "basalt-dir://"
 
     data_ready = pyqtSignal(str)
 
@@ -3377,6 +3380,7 @@ class ModelsManagerDialog(Retranslatable, QDialog):
 
         self.params_view = QTextBrowser(self.params_tabs)
         self.params_view.setOpenExternalLinks(True)
+        self.params_view.anchorClicked.connect(self._on_overview_anchor)
         self.tab_overview = self.params_tabs.addTab(self.params_view, tr("Overview"))
 
         self.file_tab = QWidget(self.params_tabs)
@@ -3399,7 +3403,7 @@ class ModelsManagerDialog(Retranslatable, QDialog):
         sec_hdr.setSortIndicatorShown(False)
         sec_hdr.sectionClicked.connect(self._on_section_header_click)
         file_layout.addWidget(self.sections_table, stretch=1)
-        self.tab_file = self.params_tabs.addTab(self.file_tab, tr("File & Sections"))
+        self.tab_file = self.params_tabs.addTab(self.file_tab, tr("Sections"))
 
         self.meta_tab = QWidget(self.params_tabs)
         meta_layout = QVBoxLayout(self.meta_tab)
@@ -4213,7 +4217,15 @@ class ModelsManagerDialog(Retranslatable, QDialog):
         facts.append((esc(tr("HF size")), esc(format_bytes(row.get("remote_size"), t))))
         if row.get("installed"):
             facts.append((esc(tr("Modified")), esc(str(row.get("mtime") or "—"))))
-            facts.append((esc(tr("Path")), esc(str(row.get("path") or ""))))
+            raw_path = str(row.get("path") or "")
+            if raw_path:
+                href = f"{self.PATH_LINK_SCHEME}{quote(raw_path)}"
+                path_html = (
+                    f'<a href="{esc(href)}" title="{esc(tr("Click to open the folder"))}">{esc(raw_path)}</a>'
+                )
+            else:
+                path_html = ""
+            facts.append((esc(tr("Path")), path_html))
         sha = self._computed_hashes.get(str(row.get("name") or ""))
         if sha:
             facts.append((esc(tr("SHA-256")), esc(sha)))
@@ -4272,12 +4284,21 @@ class ModelsManagerDialog(Retranslatable, QDialog):
         total = int(header.get("total_size") or 0) or int(row.get("local_size") or 0)
         if self._panel_sections:
             self.sections_caption.setText(
-                f"{tr('File sections')} · "
+                f"{tr('Sections')} · "
                 + tr("total {n} · {size}").format(n=len(self._panel_sections), size=format_bytes(total, t))
             )
         else:
-            self.sections_caption.setText(tr("File sections"))
+            self.sections_caption.setText(tr("Sections"))
         self._populate_sections_table()
+
+    def _on_overview_anchor(self, url) -> None:
+        """Ссылка «Путь» в обзоре — открыть каталог с файлом; внешние http-ссылки идут как шли."""
+        target = url.toString()
+        if not target.startswith(self.PATH_LINK_SCHEME):
+            return
+        raw = unquote(target[len(self.PATH_LINK_SCHEME):])
+        if raw:
+            QDesktopServices.openUrl(QUrl.fromLocalFile(str(Path(raw).parent)))
 
     def _on_section_header_click(self, col: int) -> None:
         prev_col, prev_desc = self._sections_sort
@@ -4361,7 +4382,6 @@ class ModelsManagerDialog(Retranslatable, QDialog):
                 child.setData(0, Qt.ItemDataRole.UserRole, full.lower())
                 group_it.addChild(child)
             self.meta_tree.addTopLevelItem(group_it)
-        self.meta_tree.expandToDepth(0)
         self.meta_tree.setUpdatesEnabled(True)
         self._apply_meta_filter(self.meta_filter.text())
 
@@ -4406,7 +4426,7 @@ class ModelsManagerDialog(Retranslatable, QDialog):
         if needle:
             self.meta_tree.expandAll()
         else:
-            self.meta_tree.expandToDepth(0)
+            self.meta_tree.collapseAll()
         self.meta_tree.setUpdatesEnabled(True)
 
     def _start_meta_load(self, path: Path, key: tuple) -> None:
@@ -4661,7 +4681,7 @@ class ModelsManagerDialog(Retranslatable, QDialog):
         self.sections_table.setHorizontalHeaderLabels([tr("Section"), tr("Size"), tr("Share")])
         self.meta_tree.setHeaderLabels([tr("Parameter"), tr("Value")])
         self.params_tabs.setTabText(self.tab_overview, tr("Overview"))
-        self.params_tabs.setTabText(self.tab_file, tr("File & Sections"))
+        self.params_tabs.setTabText(self.tab_file, tr("Sections"))
         self.params_tabs.setTabText(self.tab_meta, tr("Pack Metadata"))
         self.busy_overlay.set_text(tr("Loading data…"))
         self._rebuild_rows()
@@ -6017,15 +6037,13 @@ def make_mono_menu_icon(kind: str, size: int = 20) -> QIcon:
             rh = QRectF(c.x() - w / 2.0, c.y() - h / 2.0, w, h)
             painter.drawRoundedRect(rh, 2.0, 2.0)
     elif kind == "engine":
-        chip = QRectF(size * 0.28, size * 0.28, size * 0.44, size * 0.44)
-        painter.drawRoundedRect(chip, 2.0, 2.0)
-        painter.drawEllipse(chip.center(), size * 0.09, size * 0.09)
-        for frac in (0.38, 0.62):
-            x = size * frac
-            painter.drawLine(QPointF(x, size * 0.14), QPointF(x, size * 0.28))
-            painter.drawLine(QPointF(x, size * 0.72), QPointF(x, size * 0.86))
-            painter.drawLine(QPointF(size * 0.14, x), QPointF(size * 0.28, x))
-            painter.drawLine(QPointF(size * 0.72, x), QPointF(size * 0.86, x))
+        painter.drawRoundedRect(QRectF(size * 0.14, size * 0.22, size * 0.72, size * 0.56), 2.5, 2.5)
+        prompt = QPainterPath()
+        prompt.moveTo(size * 0.28, size * 0.40)
+        prompt.lineTo(size * 0.40, size * 0.50)
+        prompt.lineTo(size * 0.28, size * 0.60)
+        painter.drawPath(prompt)
+        painter.drawLine(QPointF(size * 0.48, size * 0.60), QPointF(size * 0.66, size * 0.60))
     elif kind == "settings":
         c = box.center()
         r_outer = size * 0.26
@@ -7847,6 +7865,49 @@ class ServiceTrayController:
                 {name: (int(job.get("pct") or 0), str(job.get("detail") or "")) for name, job in self._transfers.items()}
             )
 
+    LOW_SPACE_FRACTION = 0.10
+
+    def _check_disk_space(self, dest_path: Path, expected_size: int, resume: bool = True) -> bool:
+        """Место на томе каталога моделей: не хватает — отговариваем; после закачки останется ≤10% — спрашиваем."""
+        usage_dir = dest_path.parent if dest_path.parent.is_dir() else Path.cwd()
+        try:
+            total, _used, free = shutil.disk_usage(usage_dir)
+        except OSError:
+            return True
+        need = max(0, expected_size)
+        if resume:
+            try:
+                need = max(0, need - (dest_path.parent / f".{dest_path.name}.part").stat().st_size)
+            except OSError:
+                pass
+        if total <= 0 or need <= 0:
+            return True
+        parent = self.models_window
+        if need > free:
+            QMessageBox.critical(
+                parent,
+                tr("Error"),
+                tr(
+                    "Not enough free space on the volume \"{dir}\": {needed} required, only {free} free."
+                ).format(dir=str(usage_dir), needed=format_bytes(need, self.t), free=format_bytes(free, self.t)),
+            )
+            return False
+        remaining = free - need
+        if remaining <= total * self.LOW_SPACE_FRACTION:
+            return ask_question(
+                parent,
+                tr("Low Disk Space"),
+                tr(
+                    "After this download only {free} of {total} ({pct}%) will remain free on \"{dir}\".\nDownload anyway?"
+                ).format(
+                    free=format_bytes(remaining, self.t),
+                    total=format_bytes(total, self.t),
+                    pct=f"{remaining * 100.0 / total:.1f}",
+                    dir=str(usage_dir),
+                ),
+            )
+        return True
+
     def start_model_download(
         self,
         url: str,
@@ -7865,6 +7926,8 @@ class ServiceTrayController:
             return
         name = dest_path.name
         if name in self._transfers:
+            return
+        if not self._check_disk_space(dest_path, int(expected_size or 0), resume=resume):
             return
         register_partial_source(dest_path.parent / f".{name}.part", url, expected_oid, expected_size)
         self._transfers[name] = {

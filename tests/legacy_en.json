@@ -213,7 +213,7 @@
   "bench_preset_probe_tip": "basalt-probe: rates, decode speeds and recommended values for this machine and model. Nothing is saved.",
   "bench_preset_hardware": "Hardware only",
   "bench_preset_hardware_tip": "basalt-bench --hardware: CPU, RAM read speed, PCIe and copy speed per GPU. The engine is not started.",
-  "info_sections": "File sections",
+  "info_sections": "Sections",
   "info_pack_meta": "Pack metadata",
   "info_meta_loading": "Reading pack metadata…",
   "info_meta_none": "No readable pack metadata (not a .basalt v2 file?)",

@@ -83,6 +83,8 @@ class Ctrl:
         pass
 
     start_model_download = C.start_model_download
+    _check_disk_space = C._check_disk_space
+    LOW_SPACE_FRACTION = 0.10
     _start_transfer = C._start_transfer
     _on_prev_kept = C._on_prev_kept
     _on_transfer_finished = C._on_transfer_finished
@@ -163,6 +165,35 @@ loop = QEventLoop()
 dlg.data_ready.connect(lambda p: loop.quit())
 QTimer.singleShot(8000, loop.quit)
 loop.exec()
+
+
+# ---------- проверка свободного места перед закачкой ----------
+_real_usage = m.shutil.disk_usage
+_orig_ask = m.ask_question
+_orig_crit = m.QMessageBox.critical
+try:
+    m.QMessageBox.critical = staticmethod(lambda *a, **k: None)
+    m.ask_question = lambda *a, **k: False
+    m.shutil.disk_usage = lambda p: (10000, 1000, 5000)
+    ctrl.start_model_download("http://x/sp1", mdir / "Sp1.basalt", mdir, "O", "готово", expected_size=6000)
+    check('места не хватает — закачка отменена', "Sp1.basalt" not in ctrl._transfers)
+    m.shutil.disk_usage = lambda p: (10000, 1000, 1500)  # нужно 500 → останется 1000 = 10% тома
+    ctrl.start_model_download("http://x/sp2", mdir / "Sp2.basalt", mdir, "O", "готово", expected_size=500)
+    check('останется ≤10% и отказались — закачки нет', "Sp2.basalt" not in ctrl._transfers)
+    m.ask_question = lambda *a, **k: True
+    ctrl.start_model_download("http://x/sp3", mdir / "Sp3.basalt", mdir, "O", "готово", expected_size=500)
+    check('останется ≤10% но согласились — закачка идёт', "Sp3.basalt" in ctrl._transfers)
+    m.shutil.disk_usage = lambda p: (10000, 1000, 9000)
+    ctrl.start_model_download("http://x/sp4", mdir / "Sp4.basalt", mdir, "O", "готово", expected_size=500)
+    check('места достаточно — без вопросов', "Sp4.basalt" in ctrl._transfers)
+    for _n in ("Sp3.basalt", "Sp4.basalt"):
+        if _n in ctrl._transfers:
+            ctrl._transfers[_n]["worker"].finished.emit(False, True, "", "cancelled")
+    pump(0.2)
+finally:
+    m.shutil.disk_usage = _real_usage
+    m.ask_question = _orig_ask
+    m.QMessageBox.critical = _orig_crit
 
 
 def names():

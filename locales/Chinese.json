@@ -120,7 +120,6 @@
     "Modified": "修改时间",
     "Engine limits: {type} model, context up to {ctx} tokens, up to {gpus} GPU(s), inputs: {inputs}.": "引擎限制：{type} 模型，上下文最高 {ctx} tokens，最多 {gpus} 个 GPU，输入：{inputs}。",
     "Overview": "总览",
-    "File & Sections": "文件与分区",
     "Pack Metadata": "数据包元数据",
     "MoE": "MoE",
     "dense": "dense",
@@ -197,7 +196,6 @@
     "basalt-probe: rates, decode speeds and recommended values for this machine and model. Nothing is saved.": "basalt-probe：针对本机与模型的速率、解码速度与推荐值。不保存任何内容。",
     "Hardware only": "仅硬件",
     "basalt-bench --hardware: CPU, RAM read speed, PCIe and copy speed per GPU. The engine is not started.": "basalt-bench --hardware：CPU、内存读取速度、各 GPU 的 PCIe 与拷贝速度。不启动引擎。",
-    "File sections": "文件分区",
     "Reading pack metadata…": "正在读取数据包元数据…",
     "No readable pack metadata (not a .basalt v2 file?)": "无法读取数据包元数据（不是 .basalt v2 文件？）",
     "Hardware": "硬件",
@@ -322,6 +320,11 @@
     "Version": "版本",
     "Version {version} is lower than the installed {current}. After installing it, automatic engine update checks will be disabled (otherwise the app will immediately offer to update back to {latest}). Install anyway?": "版本 {version} 低于已安装的 {current}。安装后将自动关闭引擎更新检查（否则应用会立即提议更新回 {latest}）。确定安装吗？",
     "installed": "已安装",
-    "pre-release": "预发布"
+    "pre-release": "预发布",
+    "Sections": "分区",
+    "Click to open the folder": "点击打开文件夹",
+    "Not enough free space on the volume \"{dir}\": {needed} required, only {free} free.": "卷 \"{dir}\" 可用空间不足：需要 {needed}，仅剩 {free}。",
+    "Low Disk Space": "磁盘空间不足",
+    "After this download only {free} of {total} ({pct}%) will remain free on \"{dir}\".\nDownload anyway?": "此次下载后，\"{dir}\" 将只剩 {total} 中的 {free}（{pct}%）。\n仍要下载吗？"
   }
 }

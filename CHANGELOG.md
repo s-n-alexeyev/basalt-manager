@@ -7,6 +7,20 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [1.3.0] — 2026-12-08
 
 ### Changed
+- **Free space is checked before every download** (fresh, resumed and retried alike): if the file cannot
+  fit, an error is shown and the download does not start; if the volume would be left with ≤10% free, the
+  app warns and asks whether to download anyway.
+- **A third-party model keeps its repository visible after the download finishes** — the repo is read
+  from the download URL stored in the file's `.cache/huggingface/download/<name>.metadata` (previously
+  only official-owner URLs were recognized, so downloaded third-party files showed «—» / «Not found on
+  HF»); such rows also get the third-party tooltip and updatable download URL.
+- **The tab is «Sections» now** — no «file» in the name or caption; it had shown only sections since
+  the previous cleanup.
+- **The Overview path is a link again** — clicking it opens the model's folder in the system file manager.
+- **Pack metadata opens collapsed** — the «Pack Metadata» tree shows all key groups collapsed; typing
+  in the filter expands only matching groups.
+- The tray item «Движок (version)…» icon is a **terminal with a `>_` prompt** — the first chip variant
+  was rejected: at menu size it looked like the Settings gear.
 - **The status column of a downloading row shows just the percent with two decimals** (e.g. «99.34%») —
   the long «Downloading: 262.42 GB / 265.86 GB» text was cut off by the column width anyway; the full
   byte line moved to the row tooltip. The amber color and the row-wide progress fill are unchanged.
