@@ -57,6 +57,7 @@ from PyQt6.QtGui import (
     QPixmap,
     QShortcut,
     QTextCursor,
+    QTextDocument,
 )
 from PyQt6.QtNetwork import QNetworkAccessManager, QNetworkReply, QNetworkRequest
 from PyQt6.QtWidgets import (
@@ -2253,10 +2254,14 @@ def _github_owner_repo(repo_url: str) -> tuple[str, str]:
     return gh_repo.group(1), gh_repo.group(2)
 
 
+ENGINE_RELEASES_LIMIT = 15  # сколько последних версий показывать в диалоге выбора
+
+
 def parse_engine_releases(data: list) -> list[dict]:
     """JSON ответа /releases → нормализованный список {tag,url,date,prerelease} по версии убыванию.
     Черновики пропускаются, дубликаты тегов — первый выигрывает; url пуст, если архива под
-    архитектуру хоста нет (такую версию нельзя установить)."""
+    архитектуру хоста нет (такую версию нельзя установить). Возвращаются только
+    ENGINE_RELEASES_LIMIT последних версий."""
     out: list[dict] = []
     seen: set[str] = set()
     for rel in data or []:
@@ -2275,7 +2280,7 @@ def parse_engine_releases(data: list) -> list[dict]:
             }
         )
     out.sort(key=lambda r: (_parse_version_tuple(r["tag"]), r["date"]), reverse=True)
-    return out
+    return out[:ENGINE_RELEASES_LIMIT]
 
 
 def fetch_all_engine_releases(repo_url: str = ENGINE_REPO_URL) -> list[dict]:
@@ -2327,12 +2332,13 @@ class EngineLocalVersionWorker(QObject):
 
 
 class EngineVersionDialog(QDialog):
-    """Выбор версии движка из релизов GitHub: установить любую — и понижение тоже."""
+    """Выбор версии движка из релизов GitHub: установить любую — и понижение тоже.
+    Окно открывается сразу, список релизов подгружается фоном (как окно моделей)."""
 
-    def __init__(self, current: str, releases: list[dict], icon: QIcon, parent=None):
+    def __init__(self, current: str, icon: QIcon, parent=None):
         super().__init__(parent)
         self.current = str(current or "").strip()
-        self.releases = releases
+        self.releases: list[dict] = []
         self.picked: dict | None = None
         self.setWindowTitle(tr("Engine Version"))
         if not icon.isNull():
@@ -2340,13 +2346,19 @@ class EngineVersionDialog(QDialog):
         self.resize(560, 420)
 
         layout = QVBoxLayout(self)
-        head = QLabel(tr("Current version: {version}").format(version=self.current or "unknown"), self)
-        bold = head.font()
+        self.head_lbl = QLabel(tr("Current version: {version}").format(version=self.current or "unknown"), self)
+        bold = self.head_lbl.font()
         bold.setBold(True)
-        head.setFont(bold)
-        layout.addWidget(head)
+        self.head_lbl.setFont(bold)
+        layout.addWidget(self.head_lbl)
 
-        self.table = QTableWidget(len(releases), 3, self)
+        # Сообщение об ошибке загрузки (пусто, пока всё хорошо).
+        self.status_lbl = QLabel("", self)
+        self.status_lbl.setWordWrap(True)
+        self.status_lbl.hide()
+        layout.addWidget(self.status_lbl)
+
+        self.table = QTableWidget(0, 3, self)
         self.table.setHorizontalHeaderLabels([tr("Version"), tr("Date"), tr("Status")])
         self.table.verticalHeader().setVisible(False)
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
@@ -2356,6 +2368,43 @@ class EngineVersionDialog(QDialog):
         header.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
         header.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
         header.setStretchLastSection(True)
+        self.table.itemSelectionChanged.connect(self._sync_button)
+        layout.addWidget(self.table, 1)
+
+        btns = QHBoxLayout()
+        btns.addStretch()
+        self.install_btn = QPushButton(tr("Install"), self)
+        self.install_btn.clicked.connect(self._on_install)
+        self.cancel_btn = QPushButton(tr("Cancel"), self)
+        self.cancel_btn.clicked.connect(self.reject)
+        btns.addWidget(self.install_btn)
+        btns.addWidget(self.cancel_btn)
+        layout.addLayout(btns)
+
+        # Данные ещё не пришли — крутим оверлей поверх всего окна.
+        self.busy_overlay = BusyOverlay(self, tr("Loading data…"))
+        self.busy_overlay.start()
+        self._sync_button()
+
+    def set_current(self, version: str):
+        """Локальная версия могла прийти вместе со списком релизов (кэш был пуст)."""
+        version = str(version or "").strip()
+        if version and version != self.current:
+            self.current = version
+            self.head_lbl.setText(tr("Current version: {version}").format(version=self.current))
+
+    def set_error(self, text: str):
+        """Загрузка не удалась — оверлей убираем, объяснение показываем в окне."""
+        self.busy_overlay.stop()
+        self.status_lbl.setText(text)
+        self.status_lbl.show()
+        self._sync_button()
+
+    def set_releases(self, releases: list[dict]):
+        self.releases = releases
+        self.busy_overlay.stop()
+        self.status_lbl.hide()
+        self.table.setRowCount(len(releases))
         first_selectable = -1
         for row, rel in enumerate(releases):
             installed = self.is_installed(rel["tag"])
@@ -2379,19 +2428,6 @@ class EngineVersionDialog(QDialog):
                 self.table.setItem(row, col, item)
             if first_selectable < 0 and rel["url"]:
                 first_selectable = row
-        self.table.itemSelectionChanged.connect(self._sync_button)
-        layout.addWidget(self.table, 1)
-
-        btns = QHBoxLayout()
-        btns.addStretch()
-        self.install_btn = QPushButton(tr("Install"), self)
-        self.install_btn.clicked.connect(self._on_install)
-        self.cancel_btn = QPushButton(tr("Cancel"), self)
-        self.cancel_btn.clicked.connect(self.reject)
-        btns.addWidget(self.install_btn)
-        btns.addWidget(self.cancel_btn)
-        layout.addLayout(btns)
-
         if first_selectable >= 0:
             self.table.selectRow(first_selectable)
         self._sync_button()
@@ -2438,8 +2474,6 @@ class AboutDialog(QDialog):
         self._was_active = False
         self._closing_soon = False
         self._deactivate_pending = False
-        self.setMinimumWidth(480)
-        self.setMaximumWidth(580)
         if not icon.isNull():
             self.setWindowIcon(icon)
 
@@ -2447,10 +2481,6 @@ class AboutDialog(QDialog):
         is_dark = palette.color(QPalette.ColorRole.Window).lightness() < 128
         muted_color = palette.color(QPalette.ColorRole.PlaceholderText).name()
         link_color = "#CBD5E1" if is_dark else "#1E293B"
-        border_color = "#32383d" if is_dark else "#d0d7de"
-        btn_hover = "#2c3237" if is_dark else "#eaeef2"
-        btn_pressed = "#383f45" if is_dark else "#dce2e8"
-        toast_bg = "#252a2e" if is_dark else "#f6f8fa"
 
         self.setStyleSheet(
             f"""
@@ -2467,31 +2497,6 @@ class AboutDialog(QDialog):
             }}
             QLabel a:hover {{
                 text-decoration: underline;
-            }}
-            QPushButton#closeBtn {{
-                background-color: transparent;
-                color: {link_color};
-                border: 1px solid transparent;
-                border-radius: 6px;
-                padding: 7px 16px;
-                font-weight: 500;
-            }}
-            QPushButton#closeBtn:hover {{
-                background-color: {btn_hover};
-                border-color: {border_color};
-            }}
-            QPushButton#closeBtn:pressed {{
-                background-color: {btn_pressed};
-            }}
-            QPushButton#secondaryBtn {{
-                background-color: {toast_bg};
-                color: {palette.color(QPalette.ColorRole.WindowText).name()};
-                border: 1px solid {border_color};
-                border-radius: 6px;
-                padding: 7px 14px;
-            }}
-            QPushButton#secondaryBtn:hover {{
-                background-color: {btn_hover};
             }}
             """
         )
@@ -2554,36 +2559,18 @@ class AboutDialog(QDialog):
             Qt.TextInteractionFlag.TextBrowserInteraction
         )
         body_label.setOpenExternalLinks(True)
-        body_label.setSizePolicy(
-            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred
-        )
+        # Размер — строго по содержимому: ширина по самой длинной строке текста (в текущем
+        # шрифте), высота по фактическому числу строк при этой ширине; никаких констант.
+        doc = QTextDocument()
+        doc.setDefaultFont(body_label.font())
+        doc.setDocumentMargin(0)
+        doc.setHtml(body_label.text())
+        screen = QGuiApplication.primaryScreen()
+        max_w = int(screen.availableGeometry().width() * 0.5) if screen else 640
+        width = min(max(doc.idealWidth(), 240.0), float(max_w))
+        doc.setTextWidth(width)
+        body_label.setFixedSize(math.ceil(width), math.ceil(doc.size().height()))
         root_layout.addWidget(body_label)
-
-        self.status_hint = QLabel("")
-        self.status_hint.setStyleSheet(f"color: {muted_color};")
-        self.status_hint.hide()
-        root_layout.addWidget(self.status_hint)
-
-        root_layout.addStretch()
-
-        footer_layout = QHBoxLayout()
-        footer_layout.setSpacing(10)
-
-        copy_btn = QPushButton(tr("Copy Email"))
-        copy_btn.setObjectName("secondaryBtn")
-        copy_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        copy_btn.clicked.connect(self._copy_email)
-        footer_layout.addWidget(copy_btn)
-
-        footer_layout.addStretch()
-
-        close_btn = QPushButton(tr("Close"))
-        close_btn.setObjectName("closeBtn")
-        close_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        close_btn.clicked.connect(self.accept)
-        footer_layout.addWidget(close_btn)
-
-        root_layout.addLayout(footer_layout)
 
         escape_shortcut = QShortcut(QKeySequence(Qt.Key.Key_Escape), self)
         escape_shortcut.activated.connect(self.reject)
@@ -2591,12 +2578,8 @@ class AboutDialog(QDialog):
         quit_shortcut.activated.connect(self.reject)
 
         self.adjustSize()
+        self.setFixedSize(self.size())  # размер посчитан по строкам — тянуть окно не за что
         self._center_on_screen()
-
-    def _copy_email(self) -> None:
-        QGuiApplication.clipboard().setText(AUTHOR_EMAIL)
-        self.status_hint.setText(tr("Copied to clipboard: {text}").format(text=AUTHOR_EMAIL))
-        self.status_hint.show()
 
     def _center_on_screen(self) -> None:
         screen = (
@@ -8914,34 +8897,17 @@ class ServiceTrayController:
             self.update_action.setText(self._engine_menu_text())
 
     def open_engine_versions(self):
-        # «Движок (X)…»: список релизов тянется фоном; окно открывается, когда данные пришли.
+        # «Движок (X)…»: окно открывается сразу, список релизов подгружается фоном (как окно моделей).
         if self._engine_releases_thread is not None:
             return
+        dlg = EngineVersionDialog(self._engine_ver, self._current_tray_icon())
+        self._engine_ver_window = dlg
         thread = QThread(self.app)
         worker = EngineReleasesWorker(self.service, self._sudo_noninteractive, self._engine_ver)
         worker.done.connect(self._on_engine_releases)
         self._run_threaded(thread, worker)
         self._engine_releases_thread = thread
         self._engine_releases_worker = worker
-
-    def _on_engine_releases(self, ok: bool, releases: list, local: str, err: str):
-        self._engine_releases_thread = None
-        self._engine_releases_worker = None
-        if not ok:
-            self.notify(
-                self.service,
-                tr("Failed to load engine releases: {err}").format(err=err or "error"),
-                QSystemTrayIcon.MessageIcon.Critical,
-            )
-            return
-        if local and local != self._engine_ver:
-            self._engine_ver = local
-            self.update_action.setText(self._engine_menu_text())
-        if not releases:
-            self.notify(self.service, tr("No engine releases found in the repository."))
-            return
-        dlg = EngineVersionDialog(self._engine_ver, releases, self._current_tray_icon())
-        self._engine_ver_window = dlg
         try:
             accepted = dlg.exec() == QDialog.DialogCode.Accepted
         finally:
@@ -8949,8 +8915,27 @@ class ServiceTrayController:
         if not accepted or not dlg.picked:
             return
         rel = dlg.picked
-        latest = str(releases[0].get("tag") or "") if releases else ""
+        latest = str(dlg.releases[0].get("tag") or "") if dlg.releases else ""
         self._install_engine_version(str(rel.get("tag") or ""), str(rel.get("url") or ""), self._engine_ver, latest)
+
+    def _on_engine_releases(self, ok: bool, releases: list, local: str, err: str):
+        self._engine_releases_thread = None
+        self._engine_releases_worker = None
+        if local and local != self._engine_ver:
+            self._engine_ver = local
+            self.update_action.setText(self._engine_menu_text())
+        dlg = self._engine_ver_window
+        if dlg is None:
+            return  # окно закрыли во время загрузки — только обновили кэш версии
+        if local:
+            dlg.set_current(local)
+        if not ok:
+            dlg.set_error(tr("Failed to load engine releases: {err}").format(err=err or "error"))
+            return
+        if not releases:
+            dlg.set_error(tr("No engine releases found in the repository."))
+            return
+        dlg.set_releases(releases)
 
     def _engine_checks_disabled(self) -> bool:
         return not bool(self.cfg.get("check_updates_on_start", True)) or self._update_check_interval_h() <= 0
