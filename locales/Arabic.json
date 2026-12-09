@@ -389,6 +389,8 @@
     "Loading engine help…": "جارٍ تحميل مساعدة المحرك…",
     "Engine help is not available": "مساعدة المحرك غير متوفرة",
     "Copied: {key}": "تم النسخ: {key}",
-    "Hide keys": "إخفاء المفاتيح"
+    "Hide keys": "إخفاء المفاتيح",
+    "Loading model: {name}": "جارٍ تحميل النموذج: {name}",
+    "Unloading model: {name}": "جارٍ تفريغ النموذج: {name}"
   }
 }

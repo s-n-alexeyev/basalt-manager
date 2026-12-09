@@ -389,6 +389,8 @@
     "Loading engine help…": "Engine-Optionen werden geladen…",
     "Engine help is not available": "Engine-Optionen nicht verfügbar",
     "Copied: {key}": "Kopiert: {key}",
-    "Hide keys": "Optionen ausblenden"
+    "Hide keys": "Optionen ausblenden",
+    "Loading model: {name}": "Modell wird geladen: {name}",
+    "Unloading model: {name}": "Modell wird entladen: {name}"
   }
 }

@@ -7,6 +7,10 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [Unreleased]
 
 ### Added
+- **The tray icon now animates while a model is loaded into or unloaded from the engine** — the
+  same spinning badge as during downloads, engine installs and engine starts. The tray tooltip
+  shows «Loading model: …» / «Unloading model: …» above the loaded-model line; the animation
+  stops as soon as the server reports the states settled (or the service goes down).
 - **The engine config editor has a collapsible «Launch keys» panel on the right** — it lists every
   launch key the installed engine accepts (from `basalt --help`), shown without the `--` prefix
   together with its description. The panel is hidden by default; the «Launch keys» button in the
@@ -42,6 +46,10 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   replaced repeated boilerplate in ~20 places.
 
 ### Fixed
+- **The «Launch keys» panel no longer shows «Engine help is not available» on a working install** —
+  `basalt --help` writes its entire output to stderr (stdout is empty), and the fetch only read
+  stdout, so the parsed key list was always empty. The fetch now falls back to stderr when stdout
+  is empty (a non-zero exit code still yields an empty string).
 - **«Load into Engine» for a model that is not in the engine config now offers to add it** — instead of the dead-end
   «Model … is not in the Basalt configuration» warning (or a 404), the click first re-reads the config and then asks
   «Model {name} is not in the engine configuration. Add it there and load?». Consent runs the same registration

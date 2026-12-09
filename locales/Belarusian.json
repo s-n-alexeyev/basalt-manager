@@ -389,6 +389,8 @@
     "Loading engine help…": "Загрузка даведак рухавіка…",
     "Engine help is not available": "Даведак рухавіка недаступны",
     "Copied: {key}": "Скапіявана: {key}",
-    "Hide keys": "Схаваць ключы"
+    "Hide keys": "Схаваць ключы",
+    "Loading model: {name}": "Загрузка мадэлі: {name}",
+    "Unloading model: {name}": "Выгрузка мадэлі: {name}"
   }
 }

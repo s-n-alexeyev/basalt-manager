@@ -389,6 +389,8 @@
     "Loading engine help…": "Motor yardımı yükleniyor…",
     "Engine help is not available": "Motor yardımı kullanılamıyor",
     "Copied: {key}": "Kopyalandı: {key}",
-    "Hide keys": "Seçenekleri gizle"
+    "Hide keys": "Seçenekleri gizle",
+    "Loading model: {name}": "Model yükleniyor: {name}",
+    "Unloading model: {name}": "Model kaldırılıyor: {name}"
   }
 }

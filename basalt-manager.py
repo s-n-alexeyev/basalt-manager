@@ -3027,7 +3027,10 @@ def fetch_engine_help_text(bin_path: Path) -> str:
         return ""
     if proc.returncode != 0:
         return ""
-    return proc.stdout or ""
+    text = proc.stdout or ""
+    if not text.strip():
+        text = proc.stderr or ""
+    return text
 
 
 class EngineHelpWorker(CancellableWorker):
@@ -9134,6 +9137,7 @@ class ServiceTrayController:
         self._engine_install_pct = 0
         self._engine_starting = False
         self._engine_starting_until = 0.0
+        self._model_spin: list[tuple[str, str]] = []
         self._setup_wizard: SetupWizardDialog | None = None
         self._setup_fetch_thread: QThread | None = None
         self._setup_fetch_worker: EngineUpdateCheckWorker | None = None
@@ -9245,7 +9249,7 @@ class ServiceTrayController:
         QTimer.singleShot(1200, self._warm_engine_version)
 
     def _current_tray_icon(self) -> QIcon:
-        if self._transfers or self._engine_install_thread is not None or self._engine_starting:
+        if self._transfers or self._engine_install_thread is not None or self._engine_starting or self._model_spin:
             icon_theme = str(self.cfg.get("icon_theme", "color"))
             pcts = [int(job.get("pct") or 0) for job in self._transfers.values()]
             pct = int(sum(pcts) / len(pcts)) if pcts else int(self._engine_install_pct)
@@ -9336,16 +9340,32 @@ class ServiceTrayController:
                     states[model_id] = value
                     if _norm_server_state(value) in ENGINE_LOADED_STATES:
                         loaded.append(model_id)
-        if loaded != self._loaded_models:
-            self._loaded_models = loaded
+        busy: list[tuple[str, str]] = []
+        for mid, value in states.items():
+            norm = _norm_server_state(value)
+            if norm in ("loading", "unloading"):
+                busy.append((mid, norm))
+        prev_loaded = self._loaded_models
+        prev_busy = self._model_spin
+        self._loaded_models = loaded
+        self._model_spin = busy
+        if busy and not self.spin_timer.isActive():
+            self.spin_timer.start()
+        if loaded != prev_loaded or busy != prev_busy:
             self._sync_tray_visuals()
         if self.models_window is not None:
             self.models_window.apply_server_states(states)
 
     def _engine_models_tooltip(self) -> str:
-        if not self._loaded_models:
-            return ""
-        return tr("Loaded model: {models}").format(models=self._loaded_models[0])
+        lines: list[str] = []
+        for model_id, state in self._model_spin:
+            if state == "unloading":
+                lines.append(tr("Unloading model: {name}").format(name=model_id))
+            else:
+                lines.append(tr("Loading model: {name}").format(name=model_id))
+        if self._loaded_models:
+            lines.append(tr("Loaded model: {models}").format(models=self._loaded_models[0]))
+        return "\n".join(lines)
 
     def _sync_tray_visuals(self):
         svc = self.service
@@ -9377,7 +9397,7 @@ class ServiceTrayController:
         self.tray.setToolTip(tooltip)
 
     def _on_spin_tick(self):
-        if not self._transfers and self._engine_install_thread is None and not self._engine_starting:
+        if not self._transfers and self._engine_install_thread is None and not self._engine_starting and not self._model_spin:
             self.spin_timer.stop()
             return
         self._spin_step = (self._spin_step + 1) % 6
@@ -10108,6 +10128,7 @@ class ServiceTrayController:
 
     def _stop_backend(self) -> tuple[bool, str]:
         self._engine_starting = False
+        self._model_spin = []
         if self.launch_mode == "command":
             cmd = str(self.cfg.get("launch_command") or "").strip()
             return self._stop_command_backend(cmd)
@@ -10144,6 +10165,8 @@ class ServiceTrayController:
         if not self._service_active_cache:
             if self._loaded_models:
                 self._loaded_models = []
+            if self._model_spin:
+                self._model_spin = []
             if self.models_window is not None:
                 self.models_window.apply_server_states({})
         self.status_action.setIcon(self.ic_active if self._service_active_cache else self.ic_inactive)
