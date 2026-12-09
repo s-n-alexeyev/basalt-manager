@@ -379,6 +379,10 @@
     "The systemd service was left enabled: the administrator password was not provided.": "Службу systemd залишено увімкненою: пароль адміністратора не введено.",
     "The systemd service could not be disabled: {err}": "Не вдалося вимкнути службу systemd: {err}",
     "The systemd service «{service}» was stopped and disabled.": "Службу systemd «{service}» зупинено та вимкнено.",
-    "The engine config could not be moved: {err}. Nothing was saved — the setup wizard will ask again.": "Не вдалося перенести конфіг рушія: {err}. Нічого не збережено — майстер першого налаштування спитає знову."
+    "The engine config could not be moved: {err}. Nothing was saved — the setup wizard will ask again.": "Не вдалося перенести конфіг рушія: {err}. Нічого не збережено — майстер першого налаштування спитає знову.",
+    "Starting engine…": "Запускаю рушій…",
+    "Found {count} model files in {dir} that are not in the engine config, and {bare} entries without hardware-tuned parameters. Add and configure them?": "У каталозі {dir} знайдено {count} файлів моделей, яких немає у конфігурації рушія, і {bare} записів без параметрів, підібраних під цю машину. Додати їх і налаштувати?",
+    "{bare} model entries in the engine config have no parameters tuned for this machine. Configure them for this hardware?": "{bare} записів моделей у конфігурації рушія не мають параметрів, підібраних під цю машину. Налаштувати їх під це залізо?",
+    " Configured {count} entries for this hardware.": " Підібрано параметри для {count} записів."
   }
 }

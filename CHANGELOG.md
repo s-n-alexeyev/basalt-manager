@@ -13,6 +13,24 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   menu and timers are built, and a static test guards the initialization order.
 
 ### Changed
+- **Right-click a model row — the full set of commands, not just Benchmark**: load into / unload from the
+  engine, download / update / stop download (multi-selection → «Download selected (N)»), delete, compute
+  SHA-256, edit config, benchmark. Items enable exactly like the buttons below the panels and run the very
+  same handlers.
+- **«Load into Engine» with the engine not running no longer shows an error — it starts the engine** and
+  repeats the request once the server answers (the button reads «Starting engine…» while waiting; a
+  warning appears only if the engine does not come up within ~90 s or the retried request itself fails —
+  the app never loops trying to start it).
+- **First setup now configures models for THIS machine, not just lists them**:
+  the «add the models folder to the engine config» step used to register bare `{alias, model}` entries
+  whenever the hardware cache was still cold (the real complaint — a config like that gets you nothing
+  useful); it now always warms the hardware info, tunes every new entry with the same per-architecture
+  parameters as the manual add flow, and additionally offers to **fix existing bare entries** in the
+  config (entries without `kv`/`max-context`/`gpu`) — hand-tuned entries are never touched.
+- **The seeded engine config carries a hardware-tuned `engine` block** (per the engine docs):
+  `prompt-cache 4` on machines with <32 GiB RAM, `vram-reserve-mib 1024` on small-VRAM cards,
+  `ram-reserve-mib 1024` on ≥32 GiB hosts, and `resident-experts` + `resident-budget-gib 8` when the
+  models folder actually holds a MoE pack and there is >12 GiB of free RAM.
 - **New default paths** — a fresh installation now goes to **`/opt/basalt`**, the engine config defaults to
   **`~/.basalt/basalt_config.json`**, models to **`~/.basalt/models`**, and a brand-new configuration starts
   in **launch-command** mode (existing settings and detected installations keep whatever they already use;

@@ -379,6 +379,10 @@
     "The systemd service was left enabled: the administrator password was not provided.": "Der systemd-Dienst wurde aktiv belassen: Das Administrator-Passwort wurde nicht eingegeben.",
     "The systemd service could not be disabled: {err}": "Der systemd-Dienst konnte nicht deaktiviert werden: {err}",
     "The systemd service «{service}» was stopped and disabled.": "Der systemd-Dienst „{service}“ wurde gestoppt und deaktiviert.",
-    "The engine config could not be moved: {err}. Nothing was saved — the setup wizard will ask again.": "Die Engine-Konfiguration konnte nicht verschoben werden: {err}. Es wurde nichts gespeichert — der Ersteinrichtungs-Assistent fragt erneut."
+    "The engine config could not be moved: {err}. Nothing was saved — the setup wizard will ask again.": "Die Engine-Konfiguration konnte nicht verschoben werden: {err}. Es wurde nichts gespeichert — der Ersteinrichtungs-Assistent fragt erneut.",
+    "Starting engine…": "Engine wird gestartet…",
+    "Found {count} model files in {dir} that are not in the engine config, and {bare} entries without hardware-tuned parameters. Add and configure them?": "Im Ordner {dir} wurden {count} Modelldateien gefunden, die nicht in der Engine-Konfiguration sind, und {bare} Einträge ohne hardwareabgestimmte Parameter. Hinzufügen und konfigurieren?",
+    "{bare} model entries in the engine config have no parameters tuned for this machine. Configure them for this hardware?": "{bare} Modelldatensätze in der Engine-Konfiguration haben keine auf diesen Rechner abgestimmten Parameter. Für diese Hardware konfigurieren?",
+    " Configured {count} entries for this hardware.": " {count} Einträge für diese Hardware konfiguriert."
   }
 }

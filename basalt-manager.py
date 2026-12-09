@@ -3276,6 +3276,7 @@ class RowProgressDelegate(QStyledItemDelegate):
 class ModelsManagerDialog(Retranslatable, QDialog):
     _zombie_workers: list = []
     PATH_LINK_SCHEME = "basalt-dir://"
+    START_WAIT_MS = 90_000
 
     data_ready = pyqtSignal(str)
 
@@ -3317,6 +3318,9 @@ class ModelsManagerDialog(Retranslatable, QDialog):
         self._action_reply = None
         self._action_pending = ""
         self._action_model_name = ""
+        self._retry_after_start = ""
+        self._auto_started = False
+        self._start_wait_timer: QTimer | None = None
         self._api_nam = QNetworkAccessManager(self)
         self._catalog: dict = {}
         self._sizes_applied = False
@@ -4635,11 +4639,43 @@ class ModelsManagerDialog(Retranslatable, QDialog):
         item = self.table.itemAt(pos)
         if item is not None:
             self.table.selectRow(item.row())
-        row = self._selected_row()
+        rows_sel = self._selected_rows()
+        single = rows_sel[0] if len(rows_sel) == 1 else None
         menu = QMenu(self.table)
+        if single is not None and single.get("installed"):
+            loaded = self._row_is_loaded(single)
+            act = menu.addAction(tr("Unload from Engine") if loaded else tr("Load into Engine"))
+            act.setEnabled(not self._action_pending and str(self._selected_server_state()).strip().lower() not in ("loading", "unloading"))
+            act.triggered.connect(self.engine_toggle)
+        dl_names = self._selected_downloading_names()
+        if dl_names:
+            act = menu.addAction(tr("Stop Download"))
+            act.setEnabled(not self.controller.transfer_cancelling(dl_names))
+            act.triggered.connect(self.stop_selected_downloads)
+        elif rows_sel:
+            want_dl = single is not None and (not single.get("installed") or single["status"] == "obsolete")
+            if len(rows_sel) > 1:
+                label = tr("Download selected ({count})").format(count=len(rows_sel))
+                can = any(self._row_download_spec(r) is not None for r in rows_sel)
+            else:
+                label = tr("Download Model") if want_dl else tr("Update Selected")
+                can = self._row_download_spec(single) is not None
+            act = menu.addAction(label)
+            act.setEnabled(bool(can))
+            act.triggered.connect(self.on_update_btn_clicked)
+        if single is not None and (single.get("installed") or self._partial_paths.get(str(single.get("name") or "")) is not None):
+            act = menu.addAction(tr("Delete Selected"))
+            act.setEnabled(single.get("name") not in self._dl_active)
+            act.triggered.connect(self.delete_selected_model)
+        if single is not None and single.get("installed"):
+            act = menu.addAction(tr("Compute SHA-256"))
+            act.triggered.connect(self.compute_selected_sha256)
+        menu.addSeparator()
+        act = menu.addAction(tr("Edit Config"))
+        act.triggered.connect(self.edit_engine_config)
         act = menu.addAction(tr("Benchmark"))
-        act.setEnabled(bool(row and row.get("installed")))
-        act.triggered.connect(lambda: self.controller.open_bench(row))
+        act.setEnabled(bool(single and single.get("installed")))
+        act.triggered.connect(lambda: self.controller.open_bench(single))
         menu.exec(self.table.viewport().mapToGlobal(pos))
 
     def refresh_bench_line(self) -> None:
@@ -4663,7 +4699,7 @@ class ModelsManagerDialog(Retranslatable, QDialog):
         icon_run = theme_icon(["system-run", "media-playback-start"], "▶")
         icon_eject = theme_icon(["media-eject", "process-stop"], "⏏")
         if pending:
-            self.engine_btn.setText(tr("Loading…") if pending == "load" else tr("Unloading…"))
+            self.engine_btn.setText(tr("Starting engine…") if self._retry_after_start else (tr("Loading…") if pending == "load" else tr("Unloading…")))
             self.engine_btn.setIcon(icon_eject if pending == "unload" else icon_run)
             self.engine_btn.setEnabled(False)
         elif loaded:
@@ -4716,6 +4752,8 @@ class ModelsManagerDialog(Retranslatable, QDialog):
         return [str(r.get("name") or "") for r in self._selected_rows() if str(r.get("name") or "") in self._dl_active]
 
     def apply_server_states(self, states: dict[str, str]):
+        if self._retry_after_start:
+            self._on_server_online()
         if states == self._server_model_states:
             return
         self._server_model_states = states
@@ -4748,14 +4786,62 @@ class ModelsManagerDialog(Retranslatable, QDialog):
         if row is None or not row.get("installed") or self._action_pending:
             return
         if not self._server_url:
-            fallback_url = str(self.cfg.get("monitor_url") or DEFAULT_MONITOR_URL).strip() or DEFAULT_MONITOR_URL
-            QMessageBox.warning(
-                self,
-                tr("Models Manager"),
-                tr("The Basalt server is unreachable at {url}").format(url=fallback_url),
-            )
+            url, key = self.controller._cached_monitor_access()
+            if url:
+                self._server_url, self._api_key = url, key
+        if not self._server_url:
+            self._start_engine_and_retry(action, row)
             return
+        self._do_model_action(action, row)
 
+    def _start_engine_and_retry(self, action: str, row: dict):
+        """Движок не отвечает — не показываем ошибку, а запускаем его и повторяем запрос,
+        когда сервер появится (push от контроллера). Кнопка «в движок» и есть согласие."""
+        model_id = self._selected_server_id()
+        self._action_pending = action
+        self._action_model_name = str(row.get("name") or model_id)
+        self._retry_after_start = action
+        self._auto_started = True
+        if self._start_wait_timer is None:
+            self._start_wait_timer = QTimer(self)
+            self._start_wait_timer.setSingleShot(True)
+            self._start_wait_timer.timeout.connect(self._on_start_wait_timeout)
+        self._start_wait_timer.start(self.START_WAIT_MS)
+        self._apply_model_action_state()
+        if not self.controller.is_active():
+            self.controller._start_backend()
+
+    def _on_server_online(self):
+        if not self._retry_after_start:
+            return
+        action = self._retry_after_start
+        self._retry_after_start = ""
+        if self._start_wait_timer is not None:
+            self._start_wait_timer.stop()
+        row = self._selected_row()
+        if row is None or not row.get("installed"):
+            self._action_pending = ""
+            self._apply_model_action_state()
+            return
+        url, key = self.controller._cached_monitor_access()
+        if url:
+            self._server_url, self._api_key = url, key
+        self._do_model_action(action, row)
+
+    def _on_start_wait_timeout(self):
+        if not self._retry_after_start:
+            return
+        self._retry_after_start = ""
+        self._action_pending = ""
+        self._apply_model_action_state()
+        url = self._server_url or str(self.cfg.get("monitor_url") or DEFAULT_MONITOR_URL)
+        QMessageBox.warning(
+            self,
+            tr("Models Manager"),
+            tr("The Basalt server is unreachable at {url}").format(url=url),
+        )
+
+    def _do_model_action(self, action: str, row: dict):
         model_id = self._selected_server_id()
         self._action_pending = action
         self._action_model_name = str(row.get("name") or model_id)
@@ -4809,6 +4895,13 @@ class ModelsManagerDialog(Retranslatable, QDialog):
         elif status == 401:
             QMessageBox.warning(self, tr("Models Manager"), tr("Basalt requires an API key; add --api-key KEY or --api-key-file FILE to the launch command."))
         elif status is None:
+            if self._auto_started:
+                self._auto_started = False
+            elif not self.controller.is_active():
+                row = self._selected_row()
+                if row is not None and row.get("installed"):
+                    self._start_engine_and_retry(action, row)
+                    return
             QMessageBox.warning(
                 self,
                 tr("Models Manager"),
@@ -4820,6 +4913,7 @@ class ModelsManagerDialog(Retranslatable, QDialog):
                 tr("Models Manager"),
                 tr("Model action failed: {err}").format(err=self._response_error(raw, status)),
             )
+        self._auto_started = False
         QTimer.singleShot(500, self.controller._refresh_loaded_models)
 
     @staticmethod
@@ -5138,6 +5232,7 @@ class ModelsManagerDialog(Retranslatable, QDialog):
                 reply.abort()
                 reply.deleteLater()
         self._action_pending = ""
+        self._retry_after_start = ""
         _save_window_size(self.cfg, "models", self.width(), self.height())
         _save_split_sizes(self.cfg, "models_main", self.splitter.sizes())
 
@@ -5932,8 +6027,50 @@ def _engine_unit_text(service: str, target_dir: Path, config_path: Path | None =
     )
 
 
-def _engine_seed_config_text(port: int) -> str:
-    return json.dumps({"version": 2, "server": {"port": int(port)}, "models": []}, indent=2) + "\n"
+def _pack_is_moe(path: Path) -> bool:
+    try:
+        return int(gguf_summary(read_basalt_pack_meta(path)).get("experts") or 0) > 0
+    except Exception:
+        return False
+
+
+def _has_moe_models(models_dir: Path | None) -> bool:
+    """Есть ли в каталоге MoE-паки (по числу экспертов в meta). Фоновый поток; битые паки — false."""
+    if models_dir is None:
+        return False
+    try:
+        for f in sorted(Path(models_dir).glob("*.basalt")):
+            if _pack_is_moe(f):
+                return True
+    except OSError:
+        return False
+    return False
+
+
+def _engine_tuning_block(hardware: dict | None, has_moe: bool) -> dict:
+    """Блок engine для сид-конфига: только то, что зависит от машины (по докам движка
+    defaults адекватны; эти значения — под слабое железо и тесную ОЗУ)."""
+    profile = _hardware_profile(hardware or {})
+    avail = int((hardware or {}).get("ram_avail") or 0)
+    block: dict = {}
+    if profile["ram_total"] and profile["ram_total"] < 32 * 1024**3:
+        block["prompt-cache"] = 4
+    if profile["low_vram"]:
+        block["vram-reserve-mib"] = 1024
+    if profile["ram_total"] >= 32 * 1024**3:
+        block["ram-reserve-mib"] = 1024
+    if has_moe and avail > 12 * 1024**3:
+        block["resident-experts"] = True
+        block["resident-budget-gib"] = 8
+    return block
+
+
+def _engine_seed_config_text(port: int, hardware: dict | None = None, has_moe: bool = False) -> str:
+    cfg: dict = {"version": 2, "server": {"port": int(port)}, "models": []}
+    block = _engine_tuning_block(hardware, has_moe)
+    if block:
+        cfg["engine"] = block
+    return json.dumps(cfg, indent=2) + "\n"
 
 
 ENGINE_DEFAULT_PORT = 8080
@@ -6116,7 +6253,12 @@ class EngineInstallWorker(CancellableWorker):
         cfg_path = self.config_path
         if cfg_path.exists():
             return
-        text = _engine_seed_config_text(self.port)
+        hardware: dict = {}
+        try:
+            hardware = warm_hardware()
+        except Exception:
+            hardware = {}
+        text = _engine_seed_config_text(self.port, hardware, _has_moe_models(self.models_dir))
         try:
             cfg_path.parent.mkdir(parents=True, exist_ok=True)
             cfg_path.write_text(text, encoding="utf-8")
@@ -9607,21 +9749,38 @@ class ServiceTrayController:
                     listed.add(os.path.realpath(value))
                     listed.add(os.path.basename(value))
             missing = [f for f in files if os.path.realpath(str(f)) not in listed and f.name not in listed]
-            if not missing:
+            bare = [
+                item for item in models_list
+                if isinstance(item, dict)
+                and str(item.get("model") or "").strip()
+                and not any(k in item for k in ("kv", "max-context", "gpu"))
+            ]
+            if bare and not get_hardware():
+                warm_hardware()
+                if not get_hardware():
+                    bare = []
+            if not missing and not bare:
                 return
-            if not ask_question(
-                self,
-                tr("Missing Models"),
-                tr("Found {count} model files in {dir} that are not in the engine config. Add them to the config?").format(
+            if missing and bare:
+                text = tr("Found {count} model files in {dir} that are not in the engine config, and {bare} entries without hardware-tuned parameters. Add and configure them?").format(
+                    count=len(missing), bare=len(bare), dir=models_dir
+                )
+            elif missing:
+                text = tr("Found {count} model files in {dir} that are not in the engine config. Add them to the config?").format(
                     count=len(missing), dir=models_dir
-                ),
-            ):
+                )
+            else:
+                text = tr("{bare} model entries in the engine config have no parameters tuned for this machine. Configure them for this hardware?").format(
+                    bare=len(bare)
+                )
+            if not ask_question(self, tr("Missing Models"), text):
                 return
             self.app.setOverrideCursor(Qt.CursorShape.WaitCursor)
             try:
-                hardware = get_hardware()
+                hardware = warm_hardware()
                 entries = [item for item in models_list if isinstance(item, dict)]
                 added = 0
+                tuned = 0
                 for f in missing:
                     alias = suggest_model_alias(f, aliases)
                     summary: dict = {}
@@ -9641,6 +9800,23 @@ class ServiceTrayController:
                     entries.append(entry)
                     aliases.append(alias)
                     added += 1
+                for item in bare:
+                    path = Path(os.path.expanduser(str(item.get("model") or "")))
+                    if not path.is_file():
+                        continue
+                    summary = {}
+                    try:
+                        summary = gguf_summary(read_basalt_pack_meta(path))
+                    except Exception:
+                        summary = {}
+                    arch = str(summary.get("arch") or "")
+                    if not arch or not hardware:
+                        continue
+                    for key, value in suggest_model_entry(arch, summary, hardware).items():
+                        item.setdefault(key, value)
+                    tuned += 1
+                if added == 0 and tuned == 0:
+                    return
                 werr = write_text_file_privileged(
                     cfg_file, json.dumps(data, ensure_ascii=False, indent=2) + "\n", self._run_sudo
                 )
@@ -9654,7 +9830,11 @@ class ServiceTrayController:
                 )
                 return
             self._monitor_cache = (0.0, "", "")
-            self.notify(self.service, tr("Added {count} models to the engine config.").format(count=added))
+            self.notify(
+                self.service,
+                tr("Added {count} models to the engine config.").format(count=added)
+                + (tr(" Configured {count} entries for this hardware.").format(count=tuned) if tuned else ""),
+            )
         except Exception:
             pass
 

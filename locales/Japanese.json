@@ -379,6 +379,10 @@
     "The systemd service was left enabled: the administrator password was not provided.": "systemd サービスは有効のままです: 管理者パスワードが入力されませんでした。",
     "The systemd service could not be disabled: {err}": "systemd サービスを無効化できませんでした: {err}",
     "The systemd service «{service}» was stopped and disabled.": "systemd サービス「{service}」を停止して無効化しました。",
-    "The engine config could not be moved: {err}. Nothing was saved — the setup wizard will ask again.": "エンジン設定を移動できませんでした: {err} 何も保存されていません — 初回セットアップウィザードが再度尋ねます。"
+    "The engine config could not be moved: {err}. Nothing was saved — the setup wizard will ask again.": "エンジン設定を移動できませんでした: {err} 何も保存されていません — 初回セットアップウィザードが再度尋ねます。",
+    "Starting engine…": "エンジンを起動しています…",
+    "Found {count} model files in {dir} that are not in the engine config, and {bare} entries without hardware-tuned parameters. Add and configure them?": "{dir} に、エンジン設定にないモデルファイルが {count} 件、このマシン向けパラメータがない項目が {bare} 件あります。追加して設定しますか？",
+    "{bare} model entries in the engine config have no parameters tuned for this machine. Configure them for this hardware?": "エンジン設定のモデル項目 {bare} 件に、このマシン向けに調整されたパラメータがありません。このハードウェア向けに設定しますか？",
+    " Configured {count} entries for this hardware.": " このハードウェア向けに {count} 件を設定しました。"
   }
 }
