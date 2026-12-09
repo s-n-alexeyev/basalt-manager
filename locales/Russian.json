@@ -63,8 +63,6 @@
     "The server does not support loading this model": "Сервер не поддерживает загрузку этой модели",
     "Loading…": "Загрузка…",
     "Unloading…": "Выгрузка…",
-    "Model {name} loaded into the engine": "Модель {name} загружена в движок",
-    "Model {name} unloaded from the engine": "Модель {name} выгружена из движка",
     "Model action failed: {err}": "Не удалось выполнить действие с моделью: {err}",
     "The server is busy with a request; try again later": "Сервер занят запросом; повторите попытку позже",
     "Model {name} is not in the Basalt configuration": "Модели {name} нет в конфигурации Basalt",

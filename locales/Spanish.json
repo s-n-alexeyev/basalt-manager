@@ -63,8 +63,6 @@
     "The server does not support loading this model": "El servidor no admite la carga de este modelo",
     "Loading…": "Cargando…",
     "Unloading…": "Liberando…",
-    "Model {name} loaded into the engine": "Modelo {name} cargado en el motor",
-    "Model {name} unloaded from the engine": "Modelo {name} descargado del motor",
     "Model action failed: {err}": "No se pudo realizar la acción sobre el modelo: {err}",
     "The server is busy with a request; try again later": "El servidor está ocupado con una solicitud; inténtelo más tarde",
     "Model {name} is not in the Basalt configuration": "El modelo {name} no está en la configuración de Basalt",

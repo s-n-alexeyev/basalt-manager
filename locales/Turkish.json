@@ -63,8 +63,6 @@
     "The server does not support loading this model": "Sunucu bu modelin yüklenmesini desteklemiyor",
     "Loading…": "Yükleniyor…",
     "Unloading…": "Boşaltılıyor…",
-    "Model {name} loaded into the engine": "{name} motora yüklendi",
-    "Model {name} unloaded from the engine": "{name} motordan çıkarıldı",
     "Model action failed: {err}": "Model işlemi başarısız: {err}",
     "The server is busy with a request; try again later": "Sunucu bir istekle meşgul; daha sonra tekrar deneyin",
     "Model {name} is not in the Basalt configuration": "{name} modeli Basalt yapılandırmasında yok",

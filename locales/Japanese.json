@@ -63,8 +63,6 @@
     "The server does not support loading this model": "このサーバーはこのモデルの読み込みに非対応",
     "Loading…": "読み込み中…",
     "Unloading…": "解放中…",
-    "Model {name} loaded into the engine": "モデル {name} をエンジンに読み込みました",
-    "Model {name} unloaded from the engine": "モデル {name} をエンジンから解放しました",
     "Model action failed: {err}": "モデル操作に失敗しました: {err}",
     "The server is busy with a request; try again later": "サーバーはリクエスト処理中です。しばらくしてから再試行してください",
     "Model {name} is not in the Basalt configuration": "モデル {name} は Basalt の設定にありません",

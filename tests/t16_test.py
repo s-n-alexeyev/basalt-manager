@@ -89,6 +89,10 @@ class Ctrl:
         self.started += 1
         return True, ""
 
+    def _stop_backend(self):
+        self.stopped += 1
+        return True, ""
+
     def _cached_monitor_access(self):
         return "", ""
 
@@ -124,6 +128,7 @@ class Ctrl:
         self2._cancel_notice = False
         self2._active = False
         self2.started = 0
+        self2.stopped = 0
 
     def notify(self2, *a, **k):
         notices.append(str(a[1]) if len(a) > 1 else '')
@@ -253,6 +258,126 @@ try:
     dlg._api_nam.post = orig_post
 finally:
     m.QMessageBox.warning = _orig_warn16
+
+
+# ---------- движок отвечает, но модели у него в памяти нет: 404 ⇒ молча перезапустить и повторить ----------
+class _R16:
+    def __init__(self, status, body=b"{}"):
+        self._status = status
+        self._body = body
+
+    class _F:
+        def connect(self, _cb):
+            pass
+
+    finished = _F()
+
+    def attribute(self, _a):
+        return self._status
+
+    def readAll(self):
+        return self._body
+
+    def deleteLater(self):
+        pass
+
+
+ctrl.stopped = 0
+ctrl.started = 0
+ctrl._active = True
+_warn16.clear()
+m.QMessageBox.warning = staticmethod(lambda *a, **k: _warn16.append(str(a[2] if len(a) > 2 else "")))
+_infos16: list = []
+_orig_info16 = m.QMessageBox.information
+m.QMessageBox.information = staticmethod(lambda *a, **k: _infos16.append(str(a[2] if len(a) > 2 else "")))
+try:
+    idx_old = [i for i in range(dlg.table.rowCount()) if dlg.table.item(i, 0).text() == "Old.basalt"][0]
+    dlg.table.selectRow(idx_old)
+    dlg._model_ids = {"Old.basalt": "old-id"}
+    posts16b: list = []
+    next_status = [404]
+    orig_post = dlg._api_nam.post
+
+    def _post16(req, body=None):
+        posts16b.append(req.url().toString())
+        return _R16(next_status[-1], b'{"status": "loaded"}')
+
+    dlg._api_nam.post = _post16
+    dlg._server_url = "http://127.0.0.1:1"
+    dlg._action_pending = ""
+    dlg._retry_after_start = ""
+    dlg._restart_pending = False
+    dlg._model_action("load")
+    dlg._on_model_action("load")
+    check('404 на известную из конфига модель — движок перезапущен, не ошибка',
+          ctrl.stopped == 1 and ctrl.started == 1 and dlg._retry_after_start == "load"
+          and dlg._restart_pending and not _warn16)
+    posts16b.clear()
+    dlg.apply_server_states({})
+    check('пустой пуш при уходящем движке — повтор НЕ раньше времени', not posts16b and dlg._retry_after_start == "load")
+    check('пока движок грузит модель — строка анимируется',
+          dlg._anim_names == {"Old.basalt"} and dlg._anim_timer is not None and dlg._anim_timer.isActive())
+    check('подпись у кнопок при loading/unloading пустая',
+          dlg._server_hint_text("loading") == "" and dlg._server_hint_text("unloading") == ""
+          and dlg._server_hint_text("error") != "")
+    dlg._anim_phase = 0.5
+    dlg._on_anim_tick()
+    check('тик анимации двигает фазу', abs(dlg._anim_phase - 0.525) < 1e-9)
+    next_status[0] = 404
+    dlg.apply_server_states({"old-id": "loading"})
+    check('сервер вернулся со списком — запрос повторен',
+          any("/v1/load" in u for u in posts16b) and dlg._retry_after_start == "" and not dlg._restart_pending)
+    dlg._on_model_action("load")
+    check('повторный 404 — warning без второй перезагрузки (антицикл)',
+          len(_warn16) == 1 and ctrl.stopped == 1 and dlg._retry_after_start == "")
+    _warn16.clear()
+    next_status[0] = 200
+    dlg._model_action("load")
+    dlg._on_model_action("load")
+    check('успешная загрузка — НИКАКОГО модального окна', not _infos16 and not _warn16)
+    dlg.apply_server_states({"old-id": "loaded"})
+    check('после loaded анимация гаснет и таймер стоит',
+          dlg._anim_names == set() and not dlg._anim_timer.isActive())
+    ctrl.stopped = 0
+    ctrl.started = 0
+    dlg._model_ids = {}
+    _warn16.clear()
+    next_status[0] = 404
+    dlg._model_action("load")
+    dlg._on_model_action("load")
+    check('модели нет в конфиге — прежнее предупреждение, движок НЕ перезагружаем',
+          len(_warn16) == 1 and ctrl.stopped == 0 and ctrl.started == 0)
+    dlg._api_nam.post = orig_post
+finally:
+    m.QMessageBox.information = _orig_info16
+    m.QMessageBox.warning = _orig_warn16
+    dlg._model_ids = {}
+    dlg._server_url = ""
+    dlg._action_pending = ""
+    dlg._retry_after_start = ""
+    dlg._restart_pending = False
+    dlg._anim_names = set()
+    if dlg._anim_timer is not None:
+        dlg._anim_timer.stop()
+
+# ---------- живое применение Настроек: сброс кэша URL и тихая перезагрузка окна ----------
+_ov_start: list = []
+_orig_ov_start = dlg.busy_overlay.start
+dlg.busy_overlay.start = lambda *a, **k: _ov_start.append(a)
+_orig_inputs16 = dlg._set_inputs_enabled
+_inputs16: list = []
+dlg._set_inputs_enabled = lambda v: _inputs16.append(bool(v))
+try:
+    dlg._load_thread = object()
+    dlg._reload_pending = False
+    dlg.reload_models(silent=True)
+    check('silent-перезагрузка без оверлея и без блокировки ввода',
+          not _ov_start and not _inputs16 and dlg._reload_pending)
+    dlg._load_thread = None
+    dlg._reload_pending = False
+finally:
+    dlg.busy_overlay.start = _orig_ov_start
+    dlg._set_inputs_enabled = _orig_inputs16
 
 
 def names():

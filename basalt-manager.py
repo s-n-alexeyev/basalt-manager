@@ -2908,7 +2908,7 @@ class EngineConfigDialog(QDialog):
             )
             return
         self.changed = True
-        QMessageBox.information(self, tr("Models Manager"), tr("Saved to {path}").format(path=str(self.path)))
+        self.accept()
 
 
 class ModelParamsForm(QDialog):
@@ -3252,8 +3252,11 @@ class RowProgressDelegate(QStyledItemDelegate):
         rows = d.rows
         if index.row() >= len(rows):
             return
-        pct = d._dl_active.get(str(rows[index.row()].get("name") or ""), (0, ""))[0]
+        name = str(rows[index.row()].get("name") or "")
+        pct = d._dl_active.get(name, (0, ""))[0]
         if pct <= 0:
+            if name in d._anim_names:
+                self._paint_sweep(painter, option, d.table, d._anim_phase)
             return
         table = d.table
         total_w = table.viewport().width()
@@ -3269,6 +3272,27 @@ class RowProgressDelegate(QStyledItemDelegate):
         edge_x = filled - 1.5
         if float(rect.left()) <= edge_x <= float(rect.right() + 1):
             painter.setBrush(QColor(56, 189, 248, 190))
+            painter.drawRect(QRectF(edge_x, float(rect.top()), 1.5, float(rect.height())))
+        painter.restore()
+
+    def _paint_sweep(self, painter, option, table, phase: float) -> None:
+        """Неопределимый «бегунок» (у движка нет процента): светящаяся полоса ходит по строке."""
+        total_w = float(table.viewport().width())
+        if total_w <= 0:
+            return
+        band = max(60.0, total_w * 0.25)
+        left = -band + phase * (total_w + 2.0 * band)
+        rect = option.rect
+        w = max(0.0, min(float(rect.right() + 1), left + band) - float(rect.left()))
+        if w <= 0:
+            return
+        painter.save()
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor(56, 189, 248, 55))
+        painter.drawRect(QRectF(float(rect.left()), float(rect.top()), w, float(rect.height())))
+        edge_x = left + band - 1.5
+        if float(rect.left()) <= edge_x <= float(rect.right() + 1):
+            painter.setBrush(QColor(56, 189, 248, 170))
             painter.drawRect(QRectF(edge_x, float(rect.top()), 1.5, float(rect.height())))
         painter.restore()
 
@@ -3320,6 +3344,11 @@ class ModelsManagerDialog(Retranslatable, QDialog):
         self._action_model_name = ""
         self._retry_after_start = ""
         self._auto_started = False
+        self._restart_used = False
+        self._restart_pending = False
+        self._anim_names: set[str] = set()
+        self._anim_phase = 0.0
+        self._anim_timer: QTimer | None = None
         self._start_wait_timer: QTimer | None = None
         self._api_nam = QNetworkAccessManager(self)
         self._catalog: dict = {}
@@ -3541,12 +3570,14 @@ class ModelsManagerDialog(Retranslatable, QDialog):
         ):
             w.setEnabled(enabled)
 
-    def _start_data_load(self):
+    def _start_data_load(self, silent: bool = False):
+        self._last_load_silent = silent
         if self._load_thread is not None:
             self._reload_pending = True
             return
-        self._set_inputs_enabled(False)
-        self.busy_overlay.start(tr("Loading data…"))
+        if not silent:
+            self._set_inputs_enabled(False)
+            self.busy_overlay.start(tr("Loading data…"))
         thread = QThread(self)
         worker = ModelsInitWorker(
             self.cfg, self.owner, self.service, self.controller._sudo_noninteractive, self.models_dir
@@ -3668,7 +3699,7 @@ class ModelsManagerDialog(Retranslatable, QDialog):
 
         if self._reload_pending:
             self._reload_pending = False
-            self._start_data_load()
+            self._start_data_load(getattr(self, "_last_load_silent", False))
 
     def showEvent(self, event):
         super().showEvent(event)
@@ -3845,9 +3876,10 @@ class ModelsManagerDialog(Retranslatable, QDialog):
             self.controller.cancel_transfers(names)
             self._apply_transfer_view()
 
-    def reload_models(self):
-        """Перечитать список: так же фоном под оверлеем, UI не замирает."""
-        self._start_data_load()
+    def reload_models(self, silent: bool = False):
+        """Перечитать список: так же фоном под оверлеем, UI не замирает.
+        silent=True — без оверлея и блокировки ввода (живое применение Настроек)."""
+        self._start_data_load(silent)
 
     def _populate_models(self, data: dict):
         self._local_raw = data["local"]
@@ -4599,6 +4631,47 @@ class ModelsManagerDialog(Retranslatable, QDialog):
         normalized = str(self._row_server_state(str(row.get("name") or "")) or "").strip().lower().replace("-", "_")
         return normalized in self.LOADED_STATES
 
+    def _row_by_name(self, name: str) -> dict | None:
+        for r in self.rows:
+            if str(r.get("name") or "") == name:
+                return r
+        return None
+
+    def _sync_row_animation(self) -> None:
+        """Строки, которые движок грузит/выгружает, получают бегущую анимацию (процента нет —
+        движок его не отдаёт); она же покрывает нашу pending-загрузку до ответа сервера."""
+        names: set[str] = set()
+        if self._server_model_states:
+            for row in self.rows:
+                if not row.get("installed"):
+                    continue
+                name = str(row.get("name") or "")
+                state = str(self._server_model_states.get(self._model_ids.get(name, name), "")).strip().lower().replace("-", "_")
+                if state in ("loading", "unloading"):
+                    names.add(name)
+        if (self._action_pending or self._retry_after_start) and self._action_model_name:
+            names.add(self._action_model_name)
+        if names != self._anim_names:
+            self._anim_names = names
+        self._update_row_animation()
+
+    def _update_row_animation(self) -> None:
+        if self._anim_timer is None:
+            self._anim_timer = QTimer(self)
+            self._anim_timer.timeout.connect(self._on_anim_tick)
+        if self._anim_names and not getattr(self, "_closing", False):
+            if not self._anim_timer.isActive():
+                self._anim_timer.start(60)
+        elif self._anim_timer.isActive():
+            self._anim_timer.stop()
+        self.table.viewport().update()
+
+    def _on_anim_tick(self) -> None:
+        self._anim_phase = (self._anim_phase + 0.025) % 1.0
+        if not self._anim_names and self._anim_timer is not None:
+            self._anim_timer.stop()
+        self.table.viewport().update()
+
     def _server_hint_text(self, state: str) -> str:
         """Подпись у кнопок движка: только переходные/проблемные состояния; покой — пусто (цвет строки)."""
         normalized = str(state or "").strip().lower().replace("-", "_")
@@ -4607,7 +4680,7 @@ class ModelsManagerDialog(Retranslatable, QDialog):
         key = self.MODEL_STATE_KEYS.get(normalized)
         if key is None:
             return tr("Model: {state}").format(state=state)
-        if key in ("Model loaded", "Model not loaded"):
+        if key in ("Model loaded", "Model not loaded", "Loading…", "Unloading…"):
             return ""
         return tr(key)
 
@@ -4747,14 +4820,16 @@ class ModelsManagerDialog(Retranslatable, QDialog):
         if not hasattr(self, "server_status_lbl"):
             return
         self.server_status_lbl.setText(self._server_hint_text(state) if installed else "")
+        self._sync_row_animation()
 
     def _selected_downloading_names(self) -> list[str]:
         return [str(r.get("name") or "") for r in self._selected_rows() if str(r.get("name") or "") in self._dl_active]
 
     def apply_server_states(self, states: dict[str, str]):
-        if self._retry_after_start:
+        if self._retry_after_start and not (self._restart_pending and not states):
             self._on_server_online()
         if states == self._server_model_states:
+            self._sync_row_animation()
             return
         self._server_model_states = states
         self._apply_row_colors()
@@ -4785,6 +4860,7 @@ class ModelsManagerDialog(Retranslatable, QDialog):
         row = self._selected_row()
         if row is None or not row.get("installed") or self._action_pending:
             return
+        self._restart_used = False
         if not self._server_url:
             url, key = self.controller._cached_monitor_access()
             if url:
@@ -4811,11 +4887,32 @@ class ModelsManagerDialog(Retranslatable, QDialog):
         if not self.controller.is_active():
             self.controller._start_backend()
 
+    def _restart_engine_and_retry(self, action: str, row: dict):
+        """Движок отвечает, но модели у него в памяти нет — движок читает конфиг только на старте.
+        Не спрашиваем: перезапускаем движок и повторяем запрос, когда вернётся непустой список
+        моделей (пустые пуши от уходящего вниз сервиса игнорирует гейт в apply_server_states)."""
+        model_id = self._selected_server_id()
+        self._restart_used = True
+        self._action_pending = action
+        self._action_model_name = str(row.get("name") or model_id)
+        self._retry_after_start = action
+        self._auto_started = True
+        self._restart_pending = True
+        if self._start_wait_timer is None:
+            self._start_wait_timer = QTimer(self)
+            self._start_wait_timer.setSingleShot(True)
+            self._start_wait_timer.timeout.connect(self._on_start_wait_timeout)
+        self._start_wait_timer.start(self.START_WAIT_MS)
+        self._apply_model_action_state()
+        self.controller._stop_backend()
+        self.controller._start_backend()
+
     def _on_server_online(self):
         if not self._retry_after_start:
             return
         action = self._retry_after_start
         self._retry_after_start = ""
+        self._restart_pending = False
         if self._start_wait_timer is not None:
             self._start_wait_timer.stop()
         row = self._selected_row()
@@ -4832,6 +4929,7 @@ class ModelsManagerDialog(Retranslatable, QDialog):
         if not self._retry_after_start:
             return
         self._retry_after_start = ""
+        self._restart_pending = False
         self._action_pending = ""
         self._apply_model_action_state()
         url = self._server_url or str(self.cfg.get("monitor_url") or DEFAULT_MONITOR_URL)
@@ -4875,16 +4973,18 @@ class ModelsManagerDialog(Retranslatable, QDialog):
             except (TypeError, ValueError):
                 payload = {}
             result = str(payload.get("status") or "") if isinstance(payload, dict) else ""
-            if result in ("loaded", "unloaded"):
-                template = tr("Model {name} loaded into the engine") if action == "load" else tr("Model {name} unloaded from the engine")
-                QMessageBox.information(self, tr("Models Manager"), template.format(name=name))
-            else:
+            if result not in ("loaded", "unloaded"):
                 QMessageBox.warning(
                     self,
                     tr("Models Manager"),
                     tr("Model action failed: {err}").format(err=result or "unknown status"),
                 )
         elif status == 404:
+            if action == "load" and not self._restart_used and name in self._model_ids:
+                row = self._row_by_name(name)
+                if row is not None and row.get("installed"):
+                    self._restart_engine_and_retry(action, row)
+                    return
             QMessageBox.warning(
                 self,
                 tr("Models Manager"),
@@ -5233,6 +5333,10 @@ class ModelsManagerDialog(Retranslatable, QDialog):
                 reply.deleteLater()
         self._action_pending = ""
         self._retry_after_start = ""
+        self._restart_pending = False
+        self._anim_names = set()
+        if self._anim_timer is not None:
+            self._anim_timer.stop()
         _save_window_size(self.cfg, "models", self.width(), self.height())
         _save_split_sizes(self.cfg, "models_main", self.splitter.sizes())
 
@@ -10349,6 +10453,17 @@ class ServiceTrayController:
         self._apply_menu_icons_visibility()
         self.timer.setInterval(self._effective_poll_ms())
         self.refresh_status()
+        self._apply_settings_changes()
+
+    def _apply_settings_changes(self) -> None:
+        """Настройки сохранены — применяем сразу, без перезапуска приложения: URL/API-ключ
+        пересчитываются из нового basalt_config/команды, открытое окно моделей молча
+        перезагружается (новый каталог моделей, алиасы из конфига, адрес сервера)."""
+        self._monitor_cache = (0.0, "", "")
+        dlg = self.models_window
+        if dlg is not None and dlg.isVisible():
+            dlg.models_dir = None
+            dlg.reload_models(silent=True)
 
     def open_about(self):
         if self.about_window is not None and self.about_window.isVisible():

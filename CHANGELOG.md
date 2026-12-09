@@ -13,6 +13,17 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   menu and timers are built, and a static test guards the initialization order.
 
 ### Changed
+- **Model loading is now visible where it happens**: while the engine is loading/unloading a model (or our request is
+  in flight), its table row gets a walking blue band animation (no percent — the engine reports none); the duplicate
+  «Loading…» text label next to the buttons was removed (the transformer button already says it).
+- **No more success popups**: loading/unloading a model into the engine and saving the engine config never open a
+  modal on success (feedback: the row turns green / the editor simply closes on Save). Errors still show dialogs.
+- **A model you just added to the config loads with one click** — the running engine doesn't know new config entries
+  (it reads the config only at startup), so a `404` on load silently restarts the engine and repeats the request when
+  it's back (one restart per click, no restart loops, no questions; a model genuinely absent from the config still
+  shows the old warning).
+- **Settings apply immediately after Save** — no app restart: the monitor URL/API-key cache is reset and the open
+  models window silently reloads (new models dir, aliases from the config, server address).
 - **The first-run wizard and Settings no longer hide behind «empty = auto»** — every path field is pre-filled with a
   concrete value: engine dir `/opt/basalt` (the wizard used to pre-fill the unit's legacy `/opt/Basalt` — the user's
   default is lowercase `/opt/basalt`), engine config `~/.basalt/basalt_config.json`, models dir `~/.basalt/models`
