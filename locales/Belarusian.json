@@ -381,6 +381,8 @@
     "Enter the models directory.": "Пакажыце каталог мадэляў.",
     "The engine config file could not be created: {err}": "Не атрымалася стварыць файл канфігурацыі рухавіка: {err}",
     "The launch command was updated to use the new engine config file.": "Радок запуску абноўлены пад новы файл канфігурацыі рухавіка.",
-    "The systemd unit was updated to use the new engine config file.": "Systemd-юніт абноўлены пад новы файл канфігурацыі рухавіка."
+    "The systemd unit was updated to use the new engine config file.": "Systemd-юніт абноўлены пад новы файл канфігурацыі рухавіка.",
+    "{service}: starting engine": "{service}: запускаем рухавік",
+    "Model deleted, but its entry could not be removed from the engine config: {err}": "Мадэль выдалена, але запіс пра яе не ўдалося прыбраць з канфігурацыі рухавіка: {err}"
   }
 }

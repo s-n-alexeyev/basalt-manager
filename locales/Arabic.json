@@ -381,6 +381,8 @@
     "Enter the models directory.": "حدّد مجلد النماذج.",
     "The engine config file could not be created: {err}": "تعذّر إنشاء ملف تكوين المحرك: {err}",
     "The launch command was updated to use the new engine config file.": "تم تحديث أمر التشغيل لاستخدام ملف تكوين المحرك الجديد.",
-    "The systemd unit was updated to use the new engine config file.": "تم تحديث وحدة systemd لاستخدام ملف تكوين المحرك الجديد."
+    "The systemd unit was updated to use the new engine config file.": "تم تحديث وحدة systemd لاستخدام ملف تكوين المحرك الجديد.",
+    "{service}: starting engine": "{service}: جارٍ تشغيل المحرك",
+    "Model deleted, but its entry could not be removed from the engine config: {err}": "تم حذف النموذج، لكن تعذّرت إزالة مدخله من تكوين المحرك: {err}"
   }
 }

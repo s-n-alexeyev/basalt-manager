@@ -381,6 +381,8 @@
     "Enter the models directory.": "Indiquez le répertoire des modèles.",
     "The engine config file could not be created: {err}": "Impossible de créer le fichier de configuration du moteur : {err}",
     "The launch command was updated to use the new engine config file.": "La commande de lancement a été mise à jour pour utiliser le nouveau fichier de configuration du moteur.",
-    "The systemd unit was updated to use the new engine config file.": "L'unité systemd a été mise à jour pour utiliser le nouveau fichier de configuration du moteur."
+    "The systemd unit was updated to use the new engine config file.": "L'unité systemd a été mise à jour pour utiliser le nouveau fichier de configuration du moteur.",
+    "{service}: starting engine": "{service} : démarrage du moteur",
+    "Model deleted, but its entry could not be removed from the engine config: {err}": "Modèle supprimé, mais son entrée n'a pas pu être retirée de la configuration du moteur : {err}"
   }
 }

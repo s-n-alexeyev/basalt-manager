@@ -226,6 +226,8 @@ try:
                                 "port": 8080, "launch_mode": "daemon", "mode": "fresh_unit", "config_source": str(src_cfg)})
     check(c_dm.rewrites == [str(dst1)], "юнит перестроен под новый путь конфига")
     check(c_dm.starts == [1] and not c_dm.stops, "движок стоит, перенесённый конфиг с моделями -> запуск")
+    check("serve --config" in (c_dm.cfg.get("launch_command") or "") and str(dst1) in (c_dm.cfg.get("launch_command") or ""),
+          "daemon-мастер тоже пишет готовую строку запуска")
     dst2 = tmp / "dst2.json"
     c_da = moved_ctrl(True)
     c_da._apply_setup_settings({"install_dir": str(eng), "config_path": str(dst2), "models_dir": str(models_dir),

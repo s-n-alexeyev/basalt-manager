@@ -381,6 +381,8 @@
     "Enter the models directory.": "Informe a pasta de modelos.",
     "The engine config file could not be created: {err}": "Não foi possível criar o arquivo de configuração do mecanismo: {err}",
     "The launch command was updated to use the new engine config file.": "O comando de inicialização foi atualizado para usar o novo arquivo de configuração do mecanismo.",
-    "The systemd unit was updated to use the new engine config file.": "A unidade systemd foi atualizada para usar o novo arquivo de configuração do mecanismo."
+    "The systemd unit was updated to use the new engine config file.": "A unidade systemd foi atualizada para usar o novo arquivo de configuração do mecanismo.",
+    "{service}: starting engine": "{service}: iniciando o mecanismo",
+    "Model deleted, but its entry could not be removed from the engine config: {err}": "Modelo excluído, mas sua entrada não pôde ser removida da configuração do mecanismo: {err}"
   }
 }

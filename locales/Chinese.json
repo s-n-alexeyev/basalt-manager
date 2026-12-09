@@ -381,6 +381,8 @@
     "Enter the models directory.": "请指定模型目录。",
     "The engine config file could not be created: {err}": "无法创建引擎配置文件：{err}",
     "The launch command was updated to use the new engine config file.": "启动命令已更新为使用新的引擎配置文件。",
-    "The systemd unit was updated to use the new engine config file.": "systemd 单元已更新为使用新的引擎配置文件。"
+    "The systemd unit was updated to use the new engine config file.": "systemd 单元已更新为使用新的引擎配置文件。",
+    "{service}: starting engine": "{service}：正在启动引擎",
+    "Model deleted, but its entry could not be removed from the engine config: {err}": "模型已删除，但无法从引擎配置中移除其条目：{err}"
   }
 }

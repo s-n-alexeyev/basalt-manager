@@ -193,6 +193,7 @@ moved, ok_rb = rig._rebuild_engine_paths("/old/cfg.json")
 check(moved and ok_rb and "/new/cfg.json" in rig.cfg["launch_command"] and "--api-key" in rig.cfg["launch_command"],
       "Настройки: команда запуска перестроена под новый конфиг")
 check(any("launch command" in n for n in rig.notices), "перестройка команды отмечена уведомлением")
+check(rig.rewrites == [("/opt/basalt", "/new/cfg.json")], "command-режим тоже перестраивает юнит, если он есть")
 rig2 = make_rig({"service": "basalt", "launch_mode": "command", "basalt_config": "/new/cfg.json", "launch_command": CMD_OLD})
 moved2, ok2 = rig2._rebuild_engine_paths("/new/cfg.json")
 check(not moved2 and rig2.cfg["launch_command"] == CMD_OLD, "путь не менялся — команду не трогаем")
@@ -220,6 +221,13 @@ try:
           "Настройки: удалённый конфиг восстановлен как заготовка с портом из настроек")
 finally:
     m.get_hardware = _orig_hw21
+
+dlg_cmd = m.SettingsDialog({"service": "basalt", "launch_mode": "daemon", "engine_dir": "/opt/mybase",
+                            "basalt_config": "/opt/mybase/cfg.json"}, {}, QIcon(), None)
+_txt_cmd = dlg_cmd.launch_cmd_edit.text()
+check("/opt/mybase/bin/basalt" in _txt_cmd and "--config /opt/mybase/cfg.json" in _txt_cmd,
+      "поле команды запуска заполнено и в daemon-режиме")
+dlg_cmd.done(0)
 
 print(f"\nT21: ok={ok} fail={fail}")
 os._exit(0 if fail == 0 else 1)

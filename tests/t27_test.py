@@ -125,6 +125,7 @@ def make_ctrl(cfg):
     ctrl._sudo_noninteractive = ctrl._run_sudo
     ctrl._monitor_cache = (0.0, "", "")
     ctrl._ensure_engine_config_seed = lambda *a, **k: ""
+    ctrl.spin_timer = m.QTimer()
     ctrl.resolved_monitor_url = lambda: "http://127.0.0.1:8080"
     return ctrl
 

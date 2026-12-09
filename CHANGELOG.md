@@ -7,6 +7,20 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [Unreleased]
 
 ### Fixed
+- **Deleting a model now removes its entry from the engine config too** — previously only the `.basalt` file was
+  deleted and the config kept a dangling entry (the engine listed a model that no longer existed). Removal matches
+  by exact path / realpath / same-directory basename, runs through the privileged read/write path (backup kept), and
+  a failure to clean the config is reported separately (the file itself is already gone).
+- **Engine install now actually animates the tray icon** — the spinner timer was not started, so the badge painted a
+  frozen progress ring for the whole install; starting an engine (autostart, menu, models window) now spins the
+  tray icon too, until the service reports active or 60 s pass.
+
+### Changed
+- **Menu icons are enabled by default** on a fresh configuration (existing configs keep their saved choice).
+- **The launch command field is always filled** — also in daemon mode (from the saved value or derived from the
+  engine directory + config path) — and changing the engine config path in Settings rebuilds BOTH launch paths
+  regardless of the mode: the `--config` token in the launch command and the systemd unit (when it exists), so
+  switching launch modes always uses up-to-date paths. The setup wizard writes `launch_command` in daemon mode too.
 - **The engine config file now always exists** — the engine refuses to start without `basalt_config.json`, but the
   first-run wizard (and deleting/moving the file) left it missing. A minimal seed — `{"version": 2, "server":
   {"port": P}, "models": []}` plus the same hardware-tuned `engine` block the installer writes — is now created

@@ -140,6 +140,12 @@ class Ctrl:
         import subprocess
         return subprocess.CompletedProcess(['sudo'], 1, '', '')
 
+    def _run_sudo(self2, args, body=None):
+        import subprocess
+        return subprocess.CompletedProcess(['sudo'], 1, '', '')
+
+    unregister_model_in_config = C.unregister_model_in_config
+
     def _sync_tray_visuals(self2):
         pass
 
@@ -536,6 +542,33 @@ for _st in _init.body:
 check("__init__ контроллера не читает атрибуты до их инициализации", not _pre_init_reads)
 if _pre_init_reads:
     print("   reads:", sorted(_pre_init_reads)[:5])
+
+# ---------- удаление модели: запись в конфиге движка убирается ----------
+eng_cfg16 = W / "engine_cfg.json"
+eng_cfg16.write_text(_j.dumps({"version": 2, "models": [
+    {"alias": "old", "model": str(mdir / "Old.basalt")},
+    {"alias": "keep", "model": "/other/Keep.basalt"},
+]}), encoding="utf-8")
+ctrl.cfg["basalt_config"] = str(eng_cfg16)
+idx_del = [i for i in range(dlg.table.rowCount()) if dlg.table.item(i, 0).text() == "Old.basalt"][0]
+dlg.table.selectRow(idx_del)
+_orig_ask16 = m.ask_question
+m.ask_question = lambda *a, **k: True
+_orig_reload16 = dlg.reload_models
+dlg.reload_models = lambda *a, **k: None
+boxes_before = len(boxes)
+try:
+    dlg.delete_selected_model()
+    left = _j.loads(eng_cfg16.read_text(encoding="utf-8"))["models"]
+    check("файл модели удалён", not (mdir / "Old.basalt").exists())
+    check("запись модели убрана из конфига движка",
+          all(str(e.get("model")) != str(mdir / "Old.basalt") for e in left))
+    check("чужая запись в конфиге цела", any(str(e.get("model")) == "/other/Keep.basalt" for e in left))
+    check("обычное окно успеха (без ошибки конфига)", len(boxes) == boxes_before + 1)
+finally:
+    m.ask_question = _orig_ask16
+    dlg.reload_models = _orig_reload16
+    ctrl.cfg.pop("basalt_config", None)
 
 fails = [n for n, ok in checks if not ok]
 print(f"\nИТОГ: {'ALL OK' if not fails else str(len(fails)) + ' FAIL: ' + '; '.join(fails)}")
