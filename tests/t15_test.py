@@ -827,6 +827,10 @@ basalt --version
         it = combo.model().item(idx)
         return it is not None and bool(it.flags() & Qt.ItemFlag.ItemIsEnabled)
 
+    def _item_selectable15(combo, idx):
+        it = combo.model().item(idx)
+        return it is not None and bool(it.flags() & Qt.ItemFlag.ItemIsSelectable)
+
     try:
         _tcfg15 = {"key_translate_source": "google"}
         dlg_tr215 = m.EngineConfigDialog(
@@ -843,7 +847,8 @@ basalt --version
         pump(0.1)
         check('ховер без модели идёт в Google-стаб', _g_calls15 == [("KV storage", "ru")])
         dlg_tr215.apply_loaded_models(["m1"])
-        check('пуш загруженных моделей включает пункт «модель»', _item_enabled15(_combo15, 1))
+        check('пуш загруженных моделей включает пункт «модель» (enabled + selectable — иначе кликабелен, но невыборим)',
+              _item_enabled15(_combo15, 1) and _item_selectable15(_combo15, 1))
         _combo15.setCurrentIndex(1)
         check('выбор «модель» пишется в cfg', _tcfg15.get("key_translate_source") == "model")
         m._TRANSLATE_CACHE.clear()
