@@ -73,6 +73,7 @@ class CtlStub:
     _apply_update_timer = m.ServiceTrayController._apply_update_timer
     _install_engine_version = m.ServiceTrayController._install_engine_version
     _engine_menu_text = m.ServiceTrayController._engine_menu_text
+    _on_engine_install_done = m.ServiceTrayController._on_engine_install_done
 
     def __init__(self, cfg):
         self.service = "basalt"
@@ -82,10 +83,17 @@ class CtlStub:
         self.notices = []
         self.refresh_calls = 0
         self.installed = None
+        self._engine_install_ctx = None
+        self._engine_install_thread = None
+        self._engine_install_worker = None
+        self.restarted = False
 
     class _Act:
         def setText(self, t):
             self.last = t
+
+        def setEnabled(self, v):
+            self.enabled = v
 
     def __init_subclass__(cls):  # noqa
         pass
@@ -95,6 +103,28 @@ class CtlStub:
 
     def refresh_status(self):
         self.refresh_calls += 1
+
+    def transfer_busy(self):
+        return False
+
+    def _restart_application(self):
+        self.restarted = True
+
+
+def make_installer_stub(ctl):
+    def _stub(ver, url, **kw):
+        ctl.installed = (ver, url)
+        ctl._engine_install_ctx = {
+            "tag": ver,
+            "mode": "replace",
+            "downgrade": kw.get("downgrade", False),
+            "latest": kw.get("latest", ""),
+            "checks_were_off": kw.get("checks_were_off", False),
+            "restart_command": False,
+        }
+        return True
+
+    return _stub
 
 
 m.set_language("ru", {"locales_dir": PROJ})
@@ -116,10 +146,11 @@ answers = []
 m.ask_question = lambda parent, title, text, **kw: (answers.append(text) or True)
 
 ctl = CtlStub({"check_updates_on_start": True, "update_check_interval_h": 24})
-ctl._perform_engine_update = lambda ver, url: setattr(ctl, "installed", (ver, url)) or True
+ctl._start_engine_install = make_installer_stub(ctl)
 ctl._engine_ver = "0.7.1"
 ctl.update_action = CtlStub._Act()
 ctl._install_engine_version("0.6.0", "https://x/6.tgz", "0.7.1", "0.9.0")
+ctl._on_engine_install_done(True, "", "replace")
 check(any("ниже установленной" in a for a in answers), "понижение спросило подтверждение предупреждением")
 check(ctl.installed == ("0.6.0", "https://x/6.tgz"), "понижение установилось")
 check(ctl._engine_checks_disabled() and ctl.cfg["update_check_interval_h"] == 0, "после понижения проверки выключены")
@@ -128,10 +159,11 @@ check(ctl._engine_ver == "0.6.0" and "0.6.0" in ctl.update_action.last, "кэш 
 
 answers.clear()
 ctl2 = CtlStub({"check_updates_on_start": False, "update_check_interval_h": 0})
-ctl2._perform_engine_update = lambda ver, url: setattr(ctl2, "installed", (ver, url)) or True
+ctl2._start_engine_install = make_installer_stub(ctl2)
 ctl2._engine_ver = "0.6.0"
 ctl2.update_action = CtlStub._Act()
 ctl2._install_engine_version("0.7.1", "https://x/7.tgz", "0.6.0", "0.7.1")
+ctl2._on_engine_install_done(True, "", "replace")
 check(ctl2.installed == ("0.7.1", "https://x/7.tgz"), "апгрейд установился")
 check(ctl2.cfg["check_updates_on_start"] is True and ctl2.cfg["update_check_interval_h"] == 24,
       "апгрейд до latest включил проверки обратно")
@@ -139,10 +171,11 @@ check(any("снова включены" in n for n in ctl2.notices), "уведо
 
 answers.clear()
 ctl3 = CtlStub({"check_updates_on_start": True, "update_check_interval_h": 12})
-ctl3._perform_engine_update = lambda ver, url: setattr(ctl3, "installed", (ver, url)) or True
+ctl3._start_engine_install = make_installer_stub(ctl3)
 ctl3._engine_ver = "0.6.0"
 ctl3.update_action = CtlStub._Act()
 ctl3._install_engine_version("0.7.1", "https://x/7.tgz", "0.6.0", "0.7.1")
+ctl3._on_engine_install_done(True, "", "replace")
 check(ctl3.cfg["update_check_interval_h"] == 12 and not any("снова включены" in n for n in ctl3.notices),
       "при уже включённых проверках ничего не меняется и не Болтает")
 
@@ -150,7 +183,7 @@ check(ctl3.cfg["update_check_interval_h"] == 12 and not any("снова вклю
 answers.clear()
 m.ask_question = lambda parent, title, text, **kw: (answers.append(text) or False)
 ctl4 = CtlStub({"check_updates_on_start": True, "update_check_interval_h": 24})
-ctl4._perform_engine_update = lambda ver, url: setattr(ctl4, "installed", (ver, url)) or True
+ctl4._start_engine_install = make_installer_stub(ctl4)
 ctl4._engine_ver = "0.7.1"
 ctl4.update_action = CtlStub._Act()
 ctl4._install_engine_version("0.6.0", "https://x/6.tgz", "0.7.1", "0.9.0")

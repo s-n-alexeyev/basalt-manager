@@ -4,6 +4,90 @@ All notable changes to `basalt-manager` are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); the project
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+- **The app no longer crashes on startup** — the tray menu item «Engine (version)…» read the engine-install
+  state before it was initialized in the controller, so the first launch of the 1.3.0 code died with
+  `AttributeError: … '_engine_install_thread'`. All controller state is now initialized before the tray
+  menu and timers are built, and a static test guards the initialization order.
+
+### Changed
+- **New default paths** — a fresh installation now goes to **`/opt/basalt`**, the engine config defaults to
+  **`~/.basalt/basalt_config.json`**, models to **`~/.basalt/models`**, and a brand-new configuration starts
+  in **launch-command** mode (existing settings and detected installations keep whatever they already use;
+  `/opt/Basalt` is still found everywhere it used to be found).
+- **The setup wizard moves the engine config to `~/.basalt/basalt_config.json` by default** — when it finds an
+  existing config elsewhere, that new home path is what the config field is prefilled with and the «Move the
+  engine config…» checkbox comes pre-checked (unchecking it puts the original path back). A move is a copy
+  only: relative model paths are made absolute, the original file is never touched, and the new file stays
+  user-owned — for a readable config and a writable home folder no sudo is asked at all. The settings and the
+  launch command/systemd unit (`--config`, then `daemon-reload` and an optional engine restart) follow the
+  move; if the move fails (no password, invalid JSON, unwritable target) **nothing is saved** — the message
+  says so and the wizard reopens instead of quietly keeping the old path. The models directory the wizard
+  shows is now saved explicitly, and `~/…` is accepted in every path field.
+- **The wizard's folder wins over auto-detection** — installs and updates (version chooser, automatic update
+  check) now use the engine directory, engine config and models directory from the settings; the systemd-unit
+  detection is only consulted when no wizard setup exists. Previously an update could land in `/opt/Basalt`
+  while the user had chosen `/opt/basalt` in the wizard.
+- **Engine installation shows visible progress** — the tray menu item turns into «Installing engine… 37%»,
+  the tray tooltip gets «…: installing engine (37%)» and the icon's progress ring follows the download, with
+  the spinner running until the install finishes.
+- **Models already in the models directory are offered to the engine config after the first setup** — when
+  the wizard finishes («skip download») or a fresh install completes, the app scans the models directory for
+  `*.basalt` files missing from the engine config and, after one question, registers them in a single write
+  (aliases and per-hardware parameters picked automatically); declining leaves the config untouched.
+- **After a fresh install the app no longer offers to restart itself** — that question made no sense there
+  (nothing needed reloading); it just opens the models window. The restart offer stays for updates.
+
+### Fixed
+- **The models directory is no longer detected as `/etc/systemd/system`** — paths coming from the
+  `systemctl cat` header comment (`# /etc/systemd/system/<service>.service`) and other systemd directories
+  are excluded from the candidates, and the last-resort fallback refuses system folders entirely, ending at
+  `~/.basalt/models` instead of a random existing directory.
+- **Home config/models files are created as the user, not root** — the installer's seed config, the models
+  directory and the engine-config backup during an update are now written/copied directly first and only fall
+  back to sudo when that fails, so files under `~/.basalt` stay user-owned and editable without root.
+- **Engine installation no longer freezes the app and no longer dies silently on a fresh machine** — the
+  release archive used to be downloaded with a single blocking read on the UI thread (the tray stopped
+  answering for the whole download), and on a computer without the engine the download ended in an
+  error only visible as a tray bubble («Could not determine target directory») after the wasted traffic.
+  Installation now runs in a background worker (`EngineInstallWorker`) with progress, the target
+  directory is resolved **before** downloading, and a fatal failure shows a visible error dialog.
+- **Engine update in «launch command» mode restarts correctly** — the old code always ran
+  `systemctl restart`, which does nothing for an app-owned command process; a live command installation is
+  now restarted through the app's own stop/start, and only daemon installations use systemctl.
+- **A failed service restart after replacing engine files is no longer reported as a full failure** —
+  the files are installed, so the user gets a warning («…the service failed to restart: …»), not an error.
+- **The engine is no longer started when the engine config has no models** — the engine refuses such a
+  config («"models" must be a list of at least one…»), so on-launch autostart and start actions now check
+  first and report «add a model in the models manager first» instead of spawning a process that dies; an
+  unreadable or unknown config still never blocks a start.
+- **A leftover systemd service no longer fights the launch-command mode** — after choosing command mode in
+  the wizard, an still-active/enabled `<service>` unit (e.g. an old daemon installation holding the port) is
+  detected and, on confirmation, stopped and disabled through sudo.
+
+### Added
+- **First-launch setup wizard runs before anything is downloaded** (`SetupWizardDialog`): the app asks where
+  the engine should be installed (default `/opt/basalt`), how it should run — **system service (systemd)** or
+  **launch command (run by the app)** — on which **port** (default 8080), where the engine config file lives,
+  and where models should be kept (empty = auto-detected). Every field is prefilled from what the system
+  already has, a live summary lists exactly what will be created, and a checkbox skips the download when an
+  engine is already installed in the chosen directory (only the settings get saved). The wizard appears on a
+  fresh configuration and again whenever something required goes missing (engine binary, engine config,
+  models directory); update checks are paused while it is open.
+- **Everything the wizard picks is remembered** (`engine_dir`, `setup_done` in the settings): later installs —
+  from the version chooser or the automatic update check — use the same directory, the same engine config path
+  (`--config` in the systemd unit and in the launch command) and the same models directory. An engine config
+  that lives outside the `config` folder of the installation (or in a completely different place) now survives
+  an update, and the models directory is created if missing.
+- **Fresh install does not start an engine without models** — a seed engine config (`{"version": 2, "server":
+  {"port": P}, "models": []}`) is written with the chosen port, the systemd unit is written and enabled for
+  boot but not started, and the app says to download a model as the next step (and opens the models window).
+  If the latest release cannot be fetched, that is reported instead of silently doing nothing.
+- **Sudo password is asked before the download starts** — refusing it cancels the installation without
+  any network traffic; the in-progress install is cancelled when the app quits.
+
 ## [1.3.0] — 2026-12-08
 
 ### Changed
