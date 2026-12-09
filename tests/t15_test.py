@@ -308,11 +308,72 @@ check('секции: клик по заголовку сортирует по и
 check('таблица секций без горизонтальной прокрутки',
       dlg.sections_table.horizontalScrollBar().maximum() == 0)
 
-dlg.compute_selected_sha256()
-pump(0.1)
+class _FakeShaThread15:
+    def start(self):
+        pass
+
+
+_orig_sw15 = m.start_worker
+
+
+_pending15: list = []
+
+
+def _sync_start_worker15(worker, parent, connections=None, quit_on="done", start=True):
+    for _sig, _slot in (connections or {}).items():
+        getattr(worker, _sig).connect(_slot)
+    _pending15.append(worker)
+    return _FakeShaThread15()
+
+
+m.start_worker = _sync_start_worker15
+try:
+    dlg.compute_selected_sha256()
+finally:
+    m.start_worker = _orig_sw15
+for _w15p in _pending15:
+    _w15p.run()
 sha_expected = m.compute_file_sha256(fake)
 check('SHA-256 попадает в обзор (секция файла удалена)',
       t['sha_value'] in ptext() and sha_expected.lower() in ptext().lower())
+
+# ---------- SHA-проверка: воркер, отмена, отображение прогресса ----------
+_w15 = m.ShasumWorker(fake, fake.name)
+_progs15: list = []
+_fin15: list = []
+_w15.progress.connect(lambda _n, pct, done: _progs15.append((pct, done)))
+_w15.finished.connect(lambda _n, ok, digest: _fin15.append((ok, digest)))
+_w15.run()
+check('SHA-воркер: digest совпадает, прогресс доходит до 100%',
+      bool(_fin15) and _fin15[0][0] is True and _fin15[0][1] == sha_expected
+      and bool(_progs15) and _progs15[-1][0] == 100.0 and _progs15[-1][1] == fake.stat().st_size)
+_w15c = m.ShasumWorker(fake, fake.name)
+_fin15c: list = []
+_w15c.finished.connect(lambda _n, ok, digest: _fin15c.append((ok, digest)))
+_w15c._cancelled = True
+_w15c.run()
+check('SHA-воркер после отмены — ok=False без digest (тихо)', bool(_fin15c) and _fin15c[0] == (False, ""))
+
+captured15: list = []
+m.start_worker = lambda worker, parent, connections=None, quit_on="done", start=True: (
+    captured15.append(worker), _FakeShaThread15()
+)[1]
+try:
+    dlg.compute_selected_sha256()
+    _job15 = dlg._sha_active.get(fake.name)
+    check('SHA-проверка идёт — кнопка становится «Отменить проверку»',
+          dlg.sha_btn.text() == m.tr("Cancel verification") and _job15 is not None)
+    idx15 = names().index(fake.name)
+    _st15 = dlg.table.item(idx15, 3)
+    check('статус-ячейка показывает процент проверки', _st15 is not None and _st15.text().endswith("%"))
+    dlg.compute_selected_sha256()
+    check('второй клик — отмена: worker.cancel(), кнопка блокируется',
+          bool(captured15) and captured15[0]._cancelled
+          and _job15 is not None and _job15.get("cancelling") and not dlg.sha_btn.isEnabled())
+finally:
+    m.start_worker = _orig_sw15
+    dlg._sha_active = {}
+    dlg._apply_model_action_state()
 check('обзор: путь — ссылка «открыть папку»',
       dlg.PATH_LINK_SCHEME in dlg.params_view.toHtml()
       and m.tr("Click to open the folder") in dlg.params_view.toHtml())

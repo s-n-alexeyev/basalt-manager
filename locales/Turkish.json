@@ -382,6 +382,7 @@
     "The config already matches the models directory.": "Yapılandırma zaten modeller diziniyle eşleşiyor.",
     "Found {missing} model file(s) not in the config and {stale} config entries whose files no longer exist. Apply the changes in the editor?": "Yapılandırma dışında {missing} model dosyası ve dosyaları artık var olmayan {stale} yapılandırma kaydı bulundu. Değişiklikler düzenleyicide uygulansın mı?",
     "Added {added} and removed {removed} entries. Review the text and save the file.": "{added} kayıt eklendi, {removed} kaldırıldı. Metni gözden geçirip dosyayı kaydedin.",
-    "Invalid JSON at line {line}, column {col}: {reason}": "Geçersiz JSON: satır {line}, sütun {col}: {reason}"
+    "Invalid JSON at line {line}, column {col}: {reason}": "Geçersiz JSON: satır {line}, sütun {col}: {reason}",
+    "Cancel verification": "Denetlemeyi iptal et"
   }
 }

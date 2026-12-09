@@ -382,6 +382,7 @@
     "The config already matches the models directory.": "La configurazione corrisponde già alla cartella dei modelli.",
     "Found {missing} model file(s) not in the config and {stale} config entries whose files no longer exist. Apply the changes in the editor?": "Trovati {missing} file modello assenti dalla configurazione e {stale} voci di configurazione i cui file non esistono più. Applicare le modifiche nell'editor?",
     "Added {added} and removed {removed} entries. Review the text and save the file.": "Aggiunte {added} voci e rimosse {removed}. Rivedere il testo e salvare il file.",
-    "Invalid JSON at line {line}, column {col}: {reason}": "JSON non valido alla riga {line}, colonna {col}: {reason}"
+    "Invalid JSON at line {line}, column {col}: {reason}": "JSON non valido alla riga {line}, colonna {col}: {reason}",
+    "Cancel verification": "Annulla la verifica"
   }
 }

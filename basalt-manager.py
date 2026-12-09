@@ -3378,6 +3378,45 @@ class BusyOverlay(QWidget):
         p.end()
 
 
+class ShasumWorker(CancellableWorker):
+    progress = pyqtSignal(str, float, int)
+    finished = pyqtSignal(str, bool, str)
+
+    def __init__(self, path: Path, name: str):
+        super().__init__()
+        self.path = path
+        self.name = name
+
+    def run(self) -> None:
+        try:
+            total = self.path.stat().st_size
+        except OSError:
+            self.finished.emit(self.name, False, "")
+            return
+        h = hashlib.sha256()
+        done = 0
+        last_emit = 0.0
+        try:
+            with self.path.open("rb") as f:
+                while True:
+                    if self._cancelled:
+                        self.finished.emit(self.name, False, "")
+                        return
+                    chunk = f.read(1024 * 1024)
+                    if not chunk:
+                        break
+                    h.update(chunk)
+                    done += len(chunk)
+                    now = time.monotonic()
+                    if total and (done >= total or now - last_emit >= 0.25):
+                        last_emit = now
+                        self.progress.emit(self.name, done * 100.0 / total, done)
+        except OSError:
+            self.finished.emit(self.name, False, "")
+            return
+        self.finished.emit(self.name, True, h.hexdigest())
+
+
 class ModelsInitWorker(CancellableWorker):
     """Данные окна моделей готовятся вне UI-потока: резолв каталога, скан файлов, HF, URL/key сервера."""
 
@@ -3513,7 +3552,12 @@ class RowProgressDelegate(QStyledItemDelegate):
         if index.row() >= len(rows):
             return
         name = str(rows[index.row()].get("name") or "")
-        pct = d._dl_active.get(name, (0, ""))[0]
+        if name in d._dl_active:
+            pct = d._dl_active[name][0]
+        elif name in d._sha_active:
+            pct = float(d._sha_active[name].get("pct") or 0.0)
+        else:
+            pct = 0.0
         if pct <= 0:
             if name in d._anim_names:
                 self._paint_sweep(painter, option, d.table, d._anim_phase)
@@ -3591,6 +3635,7 @@ class ModelsManagerDialog(Retranslatable, QDialog):
         self._computed_hashes: dict[str, str] = {}
         self._dl_busy = False
         self._dl_active: dict[str, tuple[float, str]] = {}
+        self._sha_active: dict[str, dict] = {}
         self._partials: dict[str, int] = {}
         self._partial_src: dict[str, dict] = {}
         self._partials_bad: dict[str, int] = {}
@@ -4061,6 +4106,9 @@ class ModelsManagerDialog(Retranslatable, QDialog):
         if entry:
             pct, detail = entry
             return "models_state_downloading", f"{pct:.2f}%"
+        sha_job = self._sha_active.get(name)
+        if sha_job:
+            return "models_state_downloading", f"{float(sha_job.get("pct") or 0.0):.2f}%"
         part_bytes = self._partials.get(name)
         if part_bytes:
             if row.get("installed"):
@@ -4074,6 +4122,13 @@ class ModelsManagerDialog(Retranslatable, QDialog):
     def _override_tooltip(self, key: str | None, row: dict) -> str:
         name = str(row.get("name") or "")
         if key == "models_state_downloading":
+            sha_job = self._sha_active.get(name)
+            if sha_job is not None:
+                return "{done} / {total} ({pct:.2f}%)".format(
+                    done=format_bytes(int(sha_job.get("done") or 0), self.t),
+                    total=format_bytes(int(sha_job.get("total") or 0), self.t),
+                    pct=float(sha_job.get("pct") or 0.0),
+                )
             entry = self._dl_active.get(name)
             return str(entry[1]) if entry and entry[1] else ""
         if key == "st_partial" and self.models_dir is not None:
@@ -4961,7 +5016,8 @@ class ModelsManagerDialog(Retranslatable, QDialog):
             act.setEnabled(single.get("name") not in self._dl_active)
             act.triggered.connect(self.delete_selected_model)
         if single is not None and single.get("installed"):
-            act = menu.addAction(tr("Compute SHA-256"))
+            sha_active = str(single.get("name") or "") in self._sha_active
+            act = menu.addAction(tr("Cancel verification") if sha_active else tr("Compute SHA-256"))
             act.triggered.connect(self.compute_selected_sha256)
         menu.addSeparator()
         act = menu.addAction(tr("Edit Config"))
@@ -5005,7 +5061,15 @@ class ModelsManagerDialog(Retranslatable, QDialog):
             self.engine_btn.setIcon(icon_run)
             self.engine_btn.setToolTip(tr("Start the selected model in the running engine's memory"))
             self.engine_btn.setEnabled(installed and str(state).strip().lower() not in ("loading", "unloading"))
-        self.sha_btn.setEnabled(installed)
+        sha_name = self._selected_sha_name()
+        if sha_name:
+            self.sha_btn.setText(tr("Cancel verification"))
+            self.sha_btn.setIcon(theme_icon(["dialog-cancel", "process-stop"], "✖"))
+            self.sha_btn.setEnabled(not (self._sha_active.get(sha_name) or {}).get("cancelling"))
+        else:
+            self.sha_btn.setText(tr("Compute SHA-256"))
+            self.sha_btn.setIcon(theme_icon(["accessories-calculator", "applications-utilities"], "🔢"))
+            self.sha_btn.setEnabled(installed)
         self.bench_btn.setEnabled(installed)
 
         stopping = self._selected_downloading_names()
@@ -5038,6 +5102,11 @@ class ModelsManagerDialog(Retranslatable, QDialog):
         sel_downloading = bool(sel_names & set(self._dl_active))
         self.delete_btn.setEnabled((installed or partial_del) and not sel_downloading)
         self._sync_row_animation()
+
+    def _selected_sha_name(self) -> str:
+        row = self._selected_row()
+        name = str(row.get("name") or "") if row is not None else ""
+        return name if name in self._sha_active else ""
 
     def _selected_downloading_names(self) -> list[str]:
         return [str(r.get("name") or "") for r in self._selected_rows() if str(r.get("name") or "") in self._dl_active]
@@ -5327,16 +5396,52 @@ class ModelsManagerDialog(Retranslatable, QDialog):
         row = self._selected_row()
         if not row or not row.get("installed"):
             return
+        name = str(row.get("name") or "")
+        if name in self._sha_active:
+            job = self._sha_active[name]
+            if not job.get("cancelling"):
+                job["cancelling"] = True
+                job["worker"].cancel()
+                self._apply_transfer_view()
+            return
         path: Path = row["path"]
         if not path.is_file():
             return
-        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
         try:
-            digest = compute_file_sha256(path)
-        finally:
-            QApplication.restoreOverrideCursor()
-        self._computed_hashes[row["name"]] = digest
+            total = path.stat().st_size
+        except OSError:
+            return
+        worker = ShasumWorker(path, name)
+        thread = start_worker(
+            worker,
+            self,
+            {
+                "progress": lambda name_, pct, done: self._on_sha_progress(name_, pct, done),
+                "finished": lambda name_, ok, digest: self._on_sha_finished(name_, ok, digest),
+            },
+            quit_on="finished",
+            start=False,
+        )
+        self._sha_active[name] = {"worker": worker, "thread": thread, "pct": 0.0, "done": 0, "total": total, "cancelling": False}
+        thread.start()
+        self._apply_transfer_view()
+
+    def _on_sha_progress(self, name: str, pct: float, done: int):
+        job = self._sha_active.get(name)
+        if job is None:
+            return
+        job["pct"] = float(pct)
+        job["done"] = int(done)
+        self._apply_transfer_view()
+
+    def _on_sha_finished(self, name: str, ok: bool, digest: str):
+        self._sha_active.pop(name, None)
+        if not ok or not digest:
+            self._apply_transfer_view()
+            return
+        self._computed_hashes[name] = digest
         self._rebuild_rows()
+        self._apply_model_action_state()
         self._panel_dirty.add(self.tab_overview)
         self._render_panel_tab(self.tab_overview)
         self._panel_dirty.add(self.tab_file)
@@ -5629,6 +5734,10 @@ class ModelsManagerDialog(Retranslatable, QDialog):
             (self._meta_thread, self._meta_worker),
         ):
             park_zombie(ModelsManagerDialog._zombie_workers, thread, worker)
+        for name, job in list(self._sha_active.items()):
+            job["worker"].cancel()
+            park_zombie(ModelsManagerDialog._zombie_workers, job.get("thread"), job.get("worker"))
+        self._sha_active = {}
         self._load_thread = None
         self._load_worker = None
         self._search_thread = None

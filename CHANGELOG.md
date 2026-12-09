@@ -7,6 +7,13 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [Unreleased]
 
 ### Changed
+- **Computing a model's SHA-256 no longer freezes the UI** — the hash now runs in a background
+  `ShasumWorker` with a per-chunk cancel check. The progress shows in the model row: the status cell
+  prints the percentage (amber, like a download) with a «done / total (pct%)» tooltip, and the row
+  gets the same translucent fill as a downloading row. While the selected model is being checked the
+  «Compute SHA-256» button (and its context-menu entry) becomes «Cancel verification»; cancelling is
+  silent — no digest is cached and the row returns to its base status.
+
 - **The models window's bottom-right corner is now empty** — the status text label next to the engine buttons
   (`server_status_lbl`) was removed along with every write to it; loaded/loading/problematic server states are conveyed
   by the row color, the row animation and the transformer button alone.

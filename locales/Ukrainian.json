@@ -382,6 +382,7 @@
     "The config already matches the models directory.": "Конфігурація вже відповідає каталогу моделей.",
     "Found {missing} model file(s) not in the config and {stale} config entries whose files no longer exist. Apply the changes in the editor?": "Знайдено: файлів моделей поза конфігурацією — {missing}, записів конфігурації без файлів — {stale}. Застосувати зміни в редакторі?",
     "Added {added} and removed {removed} entries. Review the text and save the file.": "Додано {added}, вилучено {removed} записів. Перевірте текст і збережіть файл.",
-    "Invalid JSON at line {line}, column {col}: {reason}": "Некоректний JSON: рядок {line}, стовпець {col}: {reason}"
+    "Invalid JSON at line {line}, column {col}: {reason}": "Некоректний JSON: рядок {line}, стовпець {col}: {reason}",
+    "Cancel verification": "Скасувати перевірку"
   }
 }
