@@ -392,6 +392,9 @@
     "Copied: {key}": "Copiado: {key}",
     "Hide keys": "Ocultar opciones",
     "Loading model: {name}": "Cargando el modelo: {name}",
-    "Unloading model: {name}": "Descargando el modelo: {name}"
+    "Unloading model: {name}": "Descargando el modelo: {name}",
+    "Google Translate": "Traducción de Google",
+    "Loaded engine model": "Modelo del motor cargado",
+    "Translation method for key descriptions on hover; the model option needs a model loaded in the engine": "Método de traducción de las descripciones de claves al pasar el cursor; la opción de modelo requiere un modelo cargado en el motor"
   }
 }

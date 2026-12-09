@@ -392,6 +392,9 @@
     "Copied: {key}": "コピーしました: {key}",
     "Hide keys": "キーを隠す",
     "Loading model: {name}": "モデルを読み込み中: {name}",
-    "Unloading model: {name}": "モデルをアンロード中: {name}"
+    "Unloading model: {name}": "モデルをアンロード中: {name}",
+    "Google Translate": "Google 翻訳",
+    "Loaded engine model": "読み込み済みのエンジンモデル",
+    "Translation method for key descriptions on hover; the model option needs a model loaded in the engine": "ホバー時のキー説明の翻訳方法；モデルのオプションはエンジンに読み込まれたモデルを必要とします"
   }
 }

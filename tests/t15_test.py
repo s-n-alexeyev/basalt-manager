@@ -804,6 +804,77 @@ basalt --version
         m._TRANSLATE_CACHE.clear()
         m.set_language('ru', {'locales_dir': str(ROOT / 'locales')})
 
+    # ---------- источник перевода: Google или загруженная модель ----------
+    check('парсер chat-completions: content из choices[0] с обрезкой пробелов',
+          m.parse_chat_completion_json(json.dumps(
+              {"choices": [{"message": {"content": "  привет \n"}}]})) == "привет"
+          and m.parse_chat_completion_json("nope") == ""
+          and m.parse_chat_completion_json("{}") == "")
+
+    _g_calls15: list = []
+    _e_calls15: list = []
+    _e_fail15 = {"v": False}
+    _orig_g15 = m.fetch_google_translation
+    _orig_e15 = m.fetch_engine_translation
+    m.fetch_google_translation = lambda nam, text, lang, on_done: (
+        _g_calls15.append((text, lang)), on_done(True, f"[g:{lang}] {text}"))[0]
+    m.fetch_engine_translation = lambda nam, url, key, model_id, text, lang, on_done: (
+        _e_calls15.append((url, key, model_id, text, lang)),
+        on_done(not _e_fail15["v"], "" if _e_fail15["v"] else f"[e:{lang}] {text}"))[0]
+    m._TRANSLATE_CACHE.clear()
+
+    def _item_enabled15(combo, idx):
+        it = combo.model().item(idx)
+        return it is not None and bool(it.flags() & Qt.ItemFlag.ItemIsEnabled)
+
+    try:
+        _tcfg15 = {"key_translate_source": "google"}
+        dlg_tr215 = m.EngineConfigDialog(
+            _eng15, "{}", t, QIcon(), None, None, engine_bin=_bin15, cfg=_tcfg15,
+            monitor_url="http://x:8080", api_key="k", loaded_models=[])
+        dlg_tr215.show()
+        dlg_tr215._populate_keys([("kv", "KV storage")])
+        pump(0.1)
+        _combo15 = dlg_tr215.translate_combo
+        _it215 = dlg_tr215.keys_items_host.findChildren(m._CliKeyItem)[0]
+        check('без загруженной модели пункт «модель» выключен, выбор по умолчанию — Google',
+              not _item_enabled15(_combo15, 1) and _combo15.currentData() == "google")
+        _it215._tr_timer.timeout.emit()
+        pump(0.1)
+        check('ховер без модели идёт в Google-стаб', _g_calls15 == [("KV storage", "ru")])
+        dlg_tr215.apply_loaded_models(["m1"])
+        check('пуш загруженных моделей включает пункт «модель»', _item_enabled15(_combo15, 1))
+        _combo15.setCurrentIndex(1)
+        check('выбор «модель» пишется в cfg', _tcfg15.get("key_translate_source") == "model")
+        m._TRANSLATE_CACHE.clear()
+        _g_calls15.clear()
+        _it215._tr_timer.timeout.emit()
+        pump(0.1)
+        check('ховер с выбранной моделью идёт в chat-completions-стаб',
+              _e_calls15 == [("http://x:8080", "k", "m1", "KV storage", "ru")]
+              and not _g_calls15
+              and dlg_tr215._tr_bubble is not None and dlg_tr215._tr_bubble.text() == "[e:ru] KV storage")
+        _e_fail15["v"] = True
+        _it215.hover_left.emit()
+        pump(0.4)
+        m._TRANSLATE_CACHE.pop(("KV storage", "ru"), None)
+        _e_calls15.clear()
+        _g_calls15.clear()
+        _it215._tr_timer.timeout.emit()
+        pump(0.1)
+        check('сбой модели — тихий фолбэк на Google в том же ховере',
+              len(_e_calls15) == 1 and _g_calls15 == [("KV storage", "ru")]
+              and dlg_tr215._tr_bubble.text() == "[g:ru] KV storage")
+        _e_fail15["v"] = False
+        dlg_tr215.apply_loaded_models([])
+        check('выгрузка модели при выбранной «модели» переключает выбор на Google',
+              _combo15.currentData() == "google" and not _item_enabled15(_combo15, 1))
+        dlg_tr215.close()
+    finally:
+        m.fetch_google_translation = _orig_g15
+        m.fetch_engine_translation = _orig_e15
+        m._TRANSLATE_CACHE.clear()
+
     # ---------- размер окна редактора конфига ----------
     _wsizes15: list = []
     _orig_sws15 = m._save_window_size

@@ -392,6 +392,9 @@
     "Copied: {key}": "تم النسخ: {key}",
     "Hide keys": "إخفاء المفاتيح",
     "Loading model: {name}": "جارٍ تحميل النموذج: {name}",
-    "Unloading model: {name}": "جارٍ تفريغ النموذج: {name}"
+    "Unloading model: {name}": "جارٍ تفريغ النموذج: {name}",
+    "Google Translate": "ترجمة Google",
+    "Loaded engine model": "نموذج المحرك المحمّل",
+    "Translation method for key descriptions on hover; the model option needs a model loaded in the engine": "طريقة ترجمة أوصاف المفاتيح عند التمرير؛ يتطلب خيار النموذج نموذجاً محمّلاً في المحرك"
   }
 }
