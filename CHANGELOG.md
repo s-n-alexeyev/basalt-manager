@@ -26,7 +26,13 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   loaded in the engine: a combo under the filter picks the source, and the «Loaded engine model»
   option is only available while a model is actually loaded in the engine (it greys out otherwise,
   and an unloaded model switches the choice back to Google). Model translation asks the engine's
-  `/v1/chat/completions` and falls back to Google silently if the request fails. The translation
+  `/v1/chat/completions` and falls back to Google silently if the request fails. Model translation
+  also carries context: a system message explains the domain (command-line options of the Basalt
+  inference engine), names the option being described and pins the terminology (KV means the
+  key-value attention cache, never kilovolt; state means the KV-cache/model state; established
+  technical terms of the target language), so strings like «KV/state capacity» no longer come out
+  as «КВ/государственная мощность»; the public Google endpoint accepts no context and stays as-is.
+  The translation
   targets the currently selected UI language (nothing happens in English, since the help text is
   already English), is cached per session, and disappears when the pointer leaves, the list is
   scrolled, or the key is clicked. Network failures are silent. The chosen source is remembered in
