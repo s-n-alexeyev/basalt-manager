@@ -32,6 +32,11 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   scrolled, or the key is clicked. Network failures are silent. The chosen source is remembered in
   the config.
 
+### Fixed
+- **The «Loaded engine model» translation option can now actually be picked** — the combo item was
+  left without the `ItemIsSelectable` flag while being enabled, so it looked available but clicks
+  on it did nothing; the enabled/disabled state now only toggles the `ItemIsEnabled` flag.
+
 ### Changed
 - **The engine config editor remembers its window size** — like the models, log, monitor and
   engine-version windows, the size you resize it to is stored in the config (`window_sizes`) and

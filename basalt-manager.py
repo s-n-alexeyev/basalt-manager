@@ -3506,7 +3506,10 @@ class EngineConfigDialog(QDialog):
         has_model = bool(self._loaded_model_ids)
         item = self.translate_combo.model().item(1)
         if item is not None:
-            item.setFlags(Qt.ItemFlag.ItemIsEnabled if has_model else Qt.ItemFlag(0))
+            if has_model:
+                item.setFlags(item.flags() | Qt.ItemFlag.ItemIsEnabled)
+            else:
+                item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsEnabled)
         if not has_model and self.translate_combo.currentData() == "model":
             self.translate_combo.blockSignals(True)
             self.translate_combo.setCurrentIndex(0)
