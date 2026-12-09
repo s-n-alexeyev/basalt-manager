@@ -6,6 +6,20 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+- **The models window's bottom-right corner is now empty** — the status text label next to the engine buttons
+  (`server_status_lbl`) was removed along with every write to it; loaded/loading/problematic server states are conveyed
+  by the row color, the row animation and the transformer button alone.
+- **The engine now reports a model failure in a separate dialog** — when a pushed `/v1/models` state map transitions a
+  model into `error`/`failed`/`unsupported`, one critical message box lists the affected models («Model load failed»,
+  «The server does not support loading this model»); it fires once per model+state and pops again when the model
+  leaves the error state and falls back into it.
+- **The engine config editor got line numbers** — a gutter with right-aligned line numbers, the active line brighter,
+  width grows with the line count (`JsonCodeEditor` + `_LineNumberArea`).
+- **Internal refactoring, no behavior change**: shared `start_worker()` (the QThread+worker wiring pipeline), module-level
+  `park_zombie()`, `_http_open`/`_http_json` (single User-Agent + `with`-closed reads), and `warn_box`/`info_box`/`crit_box`
+  replaced repeated boilerplate in ~20 places.
+
 ### Fixed
 - **«Load into Engine» for a model that is not in the engine config now offers to add it** — instead of the dead-end
   «Model … is not in the Basalt configuration» warning (or a 404), the click first re-reads the config and then asks

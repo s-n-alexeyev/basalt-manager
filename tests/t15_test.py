@@ -526,6 +526,14 @@ try:
     check('подсветка JSON: ключ «k» подкрашен', _fm.get(1, (0, ""))[1] in {"#0451a5", "#9cdcfe"})
     check('подсветка JSON: число подкрашено', _fm.get(6, (0, ""))[1] in {"#098658", "#b5cea8"})
     check('подсветка JSON: literal «true» подкрашен', _fm.get(14, (0, ""))[1] in {"#0000ff", "#569cd6"})
+    _w1 = dlg_cfg.editor.line_number_width()
+    dlg_cfg.editor.setPlainText("x\n" * 250)
+    pump(0.2)
+    check('нумерация строк: колонка номеров растёт с числом строк',
+          dlg_cfg.editor.line_number_width() > _w1
+          and dlg_cfg.editor.viewportMargins().left() == dlg_cfg.editor.line_number_width())
+    dlg_cfg.editor.setPlainText('{"k": 1, "b": true}')
+    pump(0.5)
     dlg_cfg.close()
 finally:
     m.ask_question = _orig_ask15

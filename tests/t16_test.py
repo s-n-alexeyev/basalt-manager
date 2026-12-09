@@ -325,9 +325,6 @@ try:
     check('пустой пуш при уходящем движке — повтор НЕ раньше времени', not posts16b and dlg._retry_after_start == "load")
     check('пока движок грузит модель — строка анимируется',
           dlg._anim_names == {"Old.basalt"} and dlg._anim_timer is not None and dlg._anim_timer.isActive())
-    check('подпись у кнопок при loading/unloading пустая',
-          dlg._server_hint_text("loading") == "" and dlg._server_hint_text("unloading") == ""
-          and dlg._server_hint_text("error") != "")
     dlg._anim_phase = 0.5
     dlg._on_anim_tick()
     check('тик анимации двигает фазу', abs(dlg._anim_phase - 0.525) < 1e-9)
@@ -470,6 +467,32 @@ finally:
     dlg._action_reply = None
     dlg._retry_after_start = ""
     dlg._restart_pending = False
+
+# ---------- ошибка движка при загрузке модели — отдельное всплывающее окно ----------
+_crit16: list = []
+_orig_crit16 = m.QMessageBox.critical
+m.QMessageBox.critical = staticmethod(lambda *a, **k: _crit16.append(str(a[2]) if len(a) > 2 else ""))
+try:
+    dlg._model_ids = {"Old.basalt": "old-id"}
+    dlg._server_model_states = {"old-id": "loaded"}
+    dlg._crit_notified = set()
+    dlg.apply_server_states({"old-id": "error"})
+    check('движок сообщил об ошибке модели — отдельное всплывающее окно',
+          len(_crit16) == 1 and "Old.basalt" in _crit16[0] and m.tr("Model load failed") in _crit16[0])
+    dlg.apply_server_states({"old-id": "error", "other": "unsupported"})
+    check('тот же error — без повтора; новая модель в ошибке — новое окно',
+          len(_crit16) == 2 and "Old.basalt" not in _crit16[1] and "other" in _crit16[1])
+    dlg.apply_server_states({})
+    dlg.apply_server_states({"old-id": "error"})
+    check('движок уходил и снова сообщил ту же ошибку — окно снова', len(_crit16) == 3)
+    dlg.apply_server_states({"old-id": "loading"})
+    dlg.apply_server_states({"old-id": "loading"})
+    check('переходные состояния — ноль окон', len(_crit16) == 3)
+finally:
+    m.QMessageBox.critical = _orig_crit16
+    dlg._crit_notified = set()
+    dlg._server_model_states = {}
+    dlg._model_ids = {}
 
 # ---------- живое применение Настроек: сброс кэша URL и тихая перезагрузка окна ----------
 _ov_start: list = []

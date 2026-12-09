@@ -35,7 +35,9 @@ from PyQt6.QtCore import (
     QObject,
     QPointF,
     QProcess,
+    QRect,
     QRectF,
+    QSize,
     QThread,
     Qt,
     QTimer,
@@ -114,6 +116,15 @@ ENGINE_DEFAULT_CONFIG = ENGINE_HOME_DIR / "basalt_config.json"
 DEFAULT_MODELS_DIR = ENGINE_HOME_DIR / "models"
 
 ENGINE_LOADED_STATES = frozenset({"loaded", "ready", "running"})
+CRITICAL_SERVER_STATES = {
+    "error": "Model load failed",
+    "failed": "Model load failed",
+    "unsupported": "The server does not support loading this model",
+}
+
+
+def _norm_server_state(value) -> str:
+    return str(value or "").strip().lower().replace("-", "_")
 ENGINE_REPO_URL = "https://github.com/jesdga95/basalt"
 CONFIG_DIR = Path.home() / ".config" / "basalt-manager"
 CONFIG_PATH = CONFIG_DIR / "config.json"
@@ -1531,18 +1542,23 @@ def resolve_models_dir(cfg: dict, sudo_fn) -> Path:
     return DEFAULT_MODELS_DIR
 
 
+def _http_open(url: str, timeout: int = 15, headers: dict[str, str] | None = None):
+    req = urllib.request.Request(url, headers=headers or {"User-Agent": "basalt-manager"})
+    return urllib.request.urlopen(req, timeout=timeout)
+
+
+def _http_json(url: str, timeout: int = 15, headers: dict[str, str] | None = None):
+    with _http_open(url, timeout, headers) as resp:
+        return json.loads(resp.read().decode("utf-8", errors="replace"))
+
+
 def fetch_hf_models_catalog(owner: str = DEFAULT_HF_OWNER) -> tuple[list[str], dict[str, dict[str, dict]]]:
-    repos_raw = urllib.request.urlopen(
-        f"https://huggingface.co/api/models?author={owner}&limit=100", timeout=15
-    ).read().decode("utf-8", errors="replace")
-    repos = [item["id"] for item in json.loads(repos_raw) if item.get("id")]
+    repos_raw = _http_json(f"https://huggingface.co/api/models?author={owner}&limit=100")
+    repos = [item["id"] for item in repos_raw if item.get("id")]
     trees: dict[str, dict[str, dict]] = {}
 
     for r in repos:
-        tree_raw = urllib.request.urlopen(
-            f"https://huggingface.co/api/models/{r}/tree/main", timeout=15
-        ).read().decode("utf-8", errors="replace")
-        entries = json.loads(tree_raw)
+        entries = _http_json(f"https://huggingface.co/api/models/{r}/tree/main")
         trees[r] = {
             x["path"]: x
             for x in entries
@@ -1574,7 +1590,7 @@ def search_hf_basalt_models(query: str, cancel=None, progress=None) -> tuple[lis
     first_err = ""
 
     def _page(url: str):
-        resp = urllib.request.urlopen(url, timeout=15)
+        resp = _http_open(url)
         raw = resp.read().decode("utf-8", errors="replace")
         link = resp.headers.get("Link") or "" if hasattr(resp, "headers") else ""
         return json.loads(raw), link
@@ -1627,10 +1643,7 @@ def search_hf_basalt_models(query: str, cancel=None, progress=None) -> tuple[lis
         rl = r.lower()
         keep_all = q in rl or all(t in rl for t in tokens) or r in tag_repos
         try:
-            tree_raw = urllib.request.urlopen(
-                f"https://huggingface.co/api/models/{r}/tree/main", timeout=15
-            ).read().decode("utf-8", errors="replace")
-            entries = json.loads(tree_raw)
+            entries = _http_json(f"https://huggingface.co/api/models/{r}/tree/main")
         except Exception:
             return idx, []
         out: list[dict] = []
@@ -2072,6 +2085,40 @@ class CancellableWorker(QObject):
         self._cancelled = True
 
 
+def start_worker(
+    worker,
+    parent,
+    connections: dict[str, object] | None = None,
+    quit_on: str | None = "done",
+    start: bool = True,
+) -> QThread:
+    """Типовой запуск воркера в отдельном потоке: started→run, quit_on→quit, deleteLater по завершении."""
+    thread = QThread(parent)
+    worker.moveToThread(thread)
+    thread.started.connect(worker.run)
+    for signal_name, slot in (connections or {}).items():
+        getattr(worker, signal_name).connect(slot)
+    if quit_on:
+        getattr(worker, quit_on).connect(thread.quit)
+    thread.finished.connect(worker.deleteLater)
+    thread.finished.connect(thread.deleteLater)
+    if start:
+        thread.start()
+    return thread
+
+
+def park_zombie(pool: list, thread: QThread | None, worker) -> None:
+    """Отменяет живой воркер и паркует пару поток+воркер в pool до её завершения."""
+    if thread is None or not thread.isRunning():
+        return
+    if worker is not None:
+        worker.cancel()
+    thread.setParent(None)
+    zombie = (thread, worker)
+    pool.append(zombie)
+    thread.finished.connect(lambda: pool.remove(zombie))
+
+
 class ModelTransferWorker(CancellableWorker):
     progress = pyqtSignal(float, str)
     finished = pyqtSignal(bool, bool, str, str)
@@ -2156,9 +2203,8 @@ class ModelTransferWorker(CancellableWorker):
         if existing_size > 0:
             headers["Range"] = f"bytes={existing_size}-"
 
-        req = urllib.request.Request(self.download_url, headers=headers)
         try:
-            with urllib.request.urlopen(req, timeout=60) as resp:
+            with _http_open(self.download_url, 60, headers) as resp:
                 status_code = getattr(resp, "status", None) or resp.getcode()
                 if existing_size > 0 and status_code == 206:
                     append_mode = True
@@ -2327,9 +2373,7 @@ def parse_engine_releases(data: list) -> list[dict]:
 def fetch_all_engine_releases(repo_url: str = ENGINE_REPO_URL) -> list[dict]:
     owner, repo = _github_owner_repo(repo_url)
     api_url = f"https://api.github.com/repos/{owner}/{repo}/releases?per_page=100"
-    req = urllib.request.Request(api_url, headers={"User-Agent": "basalt-manager"})
-    with urllib.request.urlopen(req, timeout=10) as resp:
-        data = json.loads(resp.read().decode("utf-8", errors="replace"))
+    data = _http_json(api_url, 10)
     return parse_engine_releases(data if isinstance(data, list) else [])
 
 
@@ -2829,6 +2873,76 @@ class _JsonHighlighter(QSyntaxHighlighter):
             self.setFormat(m.start(), len(tok), color)
 
 
+class _LineNumberArea(QWidget):
+    def __init__(self, editor):
+        super().__init__(editor)
+        self._editor = editor
+
+    def sizeHint(self):
+        return QSize(self._editor.line_number_width(), 0)
+
+    def paintEvent(self, event):
+        self._editor.paint_line_numbers(event)
+
+
+class JsonCodeEditor(QPlainTextEdit):
+    """Моновидеимое поле с колонкой номеров строк слева; используется редактором конфига движка."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._ln_area = _LineNumberArea(self)
+        self.blockCountChanged.connect(lambda _n: self._update_ln_width())
+        self.updateRequest.connect(self._on_ln_update)
+        self.cursorPositionChanged.connect(self._ln_area.update)
+        self._update_ln_width()
+
+    def line_number_width(self) -> int:
+        digits = max(1, len(str(self.blockCount())))
+        return 14 + 4 + self.fontMetrics().horizontalAdvance("9") * digits
+
+    def _update_ln_width(self) -> None:
+        self.setViewportMargins(self.line_number_width(), 0, 0, 0)
+
+    def _on_ln_update(self, rect, dy: int) -> None:
+        if dy:
+            self._ln_area.scroll(0, dy)
+        else:
+            self._ln_area.update(0, rect.y(), self._ln_area.width(), rect.height())
+        if rect.contains(self.viewport().rect()):
+            self._update_ln_width()
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        cr = self.contentsRect()
+        self._ln_area.setGeometry(QRect(cr.left(), cr.top(), self.line_number_width(), cr.height()))
+
+    def paint_line_numbers(self, event) -> None:
+        painter = QPainter(self._ln_area)
+        pal = self.palette()
+        painter.fillRect(event.rect(), pal.color(QPalette.ColorRole.Base))
+        muted = QColor(pal.color(QPalette.ColorRole.Text))
+        muted.setAlpha(140)
+        active_color = pal.color(QPalette.ColorRole.Text)
+        block = self.firstVisibleBlock()
+        block_number = block.blockNumber()
+        top = round(self.blockBoundingGeometry(block).translated(self.contentOffset()).top())
+        bottom = top + round(self.blockBoundingRect(block).height())
+        cursor_block = self.textCursor().blockNumber()
+        width = self._ln_area.width()
+        height = self.fontMetrics().height()
+        while block.isValid() and top <= event.rect().bottom():
+            if block.isVisible() and bottom >= event.rect().top():
+                painter.setPen(active_color if block_number == cursor_block else muted)
+                painter.drawText(
+                    0, top, width - 8, height, Qt.AlignmentFlag.AlignRight, str(block_number + 1)
+                )
+            block = block.next()
+            top = bottom
+            bottom = top + round(self.blockBoundingRect(block).height())
+            block_number += 1
+        painter.end()
+
+
 class EngineConfigDialog(QDialog):
     """Просмотр и правка файла конфигурации движка; запись идёт через sudo, если файл принадлежит root."""
 
@@ -2857,7 +2971,7 @@ class EngineConfigDialog(QDialog):
 
         layout = QVBoxLayout(self)
 
-        self.editor = QPlainTextEdit(self)
+        self.editor = JsonCodeEditor(self)
         font = QFont("monospace")
         font.setStyleHint(QFont.StyleHint.Monospace)
         self.editor.setFont(font)
@@ -2971,7 +3085,7 @@ class EngineConfigDialog(QDialog):
             return
         if self._config_model_info() is None:
             if interactive:
-                QMessageBox.warning(self, tr("Error"), tr("Invalid JSON in the editor — fix it first."))
+                warn_box(self, tr("Error"), tr("Invalid JSON in the editor — fix it first."))
             return
         data = json.loads(self.editor.toPlainText())
         models_list = data.get("models") if isinstance(data, dict) else None
@@ -2982,7 +3096,7 @@ class EngineConfigDialog(QDialog):
         stale = self._stale_config_entries(models_list)
         if not missing and not stale:
             if interactive:
-                QMessageBox.information(self, tr("Check Models"), tr("The config already matches the models directory."))
+                info_box(self, tr("Check Models"), tr("The config already matches the models directory."))
             return
         if not ask_question(
             self,
@@ -2993,7 +3107,7 @@ class EngineConfigDialog(QDialog):
         ):
             return
         added, removed = self._apply_models_check(data, missing, stale)
-        QMessageBox.information(
+        info_box(
             self,
             tr("Check Models"),
             tr("Added {added} and removed {removed} entries. Review the text and save the file.").format(added=added, removed=removed),
@@ -3049,7 +3163,7 @@ class EngineConfigDialog(QDialog):
                     return
         err = write_text_file_privileged(self.path, text.rstrip("\n") + "\n", self.sudo_fn)
         if err:
-            QMessageBox.critical(
+            crit_box(
                 self, tr("Error"), tr("Cannot save {path}: {err}").format(path=str(self.path), err=err)
             )
             return
@@ -3485,6 +3599,7 @@ class ModelsManagerDialog(Retranslatable, QDialog):
         self._api_key = ""
         self._model_ids: dict[str, str] = {}
         self._server_model_states: dict[str, str] = {}
+        self._crit_notified: set[tuple[str, str]] = set()
         self._action_reply = None
         self._action_pending = ""
         self._action_model_name = ""
@@ -3684,9 +3799,6 @@ class ModelsManagerDialog(Retranslatable, QDialog):
         engine_actions_row.addWidget(self.bench_btn)
 
         engine_actions_row.addStretch()
-        self.server_status_lbl = QLabel("", right_group)
-        self.server_status_lbl.setStyleSheet("opacity: 0.75;")
-        engine_actions_row.addWidget(self.server_status_lbl)
         right_layout.addLayout(engine_actions_row)
 
         splitter.addWidget(right_group)
@@ -3724,19 +3836,12 @@ class ModelsManagerDialog(Retranslatable, QDialog):
         if not silent:
             self._set_inputs_enabled(False)
             self.busy_overlay.start(tr("Loading data…"))
-        thread = QThread(self)
         worker = ModelsInitWorker(
             self.cfg, self.owner, self.service, self.controller._sudo_noninteractive, self.models_dir
         )
-        worker.moveToThread(thread)
-        thread.started.connect(worker.run)
-        worker.done.connect(self._on_data_loaded)
-        worker.done.connect(thread.quit)
-        thread.finished.connect(worker.deleteLater)
-        thread.finished.connect(thread.deleteLater)
+        thread = start_worker(worker, self, {"done": self._on_data_loaded})
         self._load_thread = thread
         self._load_worker = worker
-        thread.start()
 
     def start_hf_search(self):
         """Поиск .basalt по всем HF-репозиториям; запрос пуст — дефолтный фильтр из конфига."""
@@ -3750,18 +3855,12 @@ class ModelsManagerDialog(Retranslatable, QDialog):
         save_config(self.cfg)
         self._set_inputs_enabled(False)
         self.busy_overlay.start(tr("Searching Hugging Face…"))
-        thread = QThread(self)
         worker = ModelSearchWorker(query)
-        worker.moveToThread(thread)
-        thread.started.connect(worker.run)
-        worker.progress.connect(self._on_search_progress)
-        worker.done.connect(self._on_search_done)
-        worker.done.connect(thread.quit)
-        thread.finished.connect(worker.deleteLater)
-        thread.finished.connect(thread.deleteLater)
+        thread = start_worker(
+            worker, self, {"progress": self._on_search_progress, "done": self._on_search_done}
+        )
         self._search_thread = thread
         self._search_worker = worker
-        thread.start()
 
     def _on_search_progress(self, done: int, total: int):
         if self.busy_overlay.isVisible():
@@ -3804,7 +3903,7 @@ class ModelsManagerDialog(Retranslatable, QDialog):
             if payload.get("err") == "cancelled":
                 return
             if payload.get("err") == "dir":
-                QMessageBox.critical(
+                crit_box(
                     self,
                     tr("Error"),
                     tr("Models directory not found: {dir}").format(dir=payload.get("models_dir", "")),
@@ -4664,20 +4763,13 @@ class ModelsManagerDialog(Retranslatable, QDialog):
         if self._meta_thread is not None:
             if self._meta_worker is not None:
                 self._meta_worker.cancel()
-            self._park_zombie(self._meta_thread, self._meta_worker)
+            park_zombie(ModelsManagerDialog._zombie_workers, self._meta_thread, self._meta_worker)
             self._meta_thread = None
             self._meta_worker = None
-        thread = QThread(self)
         worker = ModelMetaWorker(path)
-        worker.moveToThread(thread)
-        thread.started.connect(worker.run)
-        worker.done.connect(self._on_meta_loaded)
-        worker.done.connect(thread.quit)
-        thread.finished.connect(worker.deleteLater)
-        thread.finished.connect(thread.deleteLater)
+        thread = start_worker(worker, self, {"done": self._on_meta_loaded})
         self._meta_thread = thread
         self._meta_worker = worker
-        thread.start()
 
     def _on_meta_loaded(self, payload: dict) -> None:
         if self._closing:
@@ -4698,16 +4790,6 @@ class ModelsManagerDialog(Retranslatable, QDialog):
             self._panel_payload = payload if payload.get("ok") else None
             self._panel_dirty = {self.tab_overview, self.tab_file, self.tab_meta}
             self._render_panel_tab(self.params_tabs.currentIndex())
-
-    def _park_zombie(self, thread: QThread | None, worker) -> None:
-        if thread is None or not thread.isRunning():
-            return
-        if worker is not None:
-            worker.cancel()
-        thread.setParent(None)
-        zombie = (thread, worker)
-        ModelsManagerDialog._zombie_workers.append(zombie)
-        thread.finished.connect(lambda: ModelsManagerDialog._zombie_workers.remove(zombie))
 
     def _cancel_meta_load(self) -> None:
         if self._meta_worker is not None:
@@ -4753,28 +4835,12 @@ class ModelsManagerDialog(Retranslatable, QDialog):
             return ""
         return self._row_server_state(str(row.get("name") or ""))
 
-    MODEL_STATE_KEYS = {
-        "loaded": "Model loaded",
-        "ready": "Model loaded",
-        "running": "Model loaded",
-        "loading": "Loading…",
-        "unloading": "Unloading…",
-        "unloaded": "Model not loaded",
-        "not_loaded": "Model not loaded",
-        "none": "Model not loaded",
-        "idle": "Model not loaded",
-        "stopped": "Model not loaded",
-        "error": "Model load failed",
-        "failed": "Model load failed",
-        "unsupported": "The server does not support loading this model",
-    }
-
     LOADED_STATES = ENGINE_LOADED_STATES
 
     def _row_is_loaded(self, row: dict) -> bool:
         if not row.get("installed"):
             return False
-        normalized = str(self._row_server_state(str(row.get("name") or "")) or "").strip().lower().replace("-", "_")
+        normalized = _norm_server_state(self._row_server_state(str(row.get("name") or "")))
         return normalized in self.LOADED_STATES
 
     def _row_by_name(self, name: str) -> dict | None:
@@ -4792,7 +4858,7 @@ class ModelsManagerDialog(Retranslatable, QDialog):
                 if not row.get("installed"):
                     continue
                 name = str(row.get("name") or "")
-                state = str(self._server_model_states.get(self._model_ids.get(name, name), "")).strip().lower().replace("-", "_")
+                state = _norm_server_state(self._server_model_states.get(self._model_ids.get(name, name)))
                 if state in ("loading", "unloading"):
                     names.add(name)
         if (self._action_pending or self._retry_after_start) and self._action_model_name:
@@ -4818,17 +4884,25 @@ class ModelsManagerDialog(Retranslatable, QDialog):
             self._anim_timer.stop()
         self.table.viewport().update()
 
-    def _server_hint_text(self, state: str) -> str:
-        """Подпись у кнопок движка: только переходные/проблемные состояния; покой — пусто (цвет строки)."""
-        normalized = str(state or "").strip().lower().replace("-", "_")
-        if not normalized:
-            return ""
-        key = self.MODEL_STATE_KEYS.get(normalized)
-        if key is None:
-            return tr("Model: {state}").format(state=state)
-        if key in ("Model loaded", "Model not loaded", "Loading…", "Unloading…"):
-            return ""
-        return tr(key)
+    def _notify_critical_states(self, prev: dict[str, str], states: dict[str, str]) -> None:
+        """Переход модели в ошибку движка — отдельным всплывающим окном: один раз на пару
+        модель+состояние; ушла из ошибки и снова упала — окно повторится."""
+        self._crit_notified = {
+            k for k in self._crit_notified if _norm_server_state(states.get(k[0])) == k[1]
+        }
+        names = {v: k for k, v in self._model_ids.items()}
+        lines: list[str] = []
+        for model_id, state in states.items():
+            norm = _norm_server_state(state)
+            if norm not in CRITICAL_SERVER_STATES or _norm_server_state(prev.get(model_id)) == norm:
+                continue
+            pair = (model_id, norm)
+            if pair in self._crit_notified:
+                continue
+            self._crit_notified.add(pair)
+            lines.append(f"{names.get(model_id, model_id)} — {tr(CRITICAL_SERVER_STATES[norm])}")
+        if lines:
+            crit_box(self, tr("Models Manager"), "\n".join(lines))
 
     def _apply_row_colors(self):
         """Перекраска строк по серверному состоянию без перестроения таблицы (тик поллера)."""
@@ -4963,9 +5037,6 @@ class ModelsManagerDialog(Retranslatable, QDialog):
         sel_names = {str(r.get("name") or "") for r in rows_sel if r.get("name")}
         sel_downloading = bool(sel_names & set(self._dl_active))
         self.delete_btn.setEnabled((installed or partial_del) and not sel_downloading)
-        if not hasattr(self, "server_status_lbl"):
-            return
-        self.server_status_lbl.setText(self._server_hint_text(state) if installed else "")
         self._sync_row_animation()
 
     def _selected_downloading_names(self) -> list[str]:
@@ -4977,9 +5048,11 @@ class ModelsManagerDialog(Retranslatable, QDialog):
         if states == self._server_model_states:
             self._sync_row_animation()
             return
+        prev_states = self._server_model_states
         self._server_model_states = states
         self._apply_row_colors()
         self._apply_model_action_state()
+        self._notify_critical_states(prev_states, states)
 
     def retranslate(self):
         self.t = tr_dict(current_lang())
@@ -5082,7 +5155,7 @@ class ModelsManagerDialog(Retranslatable, QDialog):
         try:
             cfg_path = self.controller._register_downloaded_model(Path(path_raw), self.models_dir)
         except Exception as exc:
-            QMessageBox.warning(
+            warn_box(
                 self,
                 tr("Models Manager"),
                 tr("Could not add the model to the engine config: {err}").format(err=str(exc)),
@@ -5122,7 +5195,7 @@ class ModelsManagerDialog(Retranslatable, QDialog):
         self._action_pending = ""
         self._apply_model_action_state()
         url = self._server_url or str(self.cfg.get("monitor_url") or DEFAULT_MONITOR_URL)
-        QMessageBox.warning(
+        warn_box(
             self,
             tr("Models Manager"),
             tr("The Basalt server is unreachable at {url}").format(url=url),
@@ -5163,7 +5236,7 @@ class ModelsManagerDialog(Retranslatable, QDialog):
                 payload = {}
             result = str(payload.get("status") or "") if isinstance(payload, dict) else ""
             if result not in ("loaded", "unloaded"):
-                QMessageBox.warning(
+                warn_box(
                     self,
                     tr("Models Manager"),
                     tr("Model action failed: {err}").format(err=result or "unknown status"),
@@ -5182,15 +5255,15 @@ class ModelsManagerDialog(Retranslatable, QDialog):
                         if self._offer_add_model_to_config(row):
                             self._restart_engine_and_retry(action, row)
                     return
-            QMessageBox.warning(
+            warn_box(
                 self,
                 tr("Models Manager"),
                 tr("Model action failed: {err}").format(err=self._response_error(raw, status)),
             )
         elif status == 409:
-            QMessageBox.warning(self, tr("Models Manager"), tr("The server is busy with a request; try again later"))
+            warn_box(self, tr("Models Manager"), tr("The server is busy with a request; try again later"))
         elif status == 401:
-            QMessageBox.warning(self, tr("Models Manager"), tr("Basalt requires an API key; add --api-key KEY or --api-key-file FILE to the launch command."))
+            warn_box(self, tr("Models Manager"), tr("Basalt requires an API key; add --api-key KEY or --api-key-file FILE to the launch command."))
         elif status is None:
             if self._auto_started:
                 self._auto_started = False
@@ -5199,13 +5272,13 @@ class ModelsManagerDialog(Retranslatable, QDialog):
                 if row is not None and row.get("installed"):
                     self._start_engine_and_retry(action, row)
                     return
-            QMessageBox.warning(
+            warn_box(
                 self,
                 tr("Models Manager"),
                 tr("The Basalt server is unreachable at {url}").format(url=self._server_url),
             )
         else:
-            QMessageBox.warning(
+            warn_box(
                 self,
                 tr("Models Manager"),
                 tr("Model action failed: {err}").format(err=self._response_error(raw, status)),
@@ -5235,11 +5308,11 @@ class ModelsManagerDialog(Retranslatable, QDialog):
         sudo_fn = getattr(self.controller, "_run_sudo", None)
         path = resolve_basalt_config_path(self.cfg, sudo_fn)
         if path is None or not path.exists():
-            QMessageBox.warning(self, tr("Models Manager"), tr("Engine config file was not found"))
+            warn_box(self, tr("Models Manager"), tr("Engine config file was not found"))
             return
         text, err = read_text_file_privileged(path, sudo_fn)
         if err:
-            QMessageBox.warning(
+            warn_box(
                 self, tr("Models Manager"), tr("Cannot read {path}: {err}").format(path=str(path), err=err)
             )
             return
@@ -5328,7 +5401,7 @@ class ModelsManagerDialog(Retranslatable, QDialog):
         """Множественная загрузка: одно подтверждение на всю очередь, затем последовательная докачка."""
         specs = [s for s in (self._row_download_spec(r) for r in rows_sel) if s is not None]
         if not specs:
-            QMessageBox.information(
+            info_box(
                 self,
                 tr("Models Manager"),
                 tr("Model '{name}' is already up to date.").format(name=", ".join(str(r["name"]) for r in rows_sel)),
@@ -5403,7 +5476,7 @@ class ModelsManagerDialog(Retranslatable, QDialog):
         if row["status"] == "obsolete":
             replacement = self._row_by_name(str(row.get("replacement") or ""))
             if replacement is None or not replacement.get("download_url"):
-                QMessageBox.information(
+                info_box(
                     self,
                     tr("Models Manager"),
                     tr("Model '{name}' is already up to date.").format(name=row["name"]),
@@ -5412,7 +5485,7 @@ class ModelsManagerDialog(Retranslatable, QDialog):
             self._download_remote_row(replacement)
             return
         if not row["has_update"]:
-            QMessageBox.information(
+            info_box(
                 self,
                 tr("Models Manager"),
                 tr("Model '{name}' is already up to date.").format(name=row["name"]),
@@ -5471,10 +5544,10 @@ class ModelsManagerDialog(Retranslatable, QDialog):
             try:
                 part_path.unlink()
             except Exception as exc:
-                QMessageBox.critical(self, tr("Error"), str(exc))
+                crit_box(self, tr("Error"), str(exc))
                 return
             remove_partial_source(part_path)
-            QMessageBox.information(self, tr("Models Manager"), tr("Deleted {name}").format(name=name))
+            info_box(self, tr("Models Manager"), tr("Deleted {name}").format(name=name))
             self.reload_models()
             return
         path: Path = row["path"]
@@ -5514,7 +5587,7 @@ class ModelsManagerDialog(Retranslatable, QDialog):
                 except OSError:
                     pass
         except Exception as exc:
-            QMessageBox.critical(self, tr("Error"), str(exc))
+            crit_box(self, tr("Error"), str(exc))
             return
 
         cfg_err = ""
@@ -5524,13 +5597,13 @@ class ModelsManagerDialog(Retranslatable, QDialog):
             except Exception as exc:
                 cfg_err = str(exc)
         if cfg_err:
-            QMessageBox.warning(
+            warn_box(
                 self,
                 tr("Models Manager"),
                 tr("Model deleted, but its entry could not be removed from the engine config: {err}").format(err=cfg_err),
             )
         else:
-            QMessageBox.information(self, tr("Models Manager"), tr("Deleted {name}").format(name=row["name"]))
+            info_box(self, tr("Models Manager"), tr("Deleted {name}").format(name=row["name"]))
         self.reload_models()
 
     def closeEvent(self, event):
@@ -5555,7 +5628,7 @@ class ModelsManagerDialog(Retranslatable, QDialog):
             (self._search_thread, self._search_worker),
             (self._meta_thread, self._meta_worker),
         ):
-            self._park_zombie(thread, worker)
+            park_zombie(ModelsManagerDialog._zombie_workers, thread, worker)
         self._load_thread = None
         self._load_worker = None
         self._search_thread = None
@@ -6294,10 +6367,8 @@ def _verify_elf_matches_host(bin_path: Path) -> None:
 def _fetch_remote_engine_info(repo_url: str = ENGINE_REPO_URL) -> tuple[str, str | None]:
     owner, repo = _github_owner_repo(repo_url)
     api_url = f"https://api.github.com/repos/{owner}/{repo}/releases/latest"
-    req = urllib.request.Request(api_url, headers={"User-Agent": "basalt-manager"})
     try:
-        with urllib.request.urlopen(req, timeout=10) as resp:
-            data = json.loads(resp.read().decode("utf-8", errors="replace"))
+        data = _http_json(api_url, 10)
         tag = str(data.get("tag_name") or data.get("name") or "").strip()
         dl_url = _select_arch_asset(data.get("assets") or []) or data.get("tarball_url") or data.get("zipball_url")
         if tag:
@@ -6309,8 +6380,7 @@ def _fetch_remote_engine_info(repo_url: str = ENGINE_REPO_URL) -> tuple[str, str
     for branch in ("main", "master"):
         ver_url = f"https://raw.githubusercontent.com/{owner}/{repo}/{branch}/VERSION"
         try:
-            vreq = urllib.request.Request(ver_url, headers={"User-Agent": "basalt-manager"})
-            with urllib.request.urlopen(vreq, timeout=10) as vresp:
+            with _http_open(ver_url, 10) as vresp:
                 ver_txt = vresp.read().decode("utf-8", errors="replace").strip().splitlines()
             if ver_txt and ver_txt[0].strip():
                 return ver_txt[0].strip(), f"https://github.com/{owner}/{repo}/archive/refs/heads/{branch}.tar.gz"
@@ -6521,9 +6591,8 @@ class EngineInstallWorker(CancellableWorker):
         return self.sudo_fn(["cp", "-a", str(src), str(dst)]).returncode == 0
 
     def _download(self, tmp_archive: Path) -> None:
-        req = urllib.request.Request(self.download_url, headers={"User-Agent": "basalt-manager"})
         written = 0
-        with urllib.request.urlopen(req, timeout=30) as resp:
+        with _http_open(self.download_url, 30) as resp:
             try:
                 total = int(resp.headers.get("Content-Length") or 0)
             except ValueError:
@@ -6701,6 +6770,18 @@ def ask_question(parent, title: str, text: str, default_yes: bool = True) -> boo
     no_btn = box.addButton(QMessageBox.StandardButton.No)
     box.setDefaultButton(yes_btn if default_yes else no_btn)
     return box.exec() == QMessageBox.StandardButton.Yes
+
+
+def warn_box(parent, title: str, text: str) -> None:
+    QMessageBox.warning(parent if isinstance(parent, QWidget) else None, title, text)
+
+
+def info_box(parent, title: str, text: str) -> None:
+    QMessageBox.information(parent if isinstance(parent, QWidget) else None, title, text)
+
+
+def crit_box(parent, title: str, text: str) -> None:
+    QMessageBox.critical(parent if isinstance(parent, QWidget) else None, title, text)
 
 
 def _mono_menu_color() -> QColor:
@@ -8276,9 +8357,9 @@ class BenchDialog(Retranslatable, QDialog):
             return
         try:
             Path(path).write_text(text, encoding="utf-8")
-            QMessageBox.information(self, t_save_title(self.t), tr("Saved to {path}").format(path=path))
+            info_box(self, t_save_title(self.t), tr("Saved to {path}").format(path=path))
         except OSError as exc:
-            QMessageBox.critical(self, tr("Error"), str(exc))
+            crit_box(self, tr("Error"), str(exc))
 
     def _on_export(self) -> None:
         result = self._last_result
@@ -8293,9 +8374,9 @@ class BenchDialog(Retranslatable, QDialog):
             return
         try:
             Path(path).write_text(text, encoding="utf-8")
-            QMessageBox.information(self, t_save_title(self.t), tr("Saved to {path}").format(path=path))
+            info_box(self, t_save_title(self.t), tr("Saved to {path}").format(path=path))
         except OSError as exc:
-            QMessageBox.critical(self, tr("Error"), str(exc))
+            crit_box(self, tr("Error"), str(exc))
 
 
 def _bench_community_dir(cfg: dict) -> Path:
@@ -8818,7 +8899,7 @@ class ServiceTrayController:
                 model_id = str(row.get("id") or "")
                 if model_id:
                     states[model_id] = value
-                    if value.strip().lower().replace("-", "_") in ENGINE_LOADED_STATES:
+                    if _norm_server_state(value) in ENGINE_LOADED_STATES:
                         loaded.append(model_id)
         if loaded != self._loaded_models:
             self._loaded_models = loaded
@@ -8905,7 +8986,7 @@ class ServiceTrayController:
             return True
         parent = self.models_window
         if need > free:
-            QMessageBox.critical(
+            crit_box(
                 parent,
                 tr("Error"),
                 tr(
@@ -8941,7 +9022,7 @@ class ServiceTrayController:
     ):
         if not url:
             parent = self.models_window
-            QMessageBox.critical(parent, tr("Error"), tr("Download URL for model was not found"))
+            crit_box(parent, tr("Error"), tr("Download URL for model was not found"))
             return
         if self._transfer_quitting:
             return
@@ -8978,7 +9059,6 @@ class ServiceTrayController:
             self.spin_timer.start()
         self._sync_tray_visuals()
 
-        thread = QThread(self.app)
         worker = ModelTransferWorker(
             job["url"],
             job["dest_path"],
@@ -8988,19 +9068,21 @@ class ServiceTrayController:
             expected_size=job.get("expected_size") or 0,
             keep_prev=int(self.cfg.get("keep_prev_versions", 0) or 0),
         )
-        worker.moveToThread(thread)
+        thread = start_worker(
+            worker,
+            self.app,
+            {
+                "progress": lambda pct, detail, n=name: self._on_transfer_progress(n, pct, detail),
+                "finished": lambda ok, cancelled, info, kind, n=name: self._on_transfer_finished(
+                    n, ok, cancelled, info, kind
+                ),
+                "prev_kept": lambda path, n=name: self._on_prev_kept(n, path),
+            },
+            quit_on="finished",
+            start=False,
+        )
         job["worker"] = worker
         job["thread"] = thread
-
-        thread.started.connect(worker.run)
-        worker.progress.connect(lambda pct, detail, n=name: self._on_transfer_progress(n, pct, detail))
-        worker.finished.connect(
-            lambda ok, cancelled, info, kind, n=name: self._on_transfer_finished(n, ok, cancelled, info, kind)
-        )
-        worker.prev_kept.connect(lambda path, n=name: self._on_prev_kept(n, path))
-        worker.finished.connect(thread.quit)
-        thread.finished.connect(worker.deleteLater)
-        thread.finished.connect(thread.deleteLater)
         thread.start()
         self._sync_transfers_view()
 
@@ -9084,7 +9166,7 @@ class ServiceTrayController:
                     if broadcast:
                         self.notify(self.service, msg)
                     elif dlg is not None:
-                        QMessageBox.information(dlg, tr("Models Manager"), msg)
+                        info_box(dlg, tr("Models Manager"), msg)
                     else:
                         self.notify(self.service, msg)
                 except Exception as exc:
@@ -9301,10 +9383,10 @@ class ServiceTrayController:
                 if stored_hash and stored_salt and not hmac.compare_digest(
                     sudo_password_hash(password, stored_salt), stored_hash
                 ):
-                    QMessageBox.warning(parent, tr("Error"), tr("Incorrect password! Exiting."))
+                    warn_box(parent, tr("Error"), tr("Incorrect password! Exiting."))
                     continue
                 if not verify_password(password):
-                    QMessageBox.warning(parent, tr("Error"), tr("Incorrect password! Exiting."))
+                    warn_box(parent, tr("Error"), tr("Incorrect password! Exiting."))
                     if self.sudo_password_stored():
                         self.cfg.pop("sudo_pass_hash", None)
                         self.cfg.pop("sudo_pass_salt", None)
@@ -9827,17 +9909,10 @@ class ServiceTrayController:
             return
         if self._update_check_thread is not None:
             return
-        thread = QThread(self.app)
         worker = EngineUpdateCheckWorker(self.service, self._sudo_noninteractive)
-        worker.moveToThread(thread)
-        thread.started.connect(worker.run)
-        worker.done.connect(self._on_update_check_done)
-        worker.done.connect(thread.quit)
-        thread.finished.connect(worker.deleteLater)
-        thread.finished.connect(thread.deleteLater)
+        thread = start_worker(worker, self.app, {"done": self._on_update_check_done})
         self._update_check_thread = thread
         self._update_check_worker = worker
-        thread.start()
 
     def _on_update_check_done(self, ok: bool, local: str, remote: str, url: str, err: str):
         self._update_check_thread = None
@@ -9883,22 +9958,12 @@ class ServiceTrayController:
             return tr("Engine ({version})…").format(version=self._engine_ver)
         return tr("Engine…")
 
-    def _run_threaded(self, thread: QThread, worker) -> QThread:
-        worker.moveToThread(thread)
-        thread.started.connect(worker.run)
-        thread.finished.connect(worker.deleteLater)
-        thread.finished.connect(thread.deleteLater)
-        thread.start()
-        return thread
-
     def _warm_engine_version(self):
         """Фоновое чтение локальной версии движка — только неинтерактивный sudo, без всплывающих паролей."""
         if self._local_ver_thread is not None:
             return
-        thread = QThread(self.app)
         worker = EngineLocalVersionWorker(self.service, self._sudo_noninteractive)
-        worker.done.connect(self._on_local_engine_ver)
-        self._run_threaded(thread, worker)
+        thread = start_worker(worker, self.app, {"done": self._on_local_engine_ver})
         self._local_ver_thread = thread
         self._local_ver_worker = worker
 
@@ -9914,10 +9979,8 @@ class ServiceTrayController:
             return
         dlg = EngineVersionDialog(self._engine_ver, self._current_tray_icon(), self.cfg)
         self._engine_ver_window = dlg
-        thread = QThread(self.app)
         worker = EngineReleasesWorker(self.service, self._sudo_noninteractive, self._engine_ver)
-        worker.done.connect(self._on_engine_releases)
-        self._run_threaded(thread, worker)
+        thread = start_worker(worker, self.app, {"done": self._on_engine_releases})
         self._engine_releases_thread = thread
         self._engine_releases_worker = worker
         try:
@@ -10446,17 +10509,10 @@ class ServiceTrayController:
         if self._setup_fetch_thread is not None:
             return
         self._setup_pending_values = choice
-        thread = QThread(self.app)
         worker = EngineUpdateCheckWorker(self.service, self._sudo_noninteractive)
-        worker.moveToThread(thread)
-        thread.started.connect(worker.run)
-        worker.done.connect(self._on_setup_latest)
-        worker.done.connect(thread.quit)
-        thread.finished.connect(worker.deleteLater)
-        thread.finished.connect(thread.deleteLater)
+        thread = start_worker(worker, self.app, {"done": self._on_setup_latest})
         self._setup_fetch_thread = thread
         self._setup_fetch_worker = worker
-        thread.start()
 
     def _on_setup_latest(self, ok: bool, local: str, remote: str, url: str, err: str):
         self._setup_fetch_thread = None
@@ -10542,7 +10598,6 @@ class ServiceTrayController:
             "checks_were_off": checks_were_off,
             "restart_command": mode == "replace" and self.launch_mode == "command" and was_active,
         }
-        thread = QThread(self.app)
         worker = EngineInstallWorker(
             download_url,
             tag,
@@ -10556,13 +10611,12 @@ class ServiceTrayController:
             models_dir=models_dir,
             restart_backend=(mode != "fresh_command" and self.launch_mode == "daemon"),
         )
-        worker.moveToThread(thread)
-        thread.started.connect(worker.run)
-        worker.progress.connect(self._on_engine_install_progress)
-        worker.done.connect(self._on_engine_install_done)
-        worker.done.connect(thread.quit)
-        thread.finished.connect(worker.deleteLater)
-        thread.finished.connect(thread.deleteLater)
+        thread = start_worker(
+            worker,
+            self.app,
+            {"progress": self._on_engine_install_progress, "done": self._on_engine_install_done},
+            start=False,
+        )
         self._engine_install_thread = thread
         self._engine_install_worker = worker
         self._engine_install_pct = 0
@@ -10834,7 +10888,7 @@ class ServiceTrayController:
         row = model_row or self._bench_source_row()
         if row is None or not row.get("installed"):
             if self.models_window is not None:
-                QMessageBox.information(self.models_window, tr("Benchmark"), tr("Select an installed model to benchmark it."))
+                info_box(self.models_window, tr("Benchmark"), tr("Select an installed model to benchmark it."))
             return
         dlg = BenchDialog(self.cfg, self.t, self._current_tray_icon(), self, row, self.models_window)
         dlg.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
@@ -10857,10 +10911,10 @@ class ServiceTrayController:
     def run_bench(self, preset: dict, dlg, row: dict, submitter: str, manual_args: list[str] | None = None) -> bool:
         """Запускает один прогон утилиты движка. True — процесс пошёл (диалог включает «идёт»-состояние)."""
         if self._bench is not None:
-            QMessageBox.information(dlg, tr("Benchmark"), tr("A benchmark is already running. Wait for it to finish or stop it."))
+            info_box(dlg, tr("Benchmark"), tr("A benchmark is already running. Wait for it to finish or stop it."))
             return False
         if self.transfer_active_count() > 0:
-            QMessageBox.information(dlg, tr("Benchmark"), tr("Model downloads are running — the benchmark competes for RAM and disk. Finish them first."))
+            info_box(dlg, tr("Benchmark"), tr("Model downloads are running — the benchmark competes for RAM and disk. Finish them first."))
             return False
 
         model_path = row.get("path") if isinstance(row.get("path"), Path) else None
@@ -10875,7 +10929,7 @@ class ServiceTrayController:
             preset, tools, model_path, submitter=submitter, community_dir=community_dir, manual_args=manual_args
         )
         if err or argv is None:
-            QMessageBox.information(dlg, tr("Benchmark"), tr(_BENCH_ERR_EN.get(err, err or "")))
+            info_box(dlg, tr("Benchmark"), tr(_BENCH_ERR_EN.get(err, err or "")))
             return False
 
         stopped_engine = False
@@ -10884,7 +10938,7 @@ class ServiceTrayController:
                 return False
             ok, stop_err = self._stop_backend()
             if not ok:
-                QMessageBox.critical(dlg, tr("Benchmark"), tr("Could not stop the engine: {err}").format(err=stop_err))
+                crit_box(dlg, tr("Benchmark"), tr("Could not stop the engine: {err}").format(err=stop_err))
                 self.refresh_status()
                 return False
             stopped_engine = True
@@ -10895,19 +10949,20 @@ class ServiceTrayController:
         try:
             run_dir.mkdir(parents=True, exist_ok=True)
         except OSError as exc:
-            QMessageBox.critical(dlg, tr("Benchmark"), str(exc))
+            crit_box(dlg, tr("Benchmark"), str(exc))
             self._maybe_restart_engine_after_bench(stopped_engine)
             return False
 
         worker = BenchWorker(argv, run_dir)
-        thread = QThread(self.app)
-        worker.moveToThread(thread)
-        thread.started.connect(worker.run)
-        worker.line.connect(lambda s, j_id=ts: self._on_bench_line(s, j_id))
-        worker.done.connect(lambda res, j_id=ts: self._on_bench_done(res, j_id))
-        worker.done.connect(thread.quit)
-        thread.finished.connect(worker.deleteLater)
-        thread.finished.connect(thread.deleteLater)
+        thread = start_worker(
+            worker,
+            self.app,
+            {
+                "line": lambda s, j_id=ts: self._on_bench_line(s, j_id),
+                "done": lambda res, j_id=ts: self._on_bench_done(res, j_id),
+            },
+            start=False,
+        )
 
         self._bench = {
             "id": ts,
