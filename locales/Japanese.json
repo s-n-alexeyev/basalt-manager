@@ -65,7 +65,6 @@
     "Unloading…": "解放中…",
     "Model action failed: {err}": "モデル操作に失敗しました: {err}",
     "The server is busy with a request; try again later": "サーバーはリクエスト処理中です。しばらくしてから再試行してください",
-    "Model {name} is not in the Basalt configuration": "モデル {name} は Basalt の設定にありません",
     "The Basalt server is unreachable at {url}": "Basalt サーバー {url} に接続できません",
     "Download Model": "選択したモデルをダウンロード",
     "Stop Download": "ダウンロードを停止",
@@ -237,12 +236,7 @@
     "Saved to {path}": "{path} に保存しました",
     "Cannot save {path}: {err}": "{path} に保存できません: {err}",
     "The text is not valid JSON:\n{err}\n\nSave anyway?": "テキストは有効な JSON ではありません:\n{err}\n\nそれでも保存しますか?",
-    "Missing Models…": "未登録のモデル…",
     "Invalid JSON in the editor — fix it first.": "エディタ内の不正な JSON を先に修正してください。",
-    "Models Missing from Config": "設定に含まれていないモデル",
-    "The models directory contains files that are not in the config:\n{names}\n\nAdd them to the config?": "モデルディレクトリに設定文件が無いファイルがあります:\n{names}\n\n設定に追加しますか？",
-    "All model files in the directory are already in the config": "ディレクト内のモデルはすべて設定に含まれています",
-    "Added entries: {count}. Review the text and save the file.": "{count} 件追加しました。内容を確認して保存してください。",
     "Add model to engine config": "エンジンの設定にモデルを追加",
     "Model: {name}\nConfig: {path}\n\nAlias:": "モデル: {name}\n設定: {path}\n\nエイリアス:",
     "The model was not added to the engine config": "モデルはエンジンの設定に追加されませんでした",
@@ -383,6 +377,13 @@
     "The launch command was updated to use the new engine config file.": "起動コマンドを新しいエンジン設定ファイルに合わせて更新しました。",
     "The systemd unit was updated to use the new engine config file.": "systemd ユニットを新しいエンジン設定ファイルに合わせて更新しました。",
     "{service}: starting engine": "{service}: エンジンを起動中",
-    "Model deleted, but its entry could not be removed from the engine config: {err}": "モデルを削除しましたが、エンジン設定のエントリを削除できませんでした: {err}"
+    "Model deleted, but its entry could not be removed from the engine config: {err}": "モデルを削除しましたが、エンジン設定のエントリを削除できませんでした: {err}",
+    "Model {name} is not in the engine configuration. Add it there and load?": "モデル {name} はエンジン設定に含まれていません。追加して読み込みますか？",
+    "Could not add the model to the engine config: {err}": "エンジン設定にモデルを追加できませんでした: {err}",
+    "Check Models": "モデルを確認",
+    "The config already matches the models directory.": "設定はモデルディレクトリとすでに一致しています。",
+    "Found {missing} model file(s) not in the config and {stale} config entries whose files no longer exist. Apply the changes in the editor?": "設定にないモデルファイルが {missing} 件、ファイルが存在しない設定エントリが {stale} 件見つかりました。エディターに変更を適用しますか？",
+    "Added {added} and removed {removed} entries. Review the text and save the file.": "{added} 件を追加し、{removed} 件を削除しました。テキストを確認してファイルを保存してください。",
+    "Invalid JSON at line {line}, column {col}: {reason}": "無効な JSON：{line} 行目、{col} 列目：{reason}"
   }
 }

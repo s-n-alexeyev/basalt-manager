@@ -65,7 +65,6 @@
     "Unloading…": "Wyładowywanie…",
     "Model action failed: {err}": "Operacja na modelu nie powiodła się: {err}",
     "The server is busy with a request; try again later": "Serwer jest zajęty żądaniem; spróbuj ponownie później",
-    "Model {name} is not in the Basalt configuration": "Modelu {name} nie ma w konfiguracji Basalt",
     "The Basalt server is unreachable at {url}": "Serwer Basalt jest nieosiągalny pod adresem {url}",
     "Download Model": "Pobierz zaznaczony",
     "Stop Download": "Zatrzymaj pobieranie",
@@ -237,12 +236,7 @@
     "Saved to {path}": "Zapisano do {path}",
     "Cannot save {path}: {err}": "Nie można zapisać {path}: {err}",
     "The text is not valid JSON:\n{err}\n\nSave anyway?": "Tekst nie jest poprawnym JSON-em:\n{err}\n\nZapisać mimo to?",
-    "Missing Models…": "Brakujące modele…",
     "Invalid JSON in the editor — fix it first.": "Najpierw popraw nieprawidłowy JSON w edytorze.",
-    "Models Missing from Config": "Modele spoza konfiguracji",
-    "The models directory contains files that are not in the config:\n{names}\n\nAdd them to the config?": "W katalogu modeli są pliki, których nie ma w konfiguracji:\n{names}\n\nDodać je do konfiguracji?",
-    "All model files in the directory are already in the config": "Wszystkie pliki modeli z katalogu są już w konfiguracji",
-    "Added entries: {count}. Review the text and save the file.": "Dodane wpisy: {count}. Sprawdź tekst i zapisz plik.",
     "Add model to engine config": "Dodaj model do konfiguracji silnika",
     "Model: {name}\nConfig: {path}\n\nAlias:": "Model: {name}\nKonfiguracja: {path}\n\nAlias:",
     "The model was not added to the engine config": "Model nie został dodany do konfiguracji silnika",
@@ -383,6 +377,13 @@
     "The launch command was updated to use the new engine config file.": "Polecenie uruchomienia zostało zaktualizowane, aby używać nowego pliku konfiguracyjnego silnika.",
     "The systemd unit was updated to use the new engine config file.": "Jednostka systemd została zaktualizowana, aby używać nowego pliku konfiguracyjnego silnika.",
     "{service}: starting engine": "{service}: uruchamianie silnika",
-    "Model deleted, but its entry could not be removed from the engine config: {err}": "Model usunięty, ale jego wpisu nie udało się usunąć z konfiguracji silnika: {err}"
+    "Model deleted, but its entry could not be removed from the engine config: {err}": "Model usunięty, ale jego wpisu nie udało się usunąć z konfiguracji silnika: {err}",
+    "Model {name} is not in the engine configuration. Add it there and load?": "Model {name} nie istnieje w konfiguracji silnika. Dodać go tam i załadować?",
+    "Could not add the model to the engine config: {err}": "Nie udało się dodać modelu do konfiguracji silnika: {err}",
+    "Check Models": "Sprawdź modele",
+    "The config already matches the models directory.": "Konfiguracja jest już zgodna z katalogiem modeli.",
+    "Found {missing} model file(s) not in the config and {stale} config entries whose files no longer exist. Apply the changes in the editor?": "Znaleziono {missing} pliki/-ów modeli poza konfiguracją i {stale} wpis(y/ów) konfiguracji bez plików. Zastosować zmiany w edytorze?",
+    "Added {added} and removed {removed} entries. Review the text and save the file.": "Dodano {added} i usunięto {removed} wpisów. Sprawdź tekst i zapisz plik.",
+    "Invalid JSON at line {line}, column {col}: {reason}": "Nieprawidłowy JSON: wiersz {line}, kolumna {col}: {reason}"
   }
 }

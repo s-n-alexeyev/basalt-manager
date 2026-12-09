@@ -223,7 +223,7 @@ finally:
 
 # ---------- движок не запущен: «в движок» запускает его и повторяет запрос ----------
 _src = open(str(ROOT / "basalt-manager.py"), encoding="utf-8").read()
-_body = _src[_src.index("    def _model_action(self, action: str):"):][:1400]
+_body = _src[_src.index("    def _model_action(self, action: str):"):][:2600]
 check('нет предупреждения «недоступен» на пути load/unload до запуска движка',
       "QMessageBox.warning" not in _body[:_body.index("def _start_engine_and_retry")])
 _orig_warn16 = m.QMessageBox.warning
@@ -240,6 +240,7 @@ try:
     dlg._server_url = ""
     dlg._action_pending = ""
     dlg._retry_after_start = ""
+    dlg._model_ids = {"Old.basalt": "old-id"}
     dlg._model_action("load")
     check('движок не запущен — запускаем, а не ругаемся', ctrl.started == 1 and not _warn16 and dlg._retry_after_start == "load")
     check('пока ждём сервер — кнопка «Запускаю движок…» и глухая',
@@ -291,6 +292,7 @@ class _R16:
 ctrl.stopped = 0
 ctrl.started = 0
 ctrl._active = True
+ctrl.basalt_model_ids = lambda: {"Old.basalt": "old-id"}
 _warn16.clear()
 m.QMessageBox.warning = staticmethod(lambda *a, **k: _warn16.append(str(a[2] if len(a) > 2 else "")))
 _infos16: list = []
@@ -347,16 +349,27 @@ try:
     ctrl.stopped = 0
     ctrl.started = 0
     dlg._model_ids = {}
+    ctrl.basalt_model_ids = lambda: {}
     _warn16.clear()
     next_status[0] = 404
-    dlg._model_action("load")
-    dlg._on_model_action("load")
-    check('модели нет в конфиге — прежнее предупреждение, движок НЕ перезагружаем',
-          len(_warn16) == 1 and ctrl.stopped == 0 and ctrl.started == 0)
+    _ask16p: list = []
+    _orig_ask16p = m.ask_question
+    m.ask_question = lambda *a, **k: _ask16p.append(a) or False
+    try:
+        dlg._model_action("load")
+        dlg._on_model_action("load")
+        check('модели нет в конфиге — вопрос «добавить?», без warning, движок не трогаем',
+              len(_ask16p) == 1 and not _warn16 and ctrl.stopped == 0 and ctrl.started == 0)
+    finally:
+        m.ask_question = _orig_ask16p
     dlg._api_nam.post = orig_post
 finally:
     m.QMessageBox.information = _orig_info16
     m.QMessageBox.warning = _orig_warn16
+    try:
+        del ctrl.basalt_model_ids
+    except AttributeError:
+        pass
     dlg._model_ids = {}
     dlg._server_url = ""
     dlg._action_pending = ""
@@ -365,6 +378,98 @@ finally:
     dlg._anim_names = set()
     if dlg._anim_timer is not None:
         dlg._anim_timer.stop()
+
+# ---------- «в движок» для модели вне конфига движка — предлагаем добавить её в конфиг ----------
+_ask16o: list = []
+_orig_ask16o = m.ask_question
+_reg16: list = []
+_restart16: list = []
+_posts16c: list = []
+_orig_post16c = dlg._api_nam.post
+ctrl.basalt_model_ids = lambda: {}
+ctrl._register_downloaded_model = lambda path, mdir: _reg16.append((str(path), str(mdir))) or str(W / "eng16.json")
+dlg._restart_engine_and_retry = lambda action, row: _restart16.append((action, str(row.get("name"))))
+dlg._api_nam.post = lambda req, body=None: _posts16c.append(req.url().toString()) or _R16(200, b'{"status": "loaded"}')
+_orig_info16b = m.QMessageBox.information
+m.QMessageBox.information = staticmethod(lambda *a, **k: _infos16.append(str(a[2]) if len(a) > 2 else ""))
+m.QMessageBox.warning = staticmethod(lambda *a, **k: _warn16.append(str(a[2] if len(a) > 2 else "")))
+m.ask_question = lambda *a, **k: _ask16o.append(a) or True
+try:
+    idx_old = [i for i in range(dlg.table.rowCount()) if dlg.table.item(i, 0).text() == "Old.basalt"][0]
+    dlg.table.selectRow(idx_old)
+    dlg._server_url = "http://127.0.0.1:1"
+    dlg._action_pending = ""
+    dlg._retry_after_start = ""
+    dlg._restart_pending = False
+
+    # (a) вне конфига + согласие → регистрация и молчаливый перезапуск движка, POST не уходит
+    dlg._model_ids = {}
+    dlg._model_action("load")
+    check('вне конфига — вопрос «добавить в конфигурацию и загрузить?»',
+          len(_ask16o) == 1 and "Old.basalt" in str(_ask16o[0][2]) and _ask16o[0][1] == m.tr("Load into Engine"))
+    check('согласие: модель зарегистрирована (путь файла и каталог models переданы)',
+          len(_reg16) == 1 and _reg16[0][0].endswith("Old.basalt") and Path(_reg16[0][1]).is_dir())
+    check('после регистрации — молчаливый перезапуск движка, живого POST не было',
+          _restart16 == [("load", "Old.basalt")] and not _posts16c and not _warn16)
+
+    # (b) отказ — тихо: ни регистрации, ни перезапуска, ни POST
+    _ask16o.clear(); _reg16.clear(); _restart16.clear(); _posts16c.clear()
+    m.ask_question = lambda *a, **k: False
+    dlg._model_action("load")
+    check('отказ — ни регистрации, ни перезапуска, ни POST', not _reg16 and not _restart16 and not _posts16c)
+
+    # (c) модель есть в конфиге — без вопроса, обычный запрос
+    m.ask_question = lambda *a, **k: _ask16o.append(a) or True
+    dlg._model_ids = {"Old.basalt": "old-id"}
+    dlg._model_action("load")
+    check('есть в конфиге — без вопроса, обычный запрос к серверу',
+          not _ask16o and any("/v1/load" in u for u in _posts16c))
+
+    # (d) карта устарела — свежий перечит конфига находит модель, вопроса нет
+    _posts16c.clear(); dlg._model_ids = {}
+    dlg._action_pending = ""; dlg._action_reply = None
+    ctrl.basalt_model_ids = lambda: {"Old.basalt": "old-id"}
+    dlg._model_action("load")
+    check('карта устарела — свежий перечит конфига, вопроса нет',
+          not _ask16o and any("/v1/load" in u for u in _posts16c))
+
+    # (e) сбой регистрации — warning с текстом ошибки, перезапуска нет
+    _posts16c.clear(); _warn16.clear(); _restart16.clear()
+    dlg._model_ids = {}
+    dlg._action_pending = ""; dlg._action_reply = None
+    ctrl.basalt_model_ids = lambda: {}
+    def _boom16(path, mdir):
+        raise OSError("disk on fire")
+    ctrl._register_downloaded_model = _boom16
+    dlg._model_action("load")
+    check('сбой регистрации — warning с текстом ошибки, без перезапуска движка',
+          len(_warn16) == 1 and "disk on fire" in _warn16[0] and not _restart16)
+
+    # (f) гонка: 404 на модель вне конфига (мимо пред-проверки) — тот же вопрос
+    _warn16.clear(); _ask16o.clear(); _reg16.clear(); _restart16.clear()
+    ctrl._register_downloaded_model = lambda path, mdir: _reg16.append(str(path)) or str(W / "eng16.json")
+    m.ask_question = lambda *a, **k: _ask16o.append(a) or False
+    dlg._restart_used = False
+    dlg._action_model_name = "Old.basalt"
+    dlg._action_reply = _R16(404, b"{}")
+    dlg._on_model_action("load")
+    check('404 гонки для модели вне конфига — вопрос «добавить», не warning', len(_ask16o) == 1 and not _warn16)
+finally:
+    m.ask_question = _orig_ask16o
+    m.QMessageBox.information = _orig_info16b
+    m.QMessageBox.warning = _orig_warn16
+    dlg._api_nam.post = _orig_post16c
+    for _o, _a in ((ctrl, "basalt_model_ids"), (ctrl, "_register_downloaded_model"), (dlg, "_restart_engine_and_retry")):
+        try:
+            delattr(_o, _a)
+        except AttributeError:
+            pass
+    dlg._model_ids = {}
+    dlg._server_url = ""
+    dlg._action_pending = ""
+    dlg._action_reply = None
+    dlg._retry_after_start = ""
+    dlg._restart_pending = False
 
 # ---------- живое применение Настроек: сброс кэша URL и тихая перезагрузка окна ----------
 _ov_start: list = []

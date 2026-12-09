@@ -65,7 +65,6 @@
     "Unloading…": "언로드 중…",
     "Model action failed: {err}": "모델 작업 실패: {err}",
     "The server is busy with a request; try again later": "서버가 요청을 처리 중입니다. 나중에 다시 시도하세요",
-    "Model {name} is not in the Basalt configuration": "{name} 모델이 Basalt 구성에 없습니다",
     "The Basalt server is unreachable at {url}": "{url}의 Basalt 서버에 연결할 수 없습니다",
     "Download Model": "선택한 모델 다운로드",
     "Stop Download": "다운로드 중지",
@@ -237,12 +236,7 @@
     "Saved to {path}": "{path}에 저장됨",
     "Cannot save {path}: {err}": "{path}에 저장할 수 없음: {err}",
     "The text is not valid JSON:\n{err}\n\nSave anyway?": "텍스트가 올바른 JSON이 아닙니다:\n{err}\n\n그래도 저장할까요?",
-    "Missing Models…": "모델 누락…",
     "Invalid JSON in the editor — fix it first.": "먼저 편집기의 잘못된 JSON을 수정하세요.",
-    "Models Missing from Config": "설정에서 누락된 모델",
-    "The models directory contains files that are not in the config:\n{names}\n\nAdd them to the config?": "모델 디렉터리에 설정에 없는 파일이 있습니다:\n{names}\n\n설정에 추가하시겠습니까?",
-    "All model files in the directory are already in the config": "디렉터리의 모든 모델이 이미 설정에 있습니다",
-    "Added entries: {count}. Review the text and save the file.": "{count}개 항목을 추가했습니다. 내용을 검토한 후 저장하세요.",
     "Add model to engine config": "엔진 설정에 모델 추가",
     "Model: {name}\nConfig: {path}\n\nAlias:": "모델: {name}\n설정: {path}\n\n별칭:",
     "The model was not added to the engine config": "모델이 엔진 설정에 추가되지 않았습니다",
@@ -383,6 +377,13 @@
     "The launch command was updated to use the new engine config file.": "시작 명령이 새 엔진 구성 파일에 맞게 업데이트되었습니다.",
     "The systemd unit was updated to use the new engine config file.": "systemd 유닛이 새 엔진 구성 파일에 맞게 업데이트되었습니다.",
     "{service}: starting engine": "{service}: 엔진 시작 중",
-    "Model deleted, but its entry could not be removed from the engine config: {err}": "모델이 삭제되었지만 엔진 구성의 항목을 제거하지 못했습니다: {err}"
+    "Model deleted, but its entry could not be removed from the engine config: {err}": "모델이 삭제되었지만 엔진 구성의 항목을 제거하지 못했습니다: {err}",
+    "Model {name} is not in the engine configuration. Add it there and load?": "모델 {name}이(가) 엔진 구성에 없습니다. 추가하고 로드하시겠습니까?",
+    "Could not add the model to the engine config: {err}": "엔진 구성에 모델을 추가하지 못했습니다: {err}",
+    "Check Models": "모델 확인",
+    "The config already matches the models directory.": "구성이 모델 디렉터리와 이미 일치합니다.",
+    "Found {missing} model file(s) not in the config and {stale} config entries whose files no longer exist. Apply the changes in the editor?": "구성에 없는 모델 파일 {missing}개와 파일이 더 이상 존재하지 않는 구성 항목 {stale}개를 발견했습니다. 편집기에 변경을 적용하시겠습니까?",
+    "Added {added} and removed {removed} entries. Review the text and save the file.": "{added}개를 추가하고 {removed}개를 제거했습니다. 텍스트를 검토하고 파일을 저장하세요.",
+    "Invalid JSON at line {line}, column {col}: {reason}": "잘못된 JSON: 줄 {line}, 열 {col}: {reason}"
   }
 }

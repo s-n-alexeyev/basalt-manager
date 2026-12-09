@@ -65,7 +65,6 @@
     "Unloading…": "Вивантаження…",
     "Model action failed: {err}": "Не вдалося виконати дію з моделлю: {err}",
     "The server is busy with a request; try again later": "Сервер зайнятий запитом; спробуйте пізніше",
-    "Model {name} is not in the Basalt configuration": "Моделі {name} немає в конфігурації Basalt",
     "The Basalt server is unreachable at {url}": "Сервер Basalt недоступний за адресою {url}",
     "Download Model": "Завантажити вибрану",
     "Stop Download": "Зупинити завантаження",
@@ -237,12 +236,7 @@
     "Saved to {path}": "Збережено до {path}",
     "Cannot save {path}: {err}": "Не вдалося зберегти {path}: {err}",
     "The text is not valid JSON:\n{err}\n\nSave anyway?": "Текст не є коректним JSON:\n{err}\n\nВсе одно зберегти?",
-    "Missing Models…": "Відсутні моделі…",
     "Invalid JSON in the editor — fix it first.": "Спершу виправте некоректний JSON у редакторі.",
-    "Models Missing from Config": "Моделі, відсутні в конфігурації",
-    "The models directory contains files that are not in the config:\n{names}\n\nAdd them to the config?": "У каталозі моделей є файли, яких немає в конфігурації:\n{names}\n\nДодати їх до конфігурації?",
-    "All model files in the directory are already in the config": "Усі моделі з каталогу вже є в конфігурації",
-    "Added entries: {count}. Review the text and save the file.": "Додано записів: {count}. Перевірте текст і збережіть файл.",
     "Add model to engine config": "Додати модель до конфігурації рушія",
     "Model: {name}\nConfig: {path}\n\nAlias:": "Модель: {name}\nКонфіг: {path}\n\nAlias:",
     "The model was not added to the engine config": "Модель не додана до конфігурації рушія",
@@ -383,6 +377,13 @@
     "The launch command was updated to use the new engine config file.": "Рядок запуску оновлено під новий файл конфігурації рушія.",
     "The systemd unit was updated to use the new engine config file.": "Systemd-юніт оновлено під новий файл конфігурації рушія.",
     "{service}: starting engine": "{service}: запускаємо рушій",
-    "Model deleted, but its entry could not be removed from the engine config: {err}": "Модель видалено, але запис про неї не вдалося прибрати з конфігурації рушія: {err}"
+    "Model deleted, but its entry could not be removed from the engine config: {err}": "Модель видалено, але запис про неї не вдалося прибрати з конфігурації рушія: {err}",
+    "Model {name} is not in the engine configuration. Add it there and load?": "Модель {name} немає в конфігурації рушія. Додати її туди й завантажити?",
+    "Could not add the model to the engine config: {err}": "Не вдалося додати модель до конфігурації рушія: {err}",
+    "Check Models": "Перевірка моделей",
+    "The config already matches the models directory.": "Конфігурація вже відповідає каталогу моделей.",
+    "Found {missing} model file(s) not in the config and {stale} config entries whose files no longer exist. Apply the changes in the editor?": "Знайдено: файлів моделей поза конфігурацією — {missing}, записів конфігурації без файлів — {stale}. Застосувати зміни в редакторі?",
+    "Added {added} and removed {removed} entries. Review the text and save the file.": "Додано {added}, вилучено {removed} записів. Перевірте текст і збережіть файл.",
+    "Invalid JSON at line {line}, column {col}: {reason}": "Некоректний JSON: рядок {line}, стовпець {col}: {reason}"
   }
 }

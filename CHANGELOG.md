@@ -7,6 +7,21 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [Unreleased]
 
 ### Fixed
+- **«Load into Engine» for a model that is not in the engine config now offers to add it** — instead of the dead-end
+  «Model … is not in the Basalt configuration» warning (or a 404), the click first re-reads the config and then asks
+  «Model {name} is not in the engine configuration. Add it there and load?». Consent runs the same registration
+  pipeline as after a download (Blackwell guard, alias prompt, hardware-prefilled parameter form), then the engine
+  restarts silently and the load repeats; refusal does nothing. A 404 from a config that changed mid-flight offers
+  the same.
+
+### Changed
+- **The engine-config editor's «Missing Models…» button is now «Check Models» and reconciles both ways**: it adds
+  `*.basalt` files missing from the config AND removes config entries whose files no longer exist (absolute paths
+  only), with one question showing both counts and the result written into the editor — disk still only via «Save».
+- **The engine-config editor got live JSON tooling**: syntax highlighting (keys/strings/numbers/literals/punctuation,
+  dark- and light-theme palettes) and a debounced validation line under the editor showing
+  «Invalid JSON at line {line}, column {col}: {reason}» (hidden while valid); «Save» keeps its explicit
+  invalid-JSON override.
 - **Deleting a model now removes its entry from the engine config too** — previously only the `.basalt` file was
   deleted and the config kept a dangling entry (the engine listed a model that no longer existed). Removal matches
   by exact path / realpath / same-directory basename, runs through the privileged read/write path (backup kept), and

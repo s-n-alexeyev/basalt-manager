@@ -65,7 +65,6 @@
     "Unloading…": "Түсірілуде…",
     "Model action failed: {err}": "Модель әрекеті орындалмады: {err}",
     "The server is busy with a request; try again later": "Сервер сұраныспен бос емес; кейінірек қайталаңыз",
-    "Model {name} is not in the Basalt configuration": "{name} моделі Basalt конфигурациясында жоқ",
     "The Basalt server is unreachable at {url}": "Basalt сервері {url} мекенжайында қолжетімсіз",
     "Download Model": "Таңдалғанын жүктеу",
     "Stop Download": "Жүктеуді тоқтату",
@@ -237,12 +236,7 @@
     "Saved to {path}": "{path} файлына сақталды",
     "Cannot save {path}: {err}": "{path} файлына сақталмады: {err}",
     "The text is not valid JSON:\n{err}\n\nSave anyway?": "Мәтін жарамды JSON емес:\n{err}\n\nДегенмен сақтау?",
-    "Missing Models…": "Жетіспейтін модельдер…",
     "Invalid JSON in the editor — fix it first.": "Алдымен редактордағы қате JSON-ды түзетіңіз.",
-    "Models Missing from Config": "Конфигте жоқ модельдер",
-    "The models directory contains files that are not in the config:\n{names}\n\nAdd them to the config?": "Модельдер каталогында конфигте жоқ файлдар бар:\n{names}\n\nОларды конфигке қосу керек пе?",
-    "All model files in the directory are already in the config": "Каталогтағы модельдердің бәрі конфигте бар",
-    "Added entries: {count}. Review the text and save the file.": "Қосылған жазба саны: {count}. Мәтінді тексеріп, файлды сақтаңыз.",
     "Add model to engine config": "Модельді қозғалтқыш конфигурациясына қосу",
     "Model: {name}\nConfig: {path}\n\nAlias:": "Модель: {name}\nКонфиг: {path}\n\nAlias:",
     "The model was not added to the engine config": "Модель қозғалтқыш конфигурациясына қосылған жоқ",
@@ -383,6 +377,13 @@
     "The launch command was updated to use the new engine config file.": "Іске қосу командасы қозғалтқыш конфигурациясының жаңа файлына жаңартылды.",
     "The systemd unit was updated to use the new engine config file.": "systemd юниті қозғалтқыш конфигурациясының жаңа файлына жаңартылды.",
     "{service}: starting engine": "{service}: қозғалтқыш іске қосылуда",
-    "Model deleted, but its entry could not be removed from the engine config: {err}": "Модель жойылды, бірақ қозғалтқыш конфигурациясындағы жазбасын жою мүмкін болмады: {err}"
+    "Model deleted, but its entry could not be removed from the engine config: {err}": "Модель жойылды, бірақ қозғалтқыш конфигурациясындағы жазбасын жою мүмкін болмады: {err}",
+    "Model {name} is not in the engine configuration. Add it there and load?": "{name} моделі қозғалтқыш конфигурациясында жоқ. Оны қосып, жүктеу керек пе?",
+    "Could not add the model to the engine config: {err}": "Модельді қозғалтқыш конфигурациясына қосу мүмкін болмады: {err}",
+    "Check Models": "Модельдерді тексеру",
+    "The config already matches the models directory.": "Конфигурация модельдер каталогына бұған дейін сәйкес.",
+    "Found {missing} model file(s) not in the config and {stale} config entries whose files no longer exist. Apply the changes in the editor?": "Конфигурациядан тыс {missing} модель файлы және файлдары жойылған {stale} конфигурация жазбасы табылды. Өзгерістерді редакторда қолдану керек пе?",
+    "Added {added} and removed {removed} entries. Review the text and save the file.": "{added} жазба қосылды, {removed} жазба жойылды. Мәтінді тексеріп, файлды сақтаңыз.",
+    "Invalid JSON at line {line}, column {col}: {reason}": "Жарамсыз JSON: {line}-жол, {col}-баған: {reason}"
   }
 }

@@ -467,6 +467,71 @@ check('меню каталога: «Скачать» активно, пункт�
 dlg2.close()
 pump(0.3)
 
+# ---------- «Проверка моделей» в конфиге движка + живая валидация и подсветка JSON ----------
+_d15 = Path(tempfile.mkdtemp(prefix="t15-cfgd-"))
+_md15 = _d15 / "models"
+_md15.mkdir()
+(_md15 / "Fresh.basalt").write_bytes(b"z" * 10)
+(_md15 / "Real.basalt").write_bytes(b"y" * 10)
+_eng15 = _d15 / "cfg.json"
+_eng15.write_text(_j.dumps({"version": 2, "models": [
+    {"alias": "gone", "model": str(_d15 / "Gone.basalt"), "kv": "fp8"},
+    {"alias": "keep", "model": str(_md15 / "Real.basalt"), "kv": "fp8"},
+]}), encoding="utf-8")
+_asks15: list = []
+_orig_ask15 = m.ask_question
+_infos15: list = []
+_orig_info15 = m.QMessageBox.information
+_warns15: list = []
+_orig_warn15 = m.QMessageBox.warning
+m.ask_question = lambda *a, **k: _asks15.append(
+    (str(a[1]) if len(a) > 1 else "", str(a[2]) if len(a) > 2 else "")) or True
+m.QMessageBox.information = staticmethod(lambda *a, **k: _infos15.append(str(a[2]) if len(a) > 2 else ""))
+m.QMessageBox.warning = staticmethod(lambda *a, **k: _warns15.append(str(a[2]) if len(a) > 2 else ""))
+try:
+    dlg_cfg = m.EngineConfigDialog(_eng15, _eng15.read_text(encoding="utf-8"), t, QIcon(), None, None,
+                                   models_dir=_md15, hardware={})
+    pump(0.3)
+    _q_txt = m.tr(
+        "Found {missing} model file(s) not in the config and {stale} config entries whose files no longer exist. Apply the changes in the editor?"
+    ).format(missing=1, stale=1)
+    check('открыли конфиг: автовпрос «1 вне конфигурации, 1 осела» с заголовком «Проверка моделей»',
+          _asks15 == [(m.tr("Check Models"), _q_txt)])
+    _txt = dlg_cfg.editor.toPlainText()
+    check('согласие: недостающая модель добавлена в текст', "Fresh.basalt" in _txt)
+    check('осевшая запись (файла нет) убрана, живая запись цела',
+          "Gone.basalt" not in _txt and "Real.basalt" in _txt)
+    _infos15.clear()
+    dlg_cfg._check_models(True)
+    check('повторная сверка совпала → info «уже соответствует»',
+          any(m.tr("The config already matches the models directory.") in x for x in _infos15))
+    check('кнопка переименована в «Проверка моделей»', dlg_cfg.missing_btn.text() == m.tr("Check Models"))
+
+    dlg_cfg.editor.setPlainText("{ broken")
+    pump(0.6)
+    _v = dlg_cfg.json_status_lbl.text()
+    _v_prefix = m.tr("Invalid JSON at line {line}, column {col}: {reason}").split("{")[0].strip()
+    check('битый JSON — живой статус под редактором (строка/столбец)',
+          dlg_cfg.json_status_lbl.isVisibleTo(dlg_cfg) and _v_prefix in _v and "1" in _v)
+    _warns15.clear()
+    dlg_cfg._check_models(True)
+    check('битый редактор + «Проверка моделей» → warning «сначала почините»', len(_warns15) == 1)
+    dlg_cfg.editor.setPlainText('{"k": 1, "b": true}')
+    pump(0.6)
+    check('валидный JSON — статус-строка скрыта', not dlg_cfg.json_status_lbl.isVisibleTo(dlg_cfg))
+    dlg_cfg.show()
+    pump(0.2)
+    _lay = dlg_cfg.editor.document().findBlockByNumber(0).layout()
+    _fm = {r.start: (r.length, r.format.foreground().color().name()) for r in (_lay.formats() if _lay else [])}
+    check('подсветка JSON: ключ «k» подкрашен', _fm.get(1, (0, ""))[1] in {"#0451a5", "#9cdcfe"})
+    check('подсветка JSON: число подкрашено', _fm.get(6, (0, ""))[1] in {"#098658", "#b5cea8"})
+    check('подсветка JSON: literal «true» подкрашен', _fm.get(14, (0, ""))[1] in {"#0000ff", "#569cd6"})
+    dlg_cfg.close()
+finally:
+    m.ask_question = _orig_ask15
+    m.QMessageBox.information = _orig_info15
+    m.QMessageBox.warning = _orig_warn15
+
 fails = [n for n, ok in checks if not ok]
 print(f"\nИТОГ: {'ALL OK' if not fails else str(len(fails)) + ' FAIL: ' + '; '.join(fails)}")
 sys.stdout.flush()

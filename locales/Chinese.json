@@ -65,7 +65,6 @@
     "Unloading…": "正在卸载…",
     "Model action failed: {err}": "模型操作失败：{err}",
     "The server is busy with a request; try again later": "服务器正在处理请求，请稍后重试",
-    "Model {name} is not in the Basalt configuration": "模型 {name} 不在 Basalt 配置中",
     "The Basalt server is unreachable at {url}": "无法连接到 {url} 上的 Basalt 服务器",
     "Download Model": "下载所选模型",
     "Stop Download": "停止下载",
@@ -237,12 +236,7 @@
     "Saved to {path}": "已保存到 {path}",
     "Cannot save {path}: {err}": "无法保存 {path}：{err}",
     "The text is not valid JSON:\n{err}\n\nSave anyway?": "文本不是有效的 JSON：\n{err}\n\n仍要保存吗？",
-    "Missing Models…": "缺少模型…",
     "Invalid JSON in the editor — fix it first.": "请先修正编辑器中的无效 JSON。",
-    "Models Missing from Config": "配置中缺少的模型",
-    "The models directory contains files that are not in the config:\n{names}\n\nAdd them to the config?": "模型目录中存在配置中没有的文件：\n{names}\n\n要将其添加到配置吗？",
-    "All model files in the directory are already in the config": "目录中的所有模型均已在配置中",
-    "Added entries: {count}. Review the text and save the file.": "已添加条目：{count}。请检查文本并保存文件。",
     "Add model to engine config": "将模型添加到引擎配置",
     "Model: {name}\nConfig: {path}\n\nAlias:": "模型：{name}\n配置：{path}\n\n别名：",
     "The model was not added to the engine config": "模型未添加到引擎配置",
@@ -383,6 +377,13 @@
     "The launch command was updated to use the new engine config file.": "启动命令已更新为使用新的引擎配置文件。",
     "The systemd unit was updated to use the new engine config file.": "systemd 单元已更新为使用新的引擎配置文件。",
     "{service}: starting engine": "{service}：正在启动引擎",
-    "Model deleted, but its entry could not be removed from the engine config: {err}": "模型已删除，但无法从引擎配置中移除其条目：{err}"
+    "Model deleted, but its entry could not be removed from the engine config: {err}": "模型已删除，但无法从引擎配置中移除其条目：{err}",
+    "Model {name} is not in the engine configuration. Add it there and load?": "模型 {name} 不在引擎配置中。是否添加并加载？",
+    "Could not add the model to the engine config: {err}": "无法将模型添加到引擎配置：{err}",
+    "Check Models": "检查模型",
+    "The config already matches the models directory.": "配置已与模型目录匹配。",
+    "Found {missing} model file(s) not in the config and {stale} config entries whose files no longer exist. Apply the changes in the editor?": "发现 {missing} 个模型文件不在配置中，{stale} 个配置条目对应的文件已不存在。是否在编辑器中应用更改？",
+    "Added {added} and removed {removed} entries. Review the text and save the file.": "已添加 {added} 个条目，移除 {removed} 个。请检查文本并保存文件。",
+    "Invalid JSON at line {line}, column {col}: {reason}": "无效 JSON：第 {line} 行，第 {col} 列：{reason}"
   }
 }

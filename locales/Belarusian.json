@@ -65,7 +65,6 @@
     "Unloading…": "Выгрузка…",
     "Model action failed: {err}": "Не ўдалося выканаць дзеянне з мадэллю: {err}",
     "The server is busy with a request; try again later": "Сервер заняты запытам; паспрабуйце пазней",
-    "Model {name} is not in the Basalt configuration": "Мадэлі {name} няма ў канфігурацыі Basalt",
     "The Basalt server is unreachable at {url}": "Сервер Basalt недаступны па адрасе {url}",
     "Download Model": "Спампаваць выбраную",
     "Stop Download": "Спыніць спампоўванне",
@@ -237,12 +236,7 @@
     "Saved to {path}": "Захавана ў {path}",
     "Cannot save {path}: {err}": "Не атрымалася захаваць {path}: {err}",
     "The text is not valid JSON:\n{err}\n\nSave anyway?": "Тэкст не з'яўляецца карэктным JSON:\n{err}\n\nУсё роўна захаваць?",
-    "Missing Models…": "Адсутныя мадэлі…",
     "Invalid JSON in the editor — fix it first.": "Спачатку выпраўце некарэктны JSON у рэдактары.",
-    "Models Missing from Config": "Мадэлі, адсутныя ў канфігурацыі",
-    "The models directory contains files that are not in the config:\n{names}\n\nAdd them to the config?": "У каталогу мадэляў ёсць файлы, якіх няма ў канфігурацыі:\n{names}\n\nДадаць іх у канфігурацыю?",
-    "All model files in the directory are already in the config": "Усе мадэлі з каталогу ўжо ёсць у канфігурацыі",
-    "Added entries: {count}. Review the text and save the file.": "Дадавана запісаў: {count}. Праверце тэкст і захавайце файл.",
     "Add model to engine config": "Дадаць мадэль у канфігурацыю рухавіка",
     "Model: {name}\nConfig: {path}\n\nAlias:": "Мадэль: {name}\nКанфіг: {path}\n\nAlias:",
     "The model was not added to the engine config": "Мадэль не дададзена ў канфігурацыю рухавіка",
@@ -383,6 +377,13 @@
     "The launch command was updated to use the new engine config file.": "Радок запуску абноўлены пад новы файл канфігурацыі рухавіка.",
     "The systemd unit was updated to use the new engine config file.": "Systemd-юніт абноўлены пад новы файл канфігурацыі рухавіка.",
     "{service}: starting engine": "{service}: запускаем рухавік",
-    "Model deleted, but its entry could not be removed from the engine config: {err}": "Мадэль выдалена, але запіс пра яе не ўдалося прыбраць з канфігурацыі рухавіка: {err}"
+    "Model deleted, but its entry could not be removed from the engine config: {err}": "Мадэль выдалена, але запіс пра яе не ўдалося прыбраць з канфігурацыі рухавіка: {err}",
+    "Model {name} is not in the engine configuration. Add it there and load?": "Мадэлі {name} няма ў канфігурацыі рухавіка. Дадаць яе туды і загрузіць?",
+    "Could not add the model to the engine config: {err}": "Не ўдалося дадаць мадэль у канфігурацыю рухавіка: {err}",
+    "Check Models": "Праверка мадэляў",
+    "The config already matches the models directory.": "Канфігурацыя ўжо адпавядае каталогу мадэляў.",
+    "Found {missing} model file(s) not in the config and {stale} config entries whose files no longer exist. Apply the changes in the editor?": "Знойдзена: файлаў мадэляў па-за канфігурацыяй — {missing}, запісаў канфігурацыі без файлаў — {stale}. Прымяніць змены у рэдактары?",
+    "Added {added} and removed {removed} entries. Review the text and save the file.": "Дададзена {added}, выдалена {removed} запісаў. Праверце тэкст і захавайце файл.",
+    "Invalid JSON at line {line}, column {col}: {reason}": "Няспраўдны JSON: радок {line}, слупок {col}: {reason}"
   }
 }

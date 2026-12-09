@@ -65,7 +65,6 @@
     "Unloading…": "Boşaltılıyor…",
     "Model action failed: {err}": "Model işlemi başarısız: {err}",
     "The server is busy with a request; try again later": "Sunucu bir istekle meşgul; daha sonra tekrar deneyin",
-    "Model {name} is not in the Basalt configuration": "{name} modeli Basalt yapılandırmasında yok",
     "The Basalt server is unreachable at {url}": "Basalt sunucusuna {url} adresinden ulaşılamıyor",
     "Download Model": "Seçileni indir",
     "Stop Download": "İndirmeyi durdur",
@@ -237,12 +236,7 @@
     "Saved to {path}": "{path} içine kaydedildi",
     "Cannot save {path}: {err}": "{path} içine kaydedilemiyor: {err}",
     "The text is not valid JSON:\n{err}\n\nSave anyway?": "Metin geçerli JSON değil:\n{err}\n\nYine de kaydedilsin mi?",
-    "Missing Models…": "Eksik modeller…",
     "Invalid JSON in the editor — fix it first.": "Önce düzenleyicideki geçersiz JSON’u düzeltin.",
-    "Models Missing from Config": "Yapılandırmada olmayan modeller",
-    "The models directory contains files that are not in the config:\n{names}\n\nAdd them to the config?": "Model dizininde yapılandırmada bulunmayan dosyalar var:\n{names}\n\nYapılandırmaya eklensin mi?",
-    "All model files in the directory are already in the config": "Dizindeki tüm modeller zaten yapılandırmada var",
-    "Added entries: {count}. Review the text and save the file.": "{count} kayıt eklendi. Metni gözden geçirip dosyayı kaydedin.",
     "Add model to engine config": "Modeli motor yapılandırmasına ekle",
     "Model: {name}\nConfig: {path}\n\nAlias:": "Model: {name}\nYapılandırma: {path}\n\nTakma ad:",
     "The model was not added to the engine config": "Model motor yapılandırmasına eklenmedi",
@@ -383,6 +377,13 @@
     "The launch command was updated to use the new engine config file.": "Başlatma komutu, yeni motor yapılandırma dosyasını kullanacak şekilde güncellendi.",
     "The systemd unit was updated to use the new engine config file.": "systemd birimi, yeni motor yapılandırma dosyasını kullanacak şekilde güncellendi.",
     "{service}: starting engine": "{service}: motor başlatılıyor",
-    "Model deleted, but its entry could not be removed from the engine config: {err}": "Model silindi, ancak motor yapılandırmasındaki kaydı kaldırılamadı: {err}"
+    "Model deleted, but its entry could not be removed from the engine config: {err}": "Model silindi, ancak motor yapılandırmasındaki kaydı kaldırılamadı: {err}",
+    "Model {name} is not in the engine configuration. Add it there and load?": "Model {name} motor yapılandırmasında yok. Oraya eklenip yüklensin mi?",
+    "Could not add the model to the engine config: {err}": "Model motor yapılandırmasına eklenemedi: {err}",
+    "Check Models": "Modelleri Denetle",
+    "The config already matches the models directory.": "Yapılandırma zaten modeller diziniyle eşleşiyor.",
+    "Found {missing} model file(s) not in the config and {stale} config entries whose files no longer exist. Apply the changes in the editor?": "Yapılandırma dışında {missing} model dosyası ve dosyaları artık var olmayan {stale} yapılandırma kaydı bulundu. Değişiklikler düzenleyicide uygulansın mı?",
+    "Added {added} and removed {removed} entries. Review the text and save the file.": "{added} kayıt eklendi, {removed} kaldırıldı. Metni gözden geçirip dosyayı kaydedin.",
+    "Invalid JSON at line {line}, column {col}: {reason}": "Geçersiz JSON: satır {line}, sütun {col}: {reason}"
   }
 }
