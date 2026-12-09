@@ -18,6 +18,9 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   keys (the `--kv` variants) are merged into one entry.
 
 ### Changed
+- **The Settings dialog is no longer resizable** — like the About dialog, its window size is fixed
+  and content-driven: 520 px wide with the height taken from `sizeHint()`, and the fixed size is
+  recomputed on a live language switch. The window size is still not remembered between sessions.
 - **Computing a model's SHA-256 no longer freezes the UI** — the hash now runs in a background
   `ShasumWorker` with a per-chunk cancel check. The progress shows in the model row: the status cell
   prints the percentage (amber, like a download) with a «done / total (pct%)» tooltip, and the row
