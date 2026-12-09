@@ -149,6 +149,7 @@ class _Win21:
 
 
 ctrl21 = m.ServiceTrayController.__new__(m.ServiceTrayController)
+ctrl21.cfg = {"basalt_config": ""}
 ctrl21._monitor_cache = (123.4, "http://old", "k")
 win21 = _Win21()
 ctrl21.models_window = win21
@@ -161,6 +162,64 @@ ctrl21.models_window = win21b
 ctrl21._monitor_cache = (5.0, "u", "k")
 ctrl21._apply_settings_changes()
 check(ctrl21._monitor_cache == (0.0, "", "") and not win21b.calls, "неоткрытое окно не перезагружаем, кэш всё равно сброшен")
+
+# 7) смена пути конфига движка: перестройка команды/юнита и заготовка файла.
+import json as _json  # noqa: E402
+import tempfile as _tf  # noqa: E402
+
+m.set_language("en", {})
+CMD_OLD = "/opt/basalt/bin/basalt serve --config /old/cfg.json --api-key K"
+_cmd_new = m._replace_config_token(CMD_OLD, _p.Path("/new/cfg.json"))
+check("/new/cfg.json" in _cmd_new and "--api-key" in _cmd_new and "/old/cfg.json" not in _cmd_new,
+      "перестройка --config сохраняет чужие флаги")
+_cmd_add = m._replace_config_token("/opt/basalt/bin/basalt serve", _p.Path("/new/cfg.json"))
+check(_cmd_add.endswith("serve --config /new/cfg.json"), "--config дописывается, если его не было")
+
+
+def make_rig(cfg):
+    c = m.ServiceTrayController.__new__(m.ServiceTrayController)
+    c.cfg = cfg
+    c.notices = []
+    c.notify = lambda svc, msg, icon=None: c.notices.append(msg)
+    c._engine_dir_path = lambda: _p.Path("/opt/basalt")
+    c.rewrites = []
+    c._rewrite_unit_config = lambda t, p: c.rewrites.append((str(t), str(p))) or ""
+    c._unit_exists = lambda: True
+    return c
+
+
+rig = make_rig({"service": "basalt", "launch_mode": "command", "basalt_config": "/new/cfg.json", "launch_command": CMD_OLD})
+moved, ok_rb = rig._rebuild_engine_paths("/old/cfg.json")
+check(moved and ok_rb and "/new/cfg.json" in rig.cfg["launch_command"] and "--api-key" in rig.cfg["launch_command"],
+      "Настройки: команда запуска перестроена под новый конфиг")
+check(any("launch command" in n for n in rig.notices), "перестройка команды отмечена уведомлением")
+rig2 = make_rig({"service": "basalt", "launch_mode": "command", "basalt_config": "/new/cfg.json", "launch_command": CMD_OLD})
+moved2, ok2 = rig2._rebuild_engine_paths("/new/cfg.json")
+check(not moved2 and rig2.cfg["launch_command"] == CMD_OLD, "путь не менялся — команду не трогаем")
+rig_d = make_rig({"service": "basalt", "launch_mode": "daemon", "basalt_config": "/new/cfg.json"})
+moved_d, ok_d = rig_d._rebuild_engine_paths("/old/cfg.json")
+check(moved_d and ok_d and rig_d.rewrites == [("/opt/basalt", "/new/cfg.json")],
+      "Настройки: systemd-юнит перестроен под новый конфиг")
+rig_f = make_rig({"service": "basalt", "launch_mode": "daemon", "basalt_config": "/new/cfg.json"})
+rig_f._rewrite_unit_config = lambda t, p: "boom"
+moved_f, ok_f = rig_f._rebuild_engine_paths("/old/cfg.json")
+check(moved_f and not ok_f and any("boom" in n for n in rig_f.notices), "сбой перестройки юнита — warning и ok=False")
+
+tmp21 = _p.Path(_tf.mkdtemp())
+_orig_hw21 = m.get_hardware
+m.get_hardware = lambda: {}
+try:
+    rig_s = make_rig({"service": "basalt", "launch_mode": "command", "models_dir": str(tmp21),
+                      "basalt_config": str(tmp21 / "cfg.json")})
+    rig_s._monitor_cache = (0.0, "", "")
+    rig_s.models_window = None
+    rig_s.resolved_monitor_url = lambda: "http://127.0.0.1:8123"
+    rig_s._apply_settings_changes()
+    seeded = _json.loads((tmp21 / "cfg.json").read_text(encoding="utf-8")) if (tmp21 / "cfg.json").is_file() else {}
+    check(seeded.get("server", {}).get("port") == 8123 and seeded.get("models") == [],
+          "Настройки: удалённый конфиг восстановлен как заготовка с портом из настроек")
+finally:
+    m.get_hardware = _orig_hw21
 
 print(f"\nT21: ok={ok} fail={fail}")
 os._exit(0 if fail == 0 else 1)

@@ -236,7 +236,6 @@ def make_fake_ctrl():
     ctrl._set_engine_update_checks = lambda enabled: None
     ctrl._stop_backend = lambda: (True, "")
     ctrl._start_backend = lambda: (True, "")
-    ctrl._restart_application = lambda: ctrl.notices.append("RESTARTED")
     ctrl._sync_tray_visuals = lambda: None
     ctrl._auto_register_models = lambda: None
     ctrl.open_models_manager = lambda: ctrl.notices.append("MODELS")
@@ -256,20 +255,21 @@ check(any("Installing engine" in n for n in ctrl.notices), "start notification")
 
 saved = {}
 m.save_config = lambda cfg: saved.update({"launch_mode": cfg.get("launch_mode"), "launch_command": cfg.get("launch_command")})
-m.ask_question = lambda *a, **k: True
+asked_done: list = []
+m.ask_question = lambda *a, **k: asked_done.append(a) or True
 ctrl._on_engine_install_done(True, "", "fresh_command")
 check(saved.get("launch_mode") == "command", "fresh_command switches launch_mode")
 check(saved.get("launch_command") == "/opt/basalt/bin/basalt serve --config /opt/basalt/config/basalt_config.json", "fresh_command saves launch_command")
 check(ctrl._engine_ver == "0.9.9", "version cache updated")
 check(any("Download a model" in n for n in ctrl.notices), "fresh hint notification")
-check("RESTARTED" not in ctrl.notices, "fresh install: no restart-app prompt")
+check(not asked_done and "Restart the app" not in " ".join(ctrl.notices), "fresh install: ноль вопросов и самоперезапуска приложения")
 check("MODELS" in ctrl.notices, "fresh install: models window opened")
 check(ctrl.update_action.enabled is True, "engine action re-enabled")
 
 ctrl_r = make_fake_ctrl()
 ctrl_r._engine_install_ctx = {"tag": "0.9.9", "mode": "replace", "target": "/opt/basalt", "config": "", "port": 0}
 ctrl_r._on_engine_install_done(True, "", "replace")
-check("RESTARTED" in ctrl_r.notices, "replace: restart-app prompt kept")
+check(not asked_done and "Restart the app" not in " ".join(ctrl_r.notices), "replace: движок обновлён — приложение НЕ перезапускается, вопросов нет")
 check("MODELS" not in ctrl_r.notices, "replace: no auto models window")
 
 # отказ от установки: Cancel в диалоге режима -> ничего не стартует

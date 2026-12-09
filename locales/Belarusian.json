@@ -275,8 +275,6 @@
     "Every day": "Штодобы",
     "Every 3 days": "Кожныя 3 сутак",
     "Every week": "Штотыдня",
-    "Engine updated. Restart the app after the download finishes.": "Рухавік абноўлены. Перазапусціце праграму пасля завяршэння спампоўвання.",
-    "Failed to restart the app: {err}": "Не ўдалося перазапусціць праграму: {err}",
     "Loading data…": "Загрузка даных…",
     "Status poll interval (ms):": "Інтэрвал апытання статусу (мс):",
     "Initial log lines:": "Радкоў логу пры адкрыцці:",
@@ -303,7 +301,6 @@
     "Engine Version": "Версія рухавіка",
     "Engine is now at {version}; automatic update checks were turned back on.": "Рухавік цяпер {version}; аўтаматычную праверку абнаўленняў зноў уключана.",
     "Engine version {version} installed.": "Усталявана версія рухавіка {version}.",
-    "Engine version {version} installed. Restart the app?": "Усталявана версія рухавіка {version}. Перазапусціць праграму?",
     "Engine…": "Рухавік…",
     "Failed to install engine version {version}: {err}": "Не ўдалося ўсталяваць версію рухавіка {version}: {err}",
     "Failed to load engine releases: {err}": "Не ўдалося загрузіць спіс рэлізаў рухавіка: {err}",
@@ -360,8 +357,6 @@
     "The systemd unit could not be updated: {err}": "Не ўдалося абнавіць systemd-юніт: {err}",
     "The systemd unit was updated, but daemon-reload failed: {err}": "Systemd-юніт абноўлены, але daemon-reload не выкананы: {err}",
     "The engine config was moved to {path}; the original file was left untouched.": "Канфіг рухавіка перанесены ў {path}; зыходны файл пакінуты недатыкнутым.",
-    "Engine Config": "Канфіг рухавіка",
-    "The systemd service was updated to use the moved engine config. Restart the engine now? If not, it keeps running the old config until the next restart.": "Systemd-службу абноўлена пад перанесены канфіг рухавіка. Перазапусціць рухавік зараз? Калі не — ён будзе працаваць на старым канфігу да наступнага перазапуску.",
     "Installing engine… {pct}%": "Усталяванне рухавіка… {pct}%",
     "{service}: installing engine ({pct}%)": "{service}: усталяванне рухавіка ({pct}%)",
     "Missing Models": "Адсутныя мадэлі",
@@ -383,6 +378,9 @@
     "Engine config file:": "Файл канфігурацыі рухавіка:",
     "Models directory:": "Каталог мадэляў:",
     "Enter the engine config file.": "Пакажыце файл канфігурацыі рухавіка.",
-    "Enter the models directory.": "Пакажыце каталог мадэляў."
+    "Enter the models directory.": "Пакажыце каталог мадэляў.",
+    "The engine config file could not be created: {err}": "Не атрымалася стварыць файл канфігурацыі рухавіка: {err}",
+    "The launch command was updated to use the new engine config file.": "Радок запуску абноўлены пад новы файл канфігурацыі рухавіка.",
+    "The systemd unit was updated to use the new engine config file.": "Systemd-юніт абноўлены пад новы файл канфігурацыі рухавіка."
   }
 }

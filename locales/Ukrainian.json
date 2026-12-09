@@ -275,8 +275,6 @@
     "Every day": "Щодня",
     "Every 3 days": "Кожні 3 доби",
     "Every week": "Щотижня",
-    "Engine updated. Restart the app after the download finishes.": "Рушій оновлено. Перезапустіть застосунок після завершення завантаження.",
-    "Failed to restart the app: {err}": "Не вдалося перезапустити застосунок: {err}",
     "Loading data…": "Завантаження даних…",
     "Status poll interval (ms):": "Інтервал опитування статусу (мс):",
     "Initial log lines:": "Рядків логу при відкритті:",
@@ -303,7 +301,6 @@
     "Engine Version": "Версія рушія",
     "Engine is now at {version}; automatic update checks were turned back on.": "Рушій тепер {version}; автоматичну перевірку оновлень знову ввімкнено.",
     "Engine version {version} installed.": "Встановлено версію рушія {version}.",
-    "Engine version {version} installed. Restart the app?": "Встановлено версію рушія {version}. Перезапустити застосунок?",
     "Engine…": "Рушій…",
     "Failed to install engine version {version}: {err}": "Не вдалося встановити версію рушія {version}: {err}",
     "Failed to load engine releases: {err}": "Не вдалося завантажити список релізів рушія: {err}",
@@ -360,8 +357,6 @@
     "The systemd unit could not be updated: {err}": "Не вдалося оновити systemd-юніт: {err}",
     "The systemd unit was updated, but daemon-reload failed: {err}": "Systemd-юніт оновлено, але daemon-reload не вдався: {err}",
     "The engine config was moved to {path}; the original file was left untouched.": "Конфіг рушія перенесено в {path}; початковий файл лишено недоторканим.",
-    "Engine Config": "Конфіг рушія",
-    "The systemd service was updated to use the moved engine config. Restart the engine now? If not, it keeps running the old config until the next restart.": "Systemd-службу оновлено під перенесений конфіг рушія. Перезапустити рушій зараз? Якщо ні — він працюватиме на старому конфігу до наступного перезапуску.",
     "Installing engine… {pct}%": "Встановлення рушія… {pct}%",
     "{service}: installing engine ({pct}%)": "{service}: встановлення рушія ({pct}%)",
     "Missing Models": "Відсутні моделі",
@@ -383,6 +378,9 @@
     "Engine config file:": "Файл конфігурації рушія:",
     "Models directory:": "Каталог моделей:",
     "Enter the engine config file.": "Вкажіть файл конфігурації рушія.",
-    "Enter the models directory.": "Вкажіть каталог моделей."
+    "Enter the models directory.": "Вкажіть каталог моделей.",
+    "The engine config file could not be created: {err}": "Не вдалося створити файл конфігурації рушія: {err}",
+    "The launch command was updated to use the new engine config file.": "Рядок запуску оновлено під новий файл конфігурації рушія.",
+    "The systemd unit was updated to use the new engine config file.": "Systemd-юніт оновлено під новий файл конфігурації рушія."
   }
 }

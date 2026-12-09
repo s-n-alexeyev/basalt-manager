@@ -6115,6 +6115,33 @@ def _engine_launch_command(target_dir: Path, config_path: Path | None = None) ->
     return f"{shlex.quote(str(_engine_bin_path(target_dir)))} serve --config {shlex.quote(str(cfg_path))}"
 
 
+def _replace_config_token(command: str, config_path: Path) -> str:
+    """Меняет (или добавляет) --config в строке запуска, сохраняя остальные пользовательские флаги."""
+    try:
+        argv = shlex.split(command)
+    except ValueError:
+        argv = command.split()
+    out: list[str] = []
+    replaced = False
+    i = 0
+    while i < len(argv):
+        if argv[i] == "--config" and i + 1 < len(argv):
+            out += ["--config", str(config_path)]
+            replaced = True
+            i += 2
+            continue
+        if argv[i].startswith("--config="):
+            out.append(f"--config={config_path}")
+            replaced = True
+            i += 1
+            continue
+        out.append(argv[i])
+        i += 1
+    if not replaced:
+        out += ["--config", str(config_path)]
+    return shlex.join(out)
+
+
 def _engine_unit_text(service: str, target_dir: Path, config_path: Path | None = None) -> str:
     return (
         "[Unit]\n"
@@ -9172,6 +9199,16 @@ class ServiceTrayController:
         return False
 
     def _start_backend(self) -> tuple[bool, str]:
+        candidate = self._engine_config_candidate()
+        if candidate is not None:
+            seed_err = self._ensure_engine_config_seed(candidate, self._resolved_port())
+            if seed_err:
+                self.notify(
+                    self.service,
+                    tr("The engine config file could not be created: {err}").format(err=seed_err),
+                    QSystemTrayIcon.MessageIcon.Warning,
+                )
+                return False, seed_err
         if self._engine_config_has_models() is False:
             return False, tr("the engine config has no models yet — add a model in the models manager first")
         if self.launch_mode == "command":
@@ -9995,6 +10032,72 @@ class ServiceTrayController:
             )
         return ""
 
+    def _unit_exists(self) -> bool:
+        return Path(f"/etc/systemd/system/{self.service}.service").is_file()
+
+    def _ensure_engine_config_seed(self, cfg_path: Path, port: int) -> str:
+        """Гарантирует минимальную заготовку конфига движка (порт + блок engine по железу).
+        "" при успехе или когда файл уже есть; иначе текст ошибки."""
+        try:
+            if cfg_path.exists():
+                return ""
+        except OSError:
+            pass
+        hardware: dict = {}
+        try:
+            hardware = get_hardware()
+        except Exception:
+            hardware = {}
+        has_moe = False
+        try:
+            has_moe = _has_moe_models(resolve_models_dir(self.cfg, self._sudo_noninteractive))
+        except Exception:
+            has_moe = False
+        text = _engine_seed_config_text(port, hardware, has_moe)
+        try:
+            cfg_path.parent.mkdir(parents=True, exist_ok=True)
+            cfg_path.write_text(text, encoding="utf-8")
+            return ""
+        except OSError as exc:
+            direct_err = str(exc)
+        if not self.ensure_sudo_password():
+            return direct_err
+        if self._run_sudo(["mkdir", "-p", str(cfg_path.parent)]).returncode != 0:
+            return direct_err
+        return write_text_file_privileged(cfg_path, text, self._run_sudo)
+
+    def _rebuild_engine_paths(self, prev_basalt_config: str) -> tuple[bool, bool]:
+        """Если в Настройках сменили путь конфига движка — перестраиваем под него строку запуска
+        (токен --config, чужие флаги целы) или systemd-юнит. Возвращает (путь изменился, всё удалось)."""
+        cur_raw = str(self.cfg.get("basalt_config") or "").strip()
+        if not cur_raw:
+            return False, True
+        cur = Path(os.path.expanduser(cur_raw))
+        normalized = str(cur) != cur_raw
+        if normalized:
+            self.cfg["basalt_config"] = str(cur)
+        if not prev_basalt_config or str(cur) == prev_basalt_config:
+            if normalized:
+                save_config(self.cfg)
+            return False, True
+        ok = True
+        if self.launch_mode == "command":
+            cmd = str(self.cfg.get("launch_command") or "").strip()
+            if cmd:
+                new_cmd = _replace_config_token(cmd, cur)
+                if new_cmd != cmd:
+                    self.cfg["launch_command"] = new_cmd
+                    self.notify(self.service, tr("The launch command was updated to use the new engine config file."))
+        elif self._unit_exists():
+            warn = self._rewrite_unit_config(self._engine_dir_path() or ENGINE_DEFAULT_DIR, cur)
+            if warn:
+                self.notify(self.service, warn, QSystemTrayIcon.MessageIcon.Warning)
+                ok = False
+            else:
+                self.notify(self.service, tr("The systemd unit was updated to use the new engine config file."))
+        save_config(self.cfg)
+        return True, ok
+
     def _apply_setup_settings(self, choice: dict):
         target = Path(str(choice.get("install_dir") or ENGINE_DEFAULT_DIR))
         config_path = Path(str(choice.get("config_path") or ENGINE_DEFAULT_CONFIG))
@@ -10020,25 +10123,27 @@ class ServiceTrayController:
         self.cfg["models_dir"] = str(choice.get("models_dir") or "")
         self.cfg["setup_done"] = True
         save_config(self.cfg)
+        seed_err = self._ensure_engine_config_seed(config_path, int(choice.get("port") or ENGINE_DEFAULT_PORT))
+        if seed_err:
+            self.notify(
+                self.service,
+                tr("The engine config file could not be created: {err}").format(err=seed_err),
+                QSystemTrayIcon.MessageIcon.Warning,
+            )
         self._monitor_cache = (0.0, "", "")
         if moved:
             self.notify(
                 self.service,
                 tr("The engine config was moved to {path}; the original file was left untouched.").format(path=config_path),
             )
-        if moved and launch_mode == "daemon" and Path(f"/etc/systemd/system/{self.service}.service").is_file():
+        if moved and launch_mode == "daemon" and self._unit_exists():
             warn = self._rewrite_unit_config(target, config_path)
             if warn:
                 self.notify(self.service, warn, QSystemTrayIcon.MessageIcon.Warning)
-            elif was_active and ask_question(
-                self,
-                tr("Engine Config"),
-                tr(
-                    "The systemd service was updated to use the moved engine config. Restart the engine now? "
-                    "If not, it keeps running the old config until the next restart."
-                ),
-            ):
+            elif was_active:
                 self._stop_backend()
+                self._start_backend()
+            elif self._engine_config_has_models() is True:
                 self._start_backend()
         if launch_mode == "command":
             self._offer_disable_system_service()
@@ -10307,36 +10412,6 @@ class ServiceTrayController:
         if mode in ("fresh_unit", "fresh_command"):
             self._auto_register_models()
             self.open_models_manager()
-            return
-        if self.transfer_busy():
-            self.notify(self.service, tr("Engine updated. Restart the app after the download finishes."))
-            return
-        if ask_question(self, tr("Engine Version"), tr("Engine version {version} installed. Restart the app?").format(version=tag)):
-            self._restart_application()
-
-    def _restart_application(self):
-        """Перезапуск приложения ПОСЛЕ обновления движка: новый процесс + выход без остановки бэкенда."""
-        if self._restart_pending:
-            return
-        self._restart_pending = True
-        if _is_frozen():
-            argv = [sys.executable, *sys.argv[1:]]
-        else:
-            argv = [sys.executable, os.path.realpath(__file__), *sys.argv[1:]]
-        cmd = "sleep 0.5; exec " + " ".join(shlex.quote(p) for p in argv)
-        _release_instance_lock()
-        if not QProcess.startDetached("/bin/sh", ["-c", cmd]):
-            handle = acquire_single_instance_lock()
-            global _APP_LOCK_HANDLES
-            _APP_LOCK_HANDLES = handle
-            self._restart_pending = False
-            self.notify(
-                self.service,
-                tr("Failed to restart the app: {err}").format(err="startDetached"),
-                QSystemTrayIcon.MessageIcon.Critical,
-            )
-            return
-        self.quit_app(skip_backend_stop=True)
 
     def toggle_service(self):
         svc = self.service
@@ -10415,6 +10490,8 @@ class ServiceTrayController:
         prev_mode = self.launch_mode
         prev_command = str(self.cfg.get("launch_command") or "").strip()
         prev_lang = self.cfg.get("lang", "auto")
+        prev_config = os.path.expanduser(str(self.cfg.get("basalt_config") or "").strip())
+        was_active = self.is_active()
         current_icon = self._current_tray_icon()
         dlg = SettingsDialog(self.cfg, self.t, current_icon, self)
         self.settings_window = dlg
@@ -10435,6 +10512,7 @@ class ServiceTrayController:
             if job["worker"] is not None:
                 job["worker"].set_translations(self.t)
         self._apply_update_timer()
+        paths_changed, rebuild_ok = self._rebuild_engine_paths(prev_config)
 
         new_mode = self.launch_mode
         new_command = str(self.cfg.get("launch_command") or "").strip()
@@ -10453,12 +10531,26 @@ class ServiceTrayController:
         self._apply_menu_icons_visibility()
         self.timer.setInterval(self._effective_poll_ms())
         self.refresh_status()
+        if paths_changed and rebuild_ok and was_active:
+            self._stop_backend()
+            self._start_backend()
         self._apply_settings_changes()
 
     def _apply_settings_changes(self) -> None:
-        """Настройки сохранены — применяем сразу, без перезапуска приложения: URL/API-ключ
-        пересчитываются из нового basalt_config/команды, открытое окно моделей молча
-        перезагружается (новый каталог моделей, алиасы из конфига, адрес сервера)."""
+        """Настройки сохранены — применяем сразу, без перезапуска приложения: заготовка конфига
+        движка (если файл удалили), URL/API-ключ пересчитываются из нового basalt_config/команды,
+        открытое окно моделей молча перезагружается (новый каталог, алиасы, адрес сервера)."""
+        cur_raw = str(self.cfg.get("basalt_config") or "").strip()
+        if cur_raw:
+            seed_err = self._ensure_engine_config_seed(
+                Path(os.path.expanduser(cur_raw)), self._resolved_port()
+            )
+            if seed_err:
+                self.notify(
+                    self.service,
+                    tr("The engine config file could not be created: {err}").format(err=seed_err),
+                    QSystemTrayIcon.MessageIcon.Warning,
+                )
         self._monitor_cache = (0.0, "", "")
         dlg = self.models_window
         if dlg is not None and dlg.isVisible():
@@ -10692,15 +10784,14 @@ class ServiceTrayController:
                 pass
             self._bench = None
 
-    def quit_app(self, skip_backend_stop: bool = False):
-        if not skip_backend_stop:
-            question = (
-                tr("Quitting will stop the \"{service}\" engine. Quit?").format(service=self.service)
-                if self.is_active()
-                else tr("Quit the application?")
-            )
-            if not ask_question(None, tr("Quit"), question, default_yes=True):
-                return
+    def quit_app(self):
+        question = (
+            tr("Quitting will stop the \"{service}\" engine. Quit?").format(service=self.service)
+            if self.is_active()
+            else tr("Quit the application?")
+        )
+        if not ask_question(None, tr("Quit"), question, default_yes=True):
+            return
 
         active_jobs = list(self._transfers.values())
         self._transfer_quitting = True
@@ -10725,7 +10816,7 @@ class ServiceTrayController:
                 pass
 
         svc = self.service
-        if self.is_active() and not skip_backend_stop:
+        if self.is_active():
             ok, err = self._stop_backend()
             if not ok:
                 self.notify(
@@ -10745,7 +10836,6 @@ class ServiceTrayController:
         self.app.quit()
 
 
-_APP_LOCK_HANDLES = None
 _APP_LOCK_PATH = f"/tmp/basalt-manager-{os.getuid()}.lock"
 _LEGACY_LOCK_PATH = f"/tmp/basalt-manage-{os.getuid()}.lock"
 
@@ -10773,20 +10863,6 @@ def acquire_single_instance_lock():
         lock_file.flush()
         handles.append(lock_file)
     return handles or None
-
-
-def _release_instance_lock() -> bool:
-    """Отпускает блокировку (для перезапуска: иначе новый процесс не сможет её взять)."""
-    global _APP_LOCK_HANDLES
-    if not _APP_LOCK_HANDLES:
-        return False
-    for held in _APP_LOCK_HANDLES:
-        try:
-            held.close()
-        except OSError:
-            pass
-    _APP_LOCK_HANDLES = None
-    return True
 
 
 def _running_instance_script() -> str | None:
@@ -10947,8 +11023,6 @@ def main():
     if lock_handle is None:
         _notify_other_copy_running()
         sys.exit(0)
-    global _APP_LOCK_HANDLES
-    _APP_LOCK_HANDLES = lock_handle
 
     app = QApplication(sys.argv)
     app.setQuitOnLastWindowClosed(False)

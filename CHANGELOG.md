@@ -7,12 +7,23 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [Unreleased]
 
 ### Fixed
+- **The engine config file now always exists** — the engine refuses to start without `basalt_config.json`, but the
+  first-run wizard (and deleting/moving the file) left it missing. A minimal seed — `{"version": 2, "server":
+  {"port": P}, "models": []}` plus the same hardware-tuned `engine` block the installer writes — is now created
+  automatically at the end of the wizard, after saving Settings, and before every engine start (an empty-models seed
+  fails startup with a clear «add a model first» message instead of crash-looping the engine).
+- **Changing the engine config path in Settings now rebuilds both launch paths** — the launch command's `--config`
+  token (all other user flags preserved; appended if absent) and the systemd unit's ExecStart — and silently restarts
+  a running engine to pick the new file up (Save is the consent; a stopped engine stays stopped).
 - **The app no longer crashes on startup** — the tray menu item «Engine (version)…» read the engine-install
   state before it was initialized in the controller, so the first launch of the 1.3.0 code died with
   `AttributeError: … '_engine_install_thread'`. All controller state is now initialized before the tray
   menu and timers are built, and a static test guards the initialization order.
 
 ### Changed
+- **The app never restarts itself anymore** — the «Restart the app?» offer after an engine install/update and the
+  whole self-restart machinery were removed. Updating or switching the engine version restarts only the **engine**
+  (daemon mode: the installer restarts the service; command mode: the controller restarts the live process).
 - **Model loading is now visible where it happens**: while the engine is loading/unloading a model (or our request is
   in flight), its table row gets a walking blue band animation (no percent — the engine reports none); the duplicate
   «Loading…» text label next to the buttons was removed (the transformer button already says it).
