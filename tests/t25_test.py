@@ -39,8 +39,8 @@ cfg_default_path = eng / "config" / "basalt_config.json"
 detected = {
     "install_dir": str(eng),
     "config_path": str(cfg_default_path),
+    "config_found": "",
     "models_dir": "",
-    "models_auto": str(tmp / "models"),
     "port": 9090,
     "engine_found": False,
 }
@@ -48,7 +48,7 @@ dlg = m.SetupWizardDialog({"service": "basalt", "launch_mode": "daemon"}, detect
 check(dlg.dir_edit.text() == str(eng), "wizard prefills engine dir")
 check(dlg.config_edit.text() == str(cfg_default_path), "wizard prefills config path")
 check(dlg.port_spin.value() == 9090, "wizard prefills port")
-check(dlg.models_edit.placeholderText() == str(tmp / "models"), "models placeholder = auto")
+check(dlg.models_edit.text() == str(m.DEFAULT_MODELS_DIR), "models field prefilled with the default dir")
 check(not dlg.skip_cb.isEnabled() and not dlg.skip_cb.isChecked(), "skip disabled when engine absent")
 check("download and unpack" in dlg.summary_lbl.text(), "summary: download")
 
@@ -68,12 +68,21 @@ dlg.dir_edit.setText("relative/dir")
 dlg._on_accept()
 check(dlg.choice is None and warned, "relative engine dir rejected")
 dlg.dir_edit.setText(str(eng))
+dlg.models_edit.setText("")
+dlg._on_accept()
+check(dlg.choice is None and any("models directory" in w for w in warned), "empty models field rejected — no auto fallback")
+dlg.models_edit.setText(str(tmp / "models"))
+dlg.config_edit.setText("")
+dlg._on_accept()
+check(dlg.choice is None and any("engine config file" in w for w in warned), "empty config field rejected — no auto fallback")
+dlg.config_edit.setText(str(cfg_default_path))
 check(dlg.skip_cb.isChecked(), "skip re-checked when a dir with an engine is chosen")
 dlg.skip_cb.setChecked(False)
 dlg._on_accept()
 choice = dlg.choice or {}
 check(choice.get("mode") == "fresh_unit" and choice.get("install_dir") == str(eng), "daemon choice fresh_unit")
 check(choice.get("config_path") == str(cfg_default_path) and choice.get("port") == 9090, "choice config+port")
+check(choice.get("models_dir") == str(tmp / "models"), "choice carries the explicit models dir")
 check(choice.get("skip_download") is False, "choice skip flag")
 
 dlg2 = m.SetupWizardDialog({"service": "basalt", "launch_mode": "command"}, detected)

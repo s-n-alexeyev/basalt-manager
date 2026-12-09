@@ -224,8 +224,6 @@
     "Systemd daemon service": "Демон қызметі (systemd)",
     "Direct command (no daemon)": "Іске қосу пәрмені (демонсыз)",
     "Launch command:": "Іске қосу пәрмені:",
-    "Models directory (auto if empty):": "Модельдер каталогы (бос болса — авто):",
-    "Engine config file (empty = auto):": "Қозғалтқыш конфигурация файлы (бос = авто):",
     "sudo password:": "sudo паролі:",
     "Set…": "Орнату…",
     "Forget": "Ұмыту",
@@ -383,6 +381,10 @@
     "Starting engine…": "Қозғалтқыш іске қосылуда…",
     "Found {count} model files in {dir} that are not in the engine config, and {bare} entries without hardware-tuned parameters. Add and configure them?": "{dir} құрамында қозғалтқыш конфигурациясында жоқ {count} модель файлы және осы жүйегей реттелмеген параметрлері бар {bare} жазу табылды. Қосып, реттейсіз бе?",
     "{bare} model entries in the engine config have no parameters tuned for this machine. Configure them for this hardware?": "Қозғалтқыш конфигурациясындағы {bare} модель жазуында осы жүйегей бапталған параметрлер жоқ. Осы темірқазыққа реттейсіз бе?",
-    " Configured {count} entries for this hardware.": " Осы жабдыққа {count} жазу бапталды."
+    " Configured {count} entries for this hardware.": " Осы жабдыққа {count} жазу бапталды.",
+    "Engine config file:": "Қозғалтқыш конфигурация файлы:",
+    "Models directory:": "Модельдер каталогы:",
+    "Enter the engine config file.": "Қозғалтқыш конфигурация файлын көрсетіңіз.",
+    "Enter the models directory.": "Модельдер каталогын көрсетіңіз."
   }
 }

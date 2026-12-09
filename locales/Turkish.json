@@ -224,8 +224,6 @@
     "Systemd daemon service": "Daemon hizmeti (systemd)",
     "Direct command (no daemon)": "Doğrudan komut (daemon olmadan)",
     "Launch command:": "Başlatma komutu:",
-    "Models directory (auto if empty):": "Model dizini (boşsa otomatik):",
-    "Engine config file (empty = auto):": "Motor yapılandırma dosyası (boş = otomatik):",
     "sudo password:": "sudo parolası:",
     "Set…": "Ayarla…",
     "Forget": "Unut",
@@ -383,6 +381,10 @@
     "Starting engine…": "Motor başlatılıyor…",
     "Found {count} model files in {dir} that are not in the engine config, and {bare} entries without hardware-tuned parameters. Add and configure them?": "{dir} konumunda motor yapılandırmasında olmayan {count} model dosyası ve bu makineye göre ayarlanmamış parametreleri olan {bare} girdi bulundu. Eklensin ve yapılandırılsın mı?",
     "{bare} model entries in the engine config have no parameters tuned for this machine. Configure them for this hardware?": "Motor yapılandırmasındaki {bare} model girdisinde bu makineye göre ayarlanmış parametre yok. Bu donanım için yapılandırılsın mı?",
-    " Configured {count} entries for this hardware.": " Bu donanım için {count} girdi yapılandırıldı."
+    " Configured {count} entries for this hardware.": " Bu donanım için {count} girdi yapılandırıldı.",
+    "Engine config file:": "Motor yapılandırma dosyası:",
+    "Models directory:": "Modeller dizini:",
+    "Enter the engine config file.": "Motor yapılandırma dosyasını girin.",
+    "Enter the models directory.": "Modeller dizinini girin."
   }
 }

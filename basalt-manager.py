@@ -5554,28 +5554,31 @@ class SettingsDialog(QDialog):
         self._tr_texts.append((self.autostart_cb, "Load the engine on app start"))
         add_row("", self.autostart_cb)
 
-        self.models_dir_edit = QLineEdit(str(cfg.get("models_dir") or ""), self)
-        detected_dir = resolve_models_dir(cfg, None)
-        self.models_dir_edit.setPlaceholderText(str(detected_dir))
+        models_val = str(cfg.get("models_dir") or "").strip()
+        if not models_val:
+            detected_dir = resolve_models_dir(cfg, None)
+            models_val = str(detected_dir) if detected_dir is not None else str(DEFAULT_MODELS_DIR)
+        self.models_dir_edit = QLineEdit(models_val, self)
         models_row = QHBoxLayout()
         models_row.addWidget(self.models_dir_edit)
         models_browse_btn = QPushButton("…", self)
         models_browse_btn.setFixedWidth(34)
         models_browse_btn.clicked.connect(self._browse_models_dir)
         models_row.addWidget(models_browse_btn)
-        add_row("Models directory (auto if empty):", models_row)
+        add_row("Models directory:", models_row)
 
-        self.basalt_config_edit = QLineEdit(str(cfg.get("basalt_config") or ""), self)
-        detected = resolve_basalt_config_path(cfg, None)
-        self._basalt_ph_en = None if detected is not None else "Engine config file was not found"
-        self.basalt_config_edit.setPlaceholderText(str(detected) if detected is not None else tr(self._basalt_ph_en))
+        basalt_cfg_val = str(cfg.get("basalt_config") or "").strip()
+        if not basalt_cfg_val:
+            detected = resolve_basalt_config_path(cfg, None)
+            basalt_cfg_val = str(detected) if detected is not None else str(ENGINE_DEFAULT_CONFIG)
+        self.basalt_config_edit = QLineEdit(basalt_cfg_val, self)
         config_row = QHBoxLayout()
         config_row.addWidget(self.basalt_config_edit)
         browse_btn = QPushButton("…", self)
         browse_btn.setFixedWidth(34)
         browse_btn.clicked.connect(self._browse_basalt_config)
         config_row.addWidget(browse_btn)
-        add_row("Engine config file (empty = auto):", config_row)
+        add_row("Engine config file:", config_row)
 
         self.poll_spin = QSpinBox(self)
         self.poll_spin.setRange(500, 60000)
@@ -5758,13 +5761,13 @@ class SettingsDialog(QDialog):
 
     def _browse_models_dir(self):
         start = self.models_dir_edit.text().strip() or str(resolve_models_dir(self.cfg, None) or "")
-        chosen = QFileDialog.getExistingDirectory(self, tr("Models directory (auto if empty):"), start)
+        chosen = QFileDialog.getExistingDirectory(self, tr("Models directory:"), start)
         if chosen:
             self.models_dir_edit.setText(chosen)
 
     def _browse_basalt_config(self):
         start = self.basalt_config_edit.text().strip() or str(resolve_basalt_config_path(self.cfg, None) or "")
-        chosen, _selected = QFileDialog.getOpenFileName(self, tr("Engine config file (empty = auto):"), start)
+        chosen, _selected = QFileDialog.getOpenFileName(self, tr("Engine config file:"), start)
         if chosen:
             self.basalt_config_edit.setText(chosen)
 
@@ -5808,8 +5811,6 @@ class SettingsDialog(QDialog):
         self._retranslate_combo(self.update_interval_combo, self._fill_update_interval_combo)
         self._retranslate_combo(self.keep_prev_combo, self._fill_keep_prev_combo)
         self._retranslate_combo(self.lang_combo, self._fill_lang_combo)
-        if self._basalt_ph_en:
-            self.basalt_config_edit.setPlaceholderText(tr(self._basalt_ph_en))
         self._locales_placeholder()
         self._refresh_sudo_status()
 
@@ -8010,7 +8011,6 @@ class SetupWizardDialog(QDialog):
 
         self.dir_edit = QLineEdit(str(self._detected.get("install_dir") or ENGINE_DEFAULT_DIR), self)
         add_row("Engine installation directory:", browse_row(self.dir_edit, self._browse_dir))
-
         self.mode_combo = QComboBox(self)
         self.mode_combo.addItem(tr("System service (systemd)"), "daemon")
         self.mode_combo.addItem(tr("Launch command (run by the app)"), "command")
@@ -8024,26 +8024,16 @@ class SetupWizardDialog(QDialog):
         self.port_spin.setValue(int(self._detected.get("port") or ENGINE_DEFAULT_PORT))
         add_row("Engine port:", self.port_spin)
 
-        detected_cfg = str(self._detected.get("config_path") or "").strip()
-        prefill_cfg = detected_cfg
-        if detected_cfg:
-            detected_path = Path(os.path.expanduser(detected_cfg))
-            if detected_path.is_file() and os.path.realpath(str(detected_path)) != os.path.realpath(str(ENGINE_DEFAULT_CONFIG)):
-                prefill_cfg = str(ENGINE_DEFAULT_CONFIG)
-        self.config_edit = QLineEdit(prefill_cfg, self)
-        self.config_edit.setPlaceholderText(str(ENGINE_DEFAULT_CONFIG))
-        add_row("Engine config file (empty = auto):", browse_row(self.config_edit, self._browse_config))
+        self.config_edit = QLineEdit(str(self._detected.get("config_path") or ENGINE_DEFAULT_CONFIG), self)
+        add_row("Engine config file:", browse_row(self.config_edit, self._browse_config))
 
         self.move_cb = QCheckBox(tr("Move the engine config to {path}").format(path=ENGINE_DEFAULT_CONFIG), self)
         self.move_cb.setChecked(True)
         self.move_cb.setVisible(False)
         add_row("", self.move_cb)
 
-        self._models_auto = str(self._detected.get("models_auto") or "")
-        self.models_edit = QLineEdit(str(self._detected.get("models_dir") or ""), self)
-        if self._models_auto:
-            self.models_edit.setPlaceholderText(self._models_auto)
-        add_row("Models directory (auto if empty):", browse_row(self.models_edit, self._browse_models))
+        self.models_edit = QLineEdit(str(self._detected.get("models_dir") or DEFAULT_MODELS_DIR), self)
+        add_row("Models directory:", browse_row(self.models_edit, self._browse_models))
 
         self.skip_cb = QCheckBox(
             tr("The engine is already installed here — skip the download, only save these settings"), self
@@ -8081,27 +8071,27 @@ class SetupWizardDialog(QDialog):
     def _service_name(self) -> str:
         return str(self._cfg.get("service") or DEFAULT_SERVICE)
 
-    def _target_dir(self) -> Path:
+    def _target_dir(self) -> Path | None:
         raw = str(self.dir_edit.text() or "").strip()
-        return Path(os.path.expanduser(raw)) if raw else ENGINE_DEFAULT_DIR
+        return Path(os.path.expanduser(raw)) if raw else None
 
     def _models_dir_field(self) -> Path | None:
         raw = str(self.models_edit.text() or "").strip()
         return Path(os.path.expanduser(raw)) if raw else None
 
-    def _config_file(self) -> Path:
+    def _config_file(self) -> Path | None:
         raw = str(self.config_edit.text() or "").strip()
-        return Path(os.path.expanduser(raw)) if raw else ENGINE_DEFAULT_CONFIG
+        return Path(os.path.expanduser(raw)) if raw else None
 
     def _config_source(self) -> Path | None:
         typed = self._config_file()
-        if typed.is_file():
+        if typed is not None and typed.is_file():
             return typed
-        raw = str(self._detected.get("config_path") or "").strip()
+        raw = str(self._detected.get("config_found") or "").strip()
         if raw:
-            detected = Path(os.path.expanduser(raw))
-            if detected.is_file():
-                return detected
+            found = Path(os.path.expanduser(raw))
+            if found.is_file():
+                return found
         return None
 
     def _engine_found(self) -> bool:
@@ -8135,14 +8125,14 @@ class SetupWizardDialog(QDialog):
         target = self._target_dir()
         dest_cfg = self._config_file()
         src_cfg = self._config_source()
-        moving = src_cfg is not None and src_cfg != dest_cfg
+        moving = src_cfg is not None and dest_cfg is not None and src_cfg != dest_cfg
         self.move_cb.setVisible(moving)
-        self.move_cb.setText(tr("Move the engine config to {path}").format(path=dest_cfg))
+        self.move_cb.setText(tr("Move the engine config to {path}").format(path=dest_cfg or ENGINE_DEFAULT_CONFIG))
         lines: list[str] = []
         if skip:
-            lines.append(tr("Engine files: {dir} — already installed, nothing will be downloaded").format(dir=target))
+            lines.append(tr("Engine files: {dir} — already installed, nothing will be downloaded").format(dir=target or "—"))
         else:
-            lines.append(tr("Engine files: {dir} — download and unpack the release").format(dir=target))
+            lines.append(tr("Engine files: {dir} — download and unpack the release").format(dir=target or "—"))
         if self.mode_combo.currentData() == "daemon":
             lines.append(tr("Launch: systemd service «{service}»").format(service=self._service_name()))
         else:
@@ -8153,6 +8143,8 @@ class SetupWizardDialog(QDialog):
                     src=src_cfg, dst=dest_cfg
                 )
             )
+        elif dest_cfg is None:
+            pass
         elif dest_cfg.is_file():
             lines.append(tr("Engine config: {path} — already exists, will not be overwritten").format(path=dest_cfg))
         else:
@@ -8161,7 +8153,7 @@ class SetupWizardDialog(QDialog):
                     path=dest_cfg, port=self.port_spin.value()
                 )
             )
-        models = str(self.models_edit.text() or "").strip() or self._models_auto or str(DEFAULT_MODELS_DIR)
+        models = str(self.models_edit.text() or "").strip() or str(DEFAULT_MODELS_DIR)
         lines.append(tr("Models: {dir}").format(dir=models))
         self.summary_lbl.setText("<ul>" + "".join(f"<li>{html_mod.escape(s)}</li>" for s in lines) + "</ul>")
 
@@ -8171,13 +8163,16 @@ class SetupWizardDialog(QDialog):
             self.dir_edit.setText(chosen)
 
     def _browse_config(self) -> None:
-        chosen, _selected = QFileDialog.getOpenFileName(self, tr("Engine config file (empty = auto):"), str(self._config_file()))
+        cfg_file = self._config_file()
+        chosen, _selected = QFileDialog.getOpenFileName(
+            self, tr("Engine config file:"), str(cfg_file) if cfg_file is not None else str(Path.home())
+        )
         if chosen:
             self.config_edit.setText(chosen)
 
     def _browse_models(self) -> None:
-        start = str(self.models_edit.text() or "").strip() or self._models_auto or str(Path.home())
-        chosen = QFileDialog.getExistingDirectory(self, tr("Models directory (auto if empty):"), start)
+        start = str(self.models_edit.text() or "").strip() or str(Path.home())
+        chosen = QFileDialog.getExistingDirectory(self, tr("Models directory:"), start)
         if chosen:
             self.models_edit.setText(chosen)
 
@@ -8194,24 +8189,27 @@ class SetupWizardDialog(QDialog):
             self._warn(tr("Enter the engine installation directory."))
             return
         target = self._target_dir()
-        if not target.is_absolute():
+        if target is None or not target.is_absolute():
             self._warn(tr("The engine installation directory must be an absolute path."))
             return
         config_path = self._config_file()
+        if config_path is None:
+            self._warn(tr("Enter the engine config file."))
+            return
         if not config_path.is_absolute():
             self._warn(tr("The engine config file must be an absolute path."))
             return
         src_cfg = self._config_source()
         move = bool(self.move_cb.isChecked() and src_cfg is not None and src_cfg != config_path)
         raw_models = str(self.models_edit.text() or "").strip()
-        if raw_models:
-            expanded_models = os.path.expanduser(raw_models)
-            if not Path(expanded_models).is_absolute():
-                self._warn(tr("The models directory must be an absolute path."))
-                return
-        else:
-            expanded_models = ""
-        models_dir = expanded_models or self._models_auto or str(DEFAULT_MODELS_DIR)
+        if not raw_models:
+            self._warn(tr("Enter the models directory."))
+            return
+        expanded_models = os.path.expanduser(raw_models)
+        if not Path(expanded_models).is_absolute():
+            self._warn(tr("The models directory must be an absolute path."))
+            return
+        models_dir = expanded_models
         launch_mode = str(self.mode_combo.currentData() or "daemon")
         self.choice = {
             "install_dir": str(target),
@@ -9640,27 +9638,41 @@ class ServiceTrayController:
         return models is None or not models.is_dir()
 
     def _detect_engine_setup(self) -> dict:
+        # Мастер никогда не подставляет автодетект в поля (юнит/легаси-каталоги): только явно
+        # сохранённые настройки и канонические значения по умолчанию — все поля предзаполнены.
+        # Автодетект существующего конфига сохраняется лишь как источник для чекбокса переноса.
+        target = str(self.cfg.get("engine_dir") or "").strip() or str(ENGINE_DEFAULT_DIR)
+        config_raw = str(self.cfg.get("basalt_config") or "").strip()
+        if config_raw:
+            config_path = os.path.expanduser(config_raw)
+        else:
+            in_target = _engine_config_path(Path(target))
+            config_path = str(in_target) if in_target.is_file() else str(ENGINE_DEFAULT_CONFIG)
         try:
-            exec_path, work_dir = _resolve_engine_target(self.service, self._sudo_noninteractive)
+            detected_cfg = resolve_basalt_config_path(self.cfg, self._sudo_noninteractive)
         except Exception:
-            exec_path, work_dir = None, None
-        target = work_dir or (
-            exec_path.parent.parent
-            if exec_path and exec_path.parent.name == "bin"
-            else (exec_path.parent if exec_path else None)
-        )
-        target = target or self._engine_dir_path() or ENGINE_DEFAULT_DIR
+            detected_cfg = None
+        config_found = ""
+        if detected_cfg is not None and detected_cfg.is_file():
+            if os.path.realpath(str(detected_cfg)) != os.path.realpath(config_path):
+                config_found = str(detected_cfg)
+        models = str(self.cfg.get("models_dir") or "").strip() or str(DEFAULT_MODELS_DIR)
         try:
-            models = resolve_models_dir(self.cfg, self._sudo_noninteractive)
+            port = self._resolved_port()
         except Exception:
-            models = None
+            port = ENGINE_DEFAULT_PORT
+        try:
+            target_path = Path(target)
+            found = _engine_bin_path(target_path).is_file() or (target_path / "VERSION").is_file()
+        except OSError:
+            found = False
         return {
-            "install_dir": str(target),
-            "config_path": str(self._engine_config_candidate() or ENGINE_DEFAULT_CONFIG),
-            "models_dir": str(self.cfg.get("models_dir") or "").strip(),
-            "models_auto": str(models or ""),
-            "port": self._resolved_port(),
-            "engine_found": _engine_bin_path(target).is_file() or (target / "VERSION").is_file(),
+            "install_dir": target,
+            "config_path": config_path,
+            "config_found": config_found,
+            "models_dir": models,
+            "port": port,
+            "engine_found": found,
         }
 
     def _engine_setup_plan(self) -> dict | None:

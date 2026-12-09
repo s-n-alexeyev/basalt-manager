@@ -224,8 +224,6 @@
     "Systemd daemon service": "데몬 서비스 (systemd)",
     "Direct command (no daemon)": "직접 명령 (데몬 없음)",
     "Launch command:": "실행 명령:",
-    "Models directory (auto if empty):": "모델 디렉터리 (비워두면 자동):",
-    "Engine config file (empty = auto):": "엔진 설정 파일 (비우면 자동):",
     "sudo password:": "sudo 비밀번호:",
     "Set…": "설정…",
     "Forget": "삭제",
@@ -383,6 +381,10 @@
     "Starting engine…": "엔진 시작 중…",
     "Found {count} model files in {dir} that are not in the engine config, and {bare} entries without hardware-tuned parameters. Add and configure them?": "{dir}에 엔진 구성에 없는 모델 파일 {count}개와 이 머신용으로 조정되지 않은 매개변수가 없는 항목 {bare}개가 있습니다. 추가하고 구성하시겠습니까?",
     "{bare} model entries in the engine config have no parameters tuned for this machine. Configure them for this hardware?": "엔진 구성의 모델 항목 {bare}개에 이 머신에 맞게 조정된 매개변수가 없습니다. 이 하드웨어용으로 구성하시겠습니까?",
-    " Configured {count} entries for this hardware.": " 이 하드웨어용으로 {count}개 항목을 구성했습니다."
+    " Configured {count} entries for this hardware.": " 이 하드웨어용으로 {count}개 항목을 구성했습니다.",
+    "Engine config file:": "엔진 구성 파일:",
+    "Models directory:": "모델 디렉터리:",
+    "Enter the engine config file.": "엔진 구성 파일을 지정하세요.",
+    "Enter the models directory.": "모델 디렉터리를 지정하세요."
   }
 }
