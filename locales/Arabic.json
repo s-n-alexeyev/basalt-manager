@@ -65,7 +65,6 @@
     "Unloading…": "جارٍ إلغاء التحميل…",
     "Model action failed: {err}": "فشل إجراء النموذج: {err}",
     "The server is busy with a request; try again later": "الخادم مشغول بطلب؛ أعد المحاولة لاحقًا",
-    "Model {name} is not in the Basalt configuration": "النموذج {name} غير موجود في إعدادات Basalt",
     "The Basalt server is unreachable at {url}": "خادم Basalt غير متاح على {url}",
     "Download Model": "تنزيل المحدد",
     "Stop Download": "إيقاف التنزيل",
@@ -237,12 +236,7 @@
     "Saved to {path}": "حُفظ في {path}",
     "Cannot save {path}: {err}": "تعذّر حفظ {path}: {err}",
     "The text is not valid JSON:\n{err}\n\nSave anyway?": "النص ليس JSON صالحًا:\n{err}\n\nهل تُحفظ على أي حال؟",
-    "Missing Models…": "نماذج مفقودة…",
     "Invalid JSON in the editor — fix it first.": "صحّح أولًا JSON غير صالح في المحرر.",
-    "Models Missing from Config": "نماذج غير موجودة في التكوين",
-    "The models directory contains files that are not in the config:\n{names}\n\nAdd them to the config?": "يحتوي مجلد النماذج على ملفات غير مدرجة في التكوين:\n{names}\n\nهل تريد إضافتها إلى التكوين؟",
-    "All model files in the directory are already in the config": "جميع ملفات النماذج في المجلد موجودة بالفعل في التكوين",
-    "Added entries: {count}. Review the text and save the file.": "العناصر المضافة: {count}. راجع النص ثم احفظ الملف.",
     "Add model to engine config": "إضافة النموذج إلى إعدادات المحرك",
     "Model: {name}\nConfig: {path}\n\nAlias:": "النموذج: {name}\nالإعدادات: {path}\n\nالاسم المستعار:",
     "The model was not added to the engine config": "لم يُضف النموذج إلى إعدادات المحرك",
@@ -383,6 +377,13 @@
     "The launch command was updated to use the new engine config file.": "تم تحديث أمر التشغيل لاستخدام ملف تكوين المحرك الجديد.",
     "The systemd unit was updated to use the new engine config file.": "تم تحديث وحدة systemd لاستخدام ملف تكوين المحرك الجديد.",
     "{service}: starting engine": "{service}: جارٍ تشغيل المحرك",
-    "Model deleted, but its entry could not be removed from the engine config: {err}": "تم حذف النموذج، لكن تعذّرت إزالة مدخله من تكوين المحرك: {err}"
+    "Model deleted, but its entry could not be removed from the engine config: {err}": "تم حذف النموذج، لكن تعذّرت إزالة مدخله من تكوين المحرك: {err}",
+    "Model {name} is not in the engine configuration. Add it there and load?": "النموذج {name} غير موجود في تكوين المحرك. هل تتم إضافته وتحميله؟",
+    "Could not add the model to the engine config: {err}": "تعذّرت إضافة النموذج إلى تكوين المحرك: {err}",
+    "Check Models": "فحص النماذج",
+    "The config already matches the models directory.": "التكوين يطابق بالفعل مجلد النماذج.",
+    "Found {missing} model file(s) not in the config and {stale} config entries whose files no longer exist. Apply the changes in the editor?": "تم العثور على {missing} ملف نماذج خارج التكوين و{stale} مدخل تكوين لم تعد ملفاته موجودة. هل تُطبَّق التغييرات في المحرّر؟",
+    "Added {added} and removed {removed} entries. Review the text and save the file.": "أُضيفت {added} مدخلات وحُذفت {removed}. راجِع النص واحفظ الملف.",
+    "Invalid JSON at line {line}, column {col}: {reason}": "JSON غير صالح في السطر {line}، العمود {col}: {reason}"
   }
 }

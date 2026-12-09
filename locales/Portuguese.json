@@ -65,7 +65,6 @@
     "Unloading…": "Descarregando…",
     "Model action failed: {err}": "Falha na ação do modelo: {err}",
     "The server is busy with a request; try again later": "O servidor está ocupado com uma solicitação; tente novamente mais tarde",
-    "Model {name} is not in the Basalt configuration": "O modelo {name} não está na configuração do Basalt",
     "The Basalt server is unreachable at {url}": "O servidor Basalt não está acessível em {url}",
     "Download Model": "Baixar selecionado",
     "Stop Download": "Parar download",
@@ -237,12 +236,7 @@
     "Saved to {path}": "Guardado em {path}",
     "Cannot save {path}: {err}": "Não foi possível guardar {path}: {err}",
     "The text is not valid JSON:\n{err}\n\nSave anyway?": "O texto não é JSON válido:\n{err}\n\nGuardar mesmo assim?",
-    "Missing Models…": "Modelos ausentes…",
     "Invalid JSON in the editor — fix it first.": "Corrija primeiro o JSON inválido no editor.",
-    "Models Missing from Config": "Modelos ausentes na configuração",
-    "The models directory contains files that are not in the config:\n{names}\n\nAdd them to the config?": "O diretório de modelos contém arquivos que não estão na configuração:\n{names}\n\nAdicioná-los à configuração?",
-    "All model files in the directory are already in the config": "Todos os arquivos de modelos do diretório já estão na configuração",
-    "Added entries: {count}. Review the text and save the file.": "Entradas adicionadas: {count}. Revise o texto e salve o arquivo.",
     "Add model to engine config": "Adicionar o modelo à configuração do motor",
     "Model: {name}\nConfig: {path}\n\nAlias:": "Modelo: {name}\nConfig: {path}\n\nAlias:",
     "The model was not added to the engine config": "O modelo não foi adicionado à configuração do motor",
@@ -383,6 +377,13 @@
     "The launch command was updated to use the new engine config file.": "O comando de inicialização foi atualizado para usar o novo arquivo de configuração do mecanismo.",
     "The systemd unit was updated to use the new engine config file.": "A unidade systemd foi atualizada para usar o novo arquivo de configuração do mecanismo.",
     "{service}: starting engine": "{service}: iniciando o mecanismo",
-    "Model deleted, but its entry could not be removed from the engine config: {err}": "Modelo excluído, mas sua entrada não pôde ser removida da configuração do mecanismo: {err}"
+    "Model deleted, but its entry could not be removed from the engine config: {err}": "Modelo excluído, mas sua entrada não pôde ser removida da configuração do mecanismo: {err}",
+    "Model {name} is not in the engine configuration. Add it there and load?": "O modelo {name} não está na configuração do mecanismo. Adicioná-lo lá e carregá-lo?",
+    "Could not add the model to the engine config: {err}": "Não foi possível adicionar o modelo à configuração do mecanismo: {err}",
+    "Check Models": "Verificar modelos",
+    "The config already matches the models directory.": "A configuração já corresponde ao diretório de modelos.",
+    "Found {missing} model file(s) not in the config and {stale} config entries whose files no longer exist. Apply the changes in the editor?": "Encontrados {missing} arquivo(s) de modelo fora da configuração e {stale} entrada(s) de configuração cujos arquivos não existem mais. Aplicar as alterações no editor?",
+    "Added {added} and removed {removed} entries. Review the text and save the file.": "Adicionadas {added} entradas e removidas {removed}. Revise o texto e salve o arquivo.",
+    "Invalid JSON at line {line}, column {col}: {reason}": "JSON inválido na linha {line}, coluna {col}: {reason}"
   }
 }

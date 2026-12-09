@@ -65,7 +65,6 @@
     "Unloading…": "Выгрузка…",
     "Model action failed: {err}": "Не удалось выполнить действие с моделью: {err}",
     "The server is busy with a request; try again later": "Сервер занят запросом; повторите попытку позже",
-    "Model {name} is not in the Basalt configuration": "Модели {name} нет в конфигурации Basalt",
     "The Basalt server is unreachable at {url}": "Сервер Basalt недоступен по адресу {url}",
     "Download Model": "Скачать выбранную",
     "Stop Download": "Остановить загрузку",
@@ -237,12 +236,7 @@
     "Saved to {path}": "Сохранено в {path}",
     "Cannot save {path}: {err}": "Не удалось сохранить {path}: {err}",
     "The text is not valid JSON:\n{err}\n\nSave anyway?": "Текст не является корректным JSON:\n{err}\n\nСохранить всё равно?",
-    "Missing Models…": "Недостающие модели…",
     "Invalid JSON in the editor — fix it first.": "Сначала исправьте некорректный JSON в редакторе.",
-    "Models Missing from Config": "Модели, отсутствующие в конфиге",
-    "The models directory contains files that are not in the config:\n{names}\n\nAdd them to the config?": "В каталоге моделей есть файлы, которых нет в конфиге:\n{names}\n\nДобавить их в конфиг?",
-    "All model files in the directory are already in the config": "Все модели из каталога уже есть в конфиге",
-    "Added entries: {count}. Review the text and save the file.": "Добавлено записей: {count}. Проверьте текст и сохраните файл.",
     "Add model to engine config": "Добавить модель в конфиг движка",
     "Model: {name}\nConfig: {path}\n\nAlias:": "Модель: {name}\nКонфиг: {path}\n\nAlias:",
     "The model was not added to the engine config": "Модель не добавлена в конфиг движка",
@@ -383,6 +377,13 @@
     "The launch command was updated to use the new engine config file.": "Строка запуска обновлена под новый файл конфигурации движка.",
     "The systemd unit was updated to use the new engine config file.": "Systemd-юнит обновлён под новый файл конфигурации движка.",
     "{service}: starting engine": "{service}: запускаем движок",
-    "Model deleted, but its entry could not be removed from the engine config: {err}": "Модель удалена, но запись о ней не удалось убрать из конфигурации движка: {err}"
+    "Model deleted, but its entry could not be removed from the engine config: {err}": "Модель удалена, но запись о ней не удалось убрать из конфигурации движка: {err}",
+    "Model {name} is not in the engine configuration. Add it there and load?": "Модели {name} нет в конфигурации движка. Добавить её туда и загрузить?",
+    "Could not add the model to the engine config: {err}": "Не удалось добавить модель в конфиг движка: {err}",
+    "Check Models": "Проверка моделей",
+    "The config already matches the models directory.": "Конфигурация уже соответствует каталогу моделей.",
+    "Found {missing} model file(s) not in the config and {stale} config entries whose files no longer exist. Apply the changes in the editor?": "Найдено: файлов моделей вне конфигурации — {missing}, записей конфигурации без файлов — {stale}. Применить изменения в редакторе?",
+    "Added {added} and removed {removed} entries. Review the text and save the file.": "Добавлено {added}, убрано {removed} записей. Проверьте текст и сохраните файл.",
+    "Invalid JSON at line {line}, column {col}: {reason}": "Некорректный JSON: строка {line}, столбец {col}: {reason}"
   }
 }

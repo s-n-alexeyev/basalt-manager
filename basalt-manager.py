@@ -57,6 +57,7 @@ from PyQt6.QtGui import (
     QPen,
     QPixmap,
     QShortcut,
+    QSyntaxHighlighter,
     QTextCursor,
     QTextDocument,
 )
@@ -2796,6 +2797,38 @@ class MonitorWindow(Retranslatable, QDialog):
         super().closeEvent(event)
 
 
+_JSON_TOKEN_RE = re.compile(r'"(?:\\.|[^"\\])*"|[^\s{}\[\],:]+|[{}\[\],:]')
+_JSON_NUM_RE = re.compile(r"-?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?")
+
+
+class _JsonHighlighter(QSyntaxHighlighter):
+    """Подсветка JSON без внешних зависимостей: ключи, строки, числа, literals, пунктуация."""
+
+    _DARK = {"key": "#9cdcfe", "str": "#ce9178", "num": "#b5cea8", "lit": "#569cd6", "punc": "#8b8b8b"}
+    _LIGHT = {"key": "#0451a5", "str": "#a31515", "num": "#098658", "lit": "#0000ff", "punc": "#7f7f7f"}
+
+    def __init__(self, doc, dark: bool):
+        super().__init__(doc)
+        self._c = {key: QColor(value) for key, value in (self._DARK if dark else self._LIGHT).items()}
+
+    def highlightBlock(self, text: str):
+        for m in _JSON_TOKEN_RE.finditer(text):
+            tok = m.group(0)
+            if tok.startswith('"'):
+                tail = text[m.end():]
+                lead = len(tail) - len(tail.lstrip())
+                color = self._c["key"] if tail[lead:lead + 1] == ":" else self._c["str"]
+            elif tok in ("true", "false", "null"):
+                color = self._c["lit"]
+            elif _JSON_NUM_RE.fullmatch(tok):
+                color = self._c["num"]
+            elif len(tok) == 1 and tok in "{}[],:":
+                color = self._c["punc"]
+            else:
+                continue
+            self.setFormat(m.start(), len(tok), color)
+
+
 class EngineConfigDialog(QDialog):
     """Просмотр и правка файла конфигурации движка; запись идёт через sudo, если файл принадлежит root."""
 
@@ -2832,6 +2865,17 @@ class EngineConfigDialog(QDialog):
         self.editor.setPlainText(text)
         layout.addWidget(self.editor)
 
+        self.highlighter = _JsonHighlighter(self.editor.document(), _is_dark_widget(self))
+        self.json_status_lbl = QLabel("", self)
+        self.json_status_lbl.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.json_status_lbl.setVisible(False)
+        layout.addWidget(self.json_status_lbl)
+        self._json_timer = QTimer(self)
+        self._json_timer.setSingleShot(True)
+        self._json_timer.setInterval(350)
+        self._json_timer.timeout.connect(self._validate_json)
+        self.editor.textChanged.connect(lambda: self._json_timer.start())
+
         btns = QHBoxLayout()
         btns.addStretch()
         self.save_btn = QPushButton(theme_icon(["document-save", "dialog-ok-apply"], "💾"), tr("Save"), self)
@@ -2842,12 +2886,13 @@ class EngineConfigDialog(QDialog):
         btns.addWidget(close_btn)
         layout.addLayout(btns)
 
-        self.missing_btn = QPushButton(theme_icon(["system-search", "edit-find"], "🔍"), tr("Missing Models…"), self)
-        self.missing_btn.clicked.connect(self._on_missing_clicked)
+        self.missing_btn = QPushButton(theme_icon(["system-search", "edit-find"], "🔍"), tr("Check Models"), self)
+        self.missing_btn.clicked.connect(lambda: self._check_models(True))
         self.missing_btn.setVisible(self.models_dir is not None and self.models_dir.is_dir())
         btns.insertWidget(0, self.missing_btn)
+        QTimer.singleShot(0, self._validate_json)
         if not self.missing_btn.isHidden():
-            QTimer.singleShot(0, self._check_missing_on_open)
+            QTimer.singleShot(0, lambda: self._check_models(False))
 
     def _config_model_info(self):
         """(уже внесённые пути/имена, алиасы, записи) из текста редактора; None, если JSON не читается."""
@@ -2885,38 +2930,91 @@ class EngineConfigDialog(QDialog):
             if os.path.realpath(str(f)) not in listed and f.name not in listed
         ]
 
-    def _on_missing_clicked(self):
+    def _validate_json(self):
+        if self.path.suffix.lower() != ".json":
+            self.json_status_lbl.setVisible(False)
+            return
+        try:
+            json.loads(self.editor.toPlainText())
+        except ValueError as exc:
+            reason = str(getattr(exc, "msg", "") or "").strip() or str(exc)
+            text = tr("Invalid JSON at line {line}, column {col}: {reason}").format(
+                line=getattr(exc, "lineno", 0), col=getattr(exc, "colno", 0), reason=reason
+            )
+            color = "#f28b82" if _is_dark_widget(self) else "#b3261e"
+            self.json_status_lbl.setText(f'<span style="color:{color};">{html_mod.escape(text)}</span>')
+            self.json_status_lbl.setVisible(True)
+            return
+        self.json_status_lbl.setVisible(False)
+
+    def _stale_config_entries(self, models_list: list) -> list:
+        """Записи конфига, чьи файлы больше не существуют (только абсолютные пути — относительные
+        разрешаются от CWD движка, удалять их по isfile() было бы ошибкой)."""
+        stale: list = []
+        for item in models_list:
+            value = ""
+            if isinstance(item, dict):
+                value = str(item.get("model") or "").strip()
+            elif isinstance(item, str):
+                value = item.strip()
+            if not value:
+                continue
+            cand = Path(os.path.expanduser(value))
+            if cand.is_absolute() and not cand.is_file():
+                stale.append(item)
+        return stale
+
+    def _check_models(self, interactive: bool):
+        """Двусторонняя сверка редактора с каталогом моделей: недостающие файлы будут добавлены,
+        осевшие записи (файлов уже нет) — убраны. Правки только в редакторе, на диск — через «Save»."""
+        if self.models_dir is None or not self.models_dir.is_dir():
+            return
         if self._config_model_info() is None:
-            QMessageBox.warning(self, tr("Error"), tr("Invalid JSON in the editor — fix it first."))
+            if interactive:
+                QMessageBox.warning(self, tr("Error"), tr("Invalid JSON in the editor — fix it first."))
             return
-        missing = self._missing_model_files()
-        if not missing:
-            QMessageBox.information(self, tr("Models Missing from Config"), tr("All model files in the directory are already in the config"))
-            return
-        self._add_missing_models(missing)
-
-    def _check_missing_on_open(self):
-        missing = self._missing_model_files()
-        if not missing:
-            return
-        if ask_question(
-            self,
-            tr("Models Missing from Config"),
-            tr("The models directory contains files that are not in the config:\n{names}\n\nAdd them to the config?").format(names="\n".join(f.name for f in missing)),
-        ):
-            self._add_missing_models(missing)
-
-    def _add_missing_models(self, missing: list[Path]):
-        info = self._config_model_info()
-        if info is None:
-            QMessageBox.warning(self, tr("Error"), tr("Invalid JSON in the editor — fix it first."))
-            return
-        names, aliases, entries = info
         data = json.loads(self.editor.toPlainText())
-        models_list = data.get("models")
+        models_list = data.get("models") if isinstance(data, dict) else None
         if not isinstance(models_list, list):
             models_list = []
             data["models"] = models_list
+        missing = self._missing_model_files()
+        stale = self._stale_config_entries(models_list)
+        if not missing and not stale:
+            if interactive:
+                QMessageBox.information(self, tr("Check Models"), tr("The config already matches the models directory."))
+            return
+        if not ask_question(
+            self,
+            tr("Check Models"),
+            tr(
+                "Found {missing} model file(s) not in the config and {stale} config entries whose files no longer exist. Apply the changes in the editor?"
+            ).format(missing=len(missing), stale=len(stale)),
+        ):
+            return
+        added, removed = self._apply_models_check(data, missing, stale)
+        QMessageBox.information(
+            self,
+            tr("Check Models"),
+            tr("Added {added} and removed {removed} entries. Review the text and save the file.").format(added=added, removed=removed),
+        )
+
+    def _apply_models_check(self, data: dict, missing: list[Path], stale: list) -> tuple[int, int]:
+        models_list = data.get("models")
+        if not isinstance(models_list, list):
+            models_list = []
+        removed = 0
+        if stale:
+            stale_ids = {id(item) for item in stale}
+            kept = [item for item in models_list if id(item) not in stale_ids]
+            removed = len(models_list) - len(kept)
+            models_list = kept
+            data["models"] = kept
+        info = self._config_model_info()
+        if info is not None:
+            _names, aliases, entries = info
+        else:
+            aliases, entries = [], []
         added = 0
         for f in missing:
             alias = suggest_model_alias(f, aliases)
@@ -2935,11 +3033,9 @@ class EngineConfigDialog(QDialog):
             models_list.append(entry)
             entries.append(entry)
             aliases.append(alias)
-            names.add(os.path.realpath(str(f)))
-            names.add(f.name)
             added += 1
         self.editor.setPlainText(json.dumps(data, ensure_ascii=False, indent=2) + "\n")
-        QMessageBox.information(self, tr("Models Missing from Config"), tr("Added entries: {count}. Review the text and save the file.").format(count=added))
+        return added, removed
 
     def _save(self):
         text = self.editor.toPlainText()
@@ -4911,6 +5007,18 @@ class ModelsManagerDialog(Retranslatable, QDialog):
         if row is None or not row.get("installed") or self._action_pending:
             return
         self._restart_used = False
+        if action == "load":
+            name = str(row.get("name") or "")
+            if name and name not in self._model_ids:
+                try:
+                    self._model_ids = self.controller.basalt_model_ids()
+                except Exception:
+                    pass
+                if name not in self._model_ids:
+                    if not self._offer_add_model_to_config(row):
+                        return
+                    self._restart_engine_and_retry(action, row)
+                    return
         if not self._server_url:
             url, key = self.controller._cached_monitor_access()
             if url:
@@ -4956,6 +5064,37 @@ class ModelsManagerDialog(Retranslatable, QDialog):
         self._apply_model_action_state()
         self.controller._stop_backend()
         self.controller._start_backend()
+
+    def _offer_add_model_to_config(self, row: dict) -> bool:
+        """Модели нет в конфиге движка (движок читает конфиг только на старте, такой модели он не
+        знает) — предлагаем добавить её тем же конвейером, что и после скачивания: Blackwell-гард,
+        подтверждение алиаса, форма параметров. True — запись внесена, можно перезапускать движок."""
+        name = str(row.get("name") or "")
+        path_raw = str(row.get("path") or "")
+        if not name or not path_raw:
+            return False
+        if not ask_question(
+            self,
+            tr("Load into Engine"),
+            tr("Model {name} is not in the engine configuration. Add it there and load?").format(name=name),
+        ):
+            return False
+        try:
+            cfg_path = self.controller._register_downloaded_model(Path(path_raw), self.models_dir)
+        except Exception as exc:
+            QMessageBox.warning(
+                self,
+                tr("Models Manager"),
+                tr("Could not add the model to the engine config: {err}").format(err=str(exc)),
+            )
+            return False
+        if not cfg_path:
+            return False
+        try:
+            self._model_ids = self.controller.basalt_model_ids()
+        except Exception:
+            pass
+        return True
 
     def _on_server_online(self):
         if not self._retry_after_start:
@@ -5030,15 +5169,23 @@ class ModelsManagerDialog(Retranslatable, QDialog):
                     tr("Model action failed: {err}").format(err=result or "unknown status"),
                 )
         elif status == 404:
-            if action == "load" and not self._restart_used and name in self._model_ids:
+            if action == "load" and not self._restart_used:
                 row = self._row_by_name(name)
                 if row is not None and row.get("installed"):
-                    self._restart_engine_and_retry(action, row)
+                    try:
+                        self._model_ids = self.controller.basalt_model_ids()
+                    except Exception:
+                        pass
+                    if name in self._model_ids:
+                        self._restart_engine_and_retry(action, row)
+                    else:
+                        if self._offer_add_model_to_config(row):
+                            self._restart_engine_and_retry(action, row)
                     return
             QMessageBox.warning(
                 self,
                 tr("Models Manager"),
-                tr("Model {name} is not in the Basalt configuration").format(name=name),
+                tr("Model action failed: {err}").format(err=self._response_error(raw, status)),
             )
         elif status == 409:
             QMessageBox.warning(self, tr("Models Manager"), tr("The server is busy with a request; try again later"))
