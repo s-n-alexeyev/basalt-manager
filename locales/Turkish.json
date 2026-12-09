@@ -395,6 +395,12 @@
     "Unloading model: {name}": "Model kaldırılıyor: {name}",
     "Google Translate": "Google Çevirisi",
     "Loaded engine model": "Yüklenen motor modeli",
-    "Translation method for key descriptions on hover; the model option needs a model loaded in the engine": "Anahtar açıklamalarının imleç üzerine gelindiğinde çevirisi; model seçeneği motorda yüklenmiş bir model gerektirir"
+    "Translation method for key descriptions on hover; the model option needs a model loaded in the engine": "Anahtar açıklamalarının imleç üzerine gelindiğinde çevirisi; model seçeneği motorda yüklenmiş bir model gerektirir",
+    "Model context: {n} tokens": "Model bağlamı: {n} jeton",
+    "Allowed kv values for this model: {values}": "Bu model için izin verilen kv değerleri: {values}",
+    "Vision is supported by this model's architecture.": "Bu mimari vision destekler.",
+    "Vision is not supported by this model's architecture.": "Bu mimari vision desteklemez.",
+    "Peer GPU mode is supported by this model's architecture.": "Bu mimari peer GPU modunu destekler.",
+    "Peer GPU mode is not supported by this model's architecture.": "Bu mimari peer GPU modunu desteklemez."
   }
 }

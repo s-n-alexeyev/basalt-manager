@@ -395,6 +395,12 @@
     "Unloading model: {name}": "Wyładowywanie modelu: {name}",
     "Google Translate": "Tłumaczenie Google",
     "Loaded engine model": "Załadowany model silnika",
-    "Translation method for key descriptions on hover; the model option needs a model loaded in the engine": "Metoda tłumaczenia opisów kluczy po najechaniu; opcja modelu wymaga załadowanego w silniku modelu"
+    "Translation method for key descriptions on hover; the model option needs a model loaded in the engine": "Metoda tłumaczenia opisów kluczy po najechaniu; opcja modelu wymaga załadowanego w silniku modelu",
+    "Model context: {n} tokens": "Kontekst modelu: {n} tokenów",
+    "Allowed kv values for this model: {values}": "Dozwolone wartości kv dla tego modelu: {values}",
+    "Vision is supported by this model's architecture.": "Ta architektura obsługuje wizję.",
+    "Vision is not supported by this model's architecture.": "Ta architektura nie obsługuje wizji.",
+    "Peer GPU mode is supported by this model's architecture.": "Ta architektura obsługuje tryb GPU peer.",
+    "Peer GPU mode is not supported by this model's architecture.": "Ta architektura nie obsługuje trybu GPU peer."
   }
 }

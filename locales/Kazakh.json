@@ -395,6 +395,12 @@
     "Unloading model: {name}": "Модель босатылуда: {name}",
     "Google Translate": "Google аудармасы",
     "Loaded engine model": "Жүктелген двигател моделі",
-    "Translation method for key descriptions on hover; the model option needs a model loaded in the engine": "Кілт сипаттамаларын курсор келгенде аудару тәсілі; модель опциясы двигателде жүктелген моделді қажет етеді"
+    "Translation method for key descriptions on hover; the model option needs a model loaded in the engine": "Кілт сипаттамаларын курсор келгенде аудару тәсілі; модель опциясы двигателде жүктелген моделді қажет етеді",
+    "Model context: {n} tokens": "Модель контексті: {n} токен",
+    "Allowed kv values for this model: {values}": "Бұл модельге рұқсат етілген kv мәндері: {values}",
+    "Vision is supported by this model's architecture.": "Бұл архитектура vision қолдайды.",
+    "Vision is not supported by this model's architecture.": "Бұл архитектура vision қолдамайды.",
+    "Peer GPU mode is supported by this model's architecture.": "Бұл архитектура peer GPU режимін қолдайды.",
+    "Peer GPU mode is not supported by this model's architecture.": "Бұл архитектура peer GPU режимін қолдамайды."
   }
 }

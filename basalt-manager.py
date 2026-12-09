@@ -3194,6 +3194,109 @@ def fetch_engine_translation(nam, url: str, api_key: str, model_id: str, text: s
     return reply
 
 
+_CONFIG_KEY_HELP: dict[str, str] = {
+    "alias": "Model name the engine serves under in the API (the \"model\" field of chat requests).",
+    "model": "Path to the model pack file on disk.",
+    "max-context": "Maximum context length in tokens for this model. Engine default: 8192. The engine refuses "
+                   "values the model does not support; every model has its own maximum context.",
+    "kv": "KV cache quantization type (key-value attention cache). A wrong value for the architecture "
+          "stops the engine start.",
+    "vision": "Vision input mode; \"dynamic\" enables the vision encoder only for requests with images.",
+    "gpu": "Comma-separated GPU indices the model may use, e.g. \"0\" or \"0,1\".",
+    "gpu-mode": "How the listed GPUs cooperate: \"peer\" enables direct P2P access between them.",
+    "vram-reserve-mib": "VRAM reserved for the engine's overhead, in MiB.",
+    "ram-reserve-mib": "System RAM reserved for the engine's overhead, in MiB.",
+    "prompt-cache": "Number of prompt prefixes kept in cache.",
+    "resident-experts": "Keep MoE expert weights resident in memory instead of streaming them from disk.",
+    "resident-budget-gib": "RAM budget for resident MoE experts, in GiB.",
+}
+
+_PACK_FACTS_CACHE: dict[str, tuple[float, dict]] = {}
+
+_EDITOR_VALUE_TOKEN_RE = re.compile(r'"(?:[^"\\]|\\.)*"|-?\d+(?:\.\d+)?')
+_EDITOR_KEY_RE = re.compile(r'"([A-Za-z0-9_-]+)"\s*:\s*')
+
+
+def _editor_hover_token(line: str, col: int) -> tuple[str, str] | None:
+    """(ключ, значение), если курсор на значении под ключом; None, если на ключе/ключе нет."""
+    key = None
+    for m in _EDITOR_KEY_RE.finditer(line):
+        if m.end() <= col:
+            key = m.group(1)
+        else:
+            break
+    if key is None:
+        return None
+    for m in _EDITOR_VALUE_TOKEN_RE.finditer(line):
+        if m.start() <= col < m.end():
+            if line[m.end():m.end() + 1] == ":":
+                return None
+            tok = m.group(0)
+            return key, (tok[1:-1] if tok.startswith('"') else tok)
+    return None
+
+
+def _editor_entry_model(lines: list, block_no: int) -> str:
+    """Путь из \"model\" ближайшей записи модели выше строки block_no (вверх до границы записи)."""
+    for i in range(min(block_no, len(lines) - 1), -1, -1):
+        s = lines[i].strip()
+        if not s:
+            continue
+        if s[0] in "{}[]":
+            break
+        m = re.search(r'"model"\s*:\s*"((?:[^"\\]|\\.)*)"', lines[i])
+        if m:
+            try:
+                return json.loads('"' + m.group(1) + '"')
+            except ValueError:
+                return m.group(1)
+    return ""
+
+
+def config_value_facts(key: str, facts: dict | None) -> list:
+    """Факты про модель для пузырька значения: её контекст, допустимые kv для её arch,
+    поддержка vision и peer-режима карт этой архитектурой."""
+    out: list = []
+    facts = facts or {}
+    arch = str(facts.get("arch") or "")
+    if key == "max-context" and int(facts.get("context") or 0):
+        out.append(tr("Model context: {n} tokens").format(n=int(facts["context"])))
+    if key == "kv" and arch in ARCH_KV:
+        out.append(tr("Allowed kv values for this model: {values}").format(
+            values=", ".join(ARCH_KV[arch]["allowed"])))
+    if key == "vision" and arch:
+        out.append(tr("Vision is supported by this model's architecture.") if ARCH_VISION.get(arch)
+                   else tr("Vision is not supported by this model's architecture."))
+    if key in ("gpu", "gpu-mode") and arch:
+        out.append(tr("Peer GPU mode is supported by this model's architecture.") if ARCH_PEER.get(arch)
+                   else tr("Peer GPU mode is not supported by this model's architecture."))
+    return out
+
+
+class PackFactsWorker(CancellableWorker):
+    done = pyqtSignal(dict)
+
+    def __init__(self, paths: list):
+        super().__init__()
+        self.paths = paths
+
+    def run(self):
+        out: dict = {}
+        for p in self.paths:
+            if self._cancelled:
+                break
+            path = Path(p)
+            try:
+                mtime = path.stat().st_mtime
+            except OSError:
+                continue
+            summary = gguf_summary(read_basalt_pack_meta(path))
+            if summary.get("arch") or summary.get("context"):
+                out[p] = (mtime, {"arch": str(summary.get("arch") or ""),
+                                  "context": int(summary.get("context") or 0)})
+        self.done.emit(out)
+
+
 class _TrBubble(QLabel):
     enter_hold = pyqtSignal()
     left = pyqtSignal()
@@ -3264,6 +3367,7 @@ class EngineConfigDialog(Retranslatable, QDialog):
     """Просмотр и правка файла конфигурации движка; запись идёт через sudo, если файл принадлежит root."""
 
     _help_zombies: list = []
+    _facts_zombies: list = []
 
     def __init__(
         self,
@@ -3305,6 +3409,14 @@ class EngineConfigDialog(Retranslatable, QDialog):
         self._tr_hide_timer.setSingleShot(True)
         self._tr_hide_timer.setInterval(300)
         self._tr_hide_timer.timeout.connect(self._tr_hide_now)
+        self._tr_hov: tuple | None = None
+        self._tr_base_text = ""
+        self._hov_timer = QTimer(self)
+        self._hov_timer.setSingleShot(True)
+        self._hov_timer.setInterval(400)
+        self._hov_timer.timeout.connect(self._editor_hover_show)
+        self._facts_worker = None
+        self._facts_thread = None
 
         self._reg_title(self, "Engine config — {path}", path=str(path))
         self.setWindowIcon(icon)
@@ -3321,6 +3433,8 @@ class EngineConfigDialog(Retranslatable, QDialog):
         self.editor.setPlainText(text)
 
         self.highlighter = _JsonHighlighter(self.editor.document(), _is_dark_widget(self))
+        self.editor.viewport().setMouseTracking(True)
+        self.editor.viewport().installEventFilter(self)
         self.json_status_lbl = QLabel("", self)
         self.json_status_lbl.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         self.json_status_lbl.setVisible(False)
@@ -3347,6 +3461,21 @@ class EngineConfigDialog(Retranslatable, QDialog):
 
         btns = QHBoxLayout()
         btns.addStretch()
+        self.translate_combo = QComboBox(self)
+        self.translate_combo.addItem(tr("Google Translate"), "google")
+        self.translate_combo.addItem(tr("Loaded engine model"), "model")
+        self._reg_tip(
+            self.translate_combo,
+            "Translation method for key descriptions on hover; the model option needs a model loaded in the engine",
+        )
+        self.translate_combo.currentIndexChanged.connect(self._on_translate_source_changed)
+        saved_source = str((self.cfg or {}).get("key_translate_source") or "google")
+        saved_idx = self.translate_combo.findData(saved_source)
+        if saved_idx > 0:
+            self.translate_combo.blockSignals(True)
+            self.translate_combo.setCurrentIndex(saved_idx)
+            self.translate_combo.blockSignals(False)
+        btns.addWidget(self.translate_combo)
         self.save_btn = QPushButton(theme_icon(["document-save", "dialog-ok-apply"], "💾"), tr("Save"), self)
         self._reg_text(self.save_btn, "Save")
         self.save_btn.clicked.connect(self._save)
@@ -3372,6 +3501,8 @@ class EngineConfigDialog(Retranslatable, QDialog):
             self.keys_btn.setEnabled(False)
             self._reg_tip(self.keys_btn, "Engine help is not available")
         btns.insertWidget(0, self.keys_btn)
+        self._refresh_translate_combo()
+        self._start_pack_facts()
         QTimer.singleShot(0, self._validate_json)
         if not self.missing_btn.isHidden():
             QTimer.singleShot(0, lambda: self._check_models(False))
@@ -3398,22 +3529,6 @@ class EngineConfigDialog(Retranslatable, QDialog):
         self._reg_ph(self.keys_filter, "Filter keys…")
         self.keys_filter.textChanged.connect(self._apply_keys_filter)
         lay.addWidget(self.keys_filter)
-        self.translate_combo = QComboBox(panel)
-        self.translate_combo.addItem(tr("Google Translate"), "google")
-        self.translate_combo.addItem(tr("Loaded engine model"), "model")
-        self._reg_tip(
-            self.translate_combo,
-            "Translation method for key descriptions on hover; the model option needs a model loaded in the engine",
-        )
-        self.translate_combo.currentIndexChanged.connect(self._on_translate_source_changed)
-        lay.addWidget(self.translate_combo)
-        saved_source = str((self.cfg or {}).get("key_translate_source") or "google")
-        saved_idx = self.translate_combo.findData(saved_source)
-        if saved_idx > 0:
-            self.translate_combo.blockSignals(True)
-            self.translate_combo.setCurrentIndex(saved_idx)
-            self.translate_combo.blockSignals(False)
-        self._refresh_translate_combo()
         self.keys_hint_lbl = QLabel("", panel)
         self.keys_hint_lbl.setWordWrap(True)
         self.keys_hint_lbl.setVisible(False)
@@ -3578,12 +3693,15 @@ class EngineConfigDialog(Retranslatable, QDialog):
         self.translate_combo.setItemText(1, tr("Loaded engine model"))
         self._validate_json()
 
-    def _on_key_hover(self, item, text: str):
-        lang = current_lang()
-        if not text or lang == "en":
-            return
-        self._tr_hide_timer.stop()
-        self._tr_item = item
+    def _tr_anchor_target(self):
+        return self._tr_item if self._tr_item is not None else self._tr_hov
+
+    def _tr_hover_key(self) -> str:
+        if self._tr_item is not None:
+            return str(getattr(self._tr_item, "key", ""))
+        return str(self._tr_hov[0]) if self._tr_hov else ""
+
+    def _start_tr_for(self, text: str, lang: str):
         cached = _TRANSLATE_CACHE.get((text, lang))
         if cached is not None:
             self._show_tr_bubble(cached)
@@ -3591,23 +3709,79 @@ class EngineConfigDialog(Retranslatable, QDialog):
         source = self._tr_source()
         if source == "model" and (not self._loaded_model_ids or not self.monitor_url):
             source = "google"
-        self._start_tr_fetch(item, text, lang, source)
+        self._start_tr_fetch(text, lang, source)
 
-    def _start_tr_fetch(self, item, text: str, lang: str, source: str):
+    def _on_key_hover(self, item, text: str):
+        lang = current_lang()
+        if not text or lang == "en":
+            return
+        self._tr_hide_timer.stop()
+        self._tr_hov = None
+        self._tr_item = item
+        self._start_tr_for(text, lang)
+
+    def eventFilter(self, obj, event):
+        if obj is self.editor.viewport():
+            if event.type() == QEvent.Type.MouseMove:
+                self._editor_hover_at(event.pos())
+            elif event.type() == QEvent.Type.Leave:
+                self._hov_leave()
+        return super().eventFilter(obj, event)
+
+    def _editor_hover_at(self, vpos):
+        cur = self.editor.cursorForPosition(vpos)
+        block = self.editor.document().findBlockByNumber(cur.blockNumber())
+        token = _editor_hover_token(block.text() if block.isValid() else "", cur.columnNumber())
+        if token is None or token[0] not in _CONFIG_KEY_HELP:
+            if self._tr_hov is not None or self._hov_timer.isActive():
+                self._hov_leave()
+            return
+        if self._tr_hov is not None and self._tr_hov[:2] == token:
+            return
+        lines = self.editor.toPlainText().splitlines()
+        model_path = _editor_entry_model(lines, cur.blockNumber())
+        self._hov_timer.stop()
+        self._tr_hide_now()
+        self._tr_item = None
+        self._tr_hov = (
+            token[0], token[1], model_path,
+            self.editor.viewport().mapTo(self, QPoint(vpos.x(), vpos.y() + self.editor.fontMetrics().height() + 6)),
+        )
+        self._hov_timer.start()
+
+    def _hov_leave(self):
+        self._hov_timer.stop()
+        if self._tr_hov is not None:
+            self._tr_hov = None
+            self._tr_item = None
+            self._tr_schedule_hide()
+
+    def _editor_hover_show(self):
+        if self._tr_hov is None or not self.isVisible():
+            return
+        lang = current_lang()
+        if lang == "en":
+            self._tr_hide_now()
+            return
+        self._tr_hide_timer.stop()
+        self._start_tr_for(_CONFIG_KEY_HELP[self._tr_hov[0]], lang)
+
+    def _start_tr_fetch(self, text: str, lang: str, source: str):
         if (text, lang, source) in self._tr_inflight:
             return
         self._tr_inflight.add((text, lang, source))
+        target = self._tr_anchor_target()
 
         def _on_done(ok: bool, translated: str):
             self._tr_inflight.discard((text, lang, source))
             if not ok or not translated:
-                if source == "model" and self._tr_item is item:
-                    self._start_tr_fetch(item, text, lang, "google")
+                if source == "model" and target is self._tr_anchor_target():
+                    self._start_tr_fetch(text, lang, "google")
                 return
             _TRANSLATE_CACHE[(text, lang)] = translated
-            if self._tr_item is not item or not self.isVisible():
+            if not self.isVisible() or current_lang() != lang:
                 return
-            if current_lang() != lang:
+            if target is not self._tr_anchor_target():
                 return
             self._show_tr_bubble(translated)
 
@@ -3615,27 +3789,84 @@ class EngineConfigDialog(Retranslatable, QDialog):
             fetch_engine_translation(
                 self._tr_net(), self.monitor_url, self.api_key,
                 self._loaded_model_ids[0], text, lang, _on_done,
-                key=getattr(item, "key", ""),
+                key=self._tr_hover_key(),
             )
         else:
             fetch_google_translation(self._tr_net(), text, lang, _on_done)
 
     def _show_tr_bubble(self, translated: str):
-        item = self._tr_item
-        if item is None or not translated:
+        self._tr_base_text = translated
+        self._render_tr_bubble()
+
+    def _render_tr_bubble(self):
+        if not self._tr_base_text:
             return
+        if self._tr_hov is not None:
+            facts = config_value_facts(self._tr_hov[0], self._pack_facts_for(self._tr_hov[2]))
+            text = self._tr_base_text + ("\n" + "\n".join(facts) if facts else "")
+        else:
+            text = self._tr_base_text
         bubble = self._ensure_tr_bubble()
-        bubble.setText(translated)
+        bubble.setText(text)
         bubble.setMaximumWidth(min(480, max(160, self.width() - 24)))
         bubble.adjustSize()
         bw, bh = bubble.width(), bubble.height()
-        x, y = item.mapTo(self, QPoint(0, item.height() + 4)).x(), item.mapTo(self, QPoint(0, item.height() + 4)).y()
+        if self._tr_item is not None:
+            x = self._tr_item.mapTo(self, QPoint(0, self._tr_item.height() + 4)).x()
+            y = self._tr_item.mapTo(self, QPoint(0, self._tr_item.height() + 4)).y()
+            y_up = self._tr_item.mapTo(self, QPoint(0, -bh - 4)).y()
+        elif self._tr_hov is not None:
+            x, y = self._tr_hov[3].x(), self._tr_hov[3].y()
+            y_up = max(8, y - bh - 4)
+        else:
+            return
         x = min(max(8, x), max(8, self.width() - bw - 8))
         if y + bh > self.height() - 8:
-            y = max(8, item.mapTo(self, QPoint(0, -bh - 4)).y())
+            y = y_up
         bubble.move(x, y)
         bubble.show()
         bubble.raise_()
+
+    def _pack_facts_for(self, path: str):
+        entry = _PACK_FACTS_CACHE.get(str(path)) if path else None
+        return entry[1] if entry else None
+
+    def _editor_model_paths(self) -> list:
+        try:
+            data = json.loads(self.editor.toPlainText())
+        except ValueError:
+            return []
+        models_list = data.get("models") if isinstance(data, dict) else None
+        out: list = []
+        if isinstance(models_list, list):
+            for item in models_list:
+                if isinstance(item, dict):
+                    p = str(item.get("model") or "").strip()
+                    if p and Path(p).is_file():
+                        out.append(p)
+        return out
+
+    def _start_pack_facts(self):
+        paths = [p for p in self._editor_model_paths() if p not in _PACK_FACTS_CACHE]
+        if not paths:
+            return
+        worker = PackFactsWorker(paths)
+        thread = start_worker(
+            worker, self,
+            {"done": lambda facts: self._on_pack_facts(facts)},
+            quit_on="done", start=False,
+        )
+        self._facts_worker = worker
+        self._facts_thread = thread
+        thread.start()
+
+    def _on_pack_facts(self, facts: dict):
+        self._facts_worker = None
+        self._facts_thread = None
+        for path, entry in facts.items():
+            _PACK_FACTS_CACHE[path] = entry
+        if self._tr_hov is not None and self._tr_bubble is not None and self._tr_bubble.isVisible():
+            self._render_tr_bubble()
 
     def _tr_schedule_hide(self):
         if self._tr_bubble is None or not self._tr_bubble.isVisible():
@@ -3818,6 +4049,9 @@ class EngineConfigDialog(Retranslatable, QDialog):
         park_zombie(EngineConfigDialog._help_zombies, self._help_thread, self._help_worker)
         self._help_thread = None
         self._help_worker = None
+        park_zombie(EngineConfigDialog._facts_zombies, self._facts_thread, self._facts_worker)
+        self._facts_thread = None
+        self._facts_worker = None
         super().closeEvent(event)
 
 

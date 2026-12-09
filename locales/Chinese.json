@@ -395,6 +395,12 @@
     "Unloading model: {name}": "正在卸载模型：{name}",
     "Google Translate": "Google 翻译",
     "Loaded engine model": "已加载的引擎模型",
-    "Translation method for key descriptions on hover; the model option needs a model loaded in the engine": "悬停时键描述的翻译方式；模型选项需要引擎中已加载的模型"
+    "Translation method for key descriptions on hover; the model option needs a model loaded in the engine": "悬停时键描述的翻译方式；模型选项需要引擎中已加载的模型",
+    "Model context: {n} tokens": "模型上下文：{n} 个 token",
+    "Allowed kv values for this model: {values}": "此模型允许的 kv 值：{values}",
+    "Vision is supported by this model's architecture.": "此模型的架构支持视觉。",
+    "Vision is not supported by this model's architecture.": "此模型的架构不支持视觉。",
+    "Peer GPU mode is supported by this model's architecture.": "此模型的架构支持 peer GPU 模式。",
+    "Peer GPU mode is not supported by this model's architecture.": "此模型的架构不支持 peer GPU 模式。"
   }
 }
