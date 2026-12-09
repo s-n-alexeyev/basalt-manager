@@ -134,5 +134,33 @@ check(dlg_sz.width() == 520 and abs(dlg_sz.height() - dlg_sz.sizeHint().height()
 dlg_sz.done(1)
 check("settings" not in cfg_sz["window_sizes"], "размер Настроек не пишется в window_sizes")
 
+# 6) сохранение Настроек применяется сразу: сброс кэша URL + тихая перезагрузка окна моделей.
+class _Win21:
+    def __init__(self):
+        self.models_dir = "old"
+        self.visible = True
+        self.calls = []
+
+    def isVisible(self):
+        return self.visible
+
+    def reload_models(self, silent=False):
+        self.calls.append(silent)
+
+
+ctrl21 = m.ServiceTrayController.__new__(m.ServiceTrayController)
+ctrl21._monitor_cache = (123.4, "http://old", "k")
+win21 = _Win21()
+ctrl21.models_window = win21
+ctrl21._apply_settings_changes()
+check(ctrl21._monitor_cache == (0.0, "", ""), "кэш URL/API-ключа сброшен после сохранения настроек")
+check(win21.calls == [True] and win21.models_dir is None, "окно моделей перезагружается молча и с новым резолвом каталога")
+win21b = _Win21()
+win21b.visible = False
+ctrl21.models_window = win21b
+ctrl21._monitor_cache = (5.0, "u", "k")
+ctrl21._apply_settings_changes()
+check(ctrl21._monitor_cache == (0.0, "", "") and not win21b.calls, "неоткрытое окно не перезагружаем, кэш всё равно сброшен")
+
 print(f"\nT21: ok={ok} fail={fail}")
 os._exit(0 if fail == 0 else 1)

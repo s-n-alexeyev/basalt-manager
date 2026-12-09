@@ -63,8 +63,6 @@
     "The server does not support loading this model": "الخادم لا يدعم تحميل هذا النموذج",
     "Loading…": "جارٍ التحميل…",
     "Unloading…": "جارٍ إلغاء التحميل…",
-    "Model {name} loaded into the engine": "تم تحميل النموذج {name} إلى المحرك",
-    "Model {name} unloaded from the engine": "تم إفراغ النموذج {name} من المحرك",
     "Model action failed: {err}": "فشل إجراء النموذج: {err}",
     "The server is busy with a request; try again later": "الخادم مشغول بطلب؛ أعد المحاولة لاحقًا",
     "Model {name} is not in the Basalt configuration": "النموذج {name} غير موجود في إعدادات Basalt",

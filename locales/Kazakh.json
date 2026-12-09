@@ -63,8 +63,6 @@
     "The server does not support loading this model": "Сервер бұл модельді жүктеуді қолдамайды",
     "Loading…": "Жүктелуде…",
     "Unloading…": "Түсірілуде…",
-    "Model {name} loaded into the engine": "{name} моделі қозғалтқышқа жүктелді",
-    "Model {name} unloaded from the engine": "{name} моделі қозғалтқыштан шығарылды",
     "Model action failed: {err}": "Модель әрекеті орындалмады: {err}",
     "The server is busy with a request; try again later": "Сервер сұраныспен бос емес; кейінірек қайталаңыз",
     "Model {name} is not in the Basalt configuration": "{name} моделі Basalt конфигурациясында жоқ",

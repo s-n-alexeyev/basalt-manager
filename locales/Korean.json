@@ -63,8 +63,6 @@
     "The server does not support loading this model": "서버가 이 모델의 로드를 지원하지 않음",
     "Loading…": "로드 중…",
     "Unloading…": "언로드 중…",
-    "Model {name} loaded into the engine": "모델 {name}을(를) 엔진에 로드했습니다",
-    "Model {name} unloaded from the engine": "모델 {name}을(를) 엔진에서 언로드했습니다",
     "Model action failed: {err}": "모델 작업 실패: {err}",
     "The server is busy with a request; try again later": "서버가 요청을 처리 중입니다. 나중에 다시 시도하세요",
     "Model {name} is not in the Basalt configuration": "{name} 모델이 Basalt 구성에 없습니다",

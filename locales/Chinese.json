@@ -63,8 +63,6 @@
     "The server does not support loading this model": "服务器不支持加载此模型",
     "Loading…": "正在加载…",
     "Unloading…": "正在卸载…",
-    "Model {name} loaded into the engine": "模型 {name} 已加载到引擎",
-    "Model {name} unloaded from the engine": "模型 {name} 已从引擎卸载",
     "Model action failed: {err}": "模型操作失败：{err}",
     "The server is busy with a request; try again later": "服务器正在处理请求，请稍后重试",
     "Model {name} is not in the Basalt configuration": "模型 {name} 不在 Basalt 配置中",
