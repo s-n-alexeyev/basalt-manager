@@ -383,6 +383,12 @@
     "Found {missing} model file(s) not in the config and {stale} config entries whose files no longer exist. Apply the changes in the editor?": "設定にないモデルファイルが {missing} 件、ファイルが存在しない設定エントリが {stale} 件見つかりました。エディターに変更を適用しますか？",
     "Added {added} and removed {removed} entries. Review the text and save the file.": "{added} 件を追加し、{removed} 件を削除しました。テキストを確認してファイルを保存してください。",
     "Invalid JSON at line {line}, column {col}: {reason}": "無効な JSON：{line} 行目、{col} 列目：{reason}",
-    "Cancel verification": "検証をキャンセル"
+    "Cancel verification": "検証をキャンセル",
+    "Launch keys": "起動キー",
+    "Filter keys…": "キーをフィルター…",
+    "Loading engine help…": "エンジンヘルプを読み込み中…",
+    "Engine help is not available": "エンジンヘルプは利用できません",
+    "Copied: {key}": "コピーしました: {key}",
+    "Hide keys": "キーを隠す"
   }
 }

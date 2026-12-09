@@ -84,6 +84,7 @@ from PyQt6.QtWidgets import (
     QPlainTextEdit,
     QPushButton,
     QRadioButton,
+    QScrollArea,
     QSizePolicy,
     QSpinBox,
     QSplitter,
@@ -2943,8 +2944,140 @@ class JsonCodeEditor(QPlainTextEdit):
         painter.end()
 
 
+_CLI_FLAG_TOKEN_RE = re.compile(r"--[A-Za-z0-9][A-Za-z0-9-]*\Z")
+_CLI_PLACEHOLDER_WORDS = frozenset(
+    "FILE PATH LIST NAME MODE DIR ID SECONDS MS MIN CHUNK VALUE LAMBDA".split()
+)
+
+
+def _cli_token_is_flag(tok: str) -> bool:
+    return tok.startswith("--") and len(tok) > 2 and bool(_CLI_FLAG_TOKEN_RE.match(tok))
+
+
+def _cli_token_is_placeholder(tok: str) -> bool:
+    if tok in _CLI_PLACEHOLDER_WORDS:
+        return True
+    if len(tok) == 1 and tok.isalpha() and tok.isupper():
+        return True
+    return any(ch in tok for ch in "|=[,")
+
+
+def parse_engine_cli_help(text: str) -> list[tuple[str, str]]:
+    """Ключи из вывода `basalt --help`: (имя без --, описание). Флаги — строки с отступом 2 пробела,
+    продолжения описания — строки с бóльшим отступом; несколько флагов в строке — отдельные ключи
+    с общим описанием блока; повторяющийся ключ склеивается с новым через перевод строки."""
+    entries: list[list] = []
+    cur_ids: list[int] = []
+    in_flags = False
+    for raw in text.splitlines():
+        if raw.startswith("  --") and len(raw) > 3 and raw[3] != " ":
+            in_flags = True
+            toks = [(mo.group(0), mo.start(), mo.end()) for mo in re.finditer(r"\S+", raw)]
+            if not toks or not _cli_token_is_flag(toks[0][0]):
+                cur_ids = []
+                continue
+            cur = [toks[0][0][2:], []]
+            entries.append(cur)
+            cur_ids = [len(entries) - 1]
+            desc_started = False
+            prev_end: int | None = None
+            for tok, start, end in toks[1:]:
+                gap_ok = prev_end is not None and start - prev_end <= 2
+                prev_end = end
+                if not desc_started and _cli_token_is_placeholder(tok):
+                    continue
+                if not desc_started and gap_ok and _cli_token_is_flag(tok):
+                    cur = [tok[2:], []]
+                    entries.append(cur)
+                    cur_ids.append(len(entries) - 1)
+                    continue
+                cur[1].append(tok)
+                desc_started = True
+            continue
+        if not raw.strip():
+            in_flags = False
+            cur_ids = []
+            continue
+        if in_flags and cur_ids and raw.startswith("  "):
+            frag = raw.strip()
+            for ei in cur_ids:
+                entries[ei][1].append(frag)
+            continue
+        if not raw.startswith(" "):
+            in_flags = False
+            cur_ids = []
+    result: list[tuple[str, str]] = []
+    pos: dict[str, int] = {}
+    for key, parts in entries:
+        desc = " ".join(p for p in parts if p).strip()
+        if key in pos:
+            old_key, old_desc = result[pos[key]]
+            result[pos[key]] = (old_key, f"{old_desc}\n{desc}" if desc else old_desc)
+        else:
+            pos[key] = len(result)
+            result.append((key, desc))
+    return result
+
+
+def fetch_engine_help_text(bin_path: Path) -> str:
+    """Вывод `basalt --help` установленного бинаря; пустая строка при любом сбое."""
+    try:
+        proc = subprocess.run([str(bin_path), "--help"], capture_output=True, text=True, timeout=15)
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    if proc.returncode != 0:
+        return ""
+    return proc.stdout or ""
+
+
+class EngineHelpWorker(CancellableWorker):
+    finished = pyqtSignal(bool, str)
+
+    def __init__(self, bin_path: Path):
+        super().__init__()
+        self.bin_path = bin_path
+
+    def run(self):
+        text = fetch_engine_help_text(self.bin_path)
+        self.finished.emit(bool(text.strip()), text)
+
+
+_ENGINE_HELP_CACHE: dict[str, tuple[float, list]] = {}
+
+
+class _CliKeyItem(QWidget):
+    clicked = pyqtSignal(str)
+
+    def __init__(self, key: str, desc: str, parent=None):
+        super().__init__(parent)
+        self.key = key
+        self.desc = desc
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(4, 3, 4, 3)
+        lay.setSpacing(1)
+        key_lbl = QLabel(key, self)
+        kf = QFont()
+        kf.setBold(True)
+        kf.setStyleHint(QFont.StyleHint.Monospace)
+        key_lbl.setFont(kf)
+        lay.addWidget(key_lbl)
+        if desc:
+            desc_lbl = QLabel(desc, self)
+            desc_lbl.setWordWrap(True)
+            c = self.palette().color(QPalette.ColorRole.Text)
+            desc_lbl.setStyleSheet(f"color: rgba({c.red()},{c.green()},{c.blue()},150);")
+            lay.addWidget(desc_lbl)
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton:
+            self.clicked.emit(self.key)
+        super().mousePressEvent(event)
+
+
 class EngineConfigDialog(QDialog):
     """Просмотр и правка файла конфигурации движка; запись идёт через sudo, если файл принадлежит root."""
+
+    _help_zombies: list = []
 
     def __init__(
         self,
@@ -2956,6 +3089,7 @@ class EngineConfigDialog(QDialog):
         parent=None,
         models_dir: Path | None = None,
         hardware: dict | None = None,
+        engine_bin: Path | None = None,
     ):
         super().__init__(parent)
         self.path = path
@@ -2963,7 +3097,11 @@ class EngineConfigDialog(QDialog):
         self.sudo_fn = sudo_fn
         self.models_dir = models_dir
         self.hardware = hardware or {}
+        self.engine_bin = engine_bin
         self.changed = False
+        self._keys_state = "idle"
+        self._help_worker = None
+        self._help_thread = None
 
         self.setWindowTitle(tr("Engine config — {path}").format(path=str(path)))
         self.setWindowIcon(icon)
@@ -2977,13 +3115,26 @@ class EngineConfigDialog(QDialog):
         self.editor.setFont(font)
         self.editor.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
         self.editor.setPlainText(text)
-        layout.addWidget(self.editor)
 
         self.highlighter = _JsonHighlighter(self.editor.document(), _is_dark_widget(self))
         self.json_status_lbl = QLabel("", self)
         self.json_status_lbl.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         self.json_status_lbl.setVisible(False)
-        layout.addWidget(self.json_status_lbl)
+
+        self.splitter = QSplitter(Qt.Orientation.Horizontal, self)
+        left_pane = QWidget(self)
+        left_lay = QVBoxLayout(left_pane)
+        left_lay.setContentsMargins(0, 0, 0, 0)
+        left_lay.addWidget(self.editor)
+        left_lay.addWidget(self.json_status_lbl)
+        self.splitter.addWidget(left_pane)
+        self.keys_panel = self._build_keys_panel()
+        self.keys_panel.setVisible(False)
+        self.splitter.addWidget(self.keys_panel)
+        self.splitter.setStretchFactor(0, 1)
+        self.splitter.setSizes([860, 0])
+        layout.addWidget(self.splitter)
+
         self._json_timer = QTimer(self)
         self._json_timer.setSingleShot(True)
         self._json_timer.setInterval(350)
@@ -3004,9 +3155,142 @@ class EngineConfigDialog(QDialog):
         self.missing_btn.clicked.connect(lambda: self._check_models(True))
         self.missing_btn.setVisible(self.models_dir is not None and self.models_dir.is_dir())
         btns.insertWidget(0, self.missing_btn)
+        self.keys_btn = QPushButton(
+            theme_icon(["format-list-bulleted", "format-justify-fill"], "🔑"), tr("Launch keys"), self
+        )
+        self.keys_btn.setCheckable(True)
+        self.keys_btn.toggled.connect(self._toggle_keys_panel)
+        if self.engine_bin is None:
+            self.keys_btn.setEnabled(False)
+            self.keys_btn.setToolTip(tr("Engine help is not available"))
+        btns.insertWidget(0, self.keys_btn)
         QTimer.singleShot(0, self._validate_json)
         if not self.missing_btn.isHidden():
             QTimer.singleShot(0, lambda: self._check_models(False))
+
+    def _build_keys_panel(self) -> QWidget:
+        panel = QWidget(self)
+        lay = QVBoxLayout(panel)
+        lay.setContentsMargins(8, 0, 0, 0)
+        lay.setSpacing(4)
+        header = QHBoxLayout()
+        self.keys_title_lbl = QLabel(tr("Launch keys"), panel)
+        tf = self.keys_title_lbl.font()
+        tf.setBold(True)
+        self.keys_title_lbl.setFont(tf)
+        header.addWidget(self.keys_title_lbl)
+        header.addStretch()
+        self.keys_hide_btn = QPushButton(theme_icon(["dialog-cancel"], "✖"), "", panel)
+        self.keys_hide_btn.setToolTip(tr("Hide keys"))
+        self.keys_hide_btn.clicked.connect(lambda: self.keys_btn.setChecked(False))
+        header.addWidget(self.keys_hide_btn)
+        lay.addLayout(header)
+        self.keys_filter = QLineEdit(panel)
+        self.keys_filter.setPlaceholderText(tr("Filter keys…"))
+        self.keys_filter.textChanged.connect(self._apply_keys_filter)
+        lay.addWidget(self.keys_filter)
+        self.keys_hint_lbl = QLabel("", panel)
+        self.keys_hint_lbl.setWordWrap(True)
+        self.keys_hint_lbl.setVisible(False)
+        lay.addWidget(self.keys_hint_lbl)
+        self.keys_scroll = QScrollArea(panel)
+        self.keys_scroll.setWidgetResizable(True)
+        self.keys_items_host = QWidget()
+        self.keys_items_box = QVBoxLayout(self.keys_items_host)
+        self.keys_items_box.setContentsMargins(0, 0, 0, 0)
+        self.keys_scroll.setWidget(self.keys_items_host)
+        lay.addWidget(self.keys_scroll, 1)
+        self._keys_title_base = self.keys_title_lbl.text()
+        self._copy_feedback_timer = QTimer(self)
+        self._copy_feedback_timer.setSingleShot(True)
+        self._copy_feedback_timer.timeout.connect(lambda: self.keys_title_lbl.setText(self._keys_title_base))
+        return panel
+
+    def _toggle_keys_panel(self, show: bool):
+        self.keys_panel.setVisible(show)
+        if show:
+            w = max(400, self.width())
+            self.splitter.setSizes([int(w * 0.62), int(w * 0.38)])
+            self._ensure_keys_loaded()
+
+    def _ensure_keys_loaded(self):
+        if self._keys_state in ("loading", "ok"):
+            return
+        bin_path = self.engine_bin
+        if bin_path is None:
+            return
+        try:
+            mtime = bin_path.stat().st_mtime
+        except OSError:
+            self._keys_state = "error"
+            self._show_keys_hint(tr("Engine help is not available"))
+            return
+        cached = _ENGINE_HELP_CACHE.get(str(bin_path))
+        if cached is not None and cached[0] == mtime:
+            self._keys_state = "ok"
+            self._populate_keys(cached[1])
+            return
+        self._keys_state = "loading"
+        self._show_keys_hint(tr("Loading engine help…"))
+        worker = EngineHelpWorker(bin_path)
+        thread = start_worker(
+            worker,
+            self,
+            {"finished": lambda ok, text: self._on_engine_help_finished(ok, text)},
+            quit_on="finished",
+            start=False,
+        )
+        self._help_worker = worker
+        self._help_thread = thread
+        thread.start()
+
+    def _on_engine_help_finished(self, ok: bool, text: str):
+        self._help_worker = None
+        self._help_thread = None
+        entries = parse_engine_cli_help(text) if ok else []
+        if not entries:
+            self._keys_state = "error"
+            self._show_keys_hint(tr("Engine help is not available"))
+            return
+        mtime = 0.0
+        if self.engine_bin is not None:
+            try:
+                mtime = self.engine_bin.stat().st_mtime
+            except OSError:
+                pass
+            _ENGINE_HELP_CACHE[str(self.engine_bin)] = (mtime, entries)
+        self._keys_state = "ok"
+        self._populate_keys(entries)
+
+    def _show_keys_hint(self, text: str):
+        self.keys_scroll.setVisible(False)
+        self.keys_hint_lbl.setText(text)
+        self.keys_hint_lbl.setVisible(True)
+
+    def _populate_keys(self, entries: list):
+        while self.keys_items_box.count():
+            item = self.keys_items_box.takeAt(0)
+            widget = item.widget()
+            if widget is not None:
+                widget.deleteLater()
+        self.keys_hint_lbl.setVisible(False)
+        self.keys_scroll.setVisible(True)
+        for key, desc in entries:
+            item = _CliKeyItem(key, desc, self.keys_items_host)
+            item.clicked.connect(self._copy_key)
+            self.keys_items_box.addWidget(item)
+        self.keys_items_box.addStretch()
+        self._apply_keys_filter()
+
+    def _apply_keys_filter(self):
+        query = self.keys_filter.text().strip().lower()
+        for item in self.keys_items_host.findChildren(_CliKeyItem):
+            item.setVisible(not query or query in item.key.lower() or query in item.desc.lower())
+
+    def _copy_key(self, key: str):
+        QApplication.clipboard().setText(key)
+        self.keys_title_lbl.setText(tr("Copied: {key}").format(key=key))
+        self._copy_feedback_timer.start(1500)
 
     def _config_model_info(self):
         """(уже внесённые пути/имена, алиасы, записи) из текста редактора; None, если JSON не читается."""
@@ -3169,6 +3453,12 @@ class EngineConfigDialog(QDialog):
             return
         self.changed = True
         self.accept()
+
+    def closeEvent(self, event):
+        park_zombie(EngineConfigDialog._help_zombies, self._help_thread, self._help_worker)
+        self._help_thread = None
+        self._help_worker = None
+        super().closeEvent(event)
 
 
 class ModelParamsForm(QDialog):
@@ -5386,7 +5676,15 @@ class ModelsManagerDialog(Retranslatable, QDialog):
             )
             return
         dlg = EngineConfigDialog(
-            path, text, self.t, self.windowIcon(), sudo_fn, self, models_dir=self.models_dir, hardware=get_hardware()
+            path,
+            text,
+            self.t,
+            self.windowIcon(),
+            sudo_fn,
+            self,
+            models_dir=self.models_dir,
+            hardware=get_hardware(),
+            engine_bin=resolve_engine_bin(self.cfg),
         )
         dlg.exec()
         if dlg.changed:
@@ -7689,6 +7987,33 @@ def _bench_bin_dir(cfg: dict, sudo_fn=None) -> Path | None:
     exec_path, _work = _resolve_engine_target(str(cfg.get("service") or DEFAULT_SERVICE), sudo_fn)
     if exec_path is not None:
         return exec_path.parent
+    return None
+
+
+def resolve_engine_bin(cfg: dict) -> Path | None:
+    """Путь к бинарю движка (`basalt`) для справки о ключах: каталог установки, argv команды запуска, стандартные расположения."""
+    dirs: list[Path] = []
+    eng_dir = str(cfg.get("engine_dir") or "").strip()
+    if eng_dir:
+        dirs.append(Path(eng_dir).expanduser() / "bin")
+    command = str(cfg.get("launch_command") or "").strip()
+    if command:
+        try:
+            argv = shlex.split(command)
+        except ValueError:
+            argv = command.split()
+        if argv:
+            p = Path(argv[0]).expanduser()
+            if p.parent != Path(""):
+                dirs.append(p.parent)
+    dirs.append(ENGINE_DEFAULT_DIR / "bin")
+    dirs.append(Path("/opt/Basalt/bin"))
+    dirs.append(ENGINE_HOME_DIR / "bin")
+    dirs.append(Path(f"/opt/{cfg.get('service') or DEFAULT_SERVICE}/bin"))
+    for cand in dirs:
+        target = cand / "basalt"
+        if target.is_file() and os.access(target, os.X_OK):
+            return target
     return None
 
 

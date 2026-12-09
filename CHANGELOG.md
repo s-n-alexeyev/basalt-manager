@@ -6,6 +6,17 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+- **The engine config editor has a collapsible «Launch keys» panel on the right** — it lists every
+  launch key the installed engine accepts (from `basalt --help`), shown without the `--` prefix
+  together with its description. The panel is hidden by default; the «Launch keys» button in the
+  bottom row toggles it. Keys are fetched in the background the first time the panel is shown and
+  cached per engine binary (by mtime), so the list always matches the installed engine version.
+  A filter field narrows the list by key or description, and clicking a key copies it to the
+  clipboard (the panel header briefly confirms «Copied: …»). Grouped flags (e.g. `--top-k`,
+  `--top-p`, `--temperature`) appear as separate keys sharing their block's description; repeated
+  keys (the `--kv` variants) are merged into one entry.
+
 ### Changed
 - **Computing a model's SHA-256 no longer freezes the UI** — the hash now runs in a background
   `ShasumWorker` with a per-chunk cancel check. The progress shows in the model row: the status cell

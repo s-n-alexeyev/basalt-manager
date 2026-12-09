@@ -383,6 +383,12 @@
     "Found {missing} model file(s) not in the config and {stale} config entries whose files no longer exist. Apply the changes in the editor?": "Конфигурациядан тыс {missing} модель файлы және файлдары жойылған {stale} конфигурация жазбасы табылды. Өзгерістерді редакторда қолдану керек пе?",
     "Added {added} and removed {removed} entries. Review the text and save the file.": "{added} жазба қосылды, {removed} жазба жойылды. Мәтінді тексеріп, файлды сақтаңыз.",
     "Invalid JSON at line {line}, column {col}: {reason}": "Жарамсыз JSON: {line}-жол, {col}-баған: {reason}",
-    "Cancel verification": "Тексеруді болдырмау"
+    "Cancel verification": "Тексеруді болдырмау",
+    "Launch keys": "Іске қосу параметрлері",
+    "Filter keys…": "Параметрлерді сүзу…",
+    "Loading engine help…": "Мотор анықтамасы жүктелуде…",
+    "Engine help is not available": "Мотор анықтамасы қолжетімсіз",
+    "Copied: {key}": "Көшірілді: {key}",
+    "Hide keys": "Параметрлерді жасыру"
   }
 }

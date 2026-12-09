@@ -383,6 +383,12 @@
     "Found {missing} model file(s) not in the config and {stale} config entries whose files no longer exist. Apply the changes in the editor?": "发现 {missing} 个模型文件不在配置中，{stale} 个配置条目对应的文件已不存在。是否在编辑器中应用更改？",
     "Added {added} and removed {removed} entries. Review the text and save the file.": "已添加 {added} 个条目，移除 {removed} 个。请检查文本并保存文件。",
     "Invalid JSON at line {line}, column {col}: {reason}": "无效 JSON：第 {line} 行，第 {col} 列：{reason}",
-    "Cancel verification": "取消校验"
+    "Cancel verification": "取消校验",
+    "Launch keys": "启动键",
+    "Filter keys…": "过滤键…",
+    "Loading engine help…": "正在加载引擎帮助…",
+    "Engine help is not available": "引擎帮助不可用",
+    "Copied: {key}": "已复制: {key}",
+    "Hide keys": "隐藏键"
   }
 }
