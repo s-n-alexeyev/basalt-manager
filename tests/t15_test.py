@@ -14,7 +14,7 @@ _spec = _ilu.spec_from_file_location("basalt_manage_test", ROOT / "basalt-manage
 m = _ilu.module_from_spec(_spec)
 sys.modules["basalt_manage_test"] = m
 _spec.loader.exec_module(m)
-from PyQt6.QtCore import QTimer, QEventLoop, QEvent, QPointF, Qt
+from PyQt6.QtCore import QObject, QTimer, QEventLoop, QEvent, QPointF, Qt, pyqtSignal
 from PyQt6.QtGui import QIcon, QMouseEvent
 from PyQt6.QtWidgets import QApplication
 
@@ -811,6 +811,52 @@ basalt --version
           and m.parse_chat_completion_json("nope") == ""
           and m.parse_chat_completion_json("{}") == "")
 
+    _msgs15 = m.build_engine_tr_messages("max-context", "KV/state capacity (default 8192)", "ru")
+    check('билдер контекста: system с доменом, именем ключа и правилами терминологии; user — чистый текст',
+          len(_msgs15) == 2
+          and _msgs15[0]["role"] == "system" and _msgs15[0]["content"].startswith("You translate")
+          and "--max-context" in _msgs15[0]["content"] and "Russian" in _msgs15[0]["content"]
+          and "key-value" in _msgs15[0]["content"]
+          and _msgs15[1] == {"role": "user", "content": "KV/state capacity (default 8192)"}
+          and "being described" not in m.build_engine_tr_messages("", "t", "ru")[0]["content"])
+
+    class _TrReply15(QObject):
+        finished = pyqtSignal()
+
+        def __init__(self, payload: bytes):
+            super().__init__()
+            self._payload = payload
+
+        def attribute(self, _attr):
+            return 200
+
+        def readAll(self):
+            return self._payload
+
+        def deleteLater(self):
+            pass
+
+    class _TrNam15(QObject):
+        def __init__(self, payload: bytes):
+            super().__init__()
+            self.reply = _TrReply15(payload)
+            self.body = b""
+
+        def post(self, _request, body):
+            self.body = bytes(body)
+            return self.reply
+
+    _nam15 = _TrNam15(json.dumps({"choices": [{"message": {"content": "ok"}}]}).encode())
+    _got15: dict = {}
+    m.fetch_engine_translation(
+        _nam15, "http://x:8080", "k", "m1", "KV/state capacity", "ru",
+        lambda ok, tr: _got15.update(ok=ok, tr=tr), key="max-context")
+    _msgs_fetch15 = json.loads(_nam15.body.decode())["messages"]
+    _nam15.reply.finished.emit()
+    check('fetch шлёт body с messages из билдера и отдаёт перевод из choices',
+          _msgs_fetch15 == m.build_engine_tr_messages("max-context", "KV/state capacity", "ru")
+          and _got15 == {"ok": True, "tr": "ok"})
+
     _g_calls15: list = []
     _e_calls15: list = []
     _e_fail15 = {"v": False}
@@ -818,8 +864,8 @@ basalt --version
     _orig_e15 = m.fetch_engine_translation
     m.fetch_google_translation = lambda nam, text, lang, on_done: (
         _g_calls15.append((text, lang)), on_done(True, f"[g:{lang}] {text}"))[0]
-    m.fetch_engine_translation = lambda nam, url, key, model_id, text, lang, on_done: (
-        _e_calls15.append((url, key, model_id, text, lang)),
+    m.fetch_engine_translation = lambda nam, url, api_key, model_id, text, lang, on_done, key="": (
+        _e_calls15.append((url, api_key, model_id, text, lang, key)),
         on_done(not _e_fail15["v"], "" if _e_fail15["v"] else f"[e:{lang}] {text}"))[0]
     m._TRANSLATE_CACHE.clear()
 
@@ -855,8 +901,8 @@ basalt --version
         _g_calls15.clear()
         _it215._tr_timer.timeout.emit()
         pump(0.1)
-        check('ховер с выбранной моделью идёт в chat-completions-стаб',
-              _e_calls15 == [("http://x:8080", "k", "m1", "KV storage", "ru")]
+        check('ховер с выбранной моделью идёт в chat-completions-стаб и прокидывает ключ элемента',
+              _e_calls15 == [("http://x:8080", "k", "m1", "KV storage", "ru", "kv")]
               and not _g_calls15
               and dlg_tr215._tr_bubble is not None and dlg_tr215._tr_bubble.text() == "[e:ru] KV storage")
         _e_fail15["v"] = True

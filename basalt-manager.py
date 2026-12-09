@@ -3125,13 +3125,30 @@ def parse_chat_completion_json(raw: str) -> str:
     return content.strip() if isinstance(content, str) else ""
 
 
-def fetch_engine_translation(nam, url: str, api_key: str, model_id: str, text: str, lang: str, on_done):
-    prompt = (
-        f"Translate the following text into {lang_english_name(lang)}. "
-        "Output only the translation, no commentary:\n\n" + text
+def build_engine_tr_messages(key: str, text: str, lang: str) -> list[dict]:
+    system = (
+        f"You translate descriptions of command-line options of a local LLM inference engine "
+        f"(Basalt) into {lang_english_name(lang)}."
     )
+    if key:
+        system += f" The option being described is --{key}."
+    system += (
+        " Rules: output only the translated text, no commentary; keep option names, flag "
+        "identifiers and code identifiers exactly as in the source; use established technical "
+        "terminology of the target language for LLM inference; in this domain \"KV\" means the "
+        "key-value attention cache (never kilovolt, voltage or electrical power), \"state\" "
+        "means the KV-cache or model state (never a political state), \"prompt cache\" means a "
+        "cache of prompt prefixes; render \"(default N)\" idiomatically."
+    )
+    return [
+        {"role": "system", "content": system},
+        {"role": "user", "content": text},
+    ]
+
+
+def fetch_engine_translation(nam, url: str, api_key: str, model_id: str, text: str, lang: str, on_done, key: str = ""):
     body = json.dumps(
-        {"model": model_id, "stream": False, "messages": [{"role": "user", "content": prompt}]}
+        {"model": model_id, "stream": False, "messages": build_engine_tr_messages(key, text, lang)}
     ).encode("utf-8")
     request = QNetworkRequest(QUrl(url.rstrip("/") + "/v1/chat/completions"))
     request.setHeader(QNetworkRequest.KnownHeaders.ContentTypeHeader, "application/json")
@@ -3565,6 +3582,7 @@ class EngineConfigDialog(QDialog):
             fetch_engine_translation(
                 self._tr_net(), self.monitor_url, self.api_key,
                 self._loaded_model_ids[0], text, lang, _on_done,
+                key=getattr(item, "key", ""),
             )
         else:
             fetch_google_translation(self._tr_net(), text, lang, _on_done)
