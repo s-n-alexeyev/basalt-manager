@@ -3209,30 +3209,32 @@ _CONFIG_KEY_HELP: dict[str, str] = {
     "prompt-cache": "Number of prompt prefixes kept in cache.",
     "resident-experts": "Keep MoE expert weights resident in memory instead of streaming them from disk.",
     "resident-budget-gib": "RAM budget for resident MoE experts, in GiB.",
+    "port": "Server port the engine listens on.",
 }
 
 _PACK_FACTS_CACHE: dict[str, tuple[float, dict]] = {}
 
-_EDITOR_VALUE_TOKEN_RE = re.compile(r'"(?:[^"\\]|\\.)*"|-?\d+(?:\.\d+)?')
+_EDITOR_VALUE_TOKEN_RE = re.compile(r'"(?:[^"\\]|\\.)*"|-?\d+(?:\.\d+)?|true|false|null')
 _EDITOR_KEY_RE = re.compile(r'"([A-Za-z0-9_-]+)"\s*:\s*')
 
 
 def _editor_hover_token(line: str, col: int) -> tuple[str, str] | None:
-    """(ключ, значение), если курсор на значении под ключом; None, если на ключе/ключе нет."""
+    """(ключ, значение), если курсор на значении под ключом; (ключ, "") — на самом ключе;
+    иначе None."""
     key = None
     for m in _EDITOR_KEY_RE.finditer(line):
         if m.end() <= col:
             key = m.group(1)
         else:
             break
-    if key is None:
-        return None
     for m in _EDITOR_VALUE_TOKEN_RE.finditer(line):
         if m.start() <= col < m.end():
-            if line[m.end():m.end() + 1] == ":":
-                return None
             tok = m.group(0)
-            return key, (tok[1:-1] if tok.startswith('"') else tok)
+            if tok.startswith('"'):
+                if line[m.end():m.end() + 1] == ":":
+                    return tok[1:-1], ""
+                return (key, tok[1:-1]) if key else None
+            return (key, tok) if key else None
     return None
 
 

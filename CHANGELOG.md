@@ -43,8 +43,9 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   model, plus model-specific facts: the model's own context for `max-context` (the engine default is
   8192, but every model has its own maximum), the list of `kv` values allowed for the model's
   architecture, and vision / peer-GPU support. The pack facts are pre-fetched in the background on
-  open and the bubble is completed when they arrive. The translation-source combo moved from the
-  keys panel to the dialog's bottom row.
+  open and the bubble is completed when they arrive. Hovering the key name itself shows the same
+  description bubble, and boolean values (`resident-experts: true`) and the `server.port` key work
+  too. The translation-source combo moved from the keys panel to the dialog's bottom row.
 
 ### Fixed
 - **Open transient windows now switch language live too** — the engine config editor, the engine
