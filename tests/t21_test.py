@@ -126,11 +126,18 @@ i = dlg2.lang_combo.findData("de")
 dlg2.lang_combo.setCurrentIndex(i)  # не должно бросить
 check(True, "смена языка без контроллера не роняет диалог")
 
-# 5) размер Настроек диктует контент; он не сохраняется (старые размеры не воскресают).
+# 5) размер Настроек диктует контент и фиксирован (как у About); он не сохраняется.
 cfg_sz = {"service": "basalt", "lang": "en", "window_sizes": {}}
 dlg_sz = m.SettingsDialog(cfg_sz, {}, QIcon(), None)
 check(dlg_sz.width() == 520 and abs(dlg_sz.height() - dlg_sz.sizeHint().height()) <= 1,
       f"размер Настроек по контенту: {dlg_sz.width()}x{dlg_sz.height()}")
+check(dlg_sz.minimumSize() == dlg_sz.maximumSize(),
+      "окно Настроек неизменяемое (setFixedSize)")
+i_sz = dlg_sz.lang_combo.findData("de")
+dlg_sz.lang_combo.setCurrentIndex(i_sz)
+check(dlg_sz.width() == 520 and dlg_sz.minimumSize() == dlg_sz.maximumSize()
+      and abs(dlg_sz.height() - dlg_sz.sizeHint().height()) <= 1,
+      f"живая смена языка пересчитала фикс-размер: {dlg_sz.width()}x{dlg_sz.height()}")
 dlg_sz.done(1)
 check("settings" not in cfg_sz["window_sizes"], "размер Настроек не пишется в window_sizes")
 

@@ -6462,7 +6462,7 @@ class SettingsDialog(QDialog):
         btns.addWidget(self.cancel_btn)
         layout.addLayout(btns)
 
-        self.resize(520, self.sizeHint().height())
+        self.setFixedSize(520, self.sizeHint().height())
 
     def _sync_launch_mode_fields(self):
         is_cmd = self.launch_mode_combo.currentData() == "command"
@@ -6615,6 +6615,7 @@ class SettingsDialog(QDialog):
         self._retranslate_combo(self.lang_combo, self._fill_lang_combo)
         self._locales_placeholder()
         self._refresh_sudo_status()
+        self.setFixedSize(520, self.sizeHint().height())
 
     def _set_sudo_password(self):
         if self.controller is None:
