@@ -239,6 +239,7 @@ def make_fake_ctrl():
     ctrl._sync_tray_visuals = lambda: None
     ctrl._auto_register_models = lambda: None
     ctrl.open_models_manager = lambda: ctrl.notices.append("MODELS")
+    ctrl.spin_timer = m.QTimer()
     return ctrl
 
 
@@ -252,6 +253,7 @@ w_args = captured["worker"]
 check(w_args[3] == "fresh_command" and _p.Path(str(w_args[4])) == _p.Path("/opt/basalt"), "worker got fresh mode + /opt/basalt")
 check(w_args[5].get("port") == 9090, "worker got port for seed config")
 check(any("Installing engine" in n for n in ctrl.notices), "start notification")
+check(ctrl.spin_timer.isActive(), "установка движка: спиннер трей-значка крутится")
 
 saved = {}
 m.save_config = lambda cfg: saved.update({"launch_mode": cfg.get("launch_mode"), "launch_command": cfg.get("launch_command")})
@@ -346,6 +348,36 @@ ctrl6 = make_fake_ctrl()
 del ctrl6._ask_engine_port
 check(ctrl6._ask_engine_port() == 9090, "port prompt returns value")
 check(asked.get("value") == 8080 and asked.get("min") == 1 and asked.get("max") == 65535, "port default 8080, range 1..65535")
+
+# запуск daemon-движка: трей-значок анимируется, пока движок поднимается
+c_sp = make_fake_ctrl()
+c_sp.cfg = {"launch_mode": "daemon"}
+c_sp._engine_config_candidate = lambda: None
+c_sp._engine_config_has_models = lambda: True
+c_sp._service_active_cache = False
+c_sp._engine_starting = False
+c_sp._engine_starting_until = 0.0
+c_sp._sync_tray_visuals = lambda: None
+del c_sp._start_backend
+c_sp._run_sudo = lambda args, body=None: subprocess.CompletedProcess([str(a) for a in args], 0, "", "")
+ok_sp, _err_sp = c_sp._start_backend()
+check(ok_sp and c_sp._engine_starting and c_sp.spin_timer.isActive(),
+      "запуск движка: спиннер крутится, пока движок поднимается")
+c_sp._service_active_cache = True
+c_sp._update_engine_spin()
+check(not c_sp._engine_starting, "статус-тик с активным движком — спиннер гаснет")
+c_sp2 = make_fake_ctrl()
+c_sp2.cfg = {"launch_mode": "daemon"}
+c_sp2._engine_config_candidate = lambda: None
+c_sp2._engine_config_has_models = lambda: True
+c_sp2._service_active_cache = False
+c_sp2._engine_starting = False
+c_sp2._engine_starting_until = 0.0
+c_sp2._sync_tray_visuals = lambda: None
+del c_sp2._start_backend
+c_sp2._run_sudo = lambda args, body=None: subprocess.CompletedProcess([str(a) for a in args], 1, "", "boom")
+ok_sp2, _err_sp2 = c_sp2._start_backend()
+check(not ok_sp2 and not c_sp2._engine_starting, "сбой systemctl start — спиннер не крутим")
 
 print(f"\nt24: ok={ok} fail={fail}")
 os._exit(0 if fail == 0 else 1)

@@ -381,6 +381,8 @@
     "Enter the models directory.": "모델 디렉터리를 지정하세요.",
     "The engine config file could not be created: {err}": "엔진 구성 파일을 만들 수 없습니다: {err}",
     "The launch command was updated to use the new engine config file.": "시작 명령이 새 엔진 구성 파일에 맞게 업데이트되었습니다.",
-    "The systemd unit was updated to use the new engine config file.": "systemd 유닛이 새 엔진 구성 파일에 맞게 업데이트되었습니다."
+    "The systemd unit was updated to use the new engine config file.": "systemd 유닛이 새 엔진 구성 파일에 맞게 업데이트되었습니다.",
+    "{service}: starting engine": "{service}: 엔진 시작 중",
+    "Model deleted, but its entry could not be removed from the engine config: {err}": "모델이 삭제되었지만 엔진 구성의 항목을 제거하지 못했습니다: {err}"
   }
 }

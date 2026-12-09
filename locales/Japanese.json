@@ -381,6 +381,8 @@
     "Enter the models directory.": "モデルディレクトリを指定してください。",
     "The engine config file could not be created: {err}": "エンジン設定ファイルを作成できませんでした: {err}",
     "The launch command was updated to use the new engine config file.": "起動コマンドを新しいエンジン設定ファイルに合わせて更新しました。",
-    "The systemd unit was updated to use the new engine config file.": "systemd ユニットを新しいエンジン設定ファイルに合わせて更新しました。"
+    "The systemd unit was updated to use the new engine config file.": "systemd ユニットを新しいエンジン設定ファイルに合わせて更新しました。",
+    "{service}: starting engine": "{service}: エンジンを起動中",
+    "Model deleted, but its entry could not be removed from the engine config: {err}": "モデルを削除しましたが、エンジン設定のエントリを削除できませんでした: {err}"
   }
 }

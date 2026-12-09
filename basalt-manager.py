@@ -926,6 +926,56 @@ def make_sudo_password_salt() -> str:
     return secrets.token_hex(16)
 
 
+def remove_model_from_config(cfg_file: Path, model_path: Path, sudo_fn=None) -> int:
+    """Убирает из конфига движка записи удалённой модели (dict-записи, строки и legacy "model").
+    Совпадение: точный путь, realpath, или относительная/однокаталожная запись с тем же именем.
+    Возвращает число удалённых записей; при сбое записи бросает OSError."""
+    raw, _ = read_text_file_privileged(cfg_file, sudo_fn)
+    if not raw.strip():
+        return 0
+    data = json.loads(raw)
+    if not isinstance(data, dict):
+        return 0
+    target = str(model_path)
+    try:
+        resolved = str(model_path.resolve())
+    except OSError:
+        resolved = target
+
+    def same(value: object) -> bool:
+        v = str(value or "").strip()
+        if not v:
+            return False
+        if v == target:
+            return True
+        cand = Path(os.path.expanduser(v))
+        if cand.name != model_path.name:
+            return False
+        if not cand.is_absolute() or cand.parent == model_path.parent:
+            return True
+        try:
+            return str(cand.resolve()) == resolved
+        except OSError:
+            return False
+
+    removed = 0
+    models = data.get("models")
+    if isinstance(models, list):
+        kept = [e for e in models if not same(e.get("model") if isinstance(e, dict) else e)]
+        removed = len(models) - len(kept)
+        if removed:
+            data["models"] = kept
+    single = data.get("model")
+    if isinstance(single, str) and same(single):
+        del data["model"]
+        removed += 1
+    if removed:
+        err = write_text_file_privileged(cfg_file, json.dumps(data, ensure_ascii=False, indent=2) + "\n", sudo_fn)
+        if err:
+            raise OSError(err)
+    return removed
+
+
 MODEL_NAME_NOISE_TOKENS = {
     "nvfp4", "mxfp4", "fp8only", "ud", "fn", "it", "instruct", "chat", "base", "sft",
     "slim", "official", "gguf", "ggml", "unquantized", "original", "safetensors", "nohypo",
@@ -1150,7 +1200,7 @@ def load_config() -> dict:
         "hf_owner": DEFAULT_HF_OWNER,
         "monitor_url": DEFAULT_MONITOR_URL,
         "autostart_on_launch": True,
-        "show_menu_icons": False,
+        "show_menu_icons": True,
         "click_left": "monitor",
         "click_middle": "log",
         "check_updates_on_start": True,
@@ -5320,7 +5370,20 @@ class ModelsManagerDialog(Retranslatable, QDialog):
             QMessageBox.critical(self, tr("Error"), str(exc))
             return
 
-        QMessageBox.information(self, tr("Models Manager"), tr("Deleted {name}").format(name=row["name"]))
+        cfg_err = ""
+        if self.controller is not None:
+            try:
+                cfg_err = self.controller.unregister_model_in_config(path)
+            except Exception as exc:
+                cfg_err = str(exc)
+        if cfg_err:
+            QMessageBox.warning(
+                self,
+                tr("Models Manager"),
+                tr("Model deleted, but its entry could not be removed from the engine config: {err}").format(err=cfg_err),
+            )
+        else:
+            QMessageBox.information(self, tr("Models Manager"), tr("Deleted {name}").format(name=row["name"]))
         self.reload_models()
 
     def closeEvent(self, event):
@@ -5650,7 +5713,15 @@ class SettingsDialog(QDialog):
         self._fill_launch_mode_combo(self.launch_mode_combo, cfg.get("launch_mode", "daemon"))
         add_row("Launch mode:", self.launch_mode_combo)
 
-        self.launch_cmd_edit = QLineEdit(str(cfg.get("launch_command") or ""), self)
+        launch_text = str(cfg.get("launch_command") or "").strip()
+        if not launch_text:
+            eng_dir_raw = str(cfg.get("engine_dir") or "").strip() or str(ENGINE_DEFAULT_DIR)
+            cfg_file_raw = str(cfg.get("basalt_config") or "").strip()
+            launch_text = _engine_launch_command(
+                Path(os.path.expanduser(eng_dir_raw)),
+                Path(os.path.expanduser(cfg_file_raw)) if cfg_file_raw else None,
+            )
+        self.launch_cmd_edit = QLineEdit(launch_text, self)
         add_row("Launch command:", self.launch_cmd_edit)
 
         self.autostart_cb = QCheckBox(tr("Load the engine on app start"), self)
@@ -5701,7 +5772,7 @@ class SettingsDialog(QDialog):
         add_row("Tray icon style:", self.icon_combo)
 
         self.menu_icons_cb = QCheckBox(tr("Show menu item icons"), self)
-        self.menu_icons_cb.setChecked(bool(cfg.get("show_menu_icons", False)))
+        self.menu_icons_cb.setChecked(bool(cfg.get("show_menu_icons", True)))
         self._tr_texts.append((self.menu_icons_cb, "Show menu item icons"))
         add_row("", self.menu_icons_cb)
 
@@ -8398,6 +8469,8 @@ class ServiceTrayController:
         self._engine_install_worker: EngineInstallWorker | None = None
         self._engine_install_ctx: dict | None = None
         self._engine_install_pct = 0
+        self._engine_starting = False
+        self._engine_starting_until = 0.0
         self._setup_wizard: SetupWizardDialog | None = None
         self._setup_fetch_thread: QThread | None = None
         self._setup_fetch_worker: EngineUpdateCheckWorker | None = None
@@ -8509,7 +8582,7 @@ class ServiceTrayController:
         QTimer.singleShot(1200, self._warm_engine_version)
 
     def _current_tray_icon(self) -> QIcon:
-        if self._transfers or self._engine_install_thread is not None:
+        if self._transfers or self._engine_install_thread is not None or self._engine_starting:
             icon_theme = str(self.cfg.get("icon_theme", "color"))
             pcts = [int(job.get("pct") or 0) for job in self._transfers.values()]
             pct = int(sum(pcts) / len(pcts)) if pcts else int(self._engine_install_pct)
@@ -8629,6 +8702,8 @@ class ServiceTrayController:
             tooltip = tr("{service}: downloading ({detail})").format(service=svc, detail=detail or "...")
         elif self._engine_install_thread is not None:
             tooltip = tr("{service}: installing engine ({pct}%)").format(service=svc, pct=self._engine_install_pct)
+        elif self._engine_starting:
+            tooltip = tr("{service}: starting engine").format(service=svc)
         elif self._service_active_cache:
             tooltip = tr("{service}: active").format(service=svc)
         else:
@@ -8639,7 +8714,7 @@ class ServiceTrayController:
         self.tray.setToolTip(tooltip)
 
     def _on_spin_tick(self):
-        if not self._transfers and self._engine_install_thread is None:
+        if not self._transfers and self._engine_install_thread is None and not self._engine_starting:
             self.spin_timer.stop()
             return
         self._spin_step = (self._spin_step + 1) % 6
@@ -8992,7 +9067,7 @@ class ServiceTrayController:
         self.ic_quit = make_mono_menu_icon("quit", 20)
 
     def _apply_menu_icons_visibility(self):
-        show_icons = bool(self.cfg.get("show_menu_icons", False))
+        show_icons = bool(self.cfg.get("show_menu_icons", True))
         self.menu.setIcon(QIcon())
         self.status_action.setIconVisibleInMenu(True)
         for action in (
@@ -9144,6 +9219,17 @@ class ServiceTrayController:
     def basalt_model_ids(self) -> dict[str, str]:
         return _basalt_config_model_ids(self.cfg, self._run_sudo)
 
+    def unregister_model_in_config(self, model_path: Path) -> str:
+        """Убирает запись удалённой модели из конфига движка. "" при успехе, текст ошибки иначе."""
+        try:
+            cfg_file = resolve_basalt_config_path(self.cfg, self._sudo_noninteractive)
+            if cfg_file is None or not cfg_file.is_file():
+                return ""
+            remove_model_from_config(cfg_file, model_path, self._run_sudo)
+        except Exception as exc:
+            return str(exc)
+        return ""
+
     def is_active(self) -> bool:
         if self.launch_mode == "command":
             proc = self._cmd_proc
@@ -9198,6 +9284,17 @@ class ServiceTrayController:
             return True
         return False
 
+    def _begin_engine_spin(self) -> None:
+        self._engine_starting = True
+        self._engine_starting_until = time.monotonic() + 60.0
+        if not self.spin_timer.isActive():
+            self.spin_timer.start()
+        self._sync_tray_visuals()
+
+    def _update_engine_spin(self) -> None:
+        if self._engine_starting and (self._service_active_cache or time.monotonic() > self._engine_starting_until):
+            self._engine_starting = False
+
     def _start_backend(self) -> tuple[bool, str]:
         candidate = self._engine_config_candidate()
         if candidate is not None:
@@ -9241,6 +9338,7 @@ class ServiceTrayController:
                     close_fds=True,
                 )
                 self._cmd_group_id = os.getpgid(self._cmd_proc.pid)
+                self._begin_engine_spin()
                 return True, ""
             except Exception as exc:
                 self._cmd_proc = None
@@ -9252,7 +9350,10 @@ class ServiceTrayController:
                     pass
 
         res = self._run_sudo(["systemctl", "start", self.service])
-        return (res.returncode == 0), res.stderr.strip()
+        ok = res.returncode == 0
+        if ok:
+            self._begin_engine_spin()
+        return ok, res.stderr.strip()
 
     def _stop_command_backend(self, command: str) -> tuple[bool, str]:
         child = self._cmd_proc
@@ -9342,6 +9443,7 @@ class ServiceTrayController:
         return True, ""
 
     def _stop_backend(self) -> tuple[bool, str]:
+        self._engine_starting = False
         if self.launch_mode == "command":
             cmd = str(self.cfg.get("launch_command") or "").strip()
             return self._stop_command_backend(cmd)
@@ -9372,8 +9474,9 @@ class ServiceTrayController:
 
     def refresh_status(self):
         svc = self.service
-        show_icons = bool(self.cfg.get("show_menu_icons", False))
+        show_icons = bool(self.cfg.get("show_menu_icons", True))
         self._service_active_cache = self.is_active()
+        self._update_engine_spin()
         if not self._service_active_cache:
             if self._loaded_models:
                 self._loaded_models = []
@@ -10067,8 +10170,9 @@ class ServiceTrayController:
         return write_text_file_privileged(cfg_path, text, self._run_sudo)
 
     def _rebuild_engine_paths(self, prev_basalt_config: str) -> tuple[bool, bool]:
-        """Если в Настройках сменили путь конфига движка — перестраиваем под него строку запуска
-        (токен --config, чужие флаги целы) или systemd-юнит. Возвращает (путь изменился, всё удалось)."""
+        """Если в Настройках сменили путь конфига движка — перестраиваем под него ОБА пути запуска:
+        и токен --config в строке запуска (пользовательские флаги целы), и systemd-юнит (если он есть),
+        независимо от выбранного режима. Возвращает (путь изменился, всё удалось)."""
         cur_raw = str(self.cfg.get("basalt_config") or "").strip()
         if not cur_raw:
             return False, True
@@ -10081,14 +10185,13 @@ class ServiceTrayController:
                 save_config(self.cfg)
             return False, True
         ok = True
-        if self.launch_mode == "command":
-            cmd = str(self.cfg.get("launch_command") or "").strip()
-            if cmd:
-                new_cmd = _replace_config_token(cmd, cur)
-                if new_cmd != cmd:
-                    self.cfg["launch_command"] = new_cmd
-                    self.notify(self.service, tr("The launch command was updated to use the new engine config file."))
-        elif self._unit_exists():
+        cmd = str(self.cfg.get("launch_command") or "").strip()
+        if cmd:
+            new_cmd = _replace_config_token(cmd, cur)
+            if new_cmd != cmd:
+                self.cfg["launch_command"] = new_cmd
+                self.notify(self.service, tr("The launch command was updated to use the new engine config file."))
+        if self._unit_exists():
             warn = self._rewrite_unit_config(self._engine_dir_path() or ENGINE_DEFAULT_DIR, cur)
             if warn:
                 self.notify(self.service, warn, QSystemTrayIcon.MessageIcon.Warning)
@@ -10118,7 +10221,7 @@ class ServiceTrayController:
         was_active = self.is_active()
         self.cfg["engine_dir"] = str(target)
         self.cfg["launch_mode"] = launch_mode
-        self.cfg["launch_command"] = _engine_launch_command(target, config_path) if launch_mode == "command" else ""
+        self.cfg["launch_command"] = _engine_launch_command(target, config_path)
         self.cfg["basalt_config"] = str(config_path)
         self.cfg["models_dir"] = str(choice.get("models_dir") or "")
         self.cfg["setup_done"] = True
@@ -10316,6 +10419,8 @@ class ServiceTrayController:
         self._engine_install_thread = thread
         self._engine_install_worker = worker
         self._engine_install_pct = 0
+        if not self.spin_timer.isActive():
+            self.spin_timer.start()
         self.update_action.setEnabled(False)
         self.update_action.setText(self._engine_menu_text())
         self._sync_tray_visuals()

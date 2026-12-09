@@ -381,6 +381,8 @@
     "Enter the models directory.": "Geben Sie das Modellverzeichnis an.",
     "The engine config file could not be created: {err}": "Die Engine-Konfigurationsdatei konnte nicht erstellt werden: {err}",
     "The launch command was updated to use the new engine config file.": "Der Startbefehl wurde auf die neue Engine-Konfigurationsdatei aktualisiert.",
-    "The systemd unit was updated to use the new engine config file.": "Die systemd-Einheit wurde auf die neue Engine-Konfigurationsdatei aktualisiert."
+    "The systemd unit was updated to use the new engine config file.": "Die systemd-Einheit wurde auf die neue Engine-Konfigurationsdatei aktualisiert.",
+    "{service}: starting engine": "{service}: Engine wird gestartet",
+    "Model deleted, but its entry could not be removed from the engine config: {err}": "Modell gelöscht, aber der Eintrag in der Engine-Konfiguration konnte nicht entfernt werden: {err}"
   }
 }
