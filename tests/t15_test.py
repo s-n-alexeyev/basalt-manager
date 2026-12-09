@@ -943,11 +943,13 @@ basalt --version
         '  ]',
         '}',
     ]
-    check('хелпер _editor_hover_token: значение под известным ключом, курсор на ключе — None',
+    check('хелпер _editor_hover_token: значение под ключом, курсор на ключе — (ключ, ""), литерал true — значение',
           m._editor_hover_token('      "max-context": 262144,', 26) == ("max-context", "262144")
           and m._editor_hover_token('      "kv": "int8"', 14) == ("kv", "int8")
           and m._editor_hover_token('      "vision": "dynamic"', 20) == ("vision", "dynamic")
-          and m._editor_hover_token('      "kv": "int8"', 7) is None
+          and m._editor_hover_token('      "kv": "int8"', 7) == ("kv", "")
+          and m._editor_hover_token('      "prompt-cache": 4,', 10) == ("prompt-cache", "")
+          and m._editor_hover_token('      "resident-experts": true,', 28) == ("resident-experts", "true")
           and m._editor_hover_token('  "version": 2,', 13) == ("version", "2"))
     check('хелпер _editor_entry_model: model из обрамляющей записи, за границу не лезет',
           m._editor_entry_model(_lines15, 8) == str(fake) and m._editor_entry_model(_lines15, 4) == "")
@@ -1026,6 +1028,19 @@ basalt --version
               _g_h15 == [(m._CONFIG_KEY_HELP["vision"], "ru")] and not _e_h15
               and dlg_h15._tr_bubble.text().startswith("[g:ru]")
               and "поддерживает vision" in dlg_h15._tr_bubble.text())
+        _g_h15.clear()
+        dlg_h15._tr_hov = ("resident-experts", "true", "", _QP15(60, 60))
+        dlg_h15._hov_timer.timeout.emit()
+        pump(0.1)
+        _g_h15b = list(_g_h15)
+        _g_h15.clear()
+        dlg_h15._tr_hov = ("port", "8080", "", _QP15(60, 60))
+        dlg_h15._hov_timer.timeout.emit()
+        pump(0.1)
+        check('секция engine/server: ховер по true-значению и по port — пузырёк с описанием',
+              _g_h15b == [(m._CONFIG_KEY_HELP["resident-experts"], "ru")]
+              and _g_h15 == [(m._CONFIG_KEY_HELP["port"], "ru")]
+              and dlg_h15._tr_bubble.text().startswith("[g:ru]"))
         dlg_h15.close()
     finally:
         m.fetch_google_translation = _orig_g_h15
