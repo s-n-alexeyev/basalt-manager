@@ -275,8 +275,6 @@
     "Every day": "يوميًا",
     "Every 3 days": "كل 3 أيام",
     "Every week": "أسبوعيًا",
-    "Engine updated. Restart the app after the download finishes.": "تم تحديث المحرك. أعد تشغيل التطبيق بعد انتهاء التنزيل.",
-    "Failed to restart the app: {err}": "تعذّر إعادة تشغيل التطبيق: {err}",
     "Loading data…": "جارٍ تحميل البيانات…",
     "Status poll interval (ms):": "فترة فحص الحالة (مللي ثانية):",
     "Initial log lines:": "أسطر السجل عند الفتح:",
@@ -303,7 +301,6 @@
     "Engine Version": "إصدار المحرك",
     "Engine is now at {version}; automatic update checks were turned back on.": "أصبح المحرك الآن {version}؛ أُعيد تفعيل فحوصات التحديث التلقائية.",
     "Engine version {version} installed.": "تم تثبيت إصدار المحرك {version}.",
-    "Engine version {version} installed. Restart the app?": "تم تثبيت إصدار المحرك {version}. هل تريد إعادة تشغيل التطبيق؟",
     "Engine…": "المحرك…",
     "Failed to install engine version {version}: {err}": "تعذر تثبيت إصدار المحرك {version}: {err}",
     "Failed to load engine releases: {err}": "تعذر تحميل قائمة إصدارات المحرك: {err}",
@@ -360,8 +357,6 @@
     "The systemd unit could not be updated: {err}": "تعذّرت تحديث وحدة systemd: {err}",
     "The systemd unit was updated, but daemon-reload failed: {err}": "تم تحديث وحدة systemd لكن فشلت إعادة تحميل daemon: {err}",
     "The engine config was moved to {path}; the original file was left untouched.": "تم نقل إعداد المحرك إلى {path}؛ وبقي الملف الأصلي كما هو.",
-    "Engine Config": "إعداد المحرك",
-    "The systemd service was updated to use the moved engine config. Restart the engine now? If not, it keeps running the old config until the next restart.": "تم تحديث خدمة systemd لتستخدم إعداد المحرك المنقول. هل تريد إعادة تشغيل المحرك الآن؟ وإلا فسيستمر بالعمل بالإعداد القديم حتى إعادة التشغيل القادمة.",
     "Installing engine… {pct}%": "جارٍ تثبيت المحرك… {pct}%",
     "{service}: installing engine ({pct}%)": "{service}: جارٍ تثبيت المحرك ({pct}%)",
     "Missing Models": "نماذج مفقودة",
@@ -383,6 +378,9 @@
     "Engine config file:": "ملف تهيئة المحرك:",
     "Models directory:": "مجلد النماذج:",
     "Enter the engine config file.": "حدّد ملف تهيئة المحرك.",
-    "Enter the models directory.": "حدّد مجلد النماذج."
+    "Enter the models directory.": "حدّد مجلد النماذج.",
+    "The engine config file could not be created: {err}": "تعذّر إنشاء ملف تكوين المحرك: {err}",
+    "The launch command was updated to use the new engine config file.": "تم تحديث أمر التشغيل لاستخدام ملف تكوين المحرك الجديد.",
+    "The systemd unit was updated to use the new engine config file.": "تم تحديث وحدة systemd لاستخدام ملف تكوين المحرك الجديد."
   }
 }

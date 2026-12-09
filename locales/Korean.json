@@ -275,8 +275,6 @@
     "Every day": "매일",
     "Every 3 days": "3일마다",
     "Every week": "매주",
-    "Engine updated. Restart the app after the download finishes.": "엔진이 업데이트되었습니다. 다운로드가 끝나면 앱을 다시 시작하세요.",
-    "Failed to restart the app: {err}": "앱을 다시 시작하지 못했습니다: {err}",
     "Loading data…": "데이터 불러오는 중…",
     "Status poll interval (ms):": "상태 확인 간격 (ms):",
     "Initial log lines:": "초기 로그 줄 수:",
@@ -303,7 +301,6 @@
     "Engine Version": "엔진 버전",
     "Engine is now at {version}; automatic update checks were turned back on.": "엔진이 {version}이(가) 되어 자동 업데이트 검사를 다시 켰습니다.",
     "Engine version {version} installed.": "엔진 버전 {version}이 설치되었습니다.",
-    "Engine version {version} installed. Restart the app?": "엔진 버전 {version}이 설치되었습니다. 앱을 다시 시작할까요?",
     "Engine…": "엔진…",
     "Failed to install engine version {version}: {err}": "엔진 버전 {version} 설치 실패: {err}",
     "Failed to load engine releases: {err}": "엔진 릴리스 목록을 불러오지 못했습니다: {err}",
@@ -360,8 +357,6 @@
     "The systemd unit could not be updated: {err}": "systemd 유닛을 업데이트할 수 없습니다: {err}",
     "The systemd unit was updated, but daemon-reload failed: {err}": "systemd 유닛이 업데이트되었지만 daemon-reload에 실패했습니다: {err}",
     "The engine config was moved to {path}; the original file was left untouched.": "엔진 구성을 {path}(으)로 이동했습니다. 원본 파일은 그대로입니다.",
-    "Engine Config": "엔진 구성",
-    "The systemd service was updated to use the moved engine config. Restart the engine now? If not, it keeps running the old config until the next restart.": "systemd 서비스가 이동된 엔진 구성을 사용하도록 업데이트되었습니다. 지금 엔진을 다시 시작하시겠습니까? 그렇지 않으면 다음 재시작까지 이전 구성으로 계속 실행됩니다.",
     "Installing engine… {pct}%": "엔진 설치 중… {pct}%",
     "{service}: installing engine ({pct}%)": "{service}: 엔진 설치 중 ({pct}%)",
     "Missing Models": "없는 모델",
@@ -383,6 +378,9 @@
     "Engine config file:": "엔진 구성 파일:",
     "Models directory:": "모델 디렉터리:",
     "Enter the engine config file.": "엔진 구성 파일을 지정하세요.",
-    "Enter the models directory.": "모델 디렉터리를 지정하세요."
+    "Enter the models directory.": "모델 디렉터리를 지정하세요.",
+    "The engine config file could not be created: {err}": "엔진 구성 파일을 만들 수 없습니다: {err}",
+    "The launch command was updated to use the new engine config file.": "시작 명령이 새 엔진 구성 파일에 맞게 업데이트되었습니다.",
+    "The systemd unit was updated to use the new engine config file.": "systemd 유닛이 새 엔진 구성 파일에 맞게 업데이트되었습니다."
   }
 }

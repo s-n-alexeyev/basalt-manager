@@ -275,8 +275,6 @@
     "Every day": "Täglich",
     "Every 3 days": "Alle 3 Tage",
     "Every week": "Wöchentlich",
-    "Engine updated. Restart the app after the download finishes.": "Engine aktualisiert. Bitte die App nach Abschluss des Downloads neu starten.",
-    "Failed to restart the app: {err}": "App konnte nicht neu gestartet werden: {err}",
     "Loading data…": "Daten werden geladen…",
     "Status poll interval (ms):": "Statusabfrage-Intervall (ms):",
     "Initial log lines:": "Protokollzeilen beim Öffnen:",
@@ -303,7 +301,6 @@
     "Engine Version": "Engine-Version",
     "Engine is now at {version}; automatic update checks were turned back on.": "Engine ist jetzt {version}; automatische Update-Prüfungen sind wieder aktiv.",
     "Engine version {version} installed.": "Engine-Version {version} installiert.",
-    "Engine version {version} installed. Restart the app?": "Engine-Version {version} installiert. App neu starten?",
     "Engine…": "Engine…",
     "Failed to install engine version {version}: {err}": "Engine-Version {version} konnte nicht installiert werden: {err}",
     "Failed to load engine releases: {err}": "Engine-Release-Liste konnte nicht geladen werden: {err}",
@@ -360,8 +357,6 @@
     "The systemd unit could not be updated: {err}": "Die systemd-Unit konnte nicht aktualisiert werden: {err}",
     "The systemd unit was updated, but daemon-reload failed: {err}": "Die systemd-Unit wurde aktualisiert, aber daemon-reload schlug fehl: {err}",
     "The engine config was moved to {path}; the original file was left untouched.": "Die Engine-Konfiguration wurde nach {path} verschoben; die Originaldatei wurde nicht angetastet.",
-    "Engine Config": "Engine-Konfiguration",
-    "The systemd service was updated to use the moved engine config. Restart the engine now? If not, it keeps running the old config until the next restart.": "Der systemd-Dienst wurde auf die verschobene Engine-Konfiguration aktualisiert. Engine jetzt neu starten? Andernfalls läuft sie bis zum nächsten Neustart mit der alten Konfiguration weiter.",
     "Installing engine… {pct}%": "Engine wird installiert… {pct}%",
     "{service}: installing engine ({pct}%)": "{service}: Engine wird installiert ({pct}%)",
     "Missing Models": "Fehlende Modelle",
@@ -383,6 +378,9 @@
     "Engine config file:": "Engine-Konfigurationsdatei:",
     "Models directory:": "Modellverzeichnis:",
     "Enter the engine config file.": "Geben Sie die Engine-Konfigurationsdatei an.",
-    "Enter the models directory.": "Geben Sie das Modellverzeichnis an."
+    "Enter the models directory.": "Geben Sie das Modellverzeichnis an.",
+    "The engine config file could not be created: {err}": "Die Engine-Konfigurationsdatei konnte nicht erstellt werden: {err}",
+    "The launch command was updated to use the new engine config file.": "Der Startbefehl wurde auf die neue Engine-Konfigurationsdatei aktualisiert.",
+    "The systemd unit was updated to use the new engine config file.": "Die systemd-Einheit wurde auf die neue Engine-Konfigurationsdatei aktualisiert."
   }
 }

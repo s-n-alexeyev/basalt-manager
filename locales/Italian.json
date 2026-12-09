@@ -275,8 +275,6 @@
     "Every day": "Ogni giorno",
     "Every 3 days": "Ogni 3 giorni",
     "Every week": "Ogni settimana",
-    "Engine updated. Restart the app after the download finishes.": "Motore aggiornato. Riavvia l'app al termine del download.",
-    "Failed to restart the app: {err}": "Impossibile riavviare l'app: {err}",
     "Loading data…": "Caricamento dati…",
     "Status poll interval (ms):": "Intervallo di controllo (ms):",
     "Initial log lines:": "Righe di log all'apertura:",
@@ -303,7 +301,6 @@
     "Engine Version": "Versione del motore",
     "Engine is now at {version}; automatic update checks were turned back on.": "Il motore ora è alla {version}; i controlli automatici degli aggiornamenti sono riattivati.",
     "Engine version {version} installed.": "Versione del motore {version} installata.",
-    "Engine version {version} installed. Restart the app?": "Versione del motore {version} installata. Riavviare l'app?",
     "Engine…": "Motore…",
     "Failed to install engine version {version}: {err}": "Impossibile installare la versione {version} del motore: {err}",
     "Failed to load engine releases: {err}": "Impossibile caricare l'elenco delle versioni del motore: {err}",
@@ -360,8 +357,6 @@
     "The systemd unit could not be updated: {err}": "Impossibile aggiornare l’unità systemd: {err}",
     "The systemd unit was updated, but daemon-reload failed: {err}": "L’unità systemd è stata aggiornata, ma daemon-reload non è riuscito: {err}",
     "The engine config was moved to {path}; the original file was left untouched.": "La configurazione del motore è stata spostata in {path}; il file originale è rimasto intatto.",
-    "Engine Config": "Configurazione del motore",
-    "The systemd service was updated to use the moved engine config. Restart the engine now? If not, it keeps running the old config until the next restart.": "Il servizio systemd è stato aggiornato alla configurazione spostata del motore. Riavviare il motore ora? In caso contrario userà la vecchia configurazione fino al prossimo riavvio.",
     "Installing engine… {pct}%": "Installazione del motore… {pct}%",
     "{service}: installing engine ({pct}%)": "{service}: installazione del motore ({pct}%)",
     "Missing Models": "Modelli mancanti",
@@ -383,6 +378,9 @@
     "Engine config file:": "File di configurazione del motore:",
     "Models directory:": "Cartella dei modelli:",
     "Enter the engine config file.": "Indicare il file di configurazione del motore.",
-    "Enter the models directory.": "Indicare la cartella dei modelli."
+    "Enter the models directory.": "Indicare la cartella dei modelli.",
+    "The engine config file could not be created: {err}": "Impossibile creare il file di configurazione del motore: {err}",
+    "The launch command was updated to use the new engine config file.": "Il comando di avvio è stato aggiornato per usare il nuovo file di configurazione del motore.",
+    "The systemd unit was updated to use the new engine config file.": "L'unità systemd è stata aggiornata per usare il nuovo file di configurazione del motore."
   }
 }

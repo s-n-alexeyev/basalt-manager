@@ -275,8 +275,6 @@
     "Every day": "Каждые сутки",
     "Every 3 days": "Каждые 3 суток",
     "Every week": "Каждую неделю",
-    "Engine updated. Restart the app after the download finishes.": "Движок обновлён. Перезапустите приложение после завершения загрузки.",
-    "Failed to restart the app: {err}": "Не удалось перезапустить приложение: {err}",
     "Loading data…": "Идёт загрузка данных…",
     "Status poll interval (ms):": "Интервал опроса статуса (мс):",
     "Initial log lines:": "Строк лога при открытии:",
@@ -303,7 +301,6 @@
     "Engine Version": "Версия движка",
     "Engine is now at {version}; automatic update checks were turned back on.": "Движок теперь {version}; автоматические проверки обновлений снова включены.",
     "Engine version {version} installed.": "Установлена версия движка {version}.",
-    "Engine version {version} installed. Restart the app?": "Установлена версия движка {version}. Перезапустить приложение?",
     "Engine…": "Движок…",
     "Failed to install engine version {version}: {err}": "Не удалось установить версию движка {version}: {err}",
     "Failed to load engine releases: {err}": "Не удалось загрузить список релизов движка: {err}",
@@ -360,8 +357,6 @@
     "The systemd unit could not be updated: {err}": "Не удалось обновить systemd-юнит: {err}",
     "The systemd unit was updated, but daemon-reload failed: {err}": "Systemd-юнит обновлён, но daemon-reload не выполнен: {err}",
     "The engine config was moved to {path}; the original file was left untouched.": "Конфиг движка перенесён в {path}; исходный файл оставлен нетронутым.",
-    "Engine Config": "Конфиг движка",
-    "The systemd service was updated to use the moved engine config. Restart the engine now? If not, it keeps running the old config until the next restart.": "Systemd-служба обновлена под перенесённый конфиг движка. Перезапустить движок сейчас? Если нет — он будет работать на старом конфиге до следующего перезапуска.",
     "Installing engine… {pct}%": "Установка движка… {pct}%",
     "{service}: installing engine ({pct}%)": "{service}: установка движка ({pct}%)",
     "Missing Models": "Недостающие модели",
@@ -383,6 +378,9 @@
     "Engine config file:": "Файл конфига движка:",
     "Models directory:": "Каталог моделей:",
     "Enter the engine config file.": "Укажите файл конфига движка.",
-    "Enter the models directory.": "Укажите каталог моделей."
+    "Enter the models directory.": "Укажите каталог моделей.",
+    "The engine config file could not be created: {err}": "Не удалось создать файл конфигурации движка: {err}",
+    "The launch command was updated to use the new engine config file.": "Строка запуска обновлена под новый файл конфигурации движка.",
+    "The systemd unit was updated to use the new engine config file.": "Systemd-юнит обновлён под новый файл конфигурации движка."
   }
 }

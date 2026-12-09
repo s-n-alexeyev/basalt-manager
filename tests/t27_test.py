@@ -120,11 +120,11 @@ def make_ctrl(cfg):
     ctrl.is_active = lambda: False
     ctrl.ensure_sudo_password = lambda interactive=True, force=False: True
     ctrl.transfer_busy = lambda: False
-    ctrl._restart_application = lambda: ctrl.notices.append("RESTARTED")
     ctrl._set_engine_update_checks = lambda enabled: None
     ctrl._run_sudo = lambda args, body=None: subprocess.CompletedProcess([str(a) for a in args], 1, "", "no sudo")
     ctrl._sudo_noninteractive = ctrl._run_sudo
     ctrl._monitor_cache = (0.0, "", "")
+    ctrl._ensure_engine_config_seed = lambda *a, **k: ""
     ctrl.resolved_monitor_url = lambda: "http://127.0.0.1:8080"
     return ctrl
 
@@ -398,6 +398,14 @@ broken_cfg.parent.mkdir()
 broken_cfg.write_text("{not json", encoding="utf-8")
 c_broken = make_ctrl({"service": "basalt", "launch_mode": "command", "basalt_config": str(broken_cfg), "launch_command": "true"})
 check(c_broken._engine_config_has_models() is None, "unreadable config -> unknown, never blocks")
+
+c_seedw = make_ctrl({"service": "basalt", "launch_mode": "command",
+                     "basalt_config": str(tmp / "seedw" / "basalt_config.json"), "launch_command": ""})
+seen_seed: list = []
+c_seedw._ensure_engine_config_seed = lambda p, port: seen_seed.append((str(p), int(port))) or ""
+ok_res, err = c_seedw._start_backend()
+check(seen_seed == [(str(tmp / "seedw" / "basalt_config.json"), 8080)],
+      "запуск движка сначала гарантирует заготовку конфига у кандидата")
 
 # ---------- 6) выключение старой systemd-службы в command-режиме ----------
 def fake_query(sudo_fn, args):

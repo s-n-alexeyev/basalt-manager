@@ -128,6 +128,8 @@ def make_ctrl(cfg):
     ctrl._offer_disable_system_service = lambda: None
     ctrl._auto_register_models = lambda: None
     ctrl._monitor_cache = (0.0, "", "")
+    ctrl.seed_calls = []
+    ctrl._ensure_engine_config_seed = lambda cfg_path, port: ctrl.seed_calls.append((str(cfg_path), int(port))) or ""
     return ctrl
 
 
@@ -175,6 +177,70 @@ c_apply._apply_setup_settings({
 check(saved.get("setup_done") is True and saved.get("engine_dir") == str(eng), "setup_done+engine_dir saved")
 check(saved.get("launch_mode") == "command" and str(cfg_default_path) in (saved.get("launch_command") or ""), "launch_command with chosen --config")
 check(saved.get("basalt_config") == str(cfg_default_path) and saved.get("models_dir") == str(models_dir), "config+models dir saved")
+check(c_apply.seed_calls == [(str(cfg_default_path), 9090)], "мастер гарантирует заготовку конфига по выбранному пути и порту")
+
+# ---------- 2b) заготовка конфига движка: создание / идемпотентность / ошибка ----------
+orig_get_hw25 = m.get_hardware
+m.get_hardware = lambda: {}
+try:
+    c_seed = make_ctrl({"service": "basalt", "models_dir": str(models_dir)})
+    del c_seed._ensure_engine_config_seed
+    c_seed.ensure_sudo_password = lambda interactive=True, force=False: False
+    seed_path = tmp / "seeds" / "basalt_config.json"
+    check(c_seed._ensure_engine_config_seed(seed_path, 8090) == "", "заготовка создана без root")
+    seed_data = json.loads(seed_path.read_text(encoding="utf-8"))
+    check(seed_data.get("version") == 2 and seed_data.get("server", {}).get("port") == 8090 and seed_data.get("models") == [],
+          "заготовка — минимальный валидный конфиг с портом")
+    seed_before = seed_path.read_text(encoding="utf-8")
+    check(c_seed._ensure_engine_config_seed(seed_path, 8090) == "" and seed_path.read_text(encoding="utf-8") == seed_before,
+          "существующий конфиг не перезаписывается")
+    err_seed = c_seed._ensure_engine_config_seed(_p.Path("/proc/nope/basalt_config.json"), 8080)
+    check(bool(err_seed), "нет прав и нет sudo-пароля -> текст ошибки, без падения")
+finally:
+    m.get_hardware = orig_get_hw25
+
+# ---------- 2c) мастер + перенос конфига: юнит и запуск/перезапуск движка без вопросов ----------
+asked25: list = []
+orig_ask25 = m.ask_question
+m.ask_question = lambda *a, **k: asked25.append(a) or False
+try:
+    src_cfg = tmp / "moved_src.json"
+    src_cfg.write_text(json.dumps({"version": 2, "models": [{"alias": "a", "model": "A.basalt"}]}), encoding="utf-8")
+
+    def moved_ctrl(active):
+        c = make_ctrl({"service": "basalt", "launch_mode": "daemon"})
+        c.is_active = lambda: active
+        c.stops = []
+        c.starts = []
+        c._stop_backend = lambda: c.stops.append(1) or (True, "")
+        c._start_backend = lambda: c.starts.append(1) or (True, "")
+        c._unit_exists = lambda: True
+        c.rewrites = []
+        c._rewrite_unit_config = lambda t, p: c.rewrites.append(str(p)) or ""
+        c.ensure_sudo_password = lambda interactive=True, force=False: True
+        return c
+
+    dst1 = tmp / "dst1.json"
+    c_dm = moved_ctrl(False)
+    c_dm._apply_setup_settings({"install_dir": str(eng), "config_path": str(dst1), "models_dir": str(models_dir),
+                                "port": 8080, "launch_mode": "daemon", "mode": "fresh_unit", "config_source": str(src_cfg)})
+    check(c_dm.rewrites == [str(dst1)], "юнит перестроен под новый путь конфига")
+    check(c_dm.starts == [1] and not c_dm.stops, "движок стоит, перенесённый конфиг с моделями -> запуск")
+    dst2 = tmp / "dst2.json"
+    c_da = moved_ctrl(True)
+    c_da._apply_setup_settings({"install_dir": str(eng), "config_path": str(dst2), "models_dir": str(models_dir),
+                                "port": 8080, "launch_mode": "daemon", "mode": "fresh_unit", "config_source": str(src_cfg)})
+    check(c_da.stops == [1] and c_da.starts == [1], "активный движок после переноса перезапускаем молча")
+    src_empty = tmp / "moved_src_empty.json"
+    src_empty.write_text(json.dumps({"version": 2, "models": []}), encoding="utf-8")
+    dst3 = tmp / "dst3.json"
+    c_de = moved_ctrl(False)
+    c_de._apply_setup_settings({"install_dir": str(eng), "config_path": str(dst3), "models_dir": str(models_dir),
+                                "port": 8080, "launch_mode": "daemon", "mode": "fresh_unit", "config_source": str(src_empty)})
+    check(not c_de.starts and not c_de.stops, "пустой конфиг после переноса — движок не поднимаем")
+    check(not asked25, "при переносе и запуске — ноль вопросов")
+finally:
+    m.ask_question = orig_ask25
 
 
 # ---------- 3) закрытие мастера: пропуск против скачивания ----------

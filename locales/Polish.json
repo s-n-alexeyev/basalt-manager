@@ -275,8 +275,6 @@
     "Every day": "Codziennie",
     "Every 3 days": "Co 3 dni",
     "Every week": "Co tydzień",
-    "Engine updated. Restart the app after the download finishes.": "Silnik zaktualizowany. Zrestartuj aplikację po zakończeniu pobierania.",
-    "Failed to restart the app: {err}": "Nie udało się zrestartować aplikacji: {err}",
     "Loading data…": "Ładowanie danych…",
     "Status poll interval (ms):": "Interwał sprawdzania statusu (ms):",
     "Initial log lines:": "Liczba linii logu przy otwarciu:",
@@ -303,7 +301,6 @@
     "Engine Version": "Wersja silnika",
     "Engine is now at {version}; automatic update checks were turned back on.": "Silnik jest teraz w wersji {version}; automatyczne sprawdzanie aktualizacji zostało ponownie włączone.",
     "Engine version {version} installed.": "Zainstalowano wersję silnika {version}.",
-    "Engine version {version} installed. Restart the app?": "Zainstalowano wersję silnika {version}. Zrestartować aplikację?",
     "Engine…": "Silnik…",
     "Failed to install engine version {version}: {err}": "Nie udało się zainstalować wersji silnika {version}: {err}",
     "Failed to load engine releases: {err}": "Nie udało się pobrać listy wersji silnika: {err}",
@@ -360,8 +357,6 @@
     "The systemd unit could not be updated: {err}": "Nie udało się zaktualizować jednostki systemd: {err}",
     "The systemd unit was updated, but daemon-reload failed: {err}": "Jednostka systemd została zaktualizowana, ale daemon-reload nie powiódł się: {err}",
     "The engine config was moved to {path}; the original file was left untouched.": "Konfiguracja silnika została przeniesiona do {path}; oryginalny plik pozostał nienaruszony.",
-    "Engine Config": "Konfiguracja silnika",
-    "The systemd service was updated to use the moved engine config. Restart the engine now? If not, it keeps running the old config until the next restart.": "Usługa systemd została zaktualizowana do przeniesionej konfiguracji silnika. Uruchomić silnik ponownie teraz? W przeciwnym razie będzie korzystać ze starej konfiguracji do następnego restartu.",
     "Installing engine… {pct}%": "Instalacja silnika… {pct}%",
     "{service}: installing engine ({pct}%)": "{service}: instalacja silnika ({pct}%)",
     "Missing Models": "Brakujące modele",
@@ -383,6 +378,9 @@
     "Engine config file:": "Plik konfiguracji silnika:",
     "Models directory:": "Katalog modeli:",
     "Enter the engine config file.": "Wskaż plik konfiguracji silnika.",
-    "Enter the models directory.": "Wskaż katalog modeli."
+    "Enter the models directory.": "Wskaż katalog modeli.",
+    "The engine config file could not be created: {err}": "Nie udało się utworzyć pliku konfiguracyjnego silnika: {err}",
+    "The launch command was updated to use the new engine config file.": "Polecenie uruchomienia zostało zaktualizowane, aby używać nowego pliku konfiguracyjnego silnika.",
+    "The systemd unit was updated to use the new engine config file.": "Jednostka systemd została zaktualizowana, aby używać nowego pliku konfiguracyjnego silnika."
   }
 }

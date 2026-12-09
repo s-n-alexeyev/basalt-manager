@@ -275,8 +275,6 @@
     "Every day": "Her gün",
     "Every 3 days": "Her 3 günde",
     "Every week": "Her hafta",
-    "Engine updated. Restart the app after the download finishes.": "Motor güncellendi. İndirme bittikten sonra uygulamayı yeniden başlatın.",
-    "Failed to restart the app: {err}": "Uygulama yeniden başlatılamadı: {err}",
     "Loading data…": "Veriler yükleniyor…",
     "Status poll interval (ms):": "Durum sorgulama aralığı (ms):",
     "Initial log lines:": "Açılıştaki günlük satırı sayısı:",
@@ -303,7 +301,6 @@
     "Engine Version": "Motor sürümü",
     "Engine is now at {version}; automatic update checks were turned back on.": "Motor artık {version}; otomatik güncelleme denetimleri yeniden açıldı.",
     "Engine version {version} installed.": "Motor sürümü {version} kuruldu.",
-    "Engine version {version} installed. Restart the app?": "Motor sürümü {version} kuruldu. Uygulama yeniden başlatılsın mı?",
     "Engine…": "Motor…",
     "Failed to install engine version {version}: {err}": "Motor sürümü {version} kurulamadı: {err}",
     "Failed to load engine releases: {err}": "Motor sürümleri listesi yüklenemedi: {err}",
@@ -360,8 +357,6 @@
     "The systemd unit could not be updated: {err}": "systemd birimi güncellenemedi: {err}",
     "The systemd unit was updated, but daemon-reload failed: {err}": "systemd birimi güncellendi ancak daemon-reload başarısız oldu: {err}",
     "The engine config was moved to {path}; the original file was left untouched.": "Motor yapılandırması {path} konumuna taşındı; orijinal dosyaya dokunulmadı.",
-    "Engine Config": "Motor yapılandırması",
-    "The systemd service was updated to use the moved engine config. Restart the engine now? If not, it keeps running the old config until the next restart.": "systemd hizmeti taşınan motor yapılandırmasını kullanacak şekilde güncellendi. Motor şimdi yeniden başlatılsın mı? Başlatılmazsa bir sonraki yeniden başlatmaya kadar eski yapılandırmayla çalışmaya devam eder.",
     "Installing engine… {pct}%": "Motor kuruluyor… %{pct}",
     "{service}: installing engine ({pct}%)": "{service}: motor kuruluyor (%{pct})",
     "Missing Models": "Eksik modeller",
@@ -383,6 +378,9 @@
     "Engine config file:": "Motor yapılandırma dosyası:",
     "Models directory:": "Modeller dizini:",
     "Enter the engine config file.": "Motor yapılandırma dosyasını girin.",
-    "Enter the models directory.": "Modeller dizinini girin."
+    "Enter the models directory.": "Modeller dizinini girin.",
+    "The engine config file could not be created: {err}": "Motor yapılandırma dosyası oluşturulamadı: {err}",
+    "The launch command was updated to use the new engine config file.": "Başlatma komutu, yeni motor yapılandırma dosyasını kullanacak şekilde güncellendi.",
+    "The systemd unit was updated to use the new engine config file.": "systemd birimi, yeni motor yapılandırma dosyasını kullanacak şekilde güncellendi."
   }
 }
