@@ -82,6 +82,19 @@ class Ctrl:
     def _refresh_loaded_models(self):
         pass
 
+    def is_active(self):
+        return self._active
+
+    def _start_backend(self):
+        self.started += 1
+        return True, ""
+
+    def _cached_monitor_access(self):
+        return "", ""
+
+    def open_bench(self, row):
+        pass
+
     start_model_download = C.start_model_download
     _check_disk_space = C._check_disk_space
     LOW_SPACE_FRACTION = 0.10
@@ -109,6 +122,8 @@ class Ctrl:
         self2._transfer_quitting = False
         self2.spin_timer = m.QTimer()
         self2._cancel_notice = False
+        self2._active = False
+        self2.started = 0
 
     def notify(self2, *a, **k):
         notices.append(str(a[1]) if len(a) > 1 else '')
@@ -194,6 +209,50 @@ finally:
     m.shutil.disk_usage = _real_usage
     m.ask_question = _orig_ask
     m.QMessageBox.critical = _orig_crit
+
+# ---------- движок не запущен: «в движок» запускает его и повторяет запрос ----------
+_src = open(str(ROOT / "basalt-manager.py"), encoding="utf-8").read()
+_body = _src[_src.index("    def _model_action(self, action: str):"):][:1400]
+check('нет предупреждения «недоступен» на пути load/unload до запуска движка',
+      "QMessageBox.warning" not in _body[:_body.index("def _start_engine_and_retry")])
+_orig_warn16 = m.QMessageBox.warning
+_warn16: list = []
+m.QMessageBox.warning = staticmethod(lambda *a, **k: _warn16.append(str(a[2] if len(a) > 2 else "")))
+try:
+    idx_old = [i for i in range(dlg.table.rowCount()) if dlg.table.item(i, 0).text() == "Old.basalt"][0]
+    dlg.table.selectRow(idx_old)
+    posts16: list = []
+    orig_post = dlg._api_nam.post
+    dlg._api_nam.post = lambda req, body=None: posts16.append(req.url().toString()) or orig_post(req, m.QByteArray(b"{}"))
+    ctrl._active = False
+    ctrl.started = 0
+    dlg._server_url = ""
+    dlg._action_pending = ""
+    dlg._retry_after_start = ""
+    dlg._model_action("load")
+    check('движок не запущен — запускаем, а не ругаемся', ctrl.started == 1 and not _warn16 and dlg._retry_after_start == "load")
+    check('пока ждём сервер — кнопка «Запускаю движок…» и глухая',
+          dlg.engine_btn.text() == m.tr("Starting engine…") and not dlg.engine_btn.isEnabled())
+    check('запрос к мёртвому серверу не отправляем', not posts16)
+    dlg.apply_server_states({"x": "loaded"})
+    check('сервер ожил — исходный запрос повторен',
+          dlg._retry_after_start == "" and any("/v1/load" in u for u in posts16))
+    dlg._action_pending = ""
+    dlg._action_reply = None
+    posts16.clear()
+    _warn16.clear()
+    ctrl.started = 0
+    dlg._server_url = ""
+    dlg._retry_after_start = ""
+    dlg._model_action("unload")
+    check('unload при мёртвом сервере — тоже запуск без ошибки',
+          ctrl.started == 1 and not _warn16 and dlg._retry_after_start == "unload")
+    dlg._on_start_wait_timeout()
+    check('таймаут ожидания — единственное предупреждение, состояние снято',
+          len(_warn16) == 1 and dlg._retry_after_start == "" and dlg._action_pending == "")
+    dlg._api_nam.post = orig_post
+finally:
+    m.QMessageBox.warning = _orig_warn16
 
 
 def names():

@@ -379,6 +379,10 @@
     "The systemd service was left enabled: the administrator password was not provided.": "Служба systemd оставлена включённой: пароль администратора не введён.",
     "The systemd service could not be disabled: {err}": "Не удалось отключить службу systemd: {err}",
     "The systemd service «{service}» was stopped and disabled.": "Служба systemd «{service}» остановлена и отключена.",
-    "The engine config could not be moved: {err}. Nothing was saved — the setup wizard will ask again.": "Не удалось перенести конфиг движка: {err}. Ничего не сохранено — мастер первой настройки спросит снова."
+    "The engine config could not be moved: {err}. Nothing was saved — the setup wizard will ask again.": "Не удалось перенести конфиг движка: {err}. Ничего не сохранено — мастер первой настройки спросит снова.",
+    "Starting engine…": "Запускаю движок…",
+    "Found {count} model files in {dir} that are not in the engine config, and {bare} entries without hardware-tuned parameters. Add and configure them?": "В каталоге {dir} найдено {count} файлов моделей, которых нет в конфиге движка, и {bare} записей без параметров, подобранных под эту машину. Добавить их и настроить?",
+    "{bare} model entries in the engine config have no parameters tuned for this machine. Configure them for this hardware?": "{bare} записей моделей в конфиге движка без параметров, подобранных под эту машину. Настроить их под это железо?",
+    " Configured {count} entries for this hardware.": " Подобрано параметров для {count} записей."
   }
 }

@@ -253,6 +253,8 @@ class _Q:
 
 m.ask_question = _Q.ask
 m.get_hardware = lambda: {}
+_orig_warm_top = m.warm_hardware
+m.warm_hardware = lambda: {}
 
 
 def make_reg_ctrl(cfg_path):
@@ -291,7 +293,79 @@ check(_Q.calls == 1 and json.loads(reg_cfg2.read_text(encoding="utf-8"))["models
 c_reg3 = make_reg_ctrl(reg_cfg)
 _Q.calls = 0
 c_reg3._auto_register_models()
-check(_Q.calls == 0, "already-registered models are not offered again")
+check('уже внесённые модели не предлагаются снова (и на холодном желеге — тем более)', _Q.calls == 0)
+
+# ---------- 4b) починка «голых» записей + сид-конфиг с блоком engine ----------
+_GiB = 1024 ** 3
+hw_fake = {"gpus": [{"name": "T", "cc": "12.0", "vram": 16 * _GiB}], "ram_total": 32 * _GiB, "ram_avail": 20 * _GiB, "cpus": 8}
+kv_fake = {"general.architecture": "qwen4exp", "qwen4exp.block_count": 40, "qwen4exp.context_length": 262144,
+           "qwen4exp.expert_count": 256, "qwen4exp.expert_used_count": 8}
+_orig_warm = m.warm_hardware
+_orig_pack_meta = m.read_basalt_pack_meta
+
+
+def _boom(p):
+    raise RuntimeError("no meta")
+
+
+m.warm_hardware = lambda: dict(hw_fake)
+m.read_basalt_pack_meta = lambda p: {"gguf_kv": dict(kv_fake)}
+try:
+    bare_cfg = tmp / "bare" / "basalt_config.json"
+    bare_cfg.parent.mkdir(exist_ok=True)
+    bare_entry = {"alias": "ModelA", "model": str(models_dir / "ModelA-Q4_K.basalt")}
+    tuned_entry = {"alias": "ModelB", "model": str(models_dir / "ModelB-F16.basalt"), "kv": "fp16"}
+    bare_cfg.write_text(json.dumps({"version": 2, "models": [bare_entry, tuned_entry]}), encoding="utf-8")
+    c_bare = make_reg_ctrl(bare_cfg)
+    _Q.calls = 0
+    c_bare._auto_register_models()
+    check('голые записи — один вопрос с числом', _Q.calls == 1)
+    d_bare = json.loads(bare_cfg.read_text(encoding="utf-8"))
+    e_by_alias = {e["alias"]: e for e in d_bare["models"]}
+    want = m.suggest_model_entry("qwen4exp", m.gguf_summary({"gguf_kv": kv_fake}), hw_fake)
+    check('голая запись получила машинный подбор (холодный кэш не помеха)',
+          all(e_by_alias["ModelA"].get(k) == v for k, v in want.items()) and "kv" in e_by_alias["ModelA"])
+    check('ручная запись с kv не тронута', e_by_alias["ModelB"] == tuned_entry)
+    check('уведомление сообщает о подборе', any("Configured 1 entries" in n for n in c_bare.notices))
+
+    m.read_basalt_pack_meta = _boom
+    noguard_cfg = tmp / "noguard" / "basalt_config.json"
+    noguard_cfg.parent.mkdir(exist_ok=True)
+    noguard_cfg.write_text(json.dumps({"version": 2, "models": [dict(bare_entry)]}), encoding="utf-8")
+    c_nog = make_reg_ctrl(noguard_cfg)
+    _Q.answer = False
+    _Q.calls = 0
+    c_nog._auto_register_models()
+    check('arch не читается — вопрос есть, отказ оставляет файл как есть',
+          _Q.calls == 1 and json.loads(noguard_cfg.read_text(encoding="utf-8"))["models"] == [dict(bare_entry)])
+    _Q.answer = True
+finally:
+    m.warm_hardware = _orig_warm
+    m.read_basalt_pack_meta = _orig_pack_meta
+
+# ---------- 4c) сид-конфиг движка: блок engine по железу ----------
+seed_dir = tmp / "seedmodels"
+seed_dir.mkdir()
+(seed_dir / "MoE.basalt").write_text("M", encoding="utf-8")
+_orig_pack_meta = m.read_basalt_pack_meta
+m.read_basalt_pack_meta = lambda p: {"gguf_kv": kv_fake}
+try:
+    check('_has_moe_models видит MoE и жёсткий диск', m._has_moe_models(seed_dir) and not m._has_moe_models(None))
+    tgt = tmp / "seedtgt"
+    tgt.mkdir()
+    seed_cfg = tmp / "seedcfg.json"
+    w = orig_worker("file:///x", "9.9.9", "basalt", "fresh_command", tgt, lambda *a, **k: None,
+                    config_path=seed_cfg, port=9099, models_dir=seed_dir)
+    m.warm_hardware = lambda: dict(hw_fake)
+    w._ensure_seed_config()
+    sd = json.loads(seed_cfg.read_text(encoding="utf-8"))
+    check('сид-конфиг: порт + models + блок engine по железу',
+          sd["server"]["port"] == 9099 and sd["models"] == [] and sd["engine"] == m._engine_tuning_block(hw_fake, True))
+    check('engine-блок содержит резидентов для MoE при свободной RAM',
+          sd["engine"].get("resident-experts") is True and sd["engine"].get("resident-budget-gib") == 8)
+finally:
+    m.read_basalt_pack_meta = _orig_pack_meta
+    m.warm_hardware = _orig_warm
 
 _Q.answer = True
 reg_cfg4 = tmp / "reg4" / "basalt_config.json"

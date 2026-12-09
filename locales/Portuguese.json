@@ -379,6 +379,10 @@
     "The systemd service was left enabled: the administrator password was not provided.": "O serviço systemd foi deixado ativado: a senha de administrador não foi fornecida.",
     "The systemd service could not be disabled: {err}": "Não foi possível desativar o serviço systemd: {err}",
     "The systemd service «{service}» was stopped and disabled.": "O serviço systemd «{service}» foi parado e desativado.",
-    "The engine config could not be moved: {err}. Nothing was saved — the setup wizard will ask again.": "Não foi possível mover a configuração do motor: {err}. Nada foi salvo — o assistente de configuração perguntará novamente."
+    "The engine config could not be moved: {err}. Nothing was saved — the setup wizard will ask again.": "Não foi possível mover a configuração do motor: {err}. Nada foi salvo — o assistente de configuração perguntará novamente.",
+    "Starting engine…": "Iniciando o mecanismo…",
+    "Found {count} model files in {dir} that are not in the engine config, and {bare} entries without hardware-tuned parameters. Add and configure them?": "Em {dir} foram encontrados {count} arquivos de modelo ausentes na configuração do mecanismo e {bare} entradas sem parâmetros ajustados para esta máquina. Adicioná-las e configurá-las?",
+    "{bare} model entries in the engine config have no parameters tuned for this machine. Configure them for this hardware?": "{bare} entradas de modelos na configuração do mecanismo não têm parâmetros ajustados para esta máquina. Configurá-las para este hardware?",
+    " Configured {count} entries for this hardware.": " {count} entradas configuradas para este hardware."
   }
 }

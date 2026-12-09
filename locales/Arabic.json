@@ -379,6 +379,10 @@
     "The systemd service was left enabled: the administrator password was not provided.": "تمت ترك خدمة systemd مفعّلة: لم يتم إدخال كلمة مرور المسؤول.",
     "The systemd service could not be disabled: {err}": "تعذر تعطيل خدمة systemd: {err}",
     "The systemd service «{service}» was stopped and disabled.": "تم إيقاف خدمة systemd «{service}» وتعطيلها.",
-    "The engine config could not be moved: {err}. Nothing was saved — the setup wizard will ask again.": "تعذر نقل تهيئة المحرك: {err}. لم يُحفظ أي شيء — ستسأل معالج الإعداد مرة أخرى."
+    "The engine config could not be moved: {err}. Nothing was saved — the setup wizard will ask again.": "تعذر نقل تهيئة المحرك: {err}. لم يُحفظ أي شيء — ستسأل معالج الإعداد مرة أخرى.",
+    "Starting engine…": "جارٍ تشغيل المحرك…",
+    "Found {count} model files in {dir} that are not in the engine config, and {bare} entries without hardware-tuned parameters. Add and configure them?": "تم العثور على {count} ملفات نماذج في {dir} غير موجودة في تهيئة المحرك، وعلى {bare} إدخالات بدون معاملات مهيّأة للحاسوب. إضافتها وتهيئتها؟",
+    "{bare} model entries in the engine config have no parameters tuned for this machine. Configure them for this hardware?": "{bare} إدخالات نماذج في تهيئة المحرك بلا معاملات مضبوطة لهذا الحاسوب. ضبطها لهذا العتاد؟",
+    " Configured {count} entries for this hardware.": " تم ضبط {count} إدخالات لهذا العتاد."
   }
 }

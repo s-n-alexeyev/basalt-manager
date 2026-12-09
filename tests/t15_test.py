@@ -221,6 +221,9 @@ class Ctrl:
         import subprocess
         return subprocess.CompletedProcess(['sudo'], 1, '', '')
 
+    def transfer_cancelling(self2, names=None):
+        return False
+
     def attach_models_dialog(self2, d):
         self2.models_window = d
 
@@ -415,6 +418,54 @@ dlg.on_row_selected()
 dlg.close()
 pump(0.5)
 check('закрытие посреди чтения метаданных не роняет приложение', True)
+
+# ---------- 6. контекстное меню — все команды строки ----------
+dlg2 = m.ModelsManagerDialog(None, 'jesdga', 'basalt', t, QIcon(), Ctrl(), {'models_dir': str(mdir)})
+dlg2.show()
+dlg2.start_initial_load()
+_l = QEventLoop()
+dlg2.data_ready.connect(lambda p: _l.quit())
+QTimer.singleShot(8000, _l.quit)
+_l.exec()
+
+
+def menu_labels(d, name):
+    d.table.selectRow(names().index(name))
+    captured: dict = {}
+
+    def _exec(self_m, _pos):
+        captured["a"] = [a.text() for a in self_m.actions()]
+        captured["e"] = [a.isEnabled() for a in self_m.actions()]
+
+    orig_exec = m.QMenu.exec
+    m.QMenu.exec = _exec
+    try:
+        d._show_table_menu(dlg2.table.viewport().rect().center())
+    finally:
+        m.QMenu.exec = orig_exec
+    return captured
+
+
+dlg2.table.selectRow(0)
+dlg2.table.clearSelection()
+cap = menu_labels(dlg2, fake.name)
+L = cap.get("a", [])
+E = dict(zip(L, cap.get("e", [])))
+check('меню установленной: движок/удалить/SHA/конфиг/бенчмарк',
+      m.tr("Load into Engine") in L and m.tr("Delete Selected") in L and m.tr("Compute SHA-256") in L
+      and m.tr("Edit Config") in L and m.tr("Benchmark") in L)
+check('меню установленной: «в движок» и «удалить» активны, «Обновить» выключен (актуальна)',
+      E.get(m.tr("Load into Engine")) is True and E.get(m.tr("Delete Selected")) is True
+      and E.get(m.tr("Update Selected")) is False)
+cap2 = menu_labels(dlg2, "Catalog.basalt")
+L2 = cap2.get("a", [])
+E2 = dict(zip(L2, cap2.get("e", [])))
+check('меню каталога: «Скачать» активно, пунктов движка/SHA/удалить нет',
+      E2.get(m.tr("Download Model")) is True
+      and m.tr("Load into Engine") not in L2 and m.tr("Compute SHA-256") not in L2
+      and m.tr("Delete Selected") not in L2)
+dlg2.close()
+pump(0.3)
 
 fails = [n for n, ok in checks if not ok]
 print(f"\nИТОГ: {'ALL OK' if not fails else str(len(fails)) + ' FAIL: ' + '; '.join(fails)}")
