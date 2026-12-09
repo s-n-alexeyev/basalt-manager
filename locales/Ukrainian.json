@@ -395,6 +395,12 @@
     "Unloading model: {name}": "Вивантаження моделі: {name}",
     "Google Translate": "Переклад Google",
     "Loaded engine model": "Завантажена модель рушія",
-    "Translation method for key descriptions on hover; the model option needs a model loaded in the engine": "Спосіб перекладу описів ключів при наведенні; варіант із моделлю вимагає завантаженої в рушій моделі"
+    "Translation method for key descriptions on hover; the model option needs a model loaded in the engine": "Спосіб перекладу описів ключів при наведенні; варіант із моделлю вимагає завантаженої в рушій моделі",
+    "Model context: {n} tokens": "Контекст моделі: {n} токенів",
+    "Allowed kv values for this model: {values}": "Дозволені значення kv для цієї моделі: {values}",
+    "Vision is supported by this model's architecture.": "Ця архітектура підтримує vision.",
+    "Vision is not supported by this model's architecture.": "Ця архітектура не підтримує vision.",
+    "Peer GPU mode is supported by this model's architecture.": "Режим GPU peer підтримується цією архітектурою.",
+    "Peer GPU mode is not supported by this model's architecture.": "Режим GPU peer не підтримується цією архітектурою."
   }
 }

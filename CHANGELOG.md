@@ -37,6 +37,14 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   already English), is cached per session, and disappears when the pointer leaves, the list is
   scrolled, or the key is clicked. Network failures are silent. The chosen source is remembered in
   the config.
+- **Hovering a value in the config editor text shows the same bubble with its key's description** —
+  hold the pointer over a value (`max-context`, `kv`, `vision`, `gpu`, …) and a bubble appears with
+  the description of the key it belongs to, translated via Google Translate or the loaded engine
+  model, plus model-specific facts: the model's own context for `max-context` (the engine default is
+  8192, but every model has its own maximum), the list of `kv` values allowed for the model's
+  architecture, and vision / peer-GPU support. The pack facts are pre-fetched in the background on
+  open and the bubble is completed when they arrive. The translation-source combo moved from the
+  keys panel to the dialog's bottom row.
 
 ### Fixed
 - **Open transient windows now switch language live too** — the engine config editor, the engine

@@ -926,6 +926,114 @@ basalt --version
         m.fetch_engine_translation = _orig_e15
         m._TRANSLATE_CACHE.clear()
 
+    # ---------- ховер по значениям в редакторе конфига (описание ключа + факты модели) ----------
+    from PyQt6.QtCore import QPoint as _QP15
+
+    _lines15 = [
+        '{',
+        '  "version": 2,',
+        '  "models": [',
+        '    {',
+        '      "alias": "Qwen4-35B-A3B",',
+        f'      "model": "{fake}",',
+        '      "max-context": 262144,',
+        '      "vision": "dynamic",',
+        '      "kv": "int8"',
+        '    }',
+        '  ]',
+        '}',
+    ]
+    check('хелпер _editor_hover_token: значение под известным ключом, курсор на ключе — None',
+          m._editor_hover_token('      "max-context": 262144,', 26) == ("max-context", "262144")
+          and m._editor_hover_token('      "kv": "int8"', 14) == ("kv", "int8")
+          and m._editor_hover_token('      "vision": "dynamic"', 20) == ("vision", "dynamic")
+          and m._editor_hover_token('      "kv": "int8"', 7) is None
+          and m._editor_hover_token('  "version": 2,', 13) == ("version", "2"))
+    check('хелпер _editor_entry_model: model из обрамляющей записи, за границу не лезет',
+          m._editor_entry_model(_lines15, 8) == str(fake) and m._editor_entry_model(_lines15, 4) == "")
+
+    _g_h15: list = []
+    _e_h15: list = []
+    _orig_g_h15 = m.fetch_google_translation
+    _orig_e_h15 = m.fetch_engine_translation
+    m.fetch_google_translation = lambda nam, text, lang, on_done: (
+        _g_h15.append((text, lang)), on_done(True, f"[g:{lang}] {text}"))[0]
+    m.fetch_engine_translation = lambda nam, url, api_key, model_id, text, lang, on_done, key="": (
+        _e_h15.append((url, api_key, model_id, text, lang, key)),
+        on_done(True, f"[e:{lang}] {text}"))[0]
+    m._TRANSLATE_CACHE.clear()
+    m._PACK_FACTS_CACHE.clear()
+    m._PACK_FACTS_CACHE[str(fake)] = (0.0, {"arch": "qwen4exp", "context": 262144})
+    try:
+        _tcfg_h15 = {"key_translate_source": "model"}
+        dlg_h15 = m.EngineConfigDialog(
+            _eng15, "\n".join(_lines15), t, QIcon(), None, None, cfg=_tcfg_h15,
+            monitor_url="http://x:8080", api_key="k", loaded_models=["m1"])
+        dlg_h15.show()
+        pump(0.2)
+        check('комбо источника перевода — в нижнем ряду диалога, а не в панели ключей',
+              dlg_h15.translate_combo.parent() is dlg_h15
+              and not dlg_h15.keys_panel.findChildren(m.QComboBox)
+              and dlg_h15.translate_combo.x() < dlg_h15.save_btn.x())
+        dlg_h15._tr_hov = ("max-context", "262144", str(fake), _QP15(60, 60))
+        dlg_h15._hov_timer.timeout.emit()
+        pump(0.1)
+        check('ховер по значению max-context (источник «модель»): пузырёк с переводом описания и контекстом модели',
+              dlg_h15._tr_bubble is not None and dlg_h15._tr_bubble.isVisible()
+              and dlg_h15._tr_bubble.text().startswith("[e:ru]")
+              and "Контекст модели: 262144 токенов" in dlg_h15._tr_bubble.text()
+              and _e_h15 == [("http://x:8080", "k", "m1", m._CONFIG_KEY_HELP["max-context"], "ru", "max-context")])
+        _e_h15.clear()
+        dlg_h15._hov_leave()
+        pump(0.4)
+        check('уход указателя из редактора скрывает пузырёк', not dlg_h15._tr_bubble.isVisible())
+        m._TRANSLATE_CACHE.clear()
+        dlg_h15._tr_hov = ("kv", "int8", str(fake), _QP15(60, 60))
+        dlg_h15._hov_timer.timeout.emit()
+        pump(0.1)
+        check('ховер по kv при выбранной «модели»: запрос в chat-completions с ключом значения',
+              _e_h15 == [("http://x:8080", "k", "m1", m._CONFIG_KEY_HELP["kv"], "ru", "kv")]
+              and "Допустимые значения kv" in dlg_h15._tr_bubble.text()
+              and "q4_0" in dlg_h15._tr_bubble.text())
+        _e_h15.clear()
+        m._TRANSLATE_CACHE.clear()
+        dlg_h15._tr_hov = ("max-context", "262144", str(fake), _QP15(60, 60))
+        m._PACK_FACTS_CACHE.pop(str(fake), None)
+        dlg_h15._hov_timer.timeout.emit()
+        pump(0.1)
+        check('факты ещё не приехали — пузырёк без них, но перевод есть',
+              "Контекст модели" not in dlg_h15._tr_bubble.text())
+        m._PACK_FACTS_CACHE[str(fake)] = (0.0, {"arch": "qwen4exp", "context": 262144})
+        dlg_h15._on_pack_facts({str(fake): (0.0, {"arch": "qwen4exp", "context": 262144})})
+        check('факты приехали — пузырёк дописан при живом ховере',
+              "Контекст модели: 262144 токенов" in dlg_h15._tr_bubble.text())
+        m.set_language('en', {'locales_dir': str(ROOT / 'locales')})
+        _g_h15.clear()
+        _e_h15.clear()
+        dlg_h15._tr_hov = ("max-context", "262144", str(fake), _QP15(60, 60))
+        dlg_h15._hov_timer.timeout.emit()
+        pump(0.1)
+        check('язык en: ховер по значению ничего не переводит',
+              not _g_h15 and not _e_h15)
+        m.set_language('ru', {'locales_dir': str(ROOT / 'locales')})
+        dlg_h15.translate_combo.setCurrentIndex(0)
+        _g_h15.clear()
+        _e_h15.clear()
+        dlg_h15._tr_hov = ("vision", "dynamic", str(fake), _QP15(60, 60))
+        dlg_h15._hov_timer.timeout.emit()
+        pump(0.1)
+        check('ховер по vision при Google-источнике: запрос в Google-стаб и факты про arch',
+              _g_h15 == [(m._CONFIG_KEY_HELP["vision"], "ru")] and not _e_h15
+              and dlg_h15._tr_bubble.text().startswith("[g:ru]")
+              and "поддерживает vision" in dlg_h15._tr_bubble.text())
+        dlg_h15.close()
+    finally:
+        m.fetch_google_translation = _orig_g_h15
+        m.fetch_engine_translation = _orig_e_h15
+        m._TRANSLATE_CACHE.clear()
+        m._PACK_FACTS_CACHE.clear()
+        m.set_language('ru', {'locales_dir': str(ROOT / 'locales')})
+
     # ---------- размер окна редактора конфига ----------
     _wsizes15: list = []
     _orig_sws15 = m._save_window_size
