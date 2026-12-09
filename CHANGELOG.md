@@ -13,6 +13,11 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   menu and timers are built, and a static test guards the initialization order.
 
 ### Changed
+- **The first-run wizard and Settings no longer hide behind «empty = auto»** — every path field is pre-filled with a
+  concrete value: engine dir `/opt/basalt` (the wizard used to pre-fill the unit's legacy `/opt/Basalt` — the user's
+  default is lowercase `/opt/basalt`), engine config `~/.basalt/basalt_config.json`, models dir `~/.basalt/models`
+  (a saved setting wins over the default everywhere). A cleared field is now a validation error, never a silent
+  auto-detect fallback.
 - **Right-click a model row — the full set of commands, not just Benchmark**: load into / unload from the
   engine, download / update / stop download (multi-selection → «Download selected (N)»), delete, compute
   SHA-256, edit config, benchmark. Items enable exactly like the buttons below the panels and run the very

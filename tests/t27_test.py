@@ -150,9 +150,9 @@ models_dir = tmp / "models"
 models_dir.mkdir()
 detected = {
     "install_dir": str(eng),
-    "config_path": str(old_cfg),
+    "config_path": str(home_cfg),
+    "config_found": str(old_cfg),
     "models_dir": "",
-    "models_auto": str(models_dir),
     "port": 8080,
     "engine_found": False,
 }
@@ -182,7 +182,7 @@ choice3 = dlg3.choice or {}
 check(choice3.get("config_path") == str(_p.Path.home() / "custom" / "basalt_config.json"), "~/ config path accepted and expanded")
 check(choice3.get("config_source") == str(old_cfg), "typed new path still migrates the detected config")
 
-det_nofile = dict(detected, config_path=str(tmp / "nowhere" / "basalt_config.json"))
+det_nofile = dict(detected, config_path=str(tmp / "nowhere" / "basalt_config.json"), config_found="")
 dlg4 = m.SetupWizardDialog({"service": "basalt", "launch_mode": "command"}, det_nofile)
 check(dlg4.move_cb.isHidden(), "no existing config: no migration offered")
 dlg4._on_accept()

@@ -204,8 +204,8 @@ cfg4 = eng4 / "config" / "basalt_config.json"
 cfg4.parent.mkdir()
 cfg4.write_text("{}", encoding="utf-8")
 det = {
-    "install_dir": str(eng4), "config_path": str(cfg4), "models_dir": "",
-    "models_auto": "", "port": 8080, "engine_found": True,
+    "install_dir": str(eng4), "config_path": str(m.ENGINE_DEFAULT_CONFIG), "config_found": str(cfg4),
+    "models_dir": "", "port": 8080, "engine_found": True,
 }
 d4 = m.SetupWizardDialog({"service": "basalt", "launch_mode": "command"}, det)
 check(not d4.move_cb.isHidden() and d4.move_cb.isChecked(), "move checkbox shown+checked for existing non-default config")
@@ -226,10 +226,10 @@ ch5 = d5.choice or {}
 check(ch5.get("config_path") == str(cfg4) and ch5.get("config_source") == "", "unchecked move keeps the chosen config path")
 
 missing_cfg = tmp / "nosuch" / "basalt_config.json"
-det6 = dict(det, config_path=str(missing_cfg), engine_found=False)
+det6 = dict(det, config_path=str(missing_cfg), config_found="")
 d6 = m.SetupWizardDialog({"service": "basalt", "launch_mode": "command"}, det6)
 check(d6.move_cb.isHidden(), "move checkbox hidden when no config file exists")
-check(d6.config_edit.placeholderText() == str(m.ENGINE_DEFAULT_CONFIG), "config placeholder shows default home path")
+check(d6.config_edit.text() == str(missing_cfg), "config field shows the typed path (no placeholder auto)")
 d6._warn = lambda t: None
 d6._on_accept()
 ch6 = d6.choice or {}
