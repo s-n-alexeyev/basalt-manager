@@ -2441,17 +2441,62 @@ def _theme_row_color(widget: QWidget, key: str) -> QColor | None:
     return QColor(pair[0] if _is_dark_widget(widget) else pair[1])
 
 
-class EngineVersionDialog(QDialog):
+class Retranslatable:
+    """Реестр переводимых текстов окна: статика запоминается при создании и переставляется при смене языка."""
+
+    def _init_tr_registry(self) -> None:
+        self._tr_registry: list[tuple[object, str, str, dict]] = []
+
+    def _reg_text(self, w, en: str, **fmt) -> None:
+        self._tr_registry.append((w, "text", en, fmt))
+        self._set_widget_text(w, tr(en, **fmt))
+
+    @staticmethod
+    def _set_widget_text(w, text: str) -> None:
+        if isinstance(w, QGroupBox):
+            w.setTitle(text)
+        else:
+            w.setText(text)
+
+    def _reg_title(self, w, en: str, **fmt) -> None:
+        self._tr_registry.append((w, "title", en, fmt))
+        w.setWindowTitle(tr(en, **fmt))
+
+    def _reg_tip(self, w, en: str, **fmt) -> None:
+        self._tr_registry.append((w, "tip", en, fmt))
+        w.setToolTip(tr(en, **fmt))
+
+    def _reg_ph(self, w, en: str, **fmt) -> None:
+        self._tr_registry.append((w, "ph", en, fmt))
+        w.setPlaceholderText(tr(en, **fmt))
+
+    def _apply_tr_registry(self) -> None:
+        for w, kind, en, fmt in self._tr_registry:
+            text = tr(en, **fmt)
+            if kind == "text":
+                self._set_widget_text(w, text)
+            elif kind == "title":
+                w.setWindowTitle(text)
+            elif kind == "tip":
+                w.setToolTip(text)
+            else:
+                w.setPlaceholderText(text)
+
+
+class EngineVersionDialog(Retranslatable, QDialog):
     """Выбор версии движка из релизов GitHub: установить любую — и понижение тоже.
     Окно открывается сразу, список релизов подгружается фоном (как окно моделей)."""
 
     def __init__(self, current: str, icon: QIcon, cfg: dict, parent=None):
         super().__init__(parent)
+        self._init_tr_registry()
         self.cfg = cfg if isinstance(cfg, dict) else {}
         self.current = str(current or "").strip()
         self.releases: list[dict] = []
         self.picked: dict | None = None
-        self.setWindowTitle(tr("Engine Version"))
+        self._status: tuple[str, dict] | None = None
+        self._busy_en = "Loading data…"
+        self._reg_title(self, "Engine Version")
         if not icon.isNull():
             self.setWindowIcon(icon)
         w, h = _get_saved_window_size(self.cfg, "engine_version", DEFAULT_WINDOW_SIZES["engine_version"])
@@ -2487,12 +2532,13 @@ class EngineVersionDialog(QDialog):
         self.install_btn = QPushButton(tr("Install"), self)
         self.install_btn.clicked.connect(self._on_install)
         self.cancel_btn = QPushButton(tr("Cancel"), self)
+        self._reg_text(self.cancel_btn, "Cancel")
         self.cancel_btn.clicked.connect(self.reject)
         btns.addWidget(self.install_btn)
         btns.addWidget(self.cancel_btn)
         layout.addLayout(btns)
 
-        self.busy_overlay = BusyOverlay(self, tr("Loading data…"))
+        self.busy_overlay = BusyOverlay(self, tr(self._busy_en))
         self.busy_overlay.start()
         self._sync_button()
 
@@ -2503,12 +2549,28 @@ class EngineVersionDialog(QDialog):
             self.current = version
             self.head_lbl.setText(tr("Current version: {version}").format(version=self.current))
 
-    def set_error(self, text: str):
+    def set_error(self, en: str, **fmt):
         """Загрузка не удалась — оверлей убираем, объяснение показываем в окне."""
         self.busy_overlay.stop()
-        self.status_lbl.setText(text)
+        self._status = (en, fmt)
+        self.status_lbl.setText(tr(en, **fmt))
         self.status_lbl.show()
         self._sync_button()
+
+    def retranslate(self):
+        self._apply_tr_registry()
+        self.head_lbl.setText(tr("Current version: {version}").format(version=self.current or "unknown"))
+        self.table.setHorizontalHeaderLabels([tr("Version"), tr("Date")])
+        self.busy_overlay.set_text(tr(self._busy_en))
+        if self.releases:
+            rows = self.table.selectionModel().selectedRows()
+            sel = rows[0].row() if rows else -1
+            self.set_releases(self.releases)
+            if 0 <= sel < self.table.rowCount():
+                self.table.selectRow(sel)
+        if self._status is not None:
+            en, fmt = self._status
+            self.status_lbl.setText(tr(en, **fmt))
 
     def set_releases(self, releases: list[dict]):
         self.releases = releases
@@ -2573,48 +2635,6 @@ class EngineVersionDialog(QDialog):
     def closeEvent(self, event):
         _save_window_size(self.cfg, "engine_version", self.width(), self.height())
         super().closeEvent(event)
-
-
-class Retranslatable:
-    """Реестр переводимых текстов окна: статика запоминается при создании и переставляется при смене языка."""
-
-    def _init_tr_registry(self) -> None:
-        self._tr_registry: list[tuple[object, str, str, dict]] = []
-
-    def _reg_text(self, w, en: str, **fmt) -> None:
-        self._tr_registry.append((w, "text", en, fmt))
-        self._set_widget_text(w, tr(en, **fmt))
-
-    @staticmethod
-    def _set_widget_text(w, text: str) -> None:
-        if isinstance(w, QGroupBox):
-            w.setTitle(text)
-        else:
-            w.setText(text)
-
-    def _reg_title(self, w, en: str, **fmt) -> None:
-        self._tr_registry.append((w, "title", en, fmt))
-        w.setWindowTitle(tr(en, **fmt))
-
-    def _reg_tip(self, w, en: str, **fmt) -> None:
-        self._tr_registry.append((w, "tip", en, fmt))
-        w.setToolTip(tr(en, **fmt))
-
-    def _reg_ph(self, w, en: str, **fmt) -> None:
-        self._tr_registry.append((w, "ph", en, fmt))
-        w.setPlaceholderText(tr(en, **fmt))
-
-    def _apply_tr_registry(self) -> None:
-        for w, kind, en, fmt in self._tr_registry:
-            text = tr(en, **fmt)
-            if kind == "text":
-                self._set_widget_text(w, text)
-            elif kind == "title":
-                w.setWindowTitle(text)
-            elif kind == "tip":
-                w.setToolTip(text)
-            else:
-                w.setPlaceholderText(text)
 
 
 class AboutDialog(Retranslatable, QDialog):
@@ -3240,7 +3260,7 @@ class _CliKeyItem(QWidget):
         super().mousePressEvent(event)
 
 
-class EngineConfigDialog(QDialog):
+class EngineConfigDialog(Retranslatable, QDialog):
     """Просмотр и правка файла конфигурации движка; запись идёт через sudo, если файл принадлежит root."""
 
     _help_zombies: list = []
@@ -3262,6 +3282,7 @@ class EngineConfigDialog(QDialog):
         loaded_models: list | None = None,
     ):
         super().__init__(parent)
+        self._init_tr_registry()
         self.path = path
         self.t = t
         self.sudo_fn = sudo_fn
@@ -3285,7 +3306,7 @@ class EngineConfigDialog(QDialog):
         self._tr_hide_timer.setInterval(300)
         self._tr_hide_timer.timeout.connect(self._tr_hide_now)
 
-        self.setWindowTitle(tr("Engine config — {path}").format(path=str(path)))
+        self._reg_title(self, "Engine config — {path}", path=str(path))
         self.setWindowIcon(icon)
         w_sz, h_sz = _get_saved_window_size(self.cfg or {}, "engine_config", DEFAULT_WINDOW_SIZES["engine_config"])
         self.resize(w_sz, h_sz)
@@ -3327,25 +3348,29 @@ class EngineConfigDialog(QDialog):
         btns = QHBoxLayout()
         btns.addStretch()
         self.save_btn = QPushButton(theme_icon(["document-save", "dialog-ok-apply"], "💾"), tr("Save"), self)
+        self._reg_text(self.save_btn, "Save")
         self.save_btn.clicked.connect(self._save)
         btns.addWidget(self.save_btn)
         close_btn = QPushButton(theme_icon(["dialog-cancel"], "✖"), tr("Close"), self)
+        self._reg_text(close_btn, "Close")
         close_btn.clicked.connect(self.reject)
         btns.addWidget(close_btn)
         layout.addLayout(btns)
 
         self.missing_btn = QPushButton(theme_icon(["system-search", "edit-find"], "🔍"), tr("Check Models"), self)
+        self._reg_text(self.missing_btn, "Check Models")
         self.missing_btn.clicked.connect(lambda: self._check_models(True))
         self.missing_btn.setVisible(self.models_dir is not None and self.models_dir.is_dir())
         btns.insertWidget(0, self.missing_btn)
         self.keys_btn = QPushButton(
             theme_icon(["format-list-bulleted", "format-justify-fill"], "🔑"), tr("Launch keys"), self
         )
+        self._reg_text(self.keys_btn, "Launch keys")
         self.keys_btn.setCheckable(True)
         self.keys_btn.toggled.connect(self._toggle_keys_panel)
         if self.engine_bin is None:
             self.keys_btn.setEnabled(False)
-            self.keys_btn.setToolTip(tr("Engine help is not available"))
+            self._reg_tip(self.keys_btn, "Engine help is not available")
         btns.insertWidget(0, self.keys_btn)
         QTimer.singleShot(0, self._validate_json)
         if not self.missing_btn.isHidden():
@@ -3358,26 +3383,28 @@ class EngineConfigDialog(QDialog):
         lay.setSpacing(4)
         header = QHBoxLayout()
         self.keys_title_lbl = QLabel(tr("Launch keys"), panel)
+        self._reg_text(self.keys_title_lbl, "Launch keys")
         tf = self.keys_title_lbl.font()
         tf.setBold(True)
         self.keys_title_lbl.setFont(tf)
         header.addWidget(self.keys_title_lbl)
         header.addStretch()
         self.keys_hide_btn = QPushButton(theme_icon(["dialog-cancel"], "✖"), "", panel)
-        self.keys_hide_btn.setToolTip(tr("Hide keys"))
+        self._reg_tip(self.keys_hide_btn, "Hide keys")
         self.keys_hide_btn.clicked.connect(lambda: self.keys_btn.setChecked(False))
         header.addWidget(self.keys_hide_btn)
         lay.addLayout(header)
         self.keys_filter = QLineEdit(panel)
-        self.keys_filter.setPlaceholderText(tr("Filter keys…"))
+        self._reg_ph(self.keys_filter, "Filter keys…")
         self.keys_filter.textChanged.connect(self._apply_keys_filter)
         lay.addWidget(self.keys_filter)
         self.translate_combo = QComboBox(panel)
         self.translate_combo.addItem(tr("Google Translate"), "google")
         self.translate_combo.addItem(tr("Loaded engine model"), "model")
-        self.translate_combo.setToolTip(tr(
-            "Translation method for key descriptions on hover; the model option needs a model loaded in the engine"
-        ))
+        self._reg_tip(
+            self.translate_combo,
+            "Translation method for key descriptions on hover; the model option needs a model loaded in the engine",
+        )
         self.translate_combo.currentIndexChanged.connect(self._on_translate_source_changed)
         lay.addWidget(self.translate_combo)
         saved_source = str((self.cfg or {}).get("key_translate_source") or "google")
@@ -3544,6 +3571,12 @@ class EngineConfigDialog(QDialog):
             return
         self._loaded_model_ids = ids
         self._refresh_translate_combo()
+
+    def retranslate(self):
+        self._apply_tr_registry()
+        self.translate_combo.setItemText(0, tr("Google Translate"))
+        self.translate_combo.setItemText(1, tr("Loaded engine model"))
+        self._validate_json()
 
     def _on_key_hover(self, item, text: str):
         lang = current_lang()
@@ -3788,7 +3821,7 @@ class EngineConfigDialog(QDialog):
         super().closeEvent(event)
 
 
-class ModelParamsForm(QDialog):
+class ModelParamsForm(Retranslatable, QDialog):
     """Редактируемые стартовые параметры запуска модели. Предзаполнены подбором по железу и
     архитектуре пака (`suggest_model_entry`). Показываем только то, что движок примет для этой
     arch: неверное kv или режим карт срывает старт, поэтому у неизвестной arch `kv`/`gpu-mode`/
@@ -3797,9 +3830,10 @@ class ModelParamsForm(QDialog):
 
     def __init__(self, parent, t, name, arch, summary, hardware, initial, icon=None):
         super().__init__(parent)
+        self._init_tr_registry()
         self.t = t
         self._reserve_touched = False
-        self.setWindowTitle(tr("Launch parameters — {name}").format(name=name))
+        self._reg_title(self, "Launch parameters — {name}", name=name)
         if icon is not None:
             self.setWindowIcon(icon)
         self.resize(480, 340)
@@ -3808,6 +3842,7 @@ class ModelParamsForm(QDialog):
         grid.setColumnStretch(1, 1)
         row = 0
         intro = QLabel(tr("Chosen from this machine and the pack's architecture. Everything is editable; the engine applies its own limits."), self)
+        self._reg_text(intro, "Chosen from this machine and the pack's architecture. Everything is editable; the engine applies its own limits.")
         intro.setWordWrap(True)
         grid.addWidget(intro, row, 0, 1, 2)
         row += 1
@@ -3821,7 +3856,9 @@ class ModelParamsForm(QDialog):
             self.kv_combo.addItems(spec["allowed"])
         else:
             self.kv_combo.setEnabled(False)
-        grid.addWidget(QLabel(tr("KV cache (kv)"), self), row, 0)
+        kv_lbl = QLabel(tr("KV cache (kv)"), self)
+        self._reg_text(kv_lbl, "KV cache (kv)")
+        grid.addWidget(kv_lbl, row, 0)
         grid.addWidget(self.kv_combo, row, 1)
         row += 1
 
@@ -3830,24 +3867,32 @@ class ModelParamsForm(QDialog):
         steps = [s for s in CTX_STEPS if s <= cap] or [cap]
         for s in steps:
             self.ctx_combo.addItem(str(s), s)
-        grid.addWidget(QLabel(tr("Max context (max-context)"), self), row, 0)
+        ctx_lbl = QLabel(tr("Max context (max-context)"), self)
+        self._reg_text(ctx_lbl, "Max context (max-context)")
+        grid.addWidget(ctx_lbl, row, 0)
         grid.addWidget(self.ctx_combo, row, 1)
         row += 1
 
         self.gpu_edit = QLineEdit(self)
-        grid.addWidget(QLabel(tr("GPUs (gpu)"), self), row, 0)
+        gpu_lbl = QLabel(tr("GPUs (gpu)"), self)
+        self._reg_text(gpu_lbl, "GPUs (gpu)")
+        grid.addWidget(gpu_lbl, row, 0)
         grid.addWidget(self.gpu_edit, row, 1)
         row += 1
 
         self.mode_combo = QComboBox(self)
         self.mode_combo.addItems(["", "peer", "split", "pool"])
-        grid.addWidget(QLabel(tr("GPU mode"), self), row, 0)
+        mode_lbl = QLabel(tr("GPU mode"), self)
+        self._reg_text(mode_lbl, "GPU mode")
+        grid.addWidget(mode_lbl, row, 0)
         grid.addWidget(self.mode_combo, row, 1)
         row += 1
 
         self.vision_combo = QComboBox(self)
         self.vision_combo.addItems(["", "dynamic", "cpu", "off"])
-        grid.addWidget(QLabel(tr("Vision"), self), row, 0)
+        vision_lbl = QLabel(tr("Vision"), self)
+        self._reg_text(vision_lbl, "Vision")
+        grid.addWidget(vision_lbl, row, 0)
         grid.addWidget(self.vision_combo, row, 1)
         row += 1
 
@@ -3856,35 +3901,49 @@ class ModelParamsForm(QDialog):
         self.reserve_spin.setSingleStep(128)
         self.reserve_spin.setValue(500)
         self.reserve_spin.valueChanged.connect(lambda *_: setattr(self, "_reserve_touched", True))
-        grid.addWidget(QLabel(tr("VRAM reserve, MiB"), self), row, 0)
+        reserve_lbl = QLabel(tr("VRAM reserve, MiB"), self)
+        self._reg_text(reserve_lbl, "VRAM reserve, MiB")
+        grid.addWidget(reserve_lbl, row, 0)
         grid.addWidget(self.reserve_spin, row, 1)
         row += 1
 
-        hints = []
+        self._hint_keys: list[str] = []
         if profile["low_vram"]:
-            hints.append(tr("Low-VRAM card: a smaller KV cache and context were chosen."))
+            self._hint_keys.append("Low-VRAM card: a smaller KV cache and context were chosen.")
         if not known:
-            hints.append(tr("Unknown architecture: only safe fields are set — the engine applies its defaults."))
+            self._hint_keys.append("Unknown architecture: only safe fields are set — the engine applies its defaults.")
             self.mode_combo.setEnabled(False)
             self.vision_combo.setEnabled(False)
-        if hints:
-            hint = QLabel(" · ".join(hints), self)
-            hint.setWordWrap(True)
-            grid.addWidget(hint, row, 0, 1, 2)
+        self._hint_lbl: QLabel | None = None
+        if self._hint_keys:
+            self._hint_lbl = QLabel("", self)
+            self._hint_lbl.setWordWrap(True)
+            grid.addWidget(self._hint_lbl, row, 0, 1, 2)
             row += 1
+            self._render_hints()
 
         self._preselect(initial or {})
 
         btns = QHBoxLayout()
         btns.addStretch()
         ok_btn = QPushButton(tr("Save"), self)
+        self._reg_text(ok_btn, "Save")
         ok_btn.setDefault(True)
         ok_btn.clicked.connect(self.accept)
         btns.addWidget(ok_btn)
         cancel_btn = QPushButton(tr("Close"), self)
+        self._reg_text(cancel_btn, "Close")
         cancel_btn.clicked.connect(self.reject)
         btns.addWidget(cancel_btn)
         grid.addLayout(btns, row, 0, 1, 2)
+
+    def _render_hints(self):
+        if self._hint_lbl is not None:
+            self._hint_lbl.setText(" · ".join(tr(k) for k in self._hint_keys))
+
+    def retranslate(self):
+        self._apply_tr_registry()
+        self._render_hints()
 
     def _select(self, combo, value):
         idx = combo.findText(str(value))
@@ -9477,6 +9536,7 @@ class ServiceTrayController:
         self._setup_fetch_worker: EngineUpdateCheckWorker | None = None
         self._setup_pending_values: dict | None = None
         self._config_dialog: EngineConfigDialog | None = None
+        self._params_form: ModelParamsForm | None = None
 
         self._rebuild_tray_icons()
 
@@ -10057,8 +10117,13 @@ class ServiceTrayController:
             suggest_model_entry(arch, summary, hardware),
             icon=self.tray_icon_inactive,
         )
-        if form.exec() != QDialog.DialogCode.Accepted:
-            return ""
+        self._params_form = form
+        try:
+            if form.exec() != QDialog.DialogCode.Accepted:
+                return ""
+        finally:
+            if self._params_form is form:
+                self._params_form = None
 
         cfg_path, _final_alias = register_model_in_config(
             dest_path,
@@ -10802,10 +10867,10 @@ class ServiceTrayController:
         if local:
             dlg.set_current(local)
         if not ok:
-            dlg.set_error(tr("Failed to load engine releases: {err}").format(err=err or "error"))
+            dlg.set_error("Failed to load engine releases: {err}", err=err or "error")
             return
         if not releases:
-            dlg.set_error(tr("No engine releases found in the repository."))
+            dlg.set_error("No engine releases found in the repository.")
             return
         dlg.set_releases(releases)
 
@@ -11578,7 +11643,8 @@ class ServiceTrayController:
         self._rebuild_tray_icons()
         self._rebuild_menu_icons()
         for w in (self.settings_window, self.about_window, self.log_window,
-                  self.monitor_window, self.models_window, self._bench_window):
+                  self.monitor_window, self.models_window, self._bench_window,
+                  self._config_dialog, self._engine_ver_window, self._params_form):
             if w is not None and w.isVisible():
                 fn = getattr(w, "retranslate", None)
                 if callable(fn):

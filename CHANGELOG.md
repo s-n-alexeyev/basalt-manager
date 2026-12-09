@@ -39,6 +39,11 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   the config.
 
 ### Fixed
+- **Open transient windows now switch language live too** — the engine config editor, the engine
+  version picker and the model launch-parameters form kept the old language until they were
+  reopened; they now retranslate on the fly (titles, buttons, table headers, combo items,
+  placeholders, tooltips, hardware hints and the JSON status line), and the controller redraws
+  them through their references when the language changes.
 - **The «Loaded engine model» translation option can now actually be picked** — the combo item was
   left without the `ItemIsSelectable` flag while being enabled, so it looked available but clicks
   on it did nothing; the enabled/disabled state now only toggles the `ItemIsEnabled` flag.

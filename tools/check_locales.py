@@ -47,7 +47,9 @@ def app_required_keys() -> set[str]:
     - литералы присваиваний атрибутов/переменных с суффиксом _en (self._title_en = "...");
     - литералы-кортежей ("английский", аргументы) — подсказки статусов строк;
     - values динамических словарей _NET_ERR_EN/_BENCH_ERR_EN/_BENCH_PRESET_EN/CRITICAL_SERVER_STATES
-      (их ключи — коды, в каталог уходит английский текст из value)."""
+      (их ключи — коды, в каталог уходит английский текст из value);
+    - первый аргумент вызова set_error("...") (ключ+fmt: текст переставляется при смене языка)
+      и литералы self._hint_keys.append("...") (подсказки формы параметров модели)."""
     tree = ast.parse(SRC.read_text(encoding="utf-8"))
     out: set[str] = set()
     for node in ast.walk(tree):
@@ -55,6 +57,16 @@ def app_required_keys() -> set[str]:
             fn = node.func
             name = fn.id if isinstance(fn, ast.Name) else getattr(fn, "attr", None)
             if name in ("tr", "add_row") and node.args and isinstance(node.args[0], ast.Constant):
+                v = node.args[0].value
+                if isinstance(v, str) and v:
+                    out.add(v)
+            if name == "set_error" and node.args and isinstance(node.args[0], ast.Constant):
+                v = node.args[0].value
+                if isinstance(v, str) and v:
+                    out.add(v)
+            if name == "append" and isinstance(fn, ast.Attribute) \
+                    and isinstance(fn.value, ast.Attribute) and fn.value.attr == "_hint_keys" \
+                    and node.args and isinstance(node.args[0], ast.Constant):
                 v = node.args[0].value
                 if isinstance(v, str) and v:
                     out.add(v)
