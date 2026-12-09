@@ -13,7 +13,7 @@
 5) Покрытие: все ключи, которые приложение запрашивает у каталога (литералы tr("…") и реестров
    _reg_text/_reg_title/_reg_tip/_reg_ph("…"), подписи add_row("…"), присваивания *_en,
    tuple-подсказки row["k"] = ("англ", …), values динамических словарей
-   _NET_ERR_EN/_BENCH_ERR_EN/_BENCH_PRESET_EN/MODEL_STATE_KEYS) — должны быть переведены на
+   _NET_ERR_EN/_BENCH_ERR_EN/_BENCH_PRESET_EN/CRITICAL_SERVER_STATES) — должны быть переведены на
    каждый язык (промах = ошибка). Обратное направление (ключ в каталоге не запрашивается кодом) —
    предупреждение: вероятно, это мёртвая строка удалённой функции. Плюс печатает список кодов —
    шпаргалка переводчику.
@@ -46,7 +46,7 @@ def app_required_keys() -> set[str]:
     - литералы подписей add_row("...") (SettingsDialog; tr вызывается уже переменной);
     - литералы присваиваний атрибутов/переменных с суффиксом _en (self._title_en = "...");
     - литералы-кортежей ("английский", аргументы) — подсказки статусов строк;
-    - values динамических словарей _NET_ERR_EN/_BENCH_ERR_EN/_BENCH_PRESET_EN/MODEL_STATE_KEYS
+    - values динамических словарей _NET_ERR_EN/_BENCH_ERR_EN/_BENCH_PRESET_EN/CRITICAL_SERVER_STATES
       (их ключи — коды, в каталог уходит английский текст из value)."""
     tree = ast.parse(SRC.read_text(encoding="utf-8"))
     out: set[str] = set()
@@ -73,7 +73,7 @@ def app_required_keys() -> set[str]:
             if tname and tname.lower().endswith("_en") and isinstance(node.value, ast.Constant) \
                     and isinstance(node.value.value, str) and node.value.value:
                 out.add(node.value.value)
-            if tname in ("_NET_ERR_EN", "_BENCH_ERR_EN", "MODEL_STATE_KEYS"):
+            if tname in ("_NET_ERR_EN", "_BENCH_ERR_EN", "CRITICAL_SERVER_STATES"):
                 try:
                     out.update(str(v) for v in ast.literal_eval(node.value).values())
                 except (ValueError, TypeError):
