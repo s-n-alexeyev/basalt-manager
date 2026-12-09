@@ -20,8 +20,17 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   clipboard (the panel header briefly confirms «Copied: …»). Grouped flags (e.g. `--top-k`,
   `--top-p`, `--temperature`) appear as separate keys sharing their block's description; repeated
   keys (the `--kv` variants) are merged into one entry.
+- **Hovering a launch-key description now translates it into the interface language** — hold the
+  pointer over a description for a moment and a small bubble appears next to it with the text
+  translated via Google Translate (the free public endpoint, no API key needed). The translation
+  targets the currently selected UI language (nothing happens in English, since the help text is
+  already English), is cached per session, and disappears when the pointer leaves, the list is
+  scrolled, or the key is clicked. Network failures are silent.
 
 ### Changed
+- **The engine config editor remembers its window size** — like the models, log, monitor and
+  engine-version windows, the size you resize it to is stored in the config (`window_sizes`) and
+  restored on the next open; the default is 860×620.
 - **The Settings dialog is no longer resizable** — like the About dialog, its window size is fixed
   and content-driven: 520 px wide with the height taken from `sizeHint()`, and the fixed size is
   recomputed on a live language switch. The window size is still not remembered between sessions.
