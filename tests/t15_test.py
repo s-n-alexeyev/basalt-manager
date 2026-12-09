@@ -646,6 +646,34 @@ basalt --version
     _bin15c.parent.mkdir(parents=True, exist_ok=True)
     _bin15c.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
     os.chmod(_bin15c, 0o755)
+
+    class _RunRes15:
+        def __init__(self, rc, out, err):
+            self.returncode = rc
+            self.stdout = out
+            self.stderr = err
+
+    _orig_run15 = m.subprocess.run
+    try:
+        m.subprocess.run = lambda *a, **k: _RunRes15(0, "", "usage: basalt ...\n  --kv fp16  KV storage")
+        check('fetch help: stdout пуст — берём stderr (реальное поведение basalt)',
+              m.fetch_engine_help_text(_bin15) == "usage: basalt ...\n  --kv fp16  KV storage")
+        m.subprocess.run = lambda *a, **k: _RunRes15(0, "from stdout", "noise")
+        check('fetch help: stdout есть — берём stdout',
+              m.fetch_engine_help_text(_bin15) == "from stdout")
+        m.subprocess.run = lambda *a, **k: _RunRes15(1, "", "usage error")
+        check('fetch help: ненулевой код выхода — пустая строка',
+              m.fetch_engine_help_text(_bin15) == "")
+
+        def _raise_run15(*a, **k):
+            raise OSError("noexec")
+
+        m.subprocess.run = _raise_run15
+        check('fetch help: сбой запуска — пустая строка',
+              m.fetch_engine_help_text(_bin15) == "")
+    finally:
+        m.subprocess.run = _orig_run15
+
     _fetch_calls15: list = []
     _orig_fetch15 = m.fetch_engine_help_text
     m.fetch_engine_help_text = lambda p: (_fetch_calls15.append(str(p)), _help_sample15)[1]

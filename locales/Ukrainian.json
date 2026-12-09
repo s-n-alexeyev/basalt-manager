@@ -389,6 +389,8 @@
     "Loading engine help…": "Завантаження довідки рушія…",
     "Engine help is not available": "Довідка рушія недоступна",
     "Copied: {key}": "Скопійовано: {key}",
-    "Hide keys": "Приховати ключі"
+    "Hide keys": "Приховати ключі",
+    "Loading model: {name}": "Завантаження моделі: {name}",
+    "Unloading model: {name}": "Вивантаження моделі: {name}"
   }
 }

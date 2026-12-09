@@ -389,6 +389,8 @@
     "Loading engine help…": "正在加载引擎帮助…",
     "Engine help is not available": "引擎帮助不可用",
     "Copied: {key}": "已复制: {key}",
-    "Hide keys": "隐藏键"
+    "Hide keys": "隐藏键",
+    "Loading model: {name}": "正在加载模型：{name}",
+    "Unloading model: {name}": "正在卸载模型：{name}"
   }
 }

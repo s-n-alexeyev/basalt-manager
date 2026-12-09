@@ -389,6 +389,8 @@
     "Loading engine help…": "エンジンヘルプを読み込み中…",
     "Engine help is not available": "エンジンヘルプは利用できません",
     "Copied: {key}": "コピーしました: {key}",
-    "Hide keys": "キーを隠す"
+    "Hide keys": "キーを隠す",
+    "Loading model: {name}": "モデルを読み込み中: {name}",
+    "Unloading model: {name}": "モデルをアンロード中: {name}"
   }
 }

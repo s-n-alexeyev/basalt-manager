@@ -379,5 +379,47 @@ c_sp2._run_sudo = lambda args, body=None: subprocess.CompletedProcess([str(a) fo
 ok_sp2, _err_sp2 = c_sp2._start_backend()
 check(not ok_sp2 and not c_sp2._engine_starting, "сбой systemctl start — спиннер не крутим")
 
+# загрузка/выгрузка модели в движок: трей-значок анимируется, тултип показывает действие
+c_ms = make_fake_ctrl()
+c_ms._transfers = {}
+c_ms._engine_starting = False
+c_ms._loaded_models = []
+c_ms._model_spin = []
+c_ms._spin_step = 0
+c_ms._service_active_cache = True
+c_ms._engine_install_pct = 0
+c_ms.tray_icon_active = m.QIcon()
+c_ms.tray_icon_inactive = m.QIcon()
+c_ms._model_spin = [("Qwen3.8-iq3", "loading")]
+c_ms.spin_timer.start()
+c_ms._on_spin_tick()
+check(c_ms.spin_timer.isActive(), "загрузка модели: тик не гасит спиннер")
+_tip_ms = c_ms._engine_models_tooltip()
+check(_tip_ms == m.tr("Loading model: {name}").format(name="Qwen3.8-iq3"),
+      f"тултип при загрузке модели: {_tip_ms!r}")
+c_ms._model_spin = [("Qwen3.8-iq3", "unloading")]
+check(c_ms._engine_models_tooltip() == m.tr("Unloading model: {name}").format(name="Qwen3.8-iq3"),
+      "тултип при выгрузке модели")
+c_ms._loaded_models = ["Qwen3.8-iq3"]
+_lines_ms = c_ms._engine_models_tooltip().split("\n")
+check(len(_lines_ms) == 2
+      and _lines_ms[0] == m.tr("Unloading model: {name}").format(name="Qwen3.8-iq3")
+      and _lines_ms[1] == m.tr("Loaded model: {models}").format(models="Qwen3.8-iq3"),
+      "строка загрузки/выгрузки идёт над строкой загруженной модели")
+_rec_ms: list = []
+_orig_icon_ms = m.make_tray_badge_icon
+m.make_tray_badge_icon = lambda **kw: (_rec_ms.append(kw), m.QIcon())[1]
+try:
+    c_ms._current_tray_icon()
+    check(bool(_rec_ms) and _rec_ms[-1].get("spinning") is True, "загрузка модели — значок трей вращается")
+    c_ms._model_spin = []
+    _rec_ms.clear()
+    c_ms._current_tray_icon()
+    check(not _rec_ms, "без загрузки — значок статичный (без бейджа)")
+finally:
+    m.make_tray_badge_icon = _orig_icon_ms
+c_ms._on_spin_tick()
+check(not c_ms.spin_timer.isActive(), "после того как загрузка улеглась — спиннер гаснет")
+
 print(f"\nt24: ok={ok} fail={fail}")
 os._exit(0 if fail == 0 else 1)

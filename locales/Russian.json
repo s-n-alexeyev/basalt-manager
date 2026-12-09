@@ -389,6 +389,8 @@
     "Loading engine help…": "Загрузка справки движка…",
     "Engine help is not available": "Справка движка недоступна",
     "Copied: {key}": "Скопировано: {key}",
-    "Hide keys": "Скрыть ключи"
+    "Hide keys": "Скрыть ключи",
+    "Loading model: {name}": "Загрузка модели: {name}",
+    "Unloading model: {name}": "Выгрузка модели: {name}"
   }
 }

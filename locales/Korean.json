@@ -389,6 +389,8 @@
     "Loading engine help…": "엔진 헬프 로드 중…",
     "Engine help is not available": "엔진 헬프를 사용할 수 없습니다",
     "Copied: {key}": "복사됨: {key}",
-    "Hide keys": "키 숨기기"
+    "Hide keys": "키 숨기기",
+    "Loading model: {name}": "모델을 로드하는 중: {name}",
+    "Unloading model: {name}": "모델을 언로드하는 중: {name}"
   }
 }

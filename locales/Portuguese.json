@@ -389,6 +389,8 @@
     "Loading engine help…": "Carregando ajuda do motor…",
     "Engine help is not available": "A ajuda do motor não está disponível",
     "Copied: {key}": "Copiado: {key}",
-    "Hide keys": "Ocultar opções"
+    "Hide keys": "Ocultar opções",
+    "Loading model: {name}": "Carregando o modelo: {name}",
+    "Unloading model: {name}": "Descarregando o modelo: {name}"
   }
 }

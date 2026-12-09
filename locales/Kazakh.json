@@ -389,6 +389,8 @@
     "Loading engine help…": "Мотор анықтамасы жүктелуде…",
     "Engine help is not available": "Мотор анықтамасы қолжетімсіз",
     "Copied: {key}": "Көшірілді: {key}",
-    "Hide keys": "Параметрлерді жасыру"
+    "Hide keys": "Параметрлерді жасыру",
+    "Loading model: {name}": "Модель жүктелуде: {name}",
+    "Unloading model: {name}": "Модель босатылуда: {name}"
   }
 }
