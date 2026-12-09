@@ -59,6 +59,8 @@ def label_for(en):
 
 
 check(label_for("Systemd service name:") == "Systemd service name:", "при en подписи = английский литерал")
+check(all(e.endswith(":") for (_l, e) in dlg._tr_labels if e),
+      "единообразие: все непустые подписи строк заканчиваются двоеточием")
 title_en = dlg.windowTitle()
 check("Settings" in title_en, "заголовок при en на английском")
 

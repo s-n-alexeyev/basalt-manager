@@ -31,6 +31,10 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **The engine config editor remembers its window size** — like the models, log, monitor and
   engine-version windows, the size you resize it to is stored in the config (`window_sizes`) and
   restored on the next open; the default is 860×620.
+- **All Settings row labels now end with a colon** — «Keep old versions» and «Translations folder»
+  were the two holdouts; the colon is part of the label key and of every translation (following
+  each language's punctuation convention, e.g. « :» in French, «：» in Japanese/Chinese). The
+  folder-picker window title keeps its colon-less caption.
 - **The Settings dialog is no longer resizable** — like the About dialog, its window size is fixed
   and content-driven: 520 px wide with the height taken from `sizeHint()`, and the fixed size is
   recomputed on a live language switch. The window size is still not remembered between sessions.
