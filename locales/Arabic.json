@@ -383,6 +383,12 @@
     "Found {missing} model file(s) not in the config and {stale} config entries whose files no longer exist. Apply the changes in the editor?": "تم العثور على {missing} ملف نماذج خارج التكوين و{stale} مدخل تكوين لم تعد ملفاته موجودة. هل تُطبَّق التغييرات في المحرّر؟",
     "Added {added} and removed {removed} entries. Review the text and save the file.": "أُضيفت {added} مدخلات وحُذفت {removed}. راجِع النص واحفظ الملف.",
     "Invalid JSON at line {line}, column {col}: {reason}": "JSON غير صالح في السطر {line}، العمود {col}: {reason}",
-    "Cancel verification": "إلغاء الفحص"
+    "Cancel verification": "إلغاء الفحص",
+    "Launch keys": "مفاتيح التشغيل",
+    "Filter keys…": "تصفية المفاتيح…",
+    "Loading engine help…": "جارٍ تحميل مساعدة المحرك…",
+    "Engine help is not available": "مساعدة المحرك غير متوفرة",
+    "Copied: {key}": "تم النسخ: {key}",
+    "Hide keys": "إخفاء المفاتيح"
   }
 }

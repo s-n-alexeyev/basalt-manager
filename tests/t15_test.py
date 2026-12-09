@@ -14,8 +14,8 @@ _spec = _ilu.spec_from_file_location("basalt_manage_test", ROOT / "basalt-manage
 m = _ilu.module_from_spec(_spec)
 sys.modules["basalt_manage_test"] = m
 _spec.loader.exec_module(m)
-from PyQt6.QtCore import QTimer, QEventLoop
-from PyQt6.QtGui import QIcon
+from PyQt6.QtCore import QTimer, QEventLoop, QEvent, QPointF, Qt
+from PyQt6.QtGui import QIcon, QMouseEvent
 from PyQt6.QtWidgets import QApplication
 
 
@@ -593,6 +593,123 @@ try:
     check('нумерация строк: колонка номеров растёт с числом строк',
           dlg_cfg.editor.line_number_width() > _w1
           and dlg_cfg.editor.viewportMargins().left() == dlg_cfg.editor.line_number_width())
+
+    # ---------- панель ключей запуска ----------
+    _help_sample15 = """\
+/opt/basalt/bin/basalt --help
+basalt serve --config FILE [--python PY] [server args...]
+    runs the Python server (serve/) over this binary.
+basalt --version
+    prints the engine version
+
+  --model FILE         the .basalt model file (required): the dense weights, experts, source tensors
+                       (embedding, PLE table, native projections, head), draft layer and 8-bit
+                       hyper-connection copies all come from it; the expert profile from
+                       --expert-profile, else data/profiles
+  --kv fp16|int8       KV storage: int8 codes + fp16 scale per 64 values, half the VRAM; default fp16
+  --kv nvfp4           4-bit K/V: E2M1 codes + an E4M3 scale per 16 values
+  --greedy             argmax (the default)
+  --stop-eos           stop when the model emits an end-of-turn token
+  --eos-ids LIST       the end-of-turn token ids for --stop-eos (default the pack's); implies it
+  --top-k N --top-p F --temperature F
+  --yarn-ext-factor F --yarn-attn-factor F --yarn-beta-fast F --yarn-beta-slow F
+                       YaRN's knobs; defaults: -1 (auto: 1 for yarn), 1, 32, 1
+  --expert-profile-save P  --serve: save what the adaptive tier learned (the experts in
+                           VRAM, then the routing counted since the start) as a profile at P
+  --vram-elastic       --serve (opt-in): the expert cache in segments (default 512)
+  --profile            GPU stage times of the decode windows (serve path)
+  --control-vector-layer-range A B  the layers it follows (inclusive; default 1 .. the last)
+"""
+    _parsed15 = m.parse_engine_cli_help(_help_sample15)
+    _kd15 = {k: v for k, v in _parsed15}
+    check('парсер: ключ без --, описание собрано из строк-продолжений',
+          _kd15.get("model", "").startswith("the .basalt model file (required)")
+          and "else data/profiles" in _kd15.get("model", ""))
+    check('парсер: сгруппированные флаги — отдельные ключи с общим описанием блока',
+          _kd15.get("top-k") == "" and _kd15.get("top-p") == "" and _kd15.get("temperature") == ""
+          and "YaRN" in _kd15.get("yarn-ext-factor", "") and _kd15.get("yarn-ext-factor") == _kd15.get("yarn-beta-slow"))
+    check('парсер: плейсхолдеры отсеяны, «--serve:» в описании — не флаг, прозаический --serve не стал ключом',
+          _kd15.get("greedy") == "argmax (the default)"
+          and _kd15.get("expert-profile-save", "").startswith("--serve:")
+          and _kd15.get("vram-elastic", "").startswith("--serve (opt-in)")
+          and "serve" not in _kd15)
+    check('парсер: повторяющийся ключ слит (kv), «--stop-eos» в описании сохранён',
+          sum(1 for k, _ in _parsed15 if k == "kv") == 1
+          and _kd15.get("kv", "").startswith("KV storage") and "nvfp4 4-bit" in _kd15.get("kv", "")
+          and _kd15.get("eos-ids", "").endswith("implies it"))
+
+    _bin15 = _d15 / "bin" / "basalt"
+    _bin15.parent.mkdir(parents=True, exist_ok=True)
+    _bin15.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    os.chmod(_bin15, 0o755)
+    _bin15c = _d15 / "bin2" / "basalt"
+    _bin15c.parent.mkdir(parents=True, exist_ok=True)
+    _bin15c.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    os.chmod(_bin15c, 0o755)
+    _fetch_calls15: list = []
+    _orig_fetch15 = m.fetch_engine_help_text
+    m.fetch_engine_help_text = lambda p: (_fetch_calls15.append(str(p)), _help_sample15)[1]
+    try:
+        check('без бинаря кнопка «Launch keys» выключена с тултипом',
+              dlg_cfg.keys_btn.isEnabled() is False
+              and dlg_cfg.keys_btn.toolTip() == m.tr("Engine help is not available"))
+        dlg_keys15 = m.EngineConfigDialog(_eng15, "{}", t, QIcon(), None, None, engine_bin=_bin15)
+        dlg_keys15.show()
+        pump(0.2)
+        check('панель скрыта по умолчанию, кнопка не отмечена',
+              dlg_keys15.keys_panel.isHidden() and not dlg_keys15.keys_btn.isChecked())
+        dlg_keys15.keys_btn.setChecked(True)
+        pump(0.3)
+        _items15 = dlg_keys15.keys_items_host.findChildren(m._CliKeyItem)
+        check('включение панели запускает --help в фоне и заполняет список',
+              not dlg_keys15.keys_panel.isHidden() and len(_fetch_calls15) == 1
+              and len(_items15) == len(_kd15)
+              and all(not it.key.startswith("--") for it in _items15))
+        check('описания на месте, kv слит в один элемент',
+              any(it.key == "kv" and "nvfp4" in it.desc for it in _items15)
+              and sum(1 for it in _items15 if it.key == "kv") == 1)
+        dlg_keys15.keys_filter.setText("yarn")
+        pump(0.1)
+        _vis15 = [it for it in _items15 if not it.isHidden()]
+        check('фильтр сужает список', len(_vis15) == 4 and all("yarn" in it.key for it in _vis15))
+        dlg_keys15.keys_filter.setText("")
+        pump(0.1)
+        _clip15 = QApplication.clipboard()
+        _clip15.setText("sentinel")
+        _it_model15 = next(it for it in _items15 if it.key == "model")
+        QApplication.sendEvent(_it_model15, QMouseEvent(
+            QEvent.Type.MouseButtonPress, QPointF(5, 5), QPointF(5, 5),
+            Qt.MouseButton.LeftButton, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier))
+        pump(0.1)
+        check('клик по ключу копирует его в буфер обмена и показывает фидбек в шапке',
+              _clip15.text() == "model"
+              and dlg_keys15.keys_title_lbl.text() == m.tr("Copied: {key}").format(key="model"))
+        dlg_keys15.keys_hide_btn.click()
+        pump(0.1)
+        check('✖ в шапке панели скрывает её и снимает отметку с кнопки',
+              dlg_keys15.keys_panel.isHidden() and not dlg_keys15.keys_btn.isChecked())
+        _fetch_calls15.clear()
+        dlg_keys15b = m.EngineConfigDialog(_eng15, "{}", t, QIcon(), None, None, engine_bin=_bin15)
+        dlg_keys15b.keys_btn.setChecked(True)
+        pump(0.3)
+        check('кэш по mtime бинаря: повторное открытие не перезапускает --help',
+              not _fetch_calls15
+              and len(dlg_keys15b.keys_items_host.findChildren(m._CliKeyItem)) == len(_kd15))
+        dlg_keys15b.close()
+        m.fetch_engine_help_text = lambda p: ""
+        dlg_keys15c = m.EngineConfigDialog(_eng15, "{}", t, QIcon(), None, None, engine_bin=_bin15c)
+        dlg_keys15c.show()
+        dlg_keys15c.keys_btn.setChecked(True)
+        pump(0.3)
+        check('сбой получения справки — подсказка в панели вместо списка',
+              dlg_keys15c.keys_hint_lbl.isVisible()
+              and dlg_keys15c.keys_hint_lbl.text() == m.tr("Engine help is not available")
+              and not dlg_keys15c.keys_scroll.isVisible())
+        dlg_keys15c.close()
+        dlg_keys15.close()
+    finally:
+        m.fetch_engine_help_text = _orig_fetch15
+
     dlg_cfg.editor.setPlainText('{"k": 1, "b": true}')
     pump(0.5)
     dlg_cfg.close()

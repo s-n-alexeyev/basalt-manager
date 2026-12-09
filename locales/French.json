@@ -383,6 +383,12 @@
     "Found {missing} model file(s) not in the config and {stale} config entries whose files no longer exist. Apply the changes in the editor?": "{missing} fichier(s) de modèle absents de la configuration et {stale} entrée(s) de configuration dont les fichiers n'existent plus. Appliquer les modifications dans l'éditeur ?",
     "Added {added} and removed {removed} entries. Review the text and save the file.": "{added} entrée(s) ajoutée(s), {removed} supprimée(s). Vérifiez le texte et enregistrez le fichier.",
     "Invalid JSON at line {line}, column {col}: {reason}": "JSON invalide à la ligne {line}, colonne {col} : {reason}",
-    "Cancel verification": "Annuler la vérification"
+    "Cancel verification": "Annuler la vérification",
+    "Launch keys": "Options de lancement",
+    "Filter keys…": "Filtrer les options…",
+    "Loading engine help…": "Chargement de l'aide du moteur…",
+    "Engine help is not available": "L'aide du moteur n'est pas disponible",
+    "Copied: {key}": "Copié : {key}",
+    "Hide keys": "Masquer les options"
   }
 }

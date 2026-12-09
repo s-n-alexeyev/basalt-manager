@@ -383,6 +383,12 @@
     "Found {missing} model file(s) not in the config and {stale} config entries whose files no longer exist. Apply the changes in the editor?": "구성에 없는 모델 파일 {missing}개와 파일이 더 이상 존재하지 않는 구성 항목 {stale}개를 발견했습니다. 편집기에 변경을 적용하시겠습니까?",
     "Added {added} and removed {removed} entries. Review the text and save the file.": "{added}개를 추가하고 {removed}개를 제거했습니다. 텍스트를 검토하고 파일을 저장하세요.",
     "Invalid JSON at line {line}, column {col}: {reason}": "잘못된 JSON: 줄 {line}, 열 {col}: {reason}",
-    "Cancel verification": "검증 취소"
+    "Cancel verification": "검증 취소",
+    "Launch keys": "실행 키",
+    "Filter keys…": "키 필터…",
+    "Loading engine help…": "엔진 헬프 로드 중…",
+    "Engine help is not available": "엔진 헬프를 사용할 수 없습니다",
+    "Copied: {key}": "복사됨: {key}",
+    "Hide keys": "키 숨기기"
   }
 }
