@@ -738,6 +738,92 @@ basalt --version
     finally:
         m.fetch_engine_help_text = _orig_fetch15
 
+    # ---------- перевод описаний ключей по ховеру (Google Translate) ----------
+    check('парсер ответа Google Translate: сегменты склеиваются в один текст',
+          m.parse_google_translate_json(json.dumps(
+              [[["Привет, мир", "Hello, world", None, None, 10],
+                [" ещё раз", " again", None, None, 10]], None, "en"])) == "Привет, мир ещё раз")
+    check('парсер: мусор, пустой список и не-список — пустая строка',
+          m.parse_google_translate_json("not json") == ""
+          and m.parse_google_translate_json("[]") == ""
+          and m.parse_google_translate_json("{}") == ""
+          and m.parse_google_translate_json("[[]]") == "")
+
+    _tr_calls15: list = []
+    _tr_fail15 = {"v": False}
+    _orig_trfetch15 = m.fetch_google_translation
+
+    def _fake_trfetch15(nam, text, lang, on_done):
+        _tr_calls15.append((text, lang))
+        if _tr_fail15["v"]:
+            on_done(False, "")
+        else:
+            on_done(True, f"[{lang}] {text}")
+
+    m.fetch_google_translation = _fake_trfetch15
+    m._TRANSLATE_CACHE.clear()
+    try:
+        dlg_tr15 = m.EngineConfigDialog(_eng15, "{}", t, QIcon(), None, None, engine_bin=_bin15)
+        dlg_tr15.show()
+        dlg_tr15._populate_keys([("kv", "KV storage"), ("greedy", "argmax")])
+        pump(0.1)
+        _items_tr15 = dlg_tr15.keys_items_host.findChildren(m._CliKeyItem)
+        _it_kv15 = next(it for it in _items_tr15 if it.key == "kv")
+        _it_kv15._tr_timer.timeout.emit()
+        pump(0.1)
+        check('ховер по описанию ключа: пузырёк с переводом на язык интерфейса',
+              dlg_tr15._tr_bubble is not None
+              and dlg_tr15._tr_bubble.text() == "[ru] KV storage"
+              and dlg_tr15._tr_bubble.isVisible()
+              and _tr_calls15 == [("KV storage", "ru")])
+        _tr_calls15.clear()
+        _it_kv15._tr_timer.timeout.emit()
+        pump(0.1)
+        check('повторный ховер того же описания: кэш, новых запросов нет',
+              not _tr_calls15 and dlg_tr15._tr_bubble.isVisible())
+        _it_kv15.hover_left.emit()
+        pump(0.5)
+        check('уход указателя скрывает пузырёк', not dlg_tr15._tr_bubble.isVisible())
+        m.set_language('en', {'locales_dir': str(ROOT / 'locales')})
+        _it_kv15._tr_timer.timeout.emit()
+        pump(0.1)
+        check('язык en: ховер ничего не переводит (источник и так английский)',
+              not _tr_calls15 and not dlg_tr15._tr_bubble.isVisible())
+        m.set_language('ru', {'locales_dir': str(ROOT / 'locales')})
+        _tr_calls15.clear()
+        _tr_fail15["v"] = True
+        _it_greedy15 = next(it for it in _items_tr15 if it.key == "greedy")
+        _it_greedy15._tr_timer.timeout.emit()
+        pump(0.1)
+        check('сбой перевода — запрос был, но тихо и без пузырька',
+              _tr_calls15 == [("argmax", "ru")]
+              and (dlg_tr15._tr_bubble is None or not dlg_tr15._tr_bubble.isVisible()))
+        dlg_tr15.close()
+    finally:
+        m.fetch_google_translation = _orig_trfetch15
+        m._TRANSLATE_CACHE.clear()
+        m.set_language('ru', {'locales_dir': str(ROOT / 'locales')})
+
+    # ---------- размер окна редактора конфига ----------
+    _wsizes15: list = []
+    _orig_sws15 = m._save_window_size
+    m._save_window_size = lambda cfg, key, w, h: _wsizes15.append((key, w, h))
+    try:
+        dlg_sz15 = m.EngineConfigDialog(
+            _eng15, "{}", t, QIcon(), None, None, cfg={"window_sizes": {"engine_config": [1000, 700]}})
+        check('сохранённый размер окна редактора применяется',
+              (dlg_sz15.width(), dlg_sz15.height()) == m._clamp_size_to_screen(1000, 700))
+        dlg_sz15.resize(900, 640)
+        dlg_sz15.close()
+        check('закрытие окна редактора сохраняет его размер в window_sizes',
+              _wsizes15 == [("engine_config", 900, 640)])
+        _wsizes15.clear()
+        dlg_sz15b = m.EngineConfigDialog(_eng15, "{}", t, QIcon(), None, None)
+        dlg_sz15b.close()
+        check('диалог без cfg размер не сохраняет', not _wsizes15)
+    finally:
+        m._save_window_size = _orig_sws15
+
     dlg_cfg.editor.setPlainText('{"k": 1, "b": true}')
     pump(0.5)
     dlg_cfg.close()

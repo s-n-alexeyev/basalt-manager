@@ -33,6 +33,7 @@ from PyQt6.QtCore import (
     QEvent,
     QLocale,
     QObject,
+    QPoint,
     QPointF,
     QProcess,
     QRect,
@@ -150,6 +151,7 @@ DEFAULT_WINDOW_SIZES: dict[str, tuple[int, int]] = {
     "models": (940, 580),
     "log": (760, 460),
     "engine_version": (560, 420),
+    "engine_config": (860, 620),
 }
 
 HEX_POLYGONS = """
@@ -3047,9 +3049,69 @@ class EngineHelpWorker(CancellableWorker):
 
 _ENGINE_HELP_CACHE: dict[str, tuple[float, list]] = {}
 
+_GOOGLE_TRANSLATE_URL = "https://translate.googleapis.com/translate_a/single"
+_TRANSLATE_CACHE: dict[tuple[str, str], str] = {}
+
+
+def parse_google_translate_json(raw: str) -> str:
+    try:
+        rows = json.loads(raw)[0]
+    except (TypeError, ValueError, IndexError, KeyError):
+        return ""
+    if not isinstance(rows, list):
+        return ""
+    parts: list[str] = []
+    for row in rows:
+        if isinstance(row, list) and row and isinstance(row[0], str):
+            parts.append(row[0])
+    return "".join(parts)
+
+
+def fetch_google_translation(nam: QNetworkAccessManager, text: str, lang: str, on_done):
+    query = urlencode({"client": "gtx", "sl": "auto", "tl": lang, "dt": "t", "q": text})
+    request = QNetworkRequest(QUrl(f"{_GOOGLE_TRANSLATE_URL}?{query}"))
+    request.setTransferTimeout(6000)
+    reply = nam.get(request)
+
+    def _done():
+        status = None
+        raw = b""
+        try:
+            status = reply.attribute(QNetworkRequest.Attribute.HttpStatusCodeAttribute)
+            if status == 200:
+                raw = bytes(reply.readAll())
+        except (RuntimeError, OSError):
+            pass
+        reply.deleteLater()
+        translated = parse_google_translate_json(raw.decode("utf-8", errors="replace")) if raw else ""
+        on_done(bool(translated), translated)
+
+    reply.finished.connect(_done)
+    return reply
+
+
+class _TrBubble(QLabel):
+    enter_hold = pyqtSignal()
+    left = pyqtSignal()
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setWordWrap(True)
+        self.setMouseTracking(True)
+
+    def enterEvent(self, event):
+        self.enter_hold.emit()
+        super().enterEvent(event)
+
+    def leaveEvent(self, event):
+        self.left.emit()
+        super().leaveEvent(event)
+
 
 class _CliKeyItem(QWidget):
     clicked = pyqtSignal(str)
+    hover_desc = pyqtSignal(str)
+    hover_left = pyqtSignal()
 
     def __init__(self, key: str, desc: str, parent=None):
         super().__init__(parent)
@@ -3064,12 +3126,29 @@ class _CliKeyItem(QWidget):
         kf.setStyleHint(QFont.StyleHint.Monospace)
         key_lbl.setFont(kf)
         lay.addWidget(key_lbl)
+        self.desc_lbl: QLabel | None = None
         if desc:
             desc_lbl = QLabel(desc, self)
             desc_lbl.setWordWrap(True)
+            desc_lbl.setMouseTracking(True)
             c = self.palette().color(QPalette.ColorRole.Text)
             desc_lbl.setStyleSheet(f"color: rgba({c.red()},{c.green()},{c.blue()},150);")
+            desc_lbl.installEventFilter(self)
             lay.addWidget(desc_lbl)
+            self.desc_lbl = desc_lbl
+        self._tr_timer = QTimer(self)
+        self._tr_timer.setSingleShot(True)
+        self._tr_timer.setInterval(400)
+        self._tr_timer.timeout.connect(lambda: self.hover_desc.emit(self.desc))
+
+    def eventFilter(self, obj, event):
+        if obj is self.desc_lbl:
+            if event.type() == QEvent.Type.Enter:
+                self._tr_timer.start()
+            elif event.type() == QEvent.Type.Leave:
+                self._tr_timer.stop()
+                self.hover_left.emit()
+        return super().eventFilter(obj, event)
 
     def mousePressEvent(self, event):
         if event.button() == Qt.MouseButton.LeftButton:
@@ -3093,6 +3172,7 @@ class EngineConfigDialog(QDialog):
         models_dir: Path | None = None,
         hardware: dict | None = None,
         engine_bin: Path | None = None,
+        cfg: dict | None = None,
     ):
         super().__init__(parent)
         self.path = path
@@ -3101,14 +3181,25 @@ class EngineConfigDialog(QDialog):
         self.models_dir = models_dir
         self.hardware = hardware or {}
         self.engine_bin = engine_bin
+        self.cfg = cfg if isinstance(cfg, dict) else None
         self.changed = False
         self._keys_state = "idle"
         self._help_worker = None
         self._help_thread = None
+        self._tr_nam: QNetworkAccessManager | None = None
+        self._tr_bubble: _TrBubble | None = None
+        self._tr_item = None
+        self._tr_inflight: set = set()
+        self._tr_fetch_gen = 0
+        self._tr_hide_timer = QTimer(self)
+        self._tr_hide_timer.setSingleShot(True)
+        self._tr_hide_timer.setInterval(300)
+        self._tr_hide_timer.timeout.connect(self._tr_hide_now)
 
         self.setWindowTitle(tr("Engine config — {path}").format(path=str(path)))
         self.setWindowIcon(icon)
-        self.resize(860, 620)
+        w_sz, h_sz = _get_saved_window_size(self.cfg or {}, "engine_config", DEFAULT_WINDOW_SIZES["engine_config"])
+        self.resize(w_sz, h_sz)
 
         layout = QVBoxLayout(self)
 
@@ -3198,6 +3289,8 @@ class EngineConfigDialog(QDialog):
         lay.addWidget(self.keys_hint_lbl)
         self.keys_scroll = QScrollArea(panel)
         self.keys_scroll.setWidgetResizable(True)
+        self.keys_scroll.verticalScrollBar().valueChanged.connect(self._tr_hide_now)
+        self.keys_scroll.horizontalScrollBar().valueChanged.connect(self._tr_hide_now)
         self.keys_items_host = QWidget()
         self.keys_items_box = QVBoxLayout(self.keys_items_host)
         self.keys_items_box.setContentsMargins(0, 0, 0, 0)
@@ -3281,6 +3374,8 @@ class EngineConfigDialog(QDialog):
         for key, desc in entries:
             item = _CliKeyItem(key, desc, self.keys_items_host)
             item.clicked.connect(self._copy_key)
+            item.hover_desc.connect(lambda text, it=item: self._on_key_hover(it, text))
+            item.hover_left.connect(self._tr_schedule_hide)
             self.keys_items_box.addWidget(item)
         self.keys_items_box.addStretch()
         self._apply_keys_filter()
@@ -3291,9 +3386,89 @@ class EngineConfigDialog(QDialog):
             item.setVisible(not query or query in item.key.lower() or query in item.desc.lower())
 
     def _copy_key(self, key: str):
+        self._tr_hide_now()
         QApplication.clipboard().setText(key)
         self.keys_title_lbl.setText(tr("Copied: {key}").format(key=key))
         self._copy_feedback_timer.start(1500)
+
+    def _tr_net(self) -> QNetworkAccessManager:
+        if self._tr_nam is None:
+            self._tr_nam = QNetworkAccessManager(self)
+        return self._tr_nam
+
+    def _ensure_tr_bubble(self) -> _TrBubble:
+        if self._tr_bubble is None:
+            bubble = _TrBubble(self)
+            base = self.palette().color(QPalette.ColorRole.Base)
+            text_c = self.palette().color(QPalette.ColorRole.Text)
+            line = self.palette().color(QPalette.ColorRole.Mid)
+            bubble.setStyleSheet(
+                "QLabel { background-color: %s; color: %s; border: 1px solid %s;"
+                " border-radius: 6px; padding: 6px 8px; }" % (base.name(), text_c.name(), line.name())
+            )
+            bubble.setMaximumHeight(260)
+            bubble.enter_hold.connect(self._tr_hide_timer.stop)
+            bubble.left.connect(self._tr_schedule_hide)
+            self._tr_bubble = bubble
+        return self._tr_bubble
+
+    def _on_key_hover(self, item, text: str):
+        lang = current_lang()
+        if not text or lang == "en":
+            return
+        self._tr_hide_timer.stop()
+        self._tr_item = item
+        cached = _TRANSLATE_CACHE.get((text, lang))
+        if cached is not None:
+            self._show_tr_bubble(cached)
+            return
+        if (text, lang) in self._tr_inflight:
+            return
+        self._tr_inflight.add((text, lang))
+        self._tr_fetch_gen += 1
+        gen = self._tr_fetch_gen
+
+        def _on_done(ok: bool, translated: str):
+            self._tr_inflight.discard((text, lang))
+            if not ok or not translated:
+                return
+            _TRANSLATE_CACHE[(text, lang)] = translated
+            if gen != self._tr_fetch_gen or self._tr_item is not item or not self.isVisible():
+                return
+            if current_lang() != lang:
+                return
+            self._show_tr_bubble(translated)
+
+        fetch_google_translation(self._tr_net(), text, lang, _on_done)
+
+    def _show_tr_bubble(self, translated: str):
+        item = self._tr_item
+        if item is None or not translated:
+            return
+        bubble = self._ensure_tr_bubble()
+        bubble.setText(translated)
+        bubble.setMaximumWidth(min(480, max(160, self.width() - 24)))
+        bubble.adjustSize()
+        bw, bh = bubble.width(), bubble.height()
+        x, y = item.mapTo(self, QPoint(0, item.height() + 4)).x(), item.mapTo(self, QPoint(0, item.height() + 4)).y()
+        x = min(max(8, x), max(8, self.width() - bw - 8))
+        if y + bh > self.height() - 8:
+            y = max(8, item.mapTo(self, QPoint(0, -bh - 4)).y())
+        bubble.move(x, y)
+        bubble.show()
+        bubble.raise_()
+
+    def _tr_schedule_hide(self):
+        if self._tr_bubble is None or not self._tr_bubble.isVisible():
+            self._tr_item = None
+            return
+        self._tr_hide_timer.start(300)
+
+    def _tr_hide_now(self):
+        self._tr_hide_timer.stop()
+        self._tr_item = None
+        if self._tr_bubble is not None:
+            self._tr_bubble.hide()
 
     def _config_model_info(self):
         """(уже внесённые пути/имена, алиасы, записи) из текста редактора; None, если JSON не читается."""
@@ -3458,6 +3633,9 @@ class EngineConfigDialog(QDialog):
         self.accept()
 
     def closeEvent(self, event):
+        self._tr_hide_now()
+        if self.cfg is not None:
+            _save_window_size(self.cfg, "engine_config", self.width(), self.height())
         park_zombie(EngineConfigDialog._help_zombies, self._help_thread, self._help_worker)
         self._help_thread = None
         self._help_worker = None
@@ -5688,6 +5866,7 @@ class ModelsManagerDialog(Retranslatable, QDialog):
             models_dir=self.models_dir,
             hardware=get_hardware(),
             engine_bin=resolve_engine_bin(self.cfg),
+            cfg=self.cfg,
         )
         dlg.exec()
         if dlg.changed:
