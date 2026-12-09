@@ -6607,7 +6607,7 @@ class SettingsDialog(QDialog):
         self.keep_prev_combo.setToolTip(tr(self._keep_prev_tip_en))
         self._tr_tooltips.append((self.keep_prev_combo, self._keep_prev_tip_en))
         self._fill_keep_prev_combo(self.keep_prev_combo, cfg.get("keep_prev_versions", 0))
-        add_row("Keep old versions", self.keep_prev_combo)
+        add_row("Keep old versions:", self.keep_prev_combo)
 
         self.lang_combo = QComboBox(self)
         self._fill_lang_combo(self.lang_combo, cfg.get("lang", "auto"))
@@ -6625,7 +6625,7 @@ class SettingsDialog(QDialog):
         locales_browse_btn.setFixedWidth(34)
         locales_browse_btn.clicked.connect(self._browse_locales_dir)
         locales_row.addWidget(locales_browse_btn)
-        add_row("Translations folder", locales_row)
+        add_row("Translations folder:", locales_row)
 
         layout.addLayout(form)
 
