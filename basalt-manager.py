@@ -3090,6 +3090,73 @@ def fetch_google_translation(nam: QNetworkAccessManager, text: str, lang: str, o
     return reply
 
 
+_LANG_EN_NAMES = {
+    "ar": "Arabic",
+    "be": "Belarusian",
+    "de": "German",
+    "en": "English",
+    "es": "Spanish",
+    "fr": "French",
+    "it": "Italian",
+    "ja": "Japanese",
+    "kk": "Kazakh",
+    "ko": "Korean",
+    "pl": "Polish",
+    "pt": "Portuguese",
+    "ru": "Russian",
+    "tr": "Turkish",
+    "uk": "Ukrainian",
+    "zh": "Chinese",
+}
+
+
+def lang_english_name(code: str) -> str:
+    name = _LANG_EN_NAMES.get(code)
+    if name:
+        return name
+    return str((_LANGS.get(code) or {}).get("name") or code)
+
+
+def parse_chat_completion_json(raw: str) -> str:
+    try:
+        content = json.loads(raw)["choices"][0]["message"]["content"]
+    except (TypeError, ValueError, IndexError, KeyError):
+        return ""
+    return content.strip() if isinstance(content, str) else ""
+
+
+def fetch_engine_translation(nam, url: str, api_key: str, model_id: str, text: str, lang: str, on_done):
+    prompt = (
+        f"Translate the following text into {lang_english_name(lang)}. "
+        "Output only the translation, no commentary:\n\n" + text
+    )
+    body = json.dumps(
+        {"model": model_id, "stream": False, "messages": [{"role": "user", "content": prompt}]}
+    ).encode("utf-8")
+    request = QNetworkRequest(QUrl(url.rstrip("/") + "/v1/chat/completions"))
+    request.setHeader(QNetworkRequest.KnownHeaders.ContentTypeHeader, "application/json")
+    if api_key:
+        request.setRawHeader(b"Authorization", f"Bearer {api_key}".encode("utf-8"))
+    request.setTransferTimeout(30000)
+    reply = nam.post(request, body)
+
+    def _done():
+        status = None
+        raw = b""
+        try:
+            status = reply.attribute(QNetworkRequest.Attribute.HttpStatusCodeAttribute)
+            if status == 200:
+                raw = bytes(reply.readAll())
+        except (RuntimeError, OSError):
+            pass
+        reply.deleteLater()
+        translated = parse_chat_completion_json(raw.decode("utf-8", errors="replace")) if raw else ""
+        on_done(bool(translated), translated)
+
+    reply.finished.connect(_done)
+    return reply
+
+
 class _TrBubble(QLabel):
     enter_hold = pyqtSignal()
     left = pyqtSignal()
@@ -3173,6 +3240,9 @@ class EngineConfigDialog(QDialog):
         hardware: dict | None = None,
         engine_bin: Path | None = None,
         cfg: dict | None = None,
+        monitor_url: str = "",
+        api_key: str = "",
+        loaded_models: list | None = None,
     ):
         super().__init__(parent)
         self.path = path
@@ -3182,6 +3252,9 @@ class EngineConfigDialog(QDialog):
         self.hardware = hardware or {}
         self.engine_bin = engine_bin
         self.cfg = cfg if isinstance(cfg, dict) else None
+        self.monitor_url = monitor_url or ""
+        self.api_key = api_key or ""
+        self._loaded_model_ids: list[str] = [str(i) for i in (loaded_models or []) if i]
         self.changed = False
         self._keys_state = "idle"
         self._help_worker = None
@@ -3190,7 +3263,6 @@ class EngineConfigDialog(QDialog):
         self._tr_bubble: _TrBubble | None = None
         self._tr_item = None
         self._tr_inflight: set = set()
-        self._tr_fetch_gen = 0
         self._tr_hide_timer = QTimer(self)
         self._tr_hide_timer.setSingleShot(True)
         self._tr_hide_timer.setInterval(300)
@@ -3283,6 +3355,21 @@ class EngineConfigDialog(QDialog):
         self.keys_filter.setPlaceholderText(tr("Filter keys…"))
         self.keys_filter.textChanged.connect(self._apply_keys_filter)
         lay.addWidget(self.keys_filter)
+        self.translate_combo = QComboBox(panel)
+        self.translate_combo.addItem(tr("Google Translate"), "google")
+        self.translate_combo.addItem(tr("Loaded engine model"), "model")
+        self.translate_combo.setToolTip(tr(
+            "Translation method for key descriptions on hover; the model option needs a model loaded in the engine"
+        ))
+        self.translate_combo.currentIndexChanged.connect(self._on_translate_source_changed)
+        lay.addWidget(self.translate_combo)
+        saved_source = str((self.cfg or {}).get("key_translate_source") or "google")
+        saved_idx = self.translate_combo.findData(saved_source)
+        if saved_idx > 0:
+            self.translate_combo.blockSignals(True)
+            self.translate_combo.setCurrentIndex(saved_idx)
+            self.translate_combo.blockSignals(False)
+        self._refresh_translate_combo()
         self.keys_hint_lbl = QLabel("", panel)
         self.keys_hint_lbl.setWordWrap(True)
         self.keys_hint_lbl.setVisible(False)
@@ -3412,6 +3499,32 @@ class EngineConfigDialog(QDialog):
             self._tr_bubble = bubble
         return self._tr_bubble
 
+    def _tr_source(self) -> str:
+        return str(self.translate_combo.currentData() or "google")
+
+    def _refresh_translate_combo(self):
+        has_model = bool(self._loaded_model_ids)
+        item = self.translate_combo.model().item(1)
+        if item is not None:
+            item.setFlags(Qt.ItemFlag.ItemIsEnabled if has_model else Qt.ItemFlag(0))
+        if not has_model and self.translate_combo.currentData() == "model":
+            self.translate_combo.blockSignals(True)
+            self.translate_combo.setCurrentIndex(0)
+            self.translate_combo.blockSignals(False)
+
+    def _on_translate_source_changed(self, _idx: int = 0):
+        if self.cfg is None:
+            return
+        self.cfg["key_translate_source"] = self._tr_source()
+        save_config(self.cfg)
+
+    def apply_loaded_models(self, ids: list):
+        ids = [str(i) for i in ids if i]
+        if ids == self._loaded_model_ids:
+            return
+        self._loaded_model_ids = ids
+        self._refresh_translate_combo()
+
     def _on_key_hover(self, item, text: str):
         lang = current_lang()
         if not text or lang == "en":
@@ -3422,24 +3535,36 @@ class EngineConfigDialog(QDialog):
         if cached is not None:
             self._show_tr_bubble(cached)
             return
-        if (text, lang) in self._tr_inflight:
+        source = self._tr_source()
+        if source == "model" and (not self._loaded_model_ids or not self.monitor_url):
+            source = "google"
+        self._start_tr_fetch(item, text, lang, source)
+
+    def _start_tr_fetch(self, item, text: str, lang: str, source: str):
+        if (text, lang, source) in self._tr_inflight:
             return
-        self._tr_inflight.add((text, lang))
-        self._tr_fetch_gen += 1
-        gen = self._tr_fetch_gen
+        self._tr_inflight.add((text, lang, source))
 
         def _on_done(ok: bool, translated: str):
-            self._tr_inflight.discard((text, lang))
+            self._tr_inflight.discard((text, lang, source))
             if not ok or not translated:
+                if source == "model" and self._tr_item is item:
+                    self._start_tr_fetch(item, text, lang, "google")
                 return
             _TRANSLATE_CACHE[(text, lang)] = translated
-            if gen != self._tr_fetch_gen or self._tr_item is not item or not self.isVisible():
+            if self._tr_item is not item or not self.isVisible():
                 return
             if current_lang() != lang:
                 return
             self._show_tr_bubble(translated)
 
-        fetch_google_translation(self._tr_net(), text, lang, _on_done)
+        if source == "model":
+            fetch_engine_translation(
+                self._tr_net(), self.monitor_url, self.api_key,
+                self._loaded_model_ids[0], text, lang, _on_done,
+            )
+        else:
+            fetch_google_translation(self._tr_net(), text, lang, _on_done)
 
     def _show_tr_bubble(self, translated: str):
         item = self._tr_item
@@ -5856,6 +5981,7 @@ class ModelsManagerDialog(Retranslatable, QDialog):
                 self, tr("Models Manager"), tr("Cannot read {path}: {err}").format(path=str(path), err=err)
             )
             return
+        url, key = self.controller._cached_monitor_access()
         dlg = EngineConfigDialog(
             path,
             text,
@@ -5867,8 +5993,16 @@ class ModelsManagerDialog(Retranslatable, QDialog):
             hardware=get_hardware(),
             engine_bin=resolve_engine_bin(self.cfg),
             cfg=self.cfg,
+            monitor_url=url,
+            api_key=key,
+            loaded_models=self.controller._loaded_models,
         )
-        dlg.exec()
+        self.controller._config_dialog = dlg
+        try:
+            dlg.exec()
+        finally:
+            if self.controller._config_dialog is dlg:
+                self.controller._config_dialog = None
         if dlg.changed:
             self.reload_models()
 
@@ -9321,6 +9455,7 @@ class ServiceTrayController:
         self._setup_fetch_thread: QThread | None = None
         self._setup_fetch_worker: EngineUpdateCheckWorker | None = None
         self._setup_pending_values: dict | None = None
+        self._config_dialog: EngineConfigDialog | None = None
 
         self._rebuild_tray_icons()
 
@@ -9534,6 +9669,8 @@ class ServiceTrayController:
             self._sync_tray_visuals()
         if self.models_window is not None:
             self.models_window.apply_server_states(states)
+        if self._config_dialog is not None:
+            self._config_dialog.apply_loaded_models(loaded)
 
     def _engine_models_tooltip(self) -> str:
         lines: list[str] = []
@@ -10348,6 +10485,8 @@ class ServiceTrayController:
                 self._model_spin = []
             if self.models_window is not None:
                 self.models_window.apply_server_states({})
+            if self._config_dialog is not None:
+                self._config_dialog.apply_loaded_models([])
         self.status_action.setIcon(self.ic_active if self._service_active_cache else self.ic_inactive)
         self.status_action.setIconVisibleInMenu(True)
         if self._service_active_cache:

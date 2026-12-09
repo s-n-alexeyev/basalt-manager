@@ -392,6 +392,9 @@
     "Copied: {key}": "Скапіявана: {key}",
     "Hide keys": "Схаваць ключы",
     "Loading model: {name}": "Загрузка мадэлі: {name}",
-    "Unloading model: {name}": "Выгрузка мадэлі: {name}"
+    "Unloading model: {name}": "Выгрузка мадэлі: {name}",
+    "Google Translate": "Пераклад Google",
+    "Loaded engine model": "Загружаная мадэль рухавіка",
+    "Translation method for key descriptions on hover; the model option needs a model loaded in the engine": "Спосаб перакладу апісанняў ключоў пры наводцы; варыянт з мадэллю патрабуе загружанай у рухавік мадэлі"
   }
 }

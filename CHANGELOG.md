@@ -22,10 +22,15 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   keys (the `--kv` variants) are merged into one entry.
 - **Hovering a launch-key description now translates it into the interface language** — hold the
   pointer over a description for a moment and a small bubble appears next to it with the text
-  translated via Google Translate (the free public endpoint, no API key needed). The translation
+  translated via Google Translate (the free public endpoint, no API key needed) or via the model
+  loaded in the engine: a combo under the filter picks the source, and the «Loaded engine model»
+  option is only available while a model is actually loaded in the engine (it greys out otherwise,
+  and an unloaded model switches the choice back to Google). Model translation asks the engine's
+  `/v1/chat/completions` and falls back to Google silently if the request fails. The translation
   targets the currently selected UI language (nothing happens in English, since the help text is
   already English), is cached per session, and disappears when the pointer leaves, the list is
-  scrolled, or the key is clicked. Network failures are silent.
+  scrolled, or the key is clicked. Network failures are silent. The chosen source is remembered in
+  the config.
 
 ### Changed
 - **The engine config editor remembers its window size** — like the models, log, monitor and

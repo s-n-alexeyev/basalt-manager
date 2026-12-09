@@ -392,6 +392,9 @@
     "Copied: {key}": "복사됨: {key}",
     "Hide keys": "키 숨기기",
     "Loading model: {name}": "모델을 로드하는 중: {name}",
-    "Unloading model: {name}": "모델을 언로드하는 중: {name}"
+    "Unloading model: {name}": "모델을 언로드하는 중: {name}",
+    "Google Translate": "Google 번역",
+    "Loaded engine model": "로드된 엔진 모델",
+    "Translation method for key descriptions on hover; the model option needs a model loaded in the engine": "호버 시 키 설명 번역 방법; 모델 옵션은 엔진에 로드된 모델이 필요합니다"
   }
 }
