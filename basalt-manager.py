@@ -108,6 +108,9 @@ DEFAULT_SERVICE = "basalt"
 DEFAULT_HF_OWNER = "jesdga"
 DEFAULT_HF_SEARCH_FILTER = "basalt"
 DEFAULT_MONITOR_URL = "http://127.0.0.1:8080"
+ENGINE_HOME_DIR = Path.home() / ".basalt"
+ENGINE_DEFAULT_CONFIG = ENGINE_HOME_DIR / "basalt_config.json"
+DEFAULT_MODELS_DIR = ENGINE_HOME_DIR / "models"
 
 ENGINE_LOADED_STATES = frozenset({"loaded", "ready", "running"})
 ENGINE_REPO_URL = "https://github.com/jesdga95/basalt"
@@ -793,6 +796,7 @@ def format_hw_hardware(t: dict, hw: dict) -> list[str]:
 
 def _find_target_config_file(models_dir: Path, service: str) -> Path:
     candidates = [
+        ENGINE_DEFAULT_CONFIG,
         models_dir / "config.json",
         models_dir / "config" / "config.json",
         models_dir.parent / "config.json",
@@ -800,6 +804,7 @@ def _find_target_config_file(models_dir: Path, service: str) -> Path:
         Path(f"/opt/{service}/config.json"),
         Path(f"/opt/{service}/config/config.json"),
         Path("/opt/Basalt/config.json"),
+        Path("/opt/basalt/config.json"),
         Path.home() / ".config" / service / "config.json",
         Path.home() / ".config" / "basalt" / "config.json",
     ]
@@ -807,7 +812,7 @@ def _find_target_config_file(models_dir: Path, service: str) -> Path:
         if c.is_file():
             return c
 
-    for root in (models_dir, models_dir.parent, Path(f"/opt/{service}"), Path("/opt/Basalt")):
+    for root in (models_dir, models_dir.parent, Path(f"/opt/{service}"), Path("/opt/Basalt"), ENGINE_HOME_DIR):
         if not root.is_dir():
             continue
         for ext in (".toml", ".yaml", ".yml", ".ini", ".conf", ".env"):
@@ -826,6 +831,25 @@ def resolve_basalt_config_path(cfg: dict, sudo_fn=None) -> Path | None:
         return Path(os.path.expanduser(configured))
     argv, work_dir = _service_argv_and_dir(cfg, sudo_fn)
     return _find_basalt_config_path(cfg, argv, work_dir)
+
+
+def _write_text_file(path: Path, text: str, sudo_fn=None) -> str:
+    """Пишет файл от своего пользователя; sudo tee — только если прямая запись не удалась. "" при успехе."""
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+        return ""
+    except OSError as exc:
+        direct_err = str(exc)
+    if sudo_fn is None:
+        return direct_err
+    parent = sudo_fn(["mkdir", "-p", str(path.parent)])
+    if getattr(parent, "returncode", 1) != 0:
+        return str(getattr(parent, "stderr", "") or "").strip() or direct_err
+    res = sudo_fn(["tee", str(path)], text)
+    if getattr(res, "returncode", 1) != 0:
+        return str(getattr(res, "stderr", "") or "").strip() or f"exit {getattr(res, 'returncode', 1)}"
+    return ""
 
 
 def read_text_file_privileged(path: Path, sudo_fn=None) -> tuple[str, str]:
@@ -1117,10 +1141,12 @@ def load_config() -> dict:
     is_first_launch = not CONFIG_PATH.exists()
     defaults = {
         "service": DEFAULT_SERVICE,
-        "launch_mode": "daemon",
+        "launch_mode": "command",
         "launch_command": "",
         "models_dir": "",
         "basalt_config": "",
+        "engine_dir": "",
+        "setup_done": False,
         "hf_owner": DEFAULT_HF_OWNER,
         "monitor_url": DEFAULT_MONITOR_URL,
         "autostart_on_launch": True,
@@ -1145,7 +1171,7 @@ def load_config() -> dict:
         except Exception:
             pass
     if defaults.get("launch_mode") not in ("daemon", "command"):
-        defaults["launch_mode"] = "daemon"
+        defaults["launch_mode"] = "command"
     return defaults
 
 
@@ -1279,7 +1305,7 @@ def _resolve_engine_target(service: str, sudo_fn) -> tuple[Path | None, Path | N
             work_dir = parent
 
     if work_dir is None:
-        for cand in (Path(f"/opt/{service}"), Path("/opt/Basalt")):
+        for cand in (Path(f"/opt/{service}"), *LEGACY_ENGINE_DIRS, ENGINE_DEFAULT_DIR):
             if cand.exists():
                 work_dir = cand
                 break
@@ -1318,6 +1344,23 @@ def _extract_paths_from_config_file(cfg_path: Path, base_dir: Path) -> list[Path
     return found
 
 
+def _is_systemd_path(p: Path) -> bool:
+    s = str(p)
+    return s == "/lib/systemd" or s.startswith(
+        ("/lib/systemd/", "/etc/systemd/", "/usr/lib/systemd/", "/usr/share/systemd/", "/run/systemd/")
+    )
+
+
+def _is_system_last_resort(p: Path) -> bool:
+    s = str(p)
+    if p.name == "bin":
+        return True
+    for root in ("/etc", "/usr", "/run", "/proc", "/sys", "/dev", "/boot"):
+        if s == root or s.startswith(root + "/"):
+            return True
+    return (s == "/var" or s.startswith("/var/")) and s != "/var/lib" and not s.startswith("/var/lib/")
+
+
 def resolve_models_dir(cfg: dict, sudo_fn) -> Path:
     configured = str(cfg.get("models_dir") or "").strip()
     if configured:
@@ -1351,6 +1394,8 @@ def resolve_models_dir(cfg: dict, sudo_fn) -> Path:
             p = Path(tok)
             if exec_path is not None and p == exec_path:
                 continue
+            if p.suffix.lower() in (".service", ".timer", ".socket", ".target") or _is_systemd_path(p):
+                continue
             if p.suffix.lower() in config_exts:
                 config_files.append(p)
             elif p.suffix == ".basalt":
@@ -1364,8 +1409,10 @@ def resolve_models_dir(cfg: dict, sudo_fn) -> Path:
     for root in (
         work_dir,
         Path(f"/opt/{service}"),
-        Path("/opt/Basalt"),
+        *LEGACY_ENGINE_DIRS,
+        ENGINE_DEFAULT_DIR,
         Path(f"/etc/{service}"),
+        ENGINE_HOME_DIR,
         Path.home() / ".config" / service,
         Path.home() / ".config" / "basalt",
     ):
@@ -1396,10 +1443,12 @@ def resolve_models_dir(cfg: dict, sudo_fn) -> Path:
             candidate_dirs.append(parent_dir)
 
     for fallback in (
+        DEFAULT_MODELS_DIR,
         Path.home() / "Basalt",
         Path.home() / "Models",
         Path(f"/opt/{service}"),
-        Path("/opt/Basalt"),
+        *LEGACY_ENGINE_DIRS,
+        ENGINE_DEFAULT_DIR,
         Path(f"/var/lib/{service}"),
     ):
         candidate_dirs.append(fallback)
@@ -1425,10 +1474,10 @@ def resolve_models_dir(cfg: dict, sudo_fn) -> Path:
             return cand
 
     for cand in ordered:
-        if cand.is_dir() and cand.name != "bin":
+        if cand.is_dir() and cand.name != "bin" and not _is_system_last_resort(cand):
             return cand
 
-    return Path.home() / "Basalt"
+    return DEFAULT_MODELS_DIR
 
 
 def fetch_hf_models_catalog(owner: str = DEFAULT_HF_OWNER) -> tuple[list[str], dict[str, dict[str, dict]]]:
@@ -5716,6 +5765,7 @@ def _detect_local_engine_version(service: str, sudo_fn) -> str:
             str(exec_path.parent) if exec_path else "",
             f"/opt/{service}",
             "/opt/Basalt",
+            "/opt/basalt",
             f"/usr/local/share/{service}",
         )
         if d
@@ -5852,58 +5902,246 @@ def _fetch_remote_engine_info(repo_url: str = ENGINE_REPO_URL) -> tuple[str, str
     raise RuntimeError(f"Could not resolve release or VERSION for {owner}/{repo}")
 
 
-def _download_and_apply_engine(download_url: str, remote_version: str, service: str, sudo_fn) -> None:
-    tmp_archive = Path(f"/tmp/basalt-engine-{os.getuid()}.pkg")
-    tmp_config = Path(f"/tmp/basalt-engine-config-{os.getuid()}.bak")
-    req = urllib.request.Request(download_url, headers={"User-Agent": "basalt-manager"})
-    with urllib.request.urlopen(req, timeout=30) as resp:
-        tmp_archive.write_bytes(resp.read())
+def _engine_bin_path(target_dir: Path) -> Path:
+    return target_dir / "bin" / "basalt"
 
-    if not hashlib.sha256(tmp_archive.read_bytes()).hexdigest()[:16]:
-        raise RuntimeError("Empty downloaded archive")
 
-    exec_path, work_dir = _resolve_engine_target(service, sudo_fn)
-    target_dir = work_dir or (exec_path.parent.parent if exec_path and exec_path.parent.name == "bin" else (exec_path.parent if exec_path else None))
-    if target_dir is None or str(target_dir) in ("", "/"):
-        raise RuntimeError(f"Could not determine target directory for service '{service}'")
+def _engine_config_path(target_dir: Path) -> Path:
+    return target_dir / "config" / "basalt_config.json"
 
-    if sudo_fn(["rm", "-rf", str(tmp_config)]).returncode != 0:
-        raise RuntimeError("rm config backup failed")
 
-    cfg_target = target_dir / "config"
-    has_saved_config = False
-    if cfg_target.exists():
-        if sudo_fn(["cp", "-a", str(cfg_target), str(tmp_config)]).returncode != 0:
-            raise RuntimeError("backup config failed")
-        has_saved_config = True
+def _engine_launch_command(target_dir: Path, config_path: Path | None = None) -> str:
+    cfg_path = config_path or _engine_config_path(target_dir)
+    return f"{shlex.quote(str(_engine_bin_path(target_dir)))} serve --config {shlex.quote(str(cfg_path))}"
 
-    if sudo_fn(["mkdir", "-p", str(target_dir)]).returncode != 0:
-        raise RuntimeError("mkdir failed")
 
-    purge_cmd = (
-        f'cd {shlex.quote(str(target_dir))} && '
-        'find . -mindepth 1 -maxdepth 1 ! -name "." ! -name "config" -exec rm -rf -- {} +'
+def _engine_unit_text(service: str, target_dir: Path, config_path: Path | None = None) -> str:
+    return (
+        "[Unit]\n"
+        "Description=Basalt System Service\n"
+        "After=network.target\n"
+        "\n"
+        "[Service]\n"
+        "Type=simple\n"
+        f"ExecStart={_engine_launch_command(target_dir, config_path)}\n"
+        "Restart=on-failure\n"
+        "RestartSec=5\n"
+        "\n"
+        "[Install]\n"
+        "WantedBy=multi-user.target\n"
     )
-    if sudo_fn(["sh", "-c", purge_cmd]).returncode != 0:
-        raise RuntimeError("purge target dir failed")
 
-    if sudo_fn(["tar", "-xf", str(tmp_archive), "-C", str(target_dir), "--strip-components=1"]).returncode != 0:
-        res_raw = sudo_fn(["tar", "-xf", str(tmp_archive), "-C", str(target_dir)])
-        if res_raw.returncode != 0:
-            raise RuntimeError(res_raw.stderr.strip() or "tar extract failed")
 
-    if has_saved_config and tmp_config.exists():
-        if sudo_fn(["rm", "-rf", str(cfg_target)]).returncode != 0:
-            raise RuntimeError("remove unpacked config failed")
-        if sudo_fn(["cp", "-a", str(tmp_config), str(cfg_target)]).returncode != 0:
-            raise RuntimeError("restore config failed")
+def _engine_seed_config_text(port: int) -> str:
+    return json.dumps({"version": 2, "server": {"port": int(port)}, "models": []}, indent=2) + "\n"
 
-    if exec_path is not None and exec_path.is_file():
-        _verify_elf_matches_host(exec_path)
-        sudo_fn(["chmod", "+x", str(exec_path)])
 
-    if sudo_fn(["systemctl", "restart", service]).returncode != 0:
-        raise RuntimeError("systemctl restart failed")
+ENGINE_DEFAULT_PORT = 8080
+ENGINE_DEFAULT_DIR = Path("/opt/basalt")
+LEGACY_ENGINE_DIRS: tuple[Path, ...] = (Path("/opt/Basalt"),)
+
+
+class EngineInstallWorker(CancellableWorker):
+    """Скачивание и установка движка вне UI-потока: стрим архива на диск, прогресс, режимы
+    replace / fresh_unit / fresh_command. done(ok, detail, mode): detail — ошибка либо
+    предупреждение (файлы установлены, но сервис не поднялся)."""
+
+    progress = pyqtSignal(int)
+    done = pyqtSignal(bool, str, str)
+
+    def __init__(
+        self,
+        download_url: str,
+        version: str,
+        service: str,
+        mode: str,
+        target_dir: Path,
+        sudo_fn,
+        exec_path: Path | None = None,
+        port: int = 0,
+        unit_path: Path | None = None,
+        restart_backend: bool = True,
+        config_path: Path | None = None,
+        models_dir: Path | None = None,
+    ):
+        super().__init__()
+        self.download_url = download_url
+        self.version = version
+        self.service = service
+        self.mode = mode
+        self.target_dir = Path(target_dir)
+        self.sudo_fn = sudo_fn
+        self.exec_path = exec_path
+        self.port = port
+        self.unit_path = unit_path or Path(f"/etc/systemd/system/{service}.service")
+        self.restart_backend = restart_backend
+        self.config_path = Path(config_path) if config_path is not None else _engine_config_path(self.target_dir)
+        self.models_dir = Path(models_dir) if models_dir is not None else None
+
+    def run(self):
+        tmp_archive = Path(f"/tmp/basalt-engine-{os.getuid()}.pkg")
+        try:
+            self._download(tmp_archive)
+            if self._cancelled:
+                raise RuntimeError("cancelled")
+            self._apply(tmp_archive)
+            warn = ""
+            if self.models_dir is not None:
+                warn = self._ensure_models_dir()
+            if self.mode in ("fresh_unit", "fresh_command"):
+                self._ensure_seed_config()
+            if self.mode == "fresh_unit":
+                unit_warn = self._write_unit_and_enable()
+                warn = f"{warn}\n{unit_warn}".strip() if warn else unit_warn
+            elif self.mode == "replace" and self.restart_backend:
+                res = self.sudo_fn(["systemctl", "restart", self.service])
+                if res.returncode != 0:
+                    restart_warn = tr("Engine files are installed, but the service failed to restart: {err}").format(
+                        err=res.stderr.strip() or "systemctl restart"
+                    )
+                    warn = f"{warn}\n{restart_warn}".strip() if warn else restart_warn
+            self.progress.emit(100)
+            self.done.emit(True, warn, self.mode)
+        except Exception as exc:
+            self.done.emit(False, str(exc), self.mode)
+        finally:
+            try:
+                tmp_archive.unlink(missing_ok=True)
+            except Exception:
+                pass
+
+    def _ensure_models_dir(self) -> str:
+        if self.models_dir is None or self.models_dir.is_dir():
+            return ""
+        try:
+            self.models_dir.mkdir(parents=True, exist_ok=True)
+            return ""
+        except OSError:
+            pass
+        if self.sudo_fn(["mkdir", "-p", str(self.models_dir)]).returncode == 0:
+            return ""
+        return tr("The models directory {dir} could not be created — set it in Settings.").format(dir=self.models_dir)
+
+    def _copy_preserve(self, src: Path, dst: Path) -> bool:
+        try:
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(src, dst)
+            return True
+        except OSError:
+            pass
+        if self.sudo_fn(["mkdir", "-p", str(dst.parent)]).returncode != 0:
+            return False
+        return self.sudo_fn(["cp", "-a", str(src), str(dst)]).returncode == 0
+
+    def _download(self, tmp_archive: Path) -> None:
+        req = urllib.request.Request(self.download_url, headers={"User-Agent": "basalt-manager"})
+        written = 0
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            try:
+                total = int(resp.headers.get("Content-Length") or 0)
+            except ValueError:
+                total = 0
+            last_pct = -1
+            with tmp_archive.open("wb") as fh:
+                while True:
+                    if self._cancelled:
+                        raise RuntimeError("cancelled")
+                    chunk = resp.read(256 * 1024)
+                    if not chunk:
+                        break
+                    fh.write(chunk)
+                    written += len(chunk)
+                    if total > 0:
+                        pct = min(85, written * 85 // total)
+                        if pct != last_pct:
+                            last_pct = pct
+                            self.progress.emit(pct)
+        if written == 0:
+            raise RuntimeError("Empty downloaded archive")
+
+    def _apply(self, tmp_archive: Path) -> None:
+        target_dir = self.target_dir
+        tmp_config = Path(f"/tmp/basalt-engine-config-{os.getuid()}.bak")
+        tmp_config_file = Path(f"/tmp/basalt-engine-configfile-{os.getuid()}.bak")
+        if self._cancelled:
+            raise RuntimeError("cancelled")
+
+        if self.sudo_fn(["rm", "-rf", str(tmp_config), str(tmp_config_file)]).returncode != 0:
+            raise RuntimeError("rm config backup failed")
+
+        cfg_target = target_dir / "config"
+        has_saved_config = False
+        if cfg_target.exists():
+            if self.sudo_fn(["cp", "-a", str(cfg_target), str(tmp_config)]).returncode != 0:
+                raise RuntimeError("backup config failed")
+            has_saved_config = True
+
+        has_saved_config_file = False
+        if self.config_path.is_file():
+            if not self._copy_preserve(self.config_path, tmp_config_file):
+                raise RuntimeError("backup engine config file failed")
+            has_saved_config_file = True
+
+        if self.sudo_fn(["mkdir", "-p", str(target_dir)]).returncode != 0:
+            raise RuntimeError("mkdir failed")
+
+        purge_cmd = (
+            f'cd {shlex.quote(str(target_dir))} && '
+            'find . -mindepth 1 -maxdepth 1 ! -name "." ! -name "config" -exec rm -rf -- {} +'
+        )
+        if self.sudo_fn(["sh", "-c", purge_cmd]).returncode != 0:
+            raise RuntimeError("purge target dir failed")
+
+        if self.sudo_fn(["tar", "-xf", str(tmp_archive), "-C", str(target_dir), "--strip-components=1"]).returncode != 0:
+            res_raw = self.sudo_fn(["tar", "-xf", str(tmp_archive), "-C", str(target_dir)])
+            if res_raw.returncode != 0:
+                raise RuntimeError(res_raw.stderr.strip() or "tar extract failed")
+
+        if has_saved_config and tmp_config.exists():
+            if self.sudo_fn(["rm", "-rf", str(cfg_target)]).returncode != 0:
+                raise RuntimeError("remove unpacked config failed")
+            if self.sudo_fn(["cp", "-a", str(tmp_config), str(cfg_target)]).returncode != 0:
+                raise RuntimeError("restore config failed")
+
+        if has_saved_config_file and tmp_config_file.exists():
+            if not self._copy_preserve(tmp_config_file, self.config_path):
+                raise RuntimeError("restore engine config file failed")
+
+        exec_candidate = self.exec_path if self.exec_path is not None else _engine_bin_path(target_dir)
+        if exec_candidate.is_file():
+            _verify_elf_matches_host(exec_candidate)
+            self.sudo_fn(["chmod", "+x", str(exec_candidate)])
+
+    def _ensure_seed_config(self) -> None:
+        cfg_path = self.config_path
+        if cfg_path.exists():
+            return
+        text = _engine_seed_config_text(self.port)
+        try:
+            cfg_path.parent.mkdir(parents=True, exist_ok=True)
+            cfg_path.write_text(text, encoding="utf-8")
+            return
+        except OSError:
+            pass
+        if self.sudo_fn(["mkdir", "-p", str(cfg_path.parent)]).returncode != 0:
+            raise RuntimeError("config dir mkdir failed")
+        if self.sudo_fn(["tee", str(cfg_path)], body=text).returncode != 0:
+            raise RuntimeError("seed config write failed")
+
+    def _write_unit_and_enable(self) -> str:
+        unit = _engine_unit_text(self.service, self.target_dir, self.config_path)
+        if self.sudo_fn(["mkdir", "-p", str(self.unit_path.parent)]).returncode != 0:
+            raise RuntimeError("unit dir mkdir failed")
+        if self.sudo_fn(["tee", str(self.unit_path)], body=unit).returncode != 0:
+            raise RuntimeError("unit write failed")
+        if self.sudo_fn(["systemctl", "daemon-reload"]).returncode != 0:
+            raise RuntimeError("systemctl daemon-reload failed")
+        res = self.sudo_fn(["systemctl", "enable", self.service])
+        if res.returncode != 0:
+            return tr("Engine files are installed, but enabling the service failed: {err}").format(
+                err=res.stderr.strip() or "systemctl enable"
+            )
+        return ""
 
 
 def theme_icon(names: list[str], fallback_emoji: str) -> QIcon:
@@ -6586,8 +6824,10 @@ def _find_basalt_config_path(cfg: dict, argv: list[str], work_dir: Path | None) 
             if exe.is_absolute():
                 roots.extend([exe.parent.parent, exe.parent])
         roots.extend([
+            ENGINE_HOME_DIR,
             Path(f"/opt/{service}"),
-            Path("/opt/Basalt"),
+            *LEGACY_ENGINE_DIRS,
+            ENGINE_DEFAULT_DIR,
             Path.home() / ".config" / service,
             Path.home() / ".config" / "basalt",
         ])
@@ -6771,12 +7011,14 @@ def _bench_bin_dir(cfg: dict, sudo_fn=None) -> Path | None:
 
 
 def resolve_bench_tools(cfg: dict, sudo_fn=None) -> dict:
-    """Где живут утилиты движка и целы ли фикстуры. Путь фикстур по умолчанию — /opt/Basalt/data/bench."""
+    """Где живут утилиты движка и целы ли фикстуры. Фикстуры ищутся в data/bench каталога установки."""
     dirs: list[Path] = []
     d = _bench_bin_dir(cfg, sudo_fn)
     if d is not None:
         dirs.append(d)
+    dirs.append(Path("/opt/basalt/bin"))
     dirs.append(Path("/opt/Basalt/bin"))
+    dirs.append(ENGINE_HOME_DIR / "bin")
     dirs.append(Path(f"/opt/{cfg.get('service') or DEFAULT_SERVICE}") / "bin")
     bench: Path | None = None
     probe: Path | None = None
@@ -6791,12 +7033,17 @@ def resolve_bench_tools(cfg: dict, sudo_fn=None) -> dict:
                 probe = c
         if bench is not None and probe is not None:
             break
-    fixtures = Path("/opt/Basalt/data/bench")
+    fixture_names = ("conv.ids", "struct.ids", "prose.ids")
+    fixture_dirs = [Path("/opt/basalt/data/bench"), Path("/opt/Basalt/data/bench"), ENGINE_HOME_DIR / "data" / "bench"]
+    fixtures = next(
+        (d for d in fixture_dirs if all((d / n).is_file() for n in fixture_names)),
+        fixture_dirs[0],
+    )
     return {
         "bench": bench,
         "probe": probe,
         "fixtures": fixtures,
-        "fixtures_ok": all((fixtures / n).is_file() for n in ("conv.ids", "struct.ids", "prose.ids")),
+        "fixtures_ok": all((fixtures / n).is_file() for n in fixture_names),
     }
 
 
@@ -7571,6 +7818,272 @@ def t_save_title(t: dict) -> str:
     return tr("Export")
 
 
+class SetupWizardDialog(QDialog):
+    """Первая настройка: каталог движка, режим запуска, порт, конфиг движка и каталог моделей —
+    всё до скачивания. Если движок уже найден, скачивание можно пропустить; результат — self.choice."""
+
+    def __init__(self, cfg: dict, detected: dict, icon: QIcon | None = None, parent=None):
+        super().__init__(parent)
+        self._cfg = cfg if isinstance(cfg, dict) else {}
+        self._detected = detected if isinstance(detected, dict) else {}
+        self.choice: dict | None = None
+        self.setWindowTitle(tr("Basalt Manager Setup"))
+        if icon is not None and not icon.isNull():
+            self.setWindowIcon(icon)
+
+        root = QVBoxLayout(self)
+
+        self._head_lbl = QLabel(
+            tr("Basalt is not configured on this computer yet. Choose where everything should live — "
+               "nothing will be downloaded until you confirm."),
+            self,
+        )
+        self._head_lbl.setWordWrap(True)
+        root.addWidget(self._head_lbl)
+
+        form = QGridLayout()
+        form.setColumnStretch(1, 1)
+        root.addLayout(form)
+        row_idx = [0]
+
+        def add_row(en_label: str, field):
+            r = row_idx[0]
+            row_idx[0] += 1
+            if en_label:
+                lbl = QLabel(tr(en_label), self)
+                form.addWidget(lbl, r, 0, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+            if isinstance(field, QHBoxLayout):
+                form.addLayout(field, r, 1)
+            else:
+                form.addWidget(field, r, 1)
+
+        def browse_row(edit: QLineEdit, slot) -> QHBoxLayout:
+            row = QHBoxLayout()
+            row.addWidget(edit, 1)
+            btn = QPushButton("…", self)
+            btn.setFixedWidth(34)
+            btn.clicked.connect(slot)
+            row.addWidget(btn)
+            return row
+
+        self.dir_edit = QLineEdit(str(self._detected.get("install_dir") or ENGINE_DEFAULT_DIR), self)
+        add_row("Engine installation directory:", browse_row(self.dir_edit, self._browse_dir))
+
+        self.mode_combo = QComboBox(self)
+        self.mode_combo.addItem(tr("System service (systemd)"), "daemon")
+        self.mode_combo.addItem(tr("Launch command (run by the app)"), "command")
+        idx = self.mode_combo.findData("command" if self._cfg.get("launch_mode") == "command" else "daemon")
+        if idx >= 0:
+            self.mode_combo.setCurrentIndex(idx)
+        add_row("Launch mode:", self.mode_combo)
+
+        self.port_spin = QSpinBox(self)
+        self.port_spin.setRange(1, 65535)
+        self.port_spin.setValue(int(self._detected.get("port") or ENGINE_DEFAULT_PORT))
+        add_row("Engine port:", self.port_spin)
+
+        detected_cfg = str(self._detected.get("config_path") or "").strip()
+        prefill_cfg = detected_cfg
+        if detected_cfg:
+            detected_path = Path(os.path.expanduser(detected_cfg))
+            if detected_path.is_file() and os.path.realpath(str(detected_path)) != os.path.realpath(str(ENGINE_DEFAULT_CONFIG)):
+                prefill_cfg = str(ENGINE_DEFAULT_CONFIG)
+        self.config_edit = QLineEdit(prefill_cfg, self)
+        self.config_edit.setPlaceholderText(str(ENGINE_DEFAULT_CONFIG))
+        add_row("Engine config file (empty = auto):", browse_row(self.config_edit, self._browse_config))
+
+        self.move_cb = QCheckBox(tr("Move the engine config to {path}").format(path=ENGINE_DEFAULT_CONFIG), self)
+        self.move_cb.setChecked(True)
+        self.move_cb.setVisible(False)
+        add_row("", self.move_cb)
+
+        self._models_auto = str(self._detected.get("models_auto") or "")
+        self.models_edit = QLineEdit(str(self._detected.get("models_dir") or ""), self)
+        if self._models_auto:
+            self.models_edit.setPlaceholderText(self._models_auto)
+        add_row("Models directory (auto if empty):", browse_row(self.models_edit, self._browse_models))
+
+        self.skip_cb = QCheckBox(
+            tr("The engine is already installed here — skip the download, only save these settings"), self
+        )
+        self.skip_cb.setEnabled(bool(self._detected.get("engine_found")))
+        self.skip_cb.setChecked(bool(self._detected.get("engine_found")))
+        add_row("", self.skip_cb)
+
+        self.summary_lbl = QLabel(self)
+        self.summary_lbl.setWordWrap(True)
+        self.summary_lbl.setTextFormat(Qt.TextFormat.RichText)
+        root.addWidget(self.summary_lbl)
+
+        buttons = QHBoxLayout()
+        buttons.addStretch(1)
+        self.ok_btn = QPushButton(tr("Install the engine"), self)
+        self.ok_btn.setDefault(True)
+        self.ok_btn.clicked.connect(self._on_accept)
+        self.cancel_btn = QPushButton(tr("Cancel"), self)
+        self.cancel_btn.clicked.connect(self.reject)
+        buttons.addWidget(self.ok_btn)
+        buttons.addWidget(self.cancel_btn)
+        root.addLayout(buttons)
+
+        self.dir_edit.textChanged.connect(self._sync)
+        self.config_edit.textChanged.connect(self._sync)
+        self.models_edit.textChanged.connect(self._sync)
+        self.port_spin.valueChanged.connect(self._sync)
+        self.mode_combo.currentIndexChanged.connect(self._sync)
+        self.skip_cb.toggled.connect(self._sync)
+        self.move_cb.toggled.connect(self._sync)
+        self.move_cb.toggled.connect(self._on_move_toggled)
+        self._sync()
+
+    def _service_name(self) -> str:
+        return str(self._cfg.get("service") or DEFAULT_SERVICE)
+
+    def _target_dir(self) -> Path:
+        raw = str(self.dir_edit.text() or "").strip()
+        return Path(os.path.expanduser(raw)) if raw else ENGINE_DEFAULT_DIR
+
+    def _models_dir_field(self) -> Path | None:
+        raw = str(self.models_edit.text() or "").strip()
+        return Path(os.path.expanduser(raw)) if raw else None
+
+    def _config_file(self) -> Path:
+        raw = str(self.config_edit.text() or "").strip()
+        return Path(os.path.expanduser(raw)) if raw else ENGINE_DEFAULT_CONFIG
+
+    def _config_source(self) -> Path | None:
+        typed = self._config_file()
+        if typed.is_file():
+            return typed
+        raw = str(self._detected.get("config_path") or "").strip()
+        if raw:
+            detected = Path(os.path.expanduser(raw))
+            if detected.is_file():
+                return detected
+        return None
+
+    def _engine_found(self) -> bool:
+        raw = str(self.dir_edit.text() or "").strip()
+        if not raw:
+            return False
+        target = Path(os.path.expanduser(raw))
+        return _engine_bin_path(target).is_file() or (target / "VERSION").is_file()
+
+    def _on_move_toggled(self, checked: bool) -> None:
+        src = self._config_source()
+        if src is None:
+            return
+        current = self._config_file()
+        if checked and current == src:
+            self.config_edit.setText(str(ENGINE_DEFAULT_CONFIG))
+        elif not checked and current == ENGINE_DEFAULT_CONFIG:
+            self.config_edit.setText(str(src))
+
+    def _sync(self) -> None:
+        found = self._engine_found()
+        if self.skip_cb.isEnabled() != found:
+            self.skip_cb.setEnabled(found)
+            if found:
+                self.skip_cb.setChecked(True)
+        if not found and self.skip_cb.isChecked():
+            self.skip_cb.setChecked(False)
+        skip = self.skip_cb.isChecked()
+        self.ok_btn.setText(tr("Save settings") if skip else tr("Install the engine"))
+
+        target = self._target_dir()
+        dest_cfg = self._config_file()
+        src_cfg = self._config_source()
+        moving = src_cfg is not None and src_cfg != dest_cfg
+        self.move_cb.setVisible(moving)
+        self.move_cb.setText(tr("Move the engine config to {path}").format(path=dest_cfg))
+        lines: list[str] = []
+        if skip:
+            lines.append(tr("Engine files: {dir} — already installed, nothing will be downloaded").format(dir=target))
+        else:
+            lines.append(tr("Engine files: {dir} — download and unpack the release").format(dir=target))
+        if self.mode_combo.currentData() == "daemon":
+            lines.append(tr("Launch: systemd service «{service}»").format(service=self._service_name()))
+        else:
+            lines.append(tr("Launch: command started by the app"))
+        if moving and self.move_cb.isChecked():
+            lines.append(
+                tr("Engine config: {src} — a copy will be moved to {dst}; the original file stays untouched").format(
+                    src=src_cfg, dst=dest_cfg
+                )
+            )
+        elif dest_cfg.is_file():
+            lines.append(tr("Engine config: {path} — already exists, will not be overwritten").format(path=dest_cfg))
+        else:
+            lines.append(
+                tr("Engine config: {path} — will be created (port {port})").format(
+                    path=dest_cfg, port=self.port_spin.value()
+                )
+            )
+        models = str(self.models_edit.text() or "").strip() or self._models_auto or str(DEFAULT_MODELS_DIR)
+        lines.append(tr("Models: {dir}").format(dir=models))
+        self.summary_lbl.setText("<ul>" + "".join(f"<li>{html_mod.escape(s)}</li>" for s in lines) + "</ul>")
+
+    def _browse_dir(self) -> None:
+        chosen = QFileDialog.getExistingDirectory(self, tr("Engine installation directory:"), str(self._target_dir()))
+        if chosen:
+            self.dir_edit.setText(chosen)
+
+    def _browse_config(self) -> None:
+        chosen, _selected = QFileDialog.getOpenFileName(self, tr("Engine config file (empty = auto):"), str(self._config_file()))
+        if chosen:
+            self.config_edit.setText(chosen)
+
+    def _browse_models(self) -> None:
+        start = str(self.models_edit.text() or "").strip() or self._models_auto or str(Path.home())
+        chosen = QFileDialog.getExistingDirectory(self, tr("Models directory (auto if empty):"), start)
+        if chosen:
+            self.models_edit.setText(chosen)
+
+    def _warn(self, text: str) -> None:
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Icon.Warning)
+        box.setWindowTitle(tr("Basalt Manager Setup"))
+        box.setText(text)
+        box.exec()
+
+    def _on_accept(self) -> None:
+        raw_dir = str(self.dir_edit.text() or "").strip()
+        if not raw_dir:
+            self._warn(tr("Enter the engine installation directory."))
+            return
+        target = self._target_dir()
+        if not target.is_absolute():
+            self._warn(tr("The engine installation directory must be an absolute path."))
+            return
+        config_path = self._config_file()
+        if not config_path.is_absolute():
+            self._warn(tr("The engine config file must be an absolute path."))
+            return
+        src_cfg = self._config_source()
+        move = bool(self.move_cb.isChecked() and src_cfg is not None and src_cfg != config_path)
+        raw_models = str(self.models_edit.text() or "").strip()
+        if raw_models:
+            expanded_models = os.path.expanduser(raw_models)
+            if not Path(expanded_models).is_absolute():
+                self._warn(tr("The models directory must be an absolute path."))
+                return
+        else:
+            expanded_models = ""
+        models_dir = expanded_models or self._models_auto or str(DEFAULT_MODELS_DIR)
+        launch_mode = str(self.mode_combo.currentData() or "daemon")
+        self.choice = {
+            "install_dir": str(target),
+            "config_path": str(config_path),
+            "config_source": str(src_cfg) if move else "",
+            "models_dir": models_dir,
+            "port": int(self.port_spin.value()),
+            "launch_mode": launch_mode,
+            "mode": "fresh_command" if launch_mode == "command" else "fresh_unit",
+            "skip_download": self.skip_cb.isChecked(),
+        }
+        self.accept()
+
+
 class ServiceTrayController:
     def __init__(self, app: QApplication, password: str, cfg: dict):
         self.app = app
@@ -7605,6 +8118,19 @@ class ServiceTrayController:
         self._cancel_notice = False
         self._spin_step = 0
         self._service_active_cache = False
+        self._update_check_thread: QThread | None = None
+        self._update_check_worker: EngineUpdateCheckWorker | None = None
+        self._update_prompted_version = ""
+        self._update_check_pending = False
+        self._update_pending_offer: tuple[str, str, str] | None = None
+        self._engine_install_thread: QThread | None = None
+        self._engine_install_worker: EngineInstallWorker | None = None
+        self._engine_install_ctx: dict | None = None
+        self._engine_install_pct = 0
+        self._setup_wizard: SetupWizardDialog | None = None
+        self._setup_fetch_thread: QThread | None = None
+        self._setup_fetch_worker: EngineUpdateCheckWorker | None = None
+        self._setup_pending_values: dict | None = None
 
         self._rebuild_tray_icons()
 
@@ -7673,26 +8199,29 @@ class ServiceTrayController:
         self._monitor_cache: tuple[float, str, str] = (0.0, "", "")
 
         if self.cfg.get("autostart_on_launch", True) and not self.is_active():
-            ok, err = self._start_backend()
-            if ok:
-                for _ in range(10):
+            if self._engine_config_has_models() is False:
+                self.notify(self.service, tr("The engine was not started: add a model in the models manager first."))
+            else:
+                ok, err = self._start_backend()
+                if ok:
+                    for _ in range(10):
+                        if self.is_active():
+                            break
+                        QThread.msleep(200)
                     if self.is_active():
-                        break
-                    QThread.msleep(200)
-                if self.is_active():
-                    self.notify(self.service, tr("Service {service} was inactive and started on launch").format(service=self.service))
+                        self.notify(self.service, tr("Service {service} was inactive and started on launch").format(service=self.service))
+                    else:
+                        self.notify(
+                            self.service,
+                            tr("Failed to start {service}: {err}").format(service=self.service, err="service did not become active"),
+                            QSystemTrayIcon.MessageIcon.Critical,
+                        )
                 else:
                     self.notify(
                         self.service,
-                        tr("Failed to start {service}: {err}").format(service=self.service, err="service did not become active"),
+                        tr("Failed to start {service}: {err}").format(service=self.service, err=err),
                         QSystemTrayIcon.MessageIcon.Critical,
                     )
-            else:
-                self.notify(
-                    self.service,
-                    tr("Failed to start {service}: {err}").format(service=self.service, err=err),
-                    QSystemTrayIcon.MessageIcon.Critical,
-                )
 
         self.timer = QTimer(app)
         self.timer.timeout.connect(self.refresh_status)
@@ -7702,26 +8231,23 @@ class ServiceTrayController:
 
         self._update_timer = QTimer(app)
         self._update_timer.timeout.connect(self._run_update_check)
-        self._update_check_thread: QThread | None = None
-        self._update_check_worker: EngineUpdateCheckWorker | None = None
-        self._update_prompted_version = ""
-        self._update_check_pending = False
-        self._update_pending_offer: tuple[str, str, str] | None = None
-        self._apply_update_timer()
-        if bool(self.cfg.get("check_updates_on_start", True)):
-            QTimer.singleShot(4000, self._run_update_check)
+        if self._setup_needed():
+            QTimer.singleShot(300, self._open_setup_wizard)
+        else:
+            self._start_update_checks()
         QTimer.singleShot(1200, self._warm_engine_version)
 
     def _current_tray_icon(self) -> QIcon:
-        if self._transfers:
+        if self._transfers or self._engine_install_thread is not None:
             icon_theme = str(self.cfg.get("icon_theme", "color"))
             pcts = [int(job.get("pct") or 0) for job in self._transfers.values()]
+            pct = int(sum(pcts) / len(pcts)) if pcts else int(self._engine_install_pct)
             return make_tray_badge_icon(
                 active=self._service_active_cache,
                 icon_theme=icon_theme,
                 spinning=True,
                 spin_step=self._spin_step,
-                progress_pct=int(sum(pcts) / len(pcts)) if pcts else 0,
+                progress_pct=pct,
                 size=64,
             )
         return self.tray_icon_active if self._service_active_cache else self.tray_icon_inactive
@@ -7830,6 +8356,8 @@ class ServiceTrayController:
         if self._transfers:
             detail = self._transfer_progress_text()
             tooltip = tr("{service}: downloading ({detail})").format(service=svc, detail=detail or "...")
+        elif self._engine_install_thread is not None:
+            tooltip = tr("{service}: installing engine ({pct}%)").format(service=svc, pct=self._engine_install_pct)
         elif self._service_active_cache:
             tooltip = tr("{service}: active").format(service=svc)
         else:
@@ -7840,7 +8368,7 @@ class ServiceTrayController:
         self.tray.setToolTip(tooltip)
 
     def _on_spin_tick(self):
-        if not self._transfers:
+        if not self._transfers and self._engine_install_thread is None:
             self.spin_timer.stop()
             return
         self._spin_step = (self._spin_step + 1) % 6
@@ -8371,7 +8899,37 @@ class ServiceTrayController:
         res = self._run_sudo(["systemctl", "is-active", "--quiet", self.service])
         return res.returncode == 0
 
+    def _engine_config_has_models(self) -> bool | None:
+        """None — проверить не удалось; иначе — есть ли в конфиге движка хотя бы одна модель."""
+        try:
+            cfg_file = resolve_basalt_config_path(self.cfg, self._sudo_noninteractive)
+            if cfg_file is None or not cfg_file.is_file():
+                return None
+            raw, err = read_text_file_privileged(cfg_file, self._sudo_noninteractive)
+            if err and not raw.strip():
+                return None
+            data = json.loads(raw)
+        except Exception:
+            return None
+        if not isinstance(data, dict):
+            return None
+        models = data.get("models")
+        if isinstance(models, list):
+            for item in models:
+                value = str(item.get("model") or "") if isinstance(item, dict) else str(item)
+                if value.strip():
+                    return True
+            return False
+        if isinstance(models, str) and models.strip():
+            return True
+        value = data.get("model")
+        if isinstance(value, str) and value.strip():
+            return True
+        return False
+
     def _start_backend(self) -> tuple[bool, str]:
+        if self._engine_config_has_models() is False:
+            return False, tr("the engine config has no models yet — add a model in the models manager first")
         if self.launch_mode == "command":
             if self.is_active():
                 return True, ""
@@ -8724,7 +9282,15 @@ class ServiceTrayController:
         else:
             self._update_timer.stop()
 
+    def _start_update_checks(self):
+        self._apply_update_timer()
+        if bool(self.cfg.get("check_updates_on_start", True)):
+            QTimer.singleShot(4000, self._run_update_check)
+
     def _run_update_check(self):
+        if getattr(self, "_setup_wizard", None) is not None:
+            self._update_check_pending = True
+            return
         if self.transfer_busy():
             self._update_check_pending = True
             return
@@ -8762,9 +9328,12 @@ class ServiceTrayController:
         if self.transfer_busy():
             self._update_pending_offer = (remote, url, local)
             return
-        prompt = tr("New engine version available: {remote} (current: {local}). Update now?").format(remote=remote, local=local or "unknown")
+        if not local:
+            self._start_engine_install(remote, url)
+            return
+        prompt = tr("New engine version available: {remote} (current: {local}). Update now?").format(remote=remote, local=local)
         if ask_question(None, tr("Update Engine"), prompt):
-            self._perform_engine_update(remote, url)
+            self._start_engine_install(remote, url)
 
     def _flush_pending_update_checks(self):
         """После завершения докачки: догнать отложенную проверку и отложенное предложение."""
@@ -8777,6 +9346,8 @@ class ServiceTrayController:
             QTimer.singleShot(1500, self._run_update_check)
 
     def _engine_menu_text(self) -> str:
+        if self._engine_install_thread is not None:
+            return tr("Installing engine… {pct}%").format(pct=self._engine_install_pct)
         if self._engine_ver:
             return tr("Engine ({version})…").format(version=self._engine_ver)
         return tr("Engine…")
@@ -8890,47 +9461,562 @@ class ServiceTrayController:
             ):
                 return
         checks_were_off = self._engine_checks_disabled()
-        if not self._perform_engine_update(tag, url):
+        self._start_engine_install(tag, url, downgrade=downgrade, latest=latest, checks_were_off=checks_were_off)
+
+    def _engine_dir_path(self) -> Path | None:
+        raw = str(self.cfg.get("engine_dir") or "").strip()
+        if not raw:
+            return None
+        target = Path(raw)
+        return target if str(target) not in ("", "/") else None
+
+    def _engine_config_candidate(self) -> Path | None:
+        try:
+            return resolve_basalt_config_path(self.cfg, self._sudo_noninteractive)
+        except Exception:
+            return None
+
+    def _resolved_port(self) -> int:
+        try:
+            port = urlsplit(self.resolved_monitor_url()).port
+        except ValueError:
+            return ENGINE_DEFAULT_PORT
+        return int(port) if port else ENGINE_DEFAULT_PORT
+
+    def _setup_needed(self) -> bool:
+        if not bool(self.cfg.get("setup_done")):
+            return True
+        target = self._engine_dir_path()
+        if target is not None and not _engine_bin_path(target).is_file():
+            return True
+        if self._engine_config_candidate() is None:
+            return True
+        try:
+            models = resolve_models_dir(self.cfg, self._sudo_noninteractive)
+        except Exception:
+            models = None
+        return models is None or not models.is_dir()
+
+    def _detect_engine_setup(self) -> dict:
+        try:
+            exec_path, work_dir = _resolve_engine_target(self.service, self._sudo_noninteractive)
+        except Exception:
+            exec_path, work_dir = None, None
+        target = work_dir or (
+            exec_path.parent.parent
+            if exec_path and exec_path.parent.name == "bin"
+            else (exec_path.parent if exec_path else None)
+        )
+        target = target or self._engine_dir_path() or ENGINE_DEFAULT_DIR
+        try:
+            models = resolve_models_dir(self.cfg, self._sudo_noninteractive)
+        except Exception:
+            models = None
+        return {
+            "install_dir": str(target),
+            "config_path": str(self._engine_config_candidate() or ENGINE_DEFAULT_CONFIG),
+            "models_dir": str(self.cfg.get("models_dir") or "").strip(),
+            "models_auto": str(models or ""),
+            "port": self._resolved_port(),
+            "engine_found": _engine_bin_path(target).is_file() or (target / "VERSION").is_file(),
+        }
+
+    def _engine_setup_plan(self) -> dict | None:
+        target = self._engine_dir_path()
+        if target is None:
+            return None
+        launch_mode = str(self.cfg.get("launch_mode") or "daemon")
+        config_raw = str(self.cfg.get("basalt_config") or "").strip()
+        config_path = Path(config_raw) if config_raw else _engine_config_path(target)
+        return {
+            "install_dir": str(target),
+            "config_path": str(config_path),
+            "models_dir": str(self.cfg.get("models_dir") or "").strip(),
+            "port": self._resolved_port(),
+            "launch_mode": launch_mode,
+            "mode": "fresh_command" if launch_mode == "command" else "fresh_unit",
+            "skip_download": False,
+        }
+
+    def _open_setup_wizard(self):
+        if self._setup_wizard is not None:
             return
-        self._engine_ver = tag
+        try:
+            detected = self._detect_engine_setup()
+        except Exception:
+            detected = {}
+        self._setup_wizard = SetupWizardDialog(self.cfg, detected, self._current_tray_icon())
+        self._setup_wizard.exec()
+        self._on_setup_wizard_closed(self._setup_wizard)
+
+    def _on_setup_wizard_closed(self, dlg: SetupWizardDialog):
+        self._setup_wizard = None
+        choice = dlg.choice if isinstance(dlg.choice, dict) else None
+        if choice is not None:
+            self._apply_setup_settings(choice)
+            self.refresh_status()
+            if choice.get("skip_download"):
+                self.notify(self.service, tr("Setup settings saved. Download a model to start the engine."))
+                self._auto_register_models()
+                QTimer.singleShot(400, self.open_models_manager)
+            else:
+                self._fetch_latest_for_setup(choice)
+        if self._update_check_pending:
+            self._update_check_pending = False
+            QTimer.singleShot(1500, self._run_update_check)
+        else:
+            self._start_update_checks()
+
+    def _auto_register_models(self) -> None:
+        """После первой настройки: файлы *.basalt из каталога моделей, отсутствующие в конфиге
+        движка, предлагаются к регистрации одним вопросом (параметры — машинный подбор)."""
+        try:
+            cfg_file = resolve_basalt_config_path(self.cfg, self._sudo_noninteractive)
+            if cfg_file is None or not cfg_file.is_file():
+                return
+            models_raw = str(self.cfg.get("models_dir") or "").strip()
+            models_dir = Path(os.path.expanduser(models_raw)) if models_raw else None
+            if models_dir is None or not models_dir.is_dir():
+                return
+            files = sorted(models_dir.glob("*.basalt"))
+            if not files:
+                return
+            raw, err = read_text_file_privileged(cfg_file, self._sudo_noninteractive)
+            if err and not raw.strip():
+                return
+            try:
+                data = json.loads(raw)
+            except ValueError:
+                return
+            if not isinstance(data, dict):
+                return
+            models_list = data.get("models")
+            if not isinstance(models_list, list):
+                models_list = []
+                data["models"] = models_list
+            listed: set[str] = set()
+            aliases: list[str] = []
+            for item in models_list:
+                value = ""
+                if isinstance(item, dict):
+                    value = str(item.get("model") or "").strip()
+                    aliases.append(str(item.get("alias") or ""))
+                elif isinstance(item, str):
+                    value = item.strip()
+                if value:
+                    listed.add(os.path.realpath(value))
+                    listed.add(os.path.basename(value))
+            missing = [f for f in files if os.path.realpath(str(f)) not in listed and f.name not in listed]
+            if not missing:
+                return
+            if not ask_question(
+                self,
+                tr("Missing Models"),
+                tr("Found {count} model files in {dir} that are not in the engine config. Add them to the config?").format(
+                    count=len(missing), dir=models_dir
+                ),
+            ):
+                return
+            self.app.setOverrideCursor(Qt.CursorShape.WaitCursor)
+            try:
+                hardware = get_hardware()
+                entries = [item for item in models_list if isinstance(item, dict)]
+                added = 0
+                for f in missing:
+                    alias = suggest_model_alias(f, aliases)
+                    summary: dict = {}
+                    try:
+                        summary = gguf_summary(read_basalt_pack_meta(f))
+                    except Exception:
+                        summary = {}
+                    arch = str(summary.get("arch") or "")
+                    entry: dict = {"alias": alias, "model": str(f)}
+                    if arch and hardware:
+                        for key, value in suggest_model_entry(arch, summary, hardware).items():
+                            entry.setdefault(key, value)
+                    else:
+                        for key, value in _model_entry_defaults(entries, alias).items():
+                            entry.setdefault(key, value)
+                    models_list.append(entry)
+                    entries.append(entry)
+                    aliases.append(alias)
+                    added += 1
+                werr = write_text_file_privileged(
+                    cfg_file, json.dumps(data, ensure_ascii=False, indent=2) + "\n", self._run_sudo
+                )
+            finally:
+                self.app.restoreOverrideCursor()
+            if werr:
+                self.notify(
+                    self.service,
+                    tr("Models could not be added to the engine config: {err}").format(err=werr),
+                    QSystemTrayIcon.MessageIcon.Critical,
+                )
+                return
+            self._monitor_cache = (0.0, "", "")
+            self.notify(self.service, tr("Added {count} models to the engine config.").format(count=added))
+        except Exception:
+            pass
+
+    def _migrate_engine_config(self, source: Path, dest: Path) -> str:
+        """Копия конфига движка в home (пути моделей → абсолютные). "" при успехе, текст ошибки иначе."""
+        text, err = read_text_file_privileged(source, self._run_sudo)
+        if err and not text.strip():
+            return err
+        try:
+            data = json.loads(text)
+        except Exception:
+            return tr("the file {path} is not valid JSON").format(path=source)
+        if not isinstance(data, dict):
+            return tr("the engine config in {path} is not an object").format(path=source)
+        models = data.get("models")
+        if isinstance(models, list):
+            base = source.parent
+            for entry in models:
+                if not isinstance(entry, dict):
+                    continue
+                raw = entry.get("model")
+                if not isinstance(raw, str) or not raw.strip():
+                    continue
+                expanded = os.path.expanduser(raw.strip())
+                if not os.path.isabs(expanded):
+                    entry["model"] = str((base / expanded).resolve())
+        new_text = json.dumps(data, ensure_ascii=False, indent=2) + "\n"
+        return _write_text_file(dest, new_text, self._run_sudo)
+
+    def _rewrite_unit_config(self, target: Path, config_path: Path) -> str:
+        """Перезаписывает systemd-юнит с новым --config. "" при успехе, текст предупреждения иначе."""
+        if not self.ensure_sudo_password():
+            return tr("The systemd unit still points to the old engine config: the administrator password was not provided.")
+        err = write_text_file_privileged(Path(f"/etc/systemd/system/{self.service}.service"),
+                                         _engine_unit_text(self.service, target, config_path), self._run_sudo)
+        if err:
+            return tr("The systemd unit could not be updated: {err}").format(err=err)
+        res = self._run_sudo(["systemctl", "daemon-reload"])
+        if getattr(res, "returncode", 1) != 0:
+            return tr("The systemd unit was updated, but daemon-reload failed: {err}").format(
+                err=str(getattr(res, "stderr", "") or "").strip() or "systemctl daemon-reload"
+            )
+        return ""
+
+    def _apply_setup_settings(self, choice: dict):
+        target = Path(str(choice.get("install_dir") or ENGINE_DEFAULT_DIR))
+        config_path = Path(str(choice.get("config_path") or ENGINE_DEFAULT_CONFIG))
+        launch_mode = "command" if str(choice.get("launch_mode")) == "command" else "daemon"
+        source_raw = str(choice.get("config_source") or "").strip()
+        moved = False
+        if source_raw and source_raw != str(config_path):
+            err = self._migrate_engine_config(Path(source_raw), config_path)
+            if err:
+                self.notify(
+                    self.service,
+                    tr("The engine config could not be moved: {err}. "
+                       "Nothing was saved — the setup wizard will ask again.").format(err=err),
+                    QSystemTrayIcon.MessageIcon.Critical,
+                )
+                return
+            moved = True
+        was_active = self.is_active()
+        self.cfg["engine_dir"] = str(target)
+        self.cfg["launch_mode"] = launch_mode
+        self.cfg["launch_command"] = _engine_launch_command(target, config_path) if launch_mode == "command" else ""
+        self.cfg["basalt_config"] = str(config_path)
+        self.cfg["models_dir"] = str(choice.get("models_dir") or "")
+        self.cfg["setup_done"] = True
+        save_config(self.cfg)
+        self._monitor_cache = (0.0, "", "")
+        if moved:
+            self.notify(
+                self.service,
+                tr("The engine config was moved to {path}; the original file was left untouched.").format(path=config_path),
+            )
+        if moved and launch_mode == "daemon" and Path(f"/etc/systemd/system/{self.service}.service").is_file():
+            warn = self._rewrite_unit_config(target, config_path)
+            if warn:
+                self.notify(self.service, warn, QSystemTrayIcon.MessageIcon.Warning)
+            elif was_active and ask_question(
+                self,
+                tr("Engine Config"),
+                tr(
+                    "The systemd service was updated to use the moved engine config. Restart the engine now? "
+                    "If not, it keeps running the old config until the next restart."
+                ),
+            ):
+                self._stop_backend()
+                self._start_backend()
+        if launch_mode == "command":
+            self._offer_disable_system_service()
+
+    def _offer_disable_system_service(self) -> None:
+        """В command-режиме оставшаяся systemd-служба того же имени держит порт и вводит в заблуждение."""
+        unit = f"{self.service}.service"
+        active = _query_systemd(self._sudo_noninteractive, ["is-active", "--quiet", unit])
+        enabled = _query_systemd(self._sudo_noninteractive, ["is-enabled", "--quiet", unit])
+        unit_exists = Path(f"/etc/systemd/system/{unit}").is_file()
+        is_active = getattr(active, "returncode", 1) == 0
+        is_enabled = getattr(enabled, "returncode", 1) == 0
+        if not unit_exists and not is_active and not is_enabled:
+            return
+        if not ask_question(
+            self,
+            tr("Engine Service"),
+            tr(
+                "The systemd service «{service}» is still installed on this system. Stop and disable it so "
+                "the app can run the engine with its own launch command?"
+            ).format(service=self.service),
+        ):
+            return
+        if not self.ensure_sudo_password():
+            self.notify(
+                self.service,
+                tr("The systemd service was left enabled: the administrator password was not provided."),
+                QSystemTrayIcon.MessageIcon.Warning,
+            )
+            return
+        errors: list[str] = []
+        if is_active:
+            res = self._run_sudo(["systemctl", "stop", unit])
+            if getattr(res, "returncode", 1) != 0:
+                errors.append(str(getattr(res, "stderr", "") or "").strip() or "systemctl stop")
+        if is_enabled:
+            res = self._run_sudo(["systemctl", "disable", unit])
+            if getattr(res, "returncode", 1) != 0:
+                errors.append(str(getattr(res, "stderr", "") or "").strip() or "systemctl disable")
+        if errors:
+            self.notify(
+                self.service,
+                tr("The systemd service could not be disabled: {err}").format(err="; ".join(errors)),
+                QSystemTrayIcon.MessageIcon.Warning,
+            )
+        else:
+            self.notify(self.service, tr("The systemd service «{service}» was stopped and disabled.").format(service=self.service))
+
+    def _fetch_latest_for_setup(self, choice: dict):
+        if self._setup_fetch_thread is not None:
+            return
+        self._setup_pending_values = choice
+        thread = QThread(self.app)
+        worker = EngineUpdateCheckWorker(self.service, self._sudo_noninteractive)
+        worker.moveToThread(thread)
+        thread.started.connect(worker.run)
+        worker.done.connect(self._on_setup_latest)
+        worker.done.connect(thread.quit)
+        thread.finished.connect(worker.deleteLater)
+        thread.finished.connect(thread.deleteLater)
+        self._setup_fetch_thread = thread
+        self._setup_fetch_worker = worker
+        thread.start()
+
+    def _on_setup_latest(self, ok: bool, local: str, remote: str, url: str, err: str):
+        self._setup_fetch_thread = None
+        self._setup_fetch_worker = None
+        choice = self._setup_pending_values
+        self._setup_pending_values = None
+        if choice is None:
+            return
+        if not ok or not remote or not url:
+            self.notify(
+                self.service,
+                tr("The latest engine release could not be fetched: {err}").format(err=err or "?"),
+                QSystemTrayIcon.MessageIcon.Critical,
+            )
+            return
+        self._start_engine_install(remote, url, setup=choice)
+
+    def _perform_engine_update(self, remote_ver: str, download_url: str) -> bool:
+        return self._start_engine_install(remote_ver, download_url)
+
+    def _start_engine_install(
+        self,
+        tag: str,
+        download_url: str,
+        *,
+        downgrade: bool = False,
+        latest: str = "",
+        checks_were_off: bool = False,
+        setup: dict | None = None,
+    ) -> bool:
+        if self._engine_install_thread is not None:
+            return False
+        if not tag or not download_url:
+            self._engine_install_error(tag, "No download URL found in release/repository")
+            return False
+        exec_path: Path | None = None
+        work_dir: Path | None = None
+        target_dir: Path | None = None
+        config_path: Path | None = None
+        models_dir: Path | None = None
+        mode = "replace"
+        port = 0
+        plan: dict | None = setup if isinstance(setup, dict) and setup else self._engine_setup_plan()
+        if plan is not None:
+            mode = str(plan.get("mode") or "fresh_unit")
+            target_dir = Path(str(plan.get("install_dir") or ENGINE_DEFAULT_DIR))
+            port = int(plan.get("port") or ENGINE_DEFAULT_PORT)
+            config_raw = str(plan.get("config_path") or "").strip()
+            config_path = Path(config_raw) if config_raw else _engine_config_path(target_dir)
+            models_raw = str(plan.get("models_dir") or "").strip()
+            models_dir = Path(models_raw) if models_raw else None
+            if _engine_bin_path(target_dir).is_file():
+                exec_path = _engine_bin_path(target_dir)
+                mode = "replace"
+        if plan is None:
+            exec_path, work_dir = _resolve_engine_target(self.service, self._sudo_noninteractive)
+            target_dir = work_dir or (
+                exec_path.parent.parent
+                if exec_path and exec_path.parent.name == "bin"
+                else (exec_path.parent if exec_path else None)
+            )
+            config_path = self._engine_config_candidate()
+            if target_dir is None or str(target_dir) in ("", "/"):
+                mode = self._ask_engine_install_mode(tag)
+                if mode is None:
+                    return False
+                port = self._ask_engine_port()
+                if port is None:
+                    return False
+                target_dir = ENGINE_DEFAULT_DIR
+        if not self.ensure_sudo_password(force=True):
+            self.notify(self.service, tr("Engine installation was cancelled."), QSystemTrayIcon.MessageIcon.Warning)
+            return False
+        was_active = self.is_active()
+        self._engine_install_ctx = {
+            "tag": tag,
+            "mode": mode,
+            "target": str(target_dir),
+            "config": str(config_path) if config_path else "",
+            "port": port,
+            "downgrade": downgrade,
+            "latest": latest,
+            "checks_were_off": checks_were_off,
+            "restart_command": mode == "replace" and self.launch_mode == "command" and was_active,
+        }
+        thread = QThread(self.app)
+        worker = EngineInstallWorker(
+            download_url,
+            tag,
+            self.service,
+            mode,
+            target_dir,
+            self._run_sudo,
+            exec_path=exec_path,
+            port=port,
+            config_path=config_path,
+            models_dir=models_dir,
+            restart_backend=(mode != "fresh_command" and self.launch_mode == "daemon"),
+        )
+        worker.moveToThread(thread)
+        thread.started.connect(worker.run)
+        worker.progress.connect(self._on_engine_install_progress)
+        worker.done.connect(self._on_engine_install_done)
+        worker.done.connect(thread.quit)
+        thread.finished.connect(worker.deleteLater)
+        thread.finished.connect(thread.deleteLater)
+        self._engine_install_thread = thread
+        self._engine_install_worker = worker
+        self._engine_install_pct = 0
+        self.update_action.setEnabled(False)
         self.update_action.setText(self._engine_menu_text())
-        if downgrade:
+        self._sync_tray_visuals()
+        self.notify(self.service, tr("Installing engine {version}…").format(version=tag))
+        thread.start()
+        return True
+
+    def _ask_engine_install_mode(self, tag: str) -> str | None:
+        box = QMessageBox(None)
+        box.setIcon(QMessageBox.Icon.Question)
+        box.setWindowIcon(make_question_icon())
+        box.setWindowTitle(tr("Install Engine"))
+        box.setText(tr("The engine is not installed. Install version {version}?").format(version=tag))
+        unit_btn = box.addButton(tr("System service (systemd)"), QMessageBox.ButtonRole.AcceptRole)
+        cmd_btn = box.addButton(tr("Launch command (run by the app)"), QMessageBox.ButtonRole.AcceptRole)
+        box.addButton(tr("Cancel"), QMessageBox.ButtonRole.RejectRole)
+        box.setDefaultButton(unit_btn)
+        box.exec()
+        clicked = box.clickedButton()
+        if clicked is unit_btn:
+            return "fresh_unit"
+        if clicked is cmd_btn:
+            return "fresh_command"
+        return None
+
+    def _ask_engine_port(self) -> int | None:
+        port, ok = QInputDialog.getInt(None, tr("Install Engine"), tr("Engine port:"), ENGINE_DEFAULT_PORT, 1, 65535)
+        return port if ok else None
+
+    def _engine_install_error(self, tag: str, err: str) -> None:
+        text = tr("Failed to install engine version {version}: {err}").format(version=tag, err=err)
+        box = QMessageBox(None)
+        box.setIcon(QMessageBox.Icon.Critical)
+        box.setWindowTitle(tr("Error"))
+        box.setText(text)
+        box.exec()
+        self.notify(self.service, text, QSystemTrayIcon.MessageIcon.Critical)
+
+    def _engine_install_warn(self, detail: str) -> None:
+        box = QMessageBox(None)
+        box.setIcon(QMessageBox.Icon.Warning)
+        box.setWindowTitle(tr("Engine Version"))
+        box.setText(detail)
+        box.exec()
+        self.notify(self.service, detail, QSystemTrayIcon.MessageIcon.Warning)
+
+    def _on_engine_install_progress(self, pct: int) -> None:
+        pct = max(0, min(100, int(pct)))
+        if pct == self._engine_install_pct:
+            return
+        self._engine_install_pct = pct
+        self._set_action_text(self.update_action, self._engine_menu_text())
+        self._sync_tray_visuals()
+
+    def _on_engine_install_done(self, ok: bool, detail: str, mode: str) -> None:
+        self._engine_install_thread = None
+        self._engine_install_worker = None
+        self._engine_install_pct = 0
+        self.update_action.setEnabled(True)
+        ctx = self._engine_install_ctx or {}
+        self._engine_install_ctx = None
+        tag = str(ctx.get("tag") or "")
+        if not ok:
+            self._engine_install_error(tag, detail)
+            return
+        if mode == "fresh_command":
+            target = Path(str(ctx.get("target") or ENGINE_DEFAULT_DIR))
+            config_raw = str(ctx.get("config") or "").strip()
+            self.cfg["launch_mode"] = "command"
+            self.cfg["launch_command"] = _engine_launch_command(
+                target, Path(config_raw) if config_raw else None
+            )
+            save_config(self.cfg)
+        if ctx.get("downgrade"):
             self._set_engine_update_checks(False)
             self.notify(
                 self.service,
                 tr("Automatic engine update checks were disabled after downgrading. Turn them back on in Settings when needed."),
             )
-        elif checks_were_off and latest and not _is_newer_version(latest, tag):
+        elif ctx.get("checks_were_off") and ctx.get("latest") and not _is_newer_version(str(ctx["latest"]), tag):
             self._set_engine_update_checks(True)
             self.notify(self.service, tr("Engine is now at {version}; automatic update checks were turned back on.").format(version=tag))
+        self._engine_ver = tag
+        self.update_action.setText(self._engine_menu_text())
         self.refresh_status()
-
-    def _perform_engine_update(self, remote_ver: str, download_url: str) -> bool:
-        self.ensure_sudo_password(force=True)
-        try:
-            if not download_url:
-                raise RuntimeError("No download URL found in release/repository")
-            _download_and_apply_engine(download_url, remote_ver, self.service, self._run_sudo)
-            self.notify(self.service, tr("Engine version {version} installed.").format(version=remote_ver))
-            self.refresh_status()
-        except Exception as exc:
-            self.notify(
-                self.service,
-                tr("Failed to install engine version {version}: {err}").format(version=remote_ver, err=str(exc)),
-                QSystemTrayIcon.MessageIcon.Critical,
-            )
-            return False
-
+        self.notify(self.service, tr("Engine version {version} installed.").format(version=tag))
+        if detail:
+            self._engine_install_warn(detail)
+        if mode in ("fresh_unit", "fresh_command"):
+            self.notify(self.service, tr("Engine files are installed. Download a model to start it."))
+        elif ctx.get("restart_command"):
+            self._stop_backend()
+            self._start_backend()
+        if mode in ("fresh_unit", "fresh_command"):
+            self._auto_register_models()
+            self.open_models_manager()
+            return
         if self.transfer_busy():
             self.notify(self.service, tr("Engine updated. Restart the app after the download finishes."))
-            return True
-        if ask_question(
-            self,
-            tr("Engine Version"),
-            tr("Engine version {version} installed. Restart the app?").format(version=remote_ver),
-        ):
+            return
+        if ask_question(self, tr("Engine Version"), tr("Engine version {version} installed. Restart the app?").format(version=tag)):
             self._restart_application()
-        return True
 
     def _restart_application(self):
         """Перезапуск приложения ПОСЛЕ обновления движка: новый процесс + выход без остановки бэкенда."""
@@ -9314,6 +10400,8 @@ class ServiceTrayController:
         self.spin_timer.stop()
         self.timer.stop()
         self._update_timer.stop()
+        if self._engine_install_worker is not None:
+            self._engine_install_worker.cancel()
 
         self.quit_cancel_bench()
 

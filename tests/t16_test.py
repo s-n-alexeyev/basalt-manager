@@ -295,6 +295,64 @@ check('keep_prev=1: остаётся только самая новая копи
 check('ModelTransferWorker.keep_prev по умолчанию 0 (резерв не ведём)',
       REAL_WORKER("u", pd / "M.basalt").keep_prev == 0)
 
+# ---------- порядок инициализации контроллера (реальный краш: _engine_menu_text
+# читал self._engine_install_thread до его присваивания в __init__) ----------
+import ast as _ast
+_cls = next(n for n in _ast.walk(_ast.parse(open(str(ROOT / "basalt-manager.py"), encoding="utf-8").read()))
+            if isinstance(n, _ast.ClassDef) and n.name == "ServiceTrayController")
+_init = next(n for n in _cls.body if isinstance(n, _ast.FunctionDef) and n.name == "__init__")
+_methods = {f.name: f for f in _cls.body if isinstance(f, _ast.FunctionDef)}
+_class_attrs = {tg.id for st in _cls.body if isinstance(st, _ast.Assign)
+                for tg in st.targets if isinstance(tg, _ast.Name)}
+
+
+def _reads(fn, seen=None):
+    """Атрибуты self (кроме методов), которые fn читает напрямую или через вызовы своих методов."""
+    seen = seen or set()
+    if fn.name in seen:
+        return set()
+    seen.add(fn.name)
+    out = set()
+    for n in _ast.walk(fn):
+        if (isinstance(n, _ast.Attribute) and isinstance(n.value, _ast.Name) and n.value.id == "self"
+                and isinstance(n.ctx, _ast.Load) and n.attr not in _methods):
+            out.add(n.attr)
+        if (isinstance(n, _ast.Call) and isinstance(n.func, _ast.Attribute)
+                and isinstance(n.func.value, _ast.Name) and n.func.value.id == "self"
+                and n.func.attr in _methods):
+            out |= _reads(_methods[n.func.attr], seen)
+    return out
+
+
+def _stores(fn):
+    return {n.attr for n in _ast.walk(fn)
+            if isinstance(n, _ast.Attribute) and isinstance(n.value, _ast.Name)
+            and n.value.id == "self" and isinstance(n.ctx, _ast.Store)}
+
+
+_state: set[str] = set()
+_pre_init_reads: set[tuple] = set()
+for _st in _init.body:
+    _called = [_methods[n.func.attr] for n in _ast.walk(_st)
+               if isinstance(n, _ast.Call) and isinstance(n.func, _ast.Attribute)
+               and isinstance(n.func.value, _ast.Name) and n.func.value.id == "self"
+               and n.func.attr in _methods]
+    _read = set()
+    for n in _ast.walk(_st):
+        if (isinstance(n, _ast.Attribute) and isinstance(n.value, _ast.Name) and n.value.id == "self"
+                and isinstance(n.ctx, _ast.Load) and n.attr not in _methods):
+            _read.add(n.attr)
+    for _fn in _called:
+        _read |= _reads(_fn)
+    _pre_init_reads |= {(_st.lineno, a) for a in _read
+                        if a not in _state and a not in _class_attrs}
+    _state |= _stores(_st)
+    for _fn in _called:
+        _state |= _stores(_fn)
+check("__init__ контроллера не читает атрибуты до их инициализации", not _pre_init_reads)
+if _pre_init_reads:
+    print("   reads:", sorted(_pre_init_reads)[:5])
+
 fails = [n for n, ok in checks if not ok]
 print(f"\nИТОГ: {'ALL OK' if not fails else str(len(fails)) + ' FAIL: ' + '; '.join(fails)}")
 sys.stdout.flush()
