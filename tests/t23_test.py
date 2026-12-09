@@ -166,6 +166,68 @@ check('ru2: run_btn по-русски', bool(CYR.search(bench.run_btn.text())))
 check('ru2: About тело по-русски', bool(CYR.search(about.body_label.text())))
 check('ru2: monitor title по-русски', bool(CYR.search(monitor.windowTitle())))
 
+# ---------- транзитные окна: редактор конфига, версия движка, параметры модели ----------
+_eng_cfg_path = Path(tempfile.mkdtemp()) / "basalt_config.json"
+_eng_cfg_path.write_text("{}", encoding="utf-8")
+ver_dlg = m.EngineVersionDialog("v0.7.1", QIcon(), dict(cfg))
+ver_dlg.set_releases([
+    {"tag": "v0.7.1", "date": "2026-12-01", "url": "http://x/a.tar.gz", "prerelease": False},
+    {"tag": "v0.6.0", "date": "2026-01-01", "url": "", "prerelease": True},
+])
+cfg_dlg = m.EngineConfigDialog(_eng_cfg_path, "{}", t_ru, QIcon(), None, None, engine_bin=None, cfg=dict(cfg))
+form_dlg = m.ModelParamsForm(None, t_ru, "X.basalt", "qwen4", {"context": 262144}, {}, {}, icon=QIcon())
+transient = [cfg_dlg, ver_dlg, form_dlg]
+check('ru: транзитные окна содержат кириллицу', all(CYR.search(all_text(w)) for w in transient))
+check('ru: шапка таблицы версий по-русски', ver_dlg.table.horizontalHeaderItem(0).text() == RU['Version'])
+
+windows.extend(transient)
+switch('en')
+check('en: три транзитных окна — ноль кириллицы', not any(CYR.search(all_text(w)) for w in transient))
+check('en: шапки таблицы версий', ver_dlg.table.horizontalHeaderItem(0).text() == 'Version'
+      and ver_dlg.table.horizontalHeaderItem(1).text() == 'Date')
+check('en: кнопка установки с версией', ver_dlg.install_btn.text() == 'Reinstall v0.7.1')
+check('en: комбо источника перевода', cfg_dlg.translate_combo.itemText(0) == 'Google Translate'
+      and cfg_dlg.translate_combo.itemText(1) == 'Loaded engine model')
+check('en: плейсхолдер фильтра ключей', cfg_dlg.keys_filter.placeholderText() == 'Filter keys…')
+
+switch('ru')
+check('ru2: транзитные окна снова по-русски', all(CYR.search(all_text(w)) for w in transient))
+check('ru2: шапка таблицы версий снова по-русски', ver_dlg.table.horizontalHeaderItem(0).text() == RU['Version'])
+
+
+class CtrlLang:
+    cfg = {"lang": "ru"}
+    t = {}
+    _transfers = {}
+    settings_window = None
+    about_window = None
+    log_window = None
+    monitor_window = None
+    models_window = None
+    _bench_window = None
+    _config_dialog = cfg_dlg
+    _engine_ver_window = ver_dlg
+    _params_form = form_dlg
+
+    def refresh_status(self):
+        pass
+
+    def _rebuild_tray_icons(self):
+        pass
+
+    def _rebuild_menu_icons(self):
+        pass
+
+
+for _w in transient:
+    _w.show()
+m.set_language('ru', LOC)
+m.ServiceTrayController.set_app_language(CtrlLang(), 'en', persist=False)
+check('wiring: set_app_language перерисовывает три транзитных окна',
+      not any(CYR.search(all_text(w)) for w in transient))
+for _w in transient:
+    _w.hide()
+
 # ---------- дефолт poll_ms (на вымышленном конфиге) ----------
 tmp_cfg_dir = Path(tempfile.mkdtemp())
 m._migrate_legacy_config = lambda: None
