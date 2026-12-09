@@ -382,6 +382,7 @@
     "The config already matches the models directory.": "구성이 모델 디렉터리와 이미 일치합니다.",
     "Found {missing} model file(s) not in the config and {stale} config entries whose files no longer exist. Apply the changes in the editor?": "구성에 없는 모델 파일 {missing}개와 파일이 더 이상 존재하지 않는 구성 항목 {stale}개를 발견했습니다. 편집기에 변경을 적용하시겠습니까?",
     "Added {added} and removed {removed} entries. Review the text and save the file.": "{added}개를 추가하고 {removed}개를 제거했습니다. 텍스트를 검토하고 파일을 저장하세요.",
-    "Invalid JSON at line {line}, column {col}: {reason}": "잘못된 JSON: 줄 {line}, 열 {col}: {reason}"
+    "Invalid JSON at line {line}, column {col}: {reason}": "잘못된 JSON: 줄 {line}, 열 {col}: {reason}",
+    "Cancel verification": "검증 취소"
   }
 }
