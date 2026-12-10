@@ -87,6 +87,9 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   window-manager stretch (KDE Wayland) or maximize back. While the wizard is open, no other window
   can be opened: tray left/middle clicks are ignored and the menu entries that open windows are
   disabled (Quit stays available).
+- **Unchecking «Append engine parameters to the config» in the setup wizard now greys out the whole
+  global engine-parameters block** — with the checkbox hidden (no config file yet) the parameters
+  stay active because they seed the new config.
 - **The About dialog's license line now carries a colon** («Лицензия: …» in Russian and the same
   for Ukrainian/Belarusian/Polish) — punctuation aligned with the «Source code:»/«Author:» lines.
 - **New glyphs for the engine and the setup wizard** — the «Engine» tray-menu item now carries a

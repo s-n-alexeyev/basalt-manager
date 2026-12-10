@@ -123,6 +123,26 @@ try:
           and dlg_tune.tuning_cache_spin.value() == 7 and dlg_tune.tuning_vram_spin.value() == 512
           and dlg_tune.tuning_ram_spin.value() == 2048,
           "cfg engine_tuning важнее расчёта по железу (повторный прогон мастера)")
+    check(dlg_t.apply_tuning_cb.isHidden() and dlg_t.tuning_cache_spin.isEnabled(),
+          "чекбокс «дописать в конфиг» скрыт (файла нет) — параметры активны")
+    real_cfg25 = tmp / "eng" / "config" / "basalt_config.json"
+    real_cfg25.parent.mkdir(parents=True, exist_ok=True)
+    real_cfg25.write_text("{}", encoding="utf-8")
+    dlg_t2 = m.SetupWizardDialog({"service": "basalt"}, detected)
+    check(not dlg_t2.apply_tuning_cb.isHidden() and dlg_t2.apply_tuning_cb.isChecked()
+          and dlg_t2.tuning_cache_spin.isEnabled(),
+          "конфиг существует — чекбокс видим и включён, параметры активны")
+    dlg_t2.apply_tuning_cb.setChecked(False)
+    check(not dlg_t2.tuning_experts_cb.isEnabled() and not dlg_t2.tuning_budget_spin.isEnabled()
+          and not dlg_t2.tuning_cache_spin.isEnabled() and not dlg_t2.tuning_vram_spin.isEnabled()
+          and not dlg_t2.tuning_ram_spin.isEnabled(),
+          "чекбокс снят — глобальные параметры недоступны")
+    dlg_t2.apply_tuning_cb.setChecked(True)
+    check(dlg_t2.tuning_cache_spin.isEnabled() and dlg_t2.tuning_budget_spin.isEnabled(),
+          "чекбокс снова включён — параметры активны")
+    dlg_t2.tuning_experts_cb.setChecked(False)
+    check(not dlg_t2.tuning_budget_spin.isEnabled() and dlg_t2.tuning_cache_spin.isEnabled(),
+          "снятие резидентов гасит только спин бюджета")
 finally:
     m._HARDWARE_CACHE = orig_cache25
 
