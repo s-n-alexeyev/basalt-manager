@@ -17,3 +17,6 @@ basalt-manager-build/
 .vscode/
 *.swp
 .DS_Store
+
+# Local only (never push to GitHub)
+AGENTS.md

@@ -1,14 +1,14 @@
 # -*- coding: utf-8 -*-
-# PyInstaller-спецификация basalt-manager: один переносимый файл вместе с Qt и QtWebEngine.
-# Оригинальный скрипт `basalt-manager.py` НЕ меняется: он копируется во временную
-# рабочую папку (там же лежат собранные данные Analysis).
+# PyInstaller spec for basalt-manager: one portable file bundling Qt and QtWebEngine.
+# The original `basalt-manager.py` script is NOT modified: it is copied into a temporary
+# working folder (where the collected Analysis data also lives).
 import os
 import shutil
 
 APP = "basalt-manager"
-SRC_DIR = os.path.abspath(SPECPATH)                       # каталог репозитория (где лежит этот spec)
-SRC = os.path.join(SRC_DIR, APP + ".py")                   # исходник проекта (он уже с .py)
-# В namespace spec-файла нет переменной рабочей папки, поэтому каталог копии передаёт build.sh.
+SRC_DIR = os.path.abspath(SPECPATH)                       # repository directory (where this spec lives)
+SRC = os.path.join(SRC_DIR, APP + ".py")                   # project source (already with .py)
+# The spec namespace has no working-directory variable, so the copy directory is passed by build.sh.
 BUILD_SRC_DIR = os.environ.get("BASALT_BUILD_SRC", os.path.join("/tmp", "basalt-manager-build-src"))
 os.makedirs(BUILD_SRC_DIR, exist_ok=True)
 SCRIPT = os.path.join(BUILD_SRC_DIR, APP + ".py")
@@ -18,10 +18,10 @@ a = Analysis(
     [SCRIPT],
     pathex=[BUILD_SRC_DIR],
     binaries=[],
-    # Переводы (gettext-каталог) — внутрь onefile: замораживаем в sys._MEIPASS/locales,
-    # чтобы бинарь был самодостаточным (рядом locales/ не нужен).
+    # Translations (gettext catalog) go inside the onefile: frozen into sys._MEIPASS/locales
+    # so the binary is self-contained (no locales/ folder needed next to it).
     datas=[(os.path.join(SRC_DIR, "locales"), "locales")],
-    # QtWebEngine подключается try/except — сборщик не обязан его увидеть, поэтому явно.
+    # QtWebEngine is imported via try/except — the collector may not see it, so it is listed explicitly.
     hiddenimports=[
         "PyQt6.QtWebEngineWidgets",
         "PyQt6.QtWebEngineCore",
@@ -31,7 +31,7 @@ a = Analysis(
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
-    # Явно не тянем то, чем приложение не пользуется (страховка: в основном и так не импортируется).
+    # Explicitly exclude what the app does not use (safety net: mostly not imported anyway).
     excludes=[
         "tkinter",
         "PyQt6.QtTest",
@@ -49,7 +49,7 @@ a = Analysis(
 
 pyz = PYZ(a.pure)
 
-# onefile: всё (интерпретатор, Qt, QtWebEngineProcess, ресурсы, локали) внутри одного файла.
+# onefile: everything (interpreter, Qt, QtWebEngineProcess, resources, locales) inside one file.
 exe = EXE(
     pyz,
     a.scripts,
@@ -61,8 +61,8 @@ exe = EXE(
     bootloader_ignore_signals=False,
     strip=False,
     upx=False,
-    # console=False: приложение — трей-агент, терминал ему не нужен. Диагностика выводится
-    # через --self-test напрямую в fd 1/2, поэтому печать работает и в этом режиме.
+    # console=False: the app is a tray agent, it needs no terminal. Diagnostics are printed
+    # via --self-test straight to fd 1/2, so printing works in this mode too.
     console=False,
     disable_windowed_traceback=False,
     argv_emulation=False,

@@ -11729,9 +11729,6 @@ class ServiceTrayController:
         return models is None or not models.is_dir()
 
     def _detect_engine_setup(self) -> dict:
-        # Мастер никогда не подставляет автодетект в поля (юнит/легаси-каталоги): только явно
-        # сохранённые настройки и канонические значения по умолчанию — все поля предзаполнены.
-        # Автодетект существующего конфига сохраняется лишь как источник для чекбокса переноса.
         target = str(self.cfg.get("engine_dir") or "").strip() or str(ENGINE_DEFAULT_DIR)
         config_raw = str(self.cfg.get("basalt_config") or "").strip()
         if config_raw:
