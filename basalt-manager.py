@@ -7197,10 +7197,9 @@ class SettingsDialog(QDialog):
         self.launch_cmd_edit = QLineEdit(launch_text, self)
         add_row("Launch command:", self.launch_cmd_edit)
 
-        self.autostart_cb = QCheckBox(tr("Load the engine on app start"), self)
+        self.autostart_cb = QCheckBox(self)
         self.autostart_cb.setChecked(bool(cfg.get("autostart_on_launch", True)))
-        self._tr_texts.append((self.autostart_cb, "Load the engine on app start"))
-        add_row("", self.autostart_cb)
+        add_row("Load the engine on app start:", self.autostart_cb)
 
         models_val = str(cfg.get("models_dir") or "").strip()
         if not models_val:
@@ -7246,10 +7245,9 @@ class SettingsDialog(QDialog):
         self._fill_icon_combo(self.icon_combo, cfg.get("icon_theme", "color"))
         add_row("Tray icon style:", self.icon_combo)
 
-        self.menu_icons_cb = QCheckBox(tr("Show menu item icons"), self)
+        self.menu_icons_cb = QCheckBox(self)
         self.menu_icons_cb.setChecked(bool(cfg.get("show_menu_icons", True)))
-        self._tr_texts.append((self.menu_icons_cb, "Show menu item icons"))
-        add_row("", self.menu_icons_cb)
+        add_row("Show menu item icons:", self.menu_icons_cb)
 
         self.click_left_combo = QComboBox(self)
         self._fill_click_combo(self.click_left_combo, cfg.get("click_left", "monitor"))
@@ -9744,6 +9742,7 @@ class SetupWizardDialog(QDialog):
         def add_row(en_label: str, field):
             r = row_idx[0]
             row_idx[0] += 1
+            lbl = None
             if en_label:
                 lbl = QLabel(tr(en_label), self)
                 form.addWidget(lbl, r, 0, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
@@ -9751,6 +9750,7 @@ class SetupWizardDialog(QDialog):
                 form.addLayout(field, r, 1)
             else:
                 form.addWidget(field, r, 1)
+            return lbl
 
         def browse_row(edit: QLineEdit, slot) -> QHBoxLayout:
             row = QHBoxLayout()
@@ -9780,15 +9780,19 @@ class SetupWizardDialog(QDialog):
         self.config_edit = QLineEdit(str(self._detected.get("config_path") or ENGINE_DEFAULT_CONFIG), self)
         add_row("Engine config file:", browse_row(self.config_edit, self._browse_config))
 
-        self.move_cb = QCheckBox(tr("Move the engine config to {path}").format(path=ENGINE_DEFAULT_CONFIG), self)
+        self.move_cb = QCheckBox(self)
         self.move_cb.setChecked(True)
-        self.move_cb.setVisible(False)
-        add_row("", self.move_cb)
+        self.move_lbl = QLabel("", self)
+        self.move_lbl.setVisible(False)
+        form.addWidget(self.move_lbl, row_idx[0], 0, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        form.addWidget(self.move_cb, row_idx[0], 1)
+        row_idx[0] += 1
 
-        self.apply_tuning_cb = QCheckBox(tr("Append engine parameters to the config"), self)
+        self.apply_tuning_cb = QCheckBox(self)
         self.apply_tuning_cb.setChecked(True)
         self.apply_tuning_cb.setVisible(False)
-        add_row("", self.apply_tuning_cb)
+        self.apply_tuning_lbl = add_row("Append engine parameters to the config:", self.apply_tuning_cb)
+        self.apply_tuning_lbl.setVisible(False)
 
         self.models_edit = QLineEdit(str(self._detected.get("models_dir") or DEFAULT_MODELS_DIR), self)
         add_row("Models directory:", browse_row(self.models_edit, self._browse_models))
@@ -9818,9 +9822,9 @@ class SetupWizardDialog(QDialog):
             form.addWidget(field, row_idx[0], 1)
             row_idx[0] += 1
 
-        self.tuning_experts_cb = QCheckBox(tr("Keep experts in RAM"), self)
+        self.tuning_experts_cb = QCheckBox(self)
         self.tuning_experts_cb.setChecked(bool(tuning_base.get("resident-experts", True)))
-        add_tuning_row("", self.tuning_experts_cb,
+        add_tuning_row("Keep experts in RAM:", self.tuning_experts_cb,
                        "MoE experts stay resident in system RAM instead of being read from disk on every request.")
         self.tuning_budget_spin = QSpinBox(self)
         self.tuning_budget_spin.setRange(0, 4096)
@@ -9940,8 +9944,11 @@ class SetupWizardDialog(QDialog):
         src_cfg = self._config_source()
         moving = src_cfg is not None and dest_cfg is not None and src_cfg != dest_cfg
         self.move_cb.setVisible(moving)
-        self.move_cb.setText(tr("Move the engine config to {path}").format(path=dest_cfg or ENGINE_DEFAULT_CONFIG))
-        self.apply_tuning_cb.setVisible(dest_cfg is not None and dest_cfg.is_file())
+        self.move_lbl.setVisible(moving)
+        self.move_lbl.setText(tr("Move the engine config to {path}:").format(path=dest_cfg or ENGINE_DEFAULT_CONFIG))
+        _apply_vis = dest_cfg is not None and dest_cfg.is_file()
+        self.apply_tuning_cb.setVisible(_apply_vis)
+        self.apply_tuning_lbl.setVisible(_apply_vis)
         lines: list[str] = []
         if moving and self.move_cb.isChecked():
             lines.append(tr("Engine config: a copy will be moved to the new path, the original file stays untouched"))

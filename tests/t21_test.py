@@ -90,7 +90,7 @@ check(bool(CYR.search(label_for("Systemd service name:") or "")), "после с
 
 # 3b) В ТОМ ЖЕ окне после живого переключения ВСЕ тексты русские (не только подписи/заголовок).
 ru_texts = [
-    dlg.autostart_cb.text(), dlg.menu_icons_cb.text(),
+    label_for("Load the engine on app start:"), label_for("Show menu item icons:"),
     dlg.save_btn.text(), dlg.cancel_btn.text(), dlg.sudo_set_btn.text(), dlg.sudo_reset_btn.text(),
     dlg.sudo_status_lbl.text(), dlg.keep_prev_combo.toolTip(),
     *[dlg.launch_mode_combo.itemText(i) for i in range(dlg.launch_mode_combo.count())],
@@ -107,7 +107,7 @@ before_calls = len(stub.calls)
 i_en = dlg.lang_combo.findData("en")
 dlg.lang_combo.setCurrentIndex(i_en)
 texts_en = (
-    dlg.autostart_cb.text() == "Load the engine on app start"
+    label_for("Load the engine on app start:") == "Load the engine on app start:"
     and dlg.save_btn.text() == "Save"
     and dlg.launch_mode_combo.itemText(dlg.launch_mode_combo.findData("daemon")) == "Systemd daemon service"
     and dlg.update_interval_combo.itemText(dlg.update_interval_combo.findData(6)) == "Every 6 hours"
@@ -141,8 +141,9 @@ dlg._refresh_sudo_status()
 # 3d) Диалог, собранный под русским языком, сразу полностью русский (без retranslate()).
 m.set_language("ru", {"locales_dir": PROJ})
 dlg_ru = m.SettingsDialog({"service": "basalt", "lang": "ru"}, {}, QIcon(), StubCtrl())
-ru_construct = [dlg_ru.windowTitle(), dlg_ru.autostart_cb.text(), dlg_ru.save_btn.text(),
-                dlg_ru.launch_mode_combo.itemText(0), dlg_ru._tr_labels[0][0].text()]
+ru_construct = [dlg_ru.windowTitle(),
+                next((l.text() for (l, e) in dlg_ru._tr_labels if e == "Load the engine on app start:"), ""),
+                dlg_ru.save_btn.text(), dlg_ru.launch_mode_combo.itemText(0), dlg_ru._tr_labels[0][0].text()]
 bad_c = [t for t in ru_construct if not CYR.search(t)]
 check(not bad_c, f"диалог под ru сразу русский (остались: {bad_c[:3]})")
 

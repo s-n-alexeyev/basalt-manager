@@ -87,6 +87,10 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   window-manager stretch (KDE Wayland) or maximize back. While the wizard is open, no other window
   can be opened: tray left/middle clicks are ignored and the menu entries that open windows are
   disabled (Quit stays available).
+- **Checkbox rows in the wizard and Settings now look like every other row** — the caption moved
+  into the right-aligned label column and the bare checkbox indicator sits in the field column
+  (applies to the autostart/menu-icons settings rows and the append-parameters/keep-experts/move
+  wizard rows); the caption keys carry the language colon.
 - **The «apply parameters to the existing config» checkbox is shorter now** — «Дописать параметры
   движка в конфиг» («Append engine parameters to the config») replaces the wordy
   «Применить параметры движка к существующему файлу config».
