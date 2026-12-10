@@ -318,7 +318,7 @@
     "Basalt Manager Setup": "Базовая настройка basalt-manager",
     "Choose where the engine, its config file and the models live — nothing will be downloaded until you confirm.": "Укажите, где находятся движок, его файл конфигурации и модели — пока вы не подтвердите, ничего скачиваться не будет.",
     "Engine installation directory:": "Каталог установки движка:",
-    "The engine is already installed here — skip the download, only save these settings": "Движок здесь уже установлен — пропустить скачивание, только сохранить эти настройки",
+    "Already installed — skip download": "Уже установлен — пропустить скачивание",
     "Install the engine": "Установить движок",
     "Save settings": "Сохранить настройки",
     "Engine files: {dir} — already installed, nothing will be downloaded": "Файлы движка: {dir} — уже установлены, ничего скачиваться не будет",

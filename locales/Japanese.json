@@ -318,7 +318,7 @@
     "Basalt Manager Setup": "basalt-manager の基本設定",
     "Choose where the engine, its config file and the models live — nothing will be downloaded until you confirm.": "エンジン、設定ファイル、モデルの場所を選んでください — 確認するまで何もダウンロードされません。",
     "Engine installation directory:": "エンジンインストールディレクトリ:",
-    "The engine is already installed here — skip the download, only save these settings": "エンジンはすでにここにインストール済み — ダウンロードを省略し、この設定のみ保存",
+    "Already installed — skip download": "インストール済み — ダウンロードをスキップ",
     "Install the engine": "エンジンをインストール",
     "Save settings": "設定を保存",
     "Engine files: {dir} — already installed, nothing will be downloaded": "エンジン ファイル: {dir} — すでにインストール済み、ダウンロードは行いません",
