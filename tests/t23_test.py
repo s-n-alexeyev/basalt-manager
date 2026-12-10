@@ -187,7 +187,7 @@ check('en: шапки таблицы версий', ver_dlg.table.horizontalHead
       and ver_dlg.table.horizontalHeaderItem(1).text() == 'Date')
 check('en: кнопка установки с версией', ver_dlg.install_btn.text() == 'Reinstall v0.7.1')
 check('en: комбо источника перевода', cfg_dlg.translate_combo.itemText(0) == 'Google Translate'
-      and cfg_dlg.translate_combo.itemText(1) == 'Loaded engine model')
+      and cfg_dlg.translate_combo.itemText(1) == 'Model translation')
 check('en: плейсхолдер фильтра ключей', cfg_dlg.keys_filter.placeholderText() == 'Filter keys…')
 
 switch('ru')

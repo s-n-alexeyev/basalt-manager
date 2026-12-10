@@ -128,15 +128,15 @@ def make_installer_stub(ctl):
 
 
 m.set_language("ru", {"locales_dir": PROJ})
-ctl = CtlStub({"check_updates_on_start": True, "update_check_interval_h": 24})
+ctl = CtlStub({"update_check_interval_h": 24})
 check(not ctl._engine_checks_disabled(), "проверки включены по умолчанию")
 ctl._set_engine_update_checks(False)
-check(ctl.cfg["check_updates_on_start"] is False and ctl.cfg["update_check_interval_h"] == 0,
-      "выключение: cfg-поля сброшены")
+check(ctl.cfg["update_check_interval_h"] == 0,
+      "выключение: интервал сброшен в 0")
 check(ctl._engine_checks_disabled(), "_engine_checks_disabled видит выключение")
 check(not ctl._update_timer.isActive(), "таймер проверок стоит после выключения")
 ctl._set_engine_update_checks(True)
-check(ctl.cfg["check_updates_on_start"] is True and ctl.cfg["update_check_interval_h"] == 24,
+check(ctl.cfg["update_check_interval_h"] == 24,
       "включение: интервал восстановлен")
 check(ctl._update_timer.isActive(), "таймер проверок идёт после включения")
 ctl._update_timer.stop()
@@ -145,7 +145,7 @@ ctl._update_timer.stop()
 answers = []
 m.ask_question = lambda parent, title, text, **kw: (answers.append(text) or True)
 
-ctl = CtlStub({"check_updates_on_start": True, "update_check_interval_h": 24})
+ctl = CtlStub({"update_check_interval_h": 24})
 ctl._start_engine_install = make_installer_stub(ctl)
 ctl._engine_ver = "0.7.1"
 ctl.update_action = CtlStub._Act()
@@ -158,19 +158,19 @@ check(any("проверки обновлений" in n and "отключены" 
 check(ctl._engine_ver == "0.6.0" and "0.6.0" in ctl.update_action.last, "кэш версии и текст меню обновлены")
 
 answers.clear()
-ctl2 = CtlStub({"check_updates_on_start": False, "update_check_interval_h": 0})
+ctl2 = CtlStub({"update_check_interval_h": 0})
 ctl2._start_engine_install = make_installer_stub(ctl2)
 ctl2._engine_ver = "0.6.0"
 ctl2.update_action = CtlStub._Act()
 ctl2._install_engine_version("0.7.1", "https://x/7.tgz", "0.6.0", "0.7.1")
 ctl2._on_engine_install_done(True, "", "replace")
 check(ctl2.installed == ("0.7.1", "https://x/7.tgz"), "апгрейд установился")
-check(ctl2.cfg["check_updates_on_start"] is True and ctl2.cfg["update_check_interval_h"] == 24,
+check(ctl2.cfg["update_check_interval_h"] == 24,
       "апгрейд до latest включил проверки обратно")
 check(any("снова включены" in n for n in ctl2.notices), "уведомление о включении проверок")
 
 answers.clear()
-ctl3 = CtlStub({"check_updates_on_start": True, "update_check_interval_h": 12})
+ctl3 = CtlStub({"update_check_interval_h": 12})
 ctl3._start_engine_install = make_installer_stub(ctl3)
 ctl3._engine_ver = "0.6.0"
 ctl3.update_action = CtlStub._Act()
@@ -182,7 +182,7 @@ check(ctl3.cfg["update_check_interval_h"] == 12 and not any("снова вклю
 # отмена вопроса = ничего не установлено
 answers.clear()
 m.ask_question = lambda parent, title, text, **kw: (answers.append(text) or False)
-ctl4 = CtlStub({"check_updates_on_start": True, "update_check_interval_h": 24})
+ctl4 = CtlStub({"update_check_interval_h": 24})
 ctl4._start_engine_install = make_installer_stub(ctl4)
 ctl4._engine_ver = "0.7.1"
 ctl4.update_action = CtlStub._Act()

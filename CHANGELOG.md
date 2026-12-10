@@ -58,6 +58,20 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   on it did nothing; the enabled/disabled state now only toggles the `ItemIsEnabled` flag.
 
 ### Changed
+- **Settings rows are shorter and clearer.** The update-check row is now «Update check:» and the
+  interval combo is its **single** parameter: the redundant «Check for engine updates on startup»
+  checkbox was removed — any interval keeps both the ~4 s startup check and the periodic one, and
+  «Never» disables all of them. The tray-click rows are now «Left mouse button click:» /
+  «Middle mouse button click:» (the label names the mouse button, not the tray icon), and
+  «Keep old versions:» got a grammatical Russian rendering («Предыдущие версии:» — the old
+  «Хранить предыдущих версий:» was ungrammatical; the English key is unchanged).
+- **The sudo-password status is a short state now** — «Saved» / «Entered» / «Not saved» instead of
+  full sentences, and a stored hash takes priority over a session-typed one: «Задать…» stores the
+  password immediately, so the status right after it says «Saved» (was «Entered for this session»).
+- **The translation-source option is «Model translation»** (was «Loaded engine model») — the name
+  says what the option does (translate through the loaded engine model), not when it is available.
+
+### Changed
 - **The engine config editor remembers its window size** — like the models, log, monitor and
   engine-version windows, the size you resize it to is stored in the config (`window_sizes`) and
   restored on the next open; the default is 860×620.

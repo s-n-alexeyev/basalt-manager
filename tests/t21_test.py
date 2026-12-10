@@ -87,7 +87,7 @@ check(bool(CYR.search(label_for("Systemd service name:") or "")), "после с
 
 # 3b) В ТОМ ЖЕ окне после живого переключения ВСЕ тексты русские (не только подписи/заголовок).
 ru_texts = [
-    dlg.autostart_cb.text(), dlg.menu_icons_cb.text(), dlg.check_update_start_cb.text(),
+    dlg.autostart_cb.text(), dlg.menu_icons_cb.text(),
     dlg.save_btn.text(), dlg.cancel_btn.text(), dlg.sudo_set_btn.text(), dlg.sudo_reset_btn.text(),
     dlg.sudo_status_lbl.text(), dlg.keep_prev_combo.toolTip(),
     *[dlg.launch_mode_combo.itemText(i) for i in range(dlg.launch_mode_combo.count())],
@@ -113,6 +113,27 @@ texts_en = (
 check(texts_en, "обратная смена на en — все тексты английские")
 check(dlg.update_interval_combo.currentData() == 6, "пересборка комбо сохранила выбранный пункт")
 check(len(stub.calls) - before_calls == 1, "нет ложных срабатываний смены языка (рекурсии нет)")
+
+# 3c2) Статус sudo-пароля — три коротких состояния, приоритет у сохранённого.
+class _SudoStub21:
+    def __init__(self, stored, password):
+        self._stored = stored
+        self.password = password
+
+    def sudo_password_stored(self):
+        return self._stored
+
+    def set_app_language(self, code, persist=True):
+        pass
+
+
+_prev_ctrl21 = dlg.controller
+for _stored21, _pw21, _key21 in [(True, "", "Saved"), (False, "x", "Entered"), (False, "", "Not saved")]:
+    dlg.controller = _SudoStub21(_stored21, _pw21)
+    dlg._refresh_sudo_status()
+    check(dlg.sudo_status_lbl.text() == m.tr(_key21), f"статус sudo: {_key21}")
+dlg.controller = _prev_ctrl21
+dlg._refresh_sudo_status()
 
 # 3d) Диалог, собранный под русским языком, сразу полностью русский (без retranslate()).
 m.set_language("ru", {"locales_dir": PROJ})
