@@ -318,7 +318,7 @@
     "Basalt Manager Setup": "الإعداد الأساسي لتطبيق basalt-manager",
     "Choose where the engine, its config file and the models live — nothing will be downloaded until you confirm.": "اختر أين يوجد المحرك وملف التكوين والنماذج — لن يُنزل شيء حتى تؤكد.",
     "Engine installation directory:": "دليل تثبيت المحرك:",
-    "Already installed — skip download": "مثبّت بالفعل — تخطي التنزيل",
+    "Basalt already installed — don't download": "Basalt مثبّت بالفعل — لا تنزّل",
     "Install the engine": "تثبيت المحرك",
     "Save settings": "حفظ الإعدادات",
     "Engine files: {dir} — already installed, nothing will be downloaded": "ملفات المحرك: {dir} — مثبَّتة بالفعل، لن يُنزَّل شيء",

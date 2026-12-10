@@ -318,7 +318,7 @@
     "Basalt Manager Setup": "basalt-manager негізгі баптауы",
     "Choose where the engine, its config file and the models live — nothing will be downloaded until you confirm.": "Қозғалтқыш, оның конфигурация файлы және модельдер қайда орналасатынын таңдаңыз — растағанға дейін ештеңе жүктелмейді.",
     "Engine installation directory:": "Қозғалтқыш орнату каталогі:",
-    "Already installed — skip download": "Жүктелген — жүктеуді өткізу",
+    "Basalt already installed — don't download": "Basalt жүктелген — жүктемеу",
     "Install the engine": "Қозғалтқышты орнату",
     "Save settings": "Баптауларды сақтау",
     "Engine files: {dir} — already installed, nothing will be downloaded": "Қозғалтқыш файлдары: {dir} — бұрыннан орнатылған, ештеңе жүктелмейді",

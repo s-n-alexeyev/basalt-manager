@@ -9849,7 +9849,7 @@ class SetupWizardDialog(QDialog):
         add_tuning_row("RAM reserve (MiB):", self.tuning_ram_spin,
                        "System memory reserved for the engine; suggested as ~1% of the total memory (1-4 GiB).")
 
-        self.skip_cb = QCheckBox(tr("Already installed — skip download"), self)
+        self.skip_cb = QCheckBox(tr("Basalt already installed — don't download"), self)
         self.skip_cb.setEnabled(bool(self._detected.get("engine_found")))
         self.skip_cb.setChecked(bool(self._detected.get("engine_found")))
 
