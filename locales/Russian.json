@@ -277,7 +277,7 @@
     "About {app}": "О приложении {app}",
     "Version {version}": "Версия {version}",
     "System tray controller and model manager for the <b>basalt</b> engine.": "Утилита системного трея и менеджер моделей для движка <b>basalt</b>.",
-    "Licensed under <a href=\"{license_url}\">{license_name}</a>. <br>Source code: <a href=\"{repo_url}\">{repo_url}</a>.": "Лицензия <a href=\"{license_url}\">{license_name}</a>. <br>Исходный код: <a href=\"{repo_url}\">{repo_url}</a>.",
+    "Licensed under <a href=\"{license_url}\">{license_name}</a>. <br>Source code: <a href=\"{repo_url}\">{repo_url}</a>.": "Лицензия: <a href=\"{license_url}\">{license_name}</a>. <br>Исходный код: <a href=\"{repo_url}\">{repo_url}</a>.",
     "Author: {author} (<a href=\"mailto:{email}\">{email}</a>) · <a href=\"{docs_url}\">Documentation</a>": "Автор: {author} (<a href=\"mailto:{email}\">{email}</a>) · <a href=\"{docs_url}\">Документация</a>",
     "Built into the executable": "Вшито в исполняемый файл",
     "Automatic engine update checks were disabled after downgrading. Turn them back on in Settings when needed.": "После понижения версии автоматические проверки обновлений движка были отключены. При необходимости снова включите их в Настройках.",

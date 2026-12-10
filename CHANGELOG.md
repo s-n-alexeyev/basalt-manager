@@ -87,6 +87,8 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   window-manager stretch (KDE Wayland) or maximize back. While the wizard is open, no other window
   can be opened: tray left/middle clicks are ignored and the menu entries that open windows are
   disabled (Quit stays available).
+- **The About dialog's license line now carries a colon** («Лицензия: …» in Russian and the same
+  for Ukrainian/Belarusian/Polish) — punctuation aligned with the «Source code:»/«Author:» lines.
 - **New glyphs for the engine and the setup wizard** — the «Engine» tray-menu item now carries a
   lightning bolt (inference) instead of the terminal prompt, and the wizard button in Settings
   shows a magic wand with a spark instead of the theme icon / 🧙; both are monochrome menu-style

@@ -277,7 +277,7 @@
     "About {app}": "Про програму {app}",
     "Version {version}": "Версія {version}",
     "System tray controller and model manager for the <b>basalt</b> engine.": "Утиліта системного трею та менеджер моделей для рушія <b>basalt</b>.",
-    "Licensed under <a href=\"{license_url}\">{license_name}</a>. <br>Source code: <a href=\"{repo_url}\">{repo_url}</a>.": "Ліцензія <a href=\"{license_url}\">{license_name}</a>. <br>Вихідний код: <a href=\"{repo_url}\">{repo_url}</a>.",
+    "Licensed under <a href=\"{license_url}\">{license_name}</a>. <br>Source code: <a href=\"{repo_url}\">{repo_url}</a>.": "Ліцензія: <a href=\"{license_url}\">{license_name}</a>. <br>Вихідний код: <a href=\"{repo_url}\">{repo_url}</a>.",
     "Author: {author} (<a href=\"mailto:{email}\">{email}</a>) · <a href=\"{docs_url}\">Documentation</a>": "Автор: {author} (<a href=\"mailto:{email}\">{email}</a>) · <a href=\"{docs_url}\">Документація</a>",
     "Built into the executable": "Вбудовано у виконуваний файл",
     "Automatic engine update checks were disabled after downgrading. Turn them back on in Settings when needed.": "Після пониження автоматичну перевірку оновлень рушія вимкнено. Увімкніть її знову в Налаштуваннях за потреби.",
