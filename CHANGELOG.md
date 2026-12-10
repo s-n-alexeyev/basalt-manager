@@ -7,6 +7,14 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [Unreleased]
 
 ### Added
+- **The models window opens from a cache** — the controller keeps the last successful scan
+  (models dir + owner + a fingerprint of the models files). Reopening the window with nothing
+  changed shows the data instantly, without the loading overlay or a Hugging Face fetch; any
+  change (new/removed/updated model files, a different models dir or owner) triggers a full
+  reload, and every explicit refresh/download/delete/settings action rewrites the cache.
+- **The translation-source combo has a new option: MyMemory** — a second free, key-less
+  translation provider (after Google Translate), with the same per-source caching and silent
+  failures; the combo is now Google Translate / MyMemory / Model translation / Don't translate.
 - **The translation-source combo has a third option: «Don't translate»** — the hover bubble then
   shows the original English description with no request at all (no Google/model call, no cache).
 - **The tray icon now animates while a model is loaded into or unloaded from the engine** — the

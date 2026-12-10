@@ -33,6 +33,7 @@ mdir.mkdir()
 (mdir / ".Old.basalt.part").write_bytes(b"x" * 100)  # осевшая часть у установленной модели
 
 scan_calls = []
+partial_opens = []
 
 
 def fake_scan(md, owner=None):
@@ -100,6 +101,8 @@ class Ctrl:
         pass
 
     start_model_download = C.start_model_download
+    open_models_manager_window = C.open_models_manager_window
+    _on_models_data_ready = C._on_models_data_ready
     _check_disk_space = C._check_disk_space
     LOW_SPACE_FRACTION = 0.10
     _start_transfer = C._start_transfer
@@ -129,6 +132,7 @@ class Ctrl:
         self2._active = False
         self2.started = 0
         self2.stopped = 0
+        self2._models_cache = None
 
     def notify(self2, *a, **k):
         notices.append(str(a[1]) if len(a) > 1 else '')
@@ -158,6 +162,12 @@ class Ctrl:
     def detach_models_dialog(self2, d):
         if self2.models_window is d:
             self2.models_window = None
+
+    def _current_tray_icon(self2):
+        return QIcon()
+
+    def _handle_partial_downloads_on_open(self2, *a, **k):
+        partial_opens.append(1)
 
 
 def pump(seconds=0.3):
@@ -191,6 +201,41 @@ loop = QEventLoop()
 dlg.data_ready.connect(lambda p: loop.quit())
 QTimer.singleShot(8000, loop.quit)
 loop.exec()
+
+
+# ---------- кэш окна моделей: повторное открытие без изменений не перезагружает ----------
+ctrl.cfg["models_dir"] = str(mdir)
+check('первое открытие записало кэш', ctrl._models_cache is not None
+      and ctrl._models_cache["models_dir"] == str(mdir)
+      and ctrl._models_cache["fingerprint"] is not None)
+scan_calls.clear()
+partial_opens.clear()
+dlg.hide()
+ctrl._partial_prompted_for = None
+ctrl.open_models_manager_window(None, 'jesdga')
+pump(0.2)
+check('повторное открытие из кэша: без воркера и оверлея, данные и data_ready на месте',
+      ctrl.models_window is not None
+      and ctrl.models_window._load_thread is None
+      and not ctrl.models_window.busy_overlay.isVisible()
+      and ctrl.models_window._local_raw == dlg._local_raw
+      and scan_calls == []
+      and partial_opens == [1])
+_fp16 = ctrl._models_cache["fingerprint"]
+scan_calls.clear()
+(mdir / "CacheTest.basalt").write_bytes(b"c" * 10)
+ctrl.models_window.hide()
+ctrl.open_models_manager_window(None, 'jesdga')
+check('файл изменился — повторное открытие запускает воркер',
+      ctrl.models_window._load_thread is not None)
+check('полная перезагрузка переписала кэш новым fingerprint',
+      wait_load(ctrl.models_window)
+      and ctrl._models_cache["fingerprint"] != _fp16
+      and scan_calls != [])
+(mdir / "CacheTest.basalt").unlink()
+ctrl.cfg.pop("models_dir")
+ctrl.models_window = dlg
+dlg.show()
 
 
 # ---------- проверка свободного места перед закачкой ----------
