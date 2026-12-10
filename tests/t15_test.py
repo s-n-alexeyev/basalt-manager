@@ -957,7 +957,7 @@ basalt --version
         pump(0.1)
         check('курсор — ожидание, пока перевод запрашивается',
               QApplication.overrideCursor() is not None
-              and QApplication.overrideCursor().shape() == Qt.CursorShape.WaitCursor)
+              and QApplication.overrideCursor().shape() == Qt.CursorShape.BusyCursor)
         _defer15[0](True, "[m:ru] KV storage")
         pump(0.1)
         check('курсор — восстановлен после прихода перевода',
