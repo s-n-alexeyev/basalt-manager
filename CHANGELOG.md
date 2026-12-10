@@ -47,6 +47,11 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   description bubble, and boolean values (`resident-experts: true`) and the `server.port` key work
   too. The translation-source combo moved from the keys panel to the dialog's bottom row.
 
+### Added
+- **The config-editor hover bubble shows the hovered value as-is** — the first line of the bubble
+  is the value under the cursor (`fp8`, `262144`, `true`, …), untranslated, above the translated
+  key description and the model facts; hovering a key name or a launch-key item is unchanged.
+
 ### Fixed
 - **Switching the translation source now actually changes the translation** — the hover bubble's
   cache was shared between Google Translate and the engine model, so after switching the combo the
