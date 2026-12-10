@@ -1117,25 +1117,52 @@ basalt --version
         m._PACK_FACTS_CACHE.clear()
         m.set_language('ru', {'locales_dir': str(ROOT / 'locales')})
 
-    # ---------- размер окна редактора конфига ----------
-    _wsizes15: list = []
-    _orig_sws15 = m._save_window_size
-    m._save_window_size = lambda cfg, key, w, h: _wsizes15.append((key, w, h))
+    # ---------- размер и положение окна редактора конфига ----------
+    _wgeo15: list = []
+    _orig_swg15 = m._save_window_geometry
+    m._save_window_geometry = lambda cfg, key, w, h, x=None, y=None: _wgeo15.append((key, w, h, x, y))
     try:
+        _ctrl15 = m.EngineConfigDialog(_eng15, "{}", t, QIcon(), None, None)
         dlg_sz15 = m.EngineConfigDialog(
             _eng15, "{}", t, QIcon(), None, None, cfg={"window_sizes": {"engine_config": [1000, 700]}})
         check('сохранённый размер окна редактора применяется',
               (dlg_sz15.width(), dlg_sz15.height()) == m._clamp_size_to_screen(1000, 700))
+        check('старая запись [w, h] без позиции окно не двигает',
+              (dlg_sz15.x(), dlg_sz15.y()) == (_ctrl15.x(), _ctrl15.y())
+              and m._get_saved_window_pos({"window_sizes": {"engine_config": [1000, 700]}}, "engine_config") is None)
         dlg_sz15.resize(900, 640)
         dlg_sz15.close()
-        check('закрытие окна редактора сохраняет его размер в window_sizes',
-              _wsizes15 == [("engine_config", 900, 640)])
-        _wsizes15.clear()
+        check('закрытие окна редактора (крестик) сохраняет размер без позиции',
+              _wgeo15 == [("engine_config", 900, 640, None, None)])
+        _wgeo15.clear()
+        _ctrl15.close()
+        dlg_sz15c = m.EngineConfigDialog(
+            _eng15, "{}", t, QIcon(), None, None,
+            cfg={"window_sizes": {"engine_config": [1000, 700, 120, 80]}})
+        check('сохранённое положение применяется при переоткрытии',
+              (dlg_sz15c.x(), dlg_sz15c.y()) == (120, 80))
+        dlg_sz15c.show()
+        dlg_sz15c.resize(900, 640)
+        dlg_sz15c.move(150, 90)
+        dlg_sz15c.accept()
+        pump(0.1)
+        check('закрытие через accept (Save) сохраняет размер и положение',
+              _wgeo15 == [("engine_config", 900, 640, 150, 90)])
+        _wgeo15.clear()
+        dlg_sz15d = m.EngineConfigDialog(
+            _eng15, "{}", t, QIcon(), None, None,
+            cfg={"window_sizes": {"engine_config": [1000, 700, 10 ** 7, 10 ** 7]}})
+        check('позиция вне экрана игнорируется',
+              (dlg_sz15d.x(), dlg_sz15d.y()) == (_ctrl15.x(), _ctrl15.y())
+              and m._pos_on_any_screen(150, 90, 300, 200)
+              and not m._pos_on_any_screen(10 ** 7, 10 ** 7, 900, 640))
+        _wgeo15.clear()
         dlg_sz15b = m.EngineConfigDialog(_eng15, "{}", t, QIcon(), None, None)
         dlg_sz15b.close()
-        check('диалог без cfg размер не сохраняет', not _wsizes15)
+        check('диалог без cfg размер не сохраняет', not _wgeo15)
+        dlg_sz15d.close()
     finally:
-        m._save_window_size = _orig_sws15
+        m._save_window_geometry = _orig_swg15
 
     dlg_cfg.editor.setPlainText('{"k": 1, "b": true}')
     pump(0.5)
