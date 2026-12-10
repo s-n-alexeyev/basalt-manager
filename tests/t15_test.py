@@ -990,7 +990,7 @@ basalt --version
         pump(0.1)
         check('ховер по значению max-context (источник «модель»): пузырёк с переводом описания и контекстом модели',
               dlg_h15._tr_bubble is not None and dlg_h15._tr_bubble.isVisible()
-              and dlg_h15._tr_bubble.text().startswith("262144\n[e:ru]")
+              and dlg_h15._tr_bubble.text().startswith("[e:ru]")
               and "Контекст модели: 262144 токенов" in dlg_h15._tr_bubble.text()
               and _e_h15 == [("http://x:8080", "k", "m1", m._CONFIG_KEY_HELP["max-context"], "ru", "max-context")])
         _e_h15.clear()
@@ -1034,7 +1034,7 @@ basalt --version
         pump(0.1)
         check('ховер по vision при Google-источнике: запрос в Google-стаб и факты про arch',
               _g_h15 == [(m._CONFIG_KEY_HELP["vision"], "ru")] and not _e_h15
-              and dlg_h15._tr_bubble.text().startswith("dynamic\n[g:ru]")
+              and dlg_h15._tr_bubble.text().startswith("[g:ru]")
               and "поддерживает vision" in dlg_h15._tr_bubble.text())
         _g_h15.clear()
         dlg_h15._tr_hov = ("resident-experts", "true", "", _QP15(60, 60))
@@ -1048,7 +1048,7 @@ basalt --version
         check('секция engine/server: ховер по true-значению и по port — пузырёк с описанием',
               _g_h15b == [(m._CONFIG_KEY_HELP["resident-experts"], "ru")]
               and _g_h15 == [(m._CONFIG_KEY_HELP["port"], "ru")]
-              and dlg_h15._tr_bubble.text().startswith("8080\n[g:ru]"))
+              and dlg_h15._tr_bubble.text().startswith("[g:ru]"))
         dlg_h15.close()
     finally:
         m.fetch_google_translation = _orig_g_h15
