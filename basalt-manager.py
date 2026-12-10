@@ -12050,6 +12050,13 @@ class ServiceTrayController:
         dlg.raise_()
         dlg.activateWindow()
 
+        def _harden_size():
+            if dlg.windowState() & Qt.WindowState.WindowMaximized:
+                dlg.setWindowState(Qt.WindowState.WindowNoState)
+            dlg.setFixedSize(520, dlg.sizeHint().height())
+
+        QTimer.singleShot(0, _harden_size)
+
     def _apply_settings_changes(self) -> None:
         """Настройки сохранены — применяем сразу, без перезапуска приложения: заготовка конфига
         движка (если файл удалили), URL/API-ключ пересчитываются из нового basalt_config/команды,

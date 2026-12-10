@@ -318,6 +318,8 @@ co.open_settings()
 _w21 = co.settings_window
 check(_w21 is not None and _w21.isVisible() and QApplication.activeModalWidget() is None,
       'настройки немодальны: окно видно, модальных виджетов нет')
+check(_w21.width() == 520 and _w21.minimumSize() == _w21.maximumSize(),
+      'настройки: ширина фиксирована 520, окно неизменяемое')
 co.open_settings()
 check(co.settings_window is _w21, 'повторное открытие поднимает то же окно, а не новое')
 _w21.accept()
