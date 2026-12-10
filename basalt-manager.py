@@ -3570,7 +3570,6 @@ class EngineConfigDialog(Retranslatable, QDialog):
         )
         self.translate_combo.currentIndexChanged.connect(self._on_translate_source_changed)
         saved_source = str((self.cfg or {}).get("key_translate_source") or "google")
-        self._tr_last_source = saved_source if saved_source != "none" else None
         saved_idx = self.translate_combo.findData(saved_source)
         if saved_idx > 0:
             self.translate_combo.blockSignals(True)
@@ -3778,8 +3777,6 @@ class EngineConfigDialog(Retranslatable, QDialog):
     def _on_translate_source_changed(self, _idx: int = 0):
         self._tr_source_epoch += 1
         self._tr_hide_now()
-        if self._tr_source() != "none":
-            self._tr_last_source = self._tr_source()
         if self.cfg is None:
             return
         self.cfg["key_translate_source"] = self._tr_source()
@@ -3814,7 +3811,8 @@ class EngineConfigDialog(Retranslatable, QDialog):
             if self._tr_item is not None:
                 self._tr_hide_now()
                 return
-            source = self._tr_last_source or "google"
+            self._show_tr_bubble(text)
+            return
         if source == "model" and (not self._loaded_model_ids or not self.monitor_url):
             source = "google"
         cached = _TRANSLATE_CACHE.get((text, lang, source))

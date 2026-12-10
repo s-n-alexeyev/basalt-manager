@@ -68,9 +68,9 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   too. The translation-source combo moved from the keys panel to the dialog's bottom row.
 
 ### Fixed
-- **«Don't translate» now only affects the launch-keys panel** — the config editor keeps
-  translating there with the last chosen source (Google as fallback); the option no longer
-  replaces the description with the original English text in the editor bubble.
+- **«Don't translate» now only affects the launch-keys panel** — hovering a key description
+  shows nothing there; the config editor keeps its bubble with the original description and
+  the model facts (no translation request at all).
 - **The config editor is non-modal** — other windows stay operable while it is open, reopening
   raises the existing window, and the post-close cleanup (controller reference, model-list
   reload on changes) runs on every close path.
