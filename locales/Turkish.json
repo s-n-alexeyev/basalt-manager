@@ -402,6 +402,23 @@
     "Not saved": "Kaydedilmedi",
     "Basalt update:": "basalt güncellemesi:",
     "Left mouse button click:": "Sol fare tıklama:",
-    "Middle mouse button click:": "Orta fare tıklama:"
+    "Middle mouse button click:": "Orta fare tıklama:",
+    "Engine parameters (global for all models)": "Motor parametreleri (tüm modeller için genel)",
+    "Suggested from this computer's hardware — adjust if needed.": "Bu bilgisayarın donanımına göre önerildi — gerekirse ayarlayın.",
+    "Keep experts in RAM": "Uzmanları RAM'de tut",
+    "MoE experts stay resident in system RAM instead of being read from disk on every request.": "MoE uzmanları her istekte diskten okunmak yerine sistem RAM'inde kalır.",
+    "Expert budget (GiB):": "Uzman bütçesi (GiB):",
+    "How much system RAM the engine may keep for experts (8 GiB by default).": "Motorun uzmanlar için tutabileceği sistem RAM'i (varsayılan 8 GiB).",
+    "Prompt cache (prompts):": "İstem önbelleği (adet):",
+    "How many recent prompts the engine keeps cached for prefix reuse.": "Motorun önek yeniden kullanımı için önbellekte tuttuğu son istem sayısı.",
+    "VRAM reserve (MiB):": "VRAM ayrılığı (MiB):",
+    "Video memory reserved for the engine; suggested as 5% of the total VRAM.": "Motor için ayrılan video belleği; toplam VRAM'in %5'i önerilir.",
+    "RAM reserve (MiB):": "RAM ayrılığı (MiB):",
+    "System memory reserved for the engine (1 GiB by default).": "Motor için ayrılan sistem belleği (varsayılan 1 GiB).",
+    "Apply engine parameters to the existing config file": "Motor parametrelerini mevcut yapılandırma dosyasına uygula",
+    "Engine config: {path} — already exists; engine parameters will be merged into it": "Motor yapılandırması: {path} — zaten mevcut; motor parametreleri buna eklenecek",
+    "The engine parameters could not be written to the config: {err}": "Motor parametreleri yapılandırmaya yazılamadı: {err}",
+    "Engine setup wizard…": "Motor kurulum sihirbazı…",
+    "Re-run the setup wizard: engine directory, launch mode, config file, models directory and global engine parameters.": "Kurulum sihirbazını yeniden çalıştır: motor dizini, başlatma modu, yapılandırma dosyası, model dizini ve genel motor parametreleri."
   }
 }

@@ -402,6 +402,23 @@
     "Not saved": "Nie zapisano",
     "Basalt update:": "Aktualizacja basalt:",
     "Left mouse button click:": "Kliknięcie lewym przyciskiem:",
-    "Middle mouse button click:": "Kliknięcie środkowym przyciskiem:"
+    "Middle mouse button click:": "Kliknięcie środkowym przyciskiem:",
+    "Engine parameters (global for all models)": "Parametry silnika (globalne dla wszystkich modeli)",
+    "Suggested from this computer's hardware — adjust if needed.": "Zaproponowano na podstawie sprzętu tego komputera — w razie potrzeby dostosuj.",
+    "Keep experts in RAM": "Utrzymywać ekspertów w RAM",
+    "MoE experts stay resident in system RAM instead of being read from disk on every request.": "Eksperci MoE pozostają w pamięci systemowej zamiast być odczytywani z dysku przy każdym żądaniu.",
+    "Expert budget (GiB):": "Budżet ekspertów (GiB):",
+    "How much system RAM the engine may keep for experts (8 GiB by default).": "Ile pamięci systemowej silnik może utrzymywać dla ekspertów (domyślnie 8 GiB).",
+    "Prompt cache (prompts):": "Pamięć podręczna promptów (szt.):",
+    "How many recent prompts the engine keeps cached for prefix reuse.": "Ile ostatnich promptów silnik przechowuje w pamięci podręcznej do ponownego użycia prefiksów.",
+    "VRAM reserve (MiB):": "Rezerwa VRAM (MiB):",
+    "Video memory reserved for the engine; suggested as 5% of the total VRAM.": "Pamięć wideo zarezerwowana dla silnika; proponowane 5% łącznej pamięci VRAM.",
+    "RAM reserve (MiB):": "Rezerwa RAM (MiB):",
+    "System memory reserved for the engine (1 GiB by default).": "Pamięć systemowa zarezerwowana dla silnika (domyślnie 1 GiB).",
+    "Apply engine parameters to the existing config file": "Zastosuj parametry silnika do istniejącego pliku konfiguracyjnego",
+    "Engine config: {path} — already exists; engine parameters will be merged into it": "Konfiguracja silnika: {path} — już istnieje; parametry silnika zostaną dołączone do niej",
+    "The engine parameters could not be written to the config: {err}": "Nie udało się zapisać parametrów silnika w konfiguracji: {err}",
+    "Engine setup wizard…": "Kreator konfiguracji silnika…",
+    "Re-run the setup wizard: engine directory, launch mode, config file, models directory and global engine parameters.": "Ponowne uruchomienie kreatora konfiguracji: katalog silnika, tryb uruchamiania, plik konfiguracyjny, katalog modeli i globalne parametry silnika."
   }
 }

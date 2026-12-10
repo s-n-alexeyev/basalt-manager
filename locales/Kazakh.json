@@ -402,6 +402,23 @@
     "Not saved": "Сақталмады",
     "Basalt update:": "basalt жаңартуы:",
     "Left mouse button click:": "Тінтіректің сол басқышы:",
-    "Middle mouse button click:": "Тінтіректің орта басқышы:"
+    "Middle mouse button click:": "Тінтіректің орта басқышы:",
+    "Engine parameters (global for all models)": "Қозғалтқыш параметрлері (барлық модельдер үшін жалпы)",
+    "Suggested from this computer's hardware — adjust if needed.": "Осы компьютердің қуаты бойынша ұсынылды — қажет болса, өзгертіңіз.",
+    "Keep experts in RAM": "Сарапшыларды ОЖП-да ұстау",
+    "MoE experts stay resident in system RAM instead of being read from disk on every request.": "MoE сарапшылары әр сұраныста дискен оқылмастан, жүйелік ОЖП-да тұрады.",
+    "Expert budget (GiB):": "Сарапшылар бюджеті (GiB):",
+    "How much system RAM the engine may keep for experts (8 GiB by default).": "Қозғалтқыш сарапшылар үшін қанша жүйелік ОЖП ұстай алады (әдепкіде 8 GiB).",
+    "Prompt cache (prompts):": "Промпт кэші (дана):",
+    "How many recent prompts the engine keeps cached for prefix reuse.": "Қозғалтқыш префикстерді қайта пайдалану үшін соңғы канша промптті кэште ұстайды.",
+    "VRAM reserve (MiB):": "VRAM резерві (MiB):",
+    "Video memory reserved for the engine; suggested as 5% of the total VRAM.": "Қозғалтқышқа резервтелген бейне жады; жалпы VRAM көлемінің 5%-ы ұсынылады.",
+    "RAM reserve (MiB):": "ОЖП резерві (MiB):",
+    "System memory reserved for the engine (1 GiB by default).": "Қозғалтқышқа резервтелген жүйелік жады (әдепкіде 1 GiB).",
+    "Apply engine parameters to the existing config file": "Қозғалтқыш параметрлерін қолданып тұрған конфиг файлына қолдану",
+    "Engine config: {path} — already exists; engine parameters will be merged into it": "Қозғалтқыш конфигі: {path} — бар; қозғалтқыш параметрлері оған жазылады",
+    "The engine parameters could not be written to the config: {err}": "Қозғалтқыш параметрлерін конфигке жазу мүмкін болмады: {err}",
+    "Engine setup wizard…": "Қозғалтқышты баптау шебері…",
+    "Re-run the setup wizard: engine directory, launch mode, config file, models directory and global engine parameters.": "Баптау шеберін қайта іске қосу: қозғалтқыш каталогы, іске қосу режимі, конфиг файлы, модельдер каталогы және жалпы қозғалтқыш параметрлері."
   }
 }

@@ -402,6 +402,23 @@
     "Not saved": "저장되지 않음",
     "Basalt update:": "basalt 업데이트:",
     "Left mouse button click:": "마우스 왼쪽 버튼 클릭:",
-    "Middle mouse button click:": "마우스 가운데 버튼 클릭:"
+    "Middle mouse button click:": "마우스 가운데 버튼 클릭:",
+    "Engine parameters (global for all models)": "엔진 매개변수 (모든 모델에 전역 적용)",
+    "Suggested from this computer's hardware — adjust if needed.": "이 컴퓨터의 하드웨어를 바탕으로 제안됨 — 필요하면 조정하세요.",
+    "Keep experts in RAM": "전문가를 메모리에 유지",
+    "MoE experts stay resident in system RAM instead of being read from disk on every request.": "MoE 전문가는 모든 요청마다 디스크에서 읽는 대신 시스템 메모리에 상주합니다.",
+    "Expert budget (GiB):": "전문가 예산 (GiB):",
+    "How much system RAM the engine may keep for experts (8 GiB by default).": "엔진이 전문가용으로 유지할 수 있는 시스템 메모리 (기본값 8 GiB).",
+    "Prompt cache (prompts):": "프롬프트 캐시 (개):",
+    "How many recent prompts the engine keeps cached for prefix reuse.": "엔진이 접두사 재사용을 위해 캐시하는 최근 프롬프트 수.",
+    "VRAM reserve (MiB):": "VRAM 예약 (MiB):",
+    "Video memory reserved for the engine; suggested as 5% of the total VRAM.": "엔진용으로 예약되는 비디오 메모리. 전체 VRAM의 5%를 권장합니다.",
+    "RAM reserve (MiB):": "메모리 예약 (MiB):",
+    "System memory reserved for the engine (1 GiB by default).": "엔진용으로 예약되는 시스템 메모리 (기본값 1 GiB).",
+    "Apply engine parameters to the existing config file": "기존 설정 파일에 엔진 매개변수 적용",
+    "Engine config: {path} — already exists; engine parameters will be merged into it": "엔진 설정: {path} — 이미 존재합니다. 엔진 매개변수가 병합되어 기록됩니다",
+    "The engine parameters could not be written to the config: {err}": "엔진 매개변수를 설정에 기록할 수 없습니다: {err}",
+    "Engine setup wizard…": "엔진 설정 마법사…",
+    "Re-run the setup wizard: engine directory, launch mode, config file, models directory and global engine parameters.": "설정 마법사 다시 실행: 엔진 디렉터리, 시작 모드, 설정 파일, 모델 디렉터리 및 전역 엔진 매개변수."
   }
 }

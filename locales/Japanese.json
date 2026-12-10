@@ -402,6 +402,23 @@
     "Not saved": "未保存",
     "Basalt update:": "basalt の更新：",
     "Left mouse button click:": "マウスの左ボタンクリック:",
-    "Middle mouse button click:": "マウスの中央ボタンクリック:"
+    "Middle mouse button click:": "マウスの中央ボタンクリック:",
+    "Engine parameters (global for all models)": "エンジンパラメータ（全モデル共通）",
+    "Suggested from this computer's hardware — adjust if needed.": "このパソコンのハードウェアに基づいて提案されています — 必要に応じて調整してください。",
+    "Keep experts in RAM": "エキスパートをメモリに保持する",
+    "MoE experts stay resident in system RAM instead of being read from disk on every request.": "MoE のエキスパートをディスクから読み出さず、システムメモリに常駐させます。",
+    "Expert budget (GiB):": "エキスパートバジェット（GiB）：",
+    "How much system RAM the engine may keep for experts (8 GiB by default).": "エンジンがエキスパート用に保持できるシステムメモリ（デフォルト 8 GiB）。",
+    "Prompt cache (prompts):": "プロンプトキャッシュ（件）：",
+    "How many recent prompts the engine keeps cached for prefix reuse.": "プリフィックス再利用のためにエンジンがキャッシュする直近のプロンプト数。",
+    "VRAM reserve (MiB):": "VRAM 予約（MiB）：",
+    "Video memory reserved for the engine; suggested as 5% of the total VRAM.": "エンジン用に予約するビデオメモリ。VRAM 合計の 5% を推奨します。",
+    "RAM reserve (MiB):": "メモリ予約（MiB）：",
+    "System memory reserved for the engine (1 GiB by default).": "エンジン用に予約するシステムメモリ（デフォルト 1 GiB）。",
+    "Apply engine parameters to the existing config file": "エンジンパラメータを既存の構成ファイルに適用する",
+    "Engine config: {path} — already exists; engine parameters will be merged into it": "エンジン構成：{path} — 既存です。エンジンパラメータをマージして書き込みます",
+    "The engine parameters could not be written to the config: {err}": "エンジンパラメータを構成に書き込めません：{err}",
+    "Engine setup wizard…": "エンジンセットアップウィザード…",
+    "Re-run the setup wizard: engine directory, launch mode, config file, models directory and global engine parameters.": "セットアップウィザードを再実行します：エンジンディレクトリ、起動モード、構成ファイル、モデルディレクトリ、グローバルエンジンパラメータ。"
   }
 }

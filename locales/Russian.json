@@ -402,6 +402,23 @@
     "Not saved": "Не сохранён",
     "Basalt update:": "Обновление basalt:",
     "Left mouse button click:": "Щелчок левой кнопки мыши:",
-    "Middle mouse button click:": "Щелчок средней кнопки мыши:"
+    "Middle mouse button click:": "Щелчок средней кнопки мыши:",
+    "Engine parameters (global for all models)": "Параметры движка (глобально для всех моделей)",
+    "Suggested from this computer's hardware — adjust if needed.": "Предложено по железу этого компьютера — при необходимости измените.",
+    "Keep experts in RAM": "Держать экспертов в ОЗУ",
+    "MoE experts stay resident in system RAM instead of being read from disk on every request.": "Эксперты MoE остаются в системной ОЗУ, а не читаются с диска при каждом запросе.",
+    "Expert budget (GiB):": "Бюджет экспертов (GiB):",
+    "How much system RAM the engine may keep for experts (8 GiB by default).": "Сколько системной ОЗУ движок может держать для экспертов (по умолчанию 8 GiB).",
+    "Prompt cache (prompts):": "Кэш промптов (шт.):",
+    "How many recent prompts the engine keeps cached for prefix reuse.": "Сколько последних промптов движок держит в кэше для переиспользования префиксов.",
+    "VRAM reserve (MiB):": "Резерв VRAM (MiB):",
+    "Video memory reserved for the engine; suggested as 5% of the total VRAM.": "Видеопамять, зарезервированная под движок; предлагается 5% от общего объёма VRAM.",
+    "RAM reserve (MiB):": "Резерв ОЗУ (MiB):",
+    "System memory reserved for the engine (1 GiB by default).": "Системная память, зарезервированная под движок (по умолчанию 1 GiB).",
+    "Apply engine parameters to the existing config file": "Применить параметры движка к существующему файлу конфига",
+    "Engine config: {path} — already exists; engine parameters will be merged into it": "Конфиг движка: {path} — уже существует; параметры движка будут дописаны в него",
+    "The engine parameters could not be written to the config: {err}": "Не удалось записать параметры движка в конфиг: {err}",
+    "Engine setup wizard…": "Мастер настройки движка…",
+    "Re-run the setup wizard: engine directory, launch mode, config file, models directory and global engine parameters.": "Повторный запуск мастера настройки: каталог движка, режим запуска, файл конфига, каталог моделей и глобальные параметры движка."
   }
 }

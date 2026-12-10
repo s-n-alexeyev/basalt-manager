@@ -2470,6 +2470,17 @@ class EngineLocalVersionWorker(CancellableWorker):
         self.done.emit(ver or "")
 
 
+class HardwareWarmWorker(CancellableWorker):
+    done = pyqtSignal()
+
+    def run(self):
+        try:
+            warm_hardware()
+        except Exception:
+            pass
+        self.done.emit()
+
+
 ROW_COLOR_SCHEME: dict[str, tuple[str, str]] = {
     "up_to_date": ("#4ADE80", "#15803D"),
     "update_available": ("#F59E0B", "#B45309"),
@@ -7114,6 +7125,7 @@ class SettingsDialog(QDialog):
         self.cfg = cfg
         self.controller = controller
         self.t = t
+        self.open_wizard_after = False
         service = cfg.get("service", DEFAULT_SERVICE)
         self._service = service
         self._title_en = "Settings — {service}"
@@ -7268,6 +7280,13 @@ class SettingsDialog(QDialog):
         self._sync_launch_mode_fields()
 
         btns = QHBoxLayout()
+        self.wizard_btn = QPushButton(theme_icon(["preferences-system"], "🧙"), tr("Engine setup wizard…"), self)
+        self._tr_texts.append((self.wizard_btn, "Engine setup wizard…"))
+        self._wizard_tip_en = "Re-run the setup wizard: engine directory, launch mode, config file, models directory and global engine parameters."
+        self.wizard_btn.setToolTip(tr(self._wizard_tip_en))
+        self._tr_tooltips.append((self.wizard_btn, self._wizard_tip_en))
+        self.wizard_btn.clicked.connect(self._on_wizard_btn)
+        btns.addWidget(self.wizard_btn)
         btns.addStretch()
         self.save_btn = QPushButton(theme_icon(["document-save", "dialog-ok-apply"], "💾"), tr("Save"), self)
         self.save_btn.clicked.connect(self.accept)
@@ -7284,6 +7303,10 @@ class SettingsDialog(QDialog):
     def _sync_launch_mode_fields(self):
         is_cmd = self.launch_mode_combo.currentData() == "command"
         self.launch_cmd_edit.setEnabled(is_cmd)
+
+    def _on_wizard_btn(self):
+        self.open_wizard_after = True
+        self.accept()
 
     def _fill_launch_mode_combo(self, combo: QComboBox, current):
         for value, label in (
@@ -7709,9 +7732,31 @@ def _engine_tuning_block(hardware: dict | None, has_moe: bool) -> dict:
     return block
 
 
-def _engine_seed_config_text(port: int, hardware: dict | None = None, has_moe: bool = False) -> str:
+def suggest_engine_tuning(hardware: dict | None) -> dict:
+    vram_total_mib = sum(int(g.get("vram") or 0) for g in ((hardware or {}).get("gpus") or [])) // (1024 * 1024)
+    if vram_total_mib > 0:
+        vram_reserve = max(512, int(round(vram_total_mib * 0.05 / 100.0)) * 100)
+    else:
+        vram_reserve = 1024
+    return {
+        "resident-experts": True,
+        "resident-budget-gib": 8,
+        "prompt-cache": 4,
+        "vram-reserve-mib": vram_reserve,
+        "ram-reserve-mib": 1024,
+    }
+
+
+def _tuning_int(value, default: int) -> int:
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return default
+
+
+def _engine_seed_config_text(port: int, hardware: dict | None = None, has_moe: bool = False, tuning: dict | None = None) -> str:
     cfg: dict = {"version": 2, "server": {"port": int(port)}, "models": []}
-    block = _engine_tuning_block(hardware, has_moe)
+    block = tuning if isinstance(tuning, dict) and tuning else _engine_tuning_block(hardware, has_moe)
     if block:
         cfg["engine"] = block
     return json.dumps(cfg, indent=2) + "\n"
@@ -7744,6 +7789,7 @@ class EngineInstallWorker(CancellableWorker):
         restart_backend: bool = True,
         config_path: Path | None = None,
         models_dir: Path | None = None,
+        tuning: dict | None = None,
     ):
         super().__init__()
         self.download_url = download_url
@@ -7758,6 +7804,7 @@ class EngineInstallWorker(CancellableWorker):
         self.restart_backend = restart_backend
         self.config_path = Path(config_path) if config_path is not None else _engine_config_path(self.target_dir)
         self.models_dir = Path(models_dir) if models_dir is not None else None
+        self.tuning = tuning if isinstance(tuning, dict) and tuning else None
 
     def run(self):
         tmp_archive = Path(f"/tmp/basalt-engine-{os.getuid()}.pkg")
@@ -7901,7 +7948,7 @@ class EngineInstallWorker(CancellableWorker):
             hardware = warm_hardware()
         except Exception:
             hardware = {}
-        text = _engine_seed_config_text(self.port, hardware, _has_moe_models(self.models_dir))
+        text = _engine_seed_config_text(self.port, hardware, _has_moe_models(self.models_dir), self.tuning)
         try:
             cfg_path.parent.mkdir(parents=True, exist_ok=True)
             cfg_path.write_text(text, encoding="utf-8")
@@ -9713,8 +9760,64 @@ class SetupWizardDialog(QDialog):
         self.move_cb.setVisible(False)
         add_row("", self.move_cb)
 
+        self.apply_tuning_cb = QCheckBox(tr("Apply engine parameters to the existing config file"), self)
+        self.apply_tuning_cb.setChecked(True)
+        self.apply_tuning_cb.setVisible(False)
+        add_row("", self.apply_tuning_cb)
+
         self.models_edit = QLineEdit(str(self._detected.get("models_dir") or DEFAULT_MODELS_DIR), self)
         add_row("Models directory:", browse_row(self.models_edit, self._browse_models))
+
+        tuning_base = self._cfg.get("engine_tuning")
+        if not isinstance(tuning_base, dict) or not tuning_base:
+            tuning_base = suggest_engine_tuning(get_hardware())
+        tuning_group = QGroupBox(tr("Engine parameters (global for all models)"), self)
+        tuning_form = QGridLayout(tuning_group)
+        tuning_form.setColumnStretch(1, 1)
+        tuning_intro = QLabel(tr("Suggested from this computer's hardware — adjust if needed."), tuning_group)
+        tuning_intro.setWordWrap(True)
+        tuning_form.addWidget(tuning_intro, 0, 0, 1, 2)
+        tuning_row = [1]
+
+        def add_tuning_row(en_label: str, field, tip_en: str):
+            r = tuning_row[0]
+            tuning_row[0] += 1
+            field.setToolTip(tr(tip_en))
+            if en_label:
+                lbl = QLabel(tr(en_label), tuning_group)
+                lbl.setToolTip(tr(tip_en))
+                tuning_form.addWidget(lbl, r, 0, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+                tuning_form.addWidget(field, r, 1)
+            else:
+                tuning_form.addWidget(field, r, 0, 1, 2)
+
+        self.tuning_experts_cb = QCheckBox(tr("Keep experts in RAM"), tuning_group)
+        self.tuning_experts_cb.setChecked(bool(tuning_base.get("resident-experts", True)))
+        add_tuning_row("", self.tuning_experts_cb,
+                       "MoE experts stay resident in system RAM instead of being read from disk on every request.")
+        self.tuning_budget_spin = QSpinBox(tuning_group)
+        self.tuning_budget_spin.setRange(0, 4096)
+        self.tuning_budget_spin.setValue(_tuning_int(tuning_base.get("resident-budget-gib"), 8))
+        self.tuning_budget_spin.setEnabled(self.tuning_experts_cb.isChecked())
+        self.tuning_experts_cb.toggled.connect(self.tuning_budget_spin.setEnabled)
+        add_tuning_row("Expert budget (GiB):", self.tuning_budget_spin,
+                       "How much system RAM the engine may keep for experts (8 GiB by default).")
+        self.tuning_cache_spin = QSpinBox(tuning_group)
+        self.tuning_cache_spin.setRange(0, 4096)
+        self.tuning_cache_spin.setValue(_tuning_int(tuning_base.get("prompt-cache"), 4))
+        add_tuning_row("Prompt cache (prompts):", self.tuning_cache_spin,
+                       "How many recent prompts the engine keeps cached for prefix reuse.")
+        self.tuning_vram_spin = QSpinBox(tuning_group)
+        self.tuning_vram_spin.setRange(0, 1048576)
+        self.tuning_vram_spin.setValue(_tuning_int(tuning_base.get("vram-reserve-mib"), 1024))
+        add_tuning_row("VRAM reserve (MiB):", self.tuning_vram_spin,
+                       "Video memory reserved for the engine; suggested as 5% of the total VRAM.")
+        self.tuning_ram_spin = QSpinBox(tuning_group)
+        self.tuning_ram_spin.setRange(0, 1048576)
+        self.tuning_ram_spin.setValue(_tuning_int(tuning_base.get("ram-reserve-mib"), 1024))
+        add_tuning_row("RAM reserve (MiB):", self.tuning_ram_spin,
+                       "System memory reserved for the engine (1 GiB by default).")
+        root.addWidget(tuning_group)
 
         self.skip_cb = QCheckBox(
             tr("The engine is already installed here — skip the download, only save these settings"), self
@@ -9747,6 +9850,7 @@ class SetupWizardDialog(QDialog):
         self.skip_cb.toggled.connect(self._sync)
         self.move_cb.toggled.connect(self._sync)
         self.move_cb.toggled.connect(self._on_move_toggled)
+        self.apply_tuning_cb.toggled.connect(self._sync)
         self._sync()
 
     def _service_name(self) -> str:
@@ -9809,6 +9913,7 @@ class SetupWizardDialog(QDialog):
         moving = src_cfg is not None and dest_cfg is not None and src_cfg != dest_cfg
         self.move_cb.setVisible(moving)
         self.move_cb.setText(tr("Move the engine config to {path}").format(path=dest_cfg or ENGINE_DEFAULT_CONFIG))
+        self.apply_tuning_cb.setVisible(dest_cfg is not None and dest_cfg.is_file())
         lines: list[str] = []
         if skip:
             lines.append(tr("Engine files: {dir} — already installed, nothing will be downloaded").format(dir=target or "—"))
@@ -9827,7 +9932,12 @@ class SetupWizardDialog(QDialog):
         elif dest_cfg is None:
             pass
         elif dest_cfg.is_file():
-            lines.append(tr("Engine config: {path} — already exists, will not be overwritten").format(path=dest_cfg))
+            if self.apply_tuning_cb.isChecked():
+                lines.append(
+                    tr("Engine config: {path} — already exists; engine parameters will be merged into it").format(path=dest_cfg)
+                )
+            else:
+                lines.append(tr("Engine config: {path} — already exists, will not be overwritten").format(path=dest_cfg))
         else:
             lines.append(
                 tr("Engine config: {path} — will be created (port {port})").format(
@@ -9901,6 +10011,14 @@ class SetupWizardDialog(QDialog):
             "launch_mode": launch_mode,
             "mode": "fresh_command" if launch_mode == "command" else "fresh_unit",
             "skip_download": self.skip_cb.isChecked(),
+            "engine_tuning": {
+                "resident-experts": bool(self.tuning_experts_cb.isChecked()),
+                "resident-budget-gib": int(self.tuning_budget_spin.value()),
+                "prompt-cache": int(self.tuning_cache_spin.value()),
+                "vram-reserve-mib": int(self.tuning_vram_spin.value()),
+                "ram-reserve-mib": int(self.tuning_ram_spin.value()),
+            },
+            "apply_tuning_existing": bool(self.apply_tuning_cb.isChecked()),
         }
         self.accept()
 
@@ -9952,6 +10070,8 @@ class ServiceTrayController:
         self._engine_starting_until = 0.0
         self._model_spin: list[tuple[str, str]] = []
         self._setup_wizard: SetupWizardDialog | None = None
+        self._hw_warm_thread: QThread | None = None
+        self._hw_warm_worker: HardwareWarmWorker | None = None
         self._setup_fetch_thread: QThread | None = None
         self._setup_fetch_worker: EngineUpdateCheckWorker | None = None
         self._setup_pending_values: dict | None = None
@@ -11444,6 +11564,12 @@ class ServiceTrayController:
     def _open_setup_wizard(self):
         if self._setup_wizard is not None:
             return
+        if not get_hardware() and self._hw_warm_thread is None:
+            worker = HardwareWarmWorker()
+            thread = start_worker(worker, self.app, {"done": self._on_hw_warm})
+            self._hw_warm_thread = thread
+            self._hw_warm_worker = worker
+            return
         try:
             detected = self._detect_engine_setup()
         except Exception:
@@ -11451,6 +11577,11 @@ class ServiceTrayController:
         self._setup_wizard = SetupWizardDialog(self.cfg, detected, self._current_tray_icon())
         self._setup_wizard.exec()
         self._on_setup_wizard_closed(self._setup_wizard)
+
+    def _on_hw_warm(self):
+        self._hw_warm_thread = None
+        self._hw_warm_worker = None
+        self._open_setup_wizard()
 
     def _on_setup_wizard_closed(self, dlg: SetupWizardDialog):
         self._setup_wizard = None
@@ -11643,14 +11774,19 @@ class ServiceTrayController:
     def _unit_exists(self) -> bool:
         return Path(f"/etc/systemd/system/{self.service}.service").is_file()
 
-    def _ensure_engine_config_seed(self, cfg_path: Path, port: int) -> str:
-        """Гарантирует минимальную заготовку конфига движка (порт + блок engine по железу).
-        "" при успехе или когда файл уже есть; иначе текст ошибки."""
+    def _ensure_engine_config_seed(self, cfg_path: Path, port: int, tuning: dict | None = None) -> str:
+        """Гарантирует минимальную заготовку конфига движка (порт + блок engine: выбранные в
+        мастере параметры, иначе автоэвристика по железу). "" при успехе или когда файл уже есть;
+        иначе текст ошибки."""
         try:
             if cfg_path.exists():
                 return ""
         except OSError:
             pass
+        if tuning is None:
+            tuning = self.cfg.get("engine_tuning")
+            if not isinstance(tuning, dict) or not tuning:
+                tuning = None
         hardware: dict = {}
         try:
             hardware = get_hardware()
@@ -11661,7 +11797,7 @@ class ServiceTrayController:
             has_moe = _has_moe_models(resolve_models_dir(self.cfg, self._sudo_noninteractive))
         except Exception:
             has_moe = False
-        text = _engine_seed_config_text(port, hardware, has_moe)
+        text = _engine_seed_config_text(port, hardware, has_moe, tuning)
         try:
             cfg_path.parent.mkdir(parents=True, exist_ok=True)
             cfg_path.write_text(text, encoding="utf-8")
@@ -11673,6 +11809,26 @@ class ServiceTrayController:
         if self._run_sudo(["mkdir", "-p", str(cfg_path.parent)]).returncode != 0:
             return direct_err
         return write_text_file_privileged(cfg_path, text, self._run_sudo)
+
+    def _apply_engine_tuning_to_config(self, cfg_path: Path, tuning: dict) -> str:
+        """Дописывает/обновляет блок engine в СУЩЕСТВУЮЩЕМ конфиге движка: ключи параметров
+        перезаписываются, остальные ключи секции и всего файла сохраняются; запись с бэкапом.
+        "" при успехе или текст ошибки (битый JSON не перезаписывается)."""
+        text, err = read_text_file_privileged(cfg_path, self._run_sudo)
+        if err:
+            return err
+        try:
+            data = json.loads(text)
+        except ValueError as exc:
+            return str(exc) or "invalid JSON"
+        if not isinstance(data, dict):
+            return "The engine config is not a JSON object"
+        engine = data.get("engine")
+        if not isinstance(engine, dict):
+            engine = {}
+        engine.update(tuning)
+        data["engine"] = engine
+        return write_text_file_privileged(cfg_path, json.dumps(data, indent=2) + "\n", self._run_sudo)
 
     def _rebuild_engine_paths(self, prev_basalt_config: str) -> tuple[bool, bool]:
         """Если в Настройках сменили путь конфига движка — перестраиваем под него ОБА пути запуска:
@@ -11723,6 +11879,9 @@ class ServiceTrayController:
                 )
                 return
             moved = True
+        tuning = choice.get("engine_tuning")
+        if isinstance(tuning, dict) and tuning:
+            self.cfg["engine_tuning"] = dict(tuning)
         was_active = self.is_active()
         self.cfg["engine_dir"] = str(target)
         self.cfg["launch_mode"] = launch_mode
@@ -11731,13 +11890,29 @@ class ServiceTrayController:
         self.cfg["models_dir"] = str(choice.get("models_dir") or "")
         self.cfg["setup_done"] = True
         save_config(self.cfg)
-        seed_err = self._ensure_engine_config_seed(config_path, int(choice.get("port") or ENGINE_DEFAULT_PORT))
-        if seed_err:
-            self.notify(
-                self.service,
-                tr("The engine config file could not be created: {err}").format(err=seed_err),
-                QSystemTrayIcon.MessageIcon.Warning,
+        try:
+            cfg_exists = config_path.exists()
+        except OSError:
+            cfg_exists = False
+        if cfg_exists:
+            if tuning and choice.get("apply_tuning_existing"):
+                merge_err = self._apply_engine_tuning_to_config(config_path, tuning)
+                if merge_err:
+                    self.notify(
+                        self.service,
+                        tr("The engine parameters could not be written to the config: {err}").format(err=merge_err),
+                        QSystemTrayIcon.MessageIcon.Warning,
+                    )
+        else:
+            seed_err = self._ensure_engine_config_seed(
+                config_path, int(choice.get("port") or ENGINE_DEFAULT_PORT), tuning=tuning
             )
+            if seed_err:
+                self.notify(
+                    self.service,
+                    tr("The engine config file could not be created: {err}").format(err=seed_err),
+                    QSystemTrayIcon.MessageIcon.Warning,
+                )
         self._monitor_cache = (0.0, "", "")
         if moved:
             self.notify(
@@ -11905,6 +12080,7 @@ class ServiceTrayController:
             config_path=config_path,
             models_dir=models_dir,
             restart_backend=(mode != "fresh_command" and self.launch_mode == "daemon"),
+            tuning=self.cfg.get("engine_tuning") if isinstance(self.cfg.get("engine_tuning"), dict) else None,
         )
         thread = start_worker(
             worker,
@@ -12143,6 +12319,8 @@ class ServiceTrayController:
                 self._stop_backend()
                 self._start_backend()
             self._apply_settings_changes()
+            if getattr(dlg, "open_wizard_after", False):
+                QTimer.singleShot(0, self._open_setup_wizard)
 
         dlg.accepted.connect(lambda: finish(True))
         dlg.rejected.connect(lambda: finish(False))
