@@ -1100,15 +1100,34 @@ basalt --version
               and _g_h15 == [(m._CONFIG_KEY_HELP["port"], "ru")]
               and dlg_h15._tr_bubble.text().startswith("[g:ru]"))
         _g_h15.clear()
+        _e_h15.clear()
+        m._TRANSLATE_CACHE.clear()
         dlg_h15.translate_combo.setCurrentIndex(3)
         dlg_h15._tr_hov = ("max-context", "262144", str(fake), _QP15(60, 60))
         dlg_h15._hov_timer.timeout.emit()
         pump(0.1)
-        check('«Не переводить» в редакторе конфига: пузырёк с оригинальным описанием и фактами, запросов нет',
-              not _g_h15
+        check('«Не переводить» в редакторе конфига: перевод последним источником (Google) + факты модели',
+              _g_h15 == [(m._CONFIG_KEY_HELP["max-context"], "ru")]
               and dlg_h15._tr_bubble is not None and dlg_h15._tr_bubble.isVisible()
-              and dlg_h15._tr_bubble.text().startswith(m._CONFIG_KEY_HELP["max-context"])
+              and dlg_h15._tr_bubble.text().startswith("[g:ru]")
               and "Контекст модели: 262144 токенов" in dlg_h15._tr_bubble.text())
+        _g_h15.clear()
+        m._TRANSLATE_CACHE.clear()
+        dlg_h15.translate_combo.setCurrentIndex(2)
+        dlg_h15._tr_hov = ("kv", "int8", str(fake), _QP15(60, 60))
+        dlg_h15._hov_timer.timeout.emit()
+        pump(0.1)
+        check('выбор «модель» запоминается как последний не-none источник',
+              _e_h15 == [("http://x:8080", "k", "m1", m._CONFIG_KEY_HELP["kv"], "ru", "kv")])
+        _e_h15.clear()
+        m._TRANSLATE_CACHE.clear()
+        dlg_h15.translate_combo.setCurrentIndex(3)
+        dlg_h15._tr_hov = ("vision", "dynamic", str(fake), _QP15(60, 60))
+        dlg_h15._hov_timer.timeout.emit()
+        pump(0.1)
+        check('«Не переводить»: конфиг переводит последним источником (модель), в Google не уходит',
+              _e_h15 == [("http://x:8080", "k", "m1", m._CONFIG_KEY_HELP["vision"], "ru", "vision")]
+              and not _g_h15)
         dlg_h15.close()
     finally:
         m.fetch_google_translation = _orig_g_h15

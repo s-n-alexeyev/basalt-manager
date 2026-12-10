@@ -743,6 +743,39 @@ finally:
     dlg.reload_models = _orig_reload16
     ctrl.cfg.pop("basalt_config", None)
 
+# ---------- немодальный редактор конфига ----------
+cfg_json16 = mdir / "basalt_config.json"
+cfg_json16.write_text("{}", encoding="utf-8")
+_orig_rcp16 = m.resolve_basalt_config_path
+_orig_rtf16 = m.read_text_file_privileged
+m.resolve_basalt_config_path = lambda cfg, sudo_fn: cfg_json16
+m.read_text_file_privileged = lambda path, sudo_fn: ("{}", None)
+ctrl._config_dialog = None
+ctrl._loaded_models = []
+_reloads16 = []
+dlg.reload_models = lambda *a, **k: _reloads16.append(1)
+try:
+    dlg.edit_engine_config()
+    ed16 = ctrl._config_dialog
+    check('редактор открывается немодально: вызов вернулся, окно видимое',
+          ed16 is not None and ed16.isVisible())
+    dlg.edit_engine_config()
+    check('повторное открытие при живом окне поднимает тот же экземпляр',
+          ctrl._config_dialog is ed16)
+    ed16.changed = True
+    ed16.close()
+    check('закрытие освобождает ссылку контроллера и перезагружает список при изменениях',
+          ctrl._config_dialog is None and _reloads16 == [1])
+    dlg.edit_engine_config()
+    ed16b = ctrl._config_dialog
+    ed16b.close()
+    check('закрытие без изменений список не перезагружает',
+          ctrl._config_dialog is None and len(_reloads16) == 1)
+finally:
+    m.resolve_basalt_config_path = _orig_rcp16
+    m.read_text_file_privileged = _orig_rtf16
+    dlg.reload_models = _orig_reload16
+
 fails = [n for n, ok in checks if not ok]
 print(f"\nИТОГ: {'ALL OK' if not fails else str(len(fails)) + ' FAIL: ' + '; '.join(fails)}")
 sys.stdout.flush()

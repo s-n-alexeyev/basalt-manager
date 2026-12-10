@@ -3458,6 +3458,7 @@ class EngineConfigDialog(Retranslatable, QDialog):
 
     _help_zombies: list = []
     _facts_zombies: list = []
+    settled = pyqtSignal()
 
     def __init__(
         self,
@@ -3569,6 +3570,7 @@ class EngineConfigDialog(Retranslatable, QDialog):
         )
         self.translate_combo.currentIndexChanged.connect(self._on_translate_source_changed)
         saved_source = str((self.cfg or {}).get("key_translate_source") or "google")
+        self._tr_last_source = saved_source if saved_source != "none" else None
         saved_idx = self.translate_combo.findData(saved_source)
         if saved_idx > 0:
             self.translate_combo.blockSignals(True)
@@ -3776,6 +3778,8 @@ class EngineConfigDialog(Retranslatable, QDialog):
     def _on_translate_source_changed(self, _idx: int = 0):
         self._tr_source_epoch += 1
         self._tr_hide_now()
+        if self._tr_source() != "none":
+            self._tr_last_source = self._tr_source()
         if self.cfg is None:
             return
         self.cfg["key_translate_source"] = self._tr_source()
@@ -3810,8 +3814,7 @@ class EngineConfigDialog(Retranslatable, QDialog):
             if self._tr_item is not None:
                 self._tr_hide_now()
                 return
-            self._show_tr_bubble(text)
-            return
+            source = self._tr_last_source or "google"
         if source == "model" and (not self._loaded_model_ids or not self.monitor_url):
             source = "google"
         cached = _TRANSLATE_CACHE.get((text, lang, source))
@@ -4169,6 +4172,10 @@ class EngineConfigDialog(Retranslatable, QDialog):
     def showEvent(self, event):
         self._mapped = True
         super().showEvent(event)
+
+    def hideEvent(self, event):
+        self.settled.emit()
+        super().hideEvent(event)
 
     def _persist_geometry(self):
         if self.cfg is None:
@@ -6436,6 +6443,11 @@ class ModelsManagerDialog(Retranslatable, QDialog):
 
     def edit_engine_config(self):
         """Открывает файл конфига движка (путь берётся из настроек) на просмотр и правку."""
+        existing = self.controller._config_dialog
+        if existing is not None and existing.isVisible():
+            existing.raise_()
+            existing.activateWindow()
+            return
         sudo_fn = getattr(self.controller, "_run_sudo", None)
         path = resolve_basalt_config_path(self.cfg, sudo_fn)
         if path is None or not path.exists():
@@ -6464,13 +6476,19 @@ class ModelsManagerDialog(Retranslatable, QDialog):
             loaded_models=self.controller._loaded_models,
         )
         self.controller._config_dialog = dlg
-        try:
-            dlg.exec()
-        finally:
+        settled_done = [False]
+
+        def finish():
+            if settled_done[0]:
+                return
+            settled_done[0] = True
             if self.controller._config_dialog is dlg:
                 self.controller._config_dialog = None
-        if dlg.changed:
-            self.reload_models()
+            if dlg.changed:
+                self.reload_models()
+
+        dlg.settled.connect(finish)
+        dlg.show()
 
     def compute_selected_sha256(self):
         row = self._selected_row()
