@@ -154,6 +154,8 @@ install hint is shown instead of the view.
 
 ### Logs, engine versions, first-run wizard
 
+![Logs](pics/logs.png)
+
 - **Logs** — the engine's in-memory ring log first (`/api/logs`, with the API key taken from the
   launch command/unit), falling back to `journalctl` or the command's stdout log file.
 - **Engine menu** — the releases list from GitHub: install, reinstall, or downgrade to an older
