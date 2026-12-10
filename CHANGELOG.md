@@ -62,6 +62,8 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   on it did nothing; the enabled/disabled state now only toggles the `ItemIsEnabled` flag.
 
 ### Changed
+- **The update-check row is now «Basalt update» («Обновление basalt»)** — the label names the engine
+  being updated; the interval combo under it remains the single parameter of the update checks.
 - **Settings rows are shorter and clearer.** The update-check row is now «Update check:» and the
   interval combo is its **single** parameter: the redundant «Check for engine updates on startup»
   checkbox was removed — any interval keeps both the ~4 s startup check and the periodic one, and

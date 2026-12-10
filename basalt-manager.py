@@ -7050,7 +7050,7 @@ class SettingsDialog(QDialog):
 
         self.update_interval_combo = QComboBox(self)
         self._fill_update_interval_combo(self.update_interval_combo, cfg.get("update_check_interval_h", 24))
-        add_row("Update check:", self.update_interval_combo)
+        add_row("Basalt update:", self.update_interval_combo)
 
         self.keep_prev_combo = QComboBox(self)
         self._keep_prev_tip_en = "How many copies of the previous model version to keep after an update (0 = keep none, saves disk space)"
