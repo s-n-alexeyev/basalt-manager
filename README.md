@@ -1,4 +1,4 @@
-# basalt-manager
+# <img src="pics/icon.svg" width="36" alt="basalt-manager"> basalt-manager
 
 [![Release](https://img.shields.io/github/v/release/s-n-alexeyev/basalt-manager?label=release&color=blue)](https://github.com/s-n-alexeyev/basalt-manager/releases/latest)
 ![Python](https://img.shields.io/badge/python-3.10%2B-blue)
@@ -290,7 +290,7 @@ skipped rather than aborting startup.
 ```
 basalt-manager.py       # the application (single file)
 locales/*.json          # one translation file per language (English file name; identity = "code" field)
-pics/                   # screenshots used by this README
+pics/                   # screenshots and the app icon used by this README
 basalt-manager.spec     # PyInstaller spec (bundles locales/ into the onefile binary)
 build.sh                # builds dist/basalt-manager
 ```
