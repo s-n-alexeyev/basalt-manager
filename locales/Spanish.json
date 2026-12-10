@@ -315,7 +315,7 @@
     "Engine files are installed, but enabling the service failed: {err}": "Archivos del motor instalados, pero no se pudo activar el autoarranque del servicio: {err}",
     "Engine installation was cancelled.": "Se canceló la instalación del motor.",
     "Engine files are installed. Download a model to start it.": "Archivos del motor instalados. Descargue un modelo para iniciarlo.",
-    "Basalt Manager Setup": "Configuración inicial de basalt-manager",
+    "Basalt Manager Setup": "Configuración básica de basalt-manager",
     "Basalt is not configured on this computer yet. Choose where everything should live — nothing will be downloaded until you confirm.": "Basalt aún no está configurado en este equipo. Indique dónde debe estar cada cosa; no se descargará nada hasta que lo confirme.",
     "Engine installation directory:": "Directorio de instalación del motor:",
     "The engine is already installed here — skip the download, only save these settings": "El motor ya está instalado aquí — omitir la descarga y solo guardar estos ajustes",

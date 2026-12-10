@@ -7096,9 +7096,10 @@ class LogWindow(Retranslatable, QDialog):
 
 
 class _SettingsSizeGuard(QObject):
-    def __init__(self, dlg):
+    def __init__(self, dlg, size_fn=None):
         super().__init__(dlg)
         self._dlg = dlg
+        self._size_fn = size_fn
         self._snapping = False
 
     def eventFilter(self, obj, ev):
@@ -7112,7 +7113,13 @@ class _SettingsSizeGuard(QObject):
                 self._dlg.setWindowState(Qt.WindowState.WindowNoState)
                 self._snapping = False
         elif et == QEvent.Type.Resize and not self._snapping:
-            if self._dlg.width() != 520:
+            if self._size_fn is not None:
+                w, h = self._size_fn()
+                if (self._dlg.width(), self._dlg.height()) != (w, h):
+                    self._snapping = True
+                    self._dlg.setFixedSize(w, h)
+                    self._snapping = False
+            elif self._dlg.width() != 520:
                 self._snapping = True
                 self._dlg.setFixedSize(520, self._dlg.sizeHint().height())
                 self._snapping = False
@@ -9698,6 +9705,9 @@ class SetupWizardDialog(QDialog):
         self._cfg = cfg if isinstance(cfg, dict) else {}
         self._detected = detected if isinstance(detected, dict) else {}
         self.choice: dict | None = None
+        self._snapping = False
+        self._fixed_wh = (0, 0)
+        self._size_guard = None
         self.setWindowTitle(tr("Basalt Manager Setup"))
         if icon is not None and not icon.isNull():
             self.setWindowIcon(icon)
@@ -9947,6 +9957,28 @@ class SetupWizardDialog(QDialog):
         models = str(self.models_edit.text() or "").strip() or str(DEFAULT_MODELS_DIR)
         lines.append(tr("Models: {dir}").format(dir=models))
         self.summary_lbl.setText("<ul>" + "".join(f"<li>{html_mod.escape(s)}</li>" for s in lines) + "</ul>")
+        self._refit()
+
+    def _refit(self) -> None:
+        w, h = _clamp_size_to_screen(self.sizeHint().width(), self.sizeHint().height())
+        if (w, h) == self._fixed_wh:
+            return
+        self._fixed_wh = (w, h)
+        self._snapping = True
+        self.setFixedSize(w, h)
+        self._snapping = False
+
+    def showEvent(self, ev):
+        super().showEvent(ev)
+        if self._size_guard is None:
+            self._size_guard = _SettingsSizeGuard(self, lambda: self._fixed_wh)
+        self.installEventFilter(self._size_guard)
+        self._refit()
+
+    def hideEvent(self, ev):
+        if self._size_guard is not None:
+            self.removeEventFilter(self._size_guard)
+        super().hideEvent(ev)
 
     def _browse_dir(self) -> None:
         chosen = QFileDialog.getExistingDirectory(self, tr("Engine installation directory:"), str(self._target_dir()))
@@ -10727,7 +10759,19 @@ class ServiceTrayController:
         else:
             self.toggle_monitor()
 
+    def _set_wizard_menu_lock(self, locked: bool) -> None:
+        for name in ("log_action", "monitor_action", "models_action", "update_action",
+                     "settings_action", "about_action"):
+            act = getattr(self, name, None)
+            if act is not None:
+                act.setEnabled(not locked)
+
     def on_tray_activated(self, reason: QSystemTrayIcon.ActivationReason):
+        if self._setup_wizard is not None and reason in (
+            QSystemTrayIcon.ActivationReason.Trigger,
+            QSystemTrayIcon.ActivationReason.MiddleClick,
+        ):
+            return
         if reason == QSystemTrayIcon.ActivationReason.Trigger:
             self.refresh_status()
             self._run_tray_action(self._tray_click_action("click_left", "monitor"))
@@ -11575,6 +11619,7 @@ class ServiceTrayController:
         except Exception:
             detected = {}
         self._setup_wizard = SetupWizardDialog(self.cfg, detected, self._current_tray_icon())
+        self._set_wizard_menu_lock(True)
         self._setup_wizard.exec()
         self._on_setup_wizard_closed(self._setup_wizard)
 
@@ -11585,6 +11630,7 @@ class ServiceTrayController:
 
     def _on_setup_wizard_closed(self, dlg: SetupWizardDialog):
         self._setup_wizard = None
+        self._set_wizard_menu_lock(False)
         choice = dlg.choice if isinstance(dlg.choice, dict) else None
         if choice is not None:
             self._apply_setup_settings(choice)
@@ -11894,6 +11940,7 @@ class ServiceTrayController:
             cfg_exists = config_path.exists()
         except OSError:
             cfg_exists = False
+        cfg_changed = False
         if cfg_exists:
             if tuning and choice.get("apply_tuning_existing"):
                 merge_err = self._apply_engine_tuning_to_config(config_path, tuning)
@@ -11903,6 +11950,8 @@ class ServiceTrayController:
                         tr("The engine parameters could not be written to the config: {err}").format(err=merge_err),
                         QSystemTrayIcon.MessageIcon.Warning,
                     )
+                else:
+                    cfg_changed = True
         else:
             seed_err = self._ensure_engine_config_seed(
                 config_path, int(choice.get("port") or ENGINE_DEFAULT_PORT), tuning=tuning
@@ -11913,21 +11962,29 @@ class ServiceTrayController:
                     tr("The engine config file could not be created: {err}").format(err=seed_err),
                     QSystemTrayIcon.MessageIcon.Warning,
                 )
+            else:
+                cfg_changed = True
         self._monitor_cache = (0.0, "", "")
         if moved:
             self.notify(
                 self.service,
                 tr("The engine config was moved to {path}; the original file was left untouched.").format(path=config_path),
             )
+        restart_needed = bool(was_active) and (moved or cfg_changed)
         if moved and launch_mode == "daemon" and self._unit_exists():
             warn = self._rewrite_unit_config(target, config_path)
             if warn:
                 self.notify(self.service, warn, QSystemTrayIcon.MessageIcon.Warning)
+                restart_needed = False
             elif was_active:
                 self._stop_backend()
                 self._start_backend()
+                restart_needed = False
             elif self._engine_config_has_models() is True:
                 self._start_backend()
+        if restart_needed:
+            self._stop_backend()
+            self._start_backend()
         if launch_mode == "command":
             self._offer_disable_system_service()
 

@@ -356,7 +356,7 @@
     "The systemd service was left enabled: the administrator password was not provided.": "systemd 서비스를 활성화된 상태로 두었습니다: 관리자 비밀번호를 입력하지 않았습니다.",
     "The systemd service could not be disabled: {err}": "systemd 서비스를 비활성화하지 못했습니다: {err}",
     "The systemd service «{service}» was stopped and disabled.": "systemd 서비스 «{service}»를 중지하고 비활성화했습니다.",
-    "The engine config could not be moved: {err}. Nothing was saved — the setup wizard will ask again.": "엔진 구성을 이동하지 못했습니다: {err}. 아무것도 저장되지 않았습니다 — 첫 설정 마법사가 다시 묻습니다.",
+    "The engine config could not be moved: {err}. Nothing was saved — the setup wizard will ask again.": "엔진 구성을 이동하지 못했습니다: {err}. 아무것도 저장되지 않았습니다 — 기본 설정 마법사가 다시 묻습니다.",
     "Starting engine…": "엔진 시작 중…",
     "Found {count} model files in {dir} that are not in the engine config, and {bare} entries without hardware-tuned parameters. Add and configure them?": "{dir}에 엔진 구성에 없는 모델 파일 {count}개와 이 머신용으로 조정되지 않은 매개변수가 없는 항목 {bare}개가 있습니다. 추가하고 구성하시겠습니까?",
     "{bare} model entries in the engine config have no parameters tuned for this machine. Configure them for this hardware?": "엔진 구성의 모델 항목 {bare}개에 이 머신에 맞게 조정된 매개변수가 없습니다. 이 하드웨어용으로 구성하시겠습니까?",
