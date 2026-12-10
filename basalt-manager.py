@@ -130,8 +130,8 @@ def _norm_server_state(value) -> str:
 
 
 def _pick_autostart_model_id(cfg: dict, ids: dict[str, str]) -> str:
-    """Выбранная при старте модель: alias из cfg, если он ещё в конфиге движка, иначе первая запись;
-    «none» (Don't load) — пусто, ничего не загружать."""
+    """Model selected at startup: the alias from cfg if it is still in the engine config, else the first entry;
+        'none' (Don't load) means empty — load nothing."""
     want = str(cfg.get("autostart_model") or "").strip()
     if want == "none":
         return ""
@@ -306,9 +306,9 @@ def _program_dir() -> Path:
 
 
 def _locale_dirs(cfg: dict | None) -> list[Path]:
-    """Каталоги языков в порядке ВСТРАИВАНИЯ (низкий приоритет → высокий): сначала встроенный
-    ./locales рядом со скриптом/бинарником (база), затем cfg[locales_dir], затем $BASALT_LOCALES.
-    Поздний каталог переопределяет по ключам ранний → можно переопределить одну строку, не копируя все."""
+    """Language catalogs in EMBED order (low priority -> high): first the built-in
+        ./locales next to the script/binary (base), then cfg[locales_dir], then $BASALT_LOCALES.
+        A later catalog overrides earlier keys -> a single string can be overridden without copying everything."""
     out: list[Path] = []
     if getattr(sys, "frozen", False):
         mp = getattr(sys, "_MEIPASS", None)
@@ -327,8 +327,8 @@ def _locale_dirs(cfg: dict | None) -> list[Path]:
 
 
 def builtin_locales_dir() -> Path | None:
-    """Каталог, откуда берутся переводы, когда locales_dir не задан: ./locales рядом с программой
-    (или рядом с распакованным onefile). None, если каталога нет (тогда переводов нет вовсе)."""
+    """Catalog used for translations when locales_dir is unset: ./locales next to the program
+        (or next to the unpacked onefile). None when the catalog is missing (then no translations at all)."""
     if getattr(sys, "frozen", False):
         mp = getattr(sys, "_MEIPASS", None)
         d = Path(mp) / "locales" if mp else _program_dir() / "locales"
@@ -338,9 +338,9 @@ def builtin_locales_dir() -> Path | None:
 
 
 def load_languages(cfg: dict | None = None) -> int:
-    """Прочитать каталог языков: встроенный ./locales как база, поверх — locales_dir и $BASALT_LOCALES
-    (по ключам; новый code = новый язык). Английский добавляется всегда (identity).
-    Возвращает число найденных языков, кроме en."""
+    """Read the language catalogs: built-in ./locales as base, locales_dir and $BASALT_LOCALES on top
+        (by key; a new code = a new language). English is always added (identity).
+        Returns the number of languages found, excluding en."""
     global _LANGS
     langs: dict[str, dict] = {}
     for d in _locale_dirs(cfg):
@@ -376,7 +376,7 @@ def load_languages(cfg: dict | None = None) -> int:
 
 
 def available_languages() -> list[tuple[str, str]]:
-    """Список (code, native_name) для комбо, отсортирован по name (регистронезависимо). English включён всегда."""
+    """List of (code, native_name) for the combo, sorted by name (case-insensitive). English is always included."""
     items = sorted(_LANGS.items(), key=lambda kv: str(kv[1].get("name") or kv[0]).casefold())
     return [(code, str(meta.get("name") or code)) for code, meta in items]
 
@@ -396,12 +396,12 @@ _CURRENT_CODE = "en"
 
 
 def current_lang() -> str:
-    """Код активного языка (после set_language)."""
+    """Active language code (after set_language)."""
     return _CURRENT_CODE
 
 
 def set_language(lang_pref: str, cfg: dict | None = None) -> str:
-    """(Пере)загрузить каталог и включить язык; вернуть фактический код. Обновляет _CURRENT."""
+    """(Re)load the catalog and enable the language; return the actual code. Updates _CURRENT."""
     load_languages(cfg)
     code = resolve_lang(lang_pref)
     global _CURRENT, _CURRENT_CODE
@@ -411,13 +411,13 @@ def set_language(lang_pref: str, cfg: dict | None = None) -> str:
 
 
 def tr(text: str, **fmt) -> str:
-    """Перевод по английскому литералу; нет перевода — сам литерал. fmt — .format-подстановки."""
+    """Translation by English literal; without a translation the literal itself. fmt = .format substitutions."""
     out = _CURRENT.get(text, text)
     return out.format(**fmt) if fmt else out
 
 
 def tr_dict(lang_pref: str) -> dict[str, str]:
-    """English-keyed карта языка (для self.t-наследия и проверки вхождений)."""
+    """English-keyed map of a language (for the self.t heritage and presence checks)."""
     return dict(_LANGS.get(resolve_lang(lang_pref), {}).get("strings", {}))
 
 
@@ -452,10 +452,9 @@ BASALTMF_META_MAX_BYTES = 24 * 1024 * 1024
 
 def inspect_basalt_header(path: Path) -> dict:
     """
-    Заголовок `.basalt` (BASALTMF v2): 64 KiB — magic, версия, число секций, полный размер файла,
-    далее таблицы секций по 128 байт (имя 64, offset 8, size 8, SHA-256 32, резерв 16).
-    Файл не в формате — пустой dict.
-    """
+        The `.basalt` header (BASALTMF v2): 64 KiB — magic, version, section count, total file size,
+        then the section tables of 128 bytes each (name 64, offset 8, size 8, SHA-256 32, reserved 16).
+        A file not in the format yields an empty dict."""
     info: dict[str, object] = {}
     try:
         with open(path, "rb") as f:
@@ -485,9 +484,8 @@ def inspect_basalt_header(path: Path) -> dict:
 
 def read_basalt_pack_meta(path: Path) -> dict:
     """
-    Секция `meta` пака — JSON с gguf_kv (архитектура, контекст, heads, сэмплинг), именем, лицензией.
-    Тяжёл (десятки МБ), поэтому только для фоновых потоков. Не BASALTMF/нет секции — {}.
-    """
+        The pack's `meta` section — JSON with gguf_kv (architecture, context, heads, sampling), name, license.
+        Heavy (tens of MB), so only for background threads. Not BASALTMF / no section -> {}."""
     header = inspect_basalt_header(path)
     sections = header.get("sections") or []
     if not sections:
@@ -541,7 +539,7 @@ def read_basalt_pack_meta(path: Path) -> dict:
 
 
 def detect_hardware() -> dict:
-    """GPU (nvidia-smi, с compute capability), ОЗУ и число ядер. Только для фоновых потоков."""
+    """GPU (nvidia-smi, with compute capability), RAM and core count. Only for background threads."""
     hw: dict[str, object] = {"gpus": [], "ram_total": 0, "ram_avail": 0, "cpus": os.cpu_count() or 0}
     try:
         res = subprocess.run(
@@ -573,7 +571,7 @@ def detect_hardware() -> dict:
 
 
 def load_engine_model_registry(cfg: dict, sudo_fn) -> list[dict]:
-    """docs/models/models.json из установки движка: id, тип (moe/dense), maxContext, expertsInRam, pack URL."""
+    """docs/models/models.json from the engine install: id, type (moe/dense), maxContext, expertsInRam, pack URL."""
     candidates: list[Path] = []
     exec_path, work_dir = _resolve_engine_target(str(cfg.get("service") or DEFAULT_SERVICE), sudo_fn)
     if work_dir is not None:
@@ -594,7 +592,7 @@ def load_engine_model_registry(cfg: dict, sudo_fn) -> list[dict]:
 
 
 def engine_registry_entry(registry: list[dict], row: dict, pack_name: str = "") -> dict:
-    """Официальная запись models.json для строки таблицы: совпадением pack-URL репозитория, затем именем."""
+    """Official models.json entry for a table row: matched by the repository pack-URL, then by name."""
     repo = str(row.get("repo") or "").strip().lower().rstrip("/")
     if repo:
         for entry in registry:
@@ -642,21 +640,21 @@ _HARDWARE_CACHE: dict = {}
 
 
 def get_hardware() -> dict:
-    """Кэш железа (GPU/ОЗУ/CPU). Пустой, пока не прогрет — читают только из GUI-потока,
-    поэтому сам nvidia-smi здесь не запускается (см. warm_hardware)."""
+    """Hardware cache (GPU/RAM/CPU). Empty until warmed — read only from the GUI thread,
+        so nvidia-smi is not started here (see warm_hardware)."""
     return _HARDWARE_CACHE
 
 
 def warm_hardware() -> dict:
-    """Замеряет железо (тяжело, nvidia-smi) и кладёт в кэш. Вызывать из фоновых потоков."""
+    """Measure the hardware (heavy, nvidia-smi) and store it in the cache. Call from background threads."""
     global _HARDWARE_CACHE
     _HARDWARE_CACHE = detect_hardware()
     return _HARDWARE_CACHE
 
 
 def _hardware_profile(hardware: dict) -> dict:
-    """Профиль машины: есть ли Blackwell (sm_120 — жёсткое требование GPU-инференса), сколько
-    таких карт, свободная VRAM главной, мало ли VRAM (<12 GiB) и объём ОЗУ."""
+    """Machine profile: whether Blackwell is present (sm_120 — a hard requirement for GPU inference), how many
+        such cards, free VRAM of the main one, little VRAM (<12 GiB) and the RAM size."""
     gpus = hardware.get("gpus") or []
     blackwell = [g for g in gpus if str(g.get("cc", "")).startswith("12.")]
     main_vram = int(blackwell[0].get("vram") or 0) if blackwell else 0
@@ -671,14 +669,13 @@ def _hardware_profile(hardware: dict) -> dict:
 
 
 def suggest_model_entry(arch: str, summary: dict, hardware: dict) -> dict:
-    """Стартовые поля записи модели для ЭТОГО железа и архетектуры пака.
-
-    Только то, что движок примет для этой arch (значения kv из ARCH_KV: неверное kv срывает
-    старт) и что зависит от машины (мало VRAM → меньше kv/контекст и больший резерв; две
-    Blackwell-карты → gpu 0,1 + peer). Никаких предсказаний «влезет/не влезет»: движок сам
-    отказывается брать слишком много и сам раскладывает ярусы экспертов. Неизвестная arch →
-    только гарантированно валидное (контекст пака), никаких kv/режимов карт.
-    """
+    """Initial model-entry fields for THIS machine and the pack's architecture.
+        
+        Only what the engine will accept for this arch (kv values from ARCH_KV: a wrong kv aborts
+        the start) and what depends on the machine (little VRAM -> smaller kv/context and a bigger
+        reserve; two Blackwell cards -> gpu 0,1 + peer). No 'will it fit' predictions: the engine
+        refuses to take too much itself and lays out the expert tiers itself. Unknown arch ->
+        only guaranteed-valid fields (the pack's context), no kv / card modes."""
     arch = str(arch or "")
     profile = _hardware_profile(hardware or {})
     entry: dict = {}
@@ -713,7 +710,7 @@ def _gguf_int(kv: dict, arch: str, *keys: str) -> int:
 
 
 def gguf_summary(pack_meta: dict) -> dict:
-    """Из gguf_kv пака: архитектура, слои, heads/KV heads, контекст, experts, сэмплинг — для панели и оценки KV."""
+    """From the pack's gguf_kv: architecture, layers, heads/KV heads, context, experts, sampling — for the panel and the KV estimate."""
     kv = pack_meta.get("gguf_kv") or {}
     arch = str(kv.get("general.architecture") or "")
     block_count = _gguf_int(kv, arch, "block_count")
@@ -746,7 +743,7 @@ def gguf_summary(pack_meta: dict) -> dict:
 
 
 def estimate_kv_per_token(summary: dict) -> int:
-    """Верхняя оценка KV-кэша на токен при --kv int8 (1 байт на значение, K и V, только «полные» слои)."""
+    """Upper-bound KV cache per token at --kv int8 (1 byte per value, K and V, only the 'full' layers)."""
     layers = summary.get("kv_layers") or summary.get("block_count")
     if not layers or not summary.get("n_kv") or not summary.get("head_dim"):
         return 0
@@ -754,7 +751,7 @@ def estimate_kv_per_token(summary: dict) -> int:
 
 
 def engine_entry_notes(t: dict, entry: dict) -> list[str]:
-    """Официальные лимиты модели из docs/models/models.json движка (тип, контекст, GPU, вход)."""
+    """Official model limits from the engine's docs/models/models.json (type, context, GPU, input)."""
     if not entry:
         return []
     mtype = str(entry.get("type") or "").strip()
@@ -773,12 +770,11 @@ def engine_entry_notes(t: dict, entry: dict) -> list[str]:
 
 
 def build_model_advice(t: dict, size: int, summary: dict, pack_meta: dict, hw: dict, entry: dict) -> list[str]:
-    """Что сказать про модель на этом железе. ТОЛЬКО факты, без предсказаний «влезет/не влезет»:
-    прошлогодние числовые прикидки (весь файл в VRAM/ОЗУ) ошибались на MoE — там движок держит
-    в памяти часть, а экспертов подкачивает с диска, и большая модель при этом работает нормально.
-    Поэтому больше не пишем «впритык/возьмите квант легче»: объясняем суть и показываем цифры, а
-    честную скорость даёт замер (история бенчмарков). Железо и лимиты движка обзор печатает отдельно.
-    """
+    """What to say about the model on this machine. FACTS ONLY, no 'will it fit' predictions:
+        last year's numeric guesses (whole file in VRAM/RAM) were wrong for MoE — there the engine keeps
+        part of the weights in memory and pages the experts from disk, so a big model works fine.
+        Hence no more 'tight / take a lighter quant': explain the essence and show the numbers; the
+        honest speed comes from a measurement (benchmark history). The review prints hardware and engine limits separately."""
     advice: list[str] = []
     gpus = hw.get("gpus") or []
     if not gpus:
@@ -862,7 +858,7 @@ def resolve_basalt_config_path(cfg: dict, sudo_fn=None) -> Path | None:
 
 
 def _write_text_file(path: Path, text: str, sudo_fn=None) -> str:
-    """Пишет файл от своего пользователя; sudo tee — только если прямая запись не удалась. "" при успехе."""
+    """Write the file as the current user; sudo tee only if the direct write failed. '' on success."""
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text, encoding="utf-8")
@@ -894,7 +890,7 @@ def read_text_file_privileged(path: Path, sudo_fn=None) -> tuple[str, str]:
 
 
 def _backup_text_file(path: Path, sudo_fn=None) -> str:
-    """Резервная копия существующего файла перед перезаписью: <name>.bak-YYYYmmdd-HHMMSS. "" при успехе."""
+    """Backup of an existing file before overwriting: <name>.bak-YYYYmmdd-HHMMSS. '' on success."""
     try:
         if not path.is_file():
             return ""
@@ -924,8 +920,8 @@ def _backup_text_file(path: Path, sudo_fn=None) -> str:
 
 
 def write_text_file_privileged(path: Path, text: str, sudo_fn=None) -> str:
-    """Writes a possibly root-owned file. Returns "" on success, error text otherwise.
-    Перед перезаписью всегда создаёт резервную копию; при её неудаче запись не выполняется."""
+    """Writes a possibly root-owned file. Returns '' on success, error text otherwise.
+        Always creates a backup before overwriting; on backup failure the write is not performed."""
     backup_err = _backup_text_file(path, sudo_fn)
     if backup_err:
         return backup_err
@@ -955,9 +951,9 @@ def make_sudo_password_salt() -> str:
 
 
 def remove_model_from_config(cfg_file: Path, model_path: Path, sudo_fn=None) -> int:
-    """Убирает из конфига движка записи удалённой модели (dict-записи, строки и legacy "model").
-    Совпадение: точный путь, realpath, или относительная/однокаталожная запись с тем же именем.
-    Возвращает число удалённых записей; при сбое записи бросает OSError."""
+    """Remove the deleted model's entries from the engine config (dict entries, strings and legacy 'model').
+        Matching: exact path, realpath, or a relative/single-dir entry with the same name.
+        Returns the number of removed entries; raises OSError on write failure."""
     raw, _ = read_text_file_privileged(cfg_file, sudo_fn)
     if not raw.strip():
         return 0
@@ -1022,7 +1018,7 @@ def _model_file_stem(path: Path) -> str:
 
 
 def suggest_model_alias(model_path: Path, existing_aliases: list[str]) -> str:
-    """Строит alias по образцу уже записанных в конфиге движка: Qwen3.8-FN-UD-IQ3_XXS.basalt → Qwen3.8-iq3."""
+    """Build the alias in the style already used in the engine config: Qwen3.8-FN-UD-IQ3_XXS.basalt -> Qwen3.8-iq3."""
     tokens = [tok for tok in re.split(r"[- ]+", _model_file_stem(model_path)) if tok]
 
     quant = ""
@@ -1065,13 +1061,12 @@ def _model_entry_defaults(
     summary: dict | None = None,
     hardware: dict | None = None,
 ) -> dict:
-    """Поля для новой записи модели.
-
-    Если переданы `arch` и `hardware` — значения подбираются по железу и архитектуре пака
-    (`suggest_model_entry`), а НЕ копируются с соседней модели: иначе у DeepSeek мог оказаться
-    скопированный с Qwen `kv: int8`, который движок отвергает. Иначе (старый путь) — поля
-    копируются у похожей уже настроенной модели (max-context, vision, gpu, kv…).
-    """
+    """Fields for a new model entry.
+        
+        If `arch` and `hardware` are given, the values are picked for the machine and the pack's
+        architecture (`suggest_model_entry`), NOT copied from a neighbouring model: otherwise a DeepSeek
+        could get `kv: int8` copied from Qwen, which the engine rejects. Otherwise (old path) — the fields
+        are copied from a similar already-tuned model (max-context, vision, gpu, kv...)."""
     if arch is not None and hardware is not None:
         return suggest_model_entry(arch, summary or {}, hardware)
     named = [entry for entry in entries if isinstance(entry, dict)]
@@ -1098,10 +1093,10 @@ def register_model_in_config(
     sudo_fn=None,
     entry_defaults: dict | None = None,
 ) -> tuple[str, str]:
-    """Добавляет или обновляет запись модели в конфиге движка. Возвращает (путь к конфигу, alias).
-
-    `entry_defaults` — готовые поля для новой записи (подобранная по железу форма). Если передан,
-    используется он; иначе поля берутся у похожей записи (`_model_entry_defaults`)."""
+    """Add or update a model entry in the engine config. Returns (config path, alias).
+        
+        `entry_defaults` — ready fields for the new entry (hardware-suggested form). When given,
+        they are used; otherwise the fields come from a similar entry (`_model_entry_defaults`)."""
     cfg_file = resolve_basalt_config_path(cfg or {}, sudo_fn)
     if cfg_file is None or not cfg_file.is_file():
         cfg_file = _find_target_config_file(models_dir, service)
@@ -1199,7 +1194,7 @@ def detect_system_icon_theme() -> str:
 
 
 def _migrate_legacy_config() -> None:
-    """basalt-manage → basalt-manager: один раз переносим старый каталог настроек целиком."""
+    """basalt-manage -> basalt-manager: move the old settings directory once, wholesale."""
     try:
         if CONFIG_PATH.exists() or not (LEGACY_CONFIG_DIR / "config.json").is_file():
             return
@@ -1258,8 +1253,8 @@ def save_config(cfg: dict) -> None:
 
 
 def _clamp_size_to_screen(w: int, h: int) -> tuple[int, int]:
-    """Окно не должно открываться больше экрана: сохранённый размер мог приехать с большего
-    монитора (или с HD-ноутбука на десктоп). availableGeometry уже без панели задач."""
+    """The window must not open larger than the screen: a saved size may have come from a bigger
+        monitor (or an HD laptop moved to a desktop). availableGeometry already excludes the taskbar."""
     try:
         screen = QGuiApplication.primaryScreen()
         if screen is None:
@@ -1341,7 +1336,7 @@ def _save_window_geometry(cfg: dict, key: str, width: int, height: int,
 
 
 def _save_split_sizes(cfg: dict, key: str, sizes: list[int]) -> None:
-    """Запоминает размеры секций сплиттеров окна моделей."""
+    """Remember the model window's splitter section sizes."""
     clean = [int(s) for s in sizes if isinstance(s, int) and s > 0]
     if len(clean) < 2 or sum(clean) < 120:
         return
@@ -1376,7 +1371,7 @@ def _extract_version_string(text: str) -> str:
 
 
 def _query_systemd(sudo_fn, args: list[str]):
-    """Читает сведения о юните без root; sudo подключается только если обычный вызов не сработал."""
+    """Read unit info without root; sudo is used only if the plain call fails."""
     res = None
     try:
         res = subprocess.run(["systemctl", *args], text=True, capture_output=True)
@@ -1640,17 +1635,16 @@ def fetch_hf_models_catalog(owner: str = DEFAULT_HF_OWNER) -> tuple[list[str], d
 
 
 def search_hf_basalt_models(query: str, cancel=None, progress=None) -> tuple[list[dict], str]:
-    """Поиск .basalt-файлов во всех подходящих HF-репозиториях (не только официального владельца).
-
-    HF ищет по своим репозиториям только целыми словами, поэтому запрос трактуем шире:
-    перечисляем sources — полный запрос, каждое слово отдельно (многословные запросы) и
-    тег filter=<первое слово> — каждый источник листается до конца (пагинация по Link
-    rel="next"). Деревья репозиториев обходятся параллельно; репозиторий считается своим,
-    если запрос подстрокой входит в его id (любой регистр), либо все слова входят в id,
-    либо он найден по тегу — из такого репо берём все .basalt-файлы; из остальных —
-    файлы, где слово запроса подстрокой входит в имя файла. Дедуп имён — без учёта
-    регистра. Частичный результат — норма: упавший источник или репозиторий пропускается.
-    """
+    """Search .basalt files across all suitable HF repositories (not only the official owner).
+        
+        HF searches its own repos by whole words only, so the query is treated broadly:
+        we enumerate sources — the full query, each word alone (multi-word queries) and
+        the tag filter=<first word> — each source is paged to its end (Link rel='next').
+        Repository trees are walked in parallel; a repository counts as ours when
+        the query is a substring of its id (any case), or all words are in the id,
+        or it was found by the tag — from such a repo we take all .basalt files; from the others —
+        files whose name contains a query word as a substring. Name dedup is case-insensitive.
+        A partial result is normal: a failed source or repository is skipped."""
     tokens = [t.lower() for t in re.split(r"[^0-9A-Za-z]+", query.strip()) if t]
     if not tokens:
         return [], ""
@@ -1861,7 +1855,7 @@ def scan_local_and_remote_models(models_dir: Path, owner: str = DEFAULT_HF_OWNER
 
 
 def _repo_from_hf_url(url: str) -> str:
-    """owner/name из HF resolve-URL ('…/co/<owner>/<name>/resolve/main/f') для подписи строки."""
+    """owner/name from an HF resolve URL ('.../co/<owner>/<name>/resolve/main/f') for the row label."""
     try:
         parts = urlsplit(str(url)).path.strip("/").split("/")
         i = parts.index("resolve")
@@ -1891,7 +1885,7 @@ def _write_partial_sources(sources: dict) -> None:
 
 
 def register_partial_source(part_path: Path, url: str, oid: str = "", size: int | None = None) -> None:
-    """Записать, откуда качается .part — чтобы докачать после перезапуска, даже из стороннего репо."""
+    """Record where a .part is downloaded from — so it can be resumed after a restart, even from a third-party repo."""
     if not url:
         return
     entry: dict = {
@@ -1999,12 +1993,11 @@ def _parse_total_from_content_range(content_range: str) -> int:
 
 
 def _keep_previous_version(dest_path: Path) -> Path | None:
-    """Перед заменой установленного файла сохраняем предыдущую версию.
-
-    Скрытая ссылка .<имя>.prev-<дата>: жёсткая ссылка ничего не стоит на диске и не попадает
-    в список моделей (glob «*.basalt» скрытых имён не берёт). Если hardlink недоступен (exFAT/FAT),
-    файл переименовываем — так старая копия хотя бы не теряется. Ничего не делаем при ошибке.
-    """
+    """Keep the previous version before replacing an installed file.
+        
+        Hidden link .<name>.prev-<date>: a hardlink costs nothing on disk and stays out of the model
+        list (the '*.basalt' glob skips hidden names). If hardlinks are unavailable (exFAT/FAT),
+        the file is renamed — at least the old copy is not lost. Nothing happens on error."""
     if not dest_path.is_file():
         return None
     prev = dest_path.parent / f".{dest_path.name}.prev-{time.strftime('%Y%m%d-%H%M%S')}"
@@ -2021,14 +2014,14 @@ def _keep_previous_version(dest_path: Path) -> Path | None:
 
 
 def _prev_model_of(path: Path) -> str:
-    """Имя модели, к которой относится резервная копия `.<имя>.prev-<метка>` ('' — если имя не распознано)."""
+    """The model name a backup `.<name>.prev-<stamp>` belongs to ('' when the name is not recognised)."""
     base = path.name[1:] if path.name.startswith(".") else ""
     i = base.rfind(".prev-")
     return base[:i] if i > 0 else ""
 
 
 def prev_backup_files(models_dir: Path, name: str | None = None) -> list[Path]:
-    """Резервные копии `.<имя>.prev-*`, отсортированные от новых к старым (метка времени в имени)."""
+    """Backups `.<name>.prev-*`, newest first (the timestamp is in the name)."""
     pattern = f".{name}.prev-*" if name else ".*.prev-*"
     try:
         return sorted(models_dir.glob(pattern), reverse=True)
@@ -2037,11 +2030,10 @@ def prev_backup_files(models_dir: Path, name: str | None = None) -> list[Path]:
 
 
 def prune_prev_backups(models_dir: Path, keep: int, name: str | None = None) -> tuple[int, int]:
-    """Молча удаляет резервные копии предыдущей версии, оставляя не больше `keep` самых новых на модель.
-
-    keep<=0 → не храним ни одной. Возвращает (число_удалённых, освобод_байт). Трогаем СТРОГО шаблон
-    `.*.prev-*`: .part, .part.sha-bad-*, *.basalt и .cache не касаемся.
-    """
+    """Silently delete previous-version backups, keeping at most `keep` newest per model.
+        
+        keep<=0 -> keep none. Returns (removed_count, freed_bytes). We touch STRICTLY the
+        `.*/prev-*` pattern: .part, .part.sha-bad-*, *.basalt and .cache are left alone."""
     try:
         keep = max(0, int(keep))
     except (TypeError, ValueError):
@@ -2087,13 +2079,13 @@ _NET_ERR_KEYS = {
 
 
 def net_error_text(kind: str, t: dict | None = None) -> str:
-    """Переводит стабильный код сетевой ошибки в текст языка интерфейса (gettext: English-ключ)."""
+    """Translate a stable network-error code into the interface language (gettext: English key)."""
     return tr(_NET_ERR_EN.get(kind, _NET_ERR_EN["network"]))
 
 
 class TransferError(Exception):
-    """Сбой закачки с классификацией: kind — стабильный код для логики, detail — техническая
-    (обычно английская) строка для второй строчки/тултипа, retryable — можно ли прозрачно продолжить с .part."""
+    """Download failure with classification: kind — stable code for logic, detail — technical
+        (usually English) string for the second line/tooltip, retryable — whether to transparently continue from the .part."""
 
     def __init__(self, kind: str, detail: str, retryable: bool = False):
         super().__init__(detail)
@@ -2115,8 +2107,8 @@ def _classify_url_reason(reason: object) -> tuple[str, bool, str]:
 
 
 def classify_net_error(exc: Exception) -> tuple[str, bool, str]:
-    """(kind, retryable, detail) по исключению. kind не зависит от языка — локализованный текст
-    даёт net_error_text(kind, t), чтобы не тянуть словарь переводов в рабочие потоки."""
+    """(kind, retryable, detail) from an exception. kind is language-independent — the localized
+        text comes from net_error_text(kind, t), so the translation dictionary stays out of worker threads."""
     if isinstance(exc, TransferError):
         return exc.kind, exc.retryable, exc.detail
     status = getattr(exc, "status", None) or getattr(exc, "code", None)
@@ -2146,7 +2138,7 @@ def classify_net_error(exc: Exception) -> tuple[str, bool, str]:
 
 
 class CancellableWorker(QObject):
-    """Общая база фоновых воркеров: флаг отмены + cancel()."""
+    """Common base for background workers: cancel flag + cancel()."""
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -2163,7 +2155,7 @@ def start_worker(
     quit_on: str | None = "done",
     start: bool = True,
 ) -> QThread:
-    """Типовой запуск воркера в отдельном потоке: started→run, quit_on→quit, deleteLater по завершении."""
+    """Typical worker launch in a separate thread: started->run, quit_on->quit, deleteLater on completion."""
     thread = QThread(parent)
     worker.moveToThread(thread)
     thread.started.connect(worker.run)
@@ -2179,7 +2171,7 @@ def start_worker(
 
 
 def park_zombie(pool: list, thread: QThread | None, worker) -> None:
-    """Отменяет живой воркер и паркует пару поток+воркер в pool до её завершения."""
+    """Cancel a live worker and park the thread+worker pair in the pool until it finishes."""
     if thread is None or not thread.isRunning():
         return
     if worker is not None:
@@ -2268,7 +2260,7 @@ class ModelTransferWorker(CancellableWorker):
             self.finished.emit(False, False, detail, kind)
 
     def _stream_to(self, tmp_path: Path) -> None:
-        """Одно соединение: докачка с .part через Range и чтение до EOF. Сетевой обрыв — TransferError(retryable)."""
+        """One connection: resume from the .part via Range and read to EOF. A network break is TransferError(retryable)."""
         existing_size = tmp_path.stat().st_size if (self.resume and tmp_path.is_file()) else 0
         headers = {"User-Agent": "basalt-manager"}
         if existing_size > 0:
@@ -2332,7 +2324,7 @@ class ModelTransferWorker(CancellableWorker):
             )
 
     def _finalize(self, tmp_path: Path) -> None:
-        """Проверка целостности и атомарная замена. Детерминированные сбои (SHA/размер) не повторяем."""
+        """Integrity check and atomic replace. Deterministic failures (SHA/size) are not retried."""
         written = tmp_path.stat().st_size if tmp_path.is_file() else 0
         sha_known = bool(self.expected_oid and len(self.expected_oid) == 64)
         if not sha_known and self.expected_size and written != self.expected_size:
@@ -2369,7 +2361,7 @@ class ModelTransferWorker(CancellableWorker):
         self.finished.emit(True, False, str(self.dest_path), "ok")
 
     def _wait_reconnect(self) -> bool:
-        """Короткая пауза перед прозрачной переподключалкой; спит чанками, слушая кнопку «Остановить»."""
+        """Short pause before the transparent reconnect; sleeps in chunks, listening for the Stop button."""
         deadline = time.monotonic() + self.RECONNECT_DELAY
         while time.monotonic() < deadline:
             if self._cancelled:
@@ -2378,7 +2370,7 @@ class ModelTransferWorker(CancellableWorker):
         return not self._cancelled
 
     def _emit_reconnecting(self) -> None:
-        """На паузе реконнекта держим строку живой и показываем тот же процент, что был."""
+        """During the reconnect pause keep the row alive and show the same percentage as before."""
         pct = 0
         if self._last_total > 0:
             exact = (self._last_downloaded * 100.0) / self._last_total
@@ -2387,7 +2379,7 @@ class ModelTransferWorker(CancellableWorker):
 
 
 class EngineUpdateCheckWorker(CancellableWorker):
-    """Фоновая проверка версии движка: чтобы сетевой GitHub не вешал старт трея."""
+    """Background engine version check: so a network GitHub cannot hang the tray start."""
 
     done = pyqtSignal(bool, str, str, str, str)
 
@@ -2416,10 +2408,10 @@ ENGINE_RELEASES_LIMIT = 15
 
 
 def parse_engine_releases(data: list) -> list[dict]:
-    """JSON ответа /releases → нормализованный список {tag,url,date,prerelease} по версии убыванию.
-    Черновики пропускаются, дубликаты тегов — первый выигрывает; url пуст, если архива под
-    архитектуру хоста нет (такую версию нельзя установить). Возвращаются только
-    ENGINE_RELEASES_LIMIT последних версий."""
+    """JSON answer of /releases -> normalized list {tag,url,date,prerelease} by descending version.
+        Drafts are skipped, duplicate tags — the first wins; url is empty when no archive exists
+        for the host architecture (such a version cannot be installed). Only the
+        ENGINE_RELEASES_LIMIT newest versions are returned."""
     out: list[dict] = []
     seen: set[str] = set()
     for rel in data or []:
@@ -2449,7 +2441,7 @@ def fetch_all_engine_releases(repo_url: str = ENGINE_REPO_URL) -> list[dict]:
 
 
 class EngineReleasesWorker(CancellableWorker):
-    """Фоновый запрос ВСЕХ релизов движка + локальной версии (сеть — вне UI-потока)."""
+    """Background fetch of ALL engine releases + the local version (network — outside the UI thread)."""
 
     done = pyqtSignal(bool, list, str, str)
 
@@ -2469,7 +2461,7 @@ class EngineReleasesWorker(CancellableWorker):
 
 
 class EngineLocalVersionWorker(CancellableWorker):
-    """Разовое чтение локальной версии движка (файл VERSION может принадлежать root — sudo noninteractive)."""
+    """One-shot read of the local engine version (the VERSION file may belong to root — sudo noninteractive)."""
 
     done = pyqtSignal(str)
 
@@ -2521,7 +2513,7 @@ def _theme_row_color(widget: QWidget, key: str) -> QColor | None:
 
 
 class Retranslatable:
-    """Реестр переводимых текстов окна: статика запоминается при создании и переставляется при смене языка."""
+    """Registry of translatable texts for a window: statics are remembered at creation and re-applied on language change."""
 
     def _init_tr_registry(self) -> None:
         self._tr_registry: list[tuple[object, str, str, dict]] = []
@@ -2563,8 +2555,8 @@ class Retranslatable:
 
 
 class EngineVersionDialog(Retranslatable, QDialog):
-    """Выбор версии движка из релизов GitHub: установить любую — и понижение тоже.
-    Окно открывается сразу, список релизов подгружается фоном (как окно моделей)."""
+    """Engine version choice from the GitHub releases: install any one — downgrades included.
+        The window opens at once, the release list is loaded in the background (like the models window)."""
 
     def __init__(self, current: str, icon: QIcon, cfg: dict, parent=None):
         super().__init__(parent)
@@ -2622,14 +2614,14 @@ class EngineVersionDialog(Retranslatable, QDialog):
         self._sync_button()
 
     def set_current(self, version: str):
-        """Локальная версия могла прийти вместе со списком релизов (кэш был пуст)."""
+        """The local version may have arrived together with the release list (the cache was empty)."""
         version = str(version or "").strip()
         if version and version != self.current:
             self.current = version
             self.head_lbl.setText(tr("Current version: {version}").format(version=self.current))
 
     def set_error(self, en: str, **fmt):
-        """Загрузка не удалась — оверлей убираем, объяснение показываем в окне."""
+        """The load failed — drop the overlay, show the explanation inside the window."""
         self.busy_overlay.stop()
         self._status = (en, fmt)
         self.status_lbl.setText(tr(en, **fmt))
@@ -2813,7 +2805,7 @@ class AboutDialog(Retranslatable, QDialog):
         self._center_on_screen()
 
     def _rebuild_body(self) -> None:
-        """Тело окна: переводы пересобираются и размер пересчитывается по новому тексту."""
+        """Window body: translations are rebuilt and the size recomputed for the new text."""
         desc_html = tr("System tray controller and model manager for the <b>basalt</b> engine.")
         license_html = tr("Licensed under <a href=\"{license_url}\">{license_name}</a>. <br>Source code: <a href=\"{repo_url}\">{repo_url}</a>.").format(
             license_url=LICENSE_URL,
@@ -2860,7 +2852,7 @@ class AboutDialog(Retranslatable, QDialog):
             )
 
     def event(self, ev) -> bool:
-        """Закрываем окно, когда оно перестаёт быть активным (клик мимо, переключение приложения)."""
+        """Close the window when it stops being active (a click outside, switching applications)."""
         if ev.type() == QEvent.Type.WindowActivate:
             self._was_active = True
             self._deactivate_pending = False
@@ -2877,11 +2869,10 @@ class AboutDialog(Retranslatable, QDialog):
 
     def _request_lost_focus_close(self) -> None:
         """
-        close() из обработчика WindowDeactivate убивает диалог (finished обнуляет ссылку
-        у контроллера) прямо посреди событий активации — на Wayland это роняло всё
-        приложение. Закрываем на следующем витке цикла событий; если окно вернули
-        в фокус (WindowActivate), закрытие отменяется.
-        """
+            close() from the WindowDeactivate handler kills the dialog (finished drops the reference
+            in the controller) in the middle of activation events — on Wayland that crashed the whole
+            application. We close on the next event-loop tick; if the window is re-focused
+            (WindowActivate), the close is cancelled."""
         self._deactivate_pending = True
         if self._closing_soon or not self.isVisible():
             return
@@ -2948,7 +2939,7 @@ _JSON_NUM_RE = re.compile(r"-?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?")
 
 
 class _JsonHighlighter(QSyntaxHighlighter):
-    """Подсветка JSON без внешних зависимостей: ключи, строки, числа, literals, пунктуация."""
+    """JSON highlighting without external dependencies: keys, strings, numbers, literals, punctuation."""
 
     _DARK = {"key": "#9cdcfe", "str": "#ce9178", "num": "#b5cea8", "lit": "#569cd6", "punc": "#8b8b8b"}
     _LIGHT = {"key": "#0451a5", "str": "#a31515", "num": "#098658", "lit": "#0000ff", "punc": "#7f7f7f"}
@@ -2988,7 +2979,7 @@ class _LineNumberArea(QWidget):
 
 
 class JsonCodeEditor(QPlainTextEdit):
-    """Моновидеимое поле с колонкой номеров строк слева; используется редактором конфига движка."""
+    """Monospaced field with a line-number column on the left; used by the engine config editor."""
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -3064,9 +3055,9 @@ def _cli_token_is_placeholder(tok: str) -> bool:
 
 
 def parse_engine_cli_help(text: str) -> list[tuple[str, str]]:
-    """Ключи из вывода `basalt --help`: (имя без --, описание). Флаги — строки с отступом 2 пробела,
-    продолжения описания — строки с бóльшим отступом; несколько флагов в строке — отдельные ключи
-    с общим описанием блока; повторяющийся ключ склеивается с новым через перевод строки."""
+    """Keys from `basalt --help` output: (name without --, description). Flags are lines indented by 2 spaces,
+        description continuations — lines with a larger indent; several flags in one line become separate keys
+        sharing the block's description; a repeated key is joined with the new one by a newline."""
     entries: list[list] = []
     cur_ids: list[int] = []
     in_flags = False
@@ -3121,7 +3112,7 @@ def parse_engine_cli_help(text: str) -> list[tuple[str, str]]:
 
 
 def fetch_engine_help_text(bin_path: Path) -> str:
-    """Вывод `basalt --help` установленного бинаря; пустая строка при любом сбое."""
+    """Output of `basalt --help` of the installed binary; empty string on any failure."""
     try:
         proc = subprocess.run([str(bin_path), "--help"], capture_output=True, text=True, timeout=15)
     except (OSError, subprocess.SubprocessError):
@@ -3335,8 +3326,8 @@ _EDITOR_KEY_RE = re.compile(r'"([A-Za-z0-9_-]+)"\s*:\s*')
 
 
 def _editor_hover_token(line: str, col: int) -> tuple[str, str] | None:
-    """(ключ, значение), если курсор на значении под ключом; (ключ, "") — на самом ключе;
-    иначе None."""
+    """(key, value) when the cursor is on a value under a key; (key, '') on the key itself;
+        otherwise None."""
     key = None
     for m in _EDITOR_KEY_RE.finditer(line):
         if m.end() <= col:
@@ -3355,7 +3346,7 @@ def _editor_hover_token(line: str, col: int) -> tuple[str, str] | None:
 
 
 def _editor_entry_model(lines: list, block_no: int) -> str:
-    """Путь из \"model\" ближайшей записи модели выше строки block_no (вверх до границы записи)."""
+    """Path from the 'model' of the nearest model entry above line block_no (up to the entry boundary)."""
     for i in range(min(block_no, len(lines) - 1), -1, -1):
         s = lines[i].strip()
         if not s:
@@ -3372,8 +3363,8 @@ def _editor_entry_model(lines: list, block_no: int) -> str:
 
 
 def config_value_facts(key: str, facts: dict | None) -> list:
-    """Факты про модель для пузырька значения: её контекст, допустимые kv для её arch,
-    поддержка vision и peer-режима карт этой архитектурой."""
+    """Facts about the model for the value bubble: its context, the kv allowed for its arch,
+        vision support and the card peer mode this architecture has."""
     out: list = []
     facts = facts or {}
     arch = str(facts.get("arch") or "")
@@ -3482,7 +3473,7 @@ class _CliKeyItem(QWidget):
 
 
 class EngineConfigDialog(Retranslatable, QDialog):
-    """Просмотр и правка файла конфигурации движка; запись идёт через sudo, если файл принадлежит root."""
+    """View and edit the engine config file; the write goes through sudo when the file belongs to root."""
 
     _help_zombies: list = []
     _facts_zombies: list = []
@@ -4034,7 +4025,7 @@ class EngineConfigDialog(Retranslatable, QDialog):
             self._tr_bubble.hide()
 
     def _config_model_info(self):
-        """(уже внесённые пути/имена, алиасы, записи) из текста редактора; None, если JSON не читается."""
+        """(paths/names already added, aliases, entries) from the editor text; None when the JSON cannot be read."""
         try:
             data = json.loads(self.editor.toPlainText())
         except ValueError:
@@ -4087,8 +4078,8 @@ class EngineConfigDialog(Retranslatable, QDialog):
         self.json_status_lbl.setVisible(False)
 
     def _stale_config_entries(self, models_list: list) -> list:
-        """Записи конфига, чьи файлы больше не существуют (только абсолютные пути — относительные
-        разрешаются от CWD движка, удалять их по isfile() было бы ошибкой)."""
+        """Config entries whose files no longer exist (absolute paths only — relative ones
+            resolve against the engine CWD, deleting them by isfile() would be a mistake)."""
         stale: list = []
         for item in models_list:
             value = ""
@@ -4104,8 +4095,8 @@ class EngineConfigDialog(Retranslatable, QDialog):
         return stale
 
     def _check_models(self, interactive: bool):
-        """Двусторонняя сверка редактора с каталогом моделей: недостающие файлы будут добавлены,
-        осевшие записи (файлов уже нет) — убраны. Правки только в редакторе, на диск — через «Save»."""
+        """Bidirectional reconcile of the editor against the models directory: missing files will be added,
+            stale entries (files gone) — removed. Edits stay in the editor; disk writes happen via Save."""
         if self.models_dir is None or not self.models_dir.is_dir():
             return
         if self._config_model_info() is None:
@@ -4224,11 +4215,11 @@ class EngineConfigDialog(Retranslatable, QDialog):
 
 
 class ModelParamsForm(Retranslatable, QDialog):
-    """Редактируемые стартовые параметры запуска модели. Предзаполнены подбором по железу и
-    архитектуре пака (`suggest_model_entry`). Показываем только то, что движок примет для этой
-    arch: неверное kv или режим карт срывает старт, поэтому у неизвестной arch `kv`/`gpu-mode`/
-    `vision` задизейблены, а `values()` их не отдаёт. Вложенные лимиты («влезет/не влезет») не
-    предсказываем — движок сам откажется брать лишнее и сам раскладывает ярусы экспертов."""
+    """Editable startup parameters for a model launch. Prefilled with the hardware and pack-architecture
+        suggestion (`suggest_model_entry`). We show only what the engine will accept for this
+        arch: a wrong kv or card mode aborts the start, so for an unknown arch `kv`/`gpu-mode`/
+        `vision` are disabled and `values()` does not return them. Nested limits ('will it fit') are not
+        predicted — the engine refuses too much itself and lays out the expert tiers itself."""
 
     def __init__(self, parent, t, name, arch, summary, hardware, initial, icon=None):
         super().__init__(parent)
@@ -4393,7 +4384,7 @@ class ModelParamsForm(Retranslatable, QDialog):
 
 
 class BusyOverlay(QWidget):
-    """Полупрозрачный оверлей с вращающейся дугой и подписью: показывает, что идёт загрузка."""
+    """Semi-transparent overlay with a spinning arc and a caption: shows that a load is in progress."""
 
     def __init__(self, parent: QWidget, text: str = ""):
         super().__init__(parent)
@@ -4497,7 +4488,7 @@ class ShasumWorker(CancellableWorker):
 
 
 class ModelsInitWorker(CancellableWorker):
-    """Данные окна моделей готовятся вне UI-потока: резолв каталога, скан файлов, HF, URL/key сервера."""
+    """The models window data is prepared outside the UI thread: directory resolve, file scan, HF, server URL/key."""
 
     done = pyqtSignal(dict)
 
@@ -4550,7 +4541,7 @@ class ModelsInitWorker(CancellableWorker):
 
 
 class ModelMetaWorker(CancellableWorker):
-    """Метаданные пака (секция meta) + железо — вне UI-потока: чтение десятков МБ и nvidia-smi."""
+    """Pack metadata (meta section) + hardware — outside the UI thread: tens of MB reads and nvidia-smi."""
 
     done = pyqtSignal(dict)
 
@@ -4574,7 +4565,7 @@ class ModelMetaWorker(CancellableWorker):
 
 
 class ModelSearchWorker(CancellableWorker):
-    """Поиск .basalt по всему HF вне UI-потока (тот же паттерн отмены, что у ModelsInitWorker)."""
+    """Search .basalt across all of HF outside the UI thread (same cancel pattern as ModelsInitWorker)."""
 
     done = pyqtSignal(dict)
     progress = pyqtSignal(int, int)
@@ -4603,7 +4594,7 @@ class ModelSearchWorker(CancellableWorker):
 
 
 def _model_family(name: str) -> str:
-    """Семейство файла по имени без последнего сегмента (кванта): Qwen3.8-FN-UD-IQ1_M → Qwen3.8-FN-UD."""
+    """File family by name without the last segment (quantization): Qwen3.8-FN-UD-IQ1_M -> Qwen3.8-FN-UD."""
     stem = name[: -len(".basalt")] if name.lower().endswith(".basalt") else name
     parts = stem.split("-")
     if len(parts) < 2:
@@ -4612,7 +4603,7 @@ def _model_family(name: str) -> str:
 
 
 class RowProgressDelegate(QStyledItemDelegate):
-    """Прогресс скачивания рисуется полосой прямо поверх строки таблицы — отдельный прогресс-бар не нужен."""
+    """Download progress is painted as a bar right over the table row — a separate progress bar is not needed."""
 
     def __init__(self, dialog: "ModelsManagerDialog"):
         super().__init__(dialog.table)
@@ -4659,7 +4650,7 @@ class RowProgressDelegate(QStyledItemDelegate):
         painter.restore()
 
     def _paint_sweep(self, painter, option, table, phase: float) -> None:
-        """Неопределимый «бегунок» (у движка нет процента): светящаяся полоса ходит по строке."""
+        """An undefined 'sweeper' (the engine has no percentage): a glowing band walks across the row."""
         total_w = float(table.viewport().width())
         if total_w <= 0:
             return
@@ -4935,11 +4926,11 @@ class ModelsManagerDialog(Retranslatable, QDialog):
         self.controller.attach_models_dialog(self)
 
     def start_initial_load(self):
-        """Запускает фоновую загрузку данных; оверлей блокирует интерфейс до конца загрузки."""
+        """Start the background data load; the overlay blocks the interface until it finishes."""
         self._start_data_load()
 
     def start_cached_load(self, payload: dict):
-        """Открытие из кэша: те же данные без сети и оверлея (hf_error и URL из кэша не переносим)."""
+        """Open from cache: the same data without network and overlay (hf_error and cached URL are not carried over)."""
         data = dict(payload.get("data") or {})
         data.pop("hf_error", None)
         data.pop("hf_kind", None)
@@ -4979,7 +4970,7 @@ class ModelsManagerDialog(Retranslatable, QDialog):
         self._load_worker = worker
 
     def start_hf_search(self):
-        """Поиск .basalt по всем HF-репозиториям; запрос пуст — дефолтный фильтр из конфига."""
+        """Search .basalt across all HF repositories; an empty query — the default filter from the config."""
         if self._load_thread is not None or self._search_thread is not None:
             return
         query = self.search_edit.text().strip() or str(
@@ -5174,7 +5165,7 @@ class ModelsManagerDialog(Retranslatable, QDialog):
         self._apply_transfer_view()
 
     def set_active_transfers(self, active: dict):
-        """Контроллер сообщает состав одновременных закачек: name -> (pct, detail)."""
+        """The controller reports the concurrent downloads: name -> (pct, detail)."""
         self._dl_active = {str(n): (float(pct), str(detail)) for n, (pct, detail) in active.items()}
         self._apply_transfer_view()
 
@@ -5266,15 +5257,15 @@ class ModelsManagerDialog(Retranslatable, QDialog):
         self.table.viewport().update()
 
     def stop_selected_downloads(self):
-        """Остановить закачки выделенных строк — та же кнопка, что «Скачать», в режиме остановки."""
+        """Stop the downloads of the selected rows — the same button as Download, in stop mode."""
         names = self._selected_downloading_names()
         if names:
             self.controller.cancel_transfers(names)
             self._apply_transfer_view()
 
     def reload_models(self, silent: bool = False):
-        """Перечитать список: так же фоном под оверлеем, UI не замирает.
-        silent=True — без оверлея и блокировки ввода (живое применение Настроек)."""
+        """Reload the list: likewise in the background under the overlay, the UI does not freeze.
+            silent=True — without overlay and input lock (live Settings application)."""
         self._start_data_load(silent)
 
     def _populate_models(self, data: dict):
@@ -5317,7 +5308,7 @@ class ModelsManagerDialog(Retranslatable, QDialog):
         self._rebuild_rows()
 
     def _refresh_partials(self):
-        """Сколько байт уже лежит в .part у каждой модели (для статуса «Недокачана»)."""
+        """How many bytes are already in the .part for each model (for the 'Partial' status)."""
         if self.models_dir is None:
             self._partials = {}
             self._partial_src = {}
@@ -5336,7 +5327,7 @@ class ModelsManagerDialog(Retranslatable, QDialog):
         self._partial_paths = {str(p["name"]): Path(p["part_path"]) for p in good + bad}
 
     def _build_rows(self) -> list[dict]:
-        """Слияние локальных файлов и HF-каталога: сопоставление по имени, затем по SHA-256 (oid)."""
+        """Merge of local files and the HF catalog: matched by name, then by SHA-256 (oid)."""
         rows: list[dict] = []
         consumed_remote: set[str] = set()
 
@@ -5443,7 +5434,7 @@ class ModelsManagerDialog(Retranslatable, QDialog):
         return plain.get(row["status"], row["status"])
 
     def _on_header_sort(self, col: int):
-        """Клик по заголовку: сортировка по столбцу; повторный клик по тому же — обратный порядок."""
+        """Header click: sort by column; clicking the same one again — reverse order."""
         if col == self._sort_col:
             self._sort_desc = not self._sort_desc
         else:
@@ -5455,7 +5446,7 @@ class ModelsManagerDialog(Retranslatable, QDialog):
         self._rebuild_rows()
 
     def _row_group(self, row: dict) -> int:
-        """Порядок блоков таблицы сверху вниз: установлено → качается → недокачано → каталог → сторонние."""
+        """Table block order top to bottom: installed -> downloading -> partial -> catalog -> third-party."""
         if row.get("installed"):
             return 0
         name = str(row.get("name") or "")
@@ -5480,7 +5471,7 @@ class ModelsManagerDialog(Retranslatable, QDialog):
         return str(row.get("name") or "").lower()
 
     def _current_group_sig(self) -> tuple[frozenset, frozenset]:
-        """Состав закрепляемых групп: имена качающихся и недокачанных файлов."""
+        """Composition of the pinned groups: names of downloading and partial files."""
         return (
             frozenset(self._dl_active),
             frozenset(n for n, sz in self._partials.items() if sz)
@@ -5597,7 +5588,7 @@ class ModelsManagerDialog(Retranslatable, QDialog):
         self._apply_model_action_state()
 
     def _on_panel_tab(self, idx: int) -> None:
-        """Вкладки рисуются лениво: только та, которую действительно показывают, и только когда данные менялись."""
+        """Tabs render lazily: only the one actually shown, and only when the data changed."""
         if idx in self._panel_dirty:
             self._render_panel_tab(idx)
 
@@ -5619,7 +5610,7 @@ class ModelsManagerDialog(Retranslatable, QDialog):
 
     @staticmethod
     def _meta_value_text(value: object) -> tuple[str, str]:
-        """(что показать, тултип) для значения gguf_kv: списки и длинные строки не распирывают панель."""
+        """(what to show, tooltip) for a gguf_kv value: lists and long strings do not inflate the panel."""
         if isinstance(value, list):
             joined = ", ".join(str(v) for v in value)
             return f"[{len(value)}]", (joined if len(joined) <= 4000 else joined[:4000] + "…")
@@ -5629,7 +5620,7 @@ class ModelsManagerDialog(Retranslatable, QDialog):
         return text, text
 
     def _facts_html(self, pairs: list[tuple[str, str]]) -> str:
-        """Двухколоночная таблица «ярлык : значение»: в обзоре и на вкладке файла без склеек строк."""
+        """Two-column 'label : value' table: in the overview and on the file tab without row gluing."""
         rows = "".join(f"<tr><td>{label}</td><td>&nbsp;{value}</td></tr>" for label, value in pairs)
         return f'<table cellspacing="0" cellpadding="1">{rows}</table>'
 
@@ -5654,7 +5645,7 @@ class ModelsManagerDialog(Retranslatable, QDialog):
         return f"<p><big><b>{head}</b></big></p>"
 
     def _render_overview(self) -> None:
-        """Вкладка «Обзор»: что за модель и что с ней на этом железе — на один экран, с переносом строк."""
+        """Overview tab: what the model is and how it fares on this machine — on one screen, with wrapping."""
         t = self.t
         row = self._panel_row
         if not isinstance(row, dict):
@@ -5751,7 +5742,7 @@ class ModelsManagerDialog(Retranslatable, QDialog):
         self.params_view.setHtml("<div>" + "".join(parts) + "</div>")
 
     def _render_file_tab(self) -> None:
-        """Вкладка «Файл и секции»: только секции пака — поля файла живут в обзоре и не дублируются."""
+        """Sections tab: only the pack's sections — the file fields live in the overview and are not duplicated."""
         t = self.t
         row = self._panel_row
         self.sections_table.setRowCount(0)
@@ -5773,7 +5764,7 @@ class ModelsManagerDialog(Retranslatable, QDialog):
         self._populate_sections_table()
 
     def _on_overview_anchor(self, url) -> None:
-        """Ссылка «Путь» в обзоре — открыть каталог с файлом; внешние http-ссылки идут как шли."""
+        """The 'Path' link in the overview — open the directory with the file; external http links go as they are."""
         target = url.toString()
         if not target.startswith(self.PATH_LINK_SCHEME):
             return
@@ -5787,7 +5778,7 @@ class ModelsManagerDialog(Retranslatable, QDialog):
         self._populate_sections_table()
 
     def _populate_sections_table(self) -> None:
-        """Секции пака: по умолчанию по размеру по убыванию — сразу видно, что заняло место."""
+        """Pack sections: by default by size descending — immediately visible what took the space."""
         t = self.t
         col, desc = self._sections_sort
         total = sum(int(sec["size"]) for sec in self._panel_sections) or 1
@@ -5816,7 +5807,7 @@ class ModelsManagerDialog(Retranslatable, QDialog):
         self.sections_table.resizeColumnsToContents()
 
     def _render_meta_tab(self) -> None:
-        """Вкладка «Метаданные пака»: gguf_kv деревом по префиксам ключей + фильтр."""
+        """Pack metadata tab: gguf_kv as a tree by key prefixes + filter."""
         t = self.t
         self.meta_tree.setUpdatesEnabled(False)
         self.meta_tree.clear()
@@ -6001,8 +5992,8 @@ class ModelsManagerDialog(Retranslatable, QDialog):
         return None
 
     def _sync_row_animation(self) -> None:
-        """Строки, которые движок грузит/выгружает, получают бегущую анимацию (процента нет —
-        движок его не отдаёт); она же покрывает нашу pending-загрузку до ответа сервера."""
+        """Rows the engine loads/unloads get a walking animation (no percentage —
+            the engine does not report one); it also covers our pending load until the server answers."""
         names: set[str] = set()
         if self._server_model_states:
             for row in self.rows:
@@ -6036,8 +6027,8 @@ class ModelsManagerDialog(Retranslatable, QDialog):
         self.table.viewport().update()
 
     def _notify_critical_states(self, prev: dict[str, str], states: dict[str, str]) -> None:
-        """Переход модели в ошибку движка — отдельным всплывающим окном: один раз на пару
-        модель+состояние; ушла из ошибки и снова упала — окно повторится."""
+        """A model transitioning into an engine error — in a separate popup: once per
+            model+state pair; leaving the error and failing again — the popup repeats."""
         self._crit_notified = {
             k for k in self._crit_notified if _norm_server_state(states.get(k[0])) == k[1]
         }
@@ -6056,7 +6047,7 @@ class ModelsManagerDialog(Retranslatable, QDialog):
             crit_box(self, tr("Models Manager"), "\n".join(lines))
 
     def _apply_row_colors(self):
-        """Перекраска строк по серверному состоянию без перестроения таблицы (тик поллера)."""
+        """Recolor rows by server state without rebuilding the table (poller tick)."""
         default_brush = QBrush()
         for idx, row in enumerate(self.rows):
             name = str(row.get("name") or "")
@@ -6124,7 +6115,7 @@ class ModelsManagerDialog(Retranslatable, QDialog):
         menu.exec(self.table.viewport().mapToGlobal(pos))
 
     def refresh_bench_line(self) -> None:
-        """Перерисовать активную вкладку обзора — строка «Последний бенчмарк…» могла измениться."""
+        """Redraw the active overview tab — the 'Last benchmark...' line may have changed."""
         if hasattr(self, "params_tabs") and self.params_tabs.currentIndex() == self.tab_overview:
             self._panel_dirty.add(self.tab_overview)
             self._render_panel_tab(self.tab_overview)
@@ -6267,8 +6258,8 @@ class ModelsManagerDialog(Retranslatable, QDialog):
         self._do_model_action(action, row)
 
     def _start_engine_and_retry(self, action: str, row: dict):
-        """Движок не отвечает — не показываем ошибку, а запускаем его и повторяем запрос,
-        когда сервер появится (push от контроллера). Кнопка «в движок» и есть согласие."""
+        """The engine does not answer — we do not show an error but start it and repeat the request
+            once the server appears (push from the controller). The 'into engine' button is the consent."""
         model_id = self._selected_server_id()
         self._action_pending = action
         self._action_model_name = str(row.get("name") or model_id)
@@ -6284,9 +6275,9 @@ class ModelsManagerDialog(Retranslatable, QDialog):
             self.controller._start_backend()
 
     def _restart_engine_and_retry(self, action: str, row: dict):
-        """Движок отвечает, но модели у него в памяти нет — движок читает конфиг только на старте.
-        Не спрашиваем: перезапускаем движок и повторяем запрос, когда вернётся непустой список
-        моделей (пустые пуши от уходящего вниз сервиса игнорирует гейт в apply_server_states)."""
+        """The engine answers but the model is not in memory — the engine reads the config only at start.
+            We do not ask: we restart the engine and repeat the request when a non-empty model list
+            returns (empty pushes from a dying service are ignored by the gate in apply_server_states)."""
         model_id = self._selected_server_id()
         self._restart_used = True
         self._action_pending = action
@@ -6304,9 +6295,9 @@ class ModelsManagerDialog(Retranslatable, QDialog):
         self.controller._start_backend()
 
     def _offer_add_model_to_config(self, row: dict) -> bool:
-        """Модели нет в конфиге движка (движок читает конфиг только на старте, такой модели он не
-        знает) — предлагаем добавить её тем же конвейером, что и после скачивания: Blackwell-гард,
-        подтверждение алиаса, форма параметров. True — запись внесена, можно перезапускать движок."""
+        """The model is not in the engine config (the engine reads the config only at start, it does not
+            know such a model) — we offer to add it with the same pipeline as after a download: Blackwell guard,
+            alias confirmation, parameters form. True — the entry was added, the engine can be restarted."""
         name = str(row.get("name") or "")
         path_raw = str(row.get("path") or "")
         if not name or not path_raw:
@@ -6469,7 +6460,7 @@ class ModelsManagerDialog(Retranslatable, QDialog):
         return message or f"HTTP {status}"
 
     def edit_engine_config(self):
-        """Открывает файл конфига движка (путь берётся из настроек) на просмотр и правку."""
+        """Open the engine config file (path from the settings) for viewing and editing."""
         existing = self.controller._config_dialog
         if existing is not None and existing.isVisible():
             existing.raise_()
@@ -6573,7 +6564,7 @@ class ModelsManagerDialog(Retranslatable, QDialog):
         self._render_panel_tab(self.tab_file)
 
     def _download_remote_row(self, target: dict):
-        """Скачивание файла каталога (или замены для устаревшей строки) в каталог моделей."""
+        """Download a catalog file (or a replacement for an outdated row) into the models directory."""
         text = tr("Download '{name}' from {repo} ({size}) into:\n{dir}?").format(
             name=target["name"],
             repo=target.get("repo") or self.owner,
@@ -6599,7 +6590,7 @@ class ModelsManagerDialog(Retranslatable, QDialog):
         )
 
     def _row_download_spec(self, row: dict) -> dict | None:
-        """Параметры скачивания для строки; None — если качать нечего (актуальна/необновляема)."""
+        """Download parameters for a row; None — when there is nothing to download (up to date / not updatable)."""
         if not row.get("installed"):
             if not row.get("download_url"):
                 return None
@@ -6628,7 +6619,7 @@ class ModelsManagerDialog(Retranslatable, QDialog):
         }
 
     def _download_rows(self, rows_sel: list[dict]):
-        """Множественная загрузка: одно подтверждение на всю очередь, затем последовательная докачка."""
+        """Batch download: one confirmation for the whole queue, then resumable downloads."""
         specs = [s for s in (self._row_download_spec(r) for r in rows_sel) if s is not None]
         if not specs:
             info_box(
@@ -7398,7 +7389,7 @@ class SettingsDialog(QDialog):
             combo.setCurrentIndex(idx)
 
     def _locales_placeholder(self):
-        """Placeholder поля «Каталог переводов»: встроенный каталог/бинарь — зависит от языка."""
+        """Placeholder of the 'Translations folder' field: built-in catalog/binary — depends on the language."""
         if getattr(sys, "frozen", False):
             self.locales_dir_edit.setPlaceholderText(tr("Built into the executable"))
             return
@@ -7714,7 +7705,7 @@ def _engine_launch_command(target_dir: Path, config_path: Path | None = None, la
 
 
 def _replace_config_token(command: str, config_path: Path) -> str:
-    """Меняет (или добавляет) --config в строке запуска, сохраняя остальные пользовательские флаги."""
+    """Change (or add) --config in the launch command, keeping the other user flags."""
     try:
         argv = shlex.split(command)
     except ValueError:
@@ -7741,7 +7732,7 @@ def _replace_config_token(command: str, config_path: Path) -> str:
 
 
 def _set_flag_token(command: str, flag: str, enabled: bool) -> str:
-    """Добавляет (enabled=True) или убирает (False) одиночный токен-флаг в строке запуска, сохраняя остальные."""
+    """Add (enabled=True) or remove (False) a single-token flag in the launch command, keeping the rest."""
     try:
         argv = shlex.split(command)
     except ValueError:
@@ -7755,8 +7746,8 @@ def _set_flag_token(command: str, flag: str, enabled: bool) -> str:
 
 
 def _set_unit_exec_flag(unit_text: str, flag: str, enabled: bool) -> tuple[str, bool]:
-    """То же для строки ExecStart внутри текста systemd-юнита: правит только её, остальное файл сохраняет.
-    Возвращает (новый текст, что-то изменилось)."""
+    """Same for the ExecStart line inside a systemd unit text: it edits only that line, the rest of the file is kept.
+        Returns (new text, something changed)."""
     out_lines: list[str] = []
     changed = False
     for line in unit_text.splitlines():
@@ -7799,7 +7790,7 @@ def _pack_is_moe(path: Path) -> bool:
 
 
 def _has_moe_models(models_dir: Path | None) -> bool:
-    """Есть ли в каталоге MoE-паки (по числу экспертов в meta). Фоновый поток; битые паки — false."""
+    """Are there MoE packs in the directory (by the expert count in meta). Background thread; broken packs — false."""
     if models_dir is None:
         return False
     try:
@@ -7812,8 +7803,8 @@ def _has_moe_models(models_dir: Path | None) -> bool:
 
 
 def _engine_tuning_block(hardware: dict | None, has_moe: bool) -> dict:
-    """Блок engine для сид-конфига: только то, что зависит от машины (по докам движка
-    defaults адекватны; эти значения — под слабое железо и тесную ОЗУ)."""
+    """engine block for the seed config: only what depends on the machine (per the engine docs
+        the defaults are adequate; these values are for weak hardware and tight RAM)."""
     profile = _hardware_profile(hardware or {})
     avail = int((hardware or {}).get("ram_avail") or 0)
     block: dict = {}
@@ -7872,9 +7863,9 @@ LEGACY_ENGINE_DIRS: tuple[Path, ...] = (Path("/opt/Basalt"),)
 
 
 class EngineInstallWorker(CancellableWorker):
-    """Скачивание и установка движка вне UI-потока: стрим архива на диск, прогресс, режимы
-    replace / fresh_unit / fresh_command. done(ok, detail, mode): detail — ошибка либо
-    предупреждение (файлы установлены, но сервис не поднялся)."""
+    """Download and install the engine outside the UI thread: archive stream to disk, progress, modes
+        replace / fresh_unit / fresh_command. done(ok, detail, mode): detail — the error or a
+        warning (files installed but the service did not come up)."""
 
     progress = pyqtSignal(int)
     done = pyqtSignal(bool, str, str)
@@ -8103,7 +8094,7 @@ def make_dot_icon(hex_color: str, size: int = 24) -> QIcon:
 
 
 def make_question_icon(size: int = 64) -> QIcon:
-    """Оконный значок для вопросов: без него Wayland подставляет дефолтную иконку приложения."""
+    """Window icon for questions: without it Wayland substitutes the default application icon."""
     for name in ("dialog-question", "dialog-ask", "help-contents", "help-faq"):
         icon = QIcon.fromTheme(name)
         if not icon.isNull():
@@ -8135,9 +8126,8 @@ def make_question_icon(size: int = 64) -> QIcon:
 
 def ask_question(parent, title: str, text: str, default_yes: bool = True) -> bool:
     """
-    Вопрос с значком вопроса в заголовке: иначе Wayland рисует дефолтную иконку приложения.
-    parent нет-виджета (например, контроллера трея) — окно показывается без родителя.
-    """
+        Question with the question icon in the title: otherwise Wayland draws the default application icon.
+        A non-widget parent (e.g. the tray controller) — the window is shown without a parent."""
     box = QMessageBox(parent if isinstance(parent, QWidget) else None)
     box.setIcon(QMessageBox.Icon.Question)
     box.setWindowIcon(make_question_icon())
@@ -8952,7 +8942,7 @@ _BENCH_SUBMITTER_RE = re.compile(r"\S{1,40}")
 
 
 def _shlex_args(text: str) -> list[str]:
-    """Разбирает строку параметров пользователя в argv (кавычки/пробелы как в шелле)."""
+    """Parse a user parameter string into argv (quotes/spaces as in a shell)."""
     try:
         return shlex.split(text)
     except ValueError:
@@ -8960,7 +8950,7 @@ def _shlex_args(text: str) -> list[str]:
 
 
 def _bench_bin_dir(cfg: dict, sudo_fn=None) -> Path | None:
-    """Каталог рядом с бинарником движка: там же лежат basalt-bench и basalt-probe."""
+    """Directory next to the engine binary: basalt-bench and basalt-probe live there too."""
     if str(cfg.get("launch_mode", "daemon")) == "command":
         command = str(cfg.get("launch_command") or "").strip()
         if command:
@@ -8979,7 +8969,7 @@ def _bench_bin_dir(cfg: dict, sudo_fn=None) -> Path | None:
 
 
 def resolve_engine_bin(cfg: dict) -> Path | None:
-    """Путь к бинарю движка (`basalt`) для справки о ключах: каталог установки, argv команды запуска, стандартные расположения."""
+    """Path to the engine binary (`basalt`) for the keys help: install directory, launch command argv, standard locations."""
     dirs: list[Path] = []
     eng_dir = str(cfg.get("engine_dir") or "").strip()
     if eng_dir:
@@ -9006,7 +8996,7 @@ def resolve_engine_bin(cfg: dict) -> Path | None:
 
 
 def resolve_bench_tools(cfg: dict, sudo_fn=None) -> dict:
-    """Где живут утилиты движка и целы ли фикстуры. Фикстуры ищутся в data/bench каталога установки."""
+    """Where the engine utilities live and whether the fixtures are intact. Fixtures are searched in data/bench of the install directory."""
     dirs: list[Path] = []
     d = _bench_bin_dir(cfg, sudo_fn)
     if d is not None:
@@ -9043,7 +9033,7 @@ def resolve_bench_tools(cfg: dict, sudo_fn=None) -> dict:
 
 
 def bench_presets(tools: dict, t: dict) -> list[dict]:
-    """Пять режимов прогона: подпись, пояснение, обычная длительность, доступность утилиты."""
+    """Five run modes: label, description, typical duration, utility availability."""
     defs = (
         ("quick", "bench", ["-p", "16384", "-t", "conv,struct,prose", "-o", "json"], (3, 10), True, True),
         ("full", "bench", ["-p", "16384,32768,65536", "-t", "conv,struct,prose", "-o", "json", "-r", "2"], (10, 25), True, True),
@@ -9078,11 +9068,10 @@ def build_bench_command(
     logs_dir: Path | None = None,
     manual_args: list[str] | None = None,
 ) -> tuple[list[str] | None, str]:
-    """argv прогона и ключ ошибки предпроверки (пусто, если всё в порядке).
-
-    manual_args — аргументы из редактируемого поля пользователя; если заданы, заменяют штатные
-    аргументы пресета (кроме community, где утилита разрешает только --community/--submitter/--community-dir).
-    """
+    """Run argv and the pre-check error key (empty when everything is fine).
+        
+        manual_args — arguments from the user's editable field; when given, they replace the preset's
+        standard arguments (except community, where the utility allows only --community/--submitter/--community-dir)."""
     binary = preset.get("binary") or "bench"
     bin_path = tools.get(binary)
     if bin_path is None:
@@ -9116,7 +9105,7 @@ def build_bench_command(
 
 
 def parse_bench_result(pid: str, text: str) -> dict:
-    """Толерантно: достаём первый JSON из вывода; --hardware/probe отдают текст как есть."""
+    """Tolerant: take the first JSON from the output; --hardware/probe return text as is."""
     data = _first_json(text)
     return {"preset": pid, "json": data, "text": text or ""}
 
@@ -9133,7 +9122,7 @@ def _first_json(text: str):
 
 
 def bench_headline(t: dict, data) -> list[tuple[str, str]]:
-    """Читаемые цифры из JSON: любые поля со «tps/tokens/accept/draft» (схема утилиты может меняться)."""
+    """Readable numbers from the JSON: any fields with 'tps/tokens/accept/draft' (the utility schema may change)."""
     found: list[tuple[str, str]] = []
 
     def walk(node) -> None:
@@ -9205,7 +9194,7 @@ def record_bench_run(model_name: str, rec: dict) -> None:
 
 
 def bench_last_estimate(model_name: str, preset_id: str) -> int | None:
-    """Фактическая длительность последнего удачного прогона этого пресета (сек) — для честной оценки."""
+    """Actual duration of the last successful run of this preset (seconds) — for an honest estimate."""
     for rec in load_bench_history().get(str(model_name), []) or []:
         if rec.get("preset") == preset_id and rec.get("ok"):
             dur = rec.get("dur")
@@ -9215,7 +9204,7 @@ def bench_last_estimate(model_name: str, preset_id: str) -> int | None:
 
 
 def delete_bench_run(model_name: str, run_dir: str) -> None:
-    """Убирает запись из истории и удаляет папку прогона (только внутри CONFIG_DIR/bench — иначе не трогаем)."""
+    """Remove the record from the history and delete the run folder (only inside CONFIG_DIR/bench — otherwise do not touch)."""
     name = str(model_name or "")
     run_dir_s = str(run_dir or "")
     hist = load_bench_history()
@@ -9242,7 +9231,7 @@ def delete_bench_run(model_name: str, run_dir: str) -> None:
 
 
 class BenchWorker(CancellableWorker):
-    """Один прогон утилиты движка вне UI-потока: живой лог из stderr, результат в файл, отмена всей группой."""
+    """One engine utility run outside the UI thread: live log from stderr, result to a file, cancel kills the whole group."""
 
     line = pyqtSignal(str)
     done = pyqtSignal(dict)
@@ -9330,7 +9319,7 @@ class BenchWorker(CancellableWorker):
 
 
 class BenchDialog(Retranslatable, QDialog):
-    """Окно бенчмарка: выбор режима, живой лог, разобранный результат, история прогонов по модели."""
+    """Benchmark window: mode choice, live log, parsed result, per-model run history."""
 
     def __init__(self, cfg: dict, t: dict, icon: QIcon, controller, model_row: dict | None, parent=None):
         super().__init__(parent)
@@ -9501,7 +9490,7 @@ class BenchDialog(Retranslatable, QDialog):
         self._refresh_desc()
 
     def _prefill_args(self) -> None:
-        """Поле параметров предзаполняется штатными аргументами пресета; для community оно неактивно."""
+        """The parameters field is prefilled with the preset's standard arguments; for community it is inactive."""
         preset = self._current_preset()
         if preset is None:
             return
@@ -9528,7 +9517,7 @@ class BenchDialog(Retranslatable, QDialog):
         self._refresh_cmd()
 
     def _manual_args(self, preset: dict) -> list[str] | None:
-        """Аргументы из поля пользователя; для community не применяются (утилита строга к флагам)."""
+        """Arguments from the user's field; for community they are not applied (the utility is strict about flags)."""
         if preset["id"] == "community":
             return None
         return _shlex_args(self.args_edit.text())
@@ -9814,8 +9803,8 @@ def t_save_title(t: dict) -> str:
 
 
 class SetupWizardDialog(QDialog):
-    """Первая настройка: каталог движка, режим запуска, порт, конфиг движка и каталог моделей —
-    всё до скачивания. Если движок уже найден, скачивание можно пропустить; результат — self.choice."""
+    """First setup: engine directory, launch mode, port, engine config and models directory —
+        all before downloading. If the engine is already found, the download can be skipped; the result is self.choice."""
 
     def __init__(self, cfg: dict, detected: dict, icon: QIcon | None = None, parent=None):
         super().__init__(parent)
@@ -10359,7 +10348,7 @@ class ServiceTrayController:
         return self.tray_icon_active if self._service_active_cache else self.tray_icon_inactive
 
     def _transfer_progress_text(self) -> str:
-        """Подпись в тултипе: каждая одновременная закачка своей строкой; выше 5 — первые 5 и «… +N»."""
+        """Tooltip caption: each concurrent download on its own line; above 5 — the first 5 and '... +N'."""
         jobs = list(self._transfers.values())
         if not jobs:
             return ""
@@ -10551,7 +10540,7 @@ class ServiceTrayController:
             self.models_window = None
 
     def _sync_transfers_view(self, dlg: "ModelsManagerDialog | None" = None):
-        """Передать в окно состава одновременных закачек (или None — в открытое)."""
+        """Pass the concurrent-download set to the window (or None — to the open one)."""
         if dlg is None:
             dlg = self.models_window
         if dlg is None:
@@ -10565,7 +10554,7 @@ class ServiceTrayController:
     LOW_SPACE_FRACTION = 0.10
 
     def _check_disk_space(self, dest_path: Path, expected_size: int, resume: bool = True) -> bool:
-        """Место на томе каталога моделей: не хватает — отговариваем; после закачки останется ≤10% — спрашиваем."""
+        """Space on the models directory volume: not enough — we advise against; after the download <=10% remains — we ask."""
         usage_dir = dest_path.parent if dest_path.parent.is_dir() else Path.cwd()
         try:
             total, _used, free = shutil.disk_usage(usage_dir)
@@ -10682,7 +10671,7 @@ class ServiceTrayController:
         self._sync_transfers_view()
 
     def cancel_transfers(self, names: list[str]) -> None:
-        """Останавливает закачки выбранных файлов; недокачанные .part остаются на диске."""
+        """Stop the downloads of the selected files; the unfinished .part files stay on disk."""
         changed = False
         for name in names:
             job = self._transfers.get(name)
@@ -10699,7 +10688,7 @@ class ServiceTrayController:
         self._sync_transfers_view()
 
     def transfer_cancelling(self, names: list[str]) -> bool:
-        """Все выбранные закачки уже останавливаются — повторное нажатие не нужен."""
+        """All selected downloads are already stopping — a repeated press is not needed."""
         jobs = [job for job in (self._transfers.get(name) for name in names) if job is not None]
         return bool(jobs) and all(bool(job.get("cancelling")) for job in jobs)
 
@@ -10715,7 +10704,7 @@ class ServiceTrayController:
             dlg.apply_progress(name, float(pct), detail)
 
     def _on_prev_kept(self, name: str, prev_path: str) -> None:
-        """Воркер сохранил предыдущую версию заменяемого файла — помечаем в задаче для итога."""
+        """The worker kept the previous version of the replaced file — mark it in the job for the final report."""
         job = self._transfers.get(name)
         if job is not None:
             job["prev_path"] = prev_path
@@ -10802,7 +10791,7 @@ class ServiceTrayController:
                 self._transfers_settled()
 
     def _transfers_settled(self):
-        """Все одновременные закачки закончились: снятие busy. Недокачанные .part остаются на диске."""
+        """All concurrent downloads have finished: clear busy. Unfinished .part files stay on disk."""
         dlg = self.models_window
         if self._cancel_notice:
             self.notify(self.service, tr("Download stopped"))
@@ -10813,7 +10802,7 @@ class ServiceTrayController:
         self._flush_pending_update_checks()
 
     def _register_downloaded_model(self, dest_path: Path, models_dir: Path) -> str:
-        """Спрашивает alias и вписывает скачанную модель в конфиг движка. Пустая строка — пользователь отказался."""
+        """Ask the alias and write the downloaded model into the engine config. An empty string — the user refused."""
         cfg_file = resolve_basalt_config_path(self.cfg, self._run_sudo)
         data, _ = _resolve_basalt_config(self.cfg, self._run_sudo)
         raw_models = data.get("models")
@@ -10974,7 +10963,7 @@ class ServiceTrayController:
         save_config(self.cfg)
 
     def prompt_sudo_password(self, parent=None) -> bool:
-        """Спрашивает пароль, сверяет с сохранённым хэшем, проверяет через sudo и запоминает хэш."""
+        """Ask the password, compare with the stored hash, verify via sudo and remember the hash."""
         if self._pass_prompt_open:
             return False
         self._pass_prompt_open = True
@@ -11030,7 +11019,7 @@ class ServiceTrayController:
         return self.prompt_sudo_password()
 
     def set_sudo_password_interactively(self, parent=None) -> bool:
-        """Кнопка «Задать» в настройках: пароль вводится и проверяется сразу, остаётся в памяти до выхода."""
+        """The 'Set...' button in settings: the password is typed and verified at once, kept in memory until exit."""
         current = self.password
         self.password = ""
         if not self.prompt_sudo_password(parent):
@@ -11061,7 +11050,7 @@ class ServiceTrayController:
         return _basalt_config_model_ids(self.cfg, self._run_sudo)
 
     def unregister_model_in_config(self, model_path: Path) -> str:
-        """Убирает запись удалённой модели из конфига движка. "" при успехе, текст ошибки иначе."""
+        """Remove the deleted model's entry from the engine config. '' on success, error text otherwise."""
         try:
             cfg_file = resolve_basalt_config_path(self.cfg, self._sudo_noninteractive)
             if cfg_file is None or not cfg_file.is_file():
@@ -11098,7 +11087,7 @@ class ServiceTrayController:
         return res.returncode == 0
 
     def _engine_config_has_models(self) -> bool | None:
-        """None — проверить не удалось; иначе — есть ли в конфиге движка хотя бы одна модель."""
+        """None — could not check; otherwise — whether the engine config has at least one model."""
         try:
             cfg_file = resolve_basalt_config_path(self.cfg, self._sudo_noninteractive)
             if cfg_file is None or not cfg_file.is_file():
@@ -11505,7 +11494,7 @@ class ServiceTrayController:
         self.models_window.start_initial_load()
 
     def _on_models_data_ready(self, models_dir: str):
-        """Первая загрузка данных в новом окне завершена: можно задавать вопросы о докачке."""
+        """The first data load in a new window is done: questions about resume can be asked."""
         if self.models_window is None or self._partial_prompted_for is self.models_window:
             return
         self._partial_prompted_for = self.models_window
@@ -11513,7 +11502,7 @@ class ServiceTrayController:
         self._handle_partial_downloads_on_open(Path(models_dir), owner, self.models_window._catalog)
 
     def _sudo_noninteractive(self, args: list[str], body: str | None = None) -> subprocess.CompletedProcess:
-        """sudo без возможности спросить пароль (для фоновых проверок): либо есть тикет/кэш, либо ошибка."""
+        """sudo without the ability to ask for a password (for background checks): either a ticket/cache exists, or an error."""
         stdin = ""
         if body is not None:
             stdin = body
@@ -11581,7 +11570,7 @@ class ServiceTrayController:
             self._start_engine_install(remote, url)
 
     def _flush_pending_update_checks(self):
-        """После завершения докачки: догнать отложенную проверку и отложенное предложение."""
+        """After a resume finishes: catch up the deferred check and the deferred offer."""
         if self._update_pending_offer is not None:
             remote, url, local = self._update_pending_offer
             self._update_pending_offer = None
@@ -11598,7 +11587,7 @@ class ServiceTrayController:
         return tr("Engine…")
 
     def _warm_engine_version(self):
-        """Фоновое чтение локальной версии движка — только неинтерактивный sudo, без всплывающих паролей."""
+        """Background read of the local engine version — noninteractive sudo only, no popup passwords."""
         if self._local_ver_thread is not None:
             return
         worker = EngineLocalVersionWorker(self.service, self._sudo_noninteractive)
@@ -11823,8 +11812,8 @@ class ServiceTrayController:
             self._start_update_checks()
 
     def _auto_register_models(self) -> None:
-        """После первой настройки: файлы *.basalt из каталога моделей, отсутствующие в конфиге
-        движка, предлагаются к регистрации одним вопросом (параметры — машинный подбор)."""
+        """After the first setup: *.basalt files from the models directory missing from the engine
+            config are offered for registration with a single question (parameters — machine suggestion)."""
         try:
             cfg_file = resolve_basalt_config_path(self.cfg, self._sudo_noninteractive)
             if cfg_file is None or not cfg_file.is_file():
@@ -11952,7 +11941,7 @@ class ServiceTrayController:
             pass
 
     def _migrate_engine_config(self, source: Path, dest: Path) -> str:
-        """Копия конфига движка в home (пути моделей → абсолютные). "" при успехе, текст ошибки иначе."""
+        """Copy the engine config into home (model paths -> absolute). '' on success, error text otherwise."""
         text, err = read_text_file_privileged(source, self._run_sudo)
         if err and not text.strip():
             return err
@@ -11978,7 +11967,7 @@ class ServiceTrayController:
         return _write_text_file(dest, new_text, self._run_sudo)
 
     def _rewrite_unit_config(self, target: Path, config_path: Path, lazy: bool = False) -> str:
-        """Перезаписывает systemd-юнит с новым --config (и --lazy по флагу автозапуска). "" при успехе, текст предупреждения иначе."""
+        """Rewrite the systemd unit with the new --config (and --lazy per the autostart flag). '' on success, warning text otherwise."""
         if not self.ensure_sudo_password():
             return tr("The systemd unit still points to the old engine config: the administrator password was not provided.")
         err = write_text_file_privileged(Path(f"/etc/systemd/system/{self.service}.service"),
@@ -11996,11 +11985,12 @@ class ServiceTrayController:
         return Path(f"/etc/systemd/system/{self.service}.service").is_file()
 
     def _sync_autostart_lazy(self) -> tuple[bool, bool, bool]:
-        """Приводит токен --lazy в команде запуска и в systemd-юните в соответствие с чекбоксом
-        «Load the engine on app start»: при включённом автозапуске движок не должен preload'ить первую
-        модель (--lazy), иначе выбранная в приложении подтягивается свопом только после полной загрузки
-        первой. Юнит правится хирургически (только строка ExecStart, остальное — как есть).
-        Возвращает (команда изменилась, юнит изменился, всё удалось)."""
+        """
+            Bring the --lazy token in the launch command and in the systemd unit in line with the
+            'Load the engine on app start' checkbox: with autostart on the engine must not preload the first
+            model (--lazy), otherwise the model chosen in the app is pulled by swap only after the first
+            has fully loaded. The unit is edited surgically (only the ExecStart line, the rest as is).
+            Returns (command changed, unit changed, all ok)."""
         lazy = bool(self.cfg.get("autostart_on_launch", True))
         cmd_changed = False
         unit_changed = False
@@ -12042,9 +12032,10 @@ class ServiceTrayController:
         return cmd_changed, unit_changed, ok
 
     def _ensure_engine_config_seed(self, cfg_path: Path, port: int, tuning: dict | None = None) -> str:
-        """Гарантирует минимальную заготовку конфига движка (порт + блок engine: выбранные в
-        мастере параметры, иначе автоэвристика по железу). "" при успехе или когда файл уже есть;
-        иначе текст ошибки."""
+        """
+            Guarantee a minimal engine config seed (port + engine block: the parameters chosen in
+            the wizard, else the hardware auto-heuristic). '' on success or when the file already exists;
+            otherwise the error text."""
         try:
             if cfg_path.exists():
                 return ""
@@ -12078,9 +12069,10 @@ class ServiceTrayController:
         return write_text_file_privileged(cfg_path, text, self._run_sudo)
 
     def _apply_engine_tuning_to_config(self, cfg_path: Path, tuning: dict) -> str:
-        """Дописывает/обновляет блок engine в СУЩЕСТВУЮЩЕМ конфиге движка: ключи параметров
-        перезаписываются, остальные ключи секции и всего файла сохраняются; запись с бэкапом.
-        "" при успехе или текст ошибки (битый JSON не перезаписывается)."""
+        """
+            Append/update the engine block in an EXISTING engine config: the parameter keys
+            are overwritten, the other keys of the section and of the whole file are kept; the write with a backup.
+            '' on success or the error text (broken JSON is not overwritten)."""
         text, err = read_text_file_privileged(cfg_path, self._run_sudo)
         if err:
             return err
@@ -12098,9 +12090,10 @@ class ServiceTrayController:
         return write_text_file_privileged(cfg_path, json.dumps(data, indent=2) + "\n", self._run_sudo)
 
     def _rebuild_engine_paths(self, prev_basalt_config: str) -> tuple[bool, bool]:
-        """Если в Настройках сменили путь конфига движка — перестраиваем под него ОБА пути запуска:
-        и токен --config в строке запуска (пользовательские флаги целы), и systemd-юнит (если он есть),
-        независимо от выбранного режима. Возвращает (путь изменился, всё удалось)."""
+        """
+            If Settings changed the engine config path — rebuild BOTH launch paths for it:
+            the --config token in the launch command (user flags kept) and the systemd unit (if it exists),
+            independently of the chosen mode. Returns (path changed, all ok)."""
         cur_raw = str(self.cfg.get("basalt_config") or "").strip()
         if not cur_raw:
             return False, True
@@ -12214,7 +12207,7 @@ class ServiceTrayController:
             self._offer_disable_system_service()
 
     def _offer_disable_system_service(self) -> None:
-        """В command-режиме оставшаяся systemd-служба того же имени держит порт и вводит в заблуждение."""
+        """In command mode a leftover systemd service of the same name holds the port and misleads."""
         unit = f"{self.service}.service"
         active = _query_systemd(self._sudo_noninteractive, ["is-active", "--quiet", unit])
         enabled = _query_systemd(self._sudo_noninteractive, ["is-enabled", "--quiet", unit])
@@ -12525,7 +12518,7 @@ class ServiceTrayController:
         self.log_window.activateWindow()
 
     def set_app_language(self, code: str, persist: bool = True):
-        """Живая смена языка: включить, перестроить трей-меню/тултип/значки и перерисовать открытые окна."""
+        """Live language switch: enable it, rebuild the tray menu/tooltip/icons and redraw the open windows."""
         self.cfg["lang"] = code
         set_language(code, self.cfg)
         self.t = tr_dict(code)
@@ -12630,9 +12623,10 @@ class ServiceTrayController:
             QTimer.singleShot(_ms, _harden_size)
 
     def _apply_settings_changes(self) -> None:
-        """Настройки сохранены — применяем сразу, без перезапуска приложения: заготовка конфига
-        движка (если файл удалили), URL/API-ключ пересчитываются из нового basalt_config/команды,
-        открытое окно моделей молча перезагружается (новый каталог, алиасы, адрес сервера)."""
+        """
+            Settings saved — apply immediately, without restarting the app: engine config seed
+            (if the file was deleted), URL/API key recomputed from the new basalt_config/command,
+            the open models window reloads silently (new directory, aliases, server address)."""
         cur_raw = str(self.cfg.get("basalt_config") or "").strip()
         if cur_raw:
             seed_err = self._ensure_engine_config_seed(
@@ -12666,7 +12660,7 @@ class ServiceTrayController:
         self.about_window.activateWindow()
 
     def active_bench(self):
-        """Текущий прогон (или None): окно подхватывает живое состояние при повторном открытии."""
+        """The current run (or None): the window picks up the live state when reopened."""
         return self._bench
 
     def open_bench(self, model_row: dict | None):
@@ -12696,7 +12690,7 @@ class ServiceTrayController:
         return dlg._selected_row()
 
     def run_bench(self, preset: dict, dlg, row: dict, submitter: str, manual_args: list[str] | None = None) -> bool:
-        """Запускает один прогон утилиты движка. True — процесс пошёл (диалог включает «идёт»-состояние)."""
+        """Start one engine utility run. True — the process started (the dialog enables the running state)."""
         if self._bench is not None:
             info_box(dlg, tr("Benchmark"), tr("A benchmark is already running. Wait for it to finish or stop it."))
             return False
@@ -12865,7 +12859,7 @@ class ServiceTrayController:
         self.refresh_status()
 
     def quit_cancel_bench(self) -> None:
-        """При выходе молча убиваем живой прогон (группу процессов целиком)."""
+        """On exit silently kill the live run (the whole process group)."""
         job = self._bench
         if job is not None:
             try:
@@ -12961,10 +12955,9 @@ def acquire_single_instance_lock():
 
 def _running_instance_script() -> str | None:
     """
-    Путь к скрипту уже запущенного экземпляра (владелец блокировки пишет pid, но старые
-    копии его не писали, поэтому ищем и по cmdline через /proc). Нужен, чтобы при запуске
-    НЕ той копии не молча выходить, а показать, какой файл сейчас живёт в трее.
-    """
+        Path to the script of the already-running instance (the lock owner writes the pid, but old
+        copies did not, so we also search by cmdline via /proc). Needed so that starting a
+        NOT-that copy does not exit silently but shows which file currently lives in the tray."""
     my_uid = os.geteuid()
     holder = _lock_holder_pid()
     try:
@@ -13016,15 +13009,14 @@ def _lock_holder_pid() -> int | None:
 
 
 def _is_frozen() -> bool:
-    """True для собранного исполняемого файла (PyInstaller и т.п.)."""
+    """True for a bundled executable (PyInstaller etc.)."""
     return bool(getattr(sys, "frozen", False))
 
 
 def _own_program_path() -> str:
     """
-    Путь «этого приложения»: для собранного файла — сам исполняемый файл (у __file__ там
-    временный каталог распаковки, он исчезает после выхода процесса), для скрипта — сам скрипт.
-    """
+        Path of 'this application': for a bundled file — the executable itself (__file__ there is
+        a temporary unpack directory that disappears after the process exits), for a script — the script itself."""
     raw = sys.executable if _is_frozen() else (sys.argv[0] if sys.argv and sys.argv[0] else "")
     return os.path.realpath(os.path.abspath(raw)) if raw else ""
 
@@ -13038,10 +13030,9 @@ def _mtime_str(path: str) -> str:
 
 def _notify_other_copy_running() -> None:
     """
-    Блокировка занята. Молча выходим, только если это тот же самый файл; если в трее
-    сидит другая копия (например, старая из /opt/scripts) — показываем оба пути и даты
-    изменения, иначе подмена копии выглядит как «приложение не запускается».
-    """
+        The lock is taken. We exit silently only if it is the very same file; if another copy sits
+        in the tray (e.g. an old one from /opt/scripts) — we show both paths and mtimes,
+        otherwise a swapped copy looks like 'the application does not start'."""
     mine = _own_program_path()
     theirs = _running_instance_script()
     if not theirs:
@@ -13079,9 +13070,8 @@ def verify_password(password: str) -> bool:
 
 def _self_test() -> None:
     """
-    Диагностика собранного файла: запуск без трея, сети и записи конфигов. Показывает, что
-    bundle собрался целиком (Qt, WebEngine, пути), — удобно проверять исполняемый файл.
-    """
+        Diagnostics of the bundled file: start without the tray, network and config writes. Shows that
+        the bundle was built whole (Qt, WebEngine, paths) — convenient for checking the executable."""
     from PyQt6 import QtCore
 
     try:
