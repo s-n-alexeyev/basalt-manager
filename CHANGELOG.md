@@ -68,6 +68,10 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   too. The translation-source combo moved from the keys panel to the dialog's bottom row.
 
 ### Fixed
+- **The config editor window now remembers its size and position** — the size was only written
+  when the window was closed via the title-bar X (the «Save»/«Close» buttons and Esc bypassed it),
+  and the position was never saved at all; both are now saved on every close path and restored on
+  reopen (a position outside all screens is ignored, old size-only records keep working).
 - **«Don't translate» no longer shows a bubble in the launch-keys panel** — with the source set
   to «Don't translate», hovering a key description shows nothing at all (no bubble, no request);
   the config editor keeps its bubble with the original description and the model facts, which

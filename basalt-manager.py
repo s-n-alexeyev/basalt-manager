@@ -1261,7 +1261,7 @@ def _get_saved_window_size(cfg: dict, key: str, fallback: tuple[int, int]) -> tu
     sizes = cfg.get("window_sizes")
     if isinstance(sizes, dict):
         entry = sizes.get(key)
-        if isinstance(entry, (list, tuple)) and len(entry) == 2:
+        if isinstance(entry, (list, tuple)) and len(entry) >= 2:
             try:
                 w, h = int(entry[0]), int(entry[1])
                 if w >= 200 and h >= 150:
@@ -1269,6 +1269,30 @@ def _get_saved_window_size(cfg: dict, key: str, fallback: tuple[int, int]) -> tu
             except (TypeError, ValueError):
                 pass
     return _clamp_size_to_screen(*fallback)
+
+
+def _get_saved_window_pos(cfg: dict, key: str) -> tuple[int, int] | None:
+    sizes = cfg.get("window_sizes")
+    if isinstance(sizes, dict):
+        entry = sizes.get(key)
+        if isinstance(entry, (list, tuple)) and len(entry) == 4:
+            try:
+                return int(entry[2]), int(entry[3])
+            except (TypeError, ValueError):
+                pass
+    return None
+
+
+def _pos_on_any_screen(x: int, y: int, w: int, h: int) -> bool:
+    rect = QRect(x, y, w, h)
+    try:
+        screens = QGuiApplication.screens()
+    except Exception:
+        return True
+    for screen in screens:
+        if rect.intersects(screen.availableGeometry()):
+            return True
+    return False
 
 
 def _save_window_size(cfg: dict, key: str, width: int, height: int) -> None:
@@ -1280,6 +1304,21 @@ def _save_window_size(cfg: dict, key: str, width: int, height: int) -> None:
     if sizes.get(key) == [width, height]:
         return
     sizes[key] = [width, height]
+    cfg["window_sizes"] = sizes
+    save_config(cfg)
+
+
+def _save_window_geometry(cfg: dict, key: str, width: int, height: int,
+                          x: int | None = None, y: int | None = None) -> None:
+    if width < 200 or height < 150:
+        return
+    sizes = cfg.get("window_sizes")
+    if not isinstance(sizes, dict):
+        sizes = {}
+    entry = [width, height] + ([x, y] if x is not None and y is not None else [])
+    if sizes.get(key) == entry:
+        return
+    sizes[key] = entry
     cfg["window_sizes"] = sizes
     save_config(cfg)
 
@@ -3449,6 +3488,7 @@ class EngineConfigDialog(Retranslatable, QDialog):
         self.api_key = api_key or ""
         self._loaded_model_ids: list[str] = [str(i) for i in (loaded_models or []) if i]
         self.changed = False
+        self._mapped = False
         self._keys_state = "idle"
         self._help_worker = None
         self._help_thread = None
@@ -3475,6 +3515,10 @@ class EngineConfigDialog(Retranslatable, QDialog):
         self.setWindowIcon(icon)
         w_sz, h_sz = _get_saved_window_size(self.cfg or {}, "engine_config", DEFAULT_WINDOW_SIZES["engine_config"])
         self.resize(w_sz, h_sz)
+        pos = _get_saved_window_pos(self.cfg or {}, "engine_config")
+        if pos is not None and _pos_on_any_screen(pos[0], pos[1], w_sz, h_sz):
+            self.move(pos[0], pos[1])
+        self.finished.connect(self._persist_geometry)
 
         layout = QVBoxLayout(self)
 
@@ -4122,11 +4166,21 @@ class EngineConfigDialog(Retranslatable, QDialog):
         self.changed = True
         self.accept()
 
+    def showEvent(self, event):
+        self._mapped = True
+        super().showEvent(event)
+
+    def _persist_geometry(self):
+        if self.cfg is None:
+            return
+        x = self.x() if self._mapped else None
+        y = self.y() if self._mapped else None
+        _save_window_geometry(self.cfg, "engine_config", self.width(), self.height(), x, y)
+
     def closeEvent(self, event):
         self._tr_hide_now()
         self._tr_cursor_on(False)
-        if self.cfg is not None:
-            _save_window_size(self.cfg, "engine_config", self.width(), self.height())
+        self._persist_geometry()
         park_zombie(EngineConfigDialog._help_zombies, self._help_thread, self._help_worker)
         self._help_thread = None
         self._help_worker = None
