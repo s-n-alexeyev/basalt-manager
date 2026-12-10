@@ -318,7 +318,7 @@
     "Basalt Manager Setup": "basalt-manager 基本设置",
     "Choose where the engine, its config file and the models live — nothing will be downloaded until you confirm.": "选择引擎、配置文件和模型的位置 — 在您确认之前不会下载任何内容。",
     "Engine installation directory:": "引擎安装目录：",
-    "The engine is already installed here — skip the download, only save these settings": "该处已安装引擎 —— 跳过下载，仅保存这些设置",
+    "Already installed — skip download": "已安装 — 跳过下载",
     "Install the engine": "安装引擎",
     "Save settings": "保存设置",
     "Engine files: {dir} — already installed, nothing will be downloaded": "引擎文件：{dir} —— 已安装，不会下载任何内容",

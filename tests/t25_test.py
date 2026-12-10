@@ -323,6 +323,9 @@ app.processEvents()
 check(abs(dlg_sz.tuning_budget_spin.geometry().x() - dlg_sz.dir_edit.geometry().x()) <= 2
       and abs(dlg_sz.tuning_ram_spin.geometry().x() - dlg_sz.port_spin.geometry().x()) <= 2,
       "строки параметров выравниваются с основными (одинаковая колонка полей)")
+check(abs(dlg_sz.skip_cb.geometry().y() - dlg_sz.ok_btn.geometry().y()) <= 5
+      and dlg_sz.skip_cb.geometry().x() < dlg_sz.ok_btn.geometry().x(),
+      "чекбокс «пропустить скачивание» в нижнем ряду слева от кнопок")
 
 c_tray = make_ctrl({"service": "basalt"})
 for _nm in ("log_action", "monitor_action", "models_action", "update_action", "settings_action", "about_action"):

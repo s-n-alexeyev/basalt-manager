@@ -318,7 +318,7 @@
     "Basalt Manager Setup": "Базове налаштування basalt-manager",
     "Choose where the engine, its config file and the models live — nothing will be downloaded until you confirm.": "Вкажіть, де знаходяться рушій, його файл конфігурації та моделі — поки ви не підтвердите, нічого завантажуватися не буде.",
     "Engine installation directory:": "Каталог встановлення рушія:",
-    "The engine is already installed here — skip the download, only save these settings": "Рушій тут уже встановлено — пропустити завантаження, лише зберегти ці налаштування",
+    "Already installed — skip download": "Уже встановлено — пропустити завантаження",
     "Install the engine": "Встановити рушій",
     "Save settings": "Зберегти налаштування",
     "Engine files: {dir} — already installed, nothing will be downloaded": "Файли рушія: {dir} — уже встановлені, нічого завантажуватися не буде",

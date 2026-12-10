@@ -9849,12 +9849,9 @@ class SetupWizardDialog(QDialog):
         add_tuning_row("RAM reserve (MiB):", self.tuning_ram_spin,
                        "System memory reserved for the engine; suggested as ~1% of the total memory (1-4 GiB).")
 
-        self.skip_cb = QCheckBox(
-            tr("The engine is already installed here — skip the download, only save these settings"), self
-        )
+        self.skip_cb = QCheckBox(tr("Already installed — skip download"), self)
         self.skip_cb.setEnabled(bool(self._detected.get("engine_found")))
         self.skip_cb.setChecked(bool(self._detected.get("engine_found")))
-        add_row("", self.skip_cb)
 
         self.summary_lbl = QLabel(self)
         self.summary_lbl.setWordWrap(True)
@@ -9862,6 +9859,7 @@ class SetupWizardDialog(QDialog):
         root.addWidget(self.summary_lbl)
 
         buttons = QHBoxLayout()
+        buttons.addWidget(self.skip_cb)
         buttons.addStretch(1)
         self.ok_btn = QPushButton(tr("Install the engine"), self)
         self.ok_btn.setDefault(True)
