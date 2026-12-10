@@ -3396,7 +3396,7 @@ class _CliKeyItem(QWidget):
             self.desc_lbl = desc_lbl
         self._tr_timer = QTimer(self)
         self._tr_timer.setSingleShot(True)
-        self._tr_timer.setInterval(400)
+        self._tr_timer.setInterval(1000)
         self._tr_timer.timeout.connect(lambda: self.hover_desc.emit(self.desc))
 
     def eventFilter(self, obj, event):
@@ -3457,6 +3457,7 @@ class EngineConfigDialog(Retranslatable, QDialog):
         self._tr_item = None
         self._tr_inflight: set = set()
         self._tr_source_epoch = 0
+        self._tr_cursor = False
         self._tr_hide_timer = QTimer(self)
         self._tr_hide_timer.setSingleShot(True)
         self._tr_hide_timer.setInterval(300)
@@ -3465,7 +3466,7 @@ class EngineConfigDialog(Retranslatable, QDialog):
         self._tr_base_text = ""
         self._hov_timer = QTimer(self)
         self._hov_timer.setSingleShot(True)
-        self._hov_timer.setInterval(400)
+        self._hov_timer.setInterval(1000)
         self._hov_timer.timeout.connect(self._editor_hover_show)
         self._facts_worker = None
         self._facts_thread = None
@@ -3827,15 +3828,25 @@ class EngineConfigDialog(Retranslatable, QDialog):
         self._tr_hide_timer.stop()
         self._start_tr_for(_CONFIG_KEY_HELP[self._tr_hov[0]], lang)
 
+    def _tr_cursor_on(self, on: bool):
+        if on and not self._tr_cursor:
+            self._tr_cursor = True
+            QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        elif not on and self._tr_cursor:
+            self._tr_cursor = False
+            QApplication.restoreOverrideCursor()
+
     def _start_tr_fetch(self, text: str, lang: str, source: str):
         if (text, lang, source) in self._tr_inflight:
             return
         self._tr_inflight.add((text, lang, source))
+        self._tr_cursor_on(True)
         target = self._tr_anchor_target()
         epoch = self._tr_source_epoch
 
         def _on_done(ok: bool, translated: str):
             self._tr_inflight.discard((text, lang, source))
+            self._tr_cursor_on(bool(self._tr_inflight))
             if not ok or not translated:
                 if source == "model" and epoch == self._tr_source_epoch \
                         and target is self._tr_anchor_target():
@@ -4110,6 +4121,7 @@ class EngineConfigDialog(Retranslatable, QDialog):
 
     def closeEvent(self, event):
         self._tr_hide_now()
+        self._tr_cursor_on(False)
         if self.cfg is not None:
             _save_window_size(self.cfg, "engine_config", self.width(), self.height())
         park_zombie(EngineConfigDialog._help_zombies, self._help_thread, self._help_worker)
