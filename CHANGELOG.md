@@ -87,6 +87,9 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   window-manager stretch (KDE Wayland) or maximize back. While the wizard is open, no other window
   can be opened: tray left/middle clicks are ignored and the menu entries that open windows are
   disabled (Quit stays available).
+- **The wizard summary now carries only the engine-config note** — the duplicated bullets about the
+  engine files, launch mode and models directory are gone (the form fields and the skip checkbox
+  already say it), the config line no longer prints paths and uses a comma instead of a semicolon.
 - **The «skip download» checkbox moved to the dialog footer and reads «Basalt already installed —
   don't download»** («Basalt уже установлен — не скачивать») — it now sits on the bottom row to the
   left of the action buttons instead of a line in the middle of the form, with an explicit name

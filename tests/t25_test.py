@@ -50,14 +50,15 @@ check(dlg.config_edit.text() == str(cfg_default_path), "wizard prefills config p
 check(dlg.port_spin.value() == 9090, "wizard prefills port")
 check(dlg.models_edit.text() == str(m.DEFAULT_MODELS_DIR), "models field prefilled with the default dir")
 check(not dlg.skip_cb.isEnabled() and not dlg.skip_cb.isChecked(), "skip disabled when engine absent")
-check("download and unpack" in dlg.summary_lbl.text(), "summary: download")
+check("will be created" in dlg.summary_lbl.text(), "summary: config note (created)")
 
 (eng / "bin").mkdir(parents=True)
 (eng / "bin" / "basalt").write_text("#!/bin/sh\n", encoding="utf-8")
 dlg._sync()
 check(dlg.skip_cb.isEnabled() and dlg.skip_cb.isChecked(), "skip auto-enabled when engine found")
 check(dlg.ok_btn.text() == "Save settings", "button becomes Save settings")
-check("already installed" in dlg.summary_lbl.text(), "summary: keep files")
+check("will be created" in dlg.summary_lbl.text() and str(eng) not in dlg.summary_lbl.text(),
+      "summary: only config note, no duplicated paths/captions")
 dlg.skip_cb.setChecked(False)
 dlg._sync()
 check(dlg.ok_btn.text() == "Install the engine", "button back to install")

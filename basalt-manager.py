@@ -9943,38 +9943,19 @@ class SetupWizardDialog(QDialog):
         self.move_cb.setText(tr("Move the engine config to {path}").format(path=dest_cfg or ENGINE_DEFAULT_CONFIG))
         self.apply_tuning_cb.setVisible(dest_cfg is not None and dest_cfg.is_file())
         lines: list[str] = []
-        if skip:
-            lines.append(tr("Engine files: {dir} — already installed, nothing will be downloaded").format(dir=target or "—"))
-        else:
-            lines.append(tr("Engine files: {dir} — download and unpack the release").format(dir=target or "—"))
-        if self.mode_combo.currentData() == "daemon":
-            lines.append(tr("Launch: systemd service «{service}»").format(service=self._service_name()))
-        else:
-            lines.append(tr("Launch: command started by the app"))
         if moving and self.move_cb.isChecked():
-            lines.append(
-                tr("Engine config: {src} — a copy will be moved to {dst}; the original file stays untouched").format(
-                    src=src_cfg, dst=dest_cfg
-                )
-            )
-        elif dest_cfg is None:
-            pass
-        elif dest_cfg.is_file():
-            if self.apply_tuning_cb.isChecked():
-                lines.append(
-                    tr("Engine config: {path} — already exists; engine parameters will be merged into it").format(path=dest_cfg)
-                )
+            lines.append(tr("Engine config: a copy will be moved to the new path, the original file stays untouched"))
+        elif dest_cfg is not None:
+            if dest_cfg.is_file():
+                if self.apply_tuning_cb.isChecked():
+                    lines.append(tr("Engine config already exists, engine parameters will be merged into it"))
+                else:
+                    lines.append(tr("Engine config already exists, it will not be overwritten"))
             else:
-                lines.append(tr("Engine config: {path} — already exists, will not be overwritten").format(path=dest_cfg))
-        else:
-            lines.append(
-                tr("Engine config: {path} — will be created (port {port})").format(
-                    path=dest_cfg, port=self.port_spin.value()
-                )
-            )
-        models = str(self.models_edit.text() or "").strip() or str(DEFAULT_MODELS_DIR)
-        lines.append(tr("Models: {dir}").format(dir=models))
-        self.summary_lbl.setText("<ul>" + "".join(f"<li>{html_mod.escape(s)}</li>" for s in lines) + "</ul>")
+                lines.append(tr("Engine config will be created (port {port})").format(port=self.port_spin.value()))
+        self.summary_lbl.setText(
+            "<ul>" + "".join(f"<li>{html_mod.escape(s)}</li>" for s in lines) + "</ul>" if lines else ""
+        )
         self._refit()
 
     def _refit(self) -> None:
