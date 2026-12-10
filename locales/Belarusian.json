@@ -411,7 +411,7 @@
     "Video memory reserved for the engine; suggested as 5% of the total VRAM.": "Відэапамяць, зарэзерваваная пад рухавік; прапануецца 5% ад агульнага аб'ёму VRAM.",
     "RAM reserve (MiB):": "Рэзерв АП (MiB):",
     "System memory reserved for the engine; suggested as ~1% of the total memory (1-4 GiB).": "Сістэмная памяць, зарэзерваваная для рухавіка; прапануецца як ~1% ад сумарнай памяці (1-4 GiB).",
-    "Apply engine parameters to the existing config file": "Ужыць параметры рухавіка да існуючага файла канфіга",
+    "Append engine parameters to the config": "Дапісаць параметры рухавіка ў канфіг",
     "The engine parameters could not be written to the config: {err}": "Не ўдалося запісаць параметры рухавіка ў канфіг: {err}",
     "Engine setup wizard…": "Майстар наладкі рухавіка…",
     "Re-run the setup wizard: engine directory, launch mode, config file, models directory and global engine parameters.": "Паўторны запуск майстра наладкі: каталог рухавіка, рэжым запуску, файл канфіга, каталог мадэлей і глабальныя параметры рухавіка."

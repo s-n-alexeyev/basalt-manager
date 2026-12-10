@@ -411,7 +411,7 @@
     "Video memory reserved for the engine; suggested as 5% of the total VRAM.": "Motor için ayrılan video belleği; toplam VRAM'in %5'i önerilir.",
     "RAM reserve (MiB):": "RAM ayrılığı (MiB):",
     "System memory reserved for the engine; suggested as ~1% of the total memory (1-4 GiB).": "Motor için ayrılan sistem belleği; toplam belleğin ~1%'i olarak önerilir (1-4 GiB).",
-    "Apply engine parameters to the existing config file": "Motor parametrelerini mevcut yapılandırma dosyasına uygula",
+    "Append engine parameters to the config": "Motor parametrelerini yapılandırmaya ekle",
     "The engine parameters could not be written to the config: {err}": "Motor parametreleri yapılandırmaya yazılamadı: {err}",
     "Engine setup wizard…": "Motor kurulum sihirbazı…",
     "Re-run the setup wizard: engine directory, launch mode, config file, models directory and global engine parameters.": "Kurulum sihirbazını yeniden çalıştır: motor dizini, başlatma modu, yapılandırma dosyası, model dizini ve genel motor parametreleri."

@@ -411,7 +411,7 @@
     "Video memory reserved for the engine; suggested as 5% of the total VRAM.": "Видеопамять, зарезервированная под движок; предлагается 5% от общего объёма VRAM.",
     "RAM reserve (MiB):": "Резерв ОЗУ (MiB):",
     "System memory reserved for the engine; suggested as ~1% of the total memory (1-4 GiB).": "Системная память, зарезервированная для движка; предлагается как ~1% от суммарной памяти (1-4 GiB).",
-    "Apply engine parameters to the existing config file": "Применить параметры движка к существующему файлу конфига",
+    "Append engine parameters to the config": "Дописать параметры движка в конфиг",
     "The engine parameters could not be written to the config: {err}": "Не удалось записать параметры движка в конфиг: {err}",
     "Engine setup wizard…": "Мастер настройки движка…",
     "Re-run the setup wizard: engine directory, launch mode, config file, models directory and global engine parameters.": "Повторный запуск мастера настройки: каталог движка, режим запуска, файл конфига, каталог моделей и глобальные параметры движка."

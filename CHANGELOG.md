@@ -87,6 +87,9 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   window-manager stretch (KDE Wayland) or maximize back. While the wizard is open, no other window
   can be opened: tray left/middle clicks are ignored and the menu entries that open windows are
   disabled (Quit stays available).
+- **The «apply parameters to the existing config» checkbox is shorter now** — «Дописать параметры
+  движка в конфиг» («Append engine parameters to the config») replaces the wordy
+  «Применить параметры движка к существующему файлу config».
 - **The wizard summary now carries only the engine-config note** — the duplicated bullets about the
   engine files, launch mode and models directory are gone (the form fields and the skip checkbox
   already say it), the config line no longer prints paths and uses a comma instead of a semicolon.

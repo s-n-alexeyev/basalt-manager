@@ -411,7 +411,7 @@
     "Video memory reserved for the engine; suggested as 5% of the total VRAM.": "Відеопам'ять, зарезеррована під рушій; пропонується 5% від загального об'єму VRAM.",
     "RAM reserve (MiB):": "Резерв ОЗП (MiB):",
     "System memory reserved for the engine; suggested as ~1% of the total memory (1-4 GiB).": "Системна пам'ять, зарезервована для рушія; пропонується як ~1% від сумарної пам'яті (1-4 GiB).",
-    "Apply engine parameters to the existing config file": "Застосувати параметри рушія до існуючого файла конфіга",
+    "Append engine parameters to the config": "Дописати параметри рушія до конфігу",
     "The engine parameters could not be written to the config: {err}": "Не вдалося записати параметри рушія в конфіг: {err}",
     "Engine setup wizard…": "Майстер налаштування рушія…",
     "Re-run the setup wizard: engine directory, launch mode, config file, models directory and global engine parameters.": "Повторний запуск майстра налаштування: каталог рушія, режим запуску, файл конфіга, каталог моделей і глобальні параметри рушія."
