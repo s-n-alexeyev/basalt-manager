@@ -68,6 +68,10 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   too. The translation-source combo moved from the keys panel to the dialog's bottom row.
 
 ### Fixed
+- **«Don't translate» no longer shows a bubble in the launch-keys panel** — with the source set
+  to «Don't translate», hovering a key description shows nothing at all (no bubble, no request);
+  the config editor keeps its bubble with the original description and the model facts, which
+  stay useful without a translation.
 - **Switching the translation source now actually changes the translation** — the hover bubble's
   cache was shared between Google Translate and the engine model, so after switching the combo the
   same (old source's) text kept showing up. The cache is keyed per source now, switching hides the

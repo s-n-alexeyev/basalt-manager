@@ -3763,6 +3763,9 @@ class EngineConfigDialog(Retranslatable, QDialog):
     def _start_tr_for(self, text: str, lang: str):
         source = self._tr_source()
         if source == "none":
+            if self._tr_item is not None:
+                self._tr_hide_now()
+                return
             self._show_tr_bubble(text)
             return
         if source == "model" and (not self._loaded_model_ids or not self.monitor_url):

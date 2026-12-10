@@ -968,8 +968,8 @@ basalt --version
         _e_calls15.clear()
         _it215._tr_timer.timeout.emit()
         pump(0.1)
-        check('«Не переводить»: пузырёк показывает оригинальный текст, запросов нет, курсор не ставится',
-              dlg_tr215._tr_bubble.text() == "KV storage"
+        check('«Не переводить» в панели ключей: пузырёк не появляется, запросов нет, курсор не ставится',
+              (dlg_tr215._tr_bubble is None or not dlg_tr215._tr_bubble.isVisible())
               and not _g_calls15 and not _e_calls15
               and QApplication.overrideCursor() is None)
         _combo15.setCurrentIndex(2)
@@ -1099,6 +1099,16 @@ basalt --version
               _g_h15b == [(m._CONFIG_KEY_HELP["resident-experts"], "ru")]
               and _g_h15 == [(m._CONFIG_KEY_HELP["port"], "ru")]
               and dlg_h15._tr_bubble.text().startswith("[g:ru]"))
+        _g_h15.clear()
+        dlg_h15.translate_combo.setCurrentIndex(3)
+        dlg_h15._tr_hov = ("max-context", "262144", str(fake), _QP15(60, 60))
+        dlg_h15._hov_timer.timeout.emit()
+        pump(0.1)
+        check('«Не переводить» в редакторе конфига: пузырёк с оригинальным описанием и фактами, запросов нет',
+              not _g_h15
+              and dlg_h15._tr_bubble is not None and dlg_h15._tr_bubble.isVisible()
+              and dlg_h15._tr_bubble.text().startswith(m._CONFIG_KEY_HELP["max-context"])
+              and "Контекст модели: 262144 токенов" in dlg_h15._tr_bubble.text())
         dlg_h15.close()
     finally:
         m.fetch_google_translation = _orig_g_h15
