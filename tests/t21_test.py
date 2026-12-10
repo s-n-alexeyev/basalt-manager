@@ -117,6 +117,25 @@ check(texts_en, "обратная смена на en — все тексты а�
 check(dlg.update_interval_combo.currentData() == 6, "пересборка комбо сохранила выбранный пункт")
 check(len(stub.calls) - before_calls == 1, "нет ложных срабатываний смены языка (рекурсии нет)")
 
+# 3c3) Комбо «Модель при старте»: структура, пре-селект из cfg, сохранение, живая пересборка.
+am = dlg.autostart_model_combo
+check(am.itemData(0) == "" and am.itemText(0) == m.tr("First in config"),
+      "комбо: первый пункт «First in config» (значение — пустая строка)")
+check(am.itemData(1) == "none" and am.itemText(1) == m.tr("Don't load"),
+      "комбо: второй пункт «Don't load» (значение none)")
+check(label_for("Model at startup:") == "Model at startup:", "подпись «Model at startup:» на месте")
+check(dlg.get_values()["autostart_model"] == "", "get_values отдаёт autostart_model (дефолт — пустая строка)")
+am.setCurrentIndex(1)
+check(dlg.get_values()["autostart_model"] == "none", "выбранный пункт сохраняется в cfg")
+dlg_cfg21 = m.SettingsDialog({"service": "basalt", "lang": "en", "autostart_model": "none"}, {}, QIcon(), None)
+check(dlg_cfg21.autostart_model_combo.currentData() == "none", "cfg autostart_model пре-выбирает пункт")
+before_calls21 = len(stub.calls)
+dlg.lang_combo.setCurrentIndex(dlg.lang_combo.findData("ru"))
+check(bool(CYR.search(am.itemText(0) or "")) and am.currentData() == "none",
+      "смена языка пересобрала комбо: пункты русские, выбор сохранён")
+dlg.lang_combo.setCurrentIndex(dlg.lang_combo.findData("en"))
+check(len(stub.calls) - before_calls21 == 2, "пересборка комбо модели не гоняет смену языка по кругу (ровно два ручных переключения)")
+
 # 3c2) Статус sudo-пароля — три коротких состояния, приоритет у сохранённого.
 class _SudoStub21:
     def __init__(self, stored, password):
