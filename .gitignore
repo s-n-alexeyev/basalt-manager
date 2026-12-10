@@ -20,3 +20,5 @@ basalt-manager-build/
 
 # Local only (never push to GitHub)
 AGENTS.md
+tests/
+tools/
