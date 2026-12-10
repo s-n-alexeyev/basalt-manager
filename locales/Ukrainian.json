@@ -395,6 +395,7 @@
     "Peer GPU mode is supported by this model's architecture.": "Режим GPU peer підтримується цією архітектурою.",
     "Peer GPU mode is not supported by this model's architecture.": "Режим GPU peer не підтримується цією архітектурою.",
     "Model translation": "Переклад моделлю",
+    "Don't translate": "Не перекладати",
     "Saved": "Збережено",
     "Entered": "Введено",
     "Not saved": "Не збережено",

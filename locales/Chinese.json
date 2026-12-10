@@ -395,6 +395,7 @@
     "Peer GPU mode is supported by this model's architecture.": "此模型的架构支持 peer GPU 模式。",
     "Peer GPU mode is not supported by this model's architecture.": "此模型的架构不支持 peer GPU 模式。",
     "Model translation": "模型翻译",
+    "Don't translate": "不翻译",
     "Saved": "已保存",
     "Entered": "已输入",
     "Not saved": "未保存",

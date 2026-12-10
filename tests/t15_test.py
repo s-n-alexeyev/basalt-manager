@@ -924,6 +924,15 @@ basalt --version
         check('смена источника перевода: ховер берёт перевод нового источника, а не кэш прежнего',
               _g_calls15 == [("KV storage", "ru")]
               and dlg_tr215._tr_bubble.text() == "[g:ru] KV storage")
+        _combo15.setCurrentIndex(2)
+        _g_calls15.clear()
+        _e_calls15.clear()
+        _it215._tr_timer.timeout.emit()
+        pump(0.1)
+        check('«Не переводить»: пузырёк показывает оригинальный текст, запросов нет',
+              dlg_tr215._tr_bubble.text() == "KV storage"
+              and not _g_calls15 and not _e_calls15)
+        _combo15.setCurrentIndex(1)
         _e_fail15["v"] = False
         dlg_tr215.apply_loaded_models([])
         check('выгрузка модели при выбранной «модели» переключает выбор на Google',
