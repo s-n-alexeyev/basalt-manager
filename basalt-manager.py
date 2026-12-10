@@ -3831,7 +3831,7 @@ class EngineConfigDialog(Retranslatable, QDialog):
     def _tr_cursor_on(self, on: bool):
         if on and not self._tr_cursor:
             self._tr_cursor = True
-            QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+            QApplication.setOverrideCursor(Qt.CursorShape.BusyCursor)
         elif not on and self._tr_cursor:
             self._tr_cursor = False
             QApplication.restoreOverrideCursor()
