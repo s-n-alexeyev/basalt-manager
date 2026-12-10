@@ -3811,6 +3811,8 @@ class EngineConfigDialog(Retranslatable, QDialog):
         if self._tr_hov is not None:
             facts = config_value_facts(self._tr_hov[0], self._pack_facts_for(self._tr_hov[2]))
             text = self._tr_base_text + ("\n" + "\n".join(facts) if facts else "")
+            if self._tr_hov[1]:
+                text = self._tr_hov[1] + "\n" + text
         else:
             text = self._tr_base_text
         bubble = self._ensure_tr_bubble()
