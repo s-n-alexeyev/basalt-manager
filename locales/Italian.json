@@ -411,7 +411,7 @@
     "Video memory reserved for the engine; suggested as 5% of the total VRAM.": "Memoria video riservata al motore; suggerito il 5% della VRAM totale.",
     "RAM reserve (MiB):": "Riserva RAM (MiB):",
     "System memory reserved for the engine; suggested as ~1% of the total memory (1-4 GiB).": "Memoria di sistema riservata al motore; suggerita come ~1 % della memoria totale (1-4 GiB).",
-    "Apply engine parameters to the existing config file": "Applica i parametri del motore al file di configurazione esistente",
+    "Append engine parameters to the config": "Aggiungere i parametri del motore alla config",
     "The engine parameters could not be written to the config: {err}": "Impossibile scrivere i parametri del motore nella configurazione: {err}",
     "Engine setup wizard…": "Procedura di configurazione del motore…",
     "Re-run the setup wizard: engine directory, launch mode, config file, models directory and global engine parameters.": "Esegui di nuovo la procedura di configurazione: directory del motore, modalità di avvio, file di configurazione, directory dei modelli e parametri globali del motore."

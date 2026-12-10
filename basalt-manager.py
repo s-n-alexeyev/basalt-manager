@@ -9785,7 +9785,7 @@ class SetupWizardDialog(QDialog):
         self.move_cb.setVisible(False)
         add_row("", self.move_cb)
 
-        self.apply_tuning_cb = QCheckBox(tr("Apply engine parameters to the existing config file"), self)
+        self.apply_tuning_cb = QCheckBox(tr("Append engine parameters to the config"), self)
         self.apply_tuning_cb.setChecked(True)
         self.apply_tuning_cb.setVisible(False)
         add_row("", self.apply_tuning_cb)
