@@ -891,6 +891,8 @@ basalt --version
         pump(0.1)
         _combo15 = dlg_tr215.translate_combo
         _it215 = dlg_tr215.keys_items_host.findChildren(m._CliKeyItem)[0]
+        check('dwell — 1 с (ключ и значение)', _it215._tr_timer.interval() == 1000
+              and dlg_tr215._hov_timer.interval() == 1000)
         check('без загруженной модели пункт «модель» выключен, выбор по умолчанию — Google',
               not _item_enabled15(_combo15, 2) and _combo15.currentData() == "google")
         _it215._tr_timer.timeout.emit()
@@ -945,14 +947,31 @@ basalt --version
         check('MyMemory кэширует per-source: повторный ховер без нового запроса',
               not _m_calls15
               and dlg_tr215._tr_bubble.text() == "[m:ru] KV storage")
+        _defer15: list = []
+        _orig_m2_15 = m.fetch_mymemory_translation
+        m.fetch_mymemory_translation = lambda nam, text, lang, on_done: _defer15.append(on_done)
+        m._TRANSLATE_CACHE.pop(("KV storage", "ru", "mymemory"), None)
+        _it215.hover_left.emit()
+        pump(0.4)
+        _it215._tr_timer.timeout.emit()
+        pump(0.1)
+        check('курсор — ожидание, пока перевод запрашивается',
+              QApplication.overrideCursor() is not None
+              and QApplication.overrideCursor().shape() == Qt.CursorShape.WaitCursor)
+        _defer15[0](True, "[m:ru] KV storage")
+        pump(0.1)
+        check('курсор — восстановлен после прихода перевода',
+              QApplication.overrideCursor() is None)
+        m.fetch_mymemory_translation = _orig_m2_15
         _combo15.setCurrentIndex(3)
         _g_calls15.clear()
         _e_calls15.clear()
         _it215._tr_timer.timeout.emit()
         pump(0.1)
-        check('«Не переводить»: пузырёк показывает оригинальный текст, запросов нет',
+        check('«Не переводить»: пузырёк показывает оригинальный текст, запросов нет, курсор не ставится',
               dlg_tr215._tr_bubble.text() == "KV storage"
-              and not _g_calls15 and not _e_calls15)
+              and not _g_calls15 and not _e_calls15
+              and QApplication.overrideCursor() is None)
         _combo15.setCurrentIndex(2)
         _e_fail15["v"] = False
         dlg_tr215.apply_loaded_models([])
