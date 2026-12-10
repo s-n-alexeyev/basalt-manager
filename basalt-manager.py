@@ -1257,7 +1257,7 @@ def _clamp_size_to_screen(w: int, h: int) -> tuple[int, int]:
         return w, h
 
 
-def _compact_spin(spin, width: int = 150) -> None:
+def _compact_spin(spin, width: int = 75) -> None:
     spin.setMaximumWidth(width)
 
 
@@ -9796,31 +9796,33 @@ class SetupWizardDialog(QDialog):
         tuning_base = self._cfg.get("engine_tuning")
         if not isinstance(tuning_base, dict) or not tuning_base:
             tuning_base = suggest_engine_tuning(get_hardware())
-        tuning_group = QGroupBox(tr("Engine parameters (global for all models)"), self)
-        tuning_form = QGridLayout(tuning_group)
-        tuning_form.setColumnStretch(1, 1)
-        tuning_intro = QLabel(tr("Suggested from this computer's hardware — adjust if needed."), tuning_group)
+        tuning_title = QLabel(tr("Engine parameters (global for all models)"), self)
+        _title_font = tuning_title.font()
+        _title_font.setBold(True)
+        tuning_title.setFont(_title_font)
+        form.addWidget(tuning_title, row_idx[0], 0, 1, 2)
+        row_idx[0] += 1
+        tuning_intro = QLabel(tr("Suggested from this computer's hardware — adjust if needed."), self)
         tuning_intro.setWordWrap(True)
-        tuning_form.addWidget(tuning_intro, 0, 0, 1, 2)
-        tuning_row = [1]
+        form.addWidget(tuning_intro, row_idx[0], 0, 1, 2)
+        row_idx[0] += 1
 
         def add_tuning_row(en_label: str, field, tip_en: str):
-            r = tuning_row[0]
-            tuning_row[0] += 1
             field.setToolTip(tr(tip_en))
-            if en_label:
-                lbl = QLabel(tr(en_label), tuning_group)
-                lbl.setToolTip(tr(tip_en))
-                tuning_form.addWidget(lbl, r, 0, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-                tuning_form.addWidget(field, r, 1)
-            else:
-                tuning_form.addWidget(field, r, 0, 1, 2)
+            if not en_label:
+                add_row("", field)
+                return
+            lbl = QLabel(tr(en_label), self)
+            lbl.setToolTip(tr(tip_en))
+            form.addWidget(lbl, row_idx[0], 0, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+            form.addWidget(field, row_idx[0], 1)
+            row_idx[0] += 1
 
-        self.tuning_experts_cb = QCheckBox(tr("Keep experts in RAM"), tuning_group)
+        self.tuning_experts_cb = QCheckBox(tr("Keep experts in RAM"), self)
         self.tuning_experts_cb.setChecked(bool(tuning_base.get("resident-experts", True)))
         add_tuning_row("", self.tuning_experts_cb,
                        "MoE experts stay resident in system RAM instead of being read from disk on every request.")
-        self.tuning_budget_spin = QSpinBox(tuning_group)
+        self.tuning_budget_spin = QSpinBox(self)
         self.tuning_budget_spin.setRange(0, 4096)
         self.tuning_budget_spin.setValue(_tuning_int(tuning_base.get("resident-budget-gib"), 8))
         self.tuning_budget_spin.setEnabled(self.tuning_experts_cb.isChecked())
@@ -9828,25 +9830,24 @@ class SetupWizardDialog(QDialog):
         _compact_spin(self.tuning_budget_spin)
         add_tuning_row("Expert budget (GiB):", self.tuning_budget_spin,
                        "How much system RAM the engine may keep for experts; suggested from the machine's memory (up to 1/8 of it).")
-        self.tuning_cache_spin = QSpinBox(tuning_group)
+        self.tuning_cache_spin = QSpinBox(self)
         self.tuning_cache_spin.setRange(0, 4096)
         self.tuning_cache_spin.setValue(_tuning_int(tuning_base.get("prompt-cache"), 4))
         _compact_spin(self.tuning_cache_spin)
         add_tuning_row("Prompt cache (prompts):", self.tuning_cache_spin,
                        "How many recent prompts the engine keeps cached for prefix reuse; suggested from the free RAM (one more per 32 GiB).")
-        self.tuning_vram_spin = QSpinBox(tuning_group)
+        self.tuning_vram_spin = QSpinBox(self)
         self.tuning_vram_spin.setRange(0, 1048576)
         self.tuning_vram_spin.setValue(_tuning_int(tuning_base.get("vram-reserve-mib"), 1024))
         _compact_spin(self.tuning_vram_spin)
         add_tuning_row("VRAM reserve (MiB):", self.tuning_vram_spin,
                        "Video memory reserved for the engine; suggested as 5% of the total VRAM.")
-        self.tuning_ram_spin = QSpinBox(tuning_group)
+        self.tuning_ram_spin = QSpinBox(self)
         self.tuning_ram_spin.setRange(0, 1048576)
         self.tuning_ram_spin.setValue(_tuning_int(tuning_base.get("ram-reserve-mib"), 1024))
         _compact_spin(self.tuning_ram_spin)
         add_tuning_row("RAM reserve (MiB):", self.tuning_ram_spin,
                        "System memory reserved for the engine; suggested as ~1% of the total memory (1-4 GiB).")
-        root.addWidget(tuning_group)
 
         self.skip_cb = QCheckBox(
             tr("The engine is already installed here — skip the download, only save these settings"), self
