@@ -9738,6 +9738,7 @@ class SetupWizardDialog(QDialog):
         self._snapping = False
         self._fixed_wh = (0, 0)
         self._size_guard = None
+        self._apply_tuning_visible = False
         self.setWindowTitle(tr("Basalt Manager Setup"))
         if icon is not None and not icon.isNull():
             self.setWindowIcon(icon)
@@ -9848,7 +9849,7 @@ class SetupWizardDialog(QDialog):
         self.tuning_budget_spin.setRange(0, 4096)
         self.tuning_budget_spin.setValue(_tuning_int(tuning_base.get("resident-budget-gib"), 8))
         self.tuning_budget_spin.setEnabled(self.tuning_experts_cb.isChecked())
-        self.tuning_experts_cb.toggled.connect(self.tuning_budget_spin.setEnabled)
+        self.tuning_experts_cb.toggled.connect(lambda *_: self._apply_tuning_state())
         _compact_spin(self.tuning_budget_spin)
         add_tuning_row("Expert budget (GiB):", self.tuning_budget_spin,
                        "How much system RAM the engine may keep for experts; suggested from the machine's memory (up to 1/8 of it).")
@@ -9967,6 +9968,8 @@ class SetupWizardDialog(QDialog):
         _apply_vis = dest_cfg is not None and dest_cfg.is_file()
         self.apply_tuning_cb.setVisible(_apply_vis)
         self.apply_tuning_lbl.setVisible(_apply_vis)
+        self._apply_tuning_visible = _apply_vis
+        self._apply_tuning_state()
         lines: list[str] = []
         if moving and self.move_cb.isChecked():
             lines.append(tr("Engine config: a copy will be moved to the new path, the original file stays untouched"))
@@ -9982,6 +9985,13 @@ class SetupWizardDialog(QDialog):
             "<ul>" + "".join(f"<li>{html_mod.escape(s)}</li>" for s in lines) + "</ul>" if lines else ""
         )
         self._refit()
+
+    def _apply_tuning_state(self) -> None:
+        _en = (not self._apply_tuning_visible) or self.apply_tuning_cb.isChecked()
+        self.tuning_experts_cb.setEnabled(_en)
+        self.tuning_budget_spin.setEnabled(_en and self.tuning_experts_cb.isChecked())
+        for _w in (self.tuning_cache_spin, self.tuning_vram_spin, self.tuning_ram_spin):
+            _w.setEnabled(_en)
 
     def _refit(self) -> None:
         w, h = _clamp_size_to_screen(self.sizeHint().width(), self.sizeHint().height())
