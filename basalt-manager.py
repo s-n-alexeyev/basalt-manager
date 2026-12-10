@@ -7292,7 +7292,7 @@ class SettingsDialog(QDialog):
         self._sync_launch_mode_fields()
 
         btns = QHBoxLayout()
-        self.wizard_btn = QPushButton(theme_icon(["preferences-system"], "🧙"), tr("Engine setup wizard…"), self)
+        self.wizard_btn = QPushButton(make_mono_menu_icon("wand", 20), tr("Engine setup wizard…"), self)
         self._tr_texts.append((self.wizard_btn, "Engine setup wizard…"))
         self._wizard_tip_en = "Re-run the setup wizard: engine directory, launch mode, config file, models directory and global engine parameters."
         self.wizard_btn.setToolTip(tr(self._wizard_tip_en))
@@ -8160,6 +8160,24 @@ def make_mono_menu_icon(kind: str, size: int = 20) -> QIcon:
         painter.drawEllipse(box)
         painter.fillRect(QRectF(size * 0.46, size * 0.30, size * 0.08, size * 0.08), color)
         painter.drawLine(QPointF(size * 0.50, size * 0.45), QPointF(size * 0.50, size * 0.70))
+    elif kind == "bolt":
+        bolt = QPainterPath()
+        bolt.moveTo(size * 0.55, size * 0.12)
+        bolt.lineTo(size * 0.28, size * 0.56)
+        bolt.lineTo(size * 0.46, size * 0.56)
+        bolt.lineTo(size * 0.40, size * 0.88)
+        bolt.lineTo(size * 0.72, size * 0.44)
+        bolt.lineTo(size * 0.54, size * 0.44)
+        bolt.closeSubpath()
+        painter.fillPath(bolt, color)
+    elif kind == "wand":
+        painter.drawLine(QPointF(size * 0.24, size * 0.78), QPointF(size * 0.60, size * 0.40))
+        sc = QPointF(size * 0.70, size * 0.28)
+        r = size * 0.12
+        for deg in (0, 45, 90, 135):
+            rad = math.radians(deg)
+            painter.drawLine(sc - QPointF(r * math.cos(rad), r * math.sin(rad)),
+                             sc + QPointF(r * math.cos(rad), r * math.sin(rad)))
     elif kind == "quit":
         door = QRectF(size * 0.22, size * 0.20, size * 0.42, size * 0.60)
         painter.drawRoundedRect(door, 2.0, 2.0)
@@ -10726,7 +10744,7 @@ class ServiceTrayController:
         self.ic_logs = make_mono_menu_icon("logs", 20)
         self.ic_monitor = make_mono_menu_icon("monitor", 20)
         self.ic_models = make_mono_menu_icon("models", 20)
-        self.ic_engine = make_mono_menu_icon("engine", 20)
+        self.ic_engine = make_mono_menu_icon("bolt", 20)
         self.ic_settings = make_mono_menu_icon("settings", 20)
         self.ic_about = make_mono_menu_icon("about", 20)
         self.ic_quit = make_mono_menu_icon("quit", 20)
