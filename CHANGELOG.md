@@ -80,6 +80,9 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **The «Loaded engine model» translation option can now actually be picked** — the combo item was
   left without the `ItemIsSelectable` flag while being enabled, so it looked available but clicks
   on it did nothing; the enabled/disabled state now only toggles the `ItemIsEnabled` flag.
+- **The Settings window keeps its compact fixed width even on Wayland** — right after the dialog is
+  shown a one-shot re-asserts the fixed 520 px width and clears the maximized state if the window
+  manager handed one out, so the window can no longer be stretched to the full screen width.
 
 ### Changed
 - **The update-check row is now «Basalt update» («Обновление basalt»)** — the label names the engine
