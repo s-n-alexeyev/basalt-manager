@@ -277,7 +277,7 @@
     "About {app}": "O programie {app}",
     "Version {version}": "Wersja {version}",
     "System tray controller and model manager for the <b>basalt</b> engine.": "Kontroler zasobnika systemowego i menedżer modeli dla silnika <b>basalt</b>.",
-    "Licensed under <a href=\"{license_url}\">{license_name}</a>. <br>Source code: <a href=\"{repo_url}\">{repo_url}</a>.": "Licencja <a href=\"{license_url}\">{license_name}</a>. <br>Kod źródłowy: <a href=\"{repo_url}\">{repo_url}</a>.",
+    "Licensed under <a href=\"{license_url}\">{license_name}</a>. <br>Source code: <a href=\"{repo_url}\">{repo_url}</a>.": "Licencja: <a href=\"{license_url}\">{license_name}</a>. <br>Kod źródłowy: <a href=\"{repo_url}\">{repo_url}</a>.",
     "Author: {author} (<a href=\"mailto:{email}\">{email}</a>) · <a href=\"{docs_url}\">Documentation</a>": "Autor: {author} (<a href=\"mailto:{email}\">{email}</a>) · <a href=\"{docs_url}\">Dokumentacja</a>",
     "Built into the executable": "Wbudowane w plik wykonywalny",
     "Automatic engine update checks were disabled after downgrading. Turn them back on in Settings when needed.": "Po cofnięciu wersji automatyczne sprawdzanie aktualizacji silnika zostało wyłączone. Włącz je ponownie w Ustawieniach w razie potrzeby.",

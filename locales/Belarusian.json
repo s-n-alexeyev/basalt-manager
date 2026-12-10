@@ -277,7 +277,7 @@
     "About {app}": "Пра праграму {app}",
     "Version {version}": "Версія {version}",
     "System tray controller and model manager for the <b>basalt</b> engine.": "Утыліта сістэмнага латка і мэнэджар мадэляў для рухавіка <b>basalt</b>.",
-    "Licensed under <a href=\"{license_url}\">{license_name}</a>. <br>Source code: <a href=\"{repo_url}\">{repo_url}</a>.": "Ліцэнзія <a href=\"{license_url}\">{license_name}</a>. <br>Зыходны код: <a href=\"{repo_url}\">{repo_url}</a>.",
+    "Licensed under <a href=\"{license_url}\">{license_name}</a>. <br>Source code: <a href=\"{repo_url}\">{repo_url}</a>.": "Ліцэнзія: <a href=\"{license_url}\">{license_name}</a>. <br>Зыходны код: <a href=\"{repo_url}\">{repo_url}</a>.",
     "Author: {author} (<a href=\"mailto:{email}\">{email}</a>) · <a href=\"{docs_url}\">Documentation</a>": "Аўтар: {author} (<a href=\"mailto:{email}\">{email}</a>) · <a href=\"{docs_url}\">Дакументацыя</a>",
     "Built into the executable": "Убудавана ў выканальны файл",
     "Automatic engine update checks were disabled after downgrading. Turn them back on in Settings when needed.": "Пасля паніжэння аўтаматычную праверку абнаўленняў рухавіка выключана. Уключыце яе зноў у Наладах пры патрэбе.",
