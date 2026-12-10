@@ -1218,7 +1218,6 @@ def load_config() -> dict:
         "show_menu_icons": True,
         "click_left": "monitor",
         "click_middle": "log",
-        "check_updates_on_start": True,
         "update_check_interval_h": 24,
         "keep_prev_versions": 0,
         "poll_ms": 5000,
@@ -3465,7 +3464,7 @@ class EngineConfigDialog(Retranslatable, QDialog):
         btns.addStretch()
         self.translate_combo = QComboBox(self)
         self.translate_combo.addItem(tr("Google Translate"), "google")
-        self.translate_combo.addItem(tr("Loaded engine model"), "model")
+        self.translate_combo.addItem(tr("Model translation"), "model")
         self._reg_tip(
             self.translate_combo,
             "Translation method for key descriptions on hover; the model option needs a model loaded in the engine",
@@ -3692,7 +3691,7 @@ class EngineConfigDialog(Retranslatable, QDialog):
     def retranslate(self):
         self._apply_tr_registry()
         self.translate_combo.setItemText(0, tr("Google Translate"))
-        self.translate_combo.setItemText(1, tr("Loaded engine model"))
+        self.translate_combo.setItemText(1, tr("Model translation"))
         self._validate_json()
 
     def _tr_anchor_target(self):
@@ -7037,20 +7036,15 @@ class SettingsDialog(QDialog):
 
         self.click_left_combo = QComboBox(self)
         self._fill_click_combo(self.click_left_combo, cfg.get("click_left", "monitor"))
-        add_row("Left click on the tray icon:", self.click_left_combo)
+        add_row("Left mouse button click:", self.click_left_combo)
 
         self.click_middle_combo = QComboBox(self)
         self._fill_click_combo(self.click_middle_combo, cfg.get("click_middle", "log"))
-        add_row("Middle click on the tray icon:", self.click_middle_combo)
-
-        self.check_update_start_cb = QCheckBox(tr("Check for engine updates on startup"), self)
-        self.check_update_start_cb.setChecked(bool(cfg.get("check_updates_on_start", True)))
-        self._tr_texts.append((self.check_update_start_cb, "Check for engine updates on startup"))
-        add_row("", self.check_update_start_cb)
+        add_row("Middle mouse button click:", self.click_middle_combo)
 
         self.update_interval_combo = QComboBox(self)
         self._fill_update_interval_combo(self.update_interval_combo, cfg.get("update_check_interval_h", 24))
-        add_row("Periodic update check:", self.update_interval_combo)
+        add_row("Update check:", self.update_interval_combo)
 
         self.keep_prev_combo = QComboBox(self)
         self._keep_prev_tip_en = "How many copies of the previous model version to keep after an update (0 = keep none, saves disk space)"
@@ -7214,12 +7208,12 @@ class SettingsDialog(QDialog):
     def _refresh_sudo_status(self):
         stored = self.controller is not None and self.controller.sudo_password_stored()
         entered = self.controller is not None and bool(self.controller.password)
-        if entered:
-            text = tr("Entered for this session")
-        elif stored:
-            text = tr("Saved as a salted SHA-256 hash; the password is asked when needed")
+        if stored:
+            text = tr("Saved")
+        elif entered:
+            text = tr("Entered")
         else:
-            text = tr("Not saved — you will be asked when a privileged action is needed")
+            text = tr("Not saved")
         self.sudo_status_lbl.setText(text)
         self.sudo_set_btn.setEnabled(self.controller is not None)
         self.sudo_reset_btn.setEnabled(stored or entered)
@@ -7276,7 +7270,6 @@ class SettingsDialog(QDialog):
             "show_menu_icons": self.menu_icons_cb.isChecked(),
             "click_left": str(self.click_left_combo.currentData() or "monitor"),
             "click_middle": str(self.click_middle_combo.currentData() or "log"),
-            "check_updates_on_start": self.check_update_start_cb.isChecked(),
             "update_check_interval_h": int(self.update_interval_combo.currentData() or 0),
             "keep_prev_versions": int(self.keep_prev_combo.currentData() or 0),
             "poll_ms": self.poll_spin.value(),
@@ -10995,7 +10988,7 @@ class ServiceTrayController:
 
     def _start_update_checks(self):
         self._apply_update_timer()
-        if bool(self.cfg.get("check_updates_on_start", True)):
+        if self._update_check_interval_h() > 0:
             QTimer.singleShot(4000, self._run_update_check)
 
     def _run_update_check(self):
@@ -11111,15 +11104,13 @@ class ServiceTrayController:
         dlg.set_releases(releases)
 
     def _engine_checks_disabled(self) -> bool:
-        return not bool(self.cfg.get("check_updates_on_start", True)) or self._update_check_interval_h() <= 0
+        return self._update_check_interval_h() <= 0
 
     def _set_engine_update_checks(self, enabled: bool):
         if enabled:
-            self.cfg["check_updates_on_start"] = True
             if self._update_check_interval_h() <= 0:
                 self.cfg["update_check_interval_h"] = 24
         else:
-            self.cfg["check_updates_on_start"] = False
             self.cfg["update_check_interval_h"] = 0
         save_config(self.cfg)
         self._apply_update_timer()
