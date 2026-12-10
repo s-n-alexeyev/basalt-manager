@@ -316,7 +316,7 @@
     "Engine installation was cancelled.": "Установка движка отменена.",
     "Engine files are installed. Download a model to start it.": "Файлы движка установлены. Скачайте модель, чтобы он запустился.",
     "Basalt Manager Setup": "Базовая настройка basalt-manager",
-    "Basalt is not configured on this computer yet. Choose where everything should live — nothing will be downloaded until you confirm.": "Basalt ещё не настроен на этом компьютере. Укажите, где всё должно находиться; пока вы не подтвердите, ничего скачиваться не будет.",
+    "Choose where the engine, its config file and the models live — nothing will be downloaded until you confirm.": "Укажите, где находятся движок, его файл конфигурации и модели — пока вы не подтвердите, ничего скачиваться не будет.",
     "Engine installation directory:": "Каталог установки движка:",
     "The engine is already installed here — skip the download, only save these settings": "Движок здесь уже установлен — пропустить скачивание, только сохранить эти настройки",
     "Install the engine": "Установить движок",

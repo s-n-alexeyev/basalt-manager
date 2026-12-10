@@ -316,7 +316,7 @@
     "Engine installation was cancelled.": "엔진 설치가 취소되었습니다.",
     "Engine files are installed. Download a model to start it.": "엔진 파일을 설치했습니다. 모델을 다운로드하면 시작됩니다.",
     "Basalt Manager Setup": "basalt-manager 기본 설정",
-    "Basalt is not configured on this computer yet. Choose where everything should live — nothing will be downloaded until you confirm.": "이 컴퓨터에는 아직 Basalt가 설정되지 않았습니다. 모든 항목의 위치를 지정하세요. 확인하기 전에는 아무것도 다운로드되지 않습니다.",
+    "Choose where the engine, its config file and the models live — nothing will be downloaded until you confirm.": "엔진, 설정 파일, 모델의 위치를 선택하세요 — 확인하기 전에는 아무것도 다운로드되지 않습니다.",
     "Engine installation directory:": "엔진 설치 디렉터리:",
     "The engine is already installed here — skip the download, only save these settings": "엔진이 이미 여기에 설치되어 있음 — 다운로드를 건너뛰고 이 설정만 저장",
     "Install the engine": "엔진 설치",

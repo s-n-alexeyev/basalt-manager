@@ -9715,7 +9715,7 @@ class SetupWizardDialog(QDialog):
         root = QVBoxLayout(self)
 
         self._head_lbl = QLabel(
-            tr("Basalt is not configured on this computer yet. Choose where everything should live — "
+            tr("Choose where the engine, its config file and the models live — "
                "nothing will be downloaded until you confirm."),
             self,
         )

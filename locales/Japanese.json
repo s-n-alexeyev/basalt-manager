@@ -316,7 +316,7 @@
     "Engine installation was cancelled.": "エンジンのインストールをキャンセルしました。",
     "Engine files are installed. Download a model to start it.": "エンジン ファイルをインストールしました。モデルをダウンロードすると起動します。",
     "Basalt Manager Setup": "basalt-manager の基本設定",
-    "Basalt is not configured on this computer yet. Choose where everything should live — nothing will be downloaded until you confirm.": "このコンピューターでは Basalt がまだ設定されていません。配置先を選択してください。確認するまで何もダウンロードされません。",
+    "Choose where the engine, its config file and the models live — nothing will be downloaded until you confirm.": "エンジン、設定ファイル、モデルの場所を選んでください — 確認するまで何もダウンロードされません。",
     "Engine installation directory:": "エンジンインストールディレクトリ:",
     "The engine is already installed here — skip the download, only save these settings": "エンジンはすでにここにインストール済み — ダウンロードを省略し、この設定のみ保存",
     "Install the engine": "エンジンをインストール",

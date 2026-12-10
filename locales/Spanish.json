@@ -316,7 +316,7 @@
     "Engine installation was cancelled.": "Se canceló la instalación del motor.",
     "Engine files are installed. Download a model to start it.": "Archivos del motor instalados. Descargue un modelo para iniciarlo.",
     "Basalt Manager Setup": "Configuración básica de basalt-manager",
-    "Basalt is not configured on this computer yet. Choose where everything should live — nothing will be downloaded until you confirm.": "Basalt aún no está configurado en este equipo. Indique dónde debe estar cada cosa; no se descargará nada hasta que lo confirme.",
+    "Choose where the engine, its config file and the models live — nothing will be downloaded until you confirm.": "Elija dónde se encuentran el motor, su archivo de configuración y los modelos — no se descargará nada hasta que lo confirme.",
     "Engine installation directory:": "Directorio de instalación del motor:",
     "The engine is already installed here — skip the download, only save these settings": "El motor ya está instalado aquí — omitir la descarga y solo guardar estos ajustes",
     "Install the engine": "Instalar el motor",
