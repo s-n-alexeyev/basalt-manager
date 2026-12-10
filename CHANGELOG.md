@@ -81,8 +81,9 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   left without the `ItemIsSelectable` flag while being enabled, so it looked available but clicks
   on it did nothing; the enabled/disabled state now only toggles the `ItemIsEnabled` flag.
 - **The Settings window keeps its compact fixed width even on Wayland** — right after the dialog is
-  shown a one-shot re-asserts the fixed 520 px width and clears the maximized state if the window
-  manager handed one out, so the window can no longer be stretched to the full screen width.
+  shown a one-shot re-asserts the fixed 520 px width, and a persistent size guard on the dialog
+  snaps any window-manager stretch or maximize back to the fixed size while the dialog is open, so
+  the window can no longer be stretched to the full screen width.
 
 ### Changed
 - **The update-check row is now «Basalt update» («Обновление basalt»)** — the label names the engine
