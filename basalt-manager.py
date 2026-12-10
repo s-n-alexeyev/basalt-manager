@@ -12078,11 +12078,15 @@ class ServiceTrayController:
         dlg.activateWindow()
 
         def _harden_size():
-            if dlg.windowState() & Qt.WindowState.WindowMaximized:
+            if dlg.windowState() & (Qt.WindowState.WindowMaximized | Qt.WindowState.WindowFullScreen):
                 dlg.setWindowState(Qt.WindowState.WindowNoState)
-            dlg.setFixedSize(520, dlg.sizeHint().height())
+            h = dlg.sizeHint().height()
+            dlg.setFixedSize(520, h)
+            scr = dlg.screen().availableGeometry()
+            dlg.move(scr.x() + (scr.width() - 520) // 2, scr.y() + (scr.height() - h) // 2)
 
-        QTimer.singleShot(0, _harden_size)
+        for _ms in (0, 60, 150, 400):
+            QTimer.singleShot(_ms, _harden_size)
 
     def _apply_settings_changes(self) -> None:
         """Настройки сохранены — применяем сразу, без перезапуска приложения: заготовка конфига
