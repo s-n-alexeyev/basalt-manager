@@ -395,6 +395,7 @@
     "Peer GPU mode is supported by this model's architecture.": "Бұл архитектура peer GPU режимін қолдайды.",
     "Peer GPU mode is not supported by this model's architecture.": "Бұл архитектура peer GPU режимін қолдамайды.",
     "Model translation": "Модель аудармасы",
+    "MyMemory": "MyMemory",
     "Don't translate": "Аудармау",
     "Saved": "Сақталды",
     "Entered": "Енгізілді",

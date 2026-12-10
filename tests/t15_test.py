@@ -859,11 +859,15 @@ basalt --version
 
     _g_calls15: list = []
     _e_calls15: list = []
+    _m_calls15: list = []
     _e_fail15 = {"v": False}
     _orig_g15 = m.fetch_google_translation
     _orig_e15 = m.fetch_engine_translation
+    _orig_m15 = m.fetch_mymemory_translation
     m.fetch_google_translation = lambda nam, text, lang, on_done: (
         _g_calls15.append((text, lang)), on_done(True, f"[g:{lang}] {text}"))[0]
+    m.fetch_mymemory_translation = lambda nam, text, lang, on_done: (
+        _m_calls15.append((text, lang)), on_done(True, f"[m:{lang}] {text}"))[0]
     m.fetch_engine_translation = lambda nam, url, api_key, model_id, text, lang, on_done, key="": (
         _e_calls15.append((url, api_key, model_id, text, lang, key)),
         on_done(not _e_fail15["v"], "" if _e_fail15["v"] else f"[e:{lang}] {text}"))[0]
@@ -888,14 +892,14 @@ basalt --version
         _combo15 = dlg_tr215.translate_combo
         _it215 = dlg_tr215.keys_items_host.findChildren(m._CliKeyItem)[0]
         check('без загруженной модели пункт «модель» выключен, выбор по умолчанию — Google',
-              not _item_enabled15(_combo15, 1) and _combo15.currentData() == "google")
+              not _item_enabled15(_combo15, 2) and _combo15.currentData() == "google")
         _it215._tr_timer.timeout.emit()
         pump(0.1)
         check('ховер без модели идёт в Google-стаб', _g_calls15 == [("KV storage", "ru")])
         dlg_tr215.apply_loaded_models(["m1"])
         check('пуш загруженных моделей включает пункт «модель» (enabled + selectable — иначе кликабелен, но невыборим)',
-              _item_enabled15(_combo15, 1) and _item_selectable15(_combo15, 1))
-        _combo15.setCurrentIndex(1)
+              _item_enabled15(_combo15, 2) and _item_selectable15(_combo15, 2))
+        _combo15.setCurrentIndex(2)
         check('выбор «модель» пишется в cfg', _tcfg15.get("key_translate_source") == "model")
         m._TRANSLATE_CACHE.clear()
         _g_calls15.clear()
@@ -924,7 +928,24 @@ basalt --version
         check('смена источника перевода: ховер берёт перевод нового источника, а не кэш прежнего',
               _g_calls15 == [("KV storage", "ru")]
               and dlg_tr215._tr_bubble.text() == "[g:ru] KV storage")
-        _combo15.setCurrentIndex(2)
+        _combo15.setCurrentIndex(1)
+        _g_calls15.clear()
+        _m_calls15.clear()
+        _it215._tr_timer.timeout.emit()
+        pump(0.1)
+        check('источник MyMemory: ховер идёт в mymemory-стаб',
+              _m_calls15 == [("KV storage", "ru")]
+              and not _g_calls15
+              and dlg_tr215._tr_bubble.text() == "[m:ru] KV storage")
+        _m_calls15.clear()
+        _it215.hover_left.emit()
+        pump(0.4)
+        _it215._tr_timer.timeout.emit()
+        pump(0.1)
+        check('MyMemory кэширует per-source: повторный ховер без нового запроса',
+              not _m_calls15
+              and dlg_tr215._tr_bubble.text() == "[m:ru] KV storage")
+        _combo15.setCurrentIndex(3)
         _g_calls15.clear()
         _e_calls15.clear()
         _it215._tr_timer.timeout.emit()
@@ -932,15 +953,16 @@ basalt --version
         check('«Не переводить»: пузырёк показывает оригинальный текст, запросов нет',
               dlg_tr215._tr_bubble.text() == "KV storage"
               and not _g_calls15 and not _e_calls15)
-        _combo15.setCurrentIndex(1)
+        _combo15.setCurrentIndex(2)
         _e_fail15["v"] = False
         dlg_tr215.apply_loaded_models([])
         check('выгрузка модели при выбранной «модели» переключает выбор на Google',
-              _combo15.currentData() == "google" and not _item_enabled15(_combo15, 1))
+              _combo15.currentData() == "google" and not _item_enabled15(_combo15, 2))
         dlg_tr215.close()
     finally:
         m.fetch_google_translation = _orig_g15
         m.fetch_engine_translation = _orig_e15
+        m.fetch_mymemory_translation = _orig_m15
         m._TRANSLATE_CACHE.clear()
 
     # ---------- ховер по значениям в редакторе конфига (описание ключа + факты модели) ----------

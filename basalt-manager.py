@@ -1544,6 +1544,19 @@ def resolve_models_dir(cfg: dict, sudo_fn) -> Path:
     return DEFAULT_MODELS_DIR
 
 
+def _models_dir_fingerprint(dir_path) -> tuple | None:
+    try:
+        entries = []
+        for p in sorted(Path(dir_path).iterdir()):
+            n = p.name
+            if n.endswith(".basalt") or n.endswith(".part") or ".part.sha-bad-" in n:
+                st = p.stat()
+                entries.append((n, st.st_size, st.st_mtime_ns))
+        return tuple(entries)
+    except OSError:
+        return None
+
+
 def _http_open(url: str, timeout: int = 15, headers: dict[str, str] | None = None):
     req = urllib.request.Request(url, headers=headers or {"User-Agent": "basalt-manager"})
     return urllib.request.urlopen(req, timeout=timeout)
@@ -3109,6 +3122,43 @@ def fetch_google_translation(nam: QNetworkAccessManager, text: str, lang: str, o
     return reply
 
 
+_MYMEMORY_TRANSLATE_URL = "https://api.mymemory.translated.net/get"
+
+
+def parse_mymemory_json(raw: str) -> str:
+    try:
+        data = json.loads(raw)
+        if data.get("responseStatus") != 200:
+            return ""
+        text = data["responseData"]["translatedText"]
+    except (TypeError, ValueError, KeyError):
+        return ""
+    return text.strip() if isinstance(text, str) else ""
+
+
+def fetch_mymemory_translation(nam: QNetworkAccessManager, text: str, lang: str, on_done):
+    query = urlencode({"q": text, "langpair": f"en|{lang}"})
+    request = QNetworkRequest(QUrl(f"{_MYMEMORY_TRANSLATE_URL}?{query}"))
+    request.setTransferTimeout(6000)
+    reply = nam.get(request)
+
+    def _done():
+        status = None
+        raw = b""
+        try:
+            status = reply.attribute(QNetworkRequest.Attribute.HttpStatusCodeAttribute)
+            if status == 200:
+                raw = bytes(reply.readAll())
+        except (RuntimeError, OSError):
+            pass
+        reply.deleteLater()
+        translated = parse_mymemory_json(raw.decode("utf-8", errors="replace")) if raw else ""
+        on_done(bool(translated), translated)
+
+    reply.finished.connect(_done)
+    return reply
+
+
 _LANG_EN_NAMES = {
     "ar": "Arabic",
     "be": "Belarusian",
@@ -3465,6 +3515,7 @@ class EngineConfigDialog(Retranslatable, QDialog):
         btns.addStretch()
         self.translate_combo = QComboBox(self)
         self.translate_combo.addItem(tr("Google Translate"), "google")
+        self.translate_combo.addItem(tr("MyMemory"), "mymemory")
         self.translate_combo.addItem(tr("Model translation"), "model")
         self.translate_combo.addItem(tr("Don't translate"), "none")
         self._reg_tip(
@@ -3666,7 +3717,7 @@ class EngineConfigDialog(Retranslatable, QDialog):
 
     def _refresh_translate_combo(self):
         has_model = bool(self._loaded_model_ids)
-        item = self.translate_combo.model().item(1)
+        item = self.translate_combo.model().item(2)
         if item is not None:
             if has_model:
                 item.setFlags(item.flags() | Qt.ItemFlag.ItemIsEnabled)
@@ -3695,8 +3746,9 @@ class EngineConfigDialog(Retranslatable, QDialog):
     def retranslate(self):
         self._apply_tr_registry()
         self.translate_combo.setItemText(0, tr("Google Translate"))
-        self.translate_combo.setItemText(1, tr("Model translation"))
-        self.translate_combo.setItemText(2, tr("Don't translate"))
+        self.translate_combo.setItemText(1, tr("MyMemory"))
+        self.translate_combo.setItemText(2, tr("Model translation"))
+        self.translate_combo.setItemText(3, tr("Don't translate"))
         self._validate_json()
 
     def _tr_anchor_target(self):
@@ -3803,6 +3855,8 @@ class EngineConfigDialog(Retranslatable, QDialog):
                 self._loaded_model_ids[0], text, lang, _on_done,
                 key=self._tr_hover_key(),
             )
+        elif source == "mymemory":
+            fetch_mymemory_translation(self._tr_net(), text, lang, _on_done)
         else:
             fetch_google_translation(self._tr_net(), text, lang, _on_done)
 
@@ -4781,6 +4835,17 @@ class ModelsManagerDialog(Retranslatable, QDialog):
         """Запускает фоновую загрузку данных; оверлей блокирует интерфейс до конца загрузки."""
         self._start_data_load()
 
+    def start_cached_load(self, payload: dict):
+        """Открытие из кэша: те же данные без сети и оверлея (hf_error и URL из кэша не переносим)."""
+        data = dict(payload.get("data") or {})
+        data.pop("hf_error", None)
+        data.pop("hf_kind", None)
+        cached = dict(payload)
+        cached["data"] = data
+        cached.pop("server_url", None)
+        cached.pop("api_key", None)
+        self._on_data_loaded(cached)
+
     def _set_inputs_enabled(self, enabled: bool):
         for w in (
             self.refresh_btn,
@@ -4899,6 +4964,12 @@ class ModelsManagerDialog(Retranslatable, QDialog):
         data = payload["data"]
         self._catalog = data.get("catalog") or {}
         self._populate_models(data)
+        self.controller._models_cache = {
+            "models_dir": str(self.models_dir),
+            "owner": self.owner,
+            "fingerprint": _models_dir_fingerprint(self.models_dir),
+            "payload": payload,
+        }
         if data.get("hf_error"):
             self.controller.notify(
                 self.service,
@@ -9777,6 +9848,7 @@ class ServiceTrayController:
         self._setup_pending_values: dict | None = None
         self._config_dialog: EngineConfigDialog | None = None
         self._params_form: ModelParamsForm | None = None
+        self._models_cache: dict | None = None
 
         self._rebuild_tray_icons()
 
@@ -10965,6 +11037,20 @@ class ServiceTrayController:
         self.models_window.show()
         self.models_window.raise_()
         self.models_window.activateWindow()
+        cache = self._models_cache
+        if cache is not None:
+            try:
+                resolved = models_dir if models_dir is not None \
+                    else resolve_models_dir(self.cfg, self._sudo_noninteractive)
+            except OSError:
+                resolved = None
+            if resolved is not None and str(resolved) == str(cache.get("models_dir")) \
+                    and cache.get("owner") == owner \
+                    and cache.get("fingerprint") is not None \
+                    and cache.get("fingerprint") == _models_dir_fingerprint(resolved) \
+                    and cache.get("payload"):
+                self.models_window.start_cached_load(cache["payload"])
+                return
         self.models_window.start_initial_load()
 
     def _on_models_data_ready(self, models_dir: str):
