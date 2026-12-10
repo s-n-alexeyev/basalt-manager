@@ -14,29 +14,6 @@ benchmarks — all from the system tray.
 It is written in Python with PyQt6 and ships as a single script (or a single self-contained
 executable). No daemon, no web server of its own.
 
-<table>
-  <tr>
-    <td align="center" width="50%">
-      <img src="pics/models.png" alt="Models manager" width="720">
-      <br><em>Models manager — the model table (installed files + Hugging Face catalog) and the per-model parameter panel</em>
-    </td>
-    <td align="center" width="50%">
-      <img src="pics/monitor.png" alt="Monitoring" width="720">
-      <br><em>Monitoring — the engine dashboard: throughput, experts residency, requests and logs</em>
-    </td>
-  </tr>
-  <tr>
-    <td align="center" width="50%">
-      <img src="pics/settings.png" alt="Settings" width="480">
-      <br><em>Settings — service, launch mode, models directories, language and translations</em>
-    </td>
-    <td align="center" width="50%">
-      <img src="pics/tray-menu.png" alt="Tray menu" width="260">
-      <br><em>Tray menu — status dot, service control and every window in one place</em>
-    </td>
-  </tr>
-</table>
-
 ## Contents
 
 - [Features](#features)
