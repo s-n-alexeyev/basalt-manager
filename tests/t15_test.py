@@ -908,13 +908,21 @@ basalt --version
         _e_fail15["v"] = True
         _it215.hover_left.emit()
         pump(0.4)
-        m._TRANSLATE_CACHE.pop(("KV storage", "ru"), None)
+        m._TRANSLATE_CACHE.pop(("KV storage", "ru", "model"), None)
         _e_calls15.clear()
         _g_calls15.clear()
         _it215._tr_timer.timeout.emit()
         pump(0.1)
         check('сбой модели — тихий фолбэк на Google в том же ховере',
               len(_e_calls15) == 1 and _g_calls15 == [("KV storage", "ru")]
+              and dlg_tr215._tr_bubble.text() == "[g:ru] KV storage")
+        m._TRANSLATE_CACHE.pop(("KV storage", "ru", "google"), None)
+        _combo15.setCurrentIndex(0)
+        _g_calls15.clear()
+        _it215._tr_timer.timeout.emit()
+        pump(0.1)
+        check('смена источника перевода: ховер берёт перевод нового источника, а не кэш прежнего',
+              _g_calls15 == [("KV storage", "ru")]
               and dlg_tr215._tr_bubble.text() == "[g:ru] KV storage")
         _e_fail15["v"] = False
         dlg_tr215.apply_loaded_models([])

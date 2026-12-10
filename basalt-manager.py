@@ -3069,7 +3069,7 @@ class EngineHelpWorker(CancellableWorker):
 _ENGINE_HELP_CACHE: dict[str, tuple[float, list]] = {}
 
 _GOOGLE_TRANSLATE_URL = "https://translate.googleapis.com/translate_a/single"
-_TRANSLATE_CACHE: dict[tuple[str, str], str] = {}
+_TRANSLATE_CACHE: dict[tuple[str, str, str], str] = {}
 
 
 def parse_google_translate_json(raw: str) -> str:
@@ -3406,6 +3406,7 @@ class EngineConfigDialog(Retranslatable, QDialog):
         self._tr_bubble: _TrBubble | None = None
         self._tr_item = None
         self._tr_inflight: set = set()
+        self._tr_source_epoch = 0
         self._tr_hide_timer = QTimer(self)
         self._tr_hide_timer.setSingleShot(True)
         self._tr_hide_timer.setInterval(300)
@@ -3676,6 +3677,8 @@ class EngineConfigDialog(Retranslatable, QDialog):
             self.translate_combo.blockSignals(False)
 
     def _on_translate_source_changed(self, _idx: int = 0):
+        self._tr_source_epoch += 1
+        self._tr_hide_now()
         if self.cfg is None:
             return
         self.cfg["key_translate_source"] = self._tr_source()
@@ -3703,13 +3706,13 @@ class EngineConfigDialog(Retranslatable, QDialog):
         return str(self._tr_hov[0]) if self._tr_hov else ""
 
     def _start_tr_for(self, text: str, lang: str):
-        cached = _TRANSLATE_CACHE.get((text, lang))
-        if cached is not None:
-            self._show_tr_bubble(cached)
-            return
         source = self._tr_source()
         if source == "model" and (not self._loaded_model_ids or not self.monitor_url):
             source = "google"
+        cached = _TRANSLATE_CACHE.get((text, lang, source))
+        if cached is not None:
+            self._show_tr_bubble(cached)
+            return
         self._start_tr_fetch(text, lang, source)
 
     def _on_key_hover(self, item, text: str):
@@ -3772,15 +3775,18 @@ class EngineConfigDialog(Retranslatable, QDialog):
             return
         self._tr_inflight.add((text, lang, source))
         target = self._tr_anchor_target()
+        epoch = self._tr_source_epoch
 
         def _on_done(ok: bool, translated: str):
             self._tr_inflight.discard((text, lang, source))
             if not ok or not translated:
-                if source == "model" and target is self._tr_anchor_target():
+                if source == "model" and epoch == self._tr_source_epoch \
+                        and target is self._tr_anchor_target():
                     self._start_tr_fetch(text, lang, "google")
                 return
-            _TRANSLATE_CACHE[(text, lang)] = translated
-            if not self.isVisible() or current_lang() != lang:
+            _TRANSLATE_CACHE[(text, lang, source)] = translated
+            if not self.isVisible() or current_lang() != lang \
+                    or epoch != self._tr_source_epoch:
                 return
             if target is not self._tr_anchor_target():
                 return
