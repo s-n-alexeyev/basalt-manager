@@ -192,9 +192,9 @@ needs it. Only a salted SHA-256 of the password is stored, never the password it
 
 This builds a PyInstaller onefile bundle (Qt + QtWebEngine + the `locales/` catalog are packed
 inside, so the binary needs nothing next to it). The original script always remains the primary
-artifact. Building requires a venv with `pyinstaller PyQt6 PyQt6-WebEngine`; see the comment at the
-top of `build.sh`. The built bundle needs **glibc ≥ 2.34** on the target machine (manylinux Qt
-wheels). Prebuilt archives are attached to the [releases](https://github.com/s-n-alexeyev/basalt-manager/releases).
+artifact. Building requires a venv with `pyinstaller PyQt6 PyQt6-WebEngine` (the script prints the
+exact command when it is missing). The built bundle needs **glibc ≥ 2.34** on the target machine
+(manylinux Qt wheels). Prebuilt archives are attached to the [releases](https://github.com/s-n-alexeyev/basalt-manager/releases).
 
 ### Self-check without starting the tray
 
