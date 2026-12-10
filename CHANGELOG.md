@@ -78,6 +78,19 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **Settings has an «Engine setup wizard…» button** — it saves the current settings and reopens the
   first-launch wizard, prefilled from the saved config, so the engine paths, launch mode, port and
   parameters can be changed again at any time.
+- **The setup dialog is no longer called «first/initial setup» — it is now «Basic setup»**
+  («Базовая настройка» in Russian; the other languages switched from the «first/initial» wording
+  to «basic» as well). The window title key is unchanged, only the translations were rewritten.
+- **The wizard window now auto-sizes to its content and cannot be resized** — like the Settings
+  dialog, it is fixed at the size the layout needs (clamped to the screen), the size is recomputed
+  whenever the content changes (checkboxes appearing, summary lines), and a size guard snaps any
+  window-manager stretch (KDE Wayland) or maximize back. While the wizard is open, no other window
+  can be opened: tray left/middle clicks are ignored and the menu entries that open windows are
+  disabled (Quit stays available).
+- **Engine parameters now apply immediately after saving the wizard** — the engine reads its config
+  only at startup, so when the engine is running and the wizard changed its config (parameters
+  merged or seeded, or the config was moved), the app silently restarts the engine right after the
+  save instead of leaving the old parameters in effect until a manual restart.
 
 ### Fixed
 - **«Don't translate» now only affects the launch-keys panel** — hovering a key description

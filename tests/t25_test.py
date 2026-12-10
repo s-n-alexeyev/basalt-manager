@@ -202,6 +202,7 @@ check(c_ok._engine_setup_plan()["mode"] == "fresh_command", "plan honors command
 saved = {}
 m.save_config = lambda cfg: saved.update({"engine_dir": cfg.get("engine_dir"), "launch_mode": cfg.get("launch_mode"), "launch_command": cfg.get("launch_command"), "basalt_config": cfg.get("basalt_config"), "models_dir": cfg.get("models_dir"), "setup_done": cfg.get("setup_done")})
 c_apply = make_ctrl({"service": "basalt"})
+c_apply.is_active = lambda: False
 c_apply._apply_setup_settings({
     "install_dir": str(eng), "config_path": str(cfg_default_path), "models_dir": str(models_dir),
     "port": 9090, "launch_mode": "command", "mode": "fresh_command", "skip_download": False,
@@ -211,6 +212,7 @@ check(saved.get("launch_mode") == "command" and str(cfg_default_path) in (saved.
 check(saved.get("basalt_config") == str(cfg_default_path) and saved.get("models_dir") == str(models_dir), "config+models dir saved")
 check(c_apply.seed_calls == [], "существующий файл конфига — заготовка не вызывается")
 c_apply2 = make_ctrl({"service": "basalt"})
+c_apply2.is_active = lambda: False
 tune_seed25 = {"resident-experts": True, "resident-budget-gib": 6, "prompt-cache": 3,
                "vram-reserve-mib": 700, "ram-reserve-mib": 1024}
 new_cfg25 = tmp / "apply2" / "basalt_config.json"
@@ -299,6 +301,75 @@ c_setup_m2._apply_setup_settings({"install_dir": str(eng), "config_path": str(ex
                                   "engine_tuning": tune_pick, "apply_tuning_existing": False})
 check(json.loads(exist_cfg2.read_text(encoding="utf-8")).get("engine") is None,
       "чекбокс «применить» снят — существующий конфиг не тронут")
+
+# ---------- 2b3) окно мастера: фикс-автомасштаб; трей заблокирован; параметры сразу ----------
+dlg_sz = m.SetupWizardDialog({"service": "basalt", "launch_mode": "daemon"}, detected)
+check(dlg_sz.minimumSize() == dlg_sz.maximumSize() and dlg_sz.minimumSize().width() > 0,
+      "окно мастера фиксировано (неизменяемо)")
+dlg_sz.dir_edit.setText(str(eng / "deeper"))
+dlg_sz._sync()
+check(dlg_sz._fixed_wh == m._clamp_size_to_screen(dlg_sz.sizeHint().width(), dlg_sz.sizeHint().height())
+      and (dlg_sz.width(), dlg_sz.height()) == dlg_sz._fixed_wh,
+      "мастер автомасштабируется под контент и остаётся фиксированным")
+
+c_tray = make_ctrl({"service": "basalt"})
+for _nm in ("log_action", "monitor_action", "models_action", "update_action", "settings_action", "about_action"):
+    setattr(c_tray, _nm, _Act())
+c_tray.quit_action = _Act()
+m.ServiceTrayController._set_wizard_menu_lock(c_tray, True)
+check(all(not getattr(c_tray, _nm).enabled for _nm in
+          ("log_action", "monitor_action", "models_action", "update_action", "settings_action", "about_action"))
+      and c_tray.quit_action.enabled,
+      "при открытом мастере пункты меню, открывающие окна, выключены; выход работает")
+m.ServiceTrayController._set_wizard_menu_lock(c_tray, False)
+check(c_tray.settings_action.enabled, "после закрытия пункты меню снова включены")
+
+calls25: list = []
+c_tray._run_tray_action = lambda a: calls25.append(a)
+c_tray._setup_wizard = object()
+c_tray.on_tray_activated(m.QSystemTrayIcon.ActivationReason.Trigger)
+c_tray.on_tray_activated(m.QSystemTrayIcon.ActivationReason.MiddleClick)
+check(not calls25, "при открытом мастере клики ЛКМ/СКМ по трей-иконке игнорируются")
+c_tray._setup_wizard = None
+c_tray.on_tray_activated(m.QSystemTrayIcon.ActivationReason.Trigger)
+check(calls25 == ["monitor"], "после закрытия клик по трей-иконке выполняет настроенное действие")
+
+def restart_ctrl(active):
+    c = make_ctrl({"service": "basalt", "launch_mode": "daemon"})
+    c.is_active = lambda: active
+    c.stops = []
+    c.starts = []
+    c._stop_backend = lambda: c.stops.append(1) or (True, "")
+    c._start_backend = lambda: c.starts.append(1) or (True, "")
+    c._unit_exists = lambda: False
+    return c
+
+rs_cfg = tmp / "rs.json"
+rs_cfg.write_text(json.dumps({"version": 2, "models": []}), encoding="utf-8")
+c_rs = restart_ctrl(True)
+c_rs._apply_setup_settings({"install_dir": str(eng), "config_path": str(rs_cfg), "models_dir": str(models_dir),
+                            "port": 8080, "launch_mode": "daemon", "mode": "fresh_unit",
+                            "engine_tuning": tune_pick, "apply_tuning_existing": True})
+check(c_rs.stops == [1] and c_rs.starts == [1], "активный движок: параметры применены сразу (тихий перезапуск)")
+rs_new = tmp / "rs_new" / "basalt_config.json"
+c_rs2 = restart_ctrl(True)
+c_rs2._apply_setup_settings({"install_dir": str(eng), "config_path": str(rs_new), "models_dir": str(models_dir),
+                             "port": 8080, "launch_mode": "daemon", "mode": "fresh_unit",
+                             "engine_tuning": tune_pick, "apply_tuning_existing": True})
+check(c_rs2.stops == [1] and c_rs2.starts == [1] and c_rs2.seed_calls, "новый конфиг: сид с параметрами + перезапуск")
+c_rs3 = restart_ctrl(False)
+c_rs3._apply_setup_settings({"install_dir": str(eng), "config_path": str(rs_cfg), "models_dir": str(models_dir),
+                             "port": 8080, "launch_mode": "daemon", "mode": "fresh_unit",
+                             "engine_tuning": tune_pick, "apply_tuning_existing": True})
+check(not c_rs3.stops and not c_rs3.starts, "движок стоит — перезапуск после сохранения не нужен")
+rs_bad = tmp / "rs_bad.json"
+rs_bad.write_text("{not json", encoding="utf-8")
+c_rs4 = restart_ctrl(True)
+c_rs4._apply_setup_settings({"install_dir": str(eng), "config_path": str(rs_bad), "models_dir": str(models_dir),
+                             "port": 8080, "launch_mode": "daemon", "mode": "fresh_unit",
+                             "engine_tuning": tune_pick, "apply_tuning_existing": True})
+check(not c_rs4.stops and not c_rs4.starts and any("could not be written" in n for n in c_rs4.notices),
+      "сбой мерджа — без перезапуска, warning есть")
 
 # ---------- 2c) мастер + перенос конфига: юнит и запуск/перезапуск движка без вопросов ----------
 asked25: list = []
