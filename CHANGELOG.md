@@ -7,6 +7,10 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [Unreleased]
 
 ### Added
+- **The Settings dialog is now non-modal** — with Settings open, other windows can be opened
+  from the tray icon AND closed normally: the old modal `exec()` blocked input in every other
+  window (so a window opened under Settings looked stuck). Save/Cancel/Esc keep the same
+  behaviour; reopening Settings raises the existing window.
 - **The hover translation waits a full second before firing, and the mouse cursor shows
   «waiting» while the request is in flight** — the dwell timer on key descriptions and on
   config-editor values grew from 400 ms to 1 s, and as soon as a translation request starts

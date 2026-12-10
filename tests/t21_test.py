@@ -259,5 +259,76 @@ check("/opt/mybase/bin/basalt" in _txt_cmd and "--config /opt/mybase/cfg.json" i
       "поле команды запуска заполнено и в daemon-режиме")
 dlg_cmd.done(0)
 
+# ---------- настройки немодальны: при открытых окна не блокируются ----------
+from PyQt6.QtCore import QTimer as _QT21
+
+
+class CtrlOpen(StubCtrl):
+    open_settings = m.ServiceTrayController.open_settings
+    launch_mode = m.ServiceTrayController.launch_mode
+
+    def __init__(self):
+        super().__init__()
+        self.service = "basalt"
+        self.cfg = {"service": "basalt", "lang": "en"}
+        self.t = {}
+        self.settings_window = None
+        self._transfers = {}
+        self.timer = _QT21()
+
+    def is_active(self):
+        return False
+
+    def _current_tray_icon(self):
+        return QIcon()
+
+    def _apply_update_timer(self):
+        pass
+
+    def _rebuild_engine_paths(self, prev):
+        return (False, True)
+
+    def _rebuild_tray_icons(self):
+        pass
+
+    def _rebuild_menu_icons(self):
+        pass
+
+    def _apply_menu_icons_visibility(self):
+        pass
+
+    def _effective_poll_ms(self):
+        return 5000
+
+    def refresh_status(self):
+        pass
+
+    def _stop_backend(self):
+        pass
+
+    def _start_backend(self):
+        pass
+
+    def _apply_settings_changes(self):
+        self.calls.append("APPLY")
+
+
+co = CtrlOpen()
+co.open_settings()
+_w21 = co.settings_window
+check(_w21 is not None and _w21.isVisible() and QApplication.activeModalWidget() is None,
+      'настройки немодальны: окно видно, модальных виджетов нет')
+co.open_settings()
+check(co.settings_window is _w21, 'повторное открытие поднимает то же окно, а не новое')
+_w21.accept()
+check(co.settings_window is None and "APPLY" in co.calls and not _w21.isVisible(),
+      'Сохранить исполняет пайплайн и снимает окно')
+co.open_settings()
+_w21b = co.settings_window
+_n_before = len(co.calls)
+_w21b.reject()
+check(co.settings_window is None and len(co.calls) == _n_before,
+      'Отмена снимает окно без пайплайна')
+
 print(f"\nT21: ok={ok} fail={fail}")
 os._exit(0 if fail == 0 else 1)

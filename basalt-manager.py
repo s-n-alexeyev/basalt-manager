@@ -11992,6 +11992,10 @@ class ServiceTrayController:
             save_config(self.cfg)
 
     def open_settings(self):
+        if self.settings_window is not None and self.settings_window.isVisible():
+            self.settings_window.raise_()
+            self.settings_window.activateWindow()
+            return
         prev_mode = self.launch_mode
         prev_command = str(self.cfg.get("launch_command") or "").strip()
         prev_lang = self.cfg.get("lang", "auto")
@@ -12000,46 +12004,51 @@ class ServiceTrayController:
         current_icon = self._current_tray_icon()
         dlg = SettingsDialog(self.cfg, self.t, current_icon, self)
         self.settings_window = dlg
-        try:
-            accepted = dlg.exec() == QDialog.DialogCode.Accepted
-        finally:
+
+        def finish(accepted: bool):
             self.settings_window = None
-        if not accepted:
-            if self.cfg.get("lang", "auto") != prev_lang:
-                self.set_app_language(prev_lang, persist=False)
-            return
-        updated = dlg.get_values()
-        self.cfg.update(updated)
-        save_config(self.cfg)
-        set_language(self.cfg.get("lang", "auto"), self.cfg)
-        self.t = tr_dict(self.cfg.get("lang", "auto"))
-        for job in self._transfers.values():
-            if job["worker"] is not None:
-                job["worker"].set_translations(self.t)
-        self._apply_update_timer()
-        paths_changed, rebuild_ok = self._rebuild_engine_paths(prev_config)
+            if not accepted:
+                if self.cfg.get("lang", "auto") != prev_lang:
+                    self.set_app_language(prev_lang, persist=False)
+                return
+            updated = dlg.get_values()
+            self.cfg.update(updated)
+            save_config(self.cfg)
+            set_language(self.cfg.get("lang", "auto"), self.cfg)
+            self.t = tr_dict(self.cfg.get("lang", "auto"))
+            for job in self._transfers.values():
+                if job["worker"] is not None:
+                    job["worker"].set_translations(self.t)
+            self._apply_update_timer()
+            paths_changed, rebuild_ok = self._rebuild_engine_paths(prev_config)
 
-        new_mode = self.launch_mode
-        new_command = str(self.cfg.get("launch_command") or "").strip()
-        if prev_mode == "command" and prev_command:
-            if new_mode != "command" or prev_command != new_command:
-                ok, err = self._stop_command_backend(prev_command)
-                if not ok:
-                    self.notify(
-                        self.service,
-                        tr("Failed to stop {service}: {err}").format(service=self.service, err=err),
-                        QSystemTrayIcon.MessageIcon.Critical,
-                    )
+            new_mode = self.launch_mode
+            new_command = str(self.cfg.get("launch_command") or "").strip()
+            if prev_mode == "command" and prev_command:
+                if new_mode != "command" or prev_command != new_command:
+                    ok, err = self._stop_command_backend(prev_command)
+                    if not ok:
+                        self.notify(
+                            self.service,
+                            tr("Failed to stop {service}: {err}").format(service=self.service, err=err),
+                            QSystemTrayIcon.MessageIcon.Critical,
+                        )
 
-        self._rebuild_tray_icons()
-        self._rebuild_menu_icons()
-        self._apply_menu_icons_visibility()
-        self.timer.setInterval(self._effective_poll_ms())
-        self.refresh_status()
-        if paths_changed and rebuild_ok and was_active:
-            self._stop_backend()
-            self._start_backend()
-        self._apply_settings_changes()
+            self._rebuild_tray_icons()
+            self._rebuild_menu_icons()
+            self._apply_menu_icons_visibility()
+            self.timer.setInterval(self._effective_poll_ms())
+            self.refresh_status()
+            if paths_changed and rebuild_ok and was_active:
+                self._stop_backend()
+                self._start_backend()
+            self._apply_settings_changes()
+
+        dlg.accepted.connect(lambda: finish(True))
+        dlg.rejected.connect(lambda: finish(False))
+        dlg.show()
+        dlg.raise_()
+        dlg.activateWindow()
 
     def _apply_settings_changes(self) -> None:
         """Настройки сохранены — применяем сразу, без перезапуска приложения: заготовка конфига
