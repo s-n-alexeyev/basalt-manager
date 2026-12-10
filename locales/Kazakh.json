@@ -316,7 +316,7 @@
     "Engine installation was cancelled.": "Қозғалтқышты орнату болдырылмады.",
     "Engine files are installed. Download a model to start it.": "Қозғалтқыш файлдары орнатылды. Іске қосу үшін модельді жүктеп алыңыз.",
     "Basalt Manager Setup": "basalt-manager негізгі баптауы",
-    "Basalt is not configured on this computer yet. Choose where everything should live — nothing will be downloaded until you confirm.": "Basalt бұл компьютерде әлі бапталмаған. Барлығы қайда тұратынын көрсетіңіз; растағанша ештеңе жүктелмейді.",
+    "Choose where the engine, its config file and the models live — nothing will be downloaded until you confirm.": "Қозғалтқыш, оның конфигурация файлы және модельдер қайда орналасатынын таңдаңыз — растағанға дейін ештеңе жүктелмейді.",
     "Engine installation directory:": "Қозғалтқыш орнату каталогі:",
     "The engine is already installed here — skip the download, only save these settings": "Қозғалтқыш мына жерде бұрыннан орнатылған — жүктеуді өткізіп, тек осы баптауларды сақтау",
     "Install the engine": "Қозғалтқышты орнату",

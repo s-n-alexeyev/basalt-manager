@@ -316,7 +316,7 @@
     "Engine installation was cancelled.": "引擎安装已取消。",
     "Engine files are installed. Download a model to start it.": "引擎文件已安装。下载一个模型即可启动。",
     "Basalt Manager Setup": "basalt-manager 基本设置",
-    "Basalt is not configured on this computer yet. Choose where everything should live — nothing will be downloaded until you confirm.": "此计算机上尚未配置 Basalt。请选择各项内容的位置；确认之前不会下载任何内容。",
+    "Choose where the engine, its config file and the models live — nothing will be downloaded until you confirm.": "选择引擎、配置文件和模型的位置 — 在您确认之前不会下载任何内容。",
     "Engine installation directory:": "引擎安装目录：",
     "The engine is already installed here — skip the download, only save these settings": "该处已安装引擎 —— 跳过下载，仅保存这些设置",
     "Install the engine": "安装引擎",

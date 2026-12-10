@@ -87,6 +87,9 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   window-manager stretch (KDE Wayland) or maximize back. While the wizard is open, no other window
   can be opened: tray left/middle clicks are ignored and the menu entries that open windows are
   disabled (Quit stays available).
+- **The wizard header no longer claims the engine is not configured yet** — it now neutrally asks
+  where the engine, its config file and the models should live («ничего скачиваться не будет» stays),
+  so the dialog reads correctly both on the first run and when re-opened from Settings later.
 - **Engine parameters now apply immediately after saving the wizard** — the engine reads its config
   only at startup, so when the engine is running and the wizard changed its config (parameters
   merged or seeded, or the config was moved), the app silently restarts the engine right after the
