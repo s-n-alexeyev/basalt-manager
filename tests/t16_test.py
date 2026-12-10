@@ -776,6 +776,99 @@ finally:
     m.read_text_file_privileged = _orig_rtf16
     dlg.reload_models = _orig_reload16
 
+# ---------- автозапуск: загрузка выбранной/первой модели после старта движка ----------
+class CtrlAuto16:
+    _on_loaded_models = C._on_loaded_models
+    _autostart_load_model = C._autostart_load_model
+    _on_autostart_load_done = C._on_autostart_load_done
+
+    def __init__(self, autostart_model="", load_status=200):
+        self.cfg = {"autostart_model": autostart_model}
+        self.service = "basalt"
+        self._loaded_models = []
+        self._model_spin = []
+        self._autostart_model_load = False
+        self._autostart_model_deadline = 0.0
+        self._autostart_load_reply = None
+        self.models_window = None
+        self._config_dialog = None
+        self.spin_timer = m.QTimer()
+        self.posts: list = []
+        self.notices: list = []
+        self._load_status = load_status
+        outer = self
+
+        class _Nam16:
+            def post(self, req, body=None):
+                outer.posts.append((req.url().toString(), bytes(body or b"")))
+                return _R16(outer._load_status, b'{"status": "loaded"}')
+
+        self._engine_nam = _Nam16()
+
+    def basalt_model_ids(self):
+        return {"First.basalt": "first-id", "Second.basalt": "second-id"}
+
+    def _cached_monitor_access(self):
+        return "http://127.0.0.1:9", "k"
+
+    def _sync_tray_visuals(self):
+        pass
+
+    def notify(self, *a, **k):
+        self.notices.append(str(a[1]) if len(a) > 1 else "")
+
+
+def _tick16(ca, body=b'{"data": []}'):
+    ca._engine_models_reply = _R16(200, body)
+    ca._on_loaded_models()
+
+
+ca = CtrlAuto16()
+ca._autostart_model_load = True
+_tick16(ca)
+check('автозапуск: «первая в конфиге» — POST /v1/load с первым id',
+      len(ca.posts) == 1 and "/v1/load" in ca.posts[0][0] and b'"first-id"' in ca.posts[0][1]
+      and not ca._autostart_model_load)
+ca._on_autostart_load_done()
+check('автозапуск: успешный POST — без уведомлений', not ca.notices)
+
+ca = CtrlAuto16(autostart_model="second-id")
+ca._autostart_model_load = True
+_tick16(ca)
+check('автозапуск: выбранный alias — POST с ним',
+      len(ca.posts) == 1 and b'"second-id"' in ca.posts[0][1])
+
+ca = CtrlAuto16(autostart_model="gone-id")
+ca._autostart_model_load = True
+_tick16(ca)
+check('автозапуск: alias исчез из конфига — фолбэк на первую модель',
+      len(ca.posts) == 1 and b'"first-id"' in ca.posts[0][1])
+
+ca = CtrlAuto16()
+ca._autostart_model_load = True
+_tick16(ca, b'{"data": [{"id": "first-id", "status": {"value": "loaded"}}]}')
+check('автозапуск: модель уже загружена — флаг снят, POST не уходил',
+      not ca.posts and not ca._autostart_model_load)
+
+ca = CtrlAuto16()
+ca._autostart_model_load = True
+_tick16(ca, b'{"data": [{"id": "other", "status": {"value": "loading"}}]}')
+check('автозапуск: движок чем-то занят — флаг снят, POST не уходил',
+      not ca.posts and not ca._autostart_model_load)
+
+ca = CtrlAuto16(autostart_model="", load_status=500)
+ca._autostart_model_load = True
+_tick16(ca)
+ca._on_autostart_load_done()
+check('автозапуск: сбой POST — warn-уведомление с HTTP-кодом',
+      len(ca.notices) == 1 and "500" in ca.notices[0]
+      and ca.notices[0] == m.tr("The engine is running, but the model could not be loaded automatically: {err}").format(err="HTTP 500"))
+
+ca = CtrlAuto16()
+ca._autostart_model_load = False
+_tick16(ca)
+check('автозапуск: флаг снят — тик вообще не трогает загрузку', not ca.posts)
+
 fails = [n for n, ok in checks if not ok]
 print(f"\nИТОГ: {'ALL OK' if not fails else str(len(fails)) + ' FAIL: ' + '; '.join(fails)}")
 sys.stdout.flush()

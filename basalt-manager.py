@@ -7201,6 +7201,10 @@ class SettingsDialog(QDialog):
         self.autostart_cb.setChecked(bool(cfg.get("autostart_on_launch", True)))
         add_row("Load the engine on app start:", self.autostart_cb)
 
+        self.autostart_model_combo = QComboBox(self)
+        self._fill_autostart_model_combo(self.autostart_model_combo, cfg.get("autostart_model"))
+        add_row("Model at startup:", self.autostart_model_combo)
+
         models_val = str(cfg.get("models_dir") or "").strip()
         if not models_val:
             detected_dir = resolve_models_dir(cfg, None)
@@ -7341,6 +7345,22 @@ class SettingsDialog(QDialog):
         if idx >= 0:
             combo.setCurrentIndex(idx)
 
+    def _fill_autostart_model_combo(self, combo: QComboBox, current):
+        combo.addItem(tr("First in config"), "")
+        combo.addItem(tr("Don't load"), "none")
+        try:
+            ids = _basalt_config_model_ids(self.cfg, None)
+        except Exception:
+            ids = {}
+        seen: set[str] = set()
+        for alias in ids.values():
+            if alias and alias not in seen:
+                seen.add(alias)
+                combo.addItem(alias, alias)
+        cur = str(current or "")
+        idx = combo.findData(cur)
+        combo.setCurrentIndex(idx if idx >= 0 else 0)
+
     def _fill_lang_combo(self, combo: QComboBox, current):
         combo.addItem(tr("Auto-detect"), "auto")
         for code, label in available_languages():
@@ -7459,6 +7479,7 @@ class SettingsDialog(QDialog):
         for w, en in self._tr_tooltips:
             w.setToolTip(tr(en))
         self._retranslate_combo(self.launch_mode_combo, self._fill_launch_mode_combo)
+        self._retranslate_combo(self.autostart_model_combo, self._fill_autostart_model_combo)
         self._retranslate_combo(self.icon_combo, self._fill_icon_combo)
         self._retranslate_combo(self.click_left_combo, self._fill_click_combo)
         self._retranslate_combo(self.click_middle_combo, self._fill_click_combo)
@@ -7493,6 +7514,7 @@ class SettingsDialog(QDialog):
             "models_dir": self.models_dir_edit.text().strip(),
             "basalt_config": self.basalt_config_edit.text().strip(),
             "autostart_on_launch": self.autostart_cb.isChecked(),
+            "autostart_model": str(self.autostart_model_combo.currentData() or ""),
             "show_menu_icons": self.menu_icons_cb.isChecked(),
             "click_left": str(self.click_left_combo.currentData() or "monitor"),
             "click_middle": str(self.click_middle_combo.currentData() or "log"),
@@ -10210,6 +10232,9 @@ class ServiceTrayController:
         self._engine_models_reply: QNetworkReply | None = None
         self._loaded_models: list[str] = []
         self._monitor_cache: tuple[float, str, str] = (0.0, "", "")
+        self._autostart_model_load = False
+        self._autostart_model_deadline = 0.0
+        self._autostart_load_reply: QNetworkReply | None = None
 
         if self.cfg.get("autostart_on_launch", True) and not self.is_active():
             if self._engine_config_has_models() is False:
@@ -10223,6 +10248,9 @@ class ServiceTrayController:
                         QThread.msleep(200)
                     if self.is_active():
                         self.notify(self.service, tr("Service {service} was inactive and started on launch").format(service=self.service))
+                        if str(self.cfg.get("autostart_model") or "") != "none":
+                            self._autostart_model_load = True
+                            self._autostart_model_deadline = time.monotonic() + 90.0
                     else:
                         self.notify(
                             self.service,
@@ -10359,6 +10387,49 @@ class ServiceTrayController:
             self.models_window.apply_server_states(states)
         if self._config_dialog is not None:
             self._config_dialog.apply_loaded_models(loaded)
+        if status == 200 and getattr(self, "_autostart_model_load", False):
+            if loaded or busy:
+                self._autostart_model_load = False
+            else:
+                self._autostart_load_model()
+
+    def _autostart_load_model(self):
+        if self._autostart_load_reply is not None:
+            return
+        ids = self.basalt_model_ids()
+        want = str(self.cfg.get("autostart_model") or "").strip()
+        model_id = want if want in ids.values() else (next(iter(ids.values()), "") if ids else "")
+        if not model_id:
+            self._autostart_model_load = False
+            return
+        url, key = self._cached_monitor_access()
+        if not url:
+            return
+        self._autostart_model_load = False
+        request = QNetworkRequest(QUrl(url.rstrip("/") + "/v1/load"))
+        request.setHeader(QNetworkRequest.KnownHeaders.ContentTypeHeader, "application/json")
+        request.setTransferTimeout(30000)
+        if key:
+            request.setRawHeader(b"Authorization", f"Bearer {key}".encode("utf-8"))
+        payload = QByteArray(json.dumps({"model": model_id}).encode("utf-8"))
+        reply = self._engine_nam.post(request, payload)
+        self._autostart_load_reply = reply
+        reply.finished.connect(lambda: self._on_autostart_load_done())
+
+    def _on_autostart_load_done(self):
+        reply = self._autostart_load_reply
+        self._autostart_load_reply = None
+        if reply is None:
+            return
+        status = reply.attribute(QNetworkRequest.Attribute.HttpStatusCodeAttribute)
+        reply.deleteLater()
+        if status is None or not (200 <= int(status) < 300):
+            err = f"HTTP {int(status)}" if status is not None else reply.errorString()
+            self.notify(
+                self.service,
+                tr("The engine is running, but the model could not be loaded automatically: {err}").format(err=err),
+                QSystemTrayIcon.MessageIcon.Warning,
+            )
 
     def _engine_models_tooltip(self) -> str:
         lines: list[str] = []
@@ -11184,6 +11255,7 @@ class ServiceTrayController:
         self._service_active_cache = self.is_active()
         self._update_engine_spin()
         if not self._service_active_cache:
+            self._autostart_model_load = False
             if self._loaded_models:
                 self._loaded_models = []
             if self._model_spin:
@@ -11205,6 +11277,13 @@ class ServiceTrayController:
 
         self._sync_tray_visuals()
         self._refresh_loaded_models()
+        if self._autostart_model_load and time.monotonic() > self._autostart_model_deadline:
+            self._autostart_model_load = False
+            self.notify(
+                self.service,
+                tr("The engine is running, but the server did not respond in time to load the model automatically"),
+                QSystemTrayIcon.MessageIcon.Warning,
+            )
 
         self.log_action.setIcon(self.ic_logs if show_icons else QIcon())
         self._set_action_text(self.log_action, tr("View Logs"))

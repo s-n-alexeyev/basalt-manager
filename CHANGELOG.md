@@ -87,6 +87,10 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   window-manager stretch (KDE Wayland) or maximize back. While the wizard is open, no other window
   can be opened: tray left/middle clicks are ignored and the menu entries that open windows are
   disabled (Quit stays available).
+- **The engine can now load a model at app start** — Settings gained a «Model at startup:» combo
+  under «Load the engine on app start:»: «First in config» (default), «Don't load», or any model
+  from the engine config; after the autostarted engine answers, the chosen model is loaded
+  automatically (a failure only raises a tray notification, the engine stays running).
 - **The wizard's config note is worded more precisely** — «Конфиг движка уже существует, он не будет
   изменён» instead of «…не будет перезаписан» (Russian).
 - **Unchecking «Append engine parameters to the config» in the setup wizard now greys out the whole
