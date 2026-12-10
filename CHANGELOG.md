@@ -87,6 +87,10 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   window-manager stretch (KDE Wayland) or maximize back. While the wizard is open, no other window
   can be opened: tray left/middle clicks are ignored and the menu entries that open windows are
   disabled (Quit stays available).
+- **New glyphs for the engine and the setup wizard** — the «Engine» tray-menu item now carries a
+  lightning bolt (inference) instead of the terminal prompt, and the wizard button in Settings
+  shows a magic wand with a spark instead of the theme icon / 🧙; both are monochrome menu-style
+  glyphs drawn by `make_mono_menu_icon`.
 - **Checkbox rows in the wizard and Settings now look like every other row** — the caption moved
   into the right-aligned label column and the bare checkbox indicator sits in the field column
   (applies to the autostart/menu-icons settings rows and the append-parameters/keep-experts/move
