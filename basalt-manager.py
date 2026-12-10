@@ -7011,6 +7011,30 @@ class LogWindow(Retranslatable, QDialog):
         super().closeEvent(event)
 
 
+class _SettingsSizeGuard(QObject):
+    def __init__(self, dlg):
+        super().__init__(dlg)
+        self._dlg = dlg
+        self._snapping = False
+
+    def eventFilter(self, obj, ev):
+        if obj is not self._dlg:
+            return False
+        et = ev.type()
+        if et == QEvent.Type.WindowStateChange:
+            st = self._dlg.windowState()
+            if st & (Qt.WindowState.WindowMaximized | Qt.WindowState.WindowFullScreen):
+                self._snapping = True
+                self._dlg.setWindowState(Qt.WindowState.WindowNoState)
+                self._snapping = False
+        elif et == QEvent.Type.Resize and not self._snapping:
+            if self._dlg.width() != 520:
+                self._snapping = True
+                self._dlg.setFixedSize(520, self._dlg.sizeHint().height())
+                self._snapping = False
+        return False
+
+
 class SettingsDialog(QDialog):
     def __init__(self, cfg: dict, t: dict[str, str], icon: QIcon, controller=None, parent=None):
         super().__init__(parent)
@@ -12004,8 +12028,11 @@ class ServiceTrayController:
         current_icon = self._current_tray_icon()
         dlg = SettingsDialog(self.cfg, self.t, current_icon, self)
         self.settings_window = dlg
+        guard = _SettingsSizeGuard(dlg)
+        dlg.installEventFilter(guard)
 
         def finish(accepted: bool):
+            dlg.removeEventFilter(guard)
             self.settings_window = None
             if not accepted:
                 if self.cfg.get("lang", "auto") != prev_lang:

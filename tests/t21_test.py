@@ -9,6 +9,7 @@ m = _ilu.module_from_spec(_spec)
 sys.modules["basalt_manage_test"] = m
 _spec.loader.exec_module(m)
 os.environ.pop("BASALT_LOCALES", None)
+from PyQt6.QtCore import Qt
 from PyQt6.QtGui import QIcon
 from PyQt6.QtWidgets import QApplication
 
@@ -320,6 +321,17 @@ check(_w21 is not None and _w21.isVisible() and QApplication.activeModalWidget()
       'настройки немодальны: окно видно, модальных виджетов нет')
 check(_w21.width() == 520 and _w21.minimumSize() == _w21.maximumSize(),
       'настройки: ширина фиксирована 520, окно неизменяемое')
+_w21.setMaximumSize(10000, 10000)
+_w21.setMinimumSize(0, 0)
+_w21.resize(2000, 700)
+for _ in range(5):
+    app.processEvents()
+check(_w21.width() == 520, 'страж ширины: растяжение откатывается к 520')
+_w21.setWindowState(Qt.WindowState.WindowMaximized)
+for _ in range(5):
+    app.processEvents()
+check(not (_w21.windowState() & Qt.WindowState.WindowMaximized),
+      'страж: maximize снимается')
 co.open_settings()
 check(co.settings_window is _w21, 'повторное открытие поднимает то же окно, а не новое')
 _w21.accept()
