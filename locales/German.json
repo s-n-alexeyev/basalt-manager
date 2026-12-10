@@ -402,6 +402,23 @@
     "Not saved": "Nicht gespeichert",
     "Basalt update:": "Basalt-Update:",
     "Left mouse button click:": "Klick mit der linken Maustaste:",
-    "Middle mouse button click:": "Klick mit der mittleren Maustaste:"
+    "Middle mouse button click:": "Klick mit der mittleren Maustaste:",
+    "Engine parameters (global for all models)": "Engine-Parameter (global für alle Modelle)",
+    "Suggested from this computer's hardware — adjust if needed.": "Vorgeschlagen anhand der Hardware dieses Computers — bei Bedarf anpassen.",
+    "Keep experts in RAM": "Experten im RAM halten",
+    "MoE experts stay resident in system RAM instead of being read from disk on every request.": "MoE-Experten bleiben im System-RAM, statt bei jeder Anfrage von der Festplatte gelesen zu werden.",
+    "Expert budget (GiB):": "Experten-Budget (GiB):",
+    "How much system RAM the engine may keep for experts (8 GiB by default).": "Wie viel System-RAM die Engine für Experten halten darf (standardmäßig 8 GiB).",
+    "Prompt cache (prompts):": "Prompt-Cache (Anzahl):",
+    "How many recent prompts the engine keeps cached for prefix reuse.": "Wie viele letzte Prompts die Engine für die Präfix-Wiederverwendung cached.",
+    "VRAM reserve (MiB):": "VRAM-Reserve (MiB):",
+    "Video memory reserved for the engine; suggested as 5% of the total VRAM.": "Für die Engine reservierter Videospeicher; vorgeschlagen 5 % der gesamten VRAM.",
+    "RAM reserve (MiB):": "RAM-Reserve (MiB):",
+    "System memory reserved for the engine (1 GiB by default).": "Für die Engine reservierter Systemspeicher (standardmäßig 1 GiB).",
+    "Apply engine parameters to the existing config file": "Engine-Parameter auf die bestehende Konfigurationsdatei anwenden",
+    "Engine config: {path} — already exists; engine parameters will be merged into it": "Engine-Konfiguration: {path} — bereits vorhanden; Engine-Parameter werden eingefügt",
+    "The engine parameters could not be written to the config: {err}": "Engine-Parameter konnten nicht in die Konfiguration geschrieben werden: {err}",
+    "Engine setup wizard…": "Engine-Einrichtungsassistent…",
+    "Re-run the setup wizard: engine directory, launch mode, config file, models directory and global engine parameters.": "Einrichtungsassistent erneut ausführen: Engine-Verzeichnis, Startmodus, Konfigurationsdatei, Modellverzeichnis und globale Engine-Parameter."
   }
 }

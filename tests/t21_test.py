@@ -344,5 +344,24 @@ _w21b.reject()
 check(co.settings_window is None and len(co.calls) == _n_before,
       'Отмена снимает окно без пайплайна')
 
+# ---------- кнопка мастера настройки движка в Настройках ----------
+_wiz21 = []
+co2 = CtrlOpen()
+co2._open_setup_wizard = lambda: _wiz21.append(1)
+co2.open_settings()
+_w21c = co2.settings_window
+check(_w21c.wizard_btn.text() == "Engine setup wizard…", "кнопка мастера есть и подписана")
+_w21c.wizard_btn.click()
+for _ in range(10):
+    app.processEvents()
+check(co2.settings_window is None and _wiz21 == [1] and co2.calls.count("APPLY") == 1,
+      "кнопка мастера: сохраняет настройки, закрывает окно и открывает мастер")
+m.set_language("ru", {"locales_dir": PROJ})
+co3 = CtrlOpen()
+co3.open_settings()
+check(co3.settings_window.wizard_btn.text() == "Мастер настройки движка…", "подпись кнопки мастера переводится")
+co3.settings_window.reject()
+m.set_language("en", {"locales_dir": PROJ})
+
 print(f"\nT21: ok={ok} fail={fail}")
 os._exit(0 if fail == 0 else 1)

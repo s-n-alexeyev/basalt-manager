@@ -402,6 +402,23 @@
     "Not saved": "Не захаваны",
     "Basalt update:": "Абнаўленне basalt:",
     "Left mouse button click:": "Шчолак левай кнопкі мышы:",
-    "Middle mouse button click:": "Шчолак сярэдняй кнопкі мышы:"
+    "Middle mouse button click:": "Шчолак сярэдняй кнопкі мышы:",
+    "Engine parameters (global for all models)": "Параметры рухавіка (глабальна для ўсіх мадэлей)",
+    "Suggested from this computer's hardware — adjust if needed.": "Прапанавана паводле жараліза гэтага камп'ютара — пры неабходнасці змяніце.",
+    "Keep experts in RAM": "Трымаць экспертаў у АП",
+    "MoE experts stay resident in system RAM instead of being read from disk on every request.": "Эксперты MoE застаюцца ў сістэмнай АП, а не чытаюцца з дыска пры кожным запыце.",
+    "Expert budget (GiB):": "Бюджэт экспертаў (GiB):",
+    "How much system RAM the engine may keep for experts (8 GiB by default).": "Колькі сістэмнай АП рухавік можа трымаць для экспертаў (па змаўчанні 8 GiB).",
+    "Prompt cache (prompts):": "Кэш промптаў (шт.):",
+    "How many recent prompts the engine keeps cached for prefix reuse.": "Колькі апошніх промптаў рухавік трымае ў кэшы для паўторнага выкарыстання прэфіксаў.",
+    "VRAM reserve (MiB):": "Рэзерв VRAM (MiB):",
+    "Video memory reserved for the engine; suggested as 5% of the total VRAM.": "Відэапамяць, зарэзерваваная пад рухавік; прапануецца 5% ад агульнага аб'ёму VRAM.",
+    "RAM reserve (MiB):": "Рэзерв АП (MiB):",
+    "System memory reserved for the engine (1 GiB by default).": "Сістэмная памяць, зарэзерваваная пад рухавік (па змаўчанні 1 GiB).",
+    "Apply engine parameters to the existing config file": "Ужыць параметры рухавіка да існуючага файла канфіга",
+    "Engine config: {path} — already exists; engine parameters will be merged into it": "Канфіг рухавіка: {path} — ужо існуе; параметры рухавіка будуць дапісаны ў яго",
+    "The engine parameters could not be written to the config: {err}": "Не ўдалося запісаць параметры рухавіка ў канфіг: {err}",
+    "Engine setup wizard…": "Майстар наладкі рухавіка…",
+    "Re-run the setup wizard: engine directory, launch mode, config file, models directory and global engine parameters.": "Паўторны запуск майстра наладкі: каталог рухавіка, рэжым запуску, файл канфіга, каталог мадэлей і глабальныя параметры рухавіка."
   }
 }

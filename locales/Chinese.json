@@ -402,6 +402,23 @@
     "Not saved": "未保存",
     "Basalt update:": "basalt 更新：",
     "Left mouse button click:": "鼠标左键点击：",
-    "Middle mouse button click:": "鼠标中键点击："
+    "Middle mouse button click:": "鼠标中键点击：",
+    "Engine parameters (global for all models)": "引擎参数（对所有模型全局生效）",
+    "Suggested from this computer's hardware — adjust if needed.": "根据本机硬件建议——如有需要可自行调整。",
+    "Keep experts in RAM": "将专家保留在内存中",
+    "MoE experts stay resident in system RAM instead of being read from disk on every request.": "MoE 专家常驻系统内存，而不是每次请求都从磁盘读取。",
+    "Expert budget (GiB):": "专家预算（GiB）：",
+    "How much system RAM the engine may keep for experts (8 GiB by default).": "引擎可为专家保留多少系统内存（默认 8 GiB）。",
+    "Prompt cache (prompts):": "提示词缓存（个）：",
+    "How many recent prompts the engine keeps cached for prefix reuse.": "引擎为前缀复用缓存最近多少条提示词。",
+    "VRAM reserve (MiB):": "显存预留（MiB）：",
+    "Video memory reserved for the engine; suggested as 5% of the total VRAM.": "为引擎预留的显存；建议为显存总量的 5%。",
+    "RAM reserve (MiB):": "内存预留（MiB）：",
+    "System memory reserved for the engine (1 GiB by default).": "为引擎预留的系统内存（默认 1 GiB）。",
+    "Apply engine parameters to the existing config file": "将引擎参数应用到现有配置文件",
+    "Engine config: {path} — already exists; engine parameters will be merged into it": "引擎配置：{path} —— 已存在；引擎参数将合并写入该文件",
+    "The engine parameters could not be written to the config: {err}": "引擎参数无法写入配置：{err}",
+    "Engine setup wizard…": "引擎设置向导…",
+    "Re-run the setup wizard: engine directory, launch mode, config file, models directory and global engine parameters.": "重新运行设置向导：引擎目录、启动方式、配置文件、模型目录和全局引擎参数。"
   }
 }

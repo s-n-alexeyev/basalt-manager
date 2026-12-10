@@ -89,6 +89,38 @@ dlg2 = m.SetupWizardDialog({"service": "basalt", "launch_mode": "command"}, dete
 dlg2._on_accept()
 check((dlg2.choice or {}).get("mode") == "fresh_command", "command choice fresh_command")
 
+# ---------- 1b) мастер: глобальные параметры движка ----------
+hw_t25 = {"gpus": [{"name": "RTX 5070 Ti", "vram": 16303 * 1024 * 1024, "cc": "12.0"}],
+          "ram_total": 64 * 1024 ** 3, "ram_avail": 40 * 1024 ** 3, "cpus": 16}
+tune_pick25 = {"resident-experts": True, "resident-budget-gib": 8, "prompt-cache": 4,
+               "vram-reserve-mib": 800, "ram-reserve-mib": 1024}
+orig_cache25 = dict(m._HARDWARE_CACHE)
+m._HARDWARE_CACHE = hw_t25
+try:
+    check(m.suggest_engine_tuning(hw_t25) == tune_pick25,
+          "suggest_engine_tuning: 5% от VRAM (16303 MiB → 800) + фиксы 1024/8/4 + резиденты")
+    check(m.suggest_engine_tuning({})["vram-reserve-mib"] == 1024, "нет VRAM — резерв 1024 по умолчанию")
+    dlg_t = m.SetupWizardDialog({"service": "basalt"}, detected)
+    check(dlg_t.tuning_experts_cb.isChecked() and dlg_t.tuning_budget_spin.value() == 8
+          and dlg_t.tuning_cache_spin.value() == 4 and dlg_t.tuning_vram_spin.value() == 800
+          and dlg_t.tuning_ram_spin.value() == 1024,
+          "мастер предзаполняет параметры из железа")
+    check(dlg_t.tuning_budget_spin.isEnabled(), "спин бюджета активен при включённых резидентах")
+    dlg_t.tuning_experts_cb.setChecked(False)
+    check(not dlg_t.tuning_budget_spin.isEnabled(), "снятие резидентов блокирует спин бюджета")
+    dlg_t.tuning_experts_cb.setChecked(True)
+    dlg_t._on_accept()
+    check((dlg_t.choice or {}).get("engine_tuning") == tune_pick25, "choice несёт engine_tuning")
+    dlg_tune = m.SetupWizardDialog({"service": "basalt", "engine_tuning": {
+        "resident-experts": False, "resident-budget-gib": 3, "prompt-cache": 7,
+        "vram-reserve-mib": 512, "ram-reserve-mib": 2048}}, detected)
+    check(not dlg_tune.tuning_experts_cb.isChecked() and dlg_tune.tuning_budget_spin.value() == 3
+          and dlg_tune.tuning_cache_spin.value() == 7 and dlg_tune.tuning_vram_spin.value() == 512
+          and dlg_tune.tuning_ram_spin.value() == 2048,
+          "cfg engine_tuning важнее расчёта по железу (повторный прогон мастера)")
+finally:
+    m._HARDWARE_CACHE = orig_cache25
+
 # ---------- 2) контроллер: триггер мастера и план из cfg ----------
 class _Act:
     def __init__(self):
@@ -129,7 +161,7 @@ def make_ctrl(cfg):
     ctrl._auto_register_models = lambda: None
     ctrl._monitor_cache = (0.0, "", "")
     ctrl.seed_calls = []
-    ctrl._ensure_engine_config_seed = lambda cfg_path, port: ctrl.seed_calls.append((str(cfg_path), int(port))) or ""
+    ctrl._ensure_engine_config_seed = lambda cfg_path, port, tuning=None: ctrl.seed_calls.append((str(cfg_path), int(port), tuning)) or ""
     return ctrl
 
 
@@ -177,7 +209,18 @@ c_apply._apply_setup_settings({
 check(saved.get("setup_done") is True and saved.get("engine_dir") == str(eng), "setup_done+engine_dir saved")
 check(saved.get("launch_mode") == "command" and str(cfg_default_path) in (saved.get("launch_command") or ""), "launch_command with chosen --config")
 check(saved.get("basalt_config") == str(cfg_default_path) and saved.get("models_dir") == str(models_dir), "config+models dir saved")
-check(c_apply.seed_calls == [(str(cfg_default_path), 9090)], "мастер гарантирует заготовку конфига по выбранному пути и порту")
+check(c_apply.seed_calls == [], "существующий файл конфига — заготовка не вызывается")
+c_apply2 = make_ctrl({"service": "basalt"})
+tune_seed25 = {"resident-experts": True, "resident-budget-gib": 6, "prompt-cache": 3,
+               "vram-reserve-mib": 700, "ram-reserve-mib": 1024}
+new_cfg25 = tmp / "apply2" / "basalt_config.json"
+c_apply2._apply_setup_settings({
+    "install_dir": str(eng), "config_path": str(new_cfg25), "models_dir": str(models_dir),
+    "port": 9091, "launch_mode": "command", "mode": "fresh_command", "skip_download": False,
+    "engine_tuning": tune_seed25, "apply_tuning_existing": True,
+})
+check(c_apply2.seed_calls == [(str(new_cfg25), 9091, tune_seed25)], "новый конфиг — заготовка с параметрами мастера по пути и порту")
+check(c_apply2.cfg.get("engine_tuning") == tune_seed25, "engine_tuning записан в cfg")
 
 # ---------- 2b) заготовка конфига движка: создание / идемпотентность / ошибка ----------
 orig_get_hw25 = m.get_hardware
@@ -198,6 +241,64 @@ try:
     check(bool(err_seed), "нет прав и нет sudo-пароля -> текст ошибки, без падения")
 finally:
     m.get_hardware = orig_get_hw25
+
+# ---------- 2b2) параметры движка: сид с tuning, фолбэк из cfg, мердж в существующий конфиг ----------
+c_tune = make_ctrl({"service": "basalt", "models_dir": str(models_dir)})
+del c_tune._ensure_engine_config_seed
+c_tune.ensure_sudo_password = lambda interactive=True, force=False: False
+tune_pick = {"resident-experts": True, "resident-budget-gib": 6, "prompt-cache": 3,
+             "vram-reserve-mib": 700, "ram-reserve-mib": 1024}
+tune_path = tmp / "tune" / "basalt_config.json"
+check(c_tune._ensure_engine_config_seed(tune_path, 8091, tuning=tune_pick) == "", "заготовка с параметрами мастера создана")
+seed_tune = json.loads(tune_path.read_text(encoding="utf-8"))
+check(seed_tune.get("engine") == tune_pick and seed_tune["server"]["port"] == 8091,
+      "engine-блок сида = выбранные в мастере параметры")
+check(c_tune._ensure_engine_config_seed(tune_path, 8091) == "" and
+      json.loads(tune_path.read_text(encoding="utf-8"))["engine"] == tune_pick,
+      "существующий конфиг не перезаписывается")
+c_tune2 = make_ctrl({"service": "basalt", "models_dir": str(models_dir), "engine_tuning": tune_pick})
+del c_tune2._ensure_engine_config_seed
+c_tune2.ensure_sudo_password = lambda interactive=True, force=False: False
+tune_path2 = tmp / "tune2" / "basalt_config.json"
+check(c_tune2._ensure_engine_config_seed(tune_path2, 8092) == "" and
+      json.loads(tune_path2.read_text(encoding="utf-8")).get("engine") == tune_pick,
+      "заготовка без явного tuning берёт engine_tuning из cfg")
+merge_cfg = tmp / "merge.json"
+merge_cfg.write_text(json.dumps({"version": 2, "server": {"port": 1234},
+                                 "models": [{"alias": "A", "model": "A.basalt"}],
+                                 "engine": {"prompt-cache": 9, "other-key": 1}}), encoding="utf-8")
+err_merge = c_tune._apply_engine_tuning_to_config(merge_cfg, tune_pick)
+merged = json.loads(merge_cfg.read_text(encoding="utf-8"))
+check(err_merge == "" and merged["server"]["port"] == 1234 and len(merged["models"]) == 1
+      and merged["engine"]["prompt-cache"] == 3 and merged["engine"]["other-key"] == 1
+      and merged["engine"]["resident-experts"] is True and merged["engine"]["vram-reserve-mib"] == 700,
+      "мердж: параметры перезаписаны, остальные ключи конфига и секции сохранены")
+check(list(merge_cfg.parent.glob("merge.json.bak-*")), "перед мерджем сделана резервная копия")
+bad_cfg = tmp / "bad.json"
+bad_cfg.write_text("{not json", encoding="utf-8")
+err_bad = c_tune._apply_engine_tuning_to_config(bad_cfg, tune_pick)
+check(bool(err_bad) and bad_cfg.read_text(encoding="utf-8") == "{not json", "битый JSON — ошибка, файл не тронут")
+c_setup_m = make_ctrl({"service": "basalt", "launch_mode": "daemon"})
+c_setup_m.is_active = lambda: False
+c_setup_m._unit_exists = lambda: False
+exist_cfg = tmp / "exist.json"
+exist_cfg.write_text(json.dumps({"version": 2, "models": []}), encoding="utf-8")
+c_setup_m._apply_setup_settings({"install_dir": str(eng), "config_path": str(exist_cfg), "models_dir": str(models_dir),
+                                 "port": 8080, "launch_mode": "daemon", "mode": "fresh_unit",
+                                 "engine_tuning": tune_pick, "apply_tuning_existing": True})
+check(json.loads(exist_cfg.read_text(encoding="utf-8")).get("engine") == tune_pick
+      and c_setup_m.cfg.get("engine_tuning") == tune_pick,
+      "мастер в существующий конфиг: параметры смерджены и записаны в cfg")
+exist_cfg2 = tmp / "exist2.json"
+exist_cfg2.write_text(json.dumps({"version": 2, "models": []}), encoding="utf-8")
+c_setup_m2 = make_ctrl({"service": "basalt", "launch_mode": "daemon"})
+c_setup_m2.is_active = lambda: False
+c_setup_m2._unit_exists = lambda: False
+c_setup_m2._apply_setup_settings({"install_dir": str(eng), "config_path": str(exist_cfg2), "models_dir": str(models_dir),
+                                  "port": 8080, "launch_mode": "daemon", "mode": "fresh_unit",
+                                  "engine_tuning": tune_pick, "apply_tuning_existing": False})
+check(json.loads(exist_cfg2.read_text(encoding="utf-8")).get("engine") is None,
+      "чекбокс «применить» снят — существующий конфиг не тронут")
 
 # ---------- 2c) мастер + перенос конфига: юнит и запуск/перезапуск движка без вопросов ----------
 asked25: list = []

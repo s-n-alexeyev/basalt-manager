@@ -402,6 +402,23 @@
     "Not saved": "Non enregistré",
     "Basalt update:": "Mise à jour de basalt :",
     "Left mouse button click:": "Clic du bouton gauche :",
-    "Middle mouse button click:": "Clic du bouton central :"
+    "Middle mouse button click:": "Clic du bouton central :",
+    "Engine parameters (global for all models)": "Paramètres du moteur (globaux pour tous les modèles)",
+    "Suggested from this computer's hardware — adjust if needed.": "Proposé selon le matériel de cet ordinateur — à ajuster si nécessaire.",
+    "Keep experts in RAM": "Garder les experts en RAM",
+    "MoE experts stay resident in system RAM instead of being read from disk on every request.": "Les experts MoE restent en RAM système au lieu d'être lus depuis le disque à chaque requête.",
+    "Expert budget (GiB):": "Budget des experts (GiB) :",
+    "How much system RAM the engine may keep for experts (8 GiB by default).": "Quantité de RAM système que le moteur peut réserver aux experts (8 GiB par défaut).",
+    "Prompt cache (prompts):": "Cache de prompts (nombre) :",
+    "How many recent prompts the engine keeps cached for prefix reuse.": "Nombre de prompts récents que le moteur garde en cache pour la réutilisation des préfixes.",
+    "VRAM reserve (MiB):": "Réserve VRAM (MiB) :",
+    "Video memory reserved for the engine; suggested as 5% of the total VRAM.": "Mémoire vidéo réservée au moteur ; 5 % de la VRAM totale est proposé.",
+    "RAM reserve (MiB):": "Réserve RAM (MiB) :",
+    "System memory reserved for the engine (1 GiB by default).": "Mémoire système réservée au moteur (1 GiB par défaut).",
+    "Apply engine parameters to the existing config file": "Appliquer les paramètres du moteur au fichier de configuration existant",
+    "Engine config: {path} — already exists; engine parameters will be merged into it": "Configuration du moteur : {path} — existe déjà ; les paramètres du moteur seront fusionnés dedans",
+    "The engine parameters could not be written to the config: {err}": "Échec de l'écriture des paramètres du moteur dans la configuration : {err}",
+    "Engine setup wizard…": "Assistant de configuration du moteur…",
+    "Re-run the setup wizard: engine directory, launch mode, config file, models directory and global engine parameters.": "Relancer l'assistant de configuration : répertoire du moteur, mode de lancement, fichier de configuration, répertoire des modèles et paramètres globaux du moteur."
   }
 }

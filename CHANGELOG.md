@@ -66,6 +66,18 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   open and the bubble is completed when they arrive. Hovering the key name itself shows the same
   description bubble, and boolean values (`resident-experts: true`) and the `server.port` key work
   too. The translation-source combo moved from the keys panel to the dialog's bottom row.
+- **The setup wizard has an «Engine parameters» block (global for all models)** — five editable
+  fields with explanations: keep-experts-in-RAM (on by default) with its budget, prompt-cache
+  size, VRAM reserve and RAM reserve. The values are suggested from the detected hardware (the VRAM
+  reserve is 5% of the total video memory, the rest are sensible fixed values), remembered in the
+  config (`engine_tuning`) and prefilled on a re-run of the wizard; they are written into the engine
+  config on finish — a new config file is seeded with them, an existing one gets them merged into
+  its `engine` section (with a backup, and a checkbox to skip the merge). The same parameters feed
+  the seed config of a later engine install. The hardware is probed in the background before the
+  wizard opens, so it never freezes on startup.
+- **Settings has an «Engine setup wizard…» button** — it saves the current settings and reopens the
+  first-launch wizard, prefilled from the saved config, so the engine paths, launch mode, port and
+  parameters can be changed again at any time.
 
 ### Fixed
 - **«Don't translate» now only affects the launch-keys panel** — hovering a key description

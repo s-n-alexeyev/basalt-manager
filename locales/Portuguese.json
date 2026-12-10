@@ -402,6 +402,23 @@
     "Not saved": "Não guardado",
     "Basalt update:": "Atualização do basalt:",
     "Left mouse button click:": "Clique do botão esquerdo:",
-    "Middle mouse button click:": "Clique do botão do meio:"
+    "Middle mouse button click:": "Clique do botão do meio:",
+    "Engine parameters (global for all models)": "Parâmetros do motor (globais para todos os modelos)",
+    "Suggested from this computer's hardware — adjust if needed.": "Sugerido com base no hardware deste computador — ajuste se necessário.",
+    "Keep experts in RAM": "Manter especialistas na RAM",
+    "MoE experts stay resident in system RAM instead of being read from disk on every request.": "Os especialistas MoE permanecem na RAM do sistema em vez de serem lidos do disco a cada solicitação.",
+    "Expert budget (GiB):": "Orçamento de especialistas (GiB):",
+    "How much system RAM the engine may keep for experts (8 GiB by default).": "Quanta RAM do sistema o motor pode manter para especialistas (8 GiB por padrão).",
+    "Prompt cache (prompts):": "Cache de prompts (quantidade):",
+    "How many recent prompts the engine keeps cached for prefix reuse.": "Quantos prompts recentes o motor mantém em cache para reutilização de prefixos.",
+    "VRAM reserve (MiB):": "Reserva de VRAM (MiB):",
+    "Video memory reserved for the engine; suggested as 5% of the total VRAM.": "Memória de vídeo reservada ao motor; sugerido 5% da VRAM total.",
+    "RAM reserve (MiB):": "Reserva de RAM (MiB):",
+    "System memory reserved for the engine (1 GiB by default).": "Memória do sistema reservada ao motor (1 GiB por padrão).",
+    "Apply engine parameters to the existing config file": "Aplicar os parâmetros do motor ao arquivo de configuração existente",
+    "Engine config: {path} — already exists; engine parameters will be merged into it": "Configuração do motor: {path} — já existe; os parâmetros do motor serão mesclados a ela",
+    "The engine parameters could not be written to the config: {err}": "Não foi possível gravar os parâmetros do motor na configuração: {err}",
+    "Engine setup wizard…": "Assistente de configuração do motor…",
+    "Re-run the setup wizard: engine directory, launch mode, config file, models directory and global engine parameters.": "Executar novamente o assistente de configuração: diretório do motor, modo de inicialização, arquivo de configuração, diretório de modelos e parâmetros globais do motor."
   }
 }

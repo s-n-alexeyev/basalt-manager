@@ -364,6 +364,14 @@ try:
           sd["server"]["port"] == 9099 and sd["models"] == [] and sd["engine"] == m._engine_tuning_block(hw_fake, True))
     check('engine-блок содержит резидентов для MoE при свободной RAM',
           sd["engine"].get("resident-experts") is True and sd["engine"].get("resident-budget-gib") == 8)
+    seed_cfg_t = tmp / "seedcfg_t.json"
+    w_t = orig_worker("file:///x", "9.9.9", "basalt", "fresh_command", tgt, lambda *a, **k: None,
+                      config_path=seed_cfg_t, port=9098,
+                      tuning={"resident-experts": False, "prompt-cache": 2})
+    w_t._ensure_seed_config()
+    sd_t = json.loads(seed_cfg_t.read_text(encoding="utf-8"))
+    check('сид установщика: переданный tuning пишется как есть (параметры мастера)',
+          sd_t.get("engine") == {"resident-experts": False, "prompt-cache": 2})
 finally:
     m.read_basalt_pack_meta = _orig_pack_meta
     m.warm_hardware = _orig_warm
