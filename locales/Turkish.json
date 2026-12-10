@@ -318,7 +318,7 @@
     "Basalt Manager Setup": "basalt-manager temel ayarları",
     "Choose where the engine, its config file and the models live — nothing will be downloaded until you confirm.": "Motorun, yapılandırma dosyasının ve modellerin nerede olduğunu seçin — onaylayana kadar hiçbir şey indirilmeyecek.",
     "Engine installation directory:": "Motor kurulum dizini:",
-    "Already installed — skip download": "Zaten yüklendi — indirmeyi atla",
+    "Basalt already installed — don't download": "Basalt zaten yüklü — indirme",
     "Install the engine": "Motoru kur",
     "Save settings": "Ayarları kaydet",
     "Engine files: {dir} — already installed, nothing will be downloaded": "Motor dosyaları: {dir} — zaten kurulu, hiçbir şey indirilmeyecek",

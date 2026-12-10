@@ -318,7 +318,7 @@
     "Basalt Manager Setup": "basalt-manager 기본 설정",
     "Choose where the engine, its config file and the models live — nothing will be downloaded until you confirm.": "엔진, 설정 파일, 모델의 위치를 선택하세요 — 확인하기 전에는 아무것도 다운로드되지 않습니다.",
     "Engine installation directory:": "엔진 설치 디렉터리:",
-    "Already installed — skip download": "이미 설치됨 — 다운로드 건너뛰기",
+    "Basalt already installed — don't download": "Basalt 이미 설치됨 — 다운로드하지 않음",
     "Install the engine": "엔진 설치",
     "Save settings": "설정 저장",
     "Engine files: {dir} — already installed, nothing will be downloaded": "엔진 파일: {dir} — 이미 설치됨, 다운로드하지 않음",

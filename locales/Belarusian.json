@@ -318,7 +318,7 @@
     "Basalt Manager Setup": "Базавая налада basalt-manager",
     "Choose where the engine, its config file and the models live — nothing will be downloaded until you confirm.": "Укажыце, дзе знаходзіцца рухавік, яго файл канфігурацыі і мадэлі — пакуль вы не пацвердзіце, нічога не будзе спампоўвацца.",
     "Engine installation directory:": "Каталог усталявання рухавіка:",
-    "Already installed — skip download": "Ужо ўсталявана — прапусціць спампоўванне",
+    "Basalt already installed — don't download": "Basalt ужо ўсталяваны — не спампоўваць",
     "Install the engine": "Усталяваць рухавік",
     "Save settings": "Захаваць налады",
     "Engine files: {dir} — already installed, nothing will be downloaded": "Файлы рухавіка: {dir} — ужо ўсталяваныя, нішто спампоўвацца не будзе",

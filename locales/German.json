@@ -318,7 +318,7 @@
     "Basalt Manager Setup": "Grundeinstellung von basalt-manager",
     "Choose where the engine, its config file and the models live — nothing will be downloaded until you confirm.": "Wählen Sie, wo die Engine, ihre Konfigurationsdatei und die Modelle liegen — nichts wird heruntergeladen, bis Sie bestätigen.",
     "Engine installation directory:": "Installationsverzeichnis der Engine:",
-    "Already installed — skip download": "Bereits installiert — Download überspringen",
+    "Basalt already installed — don't download": "Basalt bereits installiert — nicht herunterladen",
     "Install the engine": "Engine installieren",
     "Save settings": "Einstellungen speichern",
     "Engine files: {dir} — already installed, nothing will be downloaded": "Engine-Dateien: {dir} — bereits installiert, es wird nichts heruntergeladen",
