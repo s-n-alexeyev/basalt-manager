@@ -323,7 +323,7 @@
     "Save settings": "Сохранить настройки",
     "Engine config: a copy will be moved to the new path, the original file stays untouched": "Конфиг движка: копия переносится в новый путь, оригинал остаётся нетронутым",
     "Engine config already exists, engine parameters will be merged into it": "Конфиг движка уже существует, параметры движка будут дописаны в него",
-    "Engine config already exists, it will not be overwritten": "Конфиг движка уже существует, он не будет перезаписан",
+    "Engine config already exists, it will not be overwritten": "Конфиг движка уже существует, он не будет изменён",
     "Engine config will be created (port {port})": "Конфиг движка будет создан (порт {port})",
     "Enter the engine installation directory.": "Укажите каталог установки движка.",
     "The engine installation directory must be an absolute path.": "Каталог установки движка должен быть абсолютным путём.",
