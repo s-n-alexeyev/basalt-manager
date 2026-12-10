@@ -3466,6 +3466,7 @@ class EngineConfigDialog(Retranslatable, QDialog):
         self.translate_combo = QComboBox(self)
         self.translate_combo.addItem(tr("Google Translate"), "google")
         self.translate_combo.addItem(tr("Model translation"), "model")
+        self.translate_combo.addItem(tr("Don't translate"), "none")
         self._reg_tip(
             self.translate_combo,
             "Translation method for key descriptions on hover; the model option needs a model loaded in the engine",
@@ -3695,6 +3696,7 @@ class EngineConfigDialog(Retranslatable, QDialog):
         self._apply_tr_registry()
         self.translate_combo.setItemText(0, tr("Google Translate"))
         self.translate_combo.setItemText(1, tr("Model translation"))
+        self.translate_combo.setItemText(2, tr("Don't translate"))
         self._validate_json()
 
     def _tr_anchor_target(self):
@@ -3707,6 +3709,9 @@ class EngineConfigDialog(Retranslatable, QDialog):
 
     def _start_tr_for(self, text: str, lang: str):
         source = self._tr_source()
+        if source == "none":
+            self._show_tr_bubble(text)
+            return
         if source == "model" and (not self._loaded_model_ids or not self.monitor_url):
             source = "google"
         cached = _TRANSLATE_CACHE.get((text, lang, source))

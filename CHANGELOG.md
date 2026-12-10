@@ -7,6 +7,8 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [Unreleased]
 
 ### Added
+- **The translation-source combo has a third option: «Don't translate»** — the hover bubble then
+  shows the original English description with no request at all (no Google/model call, no cache).
 - **The tray icon now animates while a model is loaded into or unloaded from the engine** — the
   same spinning badge as during downloads, engine installs and engine starts. The tray tooltip
   shows «Loading model: …» / «Unloading model: …» above the loaded-model line; the animation

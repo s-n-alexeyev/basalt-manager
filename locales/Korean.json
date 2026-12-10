@@ -395,6 +395,7 @@
     "Peer GPU mode is supported by this model's architecture.": "이 아키텍처는 peer GPU 모드를 지원함.",
     "Peer GPU mode is not supported by this model's architecture.": "이 아키텍처는 peer GPU 모드를 지원하지 않음.",
     "Model translation": "모델 번역",
+    "Don't translate": "번역하지 않기",
     "Saved": "저장됨",
     "Entered": "입력됨",
     "Not saved": "저장되지 않음",
