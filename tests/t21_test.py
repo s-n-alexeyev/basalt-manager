@@ -64,7 +64,7 @@ check(all(e.endswith(":") for (_l, e) in dlg._tr_labels if e),
       "единообразие: все непустые подписи строк заканчиваются двоеточием")
 title_en = dlg.windowTitle()
 check("Settings" in title_en, "заголовок при en на английском")
-check(dlg.poll_spin.maximumWidth() <= 200 and dlg.lines_spin.maximumWidth() <= 200,
+check(dlg.poll_spin.maximumWidth() <= 100 and dlg.lines_spin.maximumWidth() <= 100,
       "числовые поля Настроек компактные, не растянуты")
 
 # 2) retranslate() после смены глобального языка на ru меняет подписи и заголовок.

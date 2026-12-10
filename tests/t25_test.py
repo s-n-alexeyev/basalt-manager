@@ -315,9 +315,14 @@ dlg_sz._sync()
 check(dlg_sz._fixed_wh == m._clamp_size_to_screen(dlg_sz.sizeHint().width(), dlg_sz.sizeHint().height())
       and (dlg_sz.width(), dlg_sz.height()) == dlg_sz._fixed_wh,
       "мастер автомасштабируется под контент и остаётся фиксированным")
-check(all(s.maximumWidth() <= 200 for s in (dlg_sz.port_spin, dlg_sz.tuning_budget_spin,
+check(all(s.maximumWidth() <= 100 for s in (dlg_sz.port_spin, dlg_sz.tuning_budget_spin,
       dlg_sz.tuning_cache_spin, dlg_sz.tuning_vram_spin, dlg_sz.tuning_ram_spin)),
       "числовые поля мастера компактные, не растянуты")
+dlg_sz.show()
+app.processEvents()
+check(abs(dlg_sz.tuning_budget_spin.geometry().x() - dlg_sz.dir_edit.geometry().x()) <= 2
+      and abs(dlg_sz.tuning_ram_spin.geometry().x() - dlg_sz.port_spin.geometry().x()) <= 2,
+      "строки параметров выравниваются с основными (одинаковая колонка полей)")
 
 c_tray = make_ctrl({"service": "basalt"})
 for _nm in ("log_action", "monitor_action", "models_action", "update_action", "settings_action", "about_action"):

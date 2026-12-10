@@ -87,6 +87,12 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   window-manager stretch (KDE Wayland) or maximize back. While the wizard is open, no other window
   can be opened: tray left/middle clicks are ignored and the menu entries that open windows are
   disabled (Quit stays available).
+- **The wizard's engine-parameters block now shares the main settings grid** — the group box was
+  removed (its own layout capped the field column at the spinbox width and pushed all spare space
+  into the label column, so the rows lined up against the window edge); the title is now a bold
+  spanning label and every parameter row lines up pixel-perfectly with the main rows.
+- **Numeric spinboxes are twice as narrow** — the compact width dropped from 150 to 75 px in the
+  wizard, the Settings dialog and the model parameters form (the widest value still fits).
 - **The wizard's engine parameters are now suggested from the machine's hardware** — the RAM
   reserve follows the total memory (~1%, clamped 1-4 GiB), the prompt cache grows with the free RAM
   (one more per 32 GiB), the expert budget follows the total memory (up to 1/8 of it, capped by half
