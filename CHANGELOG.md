@@ -48,6 +48,10 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   too. The translation-source combo moved from the keys panel to the dialog's bottom row.
 
 ### Fixed
+- **Switching the translation source now actually changes the translation** — the hover bubble's
+  cache was shared between Google Translate and the engine model, so after switching the combo the
+  same (old source's) text kept showing up. The cache is keyed per source now, switching hides the
+  open bubble and stale in-flight replies of the previous source no longer pop it up.
 - **Open transient windows now switch language live too** — the engine config editor, the engine
   version picker and the model launch-parameters form kept the old language until they were
   reopened; they now retranslate on the fly (titles, buttons, table headers, combo items,
