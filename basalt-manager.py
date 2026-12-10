@@ -1257,6 +1257,10 @@ def _clamp_size_to_screen(w: int, h: int) -> tuple[int, int]:
         return w, h
 
 
+def _compact_spin(spin, width: int = 150) -> None:
+    spin.setMaximumWidth(width)
+
+
 def _get_saved_window_size(cfg: dict, key: str, fallback: tuple[int, int]) -> tuple[int, int]:
     sizes = cfg.get("window_sizes")
     if isinstance(sizes, dict):
@@ -4285,6 +4289,7 @@ class ModelParamsForm(Retranslatable, QDialog):
         self.reserve_spin.setRange(128, 16384)
         self.reserve_spin.setSingleStep(128)
         self.reserve_spin.setValue(500)
+        _compact_spin(self.reserve_spin)
         self.reserve_spin.valueChanged.connect(lambda *_: setattr(self, "_reserve_touched", True))
         reserve_lbl = QLabel(tr("VRAM reserve, MiB"), self)
         self._reg_text(reserve_lbl, "VRAM reserve, MiB")
@@ -7227,12 +7232,14 @@ class SettingsDialog(QDialog):
         self.poll_spin.setRange(500, 60000)
         self.poll_spin.setSingleStep(500)
         self.poll_spin.setValue(int(cfg.get("poll_ms", 5000)))
+        _compact_spin(self.poll_spin)
         add_row("Status poll interval (ms):", self.poll_spin)
 
         self.lines_spin = QSpinBox(self)
         self.lines_spin.setRange(10, 10000)
         self.lines_spin.setSingleStep(50)
         self.lines_spin.setValue(int(cfg.get("log_lines", 150)))
+        _compact_spin(self.lines_spin)
         add_row("Initial log lines:", self.lines_spin)
 
         self.icon_combo = QComboBox(self)
@@ -7740,17 +7747,24 @@ def _engine_tuning_block(hardware: dict | None, has_moe: bool) -> dict:
 
 
 def suggest_engine_tuning(hardware: dict | None) -> dict:
-    vram_total_mib = sum(int(g.get("vram") or 0) for g in ((hardware or {}).get("gpus") or [])) // (1024 * 1024)
+    hw = hardware or {}
+    vram_total_mib = sum(int(g.get("vram") or 0) for g in (hw.get("gpus") or [])) // (1024 * 1024)
     if vram_total_mib > 0:
         vram_reserve = max(512, int(round(vram_total_mib * 0.05 / 100.0)) * 100)
     else:
         vram_reserve = 1024
+    ram_total_gib = int(hw.get("ram_total") or 0) / (1024 ** 3)
+    ram_avail_gib = int(hw.get("ram_avail") or 0) / (1024 ** 3)
+    ram_reserve = min(4096, max(1024, int(ram_total_gib * 1024 * 0.01)))
+    prompt_cache = min(16, max(4, 4 + int(ram_avail_gib) // 32))
+    budget = min(round(ram_total_gib / 8), max(2, int(ram_avail_gib) // 2))
+    budget = min(16, max(4, budget))
     return {
         "resident-experts": True,
-        "resident-budget-gib": 8,
-        "prompt-cache": 4,
+        "resident-budget-gib": int(budget),
+        "prompt-cache": int(prompt_cache),
         "vram-reserve-mib": vram_reserve,
-        "ram-reserve-mib": 1024,
+        "ram-reserve-mib": int(ram_reserve),
     }
 
 
@@ -9760,6 +9774,7 @@ class SetupWizardDialog(QDialog):
         self.port_spin = QSpinBox(self)
         self.port_spin.setRange(1, 65535)
         self.port_spin.setValue(int(self._detected.get("port") or ENGINE_DEFAULT_PORT))
+        _compact_spin(self.port_spin)
         add_row("Engine port:", self.port_spin)
 
         self.config_edit = QLineEdit(str(self._detected.get("config_path") or ENGINE_DEFAULT_CONFIG), self)
@@ -9810,23 +9825,27 @@ class SetupWizardDialog(QDialog):
         self.tuning_budget_spin.setValue(_tuning_int(tuning_base.get("resident-budget-gib"), 8))
         self.tuning_budget_spin.setEnabled(self.tuning_experts_cb.isChecked())
         self.tuning_experts_cb.toggled.connect(self.tuning_budget_spin.setEnabled)
+        _compact_spin(self.tuning_budget_spin)
         add_tuning_row("Expert budget (GiB):", self.tuning_budget_spin,
-                       "How much system RAM the engine may keep for experts (8 GiB by default).")
+                       "How much system RAM the engine may keep for experts; suggested from the machine's memory (up to 1/8 of it).")
         self.tuning_cache_spin = QSpinBox(tuning_group)
         self.tuning_cache_spin.setRange(0, 4096)
         self.tuning_cache_spin.setValue(_tuning_int(tuning_base.get("prompt-cache"), 4))
+        _compact_spin(self.tuning_cache_spin)
         add_tuning_row("Prompt cache (prompts):", self.tuning_cache_spin,
-                       "How many recent prompts the engine keeps cached for prefix reuse.")
+                       "How many recent prompts the engine keeps cached for prefix reuse; suggested from the free RAM (one more per 32 GiB).")
         self.tuning_vram_spin = QSpinBox(tuning_group)
         self.tuning_vram_spin.setRange(0, 1048576)
         self.tuning_vram_spin.setValue(_tuning_int(tuning_base.get("vram-reserve-mib"), 1024))
+        _compact_spin(self.tuning_vram_spin)
         add_tuning_row("VRAM reserve (MiB):", self.tuning_vram_spin,
                        "Video memory reserved for the engine; suggested as 5% of the total VRAM.")
         self.tuning_ram_spin = QSpinBox(tuning_group)
         self.tuning_ram_spin.setRange(0, 1048576)
         self.tuning_ram_spin.setValue(_tuning_int(tuning_base.get("ram-reserve-mib"), 1024))
+        _compact_spin(self.tuning_ram_spin)
         add_tuning_row("RAM reserve (MiB):", self.tuning_ram_spin,
-                       "System memory reserved for the engine (1 GiB by default).")
+                       "System memory reserved for the engine; suggested as ~1% of the total memory (1-4 GiB).")
         root.addWidget(tuning_group)
 
         self.skip_cb = QCheckBox(

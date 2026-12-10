@@ -92,17 +92,21 @@ check((dlg2.choice or {}).get("mode") == "fresh_command", "command choice fresh_
 # ---------- 1b) мастер: глобальные параметры движка ----------
 hw_t25 = {"gpus": [{"name": "RTX 5070 Ti", "vram": 16303 * 1024 * 1024, "cc": "12.0"}],
           "ram_total": 64 * 1024 ** 3, "ram_avail": 40 * 1024 ** 3, "cpus": 16}
-tune_pick25 = {"resident-experts": True, "resident-budget-gib": 8, "prompt-cache": 4,
+tune_pick25 = {"resident-experts": True, "resident-budget-gib": 8, "prompt-cache": 5,
                "vram-reserve-mib": 800, "ram-reserve-mib": 1024}
 orig_cache25 = dict(m._HARDWARE_CACHE)
 m._HARDWARE_CACHE = hw_t25
 try:
     check(m.suggest_engine_tuning(hw_t25) == tune_pick25,
-          "suggest_engine_tuning: 5% от VRAM (16303 MiB → 800) + фиксы 1024/8/4 + резиденты")
+          "suggest_engine_tuning по железу: VRAM 5% → 800, бюджет round(64/8)=8, кэш 4+40//32=5, резервы 1024")
     check(m.suggest_engine_tuning({})["vram-reserve-mib"] == 1024, "нет VRAM — резерв 1024 по умолчанию")
+    check(m.suggest_engine_tuning({"gpus": [], "ram_total": 16 * 1024 ** 3, "ram_avail": 8 * 1024 ** 3, "cpus": 4})
+          == {"resident-experts": True, "resident-budget-gib": 4, "prompt-cache": 4,
+              "vram-reserve-mib": 1024, "ram-reserve-mib": 1024},
+          "слабое железо — клампы: бюджет 4, кэш 4, резервы 1024")
     dlg_t = m.SetupWizardDialog({"service": "basalt"}, detected)
     check(dlg_t.tuning_experts_cb.isChecked() and dlg_t.tuning_budget_spin.value() == 8
-          and dlg_t.tuning_cache_spin.value() == 4 and dlg_t.tuning_vram_spin.value() == 800
+          and dlg_t.tuning_cache_spin.value() == 5 and dlg_t.tuning_vram_spin.value() == 800
           and dlg_t.tuning_ram_spin.value() == 1024,
           "мастер предзаполняет параметры из железа")
     check(dlg_t.tuning_budget_spin.isEnabled(), "спин бюджета активен при включённых резидентах")
@@ -311,6 +315,9 @@ dlg_sz._sync()
 check(dlg_sz._fixed_wh == m._clamp_size_to_screen(dlg_sz.sizeHint().width(), dlg_sz.sizeHint().height())
       and (dlg_sz.width(), dlg_sz.height()) == dlg_sz._fixed_wh,
       "мастер автомасштабируется под контент и остаётся фиксированным")
+check(all(s.maximumWidth() <= 200 for s in (dlg_sz.port_spin, dlg_sz.tuning_budget_spin,
+      dlg_sz.tuning_cache_spin, dlg_sz.tuning_vram_spin, dlg_sz.tuning_ram_spin)),
+      "числовые поля мастера компактные, не растянуты")
 
 c_tray = make_ctrl({"service": "basalt"})
 for _nm in ("log_action", "monitor_action", "models_action", "update_action", "settings_action", "about_action"):
