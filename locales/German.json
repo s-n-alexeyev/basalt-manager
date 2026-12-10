@@ -235,7 +235,7 @@
     "Add model to engine config": "Modell zur Engine-Config hinzufügen",
     "Model: {name}\nConfig: {path}\n\nAlias:": "Modell: {name}\nConfig: {path}\n\nAlias:",
     "The model was not added to the engine config": "Das Modell wurde nicht zur Engine-Config hinzugefügt",
-    "Load the engine on app start:": "Engine beim App-Start laden:",
+    "Load the engine on app start:": "Engine beim Start laden:",
     "Show menu item icons:": "Menüsymbole anzeigen:",
     "Start / stop service": "Dienst starten / stoppen",
     "Keep old versions:": "Vorherige Versionen behalten:",
@@ -419,6 +419,13 @@
     "Append engine parameters to the config:": "Engine-Parameter in die Konfiguration eintragen:",
     "The engine parameters could not be written to the config: {err}": "Engine-Parameter konnten nicht in die Konfiguration geschrieben werden: {err}",
     "Engine setup wizard…": "Engine-Einrichtungsassistent…",
-    "Re-run the setup wizard: engine directory, launch mode, config file, models directory and global engine parameters.": "Einrichtungsassistent erneut ausführen: Engine-Verzeichnis, Startmodus, Konfigurationsdatei, Modellverzeichnis und globale Engine-Parameter."
+    "Re-run the setup wizard: engine directory, launch mode, config file, models directory and global engine parameters.": "Einrichtungsassistent erneut ausführen: Engine-Verzeichnis, Startmodus, Konfigurationsdatei, Modellverzeichnis und globale Engine-Parameter.",
+    "Start the engine automatically when the app launches.": "Die Engine beim App-Start automatisch starten.",
+    "Which model the engine loads at startup: the first in its config, a chosen one, or none.": "Welches Modell die Engine beim Start lädt: das erste in der Konfiguration, ein ausgewähltes oder keines.",
+    "How often the app refreshes the engine and service status, in milliseconds.": "Wie oft die App den Status von Engine und Dienst aktualisiert, in Millisekunden.",
+    "How many recent log lines the log window loads when it opens.": "Wie viele letzte Protocolzeilen das Protokollfenster beim Öffnen lädt.",
+    "How often the app checks for a newer engine version (Never disables all checks).": "Wie oft die App auf eine neuere Engine-Version prüft (Nie deaktiviert alle Prüfungen).",
+    "The launch command was updated to match the engine autostart setting.": "Der Startbefehl wurde an die Engine-Autostart-Einstellung angepasst.",
+    "The systemd unit was updated to match the engine autostart setting.": "Das systemd-Unit wurde an die Engine-Autostart-Einstellung angepasst."
   }
 }

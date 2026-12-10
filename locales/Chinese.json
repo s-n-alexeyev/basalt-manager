@@ -235,7 +235,7 @@
     "Add model to engine config": "将模型添加到引擎配置",
     "Model: {name}\nConfig: {path}\n\nAlias:": "模型：{name}\n配置：{path}\n\n别名：",
     "The model was not added to the engine config": "模型未添加到引擎配置",
-    "Load the engine on app start:": "应用启动时加载引擎：",
+    "Load the engine on app start:": "启动时加载引擎：",
     "Show menu item icons:": "显示菜单项图标：",
     "Start / stop service": "启动 / 停止服务",
     "Keep old versions:": "保留旧版本：",
@@ -419,6 +419,13 @@
     "Append engine parameters to the config:": "将引擎参数追加到配置：",
     "The engine parameters could not be written to the config: {err}": "引擎参数无法写入配置：{err}",
     "Engine setup wizard…": "引擎设置向导…",
-    "Re-run the setup wizard: engine directory, launch mode, config file, models directory and global engine parameters.": "重新运行设置向导：引擎目录、启动方式、配置文件、模型目录和全局引擎参数。"
+    "Re-run the setup wizard: engine directory, launch mode, config file, models directory and global engine parameters.": "重新运行设置向导：引擎目录、启动方式、配置文件、模型目录和全局引擎参数。",
+    "Start the engine automatically when the app launches.": "应用启动时自动启动引擎。",
+    "Which model the engine loads at startup: the first in its config, a chosen one, or none.": "引擎启动时加载哪个模型：配置中的第一个、选定的，或不加载。",
+    "How often the app refreshes the engine and service status, in milliseconds.": "应用刷新引擎和服务状态的频率，单位为毫秒。",
+    "How many recent log lines the log window loads when it opens.": "日志窗口打开时加载的最近日志行数。",
+    "How often the app checks for a newer engine version (Never disables all checks).": "应用检查更新引擎版本的频率（「从不」会禁用所有检查）。",
+    "The launch command was updated to match the engine autostart setting.": "启动命令已更新，以匹配引擎自动启动设置。",
+    "The systemd unit was updated to match the engine autostart setting.": "systemd 单元已更新，以匹配引擎自动启动设置。"
   }
 }

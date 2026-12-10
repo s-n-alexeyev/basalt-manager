@@ -235,7 +235,7 @@
     "Add model to engine config": "エンジンの設定にモデルを追加",
     "Model: {name}\nConfig: {path}\n\nAlias:": "モデル: {name}\n設定: {path}\n\nエイリアス:",
     "The model was not added to the engine config": "モデルはエンジンの設定に追加されませんでした",
-    "Load the engine on app start:": "アプリ起動時にエンジンを読み込む：",
+    "Load the engine on app start:": "起動時にエンジンを読み込む：",
     "Show menu item icons:": "メニュー項目のアイコンを表示：",
     "Start / stop service": "サービスの起動 / 停止",
     "Keep old versions:": "旧バージョンを保持：",
@@ -419,6 +419,13 @@
     "Append engine parameters to the config:": "エンジンパラメータを設定ファイルに追記する：",
     "The engine parameters could not be written to the config: {err}": "エンジンパラメータを構成に書き込めません：{err}",
     "Engine setup wizard…": "エンジンセットアップウィザード…",
-    "Re-run the setup wizard: engine directory, launch mode, config file, models directory and global engine parameters.": "セットアップウィザードを再実行します：エンジンディレクトリ、起動モード、構成ファイル、モデルディレクトリ、グローバルエンジンパラメータ。"
+    "Re-run the setup wizard: engine directory, launch mode, config file, models directory and global engine parameters.": "セットアップウィザードを再実行します：エンジンディレクトリ、起動モード、構成ファイル、モデルディレクトリ、グローバルエンジンパラメータ。",
+    "Start the engine automatically when the app launches.": "アプリ起動時にエンジンを自動的に開始する。",
+    "Which model the engine loads at startup: the first in its config, a chosen one, or none.": "起動時にエンジンが読み込むモデル：設定の先頭、選択したもの、またはなし。",
+    "How often the app refreshes the engine and service status, in milliseconds.": "アプリがエンジンとサービスの状態を更新する頻度（ミリ秒）。",
+    "How many recent log lines the log window loads when it opens.": "ログウィンドウが開くときに読み込む最近のログ行数。",
+    "How often the app checks for a newer engine version (Never disables all checks).": "アプリがエンジンの新しいバージョンを確認する頻度（「行わない」はすべてのチェックを無効化）。",
+    "The launch command was updated to match the engine autostart setting.": "起動コマンドをエンジンの自動起動設定に合わせて更新しました。",
+    "The systemd unit was updated to match the engine autostart setting.": "systemd ユニットをエンジンの自動起動設定に合わせて更新しました。"
   }
 }

@@ -235,7 +235,7 @@
     "Add model to engine config": "إضافة النموذج إلى إعدادات المحرك",
     "Model: {name}\nConfig: {path}\n\nAlias:": "النموذج: {name}\nالإعدادات: {path}\n\nالاسم المستعار:",
     "The model was not added to the engine config": "لم يُضف النموذج إلى إعدادات المحرك",
-    "Load the engine on app start:": "تحميل المحرك عند بدء التطبيق:",
+    "Load the engine on app start:": "تحميل المحرك عند البدء:",
     "Show menu item icons:": "إظهار أيقونات عناصر القائمة:",
     "Start / stop service": "تشغيل / إيقاف الخدمة",
     "Keep old versions:": "الاحتفاظ بالإصدارات القديمة:",
@@ -419,6 +419,13 @@
     "Append engine parameters to the config:": "إضافة معاملات المحرك إلى التكوين:",
     "The engine parameters could not be written to the config: {err}": "تعذّرت كتابة معلمات المحرك في التكوين: {err}",
     "Engine setup wizard…": "معالج إعداد المحرك…",
-    "Re-run the setup wizard: engine directory, launch mode, config file, models directory and global engine parameters.": "إعادة تشغيل معالج الإعداد: دليل المحرك، وضع التشغيل، ملف التكوين، دليل النماذج ومعلمات المحرك العامة."
+    "Re-run the setup wizard: engine directory, launch mode, config file, models directory and global engine parameters.": "إعادة تشغيل معالج الإعداد: دليل المحرك، وضع التشغيل، ملف التكوين، دليل النماذج ومعلمات المحرك العامة.",
+    "Start the engine automatically when the app launches.": "تشغيل المحرك تلقائيًا عند بدء التطبيق.",
+    "Which model the engine loads at startup: the first in its config, a chosen one, or none.": "أي نموذج يحمّله المحرك عند البدء: الأول في إعداده، أو نموذج مختار، أو لا شيء.",
+    "How often the app refreshes the engine and service status, in milliseconds.": "تواتر تحديث التطبيق لحالة المحرك والخدمة، بالمللي ثانية.",
+    "How many recent log lines the log window loads when it opens.": "عدد أسطر السجل الأخيرة التي تحملها نافذة السجل عند فتحها.",
+    "How often the app checks for a newer engine version (Never disables all checks).": "تواتر بحث التطبيق عن إصدار أحدث للمحرك (أبدًا يعطّل جميع الفحوصات).",
+    "The launch command was updated to match the engine autostart setting.": "تم تحديث أمر التشغيل ليتطابق مع إعداد التشغيل التلقائي للمحرك.",
+    "The systemd unit was updated to match the engine autostart setting.": "تم تحديث وحدة systemd لتتطابق مع إعداد التشغيل التلقائي للمحرك."
   }
 }

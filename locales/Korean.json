@@ -235,7 +235,7 @@
     "Add model to engine config": "엔진 설정에 모델 추가",
     "Model: {name}\nConfig: {path}\n\nAlias:": "모델: {name}\n설정: {path}\n\n별칭:",
     "The model was not added to the engine config": "모델이 엔진 설정에 추가되지 않았습니다",
-    "Load the engine on app start:": "앱 시작 시 엔진 로드:",
+    "Load the engine on app start:": "시작 시 엔진 로드:",
     "Show menu item icons:": "메뉴 항목 아이콘 표시:",
     "Start / stop service": "서비스 시작 / 중지",
     "Keep old versions:": "이전 버전 보관:",
@@ -419,6 +419,13 @@
     "Append engine parameters to the config:": "엔진 매개변수를 설정에 추가:",
     "The engine parameters could not be written to the config: {err}": "엔진 매개변수를 설정에 기록할 수 없습니다: {err}",
     "Engine setup wizard…": "엔진 설정 마법사…",
-    "Re-run the setup wizard: engine directory, launch mode, config file, models directory and global engine parameters.": "설정 마법사 다시 실행: 엔진 디렉터리, 시작 모드, 설정 파일, 모델 디렉터리 및 전역 엔진 매개변수."
+    "Re-run the setup wizard: engine directory, launch mode, config file, models directory and global engine parameters.": "설정 마법사 다시 실행: 엔진 디렉터리, 시작 모드, 설정 파일, 모델 디렉터리 및 전역 엔진 매개변수.",
+    "Start the engine automatically when the app launches.": "앱 시작 시 엔진을 자동으로 시작합니다.",
+    "Which model the engine loads at startup: the first in its config, a chosen one, or none.": "시작 시 엔진이 로드할 모델: 설정의 첫 번째, 선택한 모델, 또는 없음.",
+    "How often the app refreshes the engine and service status, in milliseconds.": "앱이 엔진 및 서비스 상태를 새로 고치는 주기(밀리초).",
+    "How many recent log lines the log window loads when it opens.": "로그 창이 열 때 불러오는 최근 로그 줄 수.",
+    "How often the app checks for a newer engine version (Never disables all checks).": "앱이 더 새로운 엔진 버전을 확인하는 주기(안 함은 모든 확인을 비활성화).",
+    "The launch command was updated to match the engine autostart setting.": "시작 명령이 엔진 자동 시작 설정에 맞게 업데이트되었습니다.",
+    "The systemd unit was updated to match the engine autostart setting.": "systemd 단위가 엔진 자동 시작 설정에 맞게 업데이트되었습니다."
   }
 }

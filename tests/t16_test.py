@@ -853,8 +853,23 @@ check('автозапуск: модель уже загружена — флаг
 ca = CtrlAuto16()
 ca._autostart_model_load = True
 _tick16(ca, b'{"data": [{"id": "other", "status": {"value": "loading"}}]}')
-check('автозапуск: движок чем-то занят — флаг снят, POST не уходил',
-      not ca.posts and not ca._autostart_model_load)
+check('автозапуск: движок чем-то занят — ждём освобождения, флаг сохранён, POST не уходил',
+      not ca.posts and ca._autostart_model_load)
+
+ca = CtrlAuto16(autostart_model="second-id")
+ca._autostart_model_load = True
+_tick16(ca, b'{"data": [{"id": "first-id", "status": {"value": "loading"}}]}')
+check('автозапуск: preload первой модели — ждём, флаг сохранён, POST не уходил',
+      not ca.posts and ca._autostart_model_load)
+_tick16(ca, b'{"data": [{"id": "first-id", "status": {"value": "loaded"}}, {"id": "second-id", "status": {"value": "unloaded"}}]}')
+check('автозапуск: preload закончился, загружена другая — POST выбранной (своп)',
+      len(ca.posts) == 1 and b'"second-id"' in ca.posts[0][1] and not ca._autostart_model_load)
+
+ca = CtrlAuto16(autostart_model="second-id")
+ca._autostart_model_load = True
+_tick16(ca, b'{"data": [{"id": "first-id", "status": {"value": "loaded"}}, {"id": "second-id", "status": {"value": "unloaded"}}]}')
+check('автозапуск: другая модель загружена (idle) — сразу POST выбранной (своп)',
+      len(ca.posts) == 1 and b'"second-id"' in ca.posts[0][1] and not ca._autostart_model_load)
 
 ca = CtrlAuto16(autostart_model="", load_status=500)
 ca._autostart_model_load = True

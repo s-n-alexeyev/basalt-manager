@@ -235,7 +235,7 @@
     "Add model to engine config": "Модельді қозғалтқыш конфигурациясына қосу",
     "Model: {name}\nConfig: {path}\n\nAlias:": "Модель: {name}\nКонфиг: {path}\n\nAlias:",
     "The model was not added to the engine config": "Модель қозғалтқыш конфигурациясына қосылған жоқ",
-    "Load the engine on app start:": "Қосымша қосылғанда қозғалтқышты жүктеу:",
+    "Load the engine on app start:": "Қосылғанда қозғалтқышты жүктеу:",
     "Show menu item icons:": "Мәзір тармақтарының белгішелерін көрсету:",
     "Start / stop service": "Қызметті қосу / тоқтату",
     "Keep old versions:": "Ескі нұсқаларды сақтау:",
@@ -419,6 +419,13 @@
     "Append engine parameters to the config:": "Қозғалтқыш параметрлерін конфигурацияға қосу:",
     "The engine parameters could not be written to the config: {err}": "Қозғалтқыш параметрлерін конфигке жазу мүмкін болмады: {err}",
     "Engine setup wizard…": "Қозғалтқышты баптау шебері…",
-    "Re-run the setup wizard: engine directory, launch mode, config file, models directory and global engine parameters.": "Баптау шеберін қайта іске қосу: қозғалтқыш каталогы, іске қосу режимі, конфиг файлы, модельдер каталогы және жалпы қозғалтқыш параметрлері."
+    "Re-run the setup wizard: engine directory, launch mode, config file, models directory and global engine parameters.": "Баптау шеберін қайта іске қосу: қозғалтқыш каталогы, іске қосу режимі, конфиг файлы, модельдер каталогы және жалпы қозғалтқыш параметрлері.",
+    "Start the engine automatically when the app launches.": "Қозғалтқышты қосымша қосылғанда автоматты түрде іске қосу.",
+    "Which model the engine loads at startup: the first in its config, a chosen one, or none.": "Қозғалтқыш қосылғанда қай модель жүктелетіні: конфигурациядағы бірінші, таңдалған немесе ешқайсысы.",
+    "How often the app refreshes the engine and service status, in milliseconds.": "Қосымша қозғалтқыш және қызмет күйі қаншалықты жиі жаңартылатыны (миллисекунд).",
+    "How many recent log lines the log window loads when it opens.": "Журнал терезесі ашылғанда жүктейтін соңғы журнал жолдарының саны.",
+    "How often the app checks for a newer engine version (Never disables all checks).": "Қосымша қозғалтқыштың жаңа нұсқасын қаншалықты жиі тексеретіні (Ешқашан — барлық тексеруді өшіреді).",
+    "The launch command was updated to match the engine autostart setting.": "Іске қосу командасы қозғалтқыштың автоқосылу параметріне сәйкес жаңартылды.",
+    "The systemd unit was updated to match the engine autostart setting.": "systemd бірлігі қозғалтқыштың автоқосылу параметріне сәйкес жаңартылды."
   }
 }

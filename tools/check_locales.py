@@ -11,7 +11,7 @@
    английском-ключе (лишнее = KeyError в .format → PyQt абортит процесс). Меньше полей — предупреждение.
 4) Дубликаты ключей в JSON (схлопываются молча — теряется перевод).
 5) Покрытие: все ключи, которые приложение запрашивает у каталога (литералы tr("…") и реестров
-   _reg_text/_reg_title/_reg_tip/_reg_ph("…"), подписи add_row("…") и add_tuning_row("…", …, "…"),
+   _reg_text/_reg_title/_reg_tip/_reg_ph("…"), подписи add_row("…") и его подсказка, add_tuning_row("…", …, "…"),
    присваивания *_en,
    tuple-подсказки row["k"] = ("англ", …), values динамических словарей
    _NET_ERR_EN/_BENCH_ERR_EN/_BENCH_PRESET_EN/CRITICAL_SERVER_STATES) — должны быть переведены на
@@ -44,8 +44,8 @@ def ph(text: str) -> set[str]:
 def app_required_keys() -> set[str]:
     """Все ключи, которые приложение может запросить у каталога:
     - литералы tr("...") и реестров живой смены языка _reg_text/_reg_title/_reg_tip/_reg_ph("...");
-    - литералы подписей add_row("...") и add_tuning_row("...", field, "пояснение") (SettingsDialog
-      и блок параметров мастера; tr вызывается уже переменной);
+    - литералы подписей add_row("...") (+ третий аргумент-подсказка / tip_en=), add_tuning_row("...",
+      field, "пояснение") (SettingsDialog и блок параметров мастера; tr вызывается уже переменной);
     - литералы присваиваний атрибутов/переменных с суффиксом _en (self._title_en = "...");
     - литералы-кортежей ("английский", аргументы) — подсказки статусов строк;
     - values динамических словарей _NET_ERR_EN/_BENCH_ERR_EN/_BENCH_PRESET_EN/CRITICAL_SERVER_STATES
@@ -66,6 +66,14 @@ def app_required_keys() -> set[str]:
                 for a in (node.args[0], node.args[2]):
                     if isinstance(a, ast.Constant) and isinstance(a.value, str) and a.value:
                         out.add(a.value)
+            if name == "add_row":
+                if len(node.args) >= 3 and isinstance(node.args[2], ast.Constant) \
+                        and isinstance(node.args[2].value, str) and node.args[2].value:
+                    out.add(node.args[2].value)
+                for kw in node.keywords:
+                    if kw.arg == "tip_en" and isinstance(kw.value, ast.Constant) \
+                            and isinstance(kw.value.value, str) and kw.value.value:
+                        out.add(kw.value.value)
             if name == "set_error" and node.args and isinstance(node.args[0], ast.Constant):
                 v = node.args[0].value
                 if isinstance(v, str) and v:

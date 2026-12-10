@@ -235,7 +235,7 @@
     "Add model to engine config": "Dodaj model do konfiguracji silnika",
     "Model: {name}\nConfig: {path}\n\nAlias:": "Model: {name}\nKonfiguracja: {path}\n\nAlias:",
     "The model was not added to the engine config": "Model nie został dodany do konfiguracji silnika",
-    "Load the engine on app start:": "Ładuj silnik przy starcie aplikacji:",
+    "Load the engine on app start:": "Ładuj silnik przy starcie:",
     "Show menu item icons:": "Pokazuj ikony pozycji menu:",
     "Start / stop service": "Uruchom / zatrzymaj usługę",
     "Keep old versions:": "Zachowuj stare wersje:",
@@ -419,6 +419,13 @@
     "Append engine parameters to the config:": "Dopisać parametry silnika do konfiguracji:",
     "The engine parameters could not be written to the config: {err}": "Nie udało się zapisać parametrów silnika w konfiguracji: {err}",
     "Engine setup wizard…": "Kreator konfiguracji silnika…",
-    "Re-run the setup wizard: engine directory, launch mode, config file, models directory and global engine parameters.": "Ponowne uruchomienie kreatora konfiguracji: katalog silnika, tryb uruchamiania, plik konfiguracyjny, katalog modeli i globalne parametry silnika."
+    "Re-run the setup wizard: engine directory, launch mode, config file, models directory and global engine parameters.": "Ponowne uruchomienie kreatora konfiguracji: katalog silnika, tryb uruchamiania, plik konfiguracyjny, katalog modeli i globalne parametry silnika.",
+    "Start the engine automatically when the app launches.": "Uruchamiaj silnik automatycznie przy starcie aplikacji.",
+    "Which model the engine loads at startup: the first in its config, a chosen one, or none.": "Który model silnik ładuje przy starcie: pierwszy w swojej konfiguracji, wybrany ręcznie lub żaden.",
+    "How often the app refreshes the engine and service status, in milliseconds.": "Jak często aplikacja odświeża stan silnika i usługi, w milisekundach.",
+    "How many recent log lines the log window loads when it opens.": "Ile ostatnich wierszy dziennika wczytuje okno dziennika przy otwarciu.",
+    "How often the app checks for a newer engine version (Never disables all checks).": "Jak często aplikacja sprawdza nowszą wersję silnika (Nigdy wyłącza wszystkie sprawdzenia).",
+    "The launch command was updated to match the engine autostart setting.": "Polecenie uruchomienia zaktualizowano zgodnie z ustawieniem autostartu silnika.",
+    "The systemd unit was updated to match the engine autostart setting.": "Unit systemd zaktualizowano zgodnie z ustawieniem autostartu silnika."
   }
 }

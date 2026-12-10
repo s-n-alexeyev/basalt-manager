@@ -235,7 +235,7 @@
     "Add model to engine config": "Adicionar o modelo à configuração do motor",
     "Model: {name}\nConfig: {path}\n\nAlias:": "Modelo: {name}\nConfig: {path}\n\nAlias:",
     "The model was not added to the engine config": "O modelo não foi adicionado à configuração do motor",
-    "Load the engine on app start:": "Carregar o motor ao iniciar o aplicativo:",
+    "Load the engine on app start:": "Carregar o motor ao iniciar:",
     "Show menu item icons:": "Mostrar ícones nos itens do menu:",
     "Start / stop service": "Iniciar / parar o serviço",
     "Keep old versions:": "Manter versões antigas:",
@@ -419,6 +419,13 @@
     "Append engine parameters to the config:": "Acrescentar os parâmetros do motor à config:",
     "The engine parameters could not be written to the config: {err}": "Não foi possível gravar os parâmetros do motor na configuração: {err}",
     "Engine setup wizard…": "Assistente de configuração do motor…",
-    "Re-run the setup wizard: engine directory, launch mode, config file, models directory and global engine parameters.": "Executar novamente o assistente de configuração: diretório do motor, modo de inicialização, arquivo de configuração, diretório de modelos e parâmetros globais do motor."
+    "Re-run the setup wizard: engine directory, launch mode, config file, models directory and global engine parameters.": "Executar novamente o assistente de configuração: diretório do motor, modo de inicialização, arquivo de configuração, diretório de modelos e parâmetros globais do motor.",
+    "Start the engine automatically when the app launches.": "Inicia o motor automaticamente ao iniciar o aplicativo.",
+    "Which model the engine loads at startup: the first in its config, a chosen one, or none.": "Qual modelo o motor carrega ao iniciar: o primeiro na sua config, um escolhido ou nenhum.",
+    "How often the app refreshes the engine and service status, in milliseconds.": "Com que frequência o app atualiza o estado do motor e do serviço, em milissegundos.",
+    "How many recent log lines the log window loads when it opens.": "Quantas linhas recentes do registro a janela de registro carrega ao abrir.",
+    "How often the app checks for a newer engine version (Never disables all checks).": "Com que frequência o app procura uma versão mais nova do motor (Nunca desativa todas as verificações).",
+    "The launch command was updated to match the engine autostart setting.": "O comando de inicialização foi atualizado para corresponder à configuração de inicialização automática do motor.",
+    "The systemd unit was updated to match the engine autostart setting.": "A unidade systemd foi atualizada para corresponder à configuração de inicialização automática do motor."
   }
 }
