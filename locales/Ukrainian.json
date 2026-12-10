@@ -235,7 +235,7 @@
     "Add model to engine config": "Додати модель до конфігурації рушія",
     "Model: {name}\nConfig: {path}\n\nAlias:": "Модель: {name}\nКонфіг: {path}\n\nAlias:",
     "The model was not added to the engine config": "Модель не додана до конфігурації рушія",
-    "Load the engine on app start:": "Завантажувати рушій при старті застосунку:",
+    "Load the engine on app start:": "Завантажувати рушій при старті:",
     "Show menu item icons:": "Показувати значки пунктів меню:",
     "Start / stop service": "Запуск / зупинка сервісу",
     "Keep old versions:": "Зберігати попередні версії:",
@@ -419,6 +419,13 @@
     "Append engine parameters to the config:": "Дописати параметри рушія до конфігу:",
     "The engine parameters could not be written to the config: {err}": "Не вдалося записати параметри рушія в конфіг: {err}",
     "Engine setup wizard…": "Майстер налаштування рушія…",
-    "Re-run the setup wizard: engine directory, launch mode, config file, models directory and global engine parameters.": "Повторний запуск майстра налаштування: каталог рушія, режим запуску, файл конфіга, каталог моделей і глобальні параметри рушія."
+    "Re-run the setup wizard: engine directory, launch mode, config file, models directory and global engine parameters.": "Повторний запуск майстра налаштування: каталог рушія, режим запуску, файл конфіга, каталог моделей і глобальні параметри рушія.",
+    "Start the engine automatically when the app launches.": "Запускати рушій автоматично під час старту застосунку.",
+    "Which model the engine loads at startup: the first in its config, a chosen one, or none.": "Яка модель завантажується рушієм під час старту: перша в його конфігурації, вибрана вручну або без завантаження.",
+    "How often the app refreshes the engine and service status, in milliseconds.": "Як часто застосунок оновлює стан рушія та сервісу, у мілісекундах.",
+    "How many recent log lines the log window loads when it opens.": "Скільки останніх рядків журналу завантажує вікно журналу під час відкриття.",
+    "How often the app checks for a newer engine version (Never disables all checks).": "Як часто застосунок перевіряє новішу версію рушія («Ніколи» вимикає всі перевірки).",
+    "The launch command was updated to match the engine autostart setting.": "Команду запуску оновлено відповідно до налаштування автозапуску рушія.",
+    "The systemd unit was updated to match the engine autostart setting.": "Юніт systemd оновлено відповідно до налаштування автозапуску рушія."
   }
 }

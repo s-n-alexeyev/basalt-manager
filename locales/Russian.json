@@ -235,7 +235,7 @@
     "Add model to engine config": "Добавить модель в конфиг движка",
     "Model: {name}\nConfig: {path}\n\nAlias:": "Модель: {name}\nКонфиг: {path}\n\nAlias:",
     "The model was not added to the engine config": "Модель не добавлена в конфиг движка",
-    "Load the engine on app start:": "Загружать движок при старте приложения:",
+    "Load the engine on app start:": "Загружать движок при старте:",
     "Show menu item icons:": "Показывать значки пунктов меню:",
     "Start / stop service": "Запуск / остановка сервиса",
     "Keep old versions:": "Предыдущие версии:",
@@ -419,6 +419,13 @@
     "Append engine parameters to the config:": "Дописать параметры движка в конфиг:",
     "The engine parameters could not be written to the config: {err}": "Не удалось записать параметры движка в конфиг: {err}",
     "Engine setup wizard…": "Мастер настройки движка…",
-    "Re-run the setup wizard: engine directory, launch mode, config file, models directory and global engine parameters.": "Повторный запуск мастера настройки: каталог движка, режим запуска, файл конфига, каталог моделей и глобальные параметры движка."
+    "Re-run the setup wizard: engine directory, launch mode, config file, models directory and global engine parameters.": "Повторный запуск мастера настройки: каталог движка, режим запуска, файл конфига, каталог моделей и глобальные параметры движка.",
+    "Start the engine automatically when the app launches.": "Запускать движок автоматически при старте приложения.",
+    "Which model the engine loads at startup: the first in its config, a chosen one, or none.": "Какая модель загружается движком при старте: первая в его конфиге, выбранная вручную или без загрузки.",
+    "How often the app refreshes the engine and service status, in milliseconds.": "Как часто приложение обновляет состояние движка и сервиса, в миллисекундах.",
+    "How many recent log lines the log window loads when it opens.": "Сколько последних строк журнала загружает окно журнала при открытии.",
+    "How often the app checks for a newer engine version (Never disables all checks).": "Как часто приложение проверяет более новую версию движка («Никогда» отключает все проверки).",
+    "The launch command was updated to match the engine autostart setting.": "Команда запуска обновлена в соответствии с настройкой автозапуска движка.",
+    "The systemd unit was updated to match the engine autostart setting.": "Юнит systemd обновлён в соответствии с настройкой автозапуска движка."
   }
 }

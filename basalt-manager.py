@@ -127,6 +127,19 @@ CRITICAL_SERVER_STATES = {
 
 def _norm_server_state(value) -> str:
     return str(value or "").strip().lower().replace("-", "_")
+
+
+def _pick_autostart_model_id(cfg: dict, ids: dict[str, str]) -> str:
+    """Выбранная при старте модель: alias из cfg, если он ещё в конфиге движка, иначе первая запись;
+    «none» (Don't load) — пусто, ничего не загружать."""
+    want = str(cfg.get("autostart_model") or "").strip()
+    if want == "none":
+        return ""
+    if want and want in ids.values():
+        return want
+    return next(iter(ids.values()), "") if ids else ""
+
+
 ENGINE_REPO_URL = "https://github.com/jesdga95/basalt"
 CONFIG_DIR = Path.home() / ".config" / "basalt-manager"
 CONFIG_PATH = CONFIG_DIR / "config.json"
@@ -7153,17 +7166,28 @@ class SettingsDialog(QDialog):
         form.setColumnStretch(1, 1)
         _row_idx = [0]
 
-        def add_row(en_label: str, field):
+        def add_row(en_label: str, field, tip_en: str = ""):
             r = _row_idx[0]
             _row_idx[0] += 1
+            widgets = []
             if en_label:
                 lbl = QLabel(tr(en_label), self)
                 self._tr_labels.append((lbl, en_label))
                 form.addWidget(lbl, r, 0, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+                widgets.append(lbl)
             if isinstance(field, QHBoxLayout):
                 form.addLayout(field, r, 1)
+                for i in range(field.count()):
+                    w = field.itemAt(i).widget()
+                    if w is not None:
+                        widgets.append(w)
             else:
                 form.addWidget(field, r, 1)
+                widgets.append(field)
+            if tip_en:
+                for w in widgets:
+                    w.setToolTip(tr(tip_en))
+                    self._tr_tooltips.append((w, tip_en))
 
         self.service_edit = QLineEdit(service, self)
         add_row("Systemd service name:", self.service_edit)
@@ -7193,17 +7217,20 @@ class SettingsDialog(QDialog):
             launch_text = _engine_launch_command(
                 Path(os.path.expanduser(eng_dir_raw)),
                 Path(os.path.expanduser(cfg_file_raw)) if cfg_file_raw else None,
+                lazy=bool(cfg.get("autostart_on_launch", True)),
             )
         self.launch_cmd_edit = QLineEdit(launch_text, self)
         add_row("Launch command:", self.launch_cmd_edit)
 
         self.autostart_cb = QCheckBox(self)
         self.autostart_cb.setChecked(bool(cfg.get("autostart_on_launch", True)))
-        add_row("Load the engine on app start:", self.autostart_cb)
+        add_row("Load the engine on app start:", self.autostart_cb,
+                "Start the engine automatically when the app launches.")
 
         self.autostart_model_combo = QComboBox(self)
         self._fill_autostart_model_combo(self.autostart_model_combo, cfg.get("autostart_model"))
-        add_row("Model at startup:", self.autostart_model_combo)
+        add_row("Model at startup:", self.autostart_model_combo,
+                "Which model the engine loads at startup: the first in its config, a chosen one, or none.")
 
         models_val = str(cfg.get("models_dir") or "").strip()
         if not models_val:
@@ -7236,14 +7263,16 @@ class SettingsDialog(QDialog):
         self.poll_spin.setSingleStep(500)
         self.poll_spin.setValue(int(cfg.get("poll_ms", 5000)))
         _compact_spin(self.poll_spin)
-        add_row("Status poll interval (ms):", self.poll_spin)
+        add_row("Status poll interval (ms):", self.poll_spin,
+                "How often the app refreshes the engine and service status, in milliseconds.")
 
         self.lines_spin = QSpinBox(self)
         self.lines_spin.setRange(10, 10000)
         self.lines_spin.setSingleStep(50)
         self.lines_spin.setValue(int(cfg.get("log_lines", 150)))
         _compact_spin(self.lines_spin)
-        add_row("Initial log lines:", self.lines_spin)
+        add_row("Initial log lines:", self.lines_spin,
+                "How many recent log lines the log window loads when it opens.")
 
         self.icon_combo = QComboBox(self)
         self._fill_icon_combo(self.icon_combo, cfg.get("icon_theme", "color"))
@@ -7263,14 +7292,13 @@ class SettingsDialog(QDialog):
 
         self.update_interval_combo = QComboBox(self)
         self._fill_update_interval_combo(self.update_interval_combo, cfg.get("update_check_interval_h", 24))
-        add_row("Basalt update:", self.update_interval_combo)
+        add_row("Basalt update:", self.update_interval_combo,
+                "How often the app checks for a newer engine version (Never disables all checks).")
 
         self.keep_prev_combo = QComboBox(self)
         self._keep_prev_tip_en = "How many copies of the previous model version to keep after an update (0 = keep none, saves disk space)"
-        self.keep_prev_combo.setToolTip(tr(self._keep_prev_tip_en))
-        self._tr_tooltips.append((self.keep_prev_combo, self._keep_prev_tip_en))
         self._fill_keep_prev_combo(self.keep_prev_combo, cfg.get("keep_prev_versions", 0))
-        add_row("Keep old versions:", self.keep_prev_combo)
+        add_row("Keep old versions:", self.keep_prev_combo, tip_en=self._keep_prev_tip_en)
 
         self.lang_combo = QComboBox(self)
         self._fill_lang_combo(self.lang_combo, cfg.get("lang", "auto"))
@@ -7679,9 +7707,10 @@ def _engine_config_path(target_dir: Path) -> Path:
     return target_dir / "config" / "basalt_config.json"
 
 
-def _engine_launch_command(target_dir: Path, config_path: Path | None = None) -> str:
+def _engine_launch_command(target_dir: Path, config_path: Path | None = None, lazy: bool = False) -> str:
     cfg_path = config_path or _engine_config_path(target_dir)
-    return f"{shlex.quote(str(_engine_bin_path(target_dir)))} serve --config {shlex.quote(str(cfg_path))}"
+    cmd = f"{shlex.quote(str(_engine_bin_path(target_dir)))} serve --config {shlex.quote(str(cfg_path))}"
+    return f"{cmd} --lazy" if lazy else cmd
 
 
 def _replace_config_token(command: str, config_path: Path) -> str:
@@ -7711,7 +7740,41 @@ def _replace_config_token(command: str, config_path: Path) -> str:
     return shlex.join(out)
 
 
-def _engine_unit_text(service: str, target_dir: Path, config_path: Path | None = None) -> str:
+def _set_flag_token(command: str, flag: str, enabled: bool) -> str:
+    """Добавляет (enabled=True) или убирает (False) одиночный токен-флаг в строке запуска, сохраняя остальные."""
+    try:
+        argv = shlex.split(command)
+    except ValueError:
+        argv = command.split()
+    if (flag in argv) == enabled:
+        return command
+    out = [t for t in argv if t != flag]
+    if enabled:
+        out.append(flag)
+    return shlex.join(out)
+
+
+def _set_unit_exec_flag(unit_text: str, flag: str, enabled: bool) -> tuple[str, bool]:
+    """То же для строки ExecStart внутри текста systemd-юнита: правит только её, остальное файл сохраняет.
+    Возвращает (новый текст, что-то изменилось)."""
+    out_lines: list[str] = []
+    changed = False
+    for line in unit_text.splitlines():
+        if not changed and line.strip().startswith("ExecStart="):
+            head = "ExecStart="
+            idx = line.index(head)
+            prefix, cmd = line[:idx + len(head)], line[idx + len(head):]
+            new_cmd = _set_flag_token(cmd, flag, enabled)
+            if new_cmd != cmd:
+                changed = True
+                line = prefix + new_cmd
+        out_lines.append(line)
+    if not changed:
+        return unit_text, False
+    return "\n".join(out_lines) + ("\n" if unit_text.endswith("\n") else ""), True
+
+
+def _engine_unit_text(service: str, target_dir: Path, config_path: Path | None = None, lazy: bool = False) -> str:
     return (
         "[Unit]\n"
         "Description=Basalt System Service\n"
@@ -7719,7 +7782,7 @@ def _engine_unit_text(service: str, target_dir: Path, config_path: Path | None =
         "\n"
         "[Service]\n"
         "Type=simple\n"
-        f"ExecStart={_engine_launch_command(target_dir, config_path)}\n"
+        f"ExecStart={_engine_launch_command(target_dir, config_path, lazy=lazy)}\n"
         "Restart=on-failure\n"
         "RestartSec=5\n"
         "\n"
@@ -7831,6 +7894,7 @@ class EngineInstallWorker(CancellableWorker):
         config_path: Path | None = None,
         models_dir: Path | None = None,
         tuning: dict | None = None,
+        lazy: bool = False,
     ):
         super().__init__()
         self.download_url = download_url
@@ -7846,6 +7910,7 @@ class EngineInstallWorker(CancellableWorker):
         self.config_path = Path(config_path) if config_path is not None else _engine_config_path(self.target_dir)
         self.models_dir = Path(models_dir) if models_dir is not None else None
         self.tuning = tuning if isinstance(tuning, dict) and tuning else None
+        self.lazy = lazy
 
     def run(self):
         tmp_archive = Path(f"/tmp/basalt-engine-{os.getuid()}.pkg")
@@ -8002,7 +8067,7 @@ class EngineInstallWorker(CancellableWorker):
             raise RuntimeError("seed config write failed")
 
     def _write_unit_and_enable(self) -> str:
-        unit = _engine_unit_text(self.service, self.target_dir, self.config_path)
+        unit = _engine_unit_text(self.service, self.target_dir, self.config_path, lazy=self.lazy)
         if self.sudo_fn(["mkdir", "-p", str(self.unit_path.parent)]).returncode != 0:
             raise RuntimeError("unit dir mkdir failed")
         if self.sudo_fn(["tee", str(self.unit_path)], body=unit).returncode != 0:
@@ -10388,17 +10453,17 @@ class ServiceTrayController:
         if self._config_dialog is not None:
             self._config_dialog.apply_loaded_models(loaded)
         if status == 200 and getattr(self, "_autostart_model_load", False):
-            if loaded or busy:
+            model_id = _pick_autostart_model_id(self.cfg, self.basalt_model_ids())
+            if not model_id or _norm_server_state(states.get(model_id, "")) in ENGINE_LOADED_STATES:
                 self._autostart_model_load = False
-            else:
-                self._autostart_load_model()
+            elif not busy:
+                self._autostart_load_model(model_id)
 
-    def _autostart_load_model(self):
+    def _autostart_load_model(self, model_id: str = ""):
         if self._autostart_load_reply is not None:
             return
-        ids = self.basalt_model_ids()
-        want = str(self.cfg.get("autostart_model") or "").strip()
-        model_id = want if want in ids.values() else (next(iter(ids.values()), "") if ids else "")
+        if not model_id:
+            model_id = _pick_autostart_model_id(self.cfg, self.basalt_model_ids())
         if not model_id:
             self._autostart_model_load = False
             return
@@ -11915,12 +11980,12 @@ class ServiceTrayController:
         new_text = json.dumps(data, ensure_ascii=False, indent=2) + "\n"
         return _write_text_file(dest, new_text, self._run_sudo)
 
-    def _rewrite_unit_config(self, target: Path, config_path: Path) -> str:
-        """Перезаписывает systemd-юнит с новым --config. "" при успехе, текст предупреждения иначе."""
+    def _rewrite_unit_config(self, target: Path, config_path: Path, lazy: bool = False) -> str:
+        """Перезаписывает systemd-юнит с новым --config (и --lazy по флагу автозапуска). "" при успехе, текст предупреждения иначе."""
         if not self.ensure_sudo_password():
             return tr("The systemd unit still points to the old engine config: the administrator password was not provided.")
         err = write_text_file_privileged(Path(f"/etc/systemd/system/{self.service}.service"),
-                                         _engine_unit_text(self.service, target, config_path), self._run_sudo)
+                                         _engine_unit_text(self.service, target, config_path, lazy=lazy), self._run_sudo)
         if err:
             return tr("The systemd unit could not be updated: {err}").format(err=err)
         res = self._run_sudo(["systemctl", "daemon-reload"])
@@ -11932,6 +11997,52 @@ class ServiceTrayController:
 
     def _unit_exists(self) -> bool:
         return Path(f"/etc/systemd/system/{self.service}.service").is_file()
+
+    def _sync_autostart_lazy(self) -> tuple[bool, bool, bool]:
+        """Приводит токен --lazy в команде запуска и в systemd-юните в соответствие с чекбоксом
+        «Load the engine on app start»: при включённом автозапуске движок не должен preload'ить первую
+        модель (--lazy), иначе выбранная в приложении подтягивается свопом только после полной загрузки
+        первой. Юнит правится хирургически (только строка ExecStart, остальное — как есть).
+        Возвращает (команда изменилась, юнит изменился, всё удалось)."""
+        lazy = bool(self.cfg.get("autostart_on_launch", True))
+        cmd_changed = False
+        unit_changed = False
+        ok = True
+        cmd = str(self.cfg.get("launch_command") or "").strip()
+        if cmd:
+            new_cmd = _set_flag_token(cmd, "--lazy", lazy)
+            if new_cmd != cmd:
+                self.cfg["launch_command"] = new_cmd
+                cmd_changed = True
+                if self.launch_mode != "daemon":
+                    self.notify(self.service, tr("The launch command was updated to match the engine autostart setting."))
+        if self._unit_exists():
+            unit_path = Path(f"/etc/systemd/system/{self.service}.service")
+            try:
+                text = unit_path.read_text(encoding="utf-8")
+            except OSError:
+                text = ""
+            new_text, unit_delta = _set_unit_exec_flag(text, "--lazy", lazy)
+            if unit_delta:
+                if not self.ensure_sudo_password():
+                    self.notify(self.service, tr("The systemd unit still points to the old engine config: the administrator password was not provided."), QSystemTrayIcon.MessageIcon.Warning)
+                    ok = False
+                else:
+                    err = write_text_file_privileged(unit_path, new_text, self._run_sudo)
+                    if err:
+                        self.notify(self.service, tr("The systemd unit could not be updated: {err}").format(err=err), QSystemTrayIcon.MessageIcon.Warning)
+                        ok = False
+                    else:
+                        res = self._run_sudo(["systemctl", "daemon-reload"])
+                        if getattr(res, "returncode", 1) != 0:
+                            self.notify(self.service, tr("The systemd unit was updated, but daemon-reload failed: {err}").format(err=str(getattr(res, "stderr", "") or "").strip() or "systemctl daemon-reload"), QSystemTrayIcon.MessageIcon.Warning)
+                            ok = False
+                        else:
+                            unit_changed = True
+                            self.notify(self.service, tr("The systemd unit was updated to match the engine autostart setting."))
+        if cmd_changed or unit_changed:
+            save_config(self.cfg)
+        return cmd_changed, unit_changed, ok
 
     def _ensure_engine_config_seed(self, cfg_path: Path, port: int, tuning: dict | None = None) -> str:
         """Гарантирует минимальную заготовку конфига движка (порт + блок engine: выбранные в
@@ -12012,7 +12123,8 @@ class ServiceTrayController:
                 self.cfg["launch_command"] = new_cmd
                 self.notify(self.service, tr("The launch command was updated to use the new engine config file."))
         if self._unit_exists():
-            warn = self._rewrite_unit_config(self._engine_dir_path() or ENGINE_DEFAULT_DIR, cur)
+            warn = self._rewrite_unit_config(self._engine_dir_path() or ENGINE_DEFAULT_DIR, cur,
+                                             lazy=bool(self.cfg.get("autostart_on_launch", True)))
             if warn:
                 self.notify(self.service, warn, QSystemTrayIcon.MessageIcon.Warning)
                 ok = False
@@ -12044,7 +12156,9 @@ class ServiceTrayController:
         was_active = self.is_active()
         self.cfg["engine_dir"] = str(target)
         self.cfg["launch_mode"] = launch_mode
-        self.cfg["launch_command"] = _engine_launch_command(target, config_path)
+        self.cfg["launch_command"] = _engine_launch_command(
+            target, config_path, lazy=bool(self.cfg.get("autostart_on_launch", True))
+        )
         self.cfg["basalt_config"] = str(config_path)
         self.cfg["models_dir"] = str(choice.get("models_dir") or "")
         self.cfg["setup_done"] = True
@@ -12085,7 +12199,8 @@ class ServiceTrayController:
             )
         restart_needed = bool(was_active) and (moved or cfg_changed)
         if moved and launch_mode == "daemon" and self._unit_exists():
-            warn = self._rewrite_unit_config(target, config_path)
+            warn = self._rewrite_unit_config(target, config_path,
+                                             lazy=bool(self.cfg.get("autostart_on_launch", True)))
             if warn:
                 self.notify(self.service, warn, QSystemTrayIcon.MessageIcon.Warning)
                 restart_needed = False
@@ -12251,6 +12366,7 @@ class ServiceTrayController:
             models_dir=models_dir,
             restart_backend=(mode != "fresh_command" and self.launch_mode == "daemon"),
             tuning=self.cfg.get("engine_tuning") if isinstance(self.cfg.get("engine_tuning"), dict) else None,
+            lazy=bool(self.cfg.get("autostart_on_launch", True)),
         )
         thread = start_worker(
             worker,
@@ -12333,7 +12449,8 @@ class ServiceTrayController:
             config_raw = str(ctx.get("config") or "").strip()
             self.cfg["launch_mode"] = "command"
             self.cfg["launch_command"] = _engine_launch_command(
-                target, Path(config_raw) if config_raw else None
+                target, Path(config_raw) if config_raw else None,
+                lazy=bool(self.cfg.get("autostart_on_launch", True)),
             )
             save_config(self.cfg)
         if ctx.get("downgrade"):
@@ -12467,6 +12584,7 @@ class ServiceTrayController:
                     job["worker"].set_translations(self.t)
             self._apply_update_timer()
             paths_changed, rebuild_ok = self._rebuild_engine_paths(prev_config)
+            cmd_lazy_changed, unit_lazy_changed, lazy_ok = self._sync_autostart_lazy()
 
             new_mode = self.launch_mode
             new_command = str(self.cfg.get("launch_command") or "").strip()
@@ -12485,7 +12603,12 @@ class ServiceTrayController:
             self._apply_menu_icons_visibility()
             self.timer.setInterval(self._effective_poll_ms())
             self.refresh_status()
-            if paths_changed and rebuild_ok and was_active:
+            if was_active and (
+                (paths_changed and rebuild_ok)
+                or (new_mode == prev_mode
+                    and ((new_mode == "command" and cmd_lazy_changed)
+                         or (new_mode == "daemon" and unit_lazy_changed and lazy_ok)))
+            ):
                 self._stop_backend()
                 self._start_backend()
             self._apply_settings_changes()

@@ -41,6 +41,19 @@ unit = m._engine_unit_text("basalt", tgt)
 check("ExecStart=" + cmd in unit, "unit ExecStart")
 check("WantedBy=multi-user.target" in unit, "unit Install section")
 check("Restart=on-failure" in unit, "unit Restart")
+cmd_lazy = m._engine_launch_command(tgt, lazy=True)
+check(cmd_lazy == cmd + " --lazy", "launch command с --lazy")
+check("ExecStart=" + cmd_lazy in m._engine_unit_text("basalt", tgt, lazy=True), "unit ExecStart с --lazy")
+check(m._set_flag_token("a serve --config /x", "--lazy", True) == "a serve --config /x --lazy",
+      "_set_flag_token добавляет флаг, сохраняя остальные")
+check(m._set_flag_token("a serve --lazy --config /x", "--lazy", False) == "a serve --config /x",
+      "_set_flag_token убирает флаг")
+check(m._set_flag_token("a serve --lazy", "--lazy", True) == "a serve --lazy",
+      "_set_flag_token идемпотентен")
+_ut, _uch = m._set_unit_exec_flag("[Service]\nExecStart=/x serve\n", "--lazy", True)
+check(_uch and "ExecStart=/x serve --lazy" in _ut, "_set_unit_exec_flag правит ExecStart")
+_ut2, _uch2 = m._set_unit_exec_flag("[Service]\nExecStart=/x serve --lazy\n", "--lazy", True)
+check(not _uch2 and _ut2 == "[Service]\nExecStart=/x serve --lazy\n", "_set_unit_exec_flag идемпотентен")
 seed = json.loads(m._engine_seed_config_text(1234))
 check(seed == {"version": 2, "server": {"port": 1234}, "models": []}, "seed config json")
 check(m._is_newer_version("0.7.1", "") is True, "no engine -> remote is newer")
@@ -214,7 +227,7 @@ class _Action:
 
 def make_fake_ctrl():
     ctrl = m.ServiceTrayController.__new__(m.ServiceTrayController)
-    ctrl.cfg = {"launch_mode": "daemon"}
+    ctrl.cfg = {"launch_mode": "daemon", "autostart_on_launch": False}
     ctrl.app = None
     ctrl.update_action = _Action()
     ctrl._engine_install_thread = None

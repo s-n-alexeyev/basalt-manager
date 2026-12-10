@@ -235,7 +235,7 @@
     "Add model to engine config": "Дадаць мадэль у канфігурацыю рухавіка",
     "Model: {name}\nConfig: {path}\n\nAlias:": "Мадэль: {name}\nКанфіг: {path}\n\nAlias:",
     "The model was not added to the engine config": "Мадэль не дададзена ў канфігурацыю рухавіка",
-    "Load the engine on app start:": "Загружаць рухавік пры старце праграмы:",
+    "Load the engine on app start:": "Загружаць рухавік пры старце:",
     "Show menu item icons:": "Паказваць значкі пунктаў меню:",
     "Start / stop service": "Запуск / спыненне сэрвісу",
     "Keep old versions:": "Захоўваць папярэднія версіі:",
@@ -419,6 +419,13 @@
     "Append engine parameters to the config:": "Дапісаць параметры рухавіка ў канфіг:",
     "The engine parameters could not be written to the config: {err}": "Не ўдалося запісаць параметры рухавіка ў канфіг: {err}",
     "Engine setup wizard…": "Майстар наладкі рухавіка…",
-    "Re-run the setup wizard: engine directory, launch mode, config file, models directory and global engine parameters.": "Паўторны запуск майстра наладкі: каталог рухавіка, рэжым запуску, файл канфіга, каталог мадэлей і глабальныя параметры рухавіка."
+    "Re-run the setup wizard: engine directory, launch mode, config file, models directory and global engine parameters.": "Паўторны запуск майстра наладкі: каталог рухавіка, рэжым запуску, файл канфіга, каталог мадэлей і глабальныя параметры рухавіка.",
+    "Start the engine automatically when the app launches.": "Запускаць рухавік аўтаматычна пры старце праграмы.",
+    "Which model the engine loads at startup: the first in its config, a chosen one, or none.": "Якая мадэль загружаецца рухавіком пры старце: першая ў яго канфігурацыі, выбраная ўручную або без загрузкі.",
+    "How often the app refreshes the engine and service status, in milliseconds.": "Як часта праграма абнаўляе стан рухавіка і сэрвісу, у мілісекундах.",
+    "How many recent log lines the log window loads when it opens.": "Колькі апошніх радкоў журнала загружае акно журнала пры адкрыцці.",
+    "How often the app checks for a newer engine version (Never disables all checks).": "Як часта праграма правярае больш новую версію рухавіка («Ніколі» адключае ўсе праверкі).",
+    "The launch command was updated to match the engine autostart setting.": "Каманда запуску абноўлена ў адпаведнасці з наладай аўтазапуску рухавіка.",
+    "The systemd unit was updated to match the engine autostart setting.": "Юніт systemd абноўлены ў адпаведнасці з наладай аўтазапуску рухавіка."
   }
 }

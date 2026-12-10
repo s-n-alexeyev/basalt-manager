@@ -235,7 +235,7 @@
     "Add model to engine config": "Modeli motor yapılandırmasına ekle",
     "Model: {name}\nConfig: {path}\n\nAlias:": "Model: {name}\nYapılandırma: {path}\n\nTakma ad:",
     "The model was not added to the engine config": "Model motor yapılandırmasına eklenmedi",
-    "Load the engine on app start:": "Uygulama açılışında motoru yükle:",
+    "Load the engine on app start:": "Açılışta motoru yükle:",
     "Show menu item icons:": "Menü öğesi simgelerini göster:",
     "Start / stop service": "Hizmeti başlat / durdur",
     "Keep old versions:": "Eski sürümleri sakla:",
@@ -419,6 +419,13 @@
     "Append engine parameters to the config:": "Motor parametrelerini yapılandırmaya ekle:",
     "The engine parameters could not be written to the config: {err}": "Motor parametreleri yapılandırmaya yazılamadı: {err}",
     "Engine setup wizard…": "Motor kurulum sihirbazı…",
-    "Re-run the setup wizard: engine directory, launch mode, config file, models directory and global engine parameters.": "Kurulum sihirbazını yeniden çalıştır: motor dizini, başlatma modu, yapılandırma dosyası, model dizini ve genel motor parametreleri."
+    "Re-run the setup wizard: engine directory, launch mode, config file, models directory and global engine parameters.": "Kurulum sihirbazını yeniden çalıştır: motor dizini, başlatma modu, yapılandırma dosyası, model dizini ve genel motor parametreleri.",
+    "Start the engine automatically when the app launches.": "Motoru, uygulama açıldığında otomatik olarak başlat.",
+    "Which model the engine loads at startup: the first in its config, a chosen one, or none.": "Motorun açılışta yükleyeceği model: konfigürasyonundaki ilk, seçilen veya hiçbiri.",
+    "How often the app refreshes the engine and service status, in milliseconds.": "Uygulamanın motor ve servis durumunu ne sıklıkta, milisaniye cinsinden yenilediği.",
+    "How many recent log lines the log window loads when it opens.": "Günlük penceresinin açıldığında yüklediği son günlük satırı sayısı.",
+    "How often the app checks for a newer engine version (Never disables all checks).": "Uygulamanın daha yeni bir motor sürümünü ne sıklıkta denetlediği (Asla tüm denetimleri kapatır).",
+    "The launch command was updated to match the engine autostart setting.": "Başlatma komutu, motorun otomatik başlangıç ayarıyla uyumlu hale getirildi.",
+    "The systemd unit was updated to match the engine autostart setting.": "systemd birimi, motorun otomatik başlangıç ayarıyla uyumlu hale getirildi."
   }
 }

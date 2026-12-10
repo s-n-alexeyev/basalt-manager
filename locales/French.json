@@ -235,7 +235,7 @@
     "Add model to engine config": "Ajouter le modèle à la config du moteur",
     "Model: {name}\nConfig: {path}\n\nAlias:": "Modèle : {name}\nConfig : {path}\n\nAlias :",
     "The model was not added to the engine config": "Le modèle n'a pas été ajouté à la config du moteur",
-    "Load the engine on app start:": "Charger le moteur au démarrage de l’application :",
+    "Load the engine on app start:": "Charger le moteur au démarrage :",
     "Show menu item icons:": "Afficher les icônes du menu :",
     "Start / stop service": "Démarrer / arrêter le service",
     "Keep old versions:": "Conserver les anciennes versions :",
@@ -419,6 +419,13 @@
     "Append engine parameters to the config:": "Ajouter les paramètres du moteur à la config :",
     "The engine parameters could not be written to the config: {err}": "Échec de l'écriture des paramètres du moteur dans la configuration : {err}",
     "Engine setup wizard…": "Assistant de configuration du moteur…",
-    "Re-run the setup wizard: engine directory, launch mode, config file, models directory and global engine parameters.": "Relancer l'assistant de configuration : répertoire du moteur, mode de lancement, fichier de configuration, répertoire des modèles et paramètres globaux du moteur."
+    "Re-run the setup wizard: engine directory, launch mode, config file, models directory and global engine parameters.": "Relancer l'assistant de configuration : répertoire du moteur, mode de lancement, fichier de configuration, répertoire des modèles et paramètres globaux du moteur.",
+    "Start the engine automatically when the app launches.": "Démarre le moteur automatiquement au lancement de l'application.",
+    "Which model the engine loads at startup: the first in its config, a chosen one, or none.": "Quel modèle le moteur charge au démarrage : le premier de sa config, un choisi ou aucun.",
+    "How often the app refreshes the engine and service status, in milliseconds.": "À quelle fréquence l'app actualise l'état du moteur et du service, en millisecondes.",
+    "How many recent log lines the log window loads when it opens.": "Combien de lignes récentes de journal la fenêtre de journal charge à l'ouverture.",
+    "How often the app checks for a newer engine version (Never disables all checks).": "À quelle fréquence l'app cherche une version plus récente du moteur (Jamais désactive toutes les vérifications).",
+    "The launch command was updated to match the engine autostart setting.": "La commande de lancement a été mise à jour pour correspondre au réglage de démarrage auto du moteur.",
+    "The systemd unit was updated to match the engine autostart setting.": "L'unité systemd a été mise à jour pour correspondre au réglage de démarrage auto du moteur."
   }
 }

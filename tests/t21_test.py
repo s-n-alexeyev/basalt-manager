@@ -236,7 +236,7 @@ def make_rig(cfg):
     c.notify = lambda svc, msg, icon=None: c.notices.append(msg)
     c._engine_dir_path = lambda: _p.Path("/opt/basalt")
     c.rewrites = []
-    c._rewrite_unit_config = lambda t, p: c.rewrites.append((str(t), str(p))) or ""
+    c._rewrite_unit_config = lambda t, p, lazy=False: c.rewrites.append((str(t), str(p))) or ""
     c._unit_exists = lambda: True
     return c
 
@@ -255,7 +255,7 @@ moved_d, ok_d = rig_d._rebuild_engine_paths("/old/cfg.json")
 check(moved_d and ok_d and rig_d.rewrites == [("/opt/basalt", "/new/cfg.json")],
       "Настройки: systemd-юнит перестроен под новый конфиг")
 rig_f = make_rig({"service": "basalt", "launch_mode": "daemon", "basalt_config": "/new/cfg.json"})
-rig_f._rewrite_unit_config = lambda t, p: "boom"
+rig_f._rewrite_unit_config = lambda t, p, lazy=False: "boom"
 moved_f, ok_f = rig_f._rebuild_engine_paths("/old/cfg.json")
 check(moved_f and not ok_f and any("boom" in n for n in rig_f.notices), "сбой перестройки юнита — warning и ok=False")
 
@@ -335,6 +335,9 @@ class CtrlOpen(StubCtrl):
     def _apply_settings_changes(self):
         self.calls.append("APPLY")
 
+    def _sync_autostart_lazy(self):
+        return (False, False, True)
+
 
 co = CtrlOpen()
 co.open_settings()
@@ -384,6 +387,42 @@ co3.open_settings()
 check(co3.settings_window.wizard_btn.text() == "Мастер настройки движка…", "подпись кнопки мастера переводится")
 co3.settings_window.reject()
 m.set_language("en", {"locales_dir": PROJ})
+
+# ---------- _sync_autostart_lazy: токен --lazy следует за чекбоксом автозапуска ----------
+_orig_save_lazy = m.save_config
+m.save_config = lambda cfg: None
+try:
+    rig_l = m.ServiceTrayController.__new__(m.ServiceTrayController)
+    rig_l.cfg = {"service": "basalt", "launch_mode": "command",
+                 "launch_command": "/opt/basalt/bin/basalt serve --config /x.json",
+                 "autostart_on_launch": True}
+    rig_l.notices = []
+    rig_l.notify = lambda svc, msg, icon=None: rig_l.notices.append(msg)
+    rig_l._unit_exists = lambda: False
+    c1, u1, ok1 = rig_l._sync_autostart_lazy()
+    check(c1 and not u1 and ok1
+          and rig_l.cfg["launch_command"] == "/opt/basalt/bin/basalt serve --config /x.json --lazy"
+          and any("launch command" in n for n in rig_l.notices),
+          "lazy sync: автозапуск вкл — --lazy добавлен в команду, есть уведомление")
+    c2, u2, ok2 = rig_l._sync_autostart_lazy()
+    check(not c2 and not u2 and ok2, "lazy sync: повторный вызов идемпотентен (ничего не изменилось)")
+    rig_l.cfg["autostart_on_launch"] = False
+    rig_l.notices = []
+    c3, u3, ok3 = rig_l._sync_autostart_lazy()
+    check(c3 and rig_l.cfg["launch_command"] == "/opt/basalt/bin/basalt serve --config /x.json",
+          "lazy sync: автозапуск выкл — --lazy убран из команды")
+    rig_d2 = m.ServiceTrayController.__new__(m.ServiceTrayController)
+    rig_d2.cfg = {"service": "basalt", "launch_mode": "daemon",
+                  "launch_command": "/opt/basalt/bin/basalt serve --config /x.json",
+                  "autostart_on_launch": True}
+    rig_d2.notices = []
+    rig_d2.notify = lambda svc, msg, icon=None: rig_d2.notices.append(msg)
+    rig_d2._unit_exists = lambda: False
+    cd, ud, okd = rig_d2._sync_autostart_lazy()
+    check(cd and rig_d2.cfg["launch_command"].endswith("--lazy") and not rig_d2.notices,
+          "lazy sync: daemon-режим — команда правится молча (фидбек несёт юнит)")
+finally:
+    m.save_config = _orig_save_lazy
 
 print(f"\nT21: ok={ok} fail={fail}")
 os._exit(0 if fail == 0 else 1)

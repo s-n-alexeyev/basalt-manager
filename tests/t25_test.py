@@ -424,7 +424,7 @@ try:
         c._start_backend = lambda: c.starts.append(1) or (True, "")
         c._unit_exists = lambda: True
         c.rewrites = []
-        c._rewrite_unit_config = lambda t, p: c.rewrites.append(str(p)) or ""
+        c._rewrite_unit_config = lambda t, p, lazy=False: c.rewrites.append(str(p)) or ""
         c.ensure_sudo_password = lambda interactive=True, force=False: True
         return c
 
