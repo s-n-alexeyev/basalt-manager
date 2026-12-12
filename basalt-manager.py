@@ -148,7 +148,7 @@ PARTIAL_SOURCES_PATH = CONFIG_DIR / "partial_sources.json"
 BENCH_HISTORY_PATH = CONFIG_DIR / "bench_history.json"
 
 APP_NAME = "basalt-manager"
-APP_VERSION = "1.3.0"
+APP_VERSION = "1.3.1"
 AUTHOR_NAME = "Sergey Alexeyev"
 AUTHOR_EMAIL = "s.n.alexeyev@gmail.com"
 REPO_OWNER = "s-n-alexeyev"
@@ -2911,7 +2911,8 @@ class MonitorWindow(Retranslatable, QDialog):
             layout.addWidget(info_lbl, stretch=1)
 
         btn_row = QHBoxLayout()
-        btn_row.addWidget(QLabel(self.url, self))
+        self.url_lbl = QLabel(self.url, self)
+        btn_row.addWidget(self.url_lbl)
         btn_row.addStretch()
 
         if self.web_view is not None:
@@ -2928,6 +2929,12 @@ class MonitorWindow(Retranslatable, QDialog):
 
     def retranslate(self):
         self._apply_tr_registry()
+
+    def set_url(self, url: str):
+        self.url = url
+        if self.web_view is not None:
+            self.web_view.setUrl(QUrl(url))
+        self.url_lbl.setText(url)
 
     def closeEvent(self, event):
         _save_window_size(self.cfg, "monitor", self.width(), self.height())
@@ -11365,11 +11372,18 @@ class ServiceTrayController:
         self.open_monitor()
 
     def open_monitor(self):
-        if self.monitor_window is not None and self.monitor_window.isVisible():
-            self.monitor_window.raise_()
-            self.monitor_window.activateWindow()
-            return
         url = self.resolved_monitor_url()
+        win = self.monitor_window
+        if win is not None:
+            was_visible = win.isVisible()
+            if win.url != url:
+                win.set_url(url)
+            elif not was_visible and win.web_view is not None:
+                win.web_view.reload()
+            win.show()
+            win.raise_()
+            win.activateWindow()
+            return
         self.monitor_window = MonitorWindow(
             url=url,
             service=self.service,
