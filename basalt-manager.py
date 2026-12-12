@@ -3584,7 +3584,6 @@ class EngineConfigDialog(Retranslatable, QDialog):
         self.editor.textChanged.connect(lambda: self._json_timer.start())
 
         btns = QHBoxLayout()
-        btns.addStretch()
         self.translate_combo = QComboBox(self)
         self.translate_combo.addItem(tr("Google Translate"), "google")
         self.translate_combo.addItem(tr("MyMemory"), "mymemory")
@@ -3602,6 +3601,7 @@ class EngineConfigDialog(Retranslatable, QDialog):
             self.translate_combo.setCurrentIndex(saved_idx)
             self.translate_combo.blockSignals(False)
         btns.addWidget(self.translate_combo)
+        btns.addStretch()
         self.save_btn = QPushButton(theme_icon(["document-save", "dialog-ok-apply"], "💾"), tr("Save"), self)
         self._reg_text(self.save_btn, "Save")
         self.save_btn.clicked.connect(self._save)
