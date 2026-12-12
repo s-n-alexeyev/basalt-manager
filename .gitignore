@@ -10,6 +10,7 @@ env/
 build/
 dist/
 basalt-manager-build/
+.build/
 *.manifest
 
 # Editors / OS
