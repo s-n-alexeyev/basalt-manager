@@ -6,6 +6,8 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [1.3.1] — 2026-12-12
+
 ### Added
 - **The Settings dialog is now non-modal** — with Settings open, other windows can be opened
   from the tray icon AND closed normally: the old modal `exec()` blocked input in every other
@@ -139,6 +141,13 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   save instead of leaving the old parameters in effect until a manual restart.
 
 ### Fixed
+- **The monitoring window no longer leaks QtWebEngine renderer processes.** Every reopen of the
+  monitor created a new `QWebEngineView` while the previous window was never destroyed (closing
+  only hid it, and signal connections kept the object alive), so each open left a renderer process
+  behind — 40–70 MB each, surviving for hours; a day of typical use accumulated ~1.3 GB across
+  dozens of renderers. The monitor window is now reused for the lifetime of the app: reopening
+  shows the existing window (the page reloads when it was hidden, and the URL follows the
+  config), so exactly one renderer exists while the app runs.
 - **«Don't translate» now only affects the launch-keys panel** — hovering a key description
   shows nothing there; the config editor keeps its bubble with the original description and
   the model facts (no translation request at all).
@@ -172,6 +181,9 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   screen width.
 
 ### Changed
+- **The release archive now ships the executable only** — the translation catalogs are bundled
+  inside the bundle itself, so the standalone `locales/` folder is no longer part of the download;
+  external overrides keep working via the «Translations folder» setting or `$BASALT_LOCALES`.
 - **The update-check row is now «Basalt update» («Обновление basalt»)** — the label names the engine
   being updated; the interval combo under it remains the single parameter of the update checks.
 - **Settings rows are shorter and clearer.** The update-check row is now «Update check:» and the
