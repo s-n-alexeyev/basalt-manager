@@ -2889,6 +2889,7 @@ class AboutDialog(Retranslatable, QDialog):
 class MonitorWindow(Retranslatable, QDialog):
     def __init__(self, url: str, service: str, t: dict[str, str], icon: QIcon, cfg: dict, parent=None):
         super().__init__(parent)
+        self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
         self._init_tr_registry()
         self.url = url
         self.cfg = cfg
@@ -11374,26 +11375,29 @@ class ServiceTrayController:
     def open_monitor(self):
         url = self.resolved_monitor_url()
         win = self.monitor_window
-        if win is not None:
-            was_visible = win.isVisible()
+        if win is not None and win.isVisible():
             if win.url != url:
                 win.set_url(url)
-            elif not was_visible and win.web_view is not None:
-                win.web_view.reload()
             win.show()
             win.raise_()
             win.activateWindow()
             return
-        self.monitor_window = MonitorWindow(
+        win = MonitorWindow(
             url=url,
             service=self.service,
             t=self.t,
             icon=self._current_tray_icon(),
             cfg=self.cfg,
         )
-        self.monitor_window.show()
-        self.monitor_window.raise_()
-        self.monitor_window.activateWindow()
+        self.monitor_window = win
+        win.destroyed.connect(lambda *_a, d=win: self._monitor_window_closed(d))
+        win.show()
+        win.raise_()
+        win.activateWindow()
+
+    def _monitor_window_closed(self, win) -> None:
+        if self.monitor_window is win:
+            self.monitor_window = None
 
     def _resolve_partial_download_meta(self, part_item: dict, owner: str, catalog: dict | None = None) -> tuple[str, str]:
         url = str(part_item.get("url") or "").strip()
