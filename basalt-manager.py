@@ -148,7 +148,7 @@ PARTIAL_SOURCES_PATH = CONFIG_DIR / "partial_sources.json"
 BENCH_HISTORY_PATH = CONFIG_DIR / "bench_history.json"
 
 APP_NAME = "basalt-manager"
-APP_VERSION = "1.3.2"
+APP_VERSION = "1.3.3"
 AUTHOR_NAME = "Sergey Alexeyev"
 AUTHOR_EMAIL = "s.n.alexeyev@gmail.com"
 REPO_OWNER = "s-n-alexeyev"
@@ -5620,11 +5620,13 @@ class ModelsManagerDialog(Retranslatable, QDialog):
             rem = p.get("remote")
             if loc is not None:
                 local_size += int(loc.get("local_size") or 0)
-            if rem is not None:
+            loc_known = loc is not None and str(loc.get("status") or "") in ("up_to_date", "update_available")
+            if rem is not None or loc_known:
                 any_remote = True
-                if rem.get("size"):
-                    remote_size += int(rem["size"])
-                    remote_known = True
+            r_size = rem.get("size") if rem is not None else (loc.get("remote_size") if loc is not None else None)
+            if r_size:
+                remote_size += int(r_size)
+                remote_known = True
             if loc is None and rem is not None:
                 needs = True
             elif loc is not None and str(loc.get("status") or "") == "update_available":
@@ -5667,7 +5669,7 @@ class ModelsManagerDialog(Retranslatable, QDialog):
             "path": local1.get("path") if local1 is not None else None,
             "meta_path": local1.get("meta_path") if local1 is not None else None,
             "etag": str((local1 or {}).get("etag") or self._computed_hashes.get(f"{base}-01.basalt", "")),
-            "remote_oid": str((remote1 or {}).get("oid") or ""),
+            "remote_oid": str((remote1 or {}).get("oid") or (local1 or {}).get("remote_oid") or ""),
             "download_url": (local1 or {}).get("download_url") or (remote1 or {}).get("download_url") or "",
             "mtime": (local1 or {}).get("mtime", ""),
             "hint": None,
