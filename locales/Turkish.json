@@ -426,6 +426,20 @@
     "How many recent log lines the log window loads when it opens.": "Günlük penceresinin açıldığında yüklediği son günlük satırı sayısı.",
     "How often the app checks for a newer engine version (Never disables all checks).": "Uygulamanın daha yeni bir motor sürümünü ne sıklıkta denetlediği (Asla tüm denetimleri kapatır).",
     "The launch command was updated to match the engine autostart setting.": "Başlatma komutu, motorun otomatik başlangıç ayarıyla uyumlu hale getirildi.",
-    "The systemd unit was updated to match the engine autostart setting.": "systemd birimi, motorun otomatik başlangıç ayarıyla uyumlu hale getirildi."
+    "The systemd unit was updated to match the engine autostart setting.": "systemd birimi, motorun otomatik başlangıç ayarıyla uyumlu hale getirildi.",
+    "{count} parts": "{count} parça",
+    "Part {current} of {total}": "Parça {current}/{total}",
+    "Download {count} parts of '{name}' ({size}) from {repo} into:\n{dir}?": "'{name}' paketinin {count} parçası ({size}), {repo} adresinden şuraya indirilsin mi:\n{dir}?",
+    "Update {count} parts of '{name}' ({size}) from {repo}?": "'{name}' paketinin {count} parçası ({size}), {repo} adresinden güncellensin mi?",
+    "Downloaded pack {name} ({count} parts) to {dir}\nConfig: {cfg}": "'{name}' paketi ({count} parça), {dir} konumuna indirildi\nYapılandırma: {cfg}",
+    "Updated pack {name} ({count} parts) from {repo}\nConfig: {cfg}": "'{name}' paketi ({count} parça), {repo} adresinden güncellendi\nYapılandırma: {cfg}",
+    "Delete local model '{name}' ({count} parts{size_note})?": "Yerel model '{name}' silinsin mi ({count} parça{size_note})?",
+    "Restart Engine": "Motor yeniden başlatma",
+    "Restart the engine to apply the configuration changes?": "Yapılandırma değişikliklerini uygulamak için motor yeniden başlatılsın mı?",
+    "Engine default": "Motor varsayılanı",
+    "Spec windows (spec)": "Spekülasyon pencereleri (spec)",
+    "Suffix draft (suffix-draft)": "Sonek taslağı (suffix-draft)",
+    "Route prior (route-prior)": "Yönlendirme önceliği (route-prior)",
+    "Route tail skip (route-tail-skip)": "Yönlendirme kuyruk atlaması (route-tail-skip)"
   }
 }

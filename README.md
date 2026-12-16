@@ -38,11 +38,18 @@ executable). No daemon, no web server of its own.
   registration into the engine's own model config. Parallel downloads, honest network-error
   handling, and automatic reconnection are built in. Nothing downloaded is silently discarded: a
   corrupt part is kept aside (`.part.sha-bad-*`), a stopped download keeps its `.part`, and previous
-  versions are pruned so they never pile up invisibly.
+  versions are pruned so they never pile up invisibly. **Multi-part packs** (`NAME-01.basalt`,
+  `NAME-02.basalt`, …) appear as a single row with the summed size; every missing or outdated part
+  downloads as one batch, and the pack is registered in the engine config only once all of its
+  parts are on disk.
 - **Model parameters by hardware & architecture.** When you add a model, launch parameters
-  (`kv`, `max-context`, `gpu`, `gpu-mode`, `vision`, `vram-reserve-mib`) are suggested from the GGUF
-  pack's architecture and the detected GPUs/VRAM. A model already loaded into the engine is shown by
-  row colour; you can load/unload it from the same window.
+  (`kv`, `max-context`, `gpu`, `gpu-mode`, `vision`, `vram-reserve-mib`, `spec`, `suffix-draft`,
+  `route-prior`, `route-tail-skip`) are suggested from the GGUF pack's architecture and the
+  detected GPUs/VRAM; a very large MoE pack (bigger than twice the machine's RAM+VRAM — the experts
+  cannot stay in memory) gets the tuned set for that regime: small context, minimal VRAM reserve,
+  drafter windows off and lossy routing flags where the engine accepts them. Every field stays
+  editable. A model already loaded into the engine is shown by row colour; you can load/unload it
+  from the same window.
 - **Engine version.** Pick any release from the repository («Engine (0.7.2)…» shows the installed
   version): install, reinstall, or downgrade to an older release (architecture-matched archive). The
   install directory is replaced (keeping `config`), the service is restarted. Downgrading turns off
@@ -104,8 +111,10 @@ date, clickable path, detected hardware, and recommendations derived from the pa
 **Bottom buttons.** *Load / Unload from Engine* is one transformer button — the engine swaps models;
 a model missing from the config is offered to be added with hardware-suggested parameters first.
 *Edit Config* opens the engine JSON config (live validation, a launch-keys panel with hover
-translations). *Compute SHA-256* verifies a file in the background (with a cancel button).
-*Benchmark* runs the engine's bench utilities with presets, history and a live log.
+translations). *Compute SHA-256* verifies a file in the background (with a cancel button); for a
+multi-part pack the parts are verified one after another. *Benchmark* runs the engine's bench
+utilities with presets, history and a live log. The engine reads its config only at start, so after
+saving the config or registering a new model the app offers to restart it (only while it runs).
 
 Typical flow: **download** (resumable, parallel, SHA-verified, then registered in the engine config
 with parameters suggested for your GPUs) → **update** when a newer quantization appears (the previous

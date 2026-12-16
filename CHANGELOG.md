@@ -6,6 +6,34 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [1.3.2] — 2026-12-16
+
+### Added
+- **Message windows now stay above every other window.** All question/warning/info/error dialogs
+  are shown application-modal, raised and kept on top before they run — on Wayland a message box
+  could previously end up behind the application's own windows and look like a freeze.
+- **Multi-part model packs are one list row.** A pack (`NAME-01.basalt`, `NAME-02.basalt`, …) shows
+  as a single row with the summed size and a «(N parts)» badge. One confirmation starts every
+  missing or outdated part as a parallel batch with a single disk-space check for the total;
+  deleting the row removes all parts, their metadata and unfinished `.part` files together; SHA-256
+  verification walks the parts one after another. The pack is registered in the engine config
+  (through part 1) only once every part is on disk — earlier parts finish silently. The app now
+  reads the BASALTMF v3 header (part index, part count, pack id, per-section part).
+- **Heavy MoE packs get a tuned parameter set.** When a MoE pack is bigger than twice the machine's
+  RAM+VRAM (the experts cannot stay in memory and spill to disk), the suggested launch parameters
+  switch to the working regime for such models: `max-context` 65536, minimal VRAM reserve (100 MiB),
+  `spec` 0, and — for the architectures the engine accepts them — `route-prior`/`route-tail-skip`
+  true. The launch-parameters form gained four editable fields for these (`spec`, `suffix-draft`,
+  `route-prior`, `route-tail-skip`), each with an «Engine default» first item.
+- **The app offers to restart the engine after a config change.** The engine reads its config only
+  at start, so after saving the config editor or registering a freshly downloaded model, a running
+  engine is asked once whether to restart it (yes → stop + start). Parallel transfers never stack
+  these questions.
+
+### Changed
+- The launch-parameters form's VRAM-reserve spin accepts values down to 64 MiB (the heavy-MoE set
+  uses 100 MiB).
+
 ## [1.3.1] — 2026-12-12
 
 ### Added

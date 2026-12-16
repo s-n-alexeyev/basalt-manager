@@ -426,6 +426,20 @@
     "How many recent log lines the log window loads when it opens.": "Колькі апошніх радкоў журнала загружае акно журнала пры адкрыцці.",
     "How often the app checks for a newer engine version (Never disables all checks).": "Як часта праграма правярае больш новую версію рухавіка («Ніколі» адключае ўсе праверкі).",
     "The launch command was updated to match the engine autostart setting.": "Каманда запуску абноўлена ў адпаведнасці з наладай аўтазапуску рухавіка.",
-    "The systemd unit was updated to match the engine autostart setting.": "Юніт systemd абноўлены ў адпаведнасці з наладай аўтазапуску рухавіка."
+    "The systemd unit was updated to match the engine autostart setting.": "Юніт systemd абноўлены ў адпаведнасці з наладай аўтазапуску рухавіка.",
+    "{count} parts": "{count} частак",
+    "Part {current} of {total}": "Частка {current} з {total}",
+    "Download {count} parts of '{name}' ({size}) from {repo} into:\n{dir}?": "Спампаваць {count} частак «{name}» ({size}) з {repo} у:\n{dir}?",
+    "Update {count} parts of '{name}' ({size}) from {repo}?": "Абнавіць {count} частак «{name}» ({size}) з {repo}?",
+    "Downloaded pack {name} ({count} parts) to {dir}\nConfig: {cfg}": "Пак «{name}» ({count} частак) спампаваны ў {dir}\nКанфіг: {cfg}",
+    "Updated pack {name} ({count} parts) from {repo}\nConfig: {cfg}": "Пак «{name}» ({count} частак) абноўлены з {repo}\nКанфіг: {cfg}",
+    "Delete local model '{name}' ({count} parts{size_note})?": "Выдаліць лакальную мадэль «{name}» ({count} частак{size_note})?",
+    "Restart Engine": "Перазапуск рухавіка",
+    "Restart the engine to apply the configuration changes?": "Перазапусціць рухавік, каб ужыць змены канфігурацыі?",
+    "Engine default": "Тыпава (рухавік)",
+    "Spec windows (spec)": "Вокны спекуляцыі (spec)",
+    "Suffix draft (suffix-draft)": "Драфт па суфіксе (suffix-draft)",
+    "Route prior (route-prior)": "Прыярытэт маршрутызацыі (route-prior)",
+    "Route tail skip (route-tail-skip)": "Прапуск хваста маршрутызацыі (route-tail-skip)"
   }
 }

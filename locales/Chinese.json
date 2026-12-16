@@ -426,6 +426,20 @@
     "How many recent log lines the log window loads when it opens.": "日志窗口打开时加载的最近日志行数。",
     "How often the app checks for a newer engine version (Never disables all checks).": "应用检查更新引擎版本的频率（「从不」会禁用所有检查）。",
     "The launch command was updated to match the engine autostart setting.": "启动命令已更新，以匹配引擎自动启动设置。",
-    "The systemd unit was updated to match the engine autostart setting.": "systemd 单元已更新，以匹配引擎自动启动设置。"
+    "The systemd unit was updated to match the engine autostart setting.": "systemd 单元已更新，以匹配引擎自动启动设置。",
+    "{count} parts": "{count} 个分片",
+    "Part {current} of {total}": "第 {current} 部分，共 {total} 部分",
+    "Download {count} parts of '{name}' ({size}) from {repo} into:\n{dir}?": "从 {repo} 下载「{name}」的 {count} 个分片（{size}）到：\n{dir}？",
+    "Update {count} parts of '{name}' ({size}) from {repo}?": "从 {repo} 更新「{name}」的 {count} 个分片（{size}）？",
+    "Downloaded pack {name} ({count} parts) to {dir}\nConfig: {cfg}": "已下载包「{name}」（{count} 个分片）到 {dir}\n配置：{cfg}",
+    "Updated pack {name} ({count} parts) from {repo}\nConfig: {cfg}": "已从 {repo} 更新包「{name}」（{count} 个分片）\n配置：{cfg}",
+    "Delete local model '{name}' ({count} parts{size_note})?": "删除本地模型「{name}」（{count} 个分片{size_note}）？",
+    "Restart Engine": "重启引擎",
+    "Restart the engine to apply the configuration changes?": "重启引擎以应用配置更改？",
+    "Engine default": "引擎默认",
+    "Spec windows (spec)": "投机窗口（spec）",
+    "Suffix draft (suffix-draft)": "后缀草稿（suffix-draft）",
+    "Route prior (route-prior)": "路由优先级（route-prior）",
+    "Route tail skip (route-tail-skip)": "路由尾部跳过（route-tail-skip）"
   }
 }

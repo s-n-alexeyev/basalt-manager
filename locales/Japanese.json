@@ -426,6 +426,20 @@
     "How many recent log lines the log window loads when it opens.": "ログウィンドウが開くときに読み込む最近のログ行数。",
     "How often the app checks for a newer engine version (Never disables all checks).": "アプリがエンジンの新しいバージョンを確認する頻度（「行わない」はすべてのチェックを無効化）。",
     "The launch command was updated to match the engine autostart setting.": "起動コマンドをエンジンの自動起動設定に合わせて更新しました。",
-    "The systemd unit was updated to match the engine autostart setting.": "systemd ユニットをエンジンの自動起動設定に合わせて更新しました。"
+    "The systemd unit was updated to match the engine autostart setting.": "systemd ユニットをエンジンの自動起動設定に合わせて更新しました。",
+    "{count} parts": "全{count}パート",
+    "Part {current} of {total}": "{total}中{current}パート",
+    "Download {count} parts of '{name}' ({size}) from {repo} into:\n{dir}?": "「{name}」の {count} 個のパート ({size}) を {repo} から次の場所にダウンロードしますか？\n{dir}",
+    "Update {count} parts of '{name}' ({size}) from {repo}?": "「{name}」の {count} 個のパート ({size}) を {repo} から更新しますか？",
+    "Downloaded pack {name} ({count} parts) to {dir}\nConfig: {cfg}": "パック「{name}」({count} パート)を {dir} にダウンロードしました\n設定: {cfg}",
+    "Updated pack {name} ({count} parts) from {repo}\nConfig: {cfg}": "パック「{name}」({count} パート)を {repo} から更新しました\n設定: {cfg}",
+    "Delete local model '{name}' ({count} parts{size_note})?": "ローカルモデル「{name}」を削除しますか（{count} パート{size_note}）？",
+    "Restart Engine": "エンジンの再起動",
+    "Restart the engine to apply the configuration changes?": "設定の変更を適用するためにエンジンを再起動しますか？",
+    "Engine default": "エンジンのデフォルト",
+    "Spec windows (spec)": "投机窗口 (spec)",
+    "Suffix draft (suffix-draft)": "サフィックスドラフト (suffix-draft)",
+    "Route prior (route-prior)": "ルーティング優先 (route-prior)",
+    "Route tail skip (route-tail-skip)": "ルーティングテールスキップ (route-tail-skip)"
   }
 }

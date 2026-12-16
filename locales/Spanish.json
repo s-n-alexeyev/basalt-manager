@@ -426,6 +426,20 @@
     "How many recent log lines the log window loads when it opens.": "Cuántas líneas recientes del registro carga la ventana de registro al abrirse.",
     "How often the app checks for a newer engine version (Never disables all checks).": "Cada cuánto la app busca una versión más nueva del motor (Nunca desactiva todas las comprobaciones).",
     "The launch command was updated to match the engine autostart setting.": "El comando de inicio se actualizó para coincidir con la opción de inicio automático del motor.",
-    "The systemd unit was updated to match the engine autostart setting.": "La unidad de systemd se actualizó para coincidir con la opción de inicio automático del motor."
+    "The systemd unit was updated to match the engine autostart setting.": "La unidad de systemd se actualizó para coincidir con la opción de inicio automático del motor.",
+    "{count} parts": "{count} partes",
+    "Part {current} of {total}": "Parte {current} de {total}",
+    "Download {count} parts of '{name}' ({size}) from {repo} into:\n{dir}?": "Descargar {count} partes de «{name}» ({size}) desde {repo} en:\n{dir}?",
+    "Update {count} parts of '{name}' ({size}) from {repo}?": "¿Actualizar {count} partes de «{name}» ({size}) desde {repo}?",
+    "Downloaded pack {name} ({count} parts) to {dir}\nConfig: {cfg}": "Paquete «{name}» ({count} partes) descargado en {dir}\nConfiguración: {cfg}",
+    "Updated pack {name} ({count} parts) from {repo}\nConfig: {cfg}": "Paquete «{name}» ({count} partes) actualizado desde {repo}\nConfiguración: {cfg}",
+    "Delete local model '{name}' ({count} parts{size_note})?": "¿Eliminar el modelo local «{name}» ({count} partes{size_note})?",
+    "Restart Engine": "Reinicio del motor",
+    "Restart the engine to apply the configuration changes?": "¿Reiniciar el motor para aplicar los cambios de configuración?",
+    "Engine default": "Predeterminado del motor",
+    "Spec windows (spec)": "Ventanas de especulación (spec)",
+    "Suffix draft (suffix-draft)": "Borrador de sufijo (suffix-draft)",
+    "Route prior (route-prior)": "Prioridad de enrutamiento (route-prior)",
+    "Route tail skip (route-tail-skip)": "Salto de cola de enrutamiento (route-tail-skip)"
   }
 }

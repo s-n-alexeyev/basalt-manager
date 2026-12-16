@@ -426,6 +426,20 @@
     "How many recent log lines the log window loads when it opens.": "Ile ostatnich wierszy dziennika wczytuje okno dziennika przy otwarciu.",
     "How often the app checks for a newer engine version (Never disables all checks).": "Jak często aplikacja sprawdza nowszą wersję silnika (Nigdy wyłącza wszystkie sprawdzenia).",
     "The launch command was updated to match the engine autostart setting.": "Polecenie uruchomienia zaktualizowano zgodnie z ustawieniem autostartu silnika.",
-    "The systemd unit was updated to match the engine autostart setting.": "Unit systemd zaktualizowano zgodnie z ustawieniem autostartu silnika."
+    "The systemd unit was updated to match the engine autostart setting.": "Unit systemd zaktualizowano zgodnie z ustawieniem autostartu silnika.",
+    "{count} parts": "{count} części",
+    "Part {current} of {total}": "Część {current} z {total}",
+    "Download {count} parts of '{name}' ({size}) from {repo} into:\n{dir}?": "Pobrać {count} części „{name}” ({size}) z {repo} do:\n{dir}?",
+    "Update {count} parts of '{name}' ({size}) from {repo}?": "Zaktualizować {count} części „{name}” ({size}) z {repo}?",
+    "Downloaded pack {name} ({count} parts) to {dir}\nConfig: {cfg}": "Pakiet „{name}” ({count} części) pobrano do {dir}\nKonfiguracja: {cfg}",
+    "Updated pack {name} ({count} parts) from {repo}\nConfig: {cfg}": "Pakiet „{name}” ({count} części) zaktualizowano z {repo}\nKonfiguracja: {cfg}",
+    "Delete local model '{name}' ({count} parts{size_note})?": "Usunąć lokalny model „{name}” ({count} części{size_note})?",
+    "Restart Engine": "Restart silnika",
+    "Restart the engine to apply the configuration changes?": "Zrestartować silnik, aby zastosować zmiany konfiguracji?",
+    "Engine default": "Domyślne silnika",
+    "Spec windows (spec)": "Okna spekulacji (spec)",
+    "Suffix draft (suffix-draft)": "Draft sufiksu (suffix-draft)",
+    "Route prior (route-prior)": "Priorytet routingu (route-prior)",
+    "Route tail skip (route-tail-skip)": "Pomijanie ogona routingu (route-tail-skip)"
   }
 }

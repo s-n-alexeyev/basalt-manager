@@ -148,7 +148,7 @@ PARTIAL_SOURCES_PATH = CONFIG_DIR / "partial_sources.json"
 BENCH_HISTORY_PATH = CONFIG_DIR / "bench_history.json"
 
 APP_NAME = "basalt-manager"
-APP_VERSION = "1.3.1"
+APP_VERSION = "1.3.2"
 AUTHOR_NAME = "Sergey Alexeyev"
 AUTHOR_EMAIL = "s.n.alexeyev@gmail.com"
 REPO_OWNER = "s-n-alexeyev"
@@ -452,9 +452,10 @@ BASALTMF_META_MAX_BYTES = 24 * 1024 * 1024
 
 def inspect_basalt_header(path: Path) -> dict:
     """
-        The `.basalt` header (BASALTMF v2): 64 KiB — magic, version, section count, total file size,
-        then the section tables of 128 bytes each (name 64, offset 8, size 8, SHA-256 32, reserved 16).
-        A file not in the format yields an empty dict."""
+        The `.basalt` header (BASALTMF v2/v3): 64 KiB — magic, version, section count, total file size,
+        the part index, the count of the parts after this one and the pack id, then the section tables of
+        128 bytes each (name 64, offset 8, size 8, SHA-256 32, the part holding the section 1, reserved 15).
+        A section offset is inside the file of its part. A file not in the format yields an empty dict."""
     info: dict[str, object] = {}
     try:
         with open(path, "rb") as f:
@@ -475,17 +476,34 @@ def inspect_basalt_header(path: Path) -> dict:
             continue
         offset, size = struct.unpack_from("<QQ", raw_head, base + 64)
         sha = raw_head[base + 80:base + 112].hex()
-        sections.append({"name": name, "offset": offset, "size": size, "sha256": sha})
+        sec_part = raw_head[base + 112] if version >= 3 else 0
+        sections.append({"name": name, "offset": offset, "size": size, "sha256": sha, "part": sec_part})
     info["version"] = version
     info["total_size"] = total_size
     info["sections"] = sections
+    if version >= 3:
+        info["part"] = raw_head[24]
+        info["extra_parts"] = raw_head[25]
+        info["pack_id"] = raw_head[32:64].hex()
     return info
+
+
+def _pack_sibling_path(path: Path, part_index: int) -> Path | None:
+    """The file of a multi-part pack part by its 0-based index (engine convention: NAME-01.basalt, NAME-02.basalt, ...).
+        None — the file carries no part suffix and another part is needed."""
+    if part_index <= 0:
+        return path
+    match = MODEL_PART_FILE_RE.match(path.name)
+    if match is None:
+        return None
+    return path.with_name(f"{match.group('base')}-{part_index + 1:02d}.basalt")
 
 
 def read_basalt_pack_meta(path: Path) -> dict:
     """
         The pack's `meta` section — JSON with gguf_kv (architecture, context, heads, sampling), name, license.
-        Heavy (tens of MB), so only for background threads. Not BASALTMF / no section -> {}."""
+        Heavy (tens of MB), so only for background threads. A part pack keeps its sections spread over the part
+        files — the meta section is read from the file of its part. Not BASALTMF / no section -> {}."""
     header = inspect_basalt_header(path)
     sections = header.get("sections") or []
     if not sections:
@@ -493,8 +511,11 @@ def read_basalt_pack_meta(path: Path) -> dict:
     meta_sec = next((sec for sec in sections if sec["name"] == "meta"), None)
     if meta_sec is None:
         return {}
+    source = _pack_sibling_path(path, int(meta_sec.get("part") or 0))
+    if source is None or not source.is_file():
+        return {}
     try:
-        with open(path, "rb") as f:
+        with open(source, "rb") as f:
             f.seek(meta_sec["offset"])
             blob = f.read(min(int(meta_sec["size"]), BASALTMF_META_MAX_BYTES))
     except OSError:
@@ -634,6 +655,7 @@ ARCH_PEER: dict[str, bool] = {
     "qwen4exp": True, "qwen35": True, "qwen35moe": True, "deepseek41": True, "hy4flash": True,
     "inkling2": True, "ernie55": True, "glm5next": True, "gemma4": False,
 }
+ROUTE_FLAG_ARCHS = frozenset({"qwen4exp", "deepseek41", "hy4flash", "ernie55"})
 CTX_STEPS = [4096, 8192, 16384, 32768, 65536, 131072, 262144, 1048576]
 
 _HARDWARE_CACHE: dict = {}
@@ -668,14 +690,19 @@ def _hardware_profile(hardware: dict) -> dict:
     }
 
 
-def suggest_model_entry(arch: str, summary: dict, hardware: dict) -> dict:
+def suggest_model_entry(arch: str, summary: dict, hardware: dict, pack_size: int = 0) -> dict:
     """Initial model-entry fields for THIS machine and the pack's architecture.
         
         Only what the engine will accept for this arch (kv values from ARCH_KV: a wrong kv aborts
         the start) and what depends on the machine (little VRAM -> smaller kv/context and a bigger
         reserve; two Blackwell cards -> gpu 0,1 + peer). No 'will it fit' predictions: the engine
         refuses to take too much itself and lays out the expert tiers itself. Unknown arch ->
-        only guaranteed-valid fields (the pack's context), no kv / card modes."""
+        only guaranteed-valid fields (the pack's context), no kv / card modes.
+        
+        A heavy MoE pack (its size over twice the machine's RAM+VRAM — the experts cannot stay in
+        memory and spill to disk) gets the tuned set for that regime: a small context, a minimal
+        VRAM reserve, the drafter windows off and, for the archs the engine accepts them, the
+        lossy routing flags that favour the experts held in memory."""
     arch = str(arch or "")
     profile = _hardware_profile(hardware or {})
     entry: dict = {}
@@ -697,6 +724,15 @@ def suggest_model_entry(arch: str, summary: dict, hardware: dict) -> dict:
             entry["gpu-mode"] = "peer"
         else:
             entry["gpu"] = "0"
+    mem_total = profile["ram_total"] + profile["main_vram"]
+    heavy_moe = bool(spec) and int(summary.get("experts") or 0) > 0 and mem_total > 0 and pack_size > 2 * mem_total
+    if heavy_moe:
+        entry["max-context"] = 65536
+        entry["vram-reserve-mib"] = 100
+        entry["spec"] = 0
+        if arch in ROUTE_FLAG_ARCHS:
+            entry["route-prior"] = True
+            entry["route-tail-skip"] = True
     return entry
 
 
@@ -1017,9 +1053,85 @@ def _model_file_stem(path: Path) -> str:
     return stem
 
 
+MODEL_PART_FILE_RE = re.compile(r"^(?P<base>.+)-(?P<num>\d{2})\.basalt$")
+
+
+def _model_pack_base(name: str) -> str:
+    """Base name of a multi-part pack file (DeepSeek-X-01.basalt -> DeepSeek-X); '' when the name carries no -NN part suffix."""
+    match = MODEL_PART_FILE_RE.match(str(name or ""))
+    return match.group("base") if match else ""
+
+
+def _model_pack_part_num(name: str) -> int:
+    match = MODEL_PART_FILE_RE.match(str(name or ""))
+    return int(match.group("num")) if match else 0
+
+
+def _pack_part1_path(path: Path) -> Path:
+    """Part 1 of the pack the file belongs to (the engine reads a pack through part 1; a plain file stays itself)."""
+    if _model_pack_part_num(path.name) == 1:
+        return path
+    base = _model_pack_base(path.name)
+    if not base:
+        return path
+    return path.with_name(f"{base}-01.basalt")
+
+
+def _pack_complete_on_disk(path: Path) -> bool:
+    """Every part of the pack the file belongs to is on disk (part 1's header carries the part count,
+        the engine convention: NAME-01.basalt, NAME-02.basalt, ...). A plain single file — always True."""
+    header = inspect_basalt_header(path)
+    if not header:
+        return True
+    if int(header.get("part") or 0) == 0 and int(header.get("extra_parts") or 0) == 0:
+        return True
+    part1 = _pack_part1_path(path)
+    if not part1.is_file():
+        return False
+    head1 = inspect_basalt_header(part1)
+    if not head1:
+        return False
+    extra = int(head1.get("extra_parts") or 0)
+    for k in range(2, extra + 2):
+        sibling = _pack_sibling_path(part1, k - 1)
+        if sibling is None or not sibling.is_file():
+            return False
+    return True
+
+
+def _pack_total_size(path: Path) -> int:
+    """Size of the whole pack the file belongs to (all part files on disk); a plain file — its own size."""
+    try:
+        if _model_pack_part_num(path.name) == 0:
+            return path.stat().st_size
+        base = _model_pack_base(path.name)
+        total = 0
+        num = 1
+        while num <= 99:
+            candidate = path.with_name(f"{base}-{num:02d}.basalt")
+            if not candidate.is_file():
+                break
+            try:
+                total += candidate.stat().st_size
+            except OSError:
+                break
+            num += 1
+        return total or path.stat().st_size
+    except OSError:
+        try:
+            return path.stat().st_size
+        except OSError:
+            return 0
+
+
 def suggest_model_alias(model_path: Path, existing_aliases: list[str]) -> str:
-    """Build the alias in the style already used in the engine config: Qwen3.8-FN-UD-IQ3_XXS.basalt -> Qwen3.8-iq3."""
-    tokens = [tok for tok in re.split(r"[- ]+", _model_file_stem(model_path)) if tok]
+    """Build the alias in the style already used in the engine config: Qwen3.8-FN-UD-IQ3_XXS.basalt -> Qwen3.8-iq3.
+        A multi-part pack part drops its -NN suffix (DeepSeek-X-01.basalt -> DeepSeek-X)."""
+    stem = _model_file_stem(model_path)
+    base = _model_pack_base(model_path.name)
+    if base:
+        stem = base
+    tokens = [tok for tok in re.split(r"[- ]+", stem) if tok]
 
     quant = ""
     quant_idx = -1
@@ -1060,6 +1172,7 @@ def _model_entry_defaults(
     arch: str | None = None,
     summary: dict | None = None,
     hardware: dict | None = None,
+    pack_size: int = 0,
 ) -> dict:
     """Fields for a new model entry.
         
@@ -1068,7 +1181,7 @@ def _model_entry_defaults(
         could get `kv: int8` copied from Qwen, which the engine rejects. Otherwise (old path) — the fields
         are copied from a similar already-tuned model (max-context, vision, gpu, kv...)."""
     if arch is not None and hardware is not None:
-        return suggest_model_entry(arch, summary or {}, hardware)
+        return suggest_model_entry(arch, summary or {}, hardware, pack_size=pack_size)
     named = [entry for entry in entries if isinstance(entry, dict)]
     if not named:
         return {}
@@ -3324,6 +3437,15 @@ _CONFIG_KEY_HELP: dict[str, str] = {
     "prompt-cache": "Number of prompt prefixes kept in cache.",
     "resident-experts": "Keep MoE expert weights resident in memory instead of streaming them from disk.",
     "resident-budget-gib": "RAM budget for resident MoE experts, in GiB.",
+    "spec": "Size of the speculative-decoding verification window in tokens; 0 or 1 turns speculation off. "
+            "Engine default depends on the model's drafter (8 for MTP, 6 for DSpark).",
+    "suffix-draft": "Prompt-lookup drafting: fill a window from an earlier repeat of at least N tokens; "
+                    "0 leaves only the drafter. Engine default: 3.",
+    "route-prior": "MoE routing prior: adds a bonus (LAMBDA) to the router scores of the experts held in "
+                   "memory, so fewer experts are read from disk. true uses the model's default bonus. "
+                   "Changes the output.",
+    "route-tail-skip": "Skips the experts that no GPU holds when they rank low (R or worse) in every window "
+                       "entry. true uses the default rank. Changes the output.",
     "port": "Server port the engine listens on.",
 }
 
@@ -4065,7 +4187,8 @@ class EngineConfigDialog(Retranslatable, QDialog):
         return [
             f
             for f in sorted(self.models_dir.glob("*.basalt"))
-            if os.path.realpath(str(f)) not in listed and f.name not in listed
+            if _model_pack_part_num(f.name) <= 1
+            and os.path.realpath(str(f)) not in listed and f.name not in listed
         ]
 
     def _validate_json(self):
@@ -4166,7 +4289,9 @@ class EngineConfigDialog(Retranslatable, QDialog):
                     arch = str(summary.get("arch") or "")
                 except Exception:
                     summary = {}
-            for key, value in _model_entry_defaults(entries, alias, arch=arch, summary=summary, hardware=hw).items():
+            for key, value in _model_entry_defaults(
+                entries, alias, arch=arch, summary=summary, hardware=hw, pack_size=_pack_total_size(f)
+            ).items():
                 entry[key] = value
             models_list.append(entry)
             entries.append(entry)
@@ -4237,7 +4362,7 @@ class ModelParamsForm(Retranslatable, QDialog):
         self._reg_title(self, "Launch parameters — {name}", name=name)
         if icon is not None:
             self.setWindowIcon(icon)
-        self.resize(480, 340)
+        self.resize(480, 480)
 
         grid = QGridLayout(self)
         grid.setColumnStretch(1, 1)
@@ -4298,7 +4423,7 @@ class ModelParamsForm(Retranslatable, QDialog):
         row += 1
 
         self.reserve_spin = QSpinBox(self)
-        self.reserve_spin.setRange(128, 16384)
+        self.reserve_spin.setRange(64, 16384)
         self.reserve_spin.setSingleStep(128)
         self.reserve_spin.setValue(500)
         _compact_spin(self.reserve_spin)
@@ -4309,6 +4434,41 @@ class ModelParamsForm(Retranslatable, QDialog):
         grid.addWidget(self.reserve_spin, row, 1)
         row += 1
 
+        def _flag_combo(items: list) -> QComboBox:
+            combo = QComboBox(self)
+            combo.addItem(tr("Engine default"), None)
+            for value in items:
+                combo.addItem("true" if value is True else str(value), value)
+            return combo
+
+        self.spec_combo = _flag_combo(list(range(0, 9)))
+        spec_lbl = QLabel(tr("Spec windows (spec)"), self)
+        self._reg_text(spec_lbl, "Spec windows (spec)")
+        grid.addWidget(spec_lbl, row, 0)
+        grid.addWidget(self.spec_combo, row, 1)
+        row += 1
+
+        self.suffix_combo = _flag_combo(list(range(0, 9)))
+        suffix_lbl = QLabel(tr("Suffix draft (suffix-draft)"), self)
+        self._reg_text(suffix_lbl, "Suffix draft (suffix-draft)")
+        grid.addWidget(suffix_lbl, row, 0)
+        grid.addWidget(self.suffix_combo, row, 1)
+        row += 1
+
+        self.prior_combo = _flag_combo([True, 0.5, 1, 2])
+        prior_lbl = QLabel(tr("Route prior (route-prior)"), self)
+        self._reg_text(prior_lbl, "Route prior (route-prior)")
+        grid.addWidget(prior_lbl, row, 0)
+        grid.addWidget(self.prior_combo, row, 1)
+        row += 1
+
+        self.tail_combo = _flag_combo([True, 1, 2, 3])
+        tail_lbl = QLabel(tr("Route tail skip (route-tail-skip)"), self)
+        self._reg_text(tail_lbl, "Route tail skip (route-tail-skip)")
+        grid.addWidget(tail_lbl, row, 0)
+        grid.addWidget(self.tail_combo, row, 1)
+        row += 1
+
         self._hint_keys: list[str] = []
         if profile["low_vram"]:
             self._hint_keys.append("Low-VRAM card: a smaller KV cache and context were chosen.")
@@ -4316,6 +4476,10 @@ class ModelParamsForm(Retranslatable, QDialog):
             self._hint_keys.append("Unknown architecture: only safe fields are set — the engine applies its defaults.")
             self.mode_combo.setEnabled(False)
             self.vision_combo.setEnabled(False)
+            self.spec_combo.setEnabled(False)
+            self.suffix_combo.setEnabled(False)
+            self.prior_combo.setEnabled(False)
+            self.tail_combo.setEnabled(False)
         self._hint_lbl: QLabel | None = None
         if self._hint_keys:
             self._hint_lbl = QLabel("", self)
@@ -4345,12 +4509,25 @@ class ModelParamsForm(Retranslatable, QDialog):
 
     def retranslate(self):
         self._apply_tr_registry()
+        for combo in (self.spec_combo, self.suffix_combo, self.prior_combo, self.tail_combo):
+            combo.setItemText(0, tr("Engine default"))
         self._render_hints()
 
     def _select(self, combo, value):
         idx = combo.findText(str(value))
         if idx >= 0:
             combo.setCurrentIndex(idx)
+
+    def _select_data(self, combo, value):
+        for idx in range(combo.count()):
+            data = combo.itemData(idx)
+            if isinstance(value, bool):
+                if data is value:
+                    combo.setCurrentIndex(idx)
+                    return
+            elif data == value and not isinstance(data, bool):
+                combo.setCurrentIndex(idx)
+                return
 
     def _preselect(self, initial):
         if initial.get("kv"):
@@ -4372,6 +4549,14 @@ class ModelParamsForm(Retranslatable, QDialog):
         if initial.get("vram-reserve-mib"):
             self.reserve_spin.setValue(int(initial["vram-reserve-mib"]))
             self._reserve_touched = True
+        if initial.get("spec") is not None:
+            self._select_data(self.spec_combo, int(initial["spec"]))
+        if initial.get("suffix-draft") is not None:
+            self._select_data(self.suffix_combo, int(initial["suffix-draft"]))
+        if initial.get("route-prior") is not None:
+            self._select_data(self.prior_combo, initial["route-prior"])
+        if initial.get("route-tail-skip") is not None:
+            self._select_data(self.tail_combo, initial["route-tail-skip"])
 
     def values(self) -> dict:
         out: dict = {}
@@ -4388,6 +4573,22 @@ class ModelParamsForm(Retranslatable, QDialog):
             out["vision"] = self.vision_combo.currentText().strip()
         if self._reserve_touched:
             out["vram-reserve-mib"] = int(self.reserve_spin.value())
+        if self.spec_combo.isEnabled():
+            spec_val = self.spec_combo.currentData()
+            if spec_val is not None:
+                out["spec"] = int(spec_val)
+        if self.suffix_combo.isEnabled():
+            suffix_val = self.suffix_combo.currentData()
+            if suffix_val is not None:
+                out["suffix-draft"] = int(suffix_val)
+        if self.prior_combo.isEnabled():
+            prior_val = self.prior_combo.currentData()
+            if prior_val is not None:
+                out["route-prior"] = prior_val if prior_val is True else float(prior_val)
+        if self.tail_combo.isEnabled():
+            tail_val = self.tail_combo.currentData()
+            if tail_val is not None:
+                out["route-tail-skip"] = tail_val if tail_val is True else int(tail_val)
         return out
 
 
@@ -4629,13 +4830,9 @@ class RowProgressDelegate(QStyledItemDelegate):
         rows = d.rows
         if index.row() >= len(rows):
             return
-        name = str(rows[index.row()].get("name") or "")
-        if name in d._dl_active:
-            pct = d._dl_active[name][0]
-        elif name in d._sha_active:
-            pct = float(d._sha_active[name].get("pct") or 0.0)
-        else:
-            pct = 0.0
+        row = rows[index.row()]
+        name = str(row.get("name") or "")
+        pct = d._row_progress_pct(row)
         if pct <= 0:
             if name in d._anim_names:
                 self._paint_sweep(painter, option, d.table, d._anim_phase)
@@ -5052,7 +5249,7 @@ class ModelsManagerDialog(Retranslatable, QDialog):
                 if payload.get("err"):
                     box.setInformativeText(str(payload.get("err")))
                 box.setStandardButtons(QMessageBox.StandardButton.Ok)
-                box.exec()
+                _exec_message_box(box)
             return
 
         self.models_dir = Path(payload["models_dir"])
@@ -5139,7 +5336,7 @@ class ModelsManagerDialog(Retranslatable, QDialog):
         resume_btn = box.addButton(tr("Resume"), QMessageBox.ButtonRole.AcceptRole)
         box.addButton(tr("Cancel"), QMessageBox.ButtonRole.RejectRole)
         box.setDefaultButton(resume_btn)
-        box.exec()
+        _exec_message_box(box)
 
         return "resume" if box.clickedButton() == resume_btn else None
 
@@ -5196,45 +5393,68 @@ class ModelsManagerDialog(Retranslatable, QDialog):
         return self._row_color(str(row.get("status") or ""))
 
     def _row_override(self, row: dict) -> tuple[str | None, str]:
-        name = str(row.get("name") or "")
-        entry = self._dl_active.get(name)
-        if entry:
-            pct, detail = entry
+        names = self._row_transfer_names(row)
+        active = [(n, self._dl_active[n]) for n in names if n in self._dl_active]
+        if active:
+            pct = sum(p for _, (p, _d) in active) / len(active)
             return "models_state_downloading", f"{pct:.2f}%"
-        sha_job = self._sha_active.get(name)
+        sha_job = self._sha_job_for_row(row)
         if sha_job:
             return "models_state_downloading", f"{float(sha_job.get("pct") or 0.0):.2f}%"
-        part_bytes = self._partials.get(name)
-        if part_bytes:
-            if row.get("installed"):
-                return "st_partial", tr("{status} · partial").format(status=self._status_label(row))
-            return "st_partial", tr("Partial")
-        bad_bytes = self._partials_bad.get(name)
-        if bad_bytes:
-            return "st_sha_bad", tr("Corrupt part: {size}").format(size=format_bytes(bad_bytes, self.t))
+        for n in names:
+            part_bytes = self._partials.get(n)
+            if part_bytes:
+                if row.get("installed"):
+                    return "st_partial", tr("{status} · partial").format(status=self._status_label(row))
+                return "st_partial", tr("Partial")
+        for n in names:
+            bad_bytes = self._partials_bad.get(n)
+            if bad_bytes:
+                return "st_sha_bad", tr("Corrupt part: {size}").format(size=format_bytes(bad_bytes, self.t))
         return None, ""
 
     def _override_tooltip(self, key: str | None, row: dict) -> str:
-        name = str(row.get("name") or "")
+        names = self._row_transfer_names(row)
         if key == "models_state_downloading":
-            sha_job = self._sha_active.get(name)
+            sha_job = self._sha_job_for_row(row)
             if sha_job is not None:
-                return "{done} / {total} ({pct:.2f}%)".format(
+                text = "{done} / {total} ({pct:.2f}%)".format(
                     done=format_bytes(int(sha_job.get("done") or 0), self.t),
                     total=format_bytes(int(sha_job.get("total") or 0), self.t),
                     pct=float(sha_job.get("pct") or 0.0),
                 )
-            entry = self._dl_active.get(name)
-            return str(entry[1]) if entry and entry[1] else ""
+                targets = sha_job.get("targets") or []
+                if len(targets) > 1:
+                    text = tr("Part {current} of {total}").format(
+                        current=int(sha_job.get("idx") or 0) + 1, total=len(targets)
+                    ) + f" — {text}"
+                return text
+            entries = [(n, self._dl_active[n]) for n in names if n in self._dl_active]
+            if len(entries) == 1:
+                return str(entries[0][1][1]) if entries[0][1][1] else ""
+            lines = []
+            for n, (pct, detail) in entries:
+                line = f"{n} — {pct:.2f}%"
+                if detail:
+                    line += f" {detail}"
+                lines.append(line)
+            return "\n".join(lines)
         if key == "st_partial" and self.models_dir is not None:
-            path = str(self._partial_paths.get(name) or (self.models_dir / f".{name}.part"))
-            part_bytes = self._partials.get(name)
-            return f"{path} ({format_bytes(part_bytes, self.t)})" if part_bytes else path
+            for n in names:
+                part_bytes = self._partials.get(n)
+                if part_bytes:
+                    path = str(self._partial_paths.get(n) or (self.models_dir / f".{n}.part"))
+                    return f"{path} ({format_bytes(part_bytes, self.t)})"
+            path = str(self._partial_paths.get(names[0] if names else "") or (self.models_dir / f".{names[0] if names else ''}.part"))
+            return path
         if key == "st_sha_bad":
-            path = self._partial_paths.get(name)
-            if path is None and self.models_dir is not None:
-                path = self.models_dir / f".{name}.part"
-            return tr("SHA-256 mismatch — the app renamed the downloaded part, it cannot be resumed: {path}").format(path=str(path))
+            for n in names:
+                path = self._partial_paths.get(n)
+                if path is not None:
+                    return tr("SHA-256 mismatch — the app renamed the downloaded part, it cannot be resumed: {path}").format(path=str(path))
+            if self.models_dir is not None:
+                path = self.models_dir / f".{names[0] if names else ''}.part"
+                return tr("SHA-256 mismatch — the app renamed the downloaded part, it cannot be resumed: {path}").format(path=str(path))
         return ""
 
     def _refresh_row_status(self, idx: int, row: dict):
@@ -5334,12 +5554,147 @@ class ModelsManagerDialog(Retranslatable, QDialog):
         self._partials_bad = {str(p["name"]): int(p.get("size") or 0) for p in bad}
         self._partial_paths = {str(p["name"]): Path(p["part_path"]) for p in good + bad}
 
+    def _row_transfer_names(self, row: dict) -> list[str]:
+        """Names the row's transfers and partials are keyed by: the part file names for a pack,
+            the row name otherwise."""
+        if row.get("pack"):
+            return [str(p.get("name") or "") for p in (row.get("parts") or {}).values() if p.get("name")]
+        return [str(row.get("name") or "")]
+
+    def _row_config_name(self, row: dict) -> str:
+        """The name the engine config knows this row by: the part 1 file name for a pack, the row name otherwise."""
+        if row.get("pack"):
+            return str(row.get("part1_name") or row.get("name") or "")
+        return str(row.get("name") or "")
+
+    def _row_progress_pct(self, row: dict) -> float:
+        names = self._row_transfer_names(row)
+        dl = [self._dl_active[n][0] for n in names if n in self._dl_active]
+        if dl:
+            return sum(dl) / len(dl)
+        for n in names:
+            if n in self._sha_active:
+                return float(self._sha_active[n].get("pct") or 0.0)
+        return 0.0
+
+    def _pack_bases(self) -> dict[str, dict]:
+        """Bases of the multi-part packs: names carrying a -NN part suffix with at least two files
+            between the local files and the HF catalog."""
+        bases: dict[str, dict] = {}
+        for item in self._local_raw:
+            base = _model_pack_base(str(item.get("name") or ""))
+            if base:
+                bases.setdefault(base, {"local": [], "remote": []})["local"].append(item)
+        for r in self._remote_raw:
+            base = _model_pack_base(str(r.get("name") or ""))
+            if base:
+                bases.setdefault(base, {"local": [], "remote": []})["remote"].append(r)
+        return {b: v for b, v in bases.items() if len(v["local"]) + len(v["remote"]) >= 2}
+
+    def _pack_row(self, base: str, members: dict) -> dict | None:
+        """One row for a multi-part pack: summed sizes, aggregated status, part 1 as the engine-facing file.
+            None — fewer than two distinct parts (a lone -NN-named file stays a plain row)."""
+        parts: dict[int, dict] = {}
+        for item in members["local"]:
+            num = _model_pack_part_num(str(item.get("name") or ""))
+            parts.setdefault(num, {})["local"] = item
+        for r in members["remote"]:
+            num = _model_pack_part_num(str(r.get("name") or ""))
+            parts.setdefault(num, {})["remote"] = r
+        if len(parts) < 2:
+            return None
+        for num, p in parts.items():
+            loc = p.get("local")
+            rem = p.get("remote")
+            p["name"] = str((loc or rem or {}).get("name") or f"{base}-{num:02d}.basalt")
+        part1 = parts.get(1, {})
+        local1 = part1.get("local")
+        remote1 = part1.get("remote")
+        local_size = 0
+        remote_size = 0
+        remote_known = False
+        needs = False
+        any_remote = False
+        for p in parts.values():
+            loc = p.get("local")
+            rem = p.get("remote")
+            if loc is not None:
+                local_size += int(loc.get("local_size") or 0)
+            if rem is not None:
+                any_remote = True
+                if rem.get("size"):
+                    remote_size += int(rem["size"])
+                    remote_known = True
+            if loc is None and rem is not None:
+                needs = True
+            elif loc is not None and str(loc.get("status") or "") == "update_available":
+                needs = True
+        repo = ""
+        official = True
+        for num in sorted(parts):
+            p = parts[num]
+            src = p.get("local") if p.get("local") is not None else p.get("remote")
+            if src is None:
+                continue
+            cand = str(src.get("repo") or "")
+            if cand:
+                repo = cand
+                official = src.get("official", True) is not False
+                break
+        installed = local1 is not None
+        has_files = any(p.get("local") is not None for p in parts.values())
+        if not any_remote:
+            status = "not_on_hf"
+        elif not installed:
+            status = "not_installed"
+        elif needs:
+            status = "update_available"
+        else:
+            status = "up_to_date"
+        return {
+            "name": base,
+            "pack": True,
+            "parts": parts,
+            "part1_name": f"{base}-01.basalt",
+            "installed": installed,
+            "has_files": has_files,
+            "status": status,
+            "has_update": needs,
+            "local_size": local_size or None,
+            "remote_size": remote_size if remote_known else None,
+            "repo": repo or None,
+            "official": official,
+            "path": local1.get("path") if local1 is not None else None,
+            "meta_path": local1.get("meta_path") if local1 is not None else None,
+            "etag": str((local1 or {}).get("etag") or self._computed_hashes.get(f"{base}-01.basalt", "")),
+            "remote_oid": str((remote1 or {}).get("oid") or ""),
+            "download_url": (local1 or {}).get("download_url") or (remote1 or {}).get("download_url") or "",
+            "mtime": (local1 or {}).get("mtime", ""),
+            "hint": None,
+        }
+
     def _build_rows(self) -> list[dict]:
-        """Merge of local files and the HF catalog: matched by name, then by SHA-256 (oid)."""
+        """Merge of local files and the HF catalog: matched by name, then by SHA-256 (oid).
+            Multi-part packs (NAME-01.basalt, NAME-02.basalt, ...) merge into one row per pack."""
         rows: list[dict] = []
         consumed_remote: set[str] = set()
+        pack_local_names: set[str] = set()
+        pack_remote_names: set[str] = set()
+        pack_bases = self._pack_bases()
+        for base in sorted(pack_bases):
+            members = pack_bases[base]
+            pr = self._pack_row(base, members)
+            if pr is None:
+                continue
+            rows.append(pr)
+            for item in members["local"]:
+                pack_local_names.add(str(item.get("name") or ""))
+            for r in members["remote"]:
+                pack_remote_names.add(str(r.get("name") or ""))
 
         for item in self._local_raw:
+            if str(item.get("name") or "") in pack_local_names:
+                continue
             row = dict(item)
             row["installed"] = True
             digest = self._computed_hashes.get(row["name"])
@@ -5360,6 +5715,8 @@ class ModelsManagerDialog(Retranslatable, QDialog):
 
         for row in rows:
             row.setdefault("hint", None)
+            if row.get("pack"):
+                continue
             if row["status"] in ("up_to_date", "update_available"):
                 r_oid = str(row.get("remote_oid") or "")
                 etag = str(row.get("etag") or "")
@@ -5402,7 +5759,7 @@ class ModelsManagerDialog(Retranslatable, QDialog):
                     row["hint"] = ("Obsolete: replacement {name}", cands[0])
 
         for r in self._remote_raw:
-            if r["name"] in consumed_remote:
+            if r["name"] in consumed_remote or r["name"] in pack_remote_names:
                 continue
             if r.get("orphan_part") and not (
                 self._partials.get(str(r["name"])) or self._partials_bad.get(str(r["name"]))
@@ -5457,10 +5814,10 @@ class ModelsManagerDialog(Retranslatable, QDialog):
         """Table block order top to bottom: installed -> downloading -> partial -> catalog -> third-party."""
         if row.get("installed"):
             return 0
-        name = str(row.get("name") or "")
-        if name in self._dl_active:
+        names = self._row_transfer_names(row)
+        if any(n in self._dl_active for n in names):
             return 1
-        if self._partials.get(name) or self._partials_bad.get(name):
+        if any(self._partials.get(n) or self._partials_bad.get(n) for n in names):
             return 2
         return 3 if row.get("official") is not False else 4
 
@@ -5496,7 +5853,13 @@ class ModelsManagerDialog(Retranslatable, QDialog):
 
         self.table.setRowCount(len(self.rows))
         for idx, row in enumerate(self.rows):
-            name_it = QTableWidgetItem(row["name"])
+            if row.get("pack"):
+                name_text = "{name} ({count})".format(
+                    name=row["name"], count=tr("{count} parts").format(count=len(row.get("parts") or {}))
+                )
+            else:
+                name_text = row["name"]
+            name_it = QTableWidgetItem(name_text)
             sz_text = ""
             if row.get("installed"):
                 sz_text = format_bytes(row["local_size"], self.t)
@@ -5706,7 +6069,7 @@ class ModelsManagerDialog(Retranslatable, QDialog):
             else:
                 path_html = ""
             facts.append((esc(tr("Path")), path_html))
-        sha = self._computed_hashes.get(str(row.get("name") or ""))
+        sha = self._computed_hashes.get(self._row_config_name(row))
         if sha:
             facts.append((esc(tr("SHA-256")), esc(sha)))
         parts.append(self._facts_html(facts))
@@ -5970,7 +6333,7 @@ class ModelsManagerDialog(Retranslatable, QDialog):
         row = self._selected_row()
         if row is None or not row.get("installed"):
             return ""
-        name = str(row.get("name") or "")
+        name = self._row_config_name(row)
         return self._model_ids.get(name, name)
 
     def _row_server_state(self, name: str) -> str:
@@ -5983,14 +6346,14 @@ class ModelsManagerDialog(Retranslatable, QDialog):
         row = self._selected_row()
         if row is None or not row.get("installed"):
             return ""
-        return self._row_server_state(str(row.get("name") or ""))
+        return self._row_server_state(self._row_config_name(row))
 
     LOADED_STATES = ENGINE_LOADED_STATES
 
     def _row_is_loaded(self, row: dict) -> bool:
         if not row.get("installed"):
             return False
-        normalized = _norm_server_state(self._row_server_state(str(row.get("name") or "")))
+        normalized = _norm_server_state(self._row_server_state(self._row_config_name(row)))
         return normalized in self.LOADED_STATES
 
     def _row_by_name(self, name: str) -> dict | None:
@@ -6007,10 +6370,10 @@ class ModelsManagerDialog(Retranslatable, QDialog):
             for row in self.rows:
                 if not row.get("installed"):
                     continue
-                name = str(row.get("name") or "")
-                state = _norm_server_state(self._server_model_states.get(self._model_ids.get(name, name)))
+                cfg_name = self._row_config_name(row)
+                state = _norm_server_state(self._server_model_states.get(self._model_ids.get(cfg_name, cfg_name)))
                 if state in ("loading", "unloading"):
-                    names.add(name)
+                    names.add(str(row.get("name") or ""))
         if (self._action_pending or self._retry_after_start) and self._action_model_name:
             names.add(self._action_model_name)
         if names != self._anim_names:
@@ -6058,7 +6421,6 @@ class ModelsManagerDialog(Retranslatable, QDialog):
         """Recolor rows by server state without rebuilding the table (poller tick)."""
         default_brush = QBrush()
         for idx, row in enumerate(self.rows):
-            name = str(row.get("name") or "")
             installed = bool(row.get("installed"))
             loaded = self._row_is_loaded(row)
             base_color = self._dim_color() if not installed else (self._row_color("loaded") if loaded else default_brush)
@@ -6070,7 +6432,10 @@ class ModelsManagerDialog(Retranslatable, QDialog):
             if name_it is not None:
                 name_it.setToolTip(tr("Model loaded") if loaded else "")
             st_it = self.table.item(idx, 3)
-            if st_it is not None and name not in self._dl_active and not self._partials.get(name):
+            row_names = self._row_transfer_names(row)
+            if st_it is not None and not any(n in self._dl_active for n in row_names) and not any(
+                self._partials.get(n) for n in row_names
+            ):
                 st_it.setForeground(self._row_color("loaded") if loaded else self._row_status_color(row))
 
     def _on_bench_clicked(self) -> None:
@@ -6106,10 +6471,13 @@ class ModelsManagerDialog(Retranslatable, QDialog):
             act = menu.addAction(label)
             act.setEnabled(bool(can))
             act.triggered.connect(self.on_update_btn_clicked)
-        if single is not None and (single.get("installed") or self._partial_paths.get(str(single.get("name") or "")) is not None):
-            act = menu.addAction(tr("Delete Selected"))
-            act.setEnabled(single.get("name") not in self._dl_active)
-            act.triggered.connect(self.delete_selected_model)
+        if single is not None:
+            single_names = self._row_transfer_names(single)
+            has_partial = any(self._partial_paths.get(n) is not None or self._partials.get(n) or self._partials_bad.get(n) for n in single_names)
+            if single.get("installed") or single.get("has_files") or has_partial:
+                act = menu.addAction(tr("Delete Selected"))
+                act.setEnabled(not any(n in self._dl_active for n in single_names))
+                act.triggered.connect(self.delete_selected_model)
         if single is not None and single.get("installed"):
             sha_active = str(single.get("name") or "") in self._sha_active
             act = menu.addAction(tr("Cancel verification") if sha_active else tr("Compute SHA-256"))
@@ -6187,15 +6555,14 @@ class ModelsManagerDialog(Retranslatable, QDialog):
                 self.update_btn.setText(tr("Download Model") if wants_download else tr("Update Selected"))
                 self.update_btn.setIcon(icon_dl if wants_download else icon_upd)
             self.update_btn.setEnabled(can_dl)
-        sel_name = str(single.get("name") or "") if single is not None else ""
-        partial_del = (
-            bool(sel_name)
-            and bool(self._partials.get(sel_name) or self._partials_bad.get(sel_name))
-            and sel_name not in self._dl_active
-        )
-        sel_names = {str(r.get("name") or "") for r in rows_sel if r.get("name")}
+        sel_names = set()
+        for r in rows_sel:
+            sel_names.update(self._row_transfer_names(r))
+        partial_del = bool(single is not None) and any(
+            self._partials.get(n) or self._partials_bad.get(n) for n in self._row_transfer_names(single)
+        ) and not (sel_names & set(self._dl_active))
         sel_downloading = bool(sel_names & set(self._dl_active))
-        self.delete_btn.setEnabled((installed or partial_del) and not sel_downloading)
+        self.delete_btn.setEnabled((installed or partial_del or bool(single and single.get("has_files"))) and not sel_downloading)
         self._sync_row_animation()
 
     def _selected_sha_name(self) -> str:
@@ -6204,7 +6571,12 @@ class ModelsManagerDialog(Retranslatable, QDialog):
         return name if name in self._sha_active else ""
 
     def _selected_downloading_names(self) -> list[str]:
-        return [str(r.get("name") or "") for r in self._selected_rows() if str(r.get("name") or "") in self._dl_active]
+        names: list[str] = []
+        for r in self._selected_rows():
+            for n in self._row_transfer_names(r):
+                if n in self._dl_active and n not in names:
+                    names.append(n)
+        return names
 
     def apply_server_states(self, states: dict[str, str]):
         if self._retry_after_start and not (self._restart_pending and not states):
@@ -6245,7 +6617,7 @@ class ModelsManagerDialog(Retranslatable, QDialog):
             return
         self._restart_used = False
         if action == "load":
-            name = str(row.get("name") or "")
+            name = self._row_config_name(row)
             if name and name not in self._model_ids:
                 try:
                     self._model_ids = self.controller.basalt_model_ids()
@@ -6512,6 +6884,7 @@ class ModelsManagerDialog(Retranslatable, QDialog):
                 self.controller._config_dialog = None
             if dlg.changed:
                 self.reload_models()
+                self.controller._offer_engine_restart(self)
 
         dlg.settled.connect(finish)
         dlg.show()
@@ -6525,17 +6898,78 @@ class ModelsManagerDialog(Retranslatable, QDialog):
             job = self._sha_active[name]
             if not job.get("cancelling"):
                 job["cancelling"] = True
-                job["worker"].cancel()
+                if job.get("worker") is not None:
+                    job["worker"].cancel()
                 self._apply_transfer_view()
             return
-        path: Path = row["path"]
-        if not path.is_file():
+        targets: list[tuple[str, Path]] = []
+        if row.get("pack"):
+            for num in sorted(row.get("parts") or {}):
+                loc = (row["parts"][num] or {}).get("local")
+                if loc is not None and loc.get("path"):
+                    p = Path(str(loc["path"]))
+                    if p.is_file():
+                        targets.append((str(loc.get("name") or p.name), p))
+        else:
+            path: Path = row["path"]
+            if not path.is_file():
+                return
+            targets.append((name, path))
+        if not targets:
             return
-        try:
-            total = path.stat().st_size
-        except OSError:
+        sizes: list[int] = []
+        total = 0
+        for _, p in targets:
+            try:
+                sz = p.stat().st_size
+            except OSError:
+                sz = 0
+            sizes.append(sz)
+            total += sz
+        if total <= 0:
             return
-        worker = ShasumWorker(path, name)
+        job = {
+            "targets": targets,
+            "sizes": sizes,
+            "idx": 0,
+            "done_bytes": 0,
+            "worker": None,
+            "thread": None,
+            "pct": 0.0,
+            "done": 0,
+            "total": total,
+            "cancelling": False,
+        }
+        self._sha_active[name] = job
+        self._start_sha_target(name)
+        self._apply_transfer_view()
+
+    def _sha_job_for_label(self, label: str) -> tuple[str, dict] | None:
+        for owner, job in self._sha_active.items():
+            if any(l == label for l, _ in job.get("targets") or []):
+                return owner, job
+        return None
+
+    def _sha_job_for_row(self, row: dict) -> dict | None:
+        own = self._sha_active.get(str(row.get("name") or ""))
+        if own is not None:
+            return own
+        for n in self._row_transfer_names(row):
+            found = self._sha_job_for_label(n)
+            if found is not None:
+                return found[1]
+        return None
+
+    def _start_sha_target(self, name: str):
+        job = self._sha_active.get(name)
+        if job is None or job.get("cancelling"):
+            return
+        targets = job.get("targets") or []
+        idx = int(job.get("idx") or 0)
+        if idx >= len(targets):
+            return
+        label, path = targets[idx]
+        worker = ShasumWorker(path, label)
         thread = start_worker(
             worker,
             self,
@@ -6546,30 +6980,50 @@ class ModelsManagerDialog(Retranslatable, QDialog):
             quit_on="finished",
             start=False,
         )
-        self._sha_active[name] = {"worker": worker, "thread": thread, "pct": 0.0, "done": 0, "total": total, "cancelling": False}
+        job["worker"] = worker
+        job["thread"] = thread
         thread.start()
-        self._apply_transfer_view()
 
     def _on_sha_progress(self, name: str, pct: float, done: int):
-        job = self._sha_active.get(name)
-        if job is None:
+        found = self._sha_job_for_label(name)
+        if found is None:
             return
-        job["pct"] = float(pct)
-        job["done"] = int(done)
+        _owner, job = found
+        done_bytes = int(job.get("done_bytes") or 0)
+        total = int(job.get("total") or 0)
+        job["done"] = done_bytes + int(done)
+        job["pct"] = (done_bytes + int(done)) * 100.0 / total if total else 0.0
         self._apply_transfer_view()
 
     def _on_sha_finished(self, name: str, ok: bool, digest: str):
-        self._sha_active.pop(name, None)
+        found = self._sha_job_for_label(name)
+        if found is None:
+            self._apply_transfer_view()
+            return
+        owner, job = found
         if not ok or not digest:
+            self._sha_active.pop(owner, None)
             self._apply_transfer_view()
             return
         self._computed_hashes[name] = digest
-        self._rebuild_rows()
-        self._apply_model_action_state()
-        self._panel_dirty.add(self.tab_overview)
-        self._render_panel_tab(self.tab_overview)
-        self._panel_dirty.add(self.tab_file)
-        self._render_panel_tab(self.tab_file)
+        idx = int(job.get("idx") or 0)
+        sizes = job.get("sizes") or []
+        if idx < len(sizes):
+            job["done_bytes"] = int(job.get("done_bytes") or 0) + int(sizes[idx])
+        job["idx"] = idx + 1
+        job["worker"] = None
+        job["thread"] = None
+        if job.get("cancelling") or int(job.get("idx") or 0) >= len(job.get("targets") or []):
+            self._sha_active.pop(owner, None)
+            self._rebuild_rows()
+            self._apply_model_action_state()
+            self._panel_dirty.add(self.tab_overview)
+            self._render_panel_tab(self.tab_overview)
+            self._panel_dirty.add(self.tab_file)
+            self._render_panel_tab(self.tab_file)
+            return
+        self._start_sha_target(owner)
+        self._apply_transfer_view()
 
     def _download_remote_row(self, target: dict):
         """Download a catalog file (or a replacement for an outdated row) into the models directory."""
@@ -6598,7 +7052,51 @@ class ModelsManagerDialog(Retranslatable, QDialog):
         )
 
     def _row_download_spec(self, row: dict) -> dict | None:
-        """Download parameters for a row; None — when there is nothing to download (up to date / not updatable)."""
+        """Download parameters for a row; None — when there is nothing to download (up to date / not updatable).
+            A pack row yields one batch spec: the missing and stale parts together."""
+        if row.get("pack"):
+            subs: list[dict] = []
+            for num in sorted(row.get("parts") or {}):
+                p = row["parts"][num]
+                loc = p.get("local")
+                rem = p.get("remote")
+                pname = str(p.get("name") or f"{row['name']}-{num:02d}.basalt")
+                if loc is None:
+                    if rem is None:
+                        continue
+                    url = str(rem.get("download_url") or "")
+                    if not url and rem.get("repo"):
+                        url = f"https://huggingface.co/{rem['repo']}/resolve/main/{pname}"
+                    if not url:
+                        continue
+                    subs.append(
+                        {
+                            "url": url,
+                            "dest": self.models_dir / pname,
+                            "oid": str(rem.get("oid") or ""),
+                            "size": rem.get("size"),
+                            "fresh": True,
+                        }
+                    )
+                elif str(loc.get("status") or "") == "update_available":
+                    url = str(loc.get("download_url") or "")
+                    repo = str(loc.get("repo") or row.get("repo") or "")
+                    if not url and repo:
+                        url = f"https://huggingface.co/{repo}/resolve/main/{pname}"
+                    if not url:
+                        continue
+                    subs.append(
+                        {
+                            "url": url,
+                            "dest": Path(str(loc.get("path"))) if loc.get("path") else self.models_dir / pname,
+                            "oid": str(loc.get("remote_oid") or ""),
+                            "size": loc.get("remote_size") or loc.get("local_size"),
+                            "fresh": False,
+                        }
+                    )
+            if not subs:
+                return None
+            return {"batch": subs, "name": row["name"], "repo": row.get("repo"), "official": row.get("official")}
         if not row.get("installed"):
             if not row.get("download_url"):
                 return None
@@ -6636,7 +7134,10 @@ class ModelsManagerDialog(Retranslatable, QDialog):
                 tr("Model '{name}' is already up to date.").format(name=", ".join(str(r["name"]) for r in rows_sel)),
             )
             return
-        total_size = sum(int(s.get("size") or 0) for s in specs)
+        total_size = sum(
+            int(s.get("size") or 0) if not s.get("batch") else sum(int(sub.get("size") or 0) for sub in s["batch"])
+            for s in specs
+        )
         multi_text = tr("Download {count} models totaling {size} to {dir}?").format(
             count=len(specs), size=format_bytes(total_size, self.t), dir=str(self.models_dir)
         )
@@ -6648,9 +7149,11 @@ class ModelsManagerDialog(Retranslatable, QDialog):
 
         part_items = []
         for s in specs:
-            part_path = s["dest"].parent / f".{s['dest'].name}.part"
-            if part_path.is_file():
-                part_items.append((s, part_path))
+            dests = [sub["dest"] for sub in s["batch"]] if s.get("batch") else [s["dest"]]
+            for dest in dests:
+                part_path = dest.parent / f".{dest.name}.part"
+                if part_path.is_file():
+                    part_items.append((dest, part_path))
         if part_items:
             total_part = 0
             for _, p in part_items:
@@ -6670,11 +7173,14 @@ class ModelsManagerDialog(Retranslatable, QDialog):
             resume_btn = box.addButton(tr("Resume all"), QMessageBox.ButtonRole.AcceptRole)
             box.addButton(tr("Not now"), QMessageBox.ButtonRole.RejectRole)
             box.setDefaultButton(resume_btn)
-            box.exec()
+            _exec_message_box(box)
             if box.clickedButton() != resume_btn:
                 return
 
         for s in specs:
+            if s.get("batch"):
+                self._start_pack_batch(s)
+                continue
             self.controller.start_model_download(
                 url=s["url"],
                 dest_path=s["dest"],
@@ -6684,6 +7190,76 @@ class ModelsManagerDialog(Retranslatable, QDialog):
                 resume=True,
                 expected_size=s.get("size"),
             )
+
+    def _pack_done_template(self, spec: dict) -> str:
+        """The completion message of a pack batch: fresh download or update, parts counted."""
+        subs = spec.get("batch") or []
+        count = len(subs)
+        if any(s.get("fresh") for s in subs):
+            return tr("Downloaded pack {name} ({count} parts) to {dir}\nConfig: {cfg}").format(
+                name=spec.get("name") or "", count=count, dir=str(self.models_dir), cfg="{cfg}"
+            )
+        return tr("Updated pack {name} ({count} parts) from {repo}\nConfig: {cfg}").format(
+            name=spec.get("name") or "", count=count, repo=spec.get("repo") or self.owner, cfg="{cfg}"
+        )
+
+    def _start_pack_batch(self, spec: dict):
+        self.controller.start_model_download_batch(
+            spec["batch"], models_dir=self.models_dir, done_msg_template=self._pack_done_template(spec)
+        )
+
+    def _download_pack_row(self, row: dict):
+        """One confirmation for the whole pack, one resume question for its unfinished parts."""
+        spec = self._row_download_spec(row)
+        if spec is None or not spec.get("batch"):
+            info_box(
+                self,
+                tr("Models Manager"),
+                tr("Model '{name}' is already up to date.").format(name=row["name"]),
+            )
+            return
+        subs = spec["batch"]
+        total = sum(int(s.get("size") or 0) for s in subs)
+        if any(s.get("fresh") for s in subs):
+            text = tr("Download {count} parts of '{name}' ({size}) from {repo} into:\n{dir}?").format(
+                count=len(subs),
+                name=row["name"],
+                size=format_bytes(total, self.t),
+                repo=row.get("repo") or self.owner,
+                dir=str(self.models_dir),
+            )
+        else:
+            text = tr("Update {count} parts of '{name}' ({size}) from {repo}?").format(
+                count=len(subs),
+                name=row["name"],
+                size=format_bytes(total, self.t),
+                repo=row.get("repo") or self.owner,
+            )
+        if row.get("official") is False:
+            text += "\n\n" + tr("Warning: the file comes from the third-party repository \"{repo}\". Download only if you trust the source.").format(repo=row.get("repo") or "")
+        if not ask_question(self, tr("Download Model"), text):
+            return
+        unfinished = []
+        for s in subs:
+            part_path = s["dest"].parent / f".{s['dest'].name}.part"
+            if part_path.is_file():
+                unfinished.append(part_path)
+        if unfinished:
+            total_part = 0
+            for p in unfinished:
+                try:
+                    total_part += p.stat().st_size
+                except OSError:
+                    pass
+            if not ask_question(
+                self,
+                tr("Partial Download Found"),
+                tr("Found {count} unfinished downloads ({size} on disk). Resume them all?").format(
+                    count=len(unfinished), size=format_bytes(total_part, self.t)
+                ),
+            ):
+                return
+        self._start_pack_batch(spec)
 
     def on_update_btn_clicked(self):
         if self._selected_downloading_names():
@@ -6698,6 +7274,9 @@ class ModelsManagerDialog(Retranslatable, QDialog):
             return
         row = rows_sel[0] if rows_sel else self._selected_row()
         if row is None:
+            return
+        if row.get("pack"):
+            self._download_pack_row(row)
             return
         if not row.get("installed"):
             self._download_remote_row(row)
@@ -6751,6 +7330,9 @@ class ModelsManagerDialog(Retranslatable, QDialog):
         if row is None:
             return
         name = str(row.get("name") or "")
+        if row.get("pack"):
+            self._delete_pack_row(row)
+            return
         if not row.get("installed"):
             bad_bytes = int(self._partials_bad.get(name) or 0)
             part_path = self._partial_paths.get(name) or (self.models_dir / f".{name}.part")
@@ -6835,6 +7417,77 @@ class ModelsManagerDialog(Retranslatable, QDialog):
             info_box(self, tr("Models Manager"), tr("Deleted {name}").format(name=row["name"]))
         self.reload_models()
 
+    def _delete_pack_row(self, row: dict):
+        """Deleting a pack removes every part file, its metadata and its unfinished parts together."""
+        base = str(row.get("name") or "")
+        part_paths: list[Path] = []
+        meta_paths: list[Path] = []
+        for num in sorted(row.get("parts") or {}):
+            loc = (row["parts"][num] or {}).get("local")
+            if loc is None:
+                continue
+            if loc.get("path"):
+                part_paths.append(Path(str(loc["path"])))
+            if loc.get("meta_path"):
+                meta_paths.append(Path(str(loc["meta_path"])))
+        leftover = 0
+        for n in self._row_transfer_names(row):
+            leftover += int(self._partials.get(n) or 0) or int(self._partials_bad.get(n) or 0)
+        total_bytes = 0
+        for p in part_paths:
+            try:
+                total_bytes += p.stat().st_size
+            except OSError:
+                pass
+        count = len(part_paths) or len(row.get("parts") or {})
+        confirm_text = tr("Delete local model '{name}' ({count} parts{size_note})?").format(
+            name=base,
+            count=count,
+            size_note=(f", {format_bytes(total_bytes, self.t)}" if total_bytes else ""),
+        )
+        if leftover:
+            confirm_text += "\n\n" + tr("The unfinished part ({size}) will be deleted together with the model.").format(
+                size=format_bytes(leftover, self.t)
+            )
+        if not ask_question(self, tr("Delete Selected"), confirm_text, default_yes=False):
+            return
+        try:
+            for p in part_paths:
+                for extra in sorted(p.parent.glob(f".{p.name}.prev-*")):
+                    try:
+                        extra.unlink()
+                    except OSError:
+                        pass
+                p.unlink()
+            for m in meta_paths:
+                if m.exists():
+                    m.unlink()
+            for n in self._row_transfer_names(row):
+                part_path = self._partial_paths.get(n) or (self.models_dir / f".{n}.part")
+                if part_path.exists():
+                    part_path.unlink()
+                    remove_partial_source(part_path)
+        except Exception as exc:
+            crit_box(self, tr("Error"), str(exc))
+            return
+        cfg_err = ""
+        if self.controller is not None:
+            try:
+                part1 = self.models_dir / f"{base}-01.basalt" if self.models_dir is not None else None
+                if part1 is not None:
+                    cfg_err = self.controller.unregister_model_in_config(part1)
+            except Exception as exc:
+                cfg_err = str(exc)
+        if cfg_err:
+            warn_box(
+                self,
+                tr("Models Manager"),
+                tr("Model deleted, but its entry could not be removed from the engine config: {err}").format(err=cfg_err),
+            )
+        else:
+            info_box(self, tr("Models Manager"), tr("Deleted {name}").format(name=base))
+        self.reload_models()
+
     def closeEvent(self, event):
         self._closing = True
         for attr in ("_action_reply",):
@@ -6859,7 +7512,9 @@ class ModelsManagerDialog(Retranslatable, QDialog):
         ):
             park_zombie(ModelsManagerDialog._zombie_workers, thread, worker)
         for name, job in list(self._sha_active.items()):
-            job["worker"].cancel()
+            job["cancelling"] = True
+            if job.get("worker") is not None:
+                job["worker"].cancel()
             park_zombie(ModelsManagerDialog._zombie_workers, job.get("thread"), job.get("worker"))
         self._sha_active = {}
         self._load_thread = None
@@ -8132,6 +8787,21 @@ def make_question_icon(size: int = 64) -> QIcon:
     return QIcon(pm)
 
 
+def _exec_message_box(box: QMessageBox) -> int:
+    """Show the message box above every other window and run it modally: without the raise and the
+        keep-on-top flag a message box can end up behind the application's own windows on Wayland.
+        The modality goes first on purpose — setWindowModality() resets the window flags."""
+    box.setWindowModality(Qt.WindowModality.ApplicationModal)
+    box.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint, True)
+    box.show()
+    box.raise_()
+    box.activateWindow()
+    app = QApplication.instance()
+    if isinstance(box, QWidget) and app is not None:
+        app.setActiveWindow(box)
+    return box.exec()
+
+
 def ask_question(parent, title: str, text: str, default_yes: bool = True) -> bool:
     """
         Question with the question icon in the title: otherwise Wayland draws the default application icon.
@@ -8144,19 +8814,31 @@ def ask_question(parent, title: str, text: str, default_yes: bool = True) -> boo
     yes_btn = box.addButton(QMessageBox.StandardButton.Yes)
     no_btn = box.addButton(QMessageBox.StandardButton.No)
     box.setDefaultButton(yes_btn if default_yes else no_btn)
-    return box.exec() == QMessageBox.StandardButton.Yes
+    return _exec_message_box(box) == QMessageBox.StandardButton.Yes
 
 
 def warn_box(parent, title: str, text: str) -> None:
-    QMessageBox.warning(parent if isinstance(parent, QWidget) else None, title, text)
+    box = QMessageBox(parent if isinstance(parent, QWidget) else None)
+    box.setIcon(QMessageBox.Icon.Warning)
+    box.setWindowTitle(title)
+    box.setText(text)
+    _exec_message_box(box)
 
 
 def info_box(parent, title: str, text: str) -> None:
-    QMessageBox.information(parent if isinstance(parent, QWidget) else None, title, text)
+    box = QMessageBox(parent if isinstance(parent, QWidget) else None)
+    box.setIcon(QMessageBox.Icon.Information)
+    box.setWindowTitle(title)
+    box.setText(text)
+    _exec_message_box(box)
 
 
 def crit_box(parent, title: str, text: str) -> None:
-    QMessageBox.critical(parent if isinstance(parent, QWidget) else None, title, text)
+    box = QMessageBox(parent if isinstance(parent, QWidget) else None)
+    box.setIcon(QMessageBox.Icon.Critical)
+    box.setWindowTitle(title)
+    box.setText(text)
+    _exec_message_box(box)
 
 
 def _mono_menu_color() -> QColor:
@@ -10122,7 +10804,7 @@ class SetupWizardDialog(QDialog):
         box.setIcon(QMessageBox.Icon.Warning)
         box.setWindowTitle(tr("Basalt Manager Setup"))
         box.setText(text)
-        box.exec()
+        _exec_message_box(box)
 
     def _on_accept(self) -> None:
         raw_dir = str(self.dir_edit.text() or "").strip()
@@ -10228,6 +10910,7 @@ class ServiceTrayController:
         self._config_dialog: EngineConfigDialog | None = None
         self._params_form: ModelParamsForm | None = None
         self._models_cache: dict | None = None
+        self._restart_offer_open = False
 
         self._rebuild_tray_icons()
 
@@ -10561,8 +11244,9 @@ class ServiceTrayController:
 
     LOW_SPACE_FRACTION = 0.10
 
-    def _check_disk_space(self, dest_path: Path, expected_size: int, resume: bool = True) -> bool:
-        """Space on the models directory volume: not enough — we advise against; after the download <=10% remains — we ask."""
+    def _check_disk_space(self, dest_path: Path, expected_size: int, resume: bool = True, extra_downloaded: int = 0) -> bool:
+        """Space on the models directory volume: not enough — we advise against; after the download <=10% remains — we ask.
+            extra_downloaded — bytes already on disk for the other files of the same batch."""
         usage_dir = dest_path.parent if dest_path.parent.is_dir() else Path.cwd()
         try:
             total, _used, free = shutil.disk_usage(usage_dir)
@@ -10574,6 +11258,7 @@ class ServiceTrayController:
                 need = max(0, need - (dest_path.parent / f".{dest_path.name}.part").stat().st_size)
             except OSError:
                 pass
+            need = max(0, need - int(extra_downloaded or 0))
         if total <= 0 or need <= 0:
             return True
         parent = self.models_window
@@ -10642,6 +11327,53 @@ class ServiceTrayController:
             "multi": bool(self._transfers),
         }
         self._start_transfer(name)
+
+    def start_model_download_batch(self, items: list[dict], models_dir: Path, done_msg_template: str) -> None:
+        """Several files of one pack at once: one space check for the total, then every transfer starts
+            in parallel. The pack is registered in the config only when its last part lands on disk."""
+        if not items or self._transfer_quitting:
+            return
+        pre_existing = bool(self._transfers)
+        total_need = 0
+        existing_part = 0
+        for item in items:
+            total_need += int(item.get("size") or 0)
+            try:
+                existing_part += (item["dest"].parent / f".{item['dest'].name}.part").stat().st_size
+            except OSError:
+                pass
+        first_dest: Path = items[0]["dest"]
+        try:
+            first_part = (first_dest.parent / f".{first_dest.name}.part").stat().st_size
+        except OSError:
+            first_part = 0
+        if not self._check_disk_space(
+            first_dest, total_need, resume=True, extra_downloaded=max(0, existing_part - first_part)
+        ):
+            return
+        for item in items:
+            name = item["dest"].name
+            if name in self._transfers or not item.get("url"):
+                continue
+            register_partial_source(item["dest"].parent / f".{name}.part", item["url"], item.get("oid", ""), item.get("size"))
+            self._transfers[name] = {
+                "url": item["url"],
+                "dest_path": item["dest"],
+                "models_dir": models_dir,
+                "expected_oid": str(item.get("oid") or ""),
+                "done_msg_template": done_msg_template,
+                "resume": True,
+                "name": name,
+                "pct": 0,
+                "detail": "",
+                "expected_size": int(item.get("size") or 0),
+                "prev_path": "",
+                "cancelling": False,
+                "worker": None,
+                "thread": None,
+                "multi": pre_existing,
+            }
+            self._start_transfer(name)
 
     def _start_transfer(self, name: str):
         job = self._transfers.get(name)
@@ -10739,28 +11471,33 @@ class ServiceTrayController:
             elif ok:
                 try:
                     remove_partial_source(dest_path.parent / f".{name}.part")
+                    pack_complete = _pack_complete_on_disk(dest_path)
                     cfg_path = ""
                     skip_note = ""
-                    try:
-                        cfg_path = self._register_downloaded_model(dest_path, models_dir)
-                    except OSError as exc:
-                        cfg_path = ""
-                        skip_note = tr("Cannot save {path}: {err}").format(
-                            path=str(resolve_basalt_config_path(self.cfg, None) or models_dir), err=exc
-                        )
-                    if not cfg_path and not skip_note:
-                        skip_note = tr("The model was not added to the engine config")
-                    msg = job["done_msg_template"].format(cfg=cfg_path or tr("Engine config file was not found"))
-                    if job.get("prev_path"):
-                        msg = f"{msg}\n\n" + tr("Previous version kept at {path}").format(path=job["prev_path"])
-                    if skip_note:
-                        msg = f"{msg}\n\n{skip_note}"
-                    if broadcast:
-                        self.notify(self.service, msg)
-                    elif dlg is not None:
-                        info_box(dlg, tr("Models Manager"), msg)
-                    else:
-                        self.notify(self.service, msg)
+                    if pack_complete:
+                        try:
+                            cfg_path = self._register_downloaded_model(dest_path, models_dir)
+                        except OSError as exc:
+                            cfg_path = ""
+                            skip_note = tr("Cannot save {path}: {err}").format(
+                                path=str(resolve_basalt_config_path(self.cfg, None) or models_dir), err=exc
+                            )
+                        if not cfg_path and not skip_note:
+                            skip_note = tr("The model was not added to the engine config")
+                    if pack_complete:
+                        msg = job["done_msg_template"].format(cfg=cfg_path or tr("Engine config file was not found"))
+                        if job.get("prev_path"):
+                            msg = f"{msg}\n\n" + tr("Previous version kept at {path}").format(path=job["prev_path"])
+                        if skip_note:
+                            msg = f"{msg}\n\n{skip_note}"
+                        if broadcast:
+                            self.notify(self.service, msg)
+                        elif dlg is not None:
+                            info_box(dlg, tr("Models Manager"), msg)
+                            if cfg_path:
+                                self._offer_engine_restart(dlg)
+                        else:
+                            self.notify(self.service, msg)
                 except Exception as exc:
                     self.notify(
                         self.service,
@@ -10793,7 +11530,7 @@ class ServiceTrayController:
                     if info:
                         box.setInformativeText(info)
                     box.setStandardButtons(QMessageBox.StandardButton.Ok)
-                    box.exec()
+                    _exec_message_box(box)
         finally:
             if not self._transfers:
                 self._transfers_settled()
@@ -10809,8 +11546,27 @@ class ServiceTrayController:
             dlg.set_busy_state(False)
         self._flush_pending_update_checks()
 
+    def _offer_engine_restart(self, parent=None) -> None:
+        """The engine reads the config only at start — after a config change offer to restart it.
+            One question at a time (parallel transfers must not stack them)."""
+        if self._restart_offer_open or not self.is_active():
+            return
+        self._restart_offer_open = True
+        try:
+            if ask_question(
+                parent,
+                tr("Restart Engine"),
+                tr("Restart the engine to apply the configuration changes?"),
+            ):
+                self._stop_backend()
+                self._start_backend()
+        finally:
+            self._restart_offer_open = False
+
     def _register_downloaded_model(self, dest_path: Path, models_dir: Path) -> str:
-        """Ask the alias and write the downloaded model into the engine config. An empty string — the user refused."""
+        """Ask the alias and write the downloaded model into the engine config. An empty string — the user refused.
+            A multi-part pack is registered through its part 1 (the engine finds the sibling files itself)."""
+        dest_path = _pack_part1_path(dest_path)
         cfg_file = resolve_basalt_config_path(self.cfg, self._run_sudo)
         data, _ = _resolve_basalt_config(self.cfg, self._run_sudo)
         raw_models = data.get("models")
@@ -10854,7 +11610,7 @@ class ServiceTrayController:
             arch,
             summary,
             hardware,
-            suggest_model_entry(arch, summary, hardware),
+            suggest_model_entry(arch, summary, hardware, pack_size=_pack_total_size(dest_path)),
             icon=self.tray_icon_inactive,
         )
         self._params_form = form
@@ -11447,7 +12203,7 @@ class ServiceTrayController:
         resume_btn = box.addButton(tr("Resume all"), QMessageBox.ButtonRole.AcceptRole)
         box.addButton(tr("Not now"), QMessageBox.ButtonRole.RejectRole)
         box.setDefaultButton(resume_btn)
-        box.exec()
+        _exec_message_box(box)
         clicked = box.clickedButton()
 
         if clicked == resume_btn:
@@ -12404,7 +13160,7 @@ class ServiceTrayController:
         cmd_btn = box.addButton(tr("Launch command (run by the app)"), QMessageBox.ButtonRole.AcceptRole)
         box.addButton(tr("Cancel"), QMessageBox.ButtonRole.RejectRole)
         box.setDefaultButton(unit_btn)
-        box.exec()
+        _exec_message_box(box)
         clicked = box.clickedButton()
         if clicked is unit_btn:
             return "fresh_unit"
@@ -12422,7 +13178,7 @@ class ServiceTrayController:
         box.setIcon(QMessageBox.Icon.Critical)
         box.setWindowTitle(tr("Error"))
         box.setText(text)
-        box.exec()
+        _exec_message_box(box)
         self.notify(self.service, text, QSystemTrayIcon.MessageIcon.Critical)
 
     def _engine_install_warn(self, detail: str) -> None:
@@ -12430,7 +13186,7 @@ class ServiceTrayController:
         box.setIcon(QMessageBox.Icon.Warning)
         box.setWindowTitle(tr("Engine Version"))
         box.setText(detail)
-        box.exec()
+        _exec_message_box(box)
         self.notify(self.service, detail, QSystemTrayIcon.MessageIcon.Warning)
 
     def _on_engine_install_progress(self, pct: int) -> None:
@@ -13071,7 +13827,7 @@ def _notify_other_copy_running() -> None:
                 mtime_mine=_mtime_str(mine) if mine else "?",
             )
         )
-        box.exec()
+        _exec_message_box(box)
     except Exception:
         pass
 

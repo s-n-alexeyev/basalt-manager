@@ -426,6 +426,20 @@
     "How many recent log lines the log window loads when it opens.": "Quantas linhas recentes do registro a janela de registro carrega ao abrir.",
     "How often the app checks for a newer engine version (Never disables all checks).": "Com que frequência o app procura uma versão mais nova do motor (Nunca desativa todas as verificações).",
     "The launch command was updated to match the engine autostart setting.": "O comando de inicialização foi atualizado para corresponder à configuração de inicialização automática do motor.",
-    "The systemd unit was updated to match the engine autostart setting.": "A unidade systemd foi atualizada para corresponder à configuração de inicialização automática do motor."
+    "The systemd unit was updated to match the engine autostart setting.": "A unidade systemd foi atualizada para corresponder à configuração de inicialização automática do motor.",
+    "{count} parts": "{count} partes",
+    "Part {current} of {total}": "Parte {current} de {total}",
+    "Download {count} parts of '{name}' ({size}) from {repo} into:\n{dir}?": "Baixar {count} partes de «{name}» ({size}) de {repo} em:\n{dir}?",
+    "Update {count} parts of '{name}' ({size}) from {repo}?": "Atualizar {count} partes de «{name}» ({size}) de {repo}?",
+    "Downloaded pack {name} ({count} parts) to {dir}\nConfig: {cfg}": "Pacote «{name}» ({count} partes) baixado em {dir}\nConfiguração: {cfg}",
+    "Updated pack {name} ({count} parts) from {repo}\nConfig: {cfg}": "Pacote «{name}» ({count} partes) atualizado de {repo}\nConfiguração: {cfg}",
+    "Delete local model '{name}' ({count} parts{size_note})?": "Excluir o modelo local «{name}» ({count} partes{size_note})?",
+    "Restart Engine": "Reinício do motor",
+    "Restart the engine to apply the configuration changes?": "Reiniciar o motor para aplicar as alterações de configuração?",
+    "Engine default": "Padrão do motor",
+    "Spec windows (spec)": "Janelas de especulação (spec)",
+    "Suffix draft (suffix-draft)": "Rascunho de sufixo (suffix-draft)",
+    "Route prior (route-prior)": "Prioridade de roteamento (route-prior)",
+    "Route tail skip (route-tail-skip)": "Pulo de cauda de roteamento (route-tail-skip)"
   }
 }
