@@ -426,6 +426,20 @@
     "How many recent log lines the log window loads when it opens.": "Quante righe recenti del log carica la finestra di log all'apertura.",
     "How often the app checks for a newer engine version (Never disables all checks).": "Ogni quanto l'app cerca una versione più nuova del motore (Mai disattiva tutti i controlli).",
     "The launch command was updated to match the engine autostart setting.": "Il comando di avvio è stato aggiornato per corrispondere all'impostazione di avvio automatico del motore.",
-    "The systemd unit was updated to match the engine autostart setting.": "L'unità systemd è stata aggiornata per corrispondere all'impostazione di avvio automatico del motore."
+    "The systemd unit was updated to match the engine autostart setting.": "L'unità systemd è stata aggiornata per corrispondere all'impostazione di avvio automatico del motore.",
+    "{count} parts": "{count} parti",
+    "Part {current} of {total}": "Parte {current} di {total}",
+    "Download {count} parts of '{name}' ({size}) from {repo} into:\n{dir}?": "Scaricare {count} parti di «{name}» ({size}) da {repo} in:\n{dir}?",
+    "Update {count} parts of '{name}' ({size}) from {repo}?": "Aggiornare {count} parti di «{name}» ({size}) da {repo}?",
+    "Downloaded pack {name} ({count} parts) to {dir}\nConfig: {cfg}": "Pack «{name}» ({count} parti) scaricato in {dir}\nConfigurazione: {cfg}",
+    "Updated pack {name} ({count} parts) from {repo}\nConfig: {cfg}": "Pack «{name}» ({count} parti) aggiornato da {repo}\nConfigurazione: {cfg}",
+    "Delete local model '{name}' ({count} parts{size_note})?": "Eliminare il modello locale «{name}» ({count} parti{size_note})?",
+    "Restart Engine": "Riavvio del motore",
+    "Restart the engine to apply the configuration changes?": "Riavviare il motore per applicare le modifiche alla configurazione?",
+    "Engine default": "Predefinito del motore",
+    "Spec windows (spec)": "Finestre di speculazione (spec)",
+    "Suffix draft (suffix-draft)": "Bozza suffisso (suffix-draft)",
+    "Route prior (route-prior)": "Priorità di routing (route-prior)",
+    "Route tail skip (route-tail-skip)": "Salto coda routing (route-tail-skip)"
   }
 }

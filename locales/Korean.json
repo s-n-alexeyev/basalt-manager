@@ -426,6 +426,20 @@
     "How many recent log lines the log window loads when it opens.": "로그 창이 열 때 불러오는 최근 로그 줄 수.",
     "How often the app checks for a newer engine version (Never disables all checks).": "앱이 더 새로운 엔진 버전을 확인하는 주기(안 함은 모든 확인을 비활성화).",
     "The launch command was updated to match the engine autostart setting.": "시작 명령이 엔진 자동 시작 설정에 맞게 업데이트되었습니다.",
-    "The systemd unit was updated to match the engine autostart setting.": "systemd 단위가 엔진 자동 시작 설정에 맞게 업데이트되었습니다."
+    "The systemd unit was updated to match the engine autostart setting.": "systemd 단위가 엔진 자동 시작 설정에 맞게 업데이트되었습니다.",
+    "{count} parts": "{count}개 파트",
+    "Part {current} of {total}": "{total}개 중 {current}파트",
+    "Download {count} parts of '{name}' ({size}) from {repo} into:\n{dir}?": "'{name}'의 파트 {count}개 ({size})를 {repo}에서 다음 위치에 다운로드할까요?:\n{dir}",
+    "Update {count} parts of '{name}' ({size}) from {repo}?": "'{name}'의 파트 {count}개 ({size})를 {repo}에서 업데이트할까요?",
+    "Downloaded pack {name} ({count} parts) to {dir}\nConfig: {cfg}": "'{name}' 팩({count}개 파트)을 {dir}에 다운로드했습니다\n설정: {cfg}",
+    "Updated pack {name} ({count} parts) from {repo}\nConfig: {cfg}": "'{name}' 팩({count}개 파트)을 {repo}에서 업데이트했습니다\n설정: {cfg}",
+    "Delete local model '{name}' ({count} parts{size_note})?": "로컬 모델 '{name}'을(를) 삭제할까요? ({count}개 파트{size_note})",
+    "Restart Engine": "엔진 다시 시작",
+    "Restart the engine to apply the configuration changes?": "구성 변경 사항을 적용하기 위해 엔진을 다시 시작할까요?",
+    "Engine default": "엔진 기본값",
+    "Spec windows (spec)": "投机窗口 (spec)",
+    "Suffix draft (suffix-draft)": "접미사 드래프트 (suffix-draft)",
+    "Route prior (route-prior)": "라우팅 우선순위 (route-prior)",
+    "Route tail skip (route-tail-skip)": "라우팅 테일 스킵 (route-tail-skip)"
   }
 }

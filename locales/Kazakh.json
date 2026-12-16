@@ -426,6 +426,20 @@
     "How many recent log lines the log window loads when it opens.": "Журнал терезесі ашылғанда жүктейтін соңғы журнал жолдарының саны.",
     "How often the app checks for a newer engine version (Never disables all checks).": "Қосымша қозғалтқыштың жаңа нұсқасын қаншалықты жиі тексеретіні (Ешқашан — барлық тексеруді өшіреді).",
     "The launch command was updated to match the engine autostart setting.": "Іске қосу командасы қозғалтқыштың автоқосылу параметріне сәйкес жаңартылды.",
-    "The systemd unit was updated to match the engine autostart setting.": "systemd бірлігі қозғалтқыштың автоқосылу параметріне сәйкес жаңартылды."
+    "The systemd unit was updated to match the engine autostart setting.": "systemd бірлігі қозғалтқыштың автоқосылу параметріне сәйкес жаңартылды.",
+    "{count} parts": "{count} бөлік",
+    "Part {current} of {total}": "{total} бөліктің {current}-шісі",
+    "Download {count} parts of '{name}' ({size}) from {repo} into:\n{dir}?": "'{name}' дегеннiң {count} бөлiгi ({size}) {repo} репозиториясынан қайда жүктеледi:\n{dir}?",
+    "Update {count} parts of '{name}' ({size}) from {repo}?": "'{name}' дегеннiң {count} бөлiгi ({size}) {repo} репозиториясынан жаңартылсын ба?",
+    "Downloaded pack {name} ({count} parts) to {dir}\nConfig: {cfg}": "'{name}' пакеты ({count} бөлiк) {dir} қалтасына жүктелдi\nКонфиг: {cfg}",
+    "Updated pack {name} ({count} parts) from {repo}\nConfig: {cfg}": "'{name}' пакеты ({count} бөлiк) {repo} репозиториясынан жаңартылды\nКонфиг: {cfg}",
+    "Delete local model '{name}' ({count} parts{size_note})?": "Жергiлiктi модель '{name}' жойылсын ба ({count} бөлiк{size_note})?",
+    "Restart Engine": "Қозғалтқышты қайта қосу",
+    "Restart the engine to apply the configuration changes?": "Конфигурация өзгерiстерiн қолдану үшін қозғалтқышты қайта қосу керек пе?",
+    "Engine default": "Қозғалтқыш әдепкi мәні",
+    "Spec windows (spec)": "Спекуляция терезелерi (spec)",
+    "Suffix draft (suffix-draft)": "Суффикс жобасы (suffix-draft)",
+    "Route prior (route-prior)": "Маршруттау басымдығы (route-prior)",
+    "Route tail skip (route-tail-skip)": "Маршруттау құйрығын өткiзу (route-tail-skip)"
   }
 }

@@ -426,6 +426,20 @@
     "How many recent log lines the log window loads when it opens.": "Combien de lignes récentes de journal la fenêtre de journal charge à l'ouverture.",
     "How often the app checks for a newer engine version (Never disables all checks).": "À quelle fréquence l'app cherche une version plus récente du moteur (Jamais désactive toutes les vérifications).",
     "The launch command was updated to match the engine autostart setting.": "La commande de lancement a été mise à jour pour correspondre au réglage de démarrage auto du moteur.",
-    "The systemd unit was updated to match the engine autostart setting.": "L'unité systemd a été mise à jour pour correspondre au réglage de démarrage auto du moteur."
+    "The systemd unit was updated to match the engine autostart setting.": "L'unité systemd a été mise à jour pour correspondre au réglage de démarrage auto du moteur.",
+    "{count} parts": "{count} parties",
+    "Part {current} of {total}": "Partie {current} sur {total}",
+    "Download {count} parts of '{name}' ({size}) from {repo} into:\n{dir}?": "Télécharger {count} parties de « {name} » ({size}) depuis {repo} vers :\n{dir} ?",
+    "Update {count} parts of '{name}' ({size}) from {repo}?": "Mettre à jour {count} parties de « {name} » ({size}) depuis {repo} ?",
+    "Downloaded pack {name} ({count} parts) to {dir}\nConfig: {cfg}": "Pack « {name} » ({count} parties) téléchargé vers {dir}\nConfiguration : {cfg}",
+    "Updated pack {name} ({count} parts) from {repo}\nConfig: {cfg}": "Pack « {name} » ({count} parties) mis à jour depuis {repo}\nConfiguration : {cfg}",
+    "Delete local model '{name}' ({count} parts{size_note})?": "Supprimer le modèle local « {name} » ({count} parties{size_note}) ?",
+    "Restart Engine": "Redémarrage du moteur",
+    "Restart the engine to apply the configuration changes?": "Redémarrer le moteur pour appliquer les modifications de configuration ?",
+    "Engine default": "Défaut du moteur",
+    "Spec windows (spec)": "Fenêtres de spéculation (spec)",
+    "Suffix draft (suffix-draft)": "Brouillon suffixe (suffix-draft)",
+    "Route prior (route-prior)": "Priorité de routage (route-prior)",
+    "Route tail skip (route-tail-skip)": "Saut de queue de routage (route-tail-skip)"
   }
 }

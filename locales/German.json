@@ -426,6 +426,20 @@
     "How many recent log lines the log window loads when it opens.": "Wie viele letzte Protocolzeilen das Protokollfenster beim Öffnen lädt.",
     "How often the app checks for a newer engine version (Never disables all checks).": "Wie oft die App auf eine neuere Engine-Version prüft (Nie deaktiviert alle Prüfungen).",
     "The launch command was updated to match the engine autostart setting.": "Der Startbefehl wurde an die Engine-Autostart-Einstellung angepasst.",
-    "The systemd unit was updated to match the engine autostart setting.": "Das systemd-Unit wurde an die Engine-Autostart-Einstellung angepasst."
+    "The systemd unit was updated to match the engine autostart setting.": "Das systemd-Unit wurde an die Engine-Autostart-Einstellung angepasst.",
+    "{count} parts": "{count} Teile",
+    "Part {current} of {total}": "Teil {current} von {total}",
+    "Download {count} parts of '{name}' ({size}) from {repo} into:\n{dir}?": "{count} Teile von „{name}“ ({size}) aus {repo} herunterladen nach:\n{dir}?",
+    "Update {count} parts of '{name}' ({size}) from {repo}?": "{count} Teile von „{name}“ ({size}) aus {repo} aktualisieren?",
+    "Downloaded pack {name} ({count} parts) to {dir}\nConfig: {cfg}": "Pack „{name}“ ({count} Teile) heruntergeladen nach {dir}\nKonfiguration: {cfg}",
+    "Updated pack {name} ({count} parts) from {repo}\nConfig: {cfg}": "Pack „{name}“ ({count} Teile) aus {repo} aktualisiert\nKonfiguration: {cfg}",
+    "Delete local model '{name}' ({count} parts{size_note})?": "Lokales Modell „{name}“ löschen ({count} Teile{size_note})?",
+    "Restart Engine": "Engine neu starten",
+    "Restart the engine to apply the configuration changes?": "Engine neu starten, um die Konfigurationsänderungen zu übernehmen?",
+    "Engine default": "Engine-Standard",
+    "Spec windows (spec)": "Spec-Fenster (spec)",
+    "Suffix draft (suffix-draft)": "Suffix-Draft (suffix-draft)",
+    "Route prior (route-prior)": "Routing-Priorität (route-prior)",
+    "Route tail skip (route-tail-skip)": "Routing-Tail-Skip (route-tail-skip)"
   }
 }

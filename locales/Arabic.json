@@ -426,6 +426,20 @@
     "How many recent log lines the log window loads when it opens.": "عدد أسطر السجل الأخيرة التي تحملها نافذة السجل عند فتحها.",
     "How often the app checks for a newer engine version (Never disables all checks).": "تواتر بحث التطبيق عن إصدار أحدث للمحرك (أبدًا يعطّل جميع الفحوصات).",
     "The launch command was updated to match the engine autostart setting.": "تم تحديث أمر التشغيل ليتطابق مع إعداد التشغيل التلقائي للمحرك.",
-    "The systemd unit was updated to match the engine autostart setting.": "تم تحديث وحدة systemd لتتطابق مع إعداد التشغيل التلقائي للمحرك."
+    "The systemd unit was updated to match the engine autostart setting.": "تم تحديث وحدة systemd لتتطابق مع إعداد التشغيل التلقائي للمحرك.",
+    "{count} parts": "{count} أجزاء",
+    "Part {current} of {total}": "الجزء {current} من {total}",
+    "Download {count} parts of '{name}' ({size}) from {repo} into:\n{dir}?": "تنزيل {count} أجزاء من '{name}' ({size}) من {repo} إلى:\n{dir}؟",
+    "Update {count} parts of '{name}' ({size}) from {repo}?": "تحديث {count} أجزاء من '{name}' ({size}) من {repo}؟",
+    "Downloaded pack {name} ({count} parts) to {dir}\nConfig: {cfg}": "تم تنزيل الحزمة '{name}' ({count} أجزاء) إلى {dir}\nالإعدادات: {cfg}",
+    "Updated pack {name} ({count} parts) from {repo}\nConfig: {cfg}": "تم تحديث الحزمة '{name}' ({count} أجزاء) من {repo}\nالإعدادات: {cfg}",
+    "Delete local model '{name}' ({count} parts{size_note})?": "حذف النموذج المحلي '{name}' ({count} أجزاء{size_note})؟",
+    "Restart Engine": "إعادة تشغيل المحرك",
+    "Restart the engine to apply the configuration changes?": "إعادة تشغيل المحرك لتطبيق تغييرات التكوين؟",
+    "Engine default": "افتراضي المحرك",
+    "Spec windows (spec)": "نوافذ التخمين (spec)",
+    "Suffix draft (suffix-draft)": "مسودة اللاحقة (suffix-draft)",
+    "Route prior (route-prior)": "أولوية التوجيه (route-prior)",
+    "Route tail skip (route-tail-skip)": "تخطي ذيل التوجيه (route-tail-skip)"
   }
 }

@@ -426,6 +426,20 @@
     "How many recent log lines the log window loads when it opens.": "Сколько последних строк журнала загружает окно журнала при открытии.",
     "How often the app checks for a newer engine version (Never disables all checks).": "Как часто приложение проверяет более новую версию движка («Никогда» отключает все проверки).",
     "The launch command was updated to match the engine autostart setting.": "Команда запуска обновлена в соответствии с настройкой автозапуска движка.",
-    "The systemd unit was updated to match the engine autostart setting.": "Юнит systemd обновлён в соответствии с настройкой автозапуска движка."
+    "The systemd unit was updated to match the engine autostart setting.": "Юнит systemd обновлён в соответствии с настройкой автозапуска движка.",
+    "{count} parts": "{count} частей",
+    "Part {current} of {total}": "Часть {current} из {total}",
+    "Download {count} parts of '{name}' ({size}) from {repo} into:\n{dir}?": "Скачать {count} частей «{name}» ({size}) из {repo} в:\n{dir}?",
+    "Update {count} parts of '{name}' ({size}) from {repo}?": "Обновить {count} частей «{name}» ({size}) из {repo}?",
+    "Downloaded pack {name} ({count} parts) to {dir}\nConfig: {cfg}": "Скачан пак «{name}» ({count} частей) в {dir}\nКонфиг: {cfg}",
+    "Updated pack {name} ({count} parts) from {repo}\nConfig: {cfg}": "Пак «{name}» ({count} частей) обновлён из {repo}\nКонфиг: {cfg}",
+    "Delete local model '{name}' ({count} parts{size_note})?": "Удалить локальную модель «{name}» ({count} частей{size_note})?",
+    "Restart Engine": "Перезапуск движка",
+    "Restart the engine to apply the configuration changes?": "Перезапустить движок, чтобы применить изменения конфигурации?",
+    "Engine default": "По умолчанию (движок)",
+    "Spec windows (spec)": "Окна спекуляции (spec)",
+    "Suffix draft (suffix-draft)": "Драфт по суффиксу (suffix-draft)",
+    "Route prior (route-prior)": "Приоритет маршрутизации (route-prior)",
+    "Route tail skip (route-tail-skip)": "Пропуск хвоста маршрутизации (route-tail-skip)"
   }
 }
