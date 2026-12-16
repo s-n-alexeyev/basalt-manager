@@ -6,16 +6,6 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
-## [1.3.3] — 2026-12-16
-
-### Fixed
-- **Fully downloaded multi-part packs no longer show «Not found on HF».** The pack status was
-  computed only from catalog rows of files that are NOT installed locally — installed parts are
-  never in that list, so a complete pack always showed «Not found on HF» even when all of its
-  parts exist on HF with matching names and sizes. The pack status now also counts a part as
-  known on HF when its local row matched the catalog (up to date / update available), and the
-  summed remote size and the remote OID fall back to those fields.
-
 ## [1.3.2] — 2026-12-16
 
 ### Added
@@ -43,6 +33,14 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Changed
 - The launch-parameters form's VRAM-reserve spin accepts values down to 64 MiB (the heavy-MoE set
   uses 100 MiB).
+
+### Fixed
+- **Fully downloaded multi-part packs no longer show «Not found on HF».** The pack status was
+  computed only from catalog rows of files that are NOT installed locally — installed parts are
+  never in that list, so a complete pack always showed «Not found on HF» even when all of its
+  parts exist on HF with matching names and sizes. The pack status now also counts a part as
+  known on HF when its local row matched the catalog (up to date / update available), and the
+  summed remote size and the remote OID fall back to those fields.
 
 ## [1.3.1] — 2026-12-12
 

@@ -148,7 +148,7 @@ PARTIAL_SOURCES_PATH = CONFIG_DIR / "partial_sources.json"
 BENCH_HISTORY_PATH = CONFIG_DIR / "bench_history.json"
 
 APP_NAME = "basalt-manager"
-APP_VERSION = "1.3.3"
+APP_VERSION = "1.3.2"
 AUTHOR_NAME = "Sergey Alexeyev"
 AUTHOR_EMAIL = "s.n.alexeyev@gmail.com"
 REPO_OWNER = "s-n-alexeyev"
