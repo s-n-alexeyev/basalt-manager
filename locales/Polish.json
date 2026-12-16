@@ -440,6 +440,8 @@
     "Spec windows (spec)": "Okna spekulacji (spec)",
     "Suffix draft (suffix-draft)": "Draft sufiksu (suffix-draft)",
     "Route prior (route-prior)": "Priorytet routingu (route-prior)",
-    "Route tail skip (route-tail-skip)": "Pomijanie ogona routingu (route-tail-skip)"
+    "Route tail skip (route-tail-skip)": "Pomijanie ogona routingu (route-tail-skip)",
+    "Third-party": "Stron trzecich",
+    "Downloaded": "Pobrano"
   }
 }

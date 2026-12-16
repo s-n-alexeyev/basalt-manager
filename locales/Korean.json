@@ -440,6 +440,8 @@
     "Spec windows (spec)": "投机窗口 (spec)",
     "Suffix draft (suffix-draft)": "접미사 드래프트 (suffix-draft)",
     "Route prior (route-prior)": "라우팅 우선순위 (route-prior)",
-    "Route tail skip (route-tail-skip)": "라우팅 테일 스킵 (route-tail-skip)"
+    "Route tail skip (route-tail-skip)": "라우팅 테일 스킵 (route-tail-skip)",
+    "Third-party": "서드파티",
+    "Downloaded": "다운로드됨"
   }
 }

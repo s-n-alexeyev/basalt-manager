@@ -440,6 +440,8 @@
     "Spec windows (spec)": "Ventanas de especulación (spec)",
     "Suffix draft (suffix-draft)": "Borrador de sufijo (suffix-draft)",
     "Route prior (route-prior)": "Prioridad de enrutamiento (route-prior)",
-    "Route tail skip (route-tail-skip)": "Salto de cola de enrutamiento (route-tail-skip)"
+    "Route tail skip (route-tail-skip)": "Salto de cola de enrutamiento (route-tail-skip)",
+    "Third-party": "De terceros",
+    "Downloaded": "Descargado"
   }
 }

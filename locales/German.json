@@ -440,6 +440,8 @@
     "Spec windows (spec)": "Spec-Fenster (spec)",
     "Suffix draft (suffix-draft)": "Suffix-Draft (suffix-draft)",
     "Route prior (route-prior)": "Routing-Priorität (route-prior)",
-    "Route tail skip (route-tail-skip)": "Routing-Tail-Skip (route-tail-skip)"
+    "Route tail skip (route-tail-skip)": "Routing-Tail-Skip (route-tail-skip)",
+    "Third-party": "Drittanbieter",
+    "Downloaded": "Heruntergeladen"
   }
 }

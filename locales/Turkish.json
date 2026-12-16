@@ -440,6 +440,8 @@
     "Spec windows (spec)": "Spekülasyon pencereleri (spec)",
     "Suffix draft (suffix-draft)": "Sonek taslağı (suffix-draft)",
     "Route prior (route-prior)": "Yönlendirme önceliği (route-prior)",
-    "Route tail skip (route-tail-skip)": "Yönlendirme kuyruk atlaması (route-tail-skip)"
+    "Route tail skip (route-tail-skip)": "Yönlendirme kuyruk atlaması (route-tail-skip)",
+    "Third-party": "Üçüncü taraf",
+    "Downloaded": "İndirildi"
   }
 }
