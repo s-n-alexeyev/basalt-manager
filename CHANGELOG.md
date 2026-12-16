@@ -6,6 +6,24 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [1.3.3] — 2026-12-17
+
+### Added
+- **The model overview shows more for models that are not on disk yet.** A row that is not
+  installed lists the SHA-256 hash from the Hugging Face catalog, and every row falls back to the
+  catalog hash when no local verification has been computed; third-party repositories get a
+  «Third-party» badge in the overview header; rows with an unfinished `.part` download show a
+  «Downloaded {done} / {total} ({pct}%)» fact (for packs, summed over the parts).
+- **Every table column auto-sizes on a double-click.** Double-clicking the separator between two
+  column headers snaps that column to its contents — in the models table, the engine-versions
+  table, the sections table, the metadata tree and the benchmark-history table. Widths chosen by
+  the user (double-click or drag) survive list rebuilds, sorting and status ticks.
+- **Ctrl+S saves the engine config editor.**
+
+### Changed
+- The config editor no longer rewrites the file when nothing changed: saving an unchanged config
+  just closes the window — no file write, no backup, no «config changed» side effects.
+
 ## [1.3.2] — 2026-12-16
 
 ### Added

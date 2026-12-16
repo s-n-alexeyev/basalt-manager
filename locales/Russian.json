@@ -440,6 +440,8 @@
     "Spec windows (spec)": "Окна спекуляции (spec)",
     "Suffix draft (suffix-draft)": "Драфт по суффиксу (suffix-draft)",
     "Route prior (route-prior)": "Приоритет маршрутизации (route-prior)",
-    "Route tail skip (route-tail-skip)": "Пропуск хвоста маршрутизации (route-tail-skip)"
+    "Route tail skip (route-tail-skip)": "Пропуск хвоста маршрутизации (route-tail-skip)",
+    "Third-party": "Сторонний",
+    "Downloaded": "Скачано"
   }
 }

@@ -440,6 +440,8 @@
     "Spec windows (spec)": "Finestre di speculazione (spec)",
     "Suffix draft (suffix-draft)": "Bozza suffisso (suffix-draft)",
     "Route prior (route-prior)": "Priorità di routing (route-prior)",
-    "Route tail skip (route-tail-skip)": "Salto coda routing (route-tail-skip)"
+    "Route tail skip (route-tail-skip)": "Salto coda routing (route-tail-skip)",
+    "Third-party": "Di terze parti",
+    "Downloaded": "Scaricato"
   }
 }

@@ -440,6 +440,8 @@
     "Spec windows (spec)": "Fenêtres de spéculation (spec)",
     "Suffix draft (suffix-draft)": "Brouillon suffixe (suffix-draft)",
     "Route prior (route-prior)": "Priorité de routage (route-prior)",
-    "Route tail skip (route-tail-skip)": "Saut de queue de routage (route-tail-skip)"
+    "Route tail skip (route-tail-skip)": "Saut de queue de routage (route-tail-skip)",
+    "Third-party": "Tiers",
+    "Downloaded": "Téléchargé"
   }
 }

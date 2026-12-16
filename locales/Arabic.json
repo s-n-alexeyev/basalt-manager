@@ -440,6 +440,8 @@
     "Spec windows (spec)": "نوافذ التخمين (spec)",
     "Suffix draft (suffix-draft)": "مسودة اللاحقة (suffix-draft)",
     "Route prior (route-prior)": "أولوية التوجيه (route-prior)",
-    "Route tail skip (route-tail-skip)": "تخطي ذيل التوجيه (route-tail-skip)"
+    "Route tail skip (route-tail-skip)": "تخطي ذيل التوجيه (route-tail-skip)",
+    "Third-party": "طرف ثالث",
+    "Downloaded": "تم تنزيله"
   }
 }

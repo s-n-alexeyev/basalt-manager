@@ -440,6 +440,8 @@
     "Spec windows (spec)": "Janelas de especulação (spec)",
     "Suffix draft (suffix-draft)": "Rascunho de sufixo (suffix-draft)",
     "Route prior (route-prior)": "Prioridade de roteamento (route-prior)",
-    "Route tail skip (route-tail-skip)": "Pulo de cauda de roteamento (route-tail-skip)"
+    "Route tail skip (route-tail-skip)": "Pulo de cauda de roteamento (route-tail-skip)",
+    "Third-party": "De terceiros",
+    "Downloaded": "Baixado"
   }
 }

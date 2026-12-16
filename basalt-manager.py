@@ -148,7 +148,7 @@ PARTIAL_SOURCES_PATH = CONFIG_DIR / "partial_sources.json"
 BENCH_HISTORY_PATH = CONFIG_DIR / "bench_history.json"
 
 APP_NAME = "basalt-manager"
-APP_VERSION = "1.3.2"
+APP_VERSION = "1.3.3"
 AUTHOR_NAME = "Sergey Alexeyev"
 AUTHOR_EMAIL = "s.n.alexeyev@gmail.com"
 REPO_OWNER = "s-n-alexeyev"
@@ -2625,6 +2625,88 @@ def _theme_row_color(widget: QWidget, key: str) -> QColor | None:
     return QColor(pair[0] if _is_dark_widget(widget) else pair[1])
 
 
+_AUTOSIZE_HANDLE_PX = 5
+
+
+class HeaderAutosize(QObject):
+    """Double-click on a column separator snaps that column to its contents; the width the user
+    picked (double-click or drag) is remembered and survives table rebuilds."""
+
+    def __init__(self, header: QHeaderView, table) -> None:
+        super().__init__(header)
+        self.header = header
+        self.table = table
+        self.user_widths: dict[int, int] = {}
+        self._ignore = False
+        self._drag_candidate = False
+        header.installEventFilter(self)
+        header.sectionResized.connect(self._on_section_resized)
+
+    def eventFilter(self, obj, event) -> bool:
+        et = event.type()
+        if et == QEvent.Type.MouseButtonPress:
+            self._drag_candidate = self._boundary_index(event.position().x()) is not None
+        elif et == QEvent.Type.MouseButtonRelease:
+            self._drag_candidate = False
+        elif et == QEvent.Type.MouseButtonDblClick:
+            target = self._boundary_index(event.position().x())
+            if target is not None:
+                self._resize_section_to_contents(target - 1)
+                event.accept()
+                return True
+        return False
+
+    def _boundary_index(self, x: float) -> int | None:
+        h = self.header
+        for i in range(1, h.count()):
+            if abs(x - h.sectionPosition(i)) <= _AUTOSIZE_HANDLE_PX:
+                return i
+        return None
+
+    def _resize_section_to_contents(self, i: int) -> None:
+        h = self.header
+        hint = int(self.table.sizeHintForColumn(i))
+        if hint <= 0:
+            return
+        prev = h.sectionResizeMode(i)
+        h.setSectionResizeMode(i, QHeaderView.ResizeMode.Interactive)
+        if prev == QHeaderView.ResizeMode.Stretch and h.count() > i + 1:
+            h.setStretchLastSection(True)
+        w = max(hint, h.minimumSectionSize())
+        self.user_widths[i] = w
+        h.resizeSection(i, w)
+
+    def _on_section_resized(self, logical: int, old: int, new: int) -> None:
+        if self._ignore or not self._drag_candidate:
+            return
+        self.user_widths[logical] = new
+
+
+def install_header_autosize(header: QHeaderView, table) -> HeaderAutosize:
+    """The state object is kept on the table wrapper (dialogs hold it as an attribute, so it does
+    not die with the transient header wrapper) and parented to the header in C++."""
+    ag = HeaderAutosize(header, table)
+    table._autosize_state = ag
+    return ag
+
+
+def fit_table_columns(table) -> None:
+    """resizeColumnsToContents() that keeps the user's column widths."""
+    header = table.horizontalHeader()
+    ag = getattr(table, "_autosize_state", None)
+    if ag is None:
+        table.resizeColumnsToContents()
+        return
+    ag._ignore = True
+    try:
+        table.resizeColumnsToContents()
+    finally:
+        ag._ignore = False
+    for i, w in list(ag.user_widths.items()):
+        if 0 <= i < header.count():
+            header.resizeSection(i, w)
+
+
 class Retranslatable:
     """Registry of translatable texts for a window: statics are remembered at creation and re-applied on language change."""
 
@@ -2708,6 +2790,7 @@ class EngineVersionDialog(Retranslatable, QDialog):
         header.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
         header.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
         header.setStretchLastSection(True)
+        install_header_autosize(header, self.table)
         self.table.itemSelectionChanged.connect(self._sync_button)
         layout.addWidget(self.table, 1)
 
@@ -3638,6 +3721,7 @@ class EngineConfigDialog(Retranslatable, QDialog):
         self.api_key = api_key or ""
         self._loaded_model_ids: list[str] = [str(i) for i in (loaded_models or []) if i]
         self.changed = False
+        self._orig_text = text
         self._mapped = False
         self._keys_state = "idle"
         self._help_worker = None
@@ -3728,6 +3812,8 @@ class EngineConfigDialog(Retranslatable, QDialog):
         self.save_btn = QPushButton(theme_icon(["document-save", "dialog-ok-apply"], "💾"), tr("Save"), self)
         self._reg_text(self.save_btn, "Save")
         self.save_btn.clicked.connect(self._save)
+        save_shortcut = QShortcut(QKeySequence("Ctrl+S"), self)
+        save_shortcut.activated.connect(self._save)
         btns.addWidget(self.save_btn)
         close_btn = QPushButton(theme_icon(["dialog-cancel"], "✖"), tr("Close"), self)
         self._reg_text(close_btn, "Close")
@@ -4302,6 +4388,9 @@ class EngineConfigDialog(Retranslatable, QDialog):
 
     def _save(self):
         text = self.editor.toPlainText()
+        if text == self._orig_text:
+            self.accept()
+            return
         if self.path.suffix.lower() == ".json":
             try:
                 json.loads(text)
@@ -4989,6 +5078,7 @@ class ModelsManagerDialog(Retranslatable, QDialog):
         header.setSortIndicatorShown(True)
         header.setSortIndicator(self._sort_col, Qt.SortOrder.AscendingOrder)
         header.sectionClicked.connect(self._on_header_sort)
+        install_header_autosize(header, self.table)
         self.table.itemSelectionChanged.connect(self.on_row_selected)
         self.table.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.table.customContextMenuRequested.connect(self._show_table_menu)
@@ -5065,6 +5155,7 @@ class ModelsManagerDialog(Retranslatable, QDialog):
         sec_hdr.setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
         sec_hdr.setSortIndicatorShown(False)
         sec_hdr.sectionClicked.connect(self._on_section_header_click)
+        install_header_autosize(sec_hdr, self.sections_table)
         file_layout.addWidget(self.sections_table, stretch=1)
         self.tab_file = self.params_tabs.addTab(self.file_tab, tr("Sections"))
 
@@ -5086,6 +5177,7 @@ class ModelsManagerDialog(Retranslatable, QDialog):
         meta_hdr = self.meta_tree.header()
         meta_hdr.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
         meta_hdr.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
+        install_header_autosize(meta_hdr, self.meta_tree)
         meta_layout.addWidget(self.meta_tree, stretch=1)
         self.tab_meta = self.params_tabs.addTab(self.meta_tab, tr("Pack Metadata"))
         self.params_tabs.currentChanged.connect(self._on_panel_tab)
@@ -5903,7 +5995,7 @@ class ModelsManagerDialog(Retranslatable, QDialog):
             self.table.setItem(idx, 2, repo_it)
             self.table.setItem(idx, 3, st_it)
 
-        self.table.resizeColumnsToContents()
+        fit_table_columns(self.table)
         keep = -1
         if selected_name:
             for idx, row in enumerate(self.rows):
@@ -6012,6 +6104,8 @@ class ModelsManagerDialog(Retranslatable, QDialog):
             badges.append(tr("vision"))
         if pack_meta.get("has_mtp"):
             badges.append(tr("MTP"))
+        if row.get("official") is False:
+            badges.append(tr("Third-party"))
         head = html_mod.escape(str(pack_meta.get("pack_name") or row.get("name") or ""))
         if badges:
             head += " · " + " · ".join(html_mod.escape(b) for b in badges)
@@ -6060,6 +6154,17 @@ class ModelsManagerDialog(Retranslatable, QDialog):
         if row.get("installed"):
             facts.append((esc(tr("Disk size")), esc(format_bytes(int(row.get("local_size") or 0), t))))
         facts.append((esc(tr("HF size")), esc(format_bytes(row.get("remote_size"), t))))
+        part_names = self._row_transfer_names(row)
+        part_bytes = sum(int(self._partials.get(n) or 0) for n in part_names)
+        active_pcts = [self._dl_active[n][0] for n in part_names if n in self._dl_active]
+        total_size = int(row.get("remote_size") or 0)
+        if (part_bytes or active_pcts) and total_size > 0:
+            done = part_bytes or int(total_size * (sum(active_pcts) / len(active_pcts)) / 100.0)
+            facts.append((
+                esc(tr("Downloaded")),
+                esc("{} / {} ({:.1f}%)".format(
+                    format_bytes(done, t), format_bytes(total_size, t), done * 100.0 / total_size)),
+            ))
         if row.get("installed"):
             facts.append((esc(tr("Modified")), esc(str(row.get("mtime") or "—"))))
             raw_path = str(row.get("path") or "")
@@ -6071,7 +6176,7 @@ class ModelsManagerDialog(Retranslatable, QDialog):
             else:
                 path_html = ""
             facts.append((esc(tr("Path")), path_html))
-        sha = self._computed_hashes.get(self._row_config_name(row))
+        sha = self._computed_hashes.get(self._row_config_name(row)) or str(row.get("remote_oid") or "")
         if sha:
             facts.append((esc(tr("SHA-256")), esc(sha)))
         parts.append(self._facts_html(facts))
@@ -6177,7 +6282,7 @@ class ModelsManagerDialog(Retranslatable, QDialog):
             self.sections_table.setItem(idx, 0, name_it)
             self.sections_table.setItem(idx, 1, size_it)
             self.sections_table.setItem(idx, 2, share_it)
-        self.sections_table.resizeColumnsToContents()
+        fit_table_columns(self.sections_table)
 
     def _render_meta_tab(self) -> None:
         """Pack metadata tab: gguf_kv as a tree by key prefixes + filter."""
@@ -10113,6 +10218,7 @@ class BenchDialog(Retranslatable, QDialog):
         hh = self.history_table.horizontalHeader()
         hh.setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
         hh.setSectionResizeMode(4, QHeaderView.ResizeMode.Stretch)
+        install_header_autosize(hh, self.history_table)
         self.history_table.itemSelectionChanged.connect(self._on_history_pick)
         hist_lay.addWidget(self.history_table, 1)
         hist_btn_row = QHBoxLayout()

@@ -440,6 +440,8 @@
     "Spec windows (spec)": "投机窗口 (spec)",
     "Suffix draft (suffix-draft)": "サフィックスドラフト (suffix-draft)",
     "Route prior (route-prior)": "ルーティング優先 (route-prior)",
-    "Route tail skip (route-tail-skip)": "ルーティングテールスキップ (route-tail-skip)"
+    "Route tail skip (route-tail-skip)": "ルーティングテールスキップ (route-tail-skip)",
+    "Third-party": "サードパーティ",
+    "Downloaded": "ダウンロード済み"
   }
 }

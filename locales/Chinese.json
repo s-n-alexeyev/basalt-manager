@@ -440,6 +440,8 @@
     "Spec windows (spec)": "投机窗口（spec）",
     "Suffix draft (suffix-draft)": "后缀草稿（suffix-draft）",
     "Route prior (route-prior)": "路由优先级（route-prior）",
-    "Route tail skip (route-tail-skip)": "路由尾部跳过（route-tail-skip）"
+    "Route tail skip (route-tail-skip)": "路由尾部跳过（route-tail-skip）",
+    "Third-party": "第三方",
+    "Downloaded": "已下载"
   }
 }
