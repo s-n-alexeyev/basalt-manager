@@ -105,6 +105,72 @@ pub fn stop_seeding(shared: &Shared, name: &str) {
     }
 }
 
+/// Resume seeders that were active when the app last exited (registry
+/// `seeding: true`), reusing their saved `.torrent` (the signature cache makes
+/// this fast — no re-hash while the files are unchanged). Best effort: entries
+/// whose files are missing are skipped. Called once at startup.
+pub fn resume_seeders(shared: Shared) {
+    let cfg = shared.config();
+    let models_dir = {
+        let d = cfg.models_dir.trim();
+        if d.is_empty() {
+            crate::paths::default_models_dir()
+        } else {
+            crate::util::expanduser(d)
+        }
+    };
+    let dht_nodes: Vec<String> = cfg
+        .extra
+        .get("dht_nodes")
+        .and_then(|v| v.as_array())
+        .map(|arr| arr.iter().filter_map(|v| v.as_str()).map(String::from).collect())
+        .unwrap_or_default();
+    let reg = crate::torrent::load_torrent_registry();
+    for (name, entry) in reg {
+        let Some(obj) = entry.as_object() else { continue };
+        if !obj.get("seeding").and_then(|v| v.as_bool()).unwrap_or(false) {
+            continue;
+        }
+        // Reconstruct the file entries: the stored `files` (rel paths), or —
+        // for legacy entries — the model name as a single file.
+        let files_val: Option<Vec<String>> = obj
+            .get("files")
+            .and_then(|v| v.as_array())
+            .map(|arr| arr.iter().filter_map(|v| v.as_str()).map(String::from).collect());
+        let rels: Vec<String> = match files_val {
+            Some(r) if !r.is_empty() => r,
+            _ => vec![name.clone()],
+        };
+        let entries: Vec<(String, PathBuf)> = rels
+            .iter()
+            .map(|rel| (rel.clone(), models_dir.join(rel)))
+            .collect();
+        if entries.is_empty() || !entries.iter().all(|(_, p)| p.is_file()) {
+            continue; // files missing; cannot resume
+        }
+        let trackers: Vec<String> = obj
+            .get("trackers")
+            .and_then(|v| v.as_array())
+            .map(|arr| arr.iter().filter_map(|v| v.as_str()).map(String::from).collect())
+            .unwrap_or_default();
+        let spec = crate::torrent::seeder::SeederSpec {
+            name: name.clone(),
+            entries,
+            trackers: if trackers.is_empty() {
+                crate::torrent::torrent_trackers(&cfg)
+            } else {
+                trackers
+            },
+            webseed_port: cfg.webseed_port,
+            comment: String::new(),
+            seeding_port: cfg.seeding_port,
+            dht_enabled: cfg.dht_enabled,
+            dht_nodes: dht_nodes.clone(),
+        };
+        start_seeding(shared.clone(), spec);
+    }
+}
+
 impl Context {
     pub fn config(&self) -> Config {
         self.cfg.lock().unwrap().clone()

@@ -88,6 +88,14 @@ fn main() {
         autostart_engine(&shared);
     }
 
+    // Resume seeders that were active when the app last exited (registry
+    // `seeding: true`), reusing their saved .torrent. `--no-resume` skips it.
+    let no_resume = args.iter().any(|a| a == "--no-resume")
+        || std::env::var("BASALT_MANAGER_NO_RESUME").is_ok();
+    if !no_resume {
+        ui::resume_seeders(shared.clone());
+    }
+
     // First-run setup wizard: open automatically when the engine is not set up
     // yet (mirrors the original's `_setup_needed` auto-open). `--wizard` forces
     // it open for testing; `--no-wizard` suppresses the auto-open.
