@@ -4,14 +4,17 @@
 //! `TorrentSeeder` (`_handshake`, `_peer_*`, `_ext_handshake_msg`,
 //! `_bitfield_msg`, `_peer_extended`, `_read_span`).
 
+use std::net::{SocketAddr, SocketAddrV4};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::TcpStream;
+use tokio::net::{TcpListener, TcpStream};
 
 use super::bencode::{encode, Bencode};
+use super::dht::Addr;
 
 /// Peer-wire message ids.
 const MSG_UNCHOKE: u8 = 1;
@@ -295,32 +298,31 @@ pub async fn handle_peer(stream: TcpStream, data: Arc<SeedData>) {
     }
 }
 
-/// Spawn a peer listener: accept connections and serve each with `handle_peer`
-/// until `running` is cleared. Returns the bound port and the join handle.
+/// Spawn a peer listener (inbound): accept connections and serve each with
+/// `handle_peer` until `running` is cleared. `live` is the shared count of
+/// in-flight peers (inbound + outbound), capped at `max_peers`. Returns the
+/// bound port and the join handle.
 pub async fn spawn_peer_listener(
-    running: Arc<std::sync::atomic::AtomicBool>,
+    running: Arc<AtomicBool>,
     data: Arc<SeedData>,
     port: u16,
     max_peers: usize,
+    live: Arc<AtomicUsize>,
 ) -> Result<(u16, tokio::task::JoinHandle<()>), String> {
-    let listener = tokio::net::TcpListener::bind(("0.0.0.0", port))
-        .await
-        .map_err(|e| e.to_string())?;
+    // Try the requested port; fall back to any free port if it is taken.
+    let listener = match TcpListener::bind(("0.0.0.0", port)).await {
+        Ok(l) => l,
+        Err(_) => TcpListener::bind(("0.0.0.0", 0)).await.map_err(|e| e.to_string())?,
+    };
     let actual_port = listener.local_addr().map(|a| a.port()).unwrap_or(port);
     let handle = tokio::spawn(async move {
-        use std::sync::atomic::Ordering;
-        // Simple concurrency cap: track live peers with a counter.
-        let live = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         loop {
             if !running.load(Ordering::Relaxed) {
                 break;
             }
             let accepted = tokio::select! {
                 acc = listener.accept() => acc,
-                _ = tokio::time::sleep(Duration::from_millis(200)) => {
-                    // periodic running-check tick
-                    continue;
-                }
+                _ = tokio::time::sleep(Duration::from_millis(200)) => continue,
             };
             let Ok((stream, _addr)) = accepted else { continue };
             if live.fetch_add(1, Ordering::Relaxed) >= max_peers {
@@ -336,6 +338,53 @@ pub async fn spawn_peer_listener(
         }
     });
     Ok((actual_port, handle))
+}
+
+/// Spawn an outbound peer connector: dial peers received on `peer_rx` (DHT /
+/// tracker discovery) and serve them, capped by the shared `live` counter.
+/// Runs until `running` is cleared or the discovery channel closes.
+pub fn spawn_peer_connector(
+    running: Arc<AtomicBool>,
+    data: Arc<SeedData>,
+    mut peer_rx: tokio::sync::mpsc::UnboundedReceiver<Addr>,
+    max_peers: usize,
+    live: Arc<AtomicUsize>,
+) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        loop {
+            if !running.load(Ordering::Relaxed) {
+                break;
+            }
+            tokio::select! {
+                maybe_peer = peer_rx.recv() => {
+                    let Some(addr) = maybe_peer else { break }; // discovery closed
+                    let sa = SocketAddr::V4(SocketAddrV4::new(addr.0, addr.1));
+                    let stream = match tokio::time::timeout(
+                        Duration::from_secs(10),
+                        TcpStream::connect(sa),
+                    ).await {
+                        Ok(Ok(s)) => s,
+                        _ => continue,
+                    };
+                    if live.fetch_add(1, Ordering::Relaxed) >= max_peers {
+                        live.fetch_sub(1, Ordering::Relaxed);
+                        continue;
+                    }
+                    let data = data.clone();
+                    let live2 = live.clone();
+                    tokio::spawn(async move {
+                        handle_peer(stream, data).await;
+                        live2.fetch_sub(1, Ordering::Relaxed);
+                    });
+                }
+                _ = tokio::time::sleep(Duration::from_millis(200)) => {
+                    if peer_rx.is_closed() {
+                        break;
+                    }
+                }
+            }
+        }
+    })
 }
 
 #[cfg(test)]
@@ -444,6 +493,72 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let data = seed_with_files(&dir, &[("a", b"abcdefghij")]); // 10 bytes, piece_length 4 → 3 pieces
         assert_eq!(data.piece_count(), 3);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Read one length-prefixed message body from the stream.
+    async fn read_message(stream: &mut TcpStream) -> Vec<u8> {
+        let mut len_buf = [0u8; 4];
+        stream.read_exact(&mut len_buf).await.unwrap();
+        let len = u32::from_be_bytes(len_buf) as usize;
+        let mut body = vec![0u8; len];
+        if len > 0 {
+            stream.read_exact(&mut body).await.unwrap();
+        }
+        body
+    }
+
+    #[tokio::test]
+    async fn peer_serves_piece_end_to_end() {
+        let dir = std::env::temp_dir().join("bm_peer_e2e");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let data = Arc::new(seed_with_files(&dir, &[("a", b"abcdefghij")]));
+        let running = Arc::new(AtomicBool::new(true));
+        let live = Arc::new(AtomicUsize::new(0));
+        let (port, handle) =
+            spawn_peer_listener(running.clone(), data.clone(), 0, 50, live.clone()).await.unwrap();
+
+        // Connect as a peer and complete the handshake.
+        let mut stream = tokio::time::timeout(
+            Duration::from_secs(5),
+            TcpStream::connect(("127.0.0.1", port)),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        stream
+            .write_all(&handshake(&data.info_hash, &data.peer_id))
+            .await
+            .unwrap();
+        let mut hs = [0u8; 68];
+        stream.read_exact(&mut hs).await.unwrap();
+        assert_eq!(&hs[1..20], b"BitTorrent protocol");
+        assert_eq!(&hs[28..48], &data.info_hash);
+
+        // Read the extended handshake + bitfield we announced.
+        let _ext = read_message(&mut stream).await;
+        let _bf = read_message(&mut stream).await;
+
+        // interested → unchoke.
+        stream.write_all(&frame(&[MSG_INTERESTED])).await.unwrap();
+        let unchoke = read_message(&mut stream).await;
+        assert_eq!(unchoke, vec![MSG_UNCHOKE]);
+
+        // request piece 0, begin 0, length 4 → "abcd".
+        let mut req = vec![MSG_REQUEST];
+        req.extend_from_slice(&0u32.to_be_bytes());
+        req.extend_from_slice(&0u32.to_be_bytes());
+        req.extend_from_slice(&4u32.to_be_bytes());
+        stream.write_all(&frame(&req)).await.unwrap();
+        let piece = read_message(&mut stream).await;
+        assert_eq!(piece[0], MSG_PIECE);
+        assert_eq!(&piece[1..5], &0u32.to_be_bytes()); // index
+        assert_eq!(&piece[5..9], &0u32.to_be_bytes()); // begin
+        assert_eq!(&piece[9..], b"abcd");
+
+        running.store(false, Ordering::Relaxed);
+        handle.abort();
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

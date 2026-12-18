@@ -1,6 +1,7 @@
 //! Torrent subsystem: bencode codec, torrent creation, magnet links, tracker
-//! defaults and the torrent registry. (UDP tracker / DHT / seeder / webseed /
-//! torrent-search are separate sub-modules added on later passes.)
+//! defaults, the torrent registry, UDP-tracker announce, webseed HTTP serving,
+//! the seeder (webseed + tracker + full P2P), torrent search, the DHT
+//! (Kademlia) client and the peer wire protocol.
 
 pub mod bencode;
 pub mod create;

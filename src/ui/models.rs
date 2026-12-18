@@ -180,6 +180,12 @@ impl ModelsApp {
         let cfg = self.shared.config();
         let trackers = crate::torrent::torrent_trackers(&cfg);
         let webseed_port = cfg.webseed_port;
+        let dht_nodes = cfg
+            .extra
+            .get("dht_nodes")
+            .and_then(|v| v.as_array())
+            .map(|arr| arr.iter().filter_map(|v| v.as_str()).map(String::from).collect())
+            .unwrap_or_default();
         let rel = path
             .file_name()
             .map(|s| s.to_string_lossy().into_owned())
@@ -190,6 +196,9 @@ impl ModelsApp {
             trackers,
             webseed_port,
             comment: String::new(),
+            seeding_port: cfg.seeding_port,
+            dht_enabled: cfg.dht_enabled,
+            dht_nodes,
         };
         super::start_seeding(self.shared.clone(), spec);
         self.status = i18n::tr_f("Seeding {name}…", &[("name", name)]);
