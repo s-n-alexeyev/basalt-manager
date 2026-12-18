@@ -1,22 +1,48 @@
-//! Single-instance lock via `flock(2)` on two paths (current + legacy name),
-//! plus helpers to identify an already-running copy for the "another copy is
-//! running" notice. Mirrors `acquire_single_instance_lock` and friends.
+//! Single-instance lock plus helpers to identify an already-running copy.
+//!
+//! Unix: `flock(2)` on two paths (current + legacy name) and `/proc` inspection
+//! to name the running copy. Windows: a named mutex per name (single-instance);
+//! the `/proc`-based "which copy is running" helpers are Unix-only and return
+//! `None` on Windows. Mirrors `acquire_single_instance_lock` and friends.
 
-use std::fs::{File, OpenOptions};
-use std::io::Write;
-use std::os::unix::io::AsRawFd;
 use std::path::Path;
 
 use crate::paths;
 
-/// Keeps the lock files open for the lifetime of the process; dropping it
-/// releases both flocks.
+#[cfg(unix)]
+use std::fs::{File, OpenOptions};
+#[cfg(unix)]
+use std::io::Write;
+#[cfg(unix)]
+use std::os::unix::io::AsRawFd;
+
+/// Keeps the lock held for the lifetime of the process; dropping it releases
+/// both flocks (Unix) or closes both mutex handles (Windows).
+#[cfg(unix)]
 pub struct InstanceLock {
     _files: Vec<File>,
 }
 
+#[cfg(windows)]
+pub struct InstanceLock {
+    _mutexes: Vec<windows::Win32::Foundation::HANDLE>,
+}
+
+#[cfg(windows)]
+impl Drop for InstanceLock {
+    fn drop(&mut self) {
+        use windows::Win32::Foundation::CloseHandle;
+        for h in self._mutexes.drain(..) {
+            unsafe {
+                let _ = CloseHandle(h);
+            }
+        }
+    }
+}
+
 /// Try to take both locks non-blockingly. Returns `Some` holder on success,
 /// `None` if either lock is already held by another process.
+#[cfg(unix)]
 pub fn acquire() -> Option<InstanceLock> {
     let mut files: Vec<File> = Vec::new();
     for path in [paths::app_lock_path(), paths::legacy_lock_path()] {
@@ -44,7 +70,56 @@ pub fn acquire() -> Option<InstanceLock> {
     }
 }
 
-/// PID recorded in either lock file, if that process still exists.
+/// Windows single-instance: a named mutex per name (app + legacy). If either
+/// mutex already exists, another copy is running → `None`.
+#[cfg(windows)]
+pub fn acquire() -> Option<InstanceLock> {
+    use windows::core::HSTRING;
+    use windows::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS};
+    use windows::Win32::System::Threading::CreateMutexW;
+
+    let token = crate::platform::user_token();
+    let mut handles: Vec<windows::Win32::Foundation::HANDLE> = Vec::new();
+    for name in [
+        format!("basalt-manager-{token}"),
+        format!("basalt-manage-{token}"),
+    ] {
+        let hstring = HSTRING::from(name);
+        let handle = unsafe { CreateMutexW(None, false, &hstring) };
+        match handle {
+            Ok(h) => {
+                let err = unsafe { GetLastError() };
+                if err == ERROR_ALREADY_EXISTS {
+                    unsafe {
+                        let _ = CloseHandle(h);
+                        for prev in handles.drain(..) {
+                            let _ = CloseHandle(prev);
+                        }
+                    }
+                    return None;
+                }
+                handles.push(h);
+            }
+            Err(_) => {
+                unsafe {
+                    for prev in handles.drain(..) {
+                        let _ = CloseHandle(prev);
+                    }
+                }
+                return None;
+            }
+        }
+    }
+    if handles.is_empty() {
+        None
+    } else {
+        Some(InstanceLock { _mutexes: handles })
+    }
+}
+
+/// PID recorded in either lock file, if that process still exists. Unix only
+/// (via `/proc`); Windows returns `None`.
+#[cfg(unix)]
 pub fn lock_holder_pid() -> Option<u32> {
     for path in [paths::app_lock_path(), paths::legacy_lock_path()] {
         if let Ok(text) = std::fs::read_to_string(&path) {
@@ -58,6 +133,12 @@ pub fn lock_holder_pid() -> Option<u32> {
     None
 }
 
+#[cfg(windows)]
+pub fn lock_holder_pid() -> Option<u32> {
+    None
+}
+
+#[cfg(unix)]
 fn proc_uid(pid_dir: &Path) -> Option<u32> {
     let status = std::fs::read_to_string(pid_dir.join("status")).ok()?;
     for line in status.lines() {
@@ -69,6 +150,7 @@ fn proc_uid(pid_dir: &Path) -> Option<u32> {
     None
 }
 
+#[cfg(unix)]
 fn proc_cmdline(pid_dir: &Path) -> Option<Vec<String>> {
     let raw = std::fs::read(pid_dir.join("cmdline")).ok()?;
     let args: Vec<String> = raw
@@ -85,7 +167,8 @@ fn proc_cmdline(pid_dir: &Path) -> Option<Vec<String>> {
 
 /// Path of an already-running basalt-manager copy (script or binary), used so a
 /// second launch can say which file currently owns the tray instead of exiting
-/// silently. Returns `None` when nothing recognizable is running.
+/// silently. Unix only (`/proc` enumeration); Windows returns `None`.
+#[cfg(unix)]
 pub fn running_instance_script() -> Option<String> {
     let my_uid = unsafe { libc::geteuid() };
     let my_pid = std::process::id();
@@ -157,6 +240,11 @@ pub fn running_instance_script() -> Option<String> {
         }
     }
     fallback
+}
+
+#[cfg(windows)]
+pub fn running_instance_script() -> Option<String> {
+    None
 }
 
 /// realpath of the current executable (best effort).

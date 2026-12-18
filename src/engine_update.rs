@@ -512,10 +512,11 @@ pub async fn install_engine(
     sudo: &Sudo,
     state: InstallState,
 ) -> InstallResult {
-    let uid = unsafe { libc::getuid() };
-    let tmp_archive = PathBuf::from(format!("/tmp/basalt-engine-{uid}.pkg"));
-    let tmp_config = PathBuf::from(format!("/tmp/basalt-engine-config-{uid}.bak"));
-    let tmp_config_file = PathBuf::from(format!("/tmp/basalt-engine-configfile-{uid}.bak"));
+    let token = crate::platform::user_token();
+    let tmp = crate::platform::temp_dir();
+    let tmp_archive = tmp.join(format!("basalt-engine-{token}.pkg"));
+    let tmp_config = tmp.join(format!("basalt-engine-config-{token}.bak"));
+    let tmp_config_file = tmp.join(format!("basalt-engine-configfile-{token}.bak"));
 
     let result = async {
         set_progress(&state, 0, "download");

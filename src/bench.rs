@@ -25,10 +25,22 @@ pub fn bench_root() -> PathBuf {
 }
 
 fn is_executable(p: &Path) -> bool {
-    use std::os::unix::fs::PermissionsExt;
-    match std::fs::metadata(p) {
-        Ok(m) => m.is_file() && m.permissions().mode() & 0o111 != 0,
-        Err(_) => false,
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        match std::fs::metadata(p) {
+            Ok(m) => m.is_file() && m.permissions().mode() & 0o111 != 0,
+            Err(_) => false,
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        // Windows has no unix execute bits; an existing file is the candidate
+        // (the engine tools are `.exe`).
+        match std::fs::metadata(p) {
+            Ok(m) => m.is_file(),
+            Err(_) => false,
+        }
     }
 }
 

@@ -197,9 +197,9 @@ pub fn command_log_path(cfg: &Config) -> PathBuf {
         h.update(command.as_bytes());
         hex::encode(h.finalize())[..12].to_string()
     };
-    PathBuf::from(format!(
-        "/tmp/basalt-manager-command-{}-{}-{}.log",
-        unsafe { libc::getuid() },
+    crate::platform::temp_dir().join(format!(
+        "basalt-manager-command-{}-{}-{}.log",
+        crate::platform::user_token(),
         svc,
         digest
     ))
@@ -264,9 +264,12 @@ pub fn start_daemon(sudo: &Sudo, service: &str) -> Result<(), String> {
     }
 }
 
-/// A spawned command-mode engine process (own process group).
+/// A spawned command-mode engine process. Unix: its own process group;
+/// Windows: the process itself (there are no process groups — `group_id` is
+/// the pid, and stopping terminates that single process).
 pub struct CmdProcess {
     pid: u32,
+    #[cfg(unix)]
     group_id: i32,
 }
 
@@ -274,12 +277,79 @@ impl CmdProcess {
     pub fn pid(&self) -> u32 {
         self.pid
     }
+    /// Identifier passed to `stop_command_group`. Unix: process-group id;
+    /// Windows: the pid.
     pub fn group_id(&self) -> i32 {
-        self.group_id
+        #[cfg(unix)]
+        {
+            self.group_id
+        }
+        #[cfg(windows)]
+        {
+            self.pid as i32
+        }
     }
     pub fn is_alive(&self) -> bool {
+        #[cfg(unix)]
+        {
+            // kill(pid, 0) probes existence without signalling.
+            unsafe { libc::kill(self.pid as libc::pid_t, 0) == 0 }
+        }
+        #[cfg(windows)]
+        {
+            windows_process_alive(self.pid)
+        }
+    }
+}
+
+/// Whether a Windows process with `pid` is still running (OpenProcess +
+/// GetExitCodeProcess == STILL_ACTIVE). Best effort: an unopenable process is
+/// reported as not alive.
+#[cfg(windows)]
+fn windows_process_alive(pid: u32) -> bool {
+    use windows::Win32::Foundation::{CloseHandle, STILL_ACTIVE};
+    use windows::Win32::System::Threading::{
+        GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+    unsafe {
+        let handle = match OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) {
+            Ok(h) => h,
+            Err(_) => return false,
+        };
+        let mut exit_code = 0u32;
+        let alive = GetExitCodeProcess(handle, &mut exit_code).is_ok()
+            && exit_code == STILL_ACTIVE.0 as u32;
+        let _ = CloseHandle(handle);
+        alive
+    }
+}
+
+/// Terminate a Windows process by pid (OpenProcess + TerminateProcess).
+#[cfg(windows)]
+fn windows_terminate_pid(pid: u32) -> Result<(), String> {
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Threading::{OpenProcess, PROCESS_TERMINATE, TerminateProcess};
+    unsafe {
+        let handle = OpenProcess(PROCESS_TERMINATE, false, pid)
+            .map_err(|e| format!("OpenProcess({pid}): {e}"))?;
+        let res = TerminateProcess(handle, 1);
+        let _ = CloseHandle(handle);
+        res.map_err(|e| format!("TerminateProcess({pid}): {e}"))
+    }
+}
+
+/// Whether the command-mode engine process is still running. `pid` is the
+/// process-group id on Unix (the child is its own group leader) and the pid on
+/// Windows.
+pub fn pid_alive(pid: i32) -> bool {
+    #[cfg(unix)]
+    {
         // kill(pid, 0) probes existence without signalling.
-        unsafe { libc::kill(self.pid as libc::pid_t, 0) == 0 }
+        unsafe { libc::kill(pid as libc::pid_t, 0) == 0 }
+    }
+    #[cfg(windows)]
+    {
+        pid > 0 && windows_process_alive(pid as u32)
     }
 }
 
@@ -313,35 +383,57 @@ pub fn start_command(cfg: &Config) -> Result<CmdProcess, String> {
         .stdin(Stdio::null())
         .stdout(Stdio::from(log_file))
         .stderr(Stdio::from(log_err));
-    // New session => child becomes its own process-group leader.
-    use std::os::unix::process::CommandExt;
-    cmd.process_group(0);
+    #[cfg(unix)]
+    {
+        // New session => child becomes its own process-group leader.
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+    }
 
     let child = cmd.spawn().map_err(|e| e.to_string())?;
     let pid = child.id();
-    let group_id = unsafe { libc::getpgid(pid as libc::pid_t) };
     // Reap later; we track by pid. Leak the Child handle intentionally by
-    // forgetting it (the process is monitored via /proc + kill).
+    // forgetting it (monitored via /proc + kill on Unix, Win32 by pid on Windows).
     std::mem::forget(child);
     Ok(CmdProcess {
         pid,
-        group_id: if group_id > 0 { group_id } else { pid as i32 },
+        #[cfg(unix)]
+        group_id: {
+            let gid = unsafe { libc::getpgid(pid as libc::pid_t) };
+            if gid > 0 {
+                gid
+            } else {
+                pid as i32
+            }
+        },
     })
 }
 
-/// Stop a command-mode process group. Mirrors `_stop_command_backend`.
+/// Stop a command-mode process group. Mirrors `_stop_command_backend`. On
+/// Windows `group_id` is the pid (no process groups) and the process is
+/// terminated directly.
 pub fn stop_command_group(group_id: i32) -> Result<(), String> {
-    // SIGTERM the whole group.
-    let rc = unsafe { libc::kill(-group_id, libc::SIGTERM) };
-    if rc == 0 {
-        return Ok(());
+    #[cfg(unix)]
+    {
+        // SIGTERM the whole group.
+        let rc = unsafe { libc::kill(-group_id, libc::SIGTERM) };
+        if rc == 0 {
+            return Ok(());
+        }
+        // Fallback: signal the leader directly.
+        let rc2 = unsafe { libc::kill(group_id, libc::SIGTERM) };
+        if rc2 == 0 {
+            Ok(())
+        } else {
+            Err(std::io::Error::last_os_error().to_string())
+        }
     }
-    // Fallback: signal the leader directly.
-    let rc2 = unsafe { libc::kill(group_id, libc::SIGTERM) };
-    if rc2 == 0 {
-        Ok(())
-    } else {
-        Err(std::io::Error::last_os_error().to_string())
+    #[cfg(windows)]
+    {
+        if group_id <= 0 {
+            return Err("invalid pid".to_string());
+        }
+        windows_terminate_pid(group_id as u32)
     }
 }
 

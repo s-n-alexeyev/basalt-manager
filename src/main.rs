@@ -402,7 +402,7 @@ fn is_active(shared: &ui::Shared) -> bool {
     if !cfg.launch_mode_is_daemon() {
         let gid = *shared.cmd_group.lock().unwrap();
         return match gid {
-            Some(g) => unsafe { libc::kill(g, 0) == 0 },
+            Some(g) => service::pid_alive(g),
             None => false,
         };
     }
