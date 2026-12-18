@@ -12,6 +12,7 @@ pub mod model_params;
 pub mod models;
 pub mod password;
 pub mod settings;
+pub mod setup_wizard;
 pub mod torrent_search;
 pub mod torrent_share;
 
@@ -99,10 +100,26 @@ where
     F: FnOnce(Shared) -> Box<dyn eframe::App> + Send + 'static,
 {
     std::thread::spawn(move || {
-        let options = eframe::NativeOptions {
+        let mut options = eframe::NativeOptions {
             viewport: egui::ViewportBuilder::default().with_inner_size(viewport),
             ..Default::default()
         };
+        // winit refuses to create an event loop off the main thread unless
+        // `any_thread` is set. Every dialog runs on its own thread, so allow it.
+        // Both the x11 and wayland traits set the same shared flag, so picking
+        // either one covers whichever backend is active at runtime.
+        options.event_loop_builder = Some(Box::new(|builder| {
+            #[cfg(target_os = "linux")]
+            {
+                use winit::platform::wayland::EventLoopBuilderExtWayland as _;
+                builder.with_any_thread(true);
+            }
+            #[cfg(target_os = "windows")]
+            {
+                use winit::platform::windows::EventLoopBuilderExtWindows as _;
+                builder.with_any_thread(true);
+            }
+        }));
         let _ = eframe::run_native(name, options, Box::new(move |_cc| Ok(factory(shared))));
     });
 }
@@ -161,6 +178,15 @@ pub fn open_bench(shared: Shared, model_name: String, model_path: PathBuf) {
         [720.0, 620.0],
         shared,
         move |s| bench::bench_factory(s, model_name.clone(), model_path.clone()),
+    );
+}
+
+pub fn open_setup_wizard(shared: Shared) {
+    spawn_window(
+        "Basalt Manager Setup",
+        [620.0, 640.0],
+        shared,
+        setup_wizard::setup_wizard_factory,
     );
 }
 

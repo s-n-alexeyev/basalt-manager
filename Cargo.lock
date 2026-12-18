@@ -482,6 +482,7 @@ dependencies = [
  "sha2",
  "tokio",
  "tray-icon",
+ "winit",
 ]
 
 [[package]]

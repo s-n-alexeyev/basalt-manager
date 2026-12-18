@@ -733,6 +733,32 @@ pub fn ensure_hardware() -> Hardware {
     }
 }
 
+/// Suggested engine tuning for this machine (mirrors `suggest_engine_tuning`).
+pub fn suggest_engine_tuning(hw: &Hardware) -> Map<String, Value> {
+    let vram_total_mib: i64 = hw.gpus.iter().map(|g| g.vram).sum::<i64>() / (1024 * 1024);
+    let vram_reserve = if vram_total_mib > 0 {
+        let scaled = (vram_total_mib as f64) * 0.05 / 100.0;
+        ((scaled.round() as i64) * 100).max(512)
+    } else {
+        1024
+    };
+    let gib = 1024f64.powi(3);
+    let ram_total_gib = hw.ram_total as f64 / gib;
+    let ram_avail_gib = hw.ram_avail as f64 / gib;
+    let ram_reserve = ((ram_total_gib * 1024.0 * 0.01) as i64).clamp(1024, 4096);
+    let prompt_cache = (4 + (ram_avail_gib as i64) / 32).clamp(4, 16);
+    let budget = ((ram_total_gib / 8.0).round() as i64)
+        .min(((ram_avail_gib as i64) / 2).max(2))
+        .clamp(4, 16);
+    let mut m = Map::new();
+    m.insert("resident-experts".into(), Value::from(true));
+    m.insert("resident-budget-gib".into(), Value::from(budget));
+    m.insert("prompt-cache".into(), Value::from(prompt_cache));
+    m.insert("vram-reserve-mib".into(), Value::from(vram_reserve));
+    m.insert("ram-reserve-mib".into(), Value::from(ram_reserve));
+    m
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -811,5 +837,41 @@ mod tests {
         let advice = build_model_advice(1024, &s, &hw);
         assert_eq!(advice.len(), 1);
         assert!(advice[0].contains("Blackwell") || advice[0].contains("GPU"));
+    }
+
+    #[test]
+    fn suggest_engine_tuning_with_hardware() {
+        // 16 GiB VRAM GPU, 32 GiB RAM total, 16 GiB available.
+        let hw = Hardware {
+            gpus: vec![Gpu {
+                name: "RTX".into(),
+                vram: 16 * 1024 * 1024 * 1024,
+                cc: "120".into(),
+            }],
+            ram_total: 32 * 1024 * 1024 * 1024,
+            ram_avail: 16 * 1024 * 1024 * 1024,
+            cpus: 8,
+        };
+        let t = suggest_engine_tuning(&hw);
+        assert_eq!(t.get("resident-experts"), Some(&json!(true)));
+        // vram reserve: 16384 MiB * 0.05 / 100 = 8.192 → round 8 → 800 (≥512).
+        assert_eq!(t.get("vram-reserve-mib"), Some(&json!(800)));
+        // ram reserve: 32*1024*0.01 = 327 → clamp to 1024.
+        assert_eq!(t.get("ram-reserve-mib"), Some(&json!(1024)));
+        // prompt cache: 4 + 16//32 = 4.
+        assert_eq!(t.get("prompt-cache"), Some(&json!(4)));
+        // budget: min(round(32/8)=4, max(2, 16//2)=8) = 4 → clamp 4.
+        assert_eq!(t.get("resident-budget-gib"), Some(&json!(4)));
+    }
+
+    #[test]
+    fn suggest_engine_tuning_empty_hardware() {
+        let hw = Hardware::default();
+        let t = suggest_engine_tuning(&hw);
+        // No GPU → vram reserve defaults to 1024; everything clamps to floors.
+        assert_eq!(t.get("vram-reserve-mib"), Some(&json!(1024)));
+        assert_eq!(t.get("ram-reserve-mib"), Some(&json!(1024)));
+        assert_eq!(t.get("prompt-cache"), Some(&json!(4)));
+        assert_eq!(t.get("resident-budget-gib"), Some(&json!(4)));
     }
 }

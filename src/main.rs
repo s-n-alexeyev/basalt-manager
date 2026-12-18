@@ -84,6 +84,21 @@ fn main() {
         autostart_engine(&shared);
     }
 
+    // First-run setup wizard: open automatically when the engine is not set up
+    // yet (mirrors the original's `_setup_needed` auto-open). `--wizard` forces
+    // it open for testing; `--no-wizard` suppresses the auto-open.
+    let force_wizard = args.iter().any(|a| a == "--wizard");
+    let no_wizard = args.iter().any(|a| a == "--no-wizard")
+        || std::env::var("BASALT_MANAGER_NO_WIZARD").is_ok();
+    if force_wizard {
+        ui::open_setup_wizard(shared.clone());
+    } else if !no_wizard {
+        let cfg = shared.config();
+        if ui::setup_wizard::setup_needed(&cfg, &shared.sudo) {
+            ui::open_setup_wizard(shared.clone());
+        }
+    }
+
     // Password-prompt plumbing (for sudo-requiring actions).
     let mut pending: Option<PendingAction> = None;
     let mut pwd_rx: Option<Receiver<bool>> = None;
