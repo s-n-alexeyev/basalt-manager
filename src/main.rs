@@ -12,6 +12,18 @@ use basalt_manager::{config, i18n, lock, paths, sudo, ui, util};
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
+    // Standalone monitor window (parity with the original's QWebEngineView
+    // dialog): runs as its own process with its own event loop; the parent
+    // spawns it and falls back to the browser when it dies immediately.
+    if let Some(pos) = args.iter().position(|a| a == "--monitor-window") {
+        let url = args.get(pos + 1).cloned().unwrap_or_default();
+        #[cfg(unix)]
+        run_monitor_window(&url);
+        #[cfg(not(unix))]
+        {
+            let _ = open::that(&url);
+        }
+    }
     // UAC elevation worker (Windows-only): performs a privileged install step
     // (launched hidden via `ShellExecuteW runas`) and exits. Must run before
     // the single-instance lock so an already-running manager does not block it.
@@ -142,7 +154,8 @@ fn main() {
     let tray = if force_window {
         None
     } else {
-        match ui::host::build_tray(ui::engine_is_active(&shared)) {
+        let (show_icons, theme) = shared.with_config(|c| (c.show_menu_icons, c.icon_theme.clone()));
+        match ui::host::build_tray(ui::engine_is_active(&shared), show_icons, &theme) {
             Ok(t) => Some(t),
             Err(e) => {
                 util::warn(&format!("system tray unavailable ({e}); opening control window"));
@@ -193,15 +206,44 @@ fn autostart_engine(shared: &ui::Shared) {
     if !autostart || ui::engine_is_active(shared) {
         return;
     }
-    // Don't start an engine that has no models configured.
-    if basalt_manager::engine::engine_config_has_models(&shared.config(), &shared.sudo) == Some(false) {
+    let cfg = shared.config();
+    let service = cfg.service.clone();
+    // The original only autostarts a command mode with a non-empty command
+    // (silent skip, no noise).
+    if cfg.launch_mode == basalt_manager::config::LAUNCH_MODE_COMMAND
+        && cfg.launch_command.trim().is_empty()
+    {
+        return;
+    }
+    // Don't start an engine that has no models configured (the original
+    // notifies about it).
+    if basalt_manager::engine::engine_config_has_models(&cfg, &shared.sudo) == Some(false) {
+        basalt_manager::notify::notify(
+            &service,
+            &i18n::tr("The engine was not started: add a model in the models manager first."),
+        );
         return;
     }
     // start_backend handles the mode dispatch (daemon: service start, unix
-    // needs a cached sudo password — skipped silently otherwise; command:
+    // needs a cached sudo password — skipped otherwise; command:
     // spawn + track the process group).
-    if ui::start_backend(shared) {
-        spawn_autostart_model_load(shared);
+    match ui::start_backend(shared) {
+        Ok(()) => {
+            basalt_manager::notify::notify(
+                &service,
+                &i18n::tr_f(
+                    "Service {service} was inactive and started on launch",
+                    &[("service", &service)],
+                ),
+            );
+            spawn_autostart_model_load(shared);
+        }
+        Err(e) => {
+            basalt_manager::notify::notify(
+                &service,
+                &i18n::tr_f("Failed to start {service}: {err}", &[("service", &service), ("err", &e)]),
+            );
+        }
     }
 }
 
@@ -222,12 +264,13 @@ fn spawn_autostart_model_load(shared: &ui::Shared) {
     let monitor_url = basalt_manager::engine::resolve_monitor_url(&cfg, &shared.sudo);
     let api_key = basalt_manager::engine::resolve_api_key(&cfg, &shared.sudo);
     let rt = shared.rt.clone();
+    let title = cfg.service.clone();
     rt.spawn(async move {
-        load_model_at_startup(&monitor_url, &api_key, &model_id).await;
+        load_model_at_startup(&title, &monitor_url, &api_key, &model_id).await;
     });
 }
 
-async fn load_model_at_startup(monitor_url: &str, api_key: &str, model_id: &str) {
+async fn load_model_at_startup(title: &str, monitor_url: &str, api_key: &str, model_id: &str) {
     let base = monitor_url.trim_end_matches('/');
     let client = reqwest::Client::new();
     // Wait for the engine to be ready (its model list answers), up to ~90s.
@@ -256,7 +299,65 @@ async fn load_model_at_startup(monitor_url: &str, api_key: &str, model_id: &str)
     if !api_key.is_empty() {
         req = req.bearer_auth(api_key);
     }
-    let _ = req.timeout(std::time::Duration::from_secs(30)).send().await;
+    // The original notifies when the automatic load fails.
+    let resp = req.timeout(std::time::Duration::from_secs(30)).send().await;
+    let ok = match &resp {
+        Ok(r) => r.status().is_success(),
+        Err(_) => false,
+    };
+    if !ok {
+        let err = match &resp {
+            Ok(_) => "HTTP error".to_string(),
+            Err(e) => e.to_string(),
+        };
+        basalt_manager::notify::notify(
+            &title,
+            &i18n::tr_f(
+                "The engine is running, but the model could not be loaded automatically: {err}",
+                &[("err", &err)],
+            ),
+        );
+    }
+}
+
+/// Standalone monitor window (Linux): a GTK window with a WebKitWebView —
+/// the port's stand-in for the original's `QWebEngineView` dialog. Own event
+/// loop, own process; exits 0 when the window closes, 2 when the environment
+/// cannot run it (the parent then falls back to the browser).
+#[cfg(unix)]
+fn run_monitor_window(url: &str) -> ! {
+    use gtk::prelude::*;
+    use webkit2gtk::WebViewExt as _;
+    let cfg = config::Config::load();
+    let service = if cfg.service.trim().is_empty() {
+        paths::DEFAULT_SERVICE
+    } else {
+        cfg.service.trim()
+    };
+    let (w, h) = cfg
+        .window_sizes
+        .get("monitor")
+        .and_then(|g| g.first().zip(g.get(1)).map(|(w, h)| (*w as i32, *h as i32)))
+        .unwrap_or((980, 640));
+    if gtk::init().is_err() {
+        util::warn("monitor window: gtk init failed");
+        std::process::exit(2);
+    }
+    let window = gtk::Window::new(gtk::WindowType::Toplevel);
+    window.set_title(&format!("{service} Monitoring"));
+    window.set_default_size(w, h);
+    let webview = webkit2gtk::WebView::new();
+    webview.load_uri(url);
+    window.add(&webview);
+    window.show_all();
+    window.connect_destroy(|_| gtk::main_quit());
+    gtk::main();
+    // Persist the window size like the original does for the monitor window.
+    let (nw, nh) = window.size();
+    let mut cfg = config::Config::load();
+    cfg.window_sizes.insert("monitor".to_string(), vec![nw as u32, nh as u32]);
+    let _ = cfg.save();
+    std::process::exit(0);
 }
 
 /// Diagnostic: exercise engine version detection + GitHub release resolution.

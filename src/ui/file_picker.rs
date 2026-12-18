@@ -60,6 +60,12 @@ impl FilePickerApp {
 
     /// Render the dialog into `ui` (host viewport).
     pub fn render(&mut self, ui: &mut Ui) {
+        // Escape closes the dialog (Qt QDialog reject parity).
+        if super::esc_pressed(ui) {
+            self.should_close = true;
+            return;
+        }
+
         let mut cd: Option<PathBuf> = None;
         let mut pick: Option<PathBuf> = None;
         egui::CentralPanel::default().show(ui, |ui| {

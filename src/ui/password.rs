@@ -115,6 +115,12 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
 impl PasswordApp {
     /// Render the dialog into `ui` (host viewport or legacy window).
     pub fn render(&mut self, ui: &mut Ui) {
+        // Escape closes the dialog (Qt QDialog reject parity).
+        if super::esc_pressed(ui) {
+            self.should_close = true;
+            return;
+        }
+
         let stored = self.shared.with_config(|c| !c.sudo_pass_hash.is_empty());
         let prompt = if stored {
             i18n::tr("Enter the sudo password (the saved one):")

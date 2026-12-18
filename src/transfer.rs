@@ -460,13 +460,11 @@ fn finalize(spec: &TransferSpec, tmp_path: &Path) -> Result<(Option<PathBuf>, Pa
     std::fs::rename(tmp_path, &spec.dest)
         .map_err(|e| TransferError::new("io", e.to_string(), false))?;
 
-    if prev.is_some() {
-        prune_prev_backups(
-            spec.dest.parent().unwrap_or(Path::new(".")),
-            spec.keep_prev,
-            spec.dest.file_name().map(|s| s.to_string_lossy().into_owned()),
-        );
-    }
+    prune_prev_backups(
+        spec.dest.parent().unwrap_or(Path::new(".")),
+        spec.keep_prev,
+        spec.dest.file_name().map(|s| s.to_string_lossy().into_owned()),
+    );
 
     // HF metadata sidecar.
     let meta_dir = spec
@@ -503,11 +501,9 @@ fn keep_previous_version(dest: &Path) -> Option<PathBuf> {
     Some(prev)
 }
 
-/// Keep only the newest `keep` `.prev-*` backups for `name`.
+/// Keep only the newest `keep` `.prev-*` backups for `name`; `keep == 0`
+/// removes all of them (original: "0 = keep none, saves disk space").
 fn prune_prev_backups(dir: &Path, keep: i64, name: Option<String>) {
-    if keep <= 0 {
-        return;
-    }
     let mut backups: Vec<PathBuf> = std::fs::read_dir(dir)
         .into_iter()
         .flatten()
@@ -522,11 +518,12 @@ fn prune_prev_backups(dir: &Path, keep: i64, name: Option<String>) {
             }
         })
         .collect();
-    if backups.len() <= keep as usize {
-        return;
-    }
     backups.sort();
-    let to_remove = backups.len() - keep as usize;
+    let to_remove = if keep <= 0 {
+        backups.len()
+    } else {
+        backups.len().saturating_sub(keep as usize)
+    };
     for p in backups.into_iter().take(to_remove) {
         let _ = std::fs::remove_file(p);
     }

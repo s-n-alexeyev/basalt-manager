@@ -237,28 +237,28 @@ pub fn stop_backend(shared: &Shared) {
 /// Start the engine: daemon mode starts the service (on Unix that needs a
 /// cached sudo password), command mode spawns the launch command. Returns
 /// whether the start was dispatched. Mirrors the original's `_start_backend`.
-pub fn start_backend(shared: &Shared) -> bool {
+pub fn start_backend(shared: &Shared) -> Result<(), String> {
     let cfg = shared.config();
     if cfg.launch_mode_is_daemon() {
         if crate::service::daemon_requires_password() && shared.sudo.password().is_empty() {
-            return false;
+            return Err("sudo password required".to_string());
         }
         match crate::service::start_daemon(&shared.sudo, &cfg.service) {
-            Ok(()) => true,
+            Ok(()) => Ok(()),
             Err(e) => {
                 crate::util::warn(&format!("start failed: {e}"));
-                false
+                Err(e)
             }
         }
     } else {
         match crate::service::start_command(&cfg) {
             Ok(proc) => {
                 *shared.cmd_group.lock().unwrap() = Some(proc.group_id());
-                true
+                Ok(())
             }
             Err(e) => {
                 crate::util::warn(&format!("start failed: {e}"));
-                false
+                Err(e)
             }
         }
     }
@@ -321,7 +321,7 @@ impl DialogKind {
             DialogKind::About => [420.0, 360.0],
             DialogKind::Settings => [520.0, 640.0],
             DialogKind::Logs => [760.0, 460.0],
-            DialogKind::Models => [940.0, 580.0],
+            DialogKind::Models => [1200.0, 720.0],
             DialogKind::EngineVersion => [560.0, 460.0],
             DialogKind::EngineConfig => [760.0, 560.0],
             DialogKind::TorrentSearch(_) => [900.0, 540.0],
@@ -334,10 +334,51 @@ impl DialogKind {
         }
     }
 
+    /// Window title with parity to the original's `_reg_title` strings
+    /// (translated; re-evaluated per pass so a language change applies).
+    pub fn title(&self, cfg: &Config) -> String {
+        let service = if cfg.service.trim().is_empty() {
+            crate::paths::DEFAULT_SERVICE
+        } else {
+            cfg.service.trim()
+        };
+        match self {
+            DialogKind::About => {
+                crate::i18n::tr_f("About {app}", &[("app", crate::paths::APP_NAME)])
+            }
+            DialogKind::Settings => {
+                crate::i18n::tr_f("Settings — {service}", &[("service", service)])
+            }
+            DialogKind::Logs => {
+                crate::i18n::tr_f("{service} Service Log", &[("service", service)])
+            }
+            DialogKind::Models => {
+                crate::i18n::tr_f("Models — {dir}", &[("dir", cfg.models_dir.trim())])
+            }
+            DialogKind::EngineVersion => crate::i18n::tr("Engine Version"),
+            DialogKind::EngineConfig => crate::i18n::tr_f(
+                "Engine config — {path}",
+                &[("path", cfg.basalt_config.trim())],
+            ),
+            DialogKind::TorrentSearch(_) => crate::i18n::tr("Torrent Search"),
+            DialogKind::TorrentShare => crate::i18n::tr("Torrent distribution"),
+            DialogKind::Bench(name, _) => crate::i18n::tr_f(
+                "Benchmark · {model}",
+                &[("model", if name.is_empty() { "—" } else { name.as_str() })],
+            ),
+            DialogKind::ModelParams(path) => crate::i18n::tr_f(
+                "Launch parameters — {name}",
+                &[("name", &path.file_stem().map(|s| s.to_string_lossy()).unwrap_or_default().to_string())],
+            ),
+            DialogKind::Password(_) => crate::i18n::tr("Authentication"),
+            DialogKind::FilePicker { .. } => "File Picker".to_string(),
+            DialogKind::SetupWizard => self.geo_key().to_string(),
+        }
+    }
+
     /// Unique viewport id (kind + arguments), so e.g. two parameter dialogs
     /// for different models coexist.
-    pub fn viewport_id(&self) -> egui::ViewportId {
-        let key = match self {
+    pub fn viewport_id(&self) -> egui::ViewportId {        let key = match self {
             DialogKind::Bench(name, path) => {
                 format!("Benchmark|{name}|{}", path.to_string_lossy())
             }
@@ -359,6 +400,11 @@ impl DialogKind {
 /// Callback the host installs so dialogs (and the tray/menu layer) can open
 /// dialog viewports through [`Context::open_dialog`].
 pub type DialogOpener = Arc<dyn Fn(DialogKind) + Send + Sync>;
+
+/// Escape closes the dialog (parity with Qt's QDialog `reject`).
+pub fn esc_pressed(ui: &egui::Ui) -> bool {
+    ui.input(|i| i.key_pressed(egui::Key::Escape))
+}
 
 /// Minimum window size worth persisting (mirrors the original's 200×150).
 const MIN_GEO_W: u32 = 200;

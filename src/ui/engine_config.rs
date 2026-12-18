@@ -118,6 +118,17 @@ impl EngineConfigApp {
 impl EngineConfigApp {
     /// Render the dialog into `ui` (host viewport or legacy window).
     pub fn render(&mut self, ui: &mut Ui) {
+        // Ctrl+S saves (the original's save shortcut).
+        if ui.input(|i| i.key_pressed(egui::Key::S) && i.modifiers.ctrl) {
+            self.save();
+        }
+
+        // Escape closes the dialog (Qt QDialog reject parity).
+        if super::esc_pressed(ui) {
+            self.should_close = true;
+            return;
+        }
+
         let mut close = false;
         egui::CentralPanel::default().show(ui, |ui| {
             ui.heading(i18n::tr("Engine config"));

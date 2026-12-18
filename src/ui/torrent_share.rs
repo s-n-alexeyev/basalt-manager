@@ -89,6 +89,8 @@ impl TorrentShareApp {
         self.status = i18n::tr("The magnet link was copied to the clipboard");
         self.status_ok = true;
         self.pending_clipboard = Some(link);
+        let title = self.shared.with_config(|c| c.service.clone());
+        crate::notify::notify(&title, &i18n::tr("The magnet link was copied to the clipboard"));
     }
 
     fn save_webseed(&mut self, entry: &Entry) {
@@ -113,16 +115,25 @@ impl TorrentShareApp {
                         Ok(()) => {
                             self.status = i18n::tr_f("Web seed torrent saved: {path}", &[("path", &out.to_string_lossy())]);
                             self.status_ok = true;
+                            let title = self.shared.with_config(|c| c.service.clone());
+                            crate::notify::notify(
+                                &title,
+                                &self.status,
+                            );
                         }
                         Err(e) => {
                             self.status = i18n::tr_f("Could not save: {err}", &[("err", &e.to_string())]);
                             self.status_ok = false;
+                            let title = self.shared.with_config(|c| c.service.clone());
+                            crate::notify::notify(&title, &self.status);
                         }
                     }
                 }
                 Err(e) => {
-                    self.status = i18n::tr_f("Could not create the web seed torrent: {err}", &[("err", &e)]);
+                    self.status = i18n::tr_f("Could not create the torrent file: {err}", &[("err", &e)]);
                     self.status_ok = false;
+                    let title = self.shared.with_config(|c| c.service.clone());
+                    crate::notify::notify(&title, &self.status);
                 }
             },
             Err(e) => {
@@ -136,6 +147,12 @@ impl TorrentShareApp {
 impl TorrentShareApp {
     /// Render the dialog into `ui` (host viewport or legacy window).
     pub fn render(&mut self, ui: &mut Ui) {
+        // Escape closes the dialog (Qt QDialog reject parity).
+        if super::esc_pressed(ui) {
+            self.should_close = true;
+            return;
+        }
+
         // Apply a pending clipboard copy.
         if let Some(text) = self.pending_clipboard.take() {
             ui.ctx().copy_text(text);

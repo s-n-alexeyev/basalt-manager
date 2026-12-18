@@ -14,7 +14,7 @@ use crate::paths;
 use crate::ui::Shared;
 
 pub struct AboutApp {
-    _shared: Shared,
+    shared: Shared,
     /// Set by Escape / Ctrl+Q / lost focus; the host closes the viewport.
     pub should_close: bool,
     /// Last observed `ViewportInfo::focused` (lost-focus close transitions).
@@ -150,7 +150,7 @@ mod tests {
 impl AboutApp {
     pub(crate) fn new(shared: Shared) -> Self {
         Self {
-            _shared: shared,
+            shared,
             should_close: false,
             was_focused: false,
         }
@@ -188,7 +188,8 @@ impl AboutApp {
             ui.add_space(22.0);
             ui.horizontal(|ui| {
                 // 48-px app icon (original's header).
-                let rgba = icon::make_logo_icon(48, false);
+                let theme = self.shared.with_config(|c| c.icon_theme.clone());
+                let rgba = icon::make_logo_icon(48, false, &theme);
                 let img = egui::ColorImage::from_rgba_unmultiplied([48, 48], &rgba);
                 let tex = ui
                     .ctx()

@@ -233,11 +233,11 @@ pub fn apply_wizard_choice(shared: &Shared, choice: &WizardChoice) -> Result<Vec
             Ok(()) => {
                 if was_active {
                     stop_backend(shared);
-                    start_backend(shared);
+                    let _ = start_backend(shared);
                 } else if crate::engine::engine_config_has_models(&shared.config(), &shared.sudo)
                     == Some(true)
                 {
-                    start_backend(shared);
+                    let _ = start_backend(shared);
                 }
             }
             Err(warn) => notes.push(warn),
@@ -246,7 +246,7 @@ pub fn apply_wizard_choice(shared: &Shared, choice: &WizardChoice) -> Result<Vec
     }
     if restart_needed {
         stop_backend(shared);
-        start_backend(shared);
+        let _ = start_backend(shared);
     }
 
     for n in &notes {
@@ -1063,6 +1063,12 @@ fn daemon_label() -> &'static str {
 impl SetupWizardApp {
     /// Render the dialog into `ui` (host viewport or legacy window).
     pub fn render(&mut self, ui: &mut Ui) {
+        // Escape closes the dialog (Qt QDialog reject parity).
+        if super::esc_pressed(ui) {
+            self.should_close = true;
+            return;
+        }
+
         if self.installing {
             ui.ctx().request_repaint();
             if let Some(state) = &self.install_state {

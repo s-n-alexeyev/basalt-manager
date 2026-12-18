@@ -233,6 +233,12 @@ fn bench_error_text(key: &str) -> String {
 impl BenchApp {
     /// Render the dialog into `ui` (host viewport or legacy window).
     pub fn render(&mut self, ui: &mut Ui) {
+        // Escape closes the dialog (Qt QDialog reject parity).
+        if super::esc_pressed(ui) {
+            self.should_close = true;
+            return;
+        }
+
         self.poll();
         if self.running {
             ui.ctx().request_repaint();

@@ -29,7 +29,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use egui::{Ui, ViewportBuilder, ViewportId};
-use tray_icon::menu::{Menu, MenuEvent, MenuItemBuilder, MenuId, PredefinedMenuItem};
+use tray_icon::menu::{Icon as MenuIcon, IconMenuItemBuilder, Menu, MenuEvent, MenuId, PredefinedMenuItem};
 use tray_icon::{Icon, TrayIcon, TrayIconBuilder, TrayIconEvent};
 
 use crate::icon;
@@ -113,6 +113,8 @@ impl DialogState {
 /// One open dialog: viewport id + geometry tracking + state.
 struct DialogEntry {
     id: ViewportId,
+    /// The kind that opened it (window title with parity to the original).
+    kind: DialogKind,
     /// `window_sizes` config key (also the viewport title).
     geo_key: String,
     default_size: [f32; 2],
@@ -139,6 +141,7 @@ fn open_dialog(shared: Shared, registry: Arc<Mutex<Vec<DialogEntry>>>, kind: Dia
     }
     let geo_key = kind.geo_key().to_string();
     let default_size = kind.default_size();
+    let kind_for_entry = kind.clone();
     let saved = shared.with_config(|c| c.window_sizes.get(&geo_key).cloned());
     let current_geo = Arc::new(Mutex::new(saved.unwrap_or_default()));
     let state = match kind {
@@ -185,6 +188,7 @@ fn open_dialog(shared: Shared, registry: Arc<Mutex<Vec<DialogEntry>>>, kind: Dia
     };
     registry.lock().unwrap().push(DialogEntry {
         id,
+        kind: kind_for_entry,
         geo_key,
         default_size,
         current_geo,
@@ -193,10 +197,34 @@ fn open_dialog(shared: Shared, registry: Arc<Mutex<Vec<DialogEntry>>>, kind: Dia
     });
 }
 
-/// The tray menu (same items/ids as the old `run_tray` menu).
-fn build_menu(active: bool) -> Menu {
+/// The tray menu (same items/ids as the old `run_tray` menu), with the
+/// original's monochrome item glyphs when `show_icons` is set.
+fn build_menu(active: bool, show_icons: bool, theme: &str) -> Menu {
+    let dark_bg = theme == "dark";
     let menu = Menu::new();
-    let status = MenuItemBuilder::new()
+    let mk = |id: &str, text: String, enabled: bool, glyph: Option<&str>| {
+        let ic = glyph.and_then(|k| {
+            if show_icons {
+                MenuIcon::from_rgba(icon::make_mono_menu_icon(k, 20, dark_bg), 20, 20).ok()
+            } else {
+                None
+            }
+        });
+        IconMenuItemBuilder::new()
+            .id(MenuId::new(id))
+            .text(text)
+            .enabled(enabled)
+            .icon(ic)
+            .build()
+    };
+
+    let status_ic = MenuIcon::from_rgba(
+        icon::make_hex_icon(24, if active { "#22C55E" } else { "#71717A" }),
+        24,
+        24,
+    )
+    .ok();
+    let status = IconMenuItemBuilder::new()
         .id(MenuId::new("status"))
         .text(if active {
             i18n::tr("Status: running")
@@ -204,41 +232,44 @@ fn build_menu(active: bool) -> Menu {
             i18n::tr("Status: stopped")
         })
         .enabled(false)
+        .icon(status_ic)
         .build();
     let _ = menu.append(&status);
     let sep1 = PredefinedMenuItem::separator();
     let _ = menu.append(&sep1);
 
-    let toggle = MenuItemBuilder::new()
-        .id(MenuId::new("toggle"))
-        .text(if active {
+    let toggle = mk(
+        "toggle",
+        if active {
             i18n::tr("Stop engine")
         } else {
             i18n::tr("Start engine")
-        })
-        .build();
+        },
+        true,
+        Some(if active { "stop" } else { "start" }),
+    );
     let _ = menu.append(&toggle);
 
-    let log = MenuItemBuilder::new().id(MenuId::new("log")).text(i18n::tr("View Logs")).build();
+    let log = mk("log", i18n::tr("View Logs"), true, Some("logs"));
     let _ = menu.append(&log);
-    let monitor = MenuItemBuilder::new().id(MenuId::new("monitor")).text(i18n::tr("Monitoring")).build();
+    let monitor = mk("monitor", i18n::tr("Monitoring"), true, Some("monitor"));
     let _ = menu.append(&monitor);
-    let models = MenuItemBuilder::new().id(MenuId::new("models")).text(i18n::tr("Models Manager")).build();
+    let models = mk("models", i18n::tr("Models Manager"), true, Some("models"));
     let _ = menu.append(&models);
-    let share = MenuItemBuilder::new().id(MenuId::new("share")).text(i18n::tr("Torrent distribution…")).build();
+    let share = mk("share", i18n::tr("Torrent distribution…"), true, Some("torrent"));
     let _ = menu.append(&share);
-    let tsearch = MenuItemBuilder::new().id(MenuId::new("torrent_search")).text(i18n::tr("Torrent Search")).build();
+    let tsearch = mk("torrent_search", i18n::tr("Torrent Search"), true, None);
     let _ = menu.append(&tsearch);
-    let update = MenuItemBuilder::new().id(MenuId::new("update")).text(i18n::tr("Engine Version")).build();
+    let update = mk("update", i18n::tr("Engine Version"), true, Some("engine"));
     let _ = menu.append(&update);
-    let settings = MenuItemBuilder::new().id(MenuId::new("settings")).text(i18n::tr("Settings")).build();
+    let settings = mk("settings", i18n::tr("Settings"), true, Some("settings"));
     let _ = menu.append(&settings);
-    let about = MenuItemBuilder::new().id(MenuId::new("about")).text(i18n::tr("About")).build();
+    let about = mk("about", i18n::tr("About"), true, Some("about"));
     let _ = menu.append(&about);
 
     let sep2 = PredefinedMenuItem::separator();
     let _ = menu.append(&sep2);
-    let quit = MenuItemBuilder::new().id(MenuId::new("quit")).text(i18n::tr("Quit")).build();
+    let quit = mk("quit", i18n::tr("Quit"), true, Some("quit"));
     let _ = menu.append(&quit);
 
     menu
@@ -246,10 +277,10 @@ fn build_menu(active: bool) -> Menu {
 
 /// Build the tray icon (icon + menu + tooltip). Err when no tray host is
 /// available (the caller then falls back to the visible control window).
-pub fn build_tray(active: bool) -> Result<TrayIcon, String> {
-    let rgba = icon::make_logo_icon(64, active);
+pub fn build_tray(active: bool, show_icons: bool, theme: &str) -> Result<TrayIcon, String> {
+    let rgba = icon::make_logo_icon(64, active, theme);
     let tray_icon = Icon::from_rgba(rgba, 64, 64).map_err(|e| format!("icon: {e}"))?;
-    let menu = build_menu(active);
+    let menu = build_menu(active, show_icons, theme);
     let tooltip = if active {
         i18n::tr("Status: running")
     } else {
@@ -282,6 +313,9 @@ pub struct HostApp {
     pwd_rx: Option<Receiver<bool>>,
     /// Open the setup wizard on the first tick (first run / `--wizard`).
     wizard_requested: bool,
+    /// Last tray-menu/icon config values we built with (rebuild on change).
+    last_show_icons: bool,
+    last_theme: String,
 }
 
 impl HostApp {
@@ -295,6 +329,8 @@ impl HostApp {
             open_dialog(sh.clone(), reg.clone(), kind);
         }));
         let last_active = Some(engine_is_active(&shared));
+        let (last_show_icons, last_theme) =
+            shared.with_config(|c| (c.show_menu_icons, c.icon_theme.clone()));
         Self {
             shared,
             tray,
@@ -308,12 +344,36 @@ impl HostApp {
             pending: None,
             pwd_rx: None,
             wizard_requested: wizard_needed,
+            last_show_icons,
+            last_theme,
         }
     }
 
     fn open_monitor(&self) {
         let cfg = self.shared.config();
         let url = crate::engine::resolve_monitor_url(&cfg, &self.shared.sudo);
+        // Prefer the standalone monitor window (the original's embedded
+        // QWebEngineView dialog); fall back to the browser when the window
+        // cannot run (missing GTK/WebKit, spawn failure, immediate crash).
+        #[cfg(unix)]
+        {
+            if let Ok(exe) = std::env::current_exe() {
+                let mut cmd = std::process::Command::new(exe);
+                cmd.arg("--monitor-window").arg(&url);
+                if let Ok(mut child) = cmd.spawn() {
+                    let url_fb = url.clone();
+                    std::thread::spawn(move || {
+                        std::thread::sleep(std::time::Duration::from_millis(800));
+                        if let Ok(Some(status)) = child.try_wait() {
+                            if !status.success() {
+                                let _ = open::that(&url_fb);
+                            }
+                        }
+                    });
+                    return;
+                }
+            }
+        }
         let _ = open::that(&url);
     }
 
@@ -356,7 +416,7 @@ impl HostApp {
     fn execute(&mut self, action: PendingAction) {
         match action {
             PendingAction::Start => {
-                start_backend(&self.shared);
+                let _ = start_backend(&self.shared);
             }
             PendingAction::Stop => {
                 stop_backend(&self.shared);
@@ -372,11 +432,13 @@ impl HostApp {
         }
         self.last_active = Some(active);
         let Some(tray) = self.tray.as_ref() else { return };
-        let rgba = icon::make_logo_icon(64, active);
+        let (show_icons, theme) =
+            self.shared.with_config(|c| (c.show_menu_icons, c.icon_theme.clone()));
+        let rgba = icon::make_logo_icon(64, active, &theme);
         if let Ok(new_icon) = Icon::from_rgba(rgba, 64, 64) {
             let _ = tray.set_icon(Some(new_icon));
         }
-        tray.set_menu(Some(Box::new(build_menu(active))));
+        tray.set_menu(Some(Box::new(build_menu(active, show_icons, &theme))));
         let tooltip = if active {
             i18n::tr("Status: running")
         } else {
@@ -427,8 +489,10 @@ impl HostApp {
             }
         }
         // 2. Re-register every open dialog (EVERY pass — see module docs).
+        let cfg = self.shared.config();
         let snapshot: Vec<(
             ViewportId,
+            String,
             String,
             [f32; 2],
             Arc<Mutex<DialogState>>,
@@ -439,6 +503,7 @@ impl HostApp {
             reg.iter()
                 .map(|e| (
                     e.id,
+                    e.kind.title(&cfg),
                     e.geo_key.clone(),
                     e.default_size,
                     e.state.clone(),
@@ -447,7 +512,7 @@ impl HostApp {
                 ))
                 .collect()
         };
-        for (id, geo_key, default_size, state, geo_slot, force_close_slot) in snapshot {
+        for (id, title, geo_key, default_size, state, geo_slot, force_close_slot) in snapshot {
             let saved = self.shared.with_config(|c| c.window_sizes.get(&geo_key).cloned());
             let mut initial = default_size;
             if let Some(g) = saved.as_ref() {
@@ -456,7 +521,7 @@ impl HostApp {
                 }
             }
             let mut builder = ViewportBuilder::default()
-                .with_title(geo_key.clone())
+                .with_title(title)
                 .with_inner_size(initial);
             if let Some(g) = saved.as_ref() {
                 if g.len() >= 4 {
@@ -548,6 +613,25 @@ impl eframe::App for HostApp {
         if self.last_poll.elapsed() >= Duration::from_millis(poll_ms) {
             self.last_poll = Instant::now();
             self.refresh_tray();
+            // Rebuild menu/icon when the tray-appearance config changed.
+            let (show_icons, theme) =
+                self.shared.with_config(|c| (c.show_menu_icons, c.icon_theme.clone()));
+            if show_icons != self.last_show_icons || theme != self.last_theme {
+                self.last_show_icons = show_icons;
+                self.last_theme = theme.clone();
+                if let Some(tray) = self.tray.as_ref() {
+                    let active = self.last_active.unwrap_or(false);
+                    tray.set_menu(Some(Box::new(build_menu(active, show_icons, &theme))));
+                    let rgba = if self.animating {
+                        icon::make_logo_icon_busy(64, active, self.spin_step, &theme)
+                    } else {
+                        icon::make_logo_icon(64, active, &theme)
+                    };
+                    if let Ok(new_icon) = Icon::from_rgba(rgba, 64, 64) {
+                        let _ = tray.set_icon(Some(new_icon));
+                    }
+                }
+            }
         }
         // 5. Icon animation while background work is in flight.
         let busy = self.shared.activity.load(Ordering::Relaxed) > 0;
@@ -557,7 +641,8 @@ impl eframe::App for HostApp {
                 self.last_anim = Instant::now();
                 self.spin_step = self.spin_step.wrapping_add(1);
                 let active = self.last_active.unwrap_or(false);
-                let rgba = icon::make_logo_icon_busy(64, active, self.spin_step);
+                let theme = self.shared.with_config(|c| c.icon_theme.clone());
+                let rgba = icon::make_logo_icon_busy(64, active, self.spin_step, &theme);
                 if let (Some(tray), Ok(new_icon)) = (self.tray.as_ref(), Icon::from_rgba(rgba, 64, 64)) {
                     let _ = tray.set_icon(Some(new_icon));
                 }
@@ -566,7 +651,8 @@ impl eframe::App for HostApp {
         } else if self.animating {
             // Work finished → restore the static icon.
             self.animating = false;
-            let rgba = icon::make_logo_icon(64, self.last_active.unwrap_or(false));
+            let theme = self.shared.with_config(|c| c.icon_theme.clone());
+            let rgba = icon::make_logo_icon(64, self.last_active.unwrap_or(false), &theme);
             if let (Some(tray), Ok(new_icon)) = (self.tray.as_ref(), Icon::from_rgba(rgba, 64, 64)) {
                 let _ = tray.set_icon(Some(new_icon));
             }

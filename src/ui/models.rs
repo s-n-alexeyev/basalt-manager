@@ -36,9 +36,56 @@ pub struct ModelsApp {
 
     status: String,
     tab: Tab,
+    /// Selected row index in the current view list (original's table
+    /// selection; drives the bottom buttons and the parameters pane).
+    selected: Option<usize>,
+    /// The table shows HF search results instead of local models once a
+    /// search returned (the original's table doubles as the search view).
+    view_search: bool,
+    params_tab: PTab,
+    /// Path the parameters cache was computed for.
+    params_for: Option<PathBuf>,
+    params_cache: Option<ParamsCache>,
+    /// SHA-256 worker results: (model name, hex or error).
+    sha_rx: Option<mpsc::Receiver<(String, String)>>,
+    sha_busy: bool,
+    sha_done: Option<(String, String)>,
+    /// Engine-load worker results: (model name, ok).
+    load_rx: Option<mpsc::Receiver<(String, bool)>>,
     /// Set by the Close button; the host closes the viewport (the legacy
     /// `eframe::App` wrapper translates it into a close command).
     pub should_close: bool,
+}
+
+/// Parameters-pane tab (original's `params_tabs`).
+#[derive(PartialEq, Clone, Copy)]
+enum PTab {
+    Overview,
+    Sections,
+    Meta,
+    Hf,
+}
+
+/// GGUF-derived parameters for one pack (computed once per selection).
+#[derive(Clone)]
+struct ParamsCache {
+    header: crate::gguf::BasaltHeader,
+    meta: crate::gguf::PackMeta,
+    summary: crate::gguf::GgufSummary,
+}
+
+/// One row of the models table (local model or search result).
+struct ViewRow {
+    name: String,
+    repo: String,
+    local: bool,
+    has_update: bool,
+    url: String,
+    oid: String,
+    local_size: Option<i64>,
+    remote_size: Option<i64>,
+    mtime: String,
+    status: Option<String>,
 }
 
 #[derive(PartialEq, Clone, Copy)]
@@ -82,6 +129,15 @@ impl ModelsApp {
             download_order: Vec::new(),
             status: String::new(),
             tab: Tab::Local,
+            selected: None,
+            view_search: false,
+            params_tab: PTab::Overview,
+            params_for: None,
+            params_cache: None,
+            sha_rx: None,
+            sha_busy: false,
+            sha_done: None,
+            load_rx: None,
             should_close: false,
         };
         app.refresh_scan();
@@ -89,6 +145,9 @@ impl ModelsApp {
     }
 
     fn refresh_scan(&mut self) {
+        // Local list appears immediately (synchronous scan); the HF check
+        // (update detection + catalog remainder) runs in the background.
+        self.local = models::scan_local(&self.models_dir);
         if self.scanning {
             return;
         }
@@ -97,9 +156,10 @@ impl ModelsApp {
         self.scan_rx = Some(rx);
         let dir = self.models_dir.clone();
         let owner = self.owner.clone();
+        let current = self.local.clone();
         let rt = self.shared.rt.clone();
         rt.spawn(async move {
-            let result = models::scan(&dir, &owner).await;
+            let result = models::scan_updates(&dir, &owner, &current).await;
             let _ = tx.send(result);
         });
     }
@@ -214,13 +274,49 @@ impl ModelsApp {
             if let Ok(result) = rx.try_recv() {
                 self.local = result.local;
                 self.remote_only = result.remote_only;
+                if !result.hf_error.is_empty() {
+                    let title = self.shared.with_config(|c| c.service.clone());
+                    crate::notify::notify(
+                        &title,
+                        &i18n::tr_f(
+                            "Failed to check models: {err}",
+                            &[("err", result.hf_error.as_str())],
+                        ),
+                    );
+                }
                 self.hf_error = result.hf_error;
                 self.scanning = false;
                 self.scan_rx = None;
             }
         }
+        if let Some(rx) = &self.sha_rx {
+            if let Ok(pair) = rx.try_recv() {
+                self.sha_busy = false;
+                self.sha_done = Some(pair);
+                self.sha_rx = None;
+            }
+        }
+        if let Some(rx) = &self.load_rx {
+            if let Ok((name, ok)) = rx.try_recv() {
+                self.load_rx = None;
+                self.status = if ok {
+                    i18n::tr_f("Loaded into engine: {name}", &[("name", &name)])
+                } else {
+                    i18n::tr_f("Failed to load into engine: {name}", &[("name", &name)])
+                };
+            }
+        }
         if let Some(rx) = &self.search_rx {
             if let Ok(results) = rx.try_recv() {
+                let title = self.shared.with_config(|c| c.service.clone());
+                crate::notify::notify(
+                    &title,
+                    &i18n::tr_f(
+                        "Hugging Face search: {count} file(s) found",
+                        &[("count", &results.len().to_string())],
+                    ),
+                );
+                self.view_search = !results.is_empty();
                 self.search_results = results;
                 self.searching = false;
                 self.search_rx = None;
@@ -229,9 +325,58 @@ impl ModelsApp {
     }
 }
 
+
 impl ModelsApp {
-    /// Render the dialog into `ui` (host viewport or legacy window).
+    /// The table's row list: local models, or HF search results once a search
+    /// returned (the original's table doubles as the search view).
+    fn view_rows(&self) -> Vec<ViewRow> {
+        if self.view_search {
+            return self
+                .search_results
+                .iter()
+                .map(|m| ViewRow {
+                    name: m.name.clone(),
+                    repo: m.repo.clone(),
+                    local: false,
+                    has_update: false,
+                    url: m.download_url.clone(),
+                    oid: m.oid.clone(),
+                    local_size: None,
+                    remote_size: m.size,
+                    mtime: String::new(),
+                    status: None,
+                })
+                .collect();
+        }
+        self.local
+            .iter()
+            .map(|m| ViewRow {
+                name: m.name.clone(),
+                repo: m.repo.clone(),
+                local: true,
+                has_update: m.has_update,
+                url: m.download_url.clone(),
+                oid: m.oid.clone(),
+                local_size: Some(m.local_size),
+                remote_size: m.remote_size,
+                mtime: m.mtime.clone(),
+                status: Some(match m.status.as_str() {
+                    "update_available" => i18n::tr("Update available"),
+                    "up_to_date" => i18n::tr("Up to date"),
+                    _ => "—".to_string(),
+                }),
+            })
+            .collect()
+    }
+
+    /// Render the dialog into `ui` (host viewport).
     pub fn render(&mut self, ui: &mut Ui) {
+        // Escape closes the dialog (Qt QDialog reject parity).
+        if super::esc_pressed(ui) {
+            self.should_close = true;
+            return;
+        }
+
         self.poll_results();
         // Repaint while any download is active.
         let mut any_active = false;
@@ -242,40 +387,174 @@ impl ModelsApp {
                 }
             }
         }
-        if any_active {
+        if any_active || self.searching || self.scanning || self.sha_busy {
             ui.ctx().request_repaint();
         }
 
-        let mut close = false;
-        egui::CentralPanel::default().show(ui, |ui| {
+        let rows = self.view_rows();
+        if let Some(i) = self.selected {
+            if i >= rows.len() {
+                self.selected = None;
+            }
+        }
+
+        let sel = self.selected.and_then(|i| rows.get(i));
+
+        // --- bottom bar (original: check/update/delete + HF search left;
+        // engine actions right) ---
+        egui::Panel::bottom("models_bar").show(ui, |ui| {
             ui.horizontal(|ui| {
-                ui.heading(i18n::tr("Models Manager"));
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.button(i18n::tr("Close")).clicked() {
-                        close = true;
+                if ui.button(i18n::tr("Refresh / Check")).clicked() {
+                    self.view_search = false;
+                    self.refresh_scan();
+                }
+                let can_update = sel.is_some() && !self.downloads.contains_key(&sel.unwrap().name);
+                if ui
+                    .add_enabled(can_update, egui::Button::new(i18n::tr("Update Selected")))
+                    .clicked()
+                {
+                    if let Some(r) = sel {
+                        self.start_download(
+                            &r.name,
+                            &r.url,
+                            &r.oid,
+                            r.remote_size.or(r.local_size),
+                        );
                     }
-                    if ui.button(i18n::tr("Refresh")).clicked() {
-                        self.refresh_scan();
+                }
+                if ui
+                    .add_enabled(sel.map(|r| r.local).unwrap_or(false), egui::Button::new(i18n::tr("Delete Selected")))
+                    .clicked()
+                {
+                    if let Some(r) = sel {
+                        self.delete_local(&r.name);
                     }
-                    if ui.button(i18n::tr("Engine config")).clicked() {
+                }
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.search_query)
+                        .hint_text(i18n::tr_f(
+                            "Search on HF ({filter})",
+                            &[("filter", &self.owner)],
+                        ))
+                        .desired_width(110.0),
+                );
+                if ui.button("🔎").clicked() {
+                    self.start_search();
+                }
+                if self.scanning {
+                    ui.spinner();
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::TOP), |ui| {
+                    let local_sel = sel.map(|r| r.local).unwrap_or(false);
+                    if ui
+                        .add_enabled(local_sel, egui::Button::new(i18n::tr("Find in torrents…")))
+                        .clicked()
+                    {
+                        if let Some(r) = sel {
+                            self.shared
+                                .open_dialog(crate::ui::DialogKind::TorrentSearch(Some(r.name.clone())));
+                        }
+                    }
+                    if ui
+                        .add_enabled(local_sel, egui::Button::new(i18n::tr("Benchmark")))
+                        .clicked()
+                    {
+                        if let Some(r) = sel {
+                            let path = self.models_dir.join(&r.name);
+                            self.shared
+                                .open_dialog(crate::ui::DialogKind::Bench(r.name.clone(), path));
+                        }
+                    }
+                    if ui
+                        .add_enabled(self.sha_busy || local_sel, egui::Button::new(i18n::tr("Compute SHA-256")))
+                        .clicked()
+                    {
+                        if let Some(r) = sel {
+                            self.compute_sha(&r.name);
+                        }
+                    }
+                    if ui.button(i18n::tr("Edit Config")).clicked() {
                         self.shared.open_dialog(crate::ui::DialogKind::EngineConfig);
+                    }
+                    if ui
+                        .add_enabled(local_sel, egui::Button::new(i18n::tr("Load into Engine")))
+                        .clicked()
+                    {
+                        if let Some(r) = sel {
+                            self.load_into_engine(&r.name);
+                        }
                     }
                 });
             });
-            ui.label(egui::RichText::new(self.models_dir.to_string_lossy()).small().weak());
-
-            // Hardware summary (shown once the cache is warmed).
-            if crate::gguf::hardware_known() {
-                let hw = crate::gguf::get_hardware();
-                let lines = crate::gguf::format_hw_hardware(&hw);
-                ui.collapsing(i18n::tr("Hardware"), |ui| {
-                    for line in &lines {
-                        ui.label(egui::RichText::new(line).small());
-                    }
-                });
+            if !self.status.is_empty() {
+                ui.colored_label(egui::Color32::GREEN, &self.status);
             }
+        });
 
-            // Active downloads.
+        // --- right pane: model parameters ---
+        egui::Panel::right("models_params")
+            .default_size(430.0)
+            .show(ui, |ui| {
+                self.ui_params(ui, sel);
+            });
+
+        // --- center: the models table ---
+        egui::CentralPanel::default().show(ui, |ui| {
+            if !self.hf_error.is_empty() {
+                ui.colored_label(egui::Color32::YELLOW, format!("HF: {}", self.hf_error));
+            }
+            if rows.is_empty() {
+                ui.label(i18n::tr(if self.view_search {
+                    "No relevant matches for {query}."
+                } else {
+                    "No local models."
+                }));
+                return;
+            }
+            egui::ScrollArea::vertical().show(ui, |ui| {
+                egui::Grid::new("models_table")
+                    .num_columns(5)
+                    .spacing([10.0, 4.0])
+                    .striped(true)
+                    .show(ui, |ui| {
+                        ui.label(egui::RichText::new("#").strong());
+                        ui.label(egui::RichText::new(i18n::tr("Model")).strong());
+                        ui.label(egui::RichText::new(i18n::tr("Size")).strong());
+                        ui.label(egui::RichText::new(i18n::tr("Repository")).strong());
+                        ui.label(egui::RichText::new(i18n::tr("Status")).strong());
+                        ui.end_row();
+                        for (i, r) in rows.iter().enumerate() {
+                            let selected = self.selected == Some(i);
+                            ui.label(format!("{}", i + 1));
+                            if ui
+                                .selectable_label(
+                                    selected,
+                                    egui::RichText::new(&r.name).monospace(),
+                                )
+                                .clicked()
+                            {
+                                self.selected = Some(i);
+                                self.params_for = None;
+                            }
+                            ui.label(i18n::format_bytes(r.local_size.or(r.remote_size)));
+                            ui.label(egui::RichText::new(&r.repo).weak());
+                            match &r.status {
+                                Some(s) if s == i18n::tr("Up to date").as_str() => {
+                                    ui.colored_label(egui::Color32::GREEN, s);
+                                }
+                                Some(s) if s == i18n::tr("Update available").as_str() => {
+                                    ui.colored_label(egui::Color32::YELLOW, s);
+                                }
+                                Some(s) => {
+                                    ui.label(egui::RichText::new(s).weak());
+                                }
+                                None => {}
+                            }
+                            ui.end_row();
+                        }
+                    });
+            });
+            // Active downloads (transfer progress).
             if !self.download_order.is_empty() {
                 ui.add_space(4.0);
                 ui.group(|ui| {
@@ -313,162 +592,290 @@ impl ModelsApp {
                     }
                 });
             }
-
-            if !self.hf_error.is_empty() {
-                ui.colored_label(egui::Color32::YELLOW, format!("HF: {}", self.hf_error));
-            }
-            if !self.status.is_empty() {
-                ui.colored_label(egui::Color32::GREEN, &self.status);
-            }
-
-            ui.add_space(4.0);
-            ui.horizontal(|ui| {
-                ui.selectable_value(&mut self.tab, Tab::Local, i18n::tr("Local"));
-                ui.selectable_value(&mut self.tab, Tab::Catalog, i18n::tr("HF catalog"));
-                ui.selectable_value(&mut self.tab, Tab::Search, i18n::tr("Search"));
-                if self.scanning {
-                    ui.spinner();
-                    ui.label(i18n::tr("Scanning…"));
-                }
-            });
-            ui.separator();
-
-            match self.tab {
-                Tab::Local => self.ui_local(ui),
-                Tab::Catalog => self.ui_catalog(ui),
-                Tab::Search => self.ui_search(ui),
-            }
         });
-        if close {
-            self.should_close = true;
-        }
     }
-}
 
-impl ModelsApp {
-    fn ui_local(&mut self, ui: &mut Ui) {
-        if self.local.is_empty() {
-            ui.label(i18n::tr("No local models."));
+    /// SHA-256 worker for one local pack.
+    fn compute_sha(&mut self, name: &str) {
+        if self.sha_busy {
             return;
         }
-        egui::ScrollArea::vertical().show(ui, |ui| {
-            for m in self.local.clone() {
-                let mut note = String::new();
-                if !m.arch.is_empty() {
-                    note = m.arch.clone();
-                    if m.context > 0 {
-                        note.push_str(&format!(" · ctx {}", m.context));
-                    }
-                    if m.experts > 0 {
-                        note.push_str(&format!(" · MoE {} experts", m.experts));
-                        if m.expert_used > 0 {
-                            note.push_str(&format!(" ({} active)", m.expert_used));
+        self.sha_busy = true;
+        self.sha_done = None;
+        let path = self.models_dir.join(name);
+        let name = name.to_string();
+        let (tx, rx) = mpsc::channel();
+        self.sha_rx = Some(rx);
+        std::thread::spawn(move || {
+            use sha2::{Digest, Sha256};
+            let hex = match std::fs::File::open(&path) {
+                Ok(mut f) => {
+                    let mut h = Sha256::new();
+                    let mut buf = vec![0u8; 1 << 20];
+                    let mut failed = false;
+                    loop {
+                        match std::io::Read::read(&mut f, &mut buf) {
+                            Ok(0) => break,
+                            Ok(n) => h.update(&buf[..n]),
+                            Err(_) => {
+                                failed = true;
+                                break;
+                            }
                         }
                     }
+                    if failed {
+                        format!("read failed: {}", path.display())
+                    } else {
+                        hex::encode(h.finalize())
+                    }
                 }
-                self.ui_model_row(ui, &m.name, Some(m.local_size), m.remote_size, m.has_update, m.download_url.clone(), m.oid.clone(), m.repo.clone(), true, note, &m.advice);
-            }
+                Err(e) => format!("open failed: {e}"),
+            };
+            let _ = tx.send((name.to_string(), hex));
         });
     }
 
-    fn ui_catalog(&mut self, ui: &mut Ui) {
-        if self.remote_only.is_empty() {
-            ui.label(i18n::tr("No remote models in the catalog."));
+    /// Load the selected model into the running engine (POST /v1/load).
+    fn load_into_engine(&mut self, name: &str) {
+        let (tx, rx) = mpsc::channel();
+        self.load_rx = Some(rx);
+        let name = name.to_string();
+        let cfg = self.shared.config();
+        let monitor_url = crate::engine::resolve_monitor_url(&cfg, &self.shared.sudo);
+        let api_key = crate::engine::resolve_api_key(&cfg, &self.shared.sudo);
+        let rt = self.shared.rt.clone();
+        rt.spawn(async move {
+            let base = monitor_url.trim_end_matches('/');
+            let client = reqwest::Client::new();
+            let url = format!("{base}/v1/load");
+            let mut req = client.post(&url).json(&serde_json::json!({ "model": name }));
+            if !api_key.is_empty() {
+                req = req.bearer_auth(api_key);
+            }
+            let ok = req
+                .timeout(std::time::Duration::from_secs(30))
+                .send()
+                .await
+                .map(|r| r.status().is_success())
+                .unwrap_or(false);
+            let _ = tx.send((name.to_string(), ok));
+        });
+    }
+
+    /// The right pane: "Model Parameters" with the original's tabs.
+    fn ui_params(&mut self, ui: &mut Ui, sel: Option<&ViewRow>) {
+        let Some(row) = sel else {
+            ui.add_space(8.0);
+            ui.label(egui::RichText::new(i18n::tr("Select a model to see its parameters.")).weak());
             return;
-        }
-        egui::ScrollArea::vertical().show(ui, |ui| {
-            for m in self.remote_only.clone() {
-                self.ui_model_row(ui, &m.name, None, m.size, false, m.download_url, m.oid, m.repo, false, String::new(), &[]);
+        };
+        ui.group(|ui| {
+            ui.label(egui::RichText::new(i18n::tr("Model Parameters")).strong());
+            if !row.local {
+                ui.label(i18n::tr("The model is not installed — only the overview is available."));
+                ui.hyperlink_to(&row.repo, format!("https://huggingface.co/{}", row.repo));
+                ui.label(i18n::format_bytes(row.remote_size));
+                return;
             }
+            let path = self.models_dir.join(&row.name);
+            if self.params_for.as_ref() != Some(&path) {
+                let meta = crate::gguf::read_basalt_pack_meta(&path);
+                let summary = crate::gguf::gguf_summary(&meta);
+                self.params_cache = Some(ParamsCache {
+                    header: crate::gguf::inspect_basalt_header(&path),
+                    meta,
+                    summary,
+                });
+                self.params_for = Some(path);
+            }
+            let Some(cache) = self.params_cache.clone() else { return };
+            ui.horizontal(|ui| {
+                ui.selectable_value(&mut self.params_tab, PTab::Overview, i18n::tr("Overview"));
+                ui.selectable_value(&mut self.params_tab, PTab::Sections, i18n::tr("Sections"));
+                ui.selectable_value(&mut self.params_tab, PTab::Meta, i18n::tr("Pack Metadata"));
+                ui.selectable_value(&mut self.params_tab, PTab::Hf, i18n::tr("HF"));
+            });
+            ui.separator();
+            egui::ScrollArea::vertical().show(ui, |ui| match self.params_tab {
+                PTab::Overview => self.ui_params_overview(ui, row, &cache),
+                PTab::Sections => self.ui_params_sections(ui, row, &cache),
+                PTab::Meta => self.ui_params_meta(ui, &cache),
+                PTab::Hf => self.ui_params_hf(ui, row),
+            });
         });
     }
 
-    fn ui_search(&mut self, ui: &mut Ui) {
-        ui.horizontal(|ui| {
-            ui.label(i18n::tr("Search HF:"));
-            ui.text_edit_singleline(&mut self.search_query);
-            if ui.button(i18n::tr("Search")).clicked() {
-                self.start_search();
-            }
-        });
-        if self.searching {
-            ui.spinner();
+    fn ui_params_overview(&mut self, ui: &mut Ui, row: &ViewRow, cache: &ParamsCache) {
+        ui.hyperlink_to(&row.repo, format!("https://huggingface.co/{}", row.repo));
+        let mut title = row.name.clone();
+        let mut tags = Vec::new();
+        if cache.summary.experts > 0 {
+            tags.push(i18n::tr("MoE"));
         }
-        egui::ScrollArea::vertical().show(ui, |ui| {
-            for m in self.search_results.clone() {
-                self.ui_model_row(ui, &m.name, None, m.size, false, m.download_url, m.oid, m.repo, m.official, String::new(), &[]);
+        if cache.meta.has_vision {
+            tags.push(i18n::tr("vision"));
+        }
+        if !tags.is_empty() {
+            title.push_str(&format!(" · {}", tags.join(" · ")));
+        }
+        ui.label(egui::RichText::new(title).strong());
+        let s = &cache.summary;
+        if !s.arch.is_empty() {
+            let mut meta_line = format!("{} · ", s.arch);
+            if s.block_count > 0 {
+                meta_line.push_str(&format!("{} {} · ", i18n::tr("layers"), s.block_count));
             }
-        });
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn ui_model_row(
-        &mut self,
-        ui: &mut Ui,
-        name: &str,
-        local_size: Option<i64>,
-        remote_size: Option<i64>,
-        has_update: bool,
-        url: String,
-        oid: String,
-        repo: String,
-        is_local: bool,
-        gguf_note: String,
-        advice: &[String],
-    ) {
-        ui.horizontal(|ui| {
-            ui.vertical(|ui| {
-                ui.label(egui::RichText::new(name).monospace());
-                let mut sub = format!("{}", repo);
-                if let Some(ls) = local_size {
-                    sub.push_str(&format!(" · {} local", i18n::format_bytes(Some(ls))));
+            if s.embedding > 0 {
+                meta_line.push_str(&format!("{} {} · ", i18n::tr("hidden"), s.embedding));
+            }
+            if s.n_head > 0 {
+                meta_line.push_str(&format!("heads {}/{} · ", s.n_head, s.n_kv));
+            }
+            if s.experts > 0 {
+                meta_line.push_str(&format!(
+                    "{} {} ({} {})",
+                    i18n::tr("experts"),
+                    s.experts,
+                    s.expert_used,
+                    i18n::tr("active")
+                ));
+            }
+            ui.label(egui::RichText::new(meta_line).small().weak());
+        }
+        // Engine limits line (original: type/context/GPUs/inputs).
+        let hw = crate::gguf::get_hardware();
+        let gpus = hw.gpus.len().max(1);
+        let type_ = if s.experts > 0 { i18n::tr("MoE") } else { "dense".to_string() };
+        let mut inputs = vec!["text".to_string()];
+        if cache.meta.has_vision {
+            inputs.push("image".to_string());
+        }
+        ui.label(i18n::tr_f(
+            "Engine limits: {type} model, context up to {ctx} tokens, up to {gpus} GPU(s), inputs: {inputs}.",
+            &[
+                ("type", &type_),
+                ("ctx", &s.context.to_string()),
+                ("gpus", &gpus.to_string()),
+                ("inputs", &inputs.join(", ")),
+            ],
+        ));
+        ui.add_space(4.0);
+        egui::Grid::new("model_facts")
+            .num_columns(2)
+            .spacing([8.0, 2.0])
+            .show(ui, |ui| {
+                fact(ui, i18n::tr("Status"), row.status.as_deref().unwrap_or("—"));
+                fact(ui, i18n::tr("Disk size"), i18n::format_bytes(row.local_size));
+                fact(ui, i18n::tr("HF size"), i18n::format_bytes(row.remote_size));
+                if !row.mtime.is_empty() {
+                    fact(ui, i18n::tr("Modified"), &row.mtime);
                 }
-                if let Some(rs) = remote_size {
-                    sub.push_str(&format!(" · {} remote", i18n::format_bytes(Some(rs))));
+                ui.label(i18n::tr("Path"));
+                if ui.button(row.name.clone()).clicked() {
+                    let _ = open::that(self.models_dir.join(&row.name));
                 }
-                ui.label(egui::RichText::new(sub).small().weak());
-                if !gguf_note.is_empty() {
-                    ui.label(egui::RichText::new(gguf_note).small().weak());
+                ui.end_row();
+                if let Some((name, sha)) = &self.sha_done {
+                    if name == &row.name {
+                        fact(ui, i18n::tr("SHA-256"), sha);
+                    }
+                } else if self.sha_busy {
+                    ui.label(i18n::tr("SHA-256"));
+                    ui.spinner();
+                    ui.end_row();
+                } else if !row.oid.is_empty() {
+                    fact(ui, i18n::tr("SHA-256"), &row.oid);
                 }
             });
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if is_local {
-                    if ui.button(i18n::tr("Delete")).clicked() {
-                        self.delete_local(name);
-                    }
-                    if ui.button(i18n::tr("Register")).clicked() {
-                        let path = self.models_dir.join(name);
-                        self.shared.open_dialog(crate::ui::DialogKind::ModelParams(path));
-                    }
-                    if ui.button(i18n::tr("Share")).clicked() {
-                        self.share_model(name);
-                    }
-                    if ui.button(i18n::tr("Benchmark")).clicked() {
-                        let path = self.models_dir.join(name);
-                        self.shared
-                            .open_dialog(crate::ui::DialogKind::Bench(name.to_string(), path));
-                    }
-                }
-                let already = self.downloads.contains_key(name);
-                let label = if has_update {
-                    i18n::tr("Update")
-                } else if is_local {
-                    i18n::tr("Re-download")
-                } else {
-                    i18n::tr("Download")
-                };
-                if ui.add_enabled(!already, egui::Button::new(label)).clicked() {
-                    self.start_download(name, &url, &oid, remote_size.or(local_size));
-                }
-            });
-        });
-        // Per-model advice (facts only) for local models.
+        ui.add_space(6.0);
+        if crate::gguf::hardware_known() {
+            ui.label(egui::RichText::new(i18n::tr("Hardware")).strong());
+            for line in crate::gguf::format_hw_hardware(&hw) {
+                ui.label(egui::RichText::new(line).small());
+            }
+        }
+        let advice = crate::gguf::build_model_advice(
+            row.local_size.unwrap_or(0),
+            &cache.summary,
+            &hw,
+        );
         if !advice.is_empty() {
-            for line in advice {
-                ui.label(egui::RichText::new(line).small().weak());
+            ui.add_space(4.0);
+            ui.label(egui::RichText::new(i18n::tr("Recommendations")).strong());
+            for a in advice {
+                ui.label(egui::RichText::new(format!("• {a}")).small());
             }
         }
-        ui.separator();
+    }
+
+    fn ui_params_sections(&mut self, ui: &mut Ui, row: &ViewRow, cache: &ParamsCache) {
+        egui::Grid::new("model_sections")
+            .num_columns(3)
+            .spacing([8.0, 2.0])
+            .show(ui, |ui| {
+                ui.label(egui::RichText::new(i18n::tr("Section")).strong());
+                ui.label(egui::RichText::new(i18n::tr("Size")).strong());
+                ui.label(egui::RichText::new(i18n::tr("Share")).strong());
+                ui.end_row();
+                for sec in &cache.header.sections {
+                    let share = if cache.header.total_size > 0 {
+                        sec.size as f64 * 100.0 / cache.header.total_size as f64
+                    } else {
+                        0.0
+                    };
+                    ui.label(sec.name.clone());
+                    ui.label(i18n::format_bytes(Some(sec.size as i64)));
+                    ui.label(format!("{share:.1}%"));
+                    ui.end_row();
+                }
+                if cache.header.sections.is_empty() {
+                    ui.label(i18n::tr("No sections."));
+                    ui.end_row();
+                }
+                let _ = row;
+            });
+    }
+
+    fn ui_params_meta(&mut self, ui: &mut Ui, cache: &ParamsCache) {
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            if !cache.meta.pack_name.is_empty() {
+                ui.label(format!("name: {}", cache.meta.pack_name));
+            }
+            if !cache.meta.license.is_empty() {
+                ui.label(format!("license: {}", cache.meta.license));
+            }
+            if cache.meta.has_vision {
+                ui.label("vision: yes");
+            }
+            if cache.meta.has_mtp {
+                ui.label("mtp: yes");
+            }
+            for (k, v) in &cache.meta.gguf_kv {
+                let val = match v {
+                    serde_json::Value::String(s) => s.clone(),
+                    other => other.to_string(),
+                };
+                ui.label(egui::RichText::new(format!("{k}: {val}")).small().weak());
+            }
+            if cache.meta.gguf_kv.is_empty() {
+                ui.label(i18n::tr("No readable pack metadata (not a .basalt v2 file?)"));
+            }
+        });
+    }
+
+    fn ui_params_hf(&mut self, ui: &mut Ui, row: &ViewRow) {
+        ui.hyperlink_to(&row.repo, format!("https://huggingface.co/{}", row.repo));
+        ui.label(i18n::tr("HF size"));
+        ui.label(i18n::format_bytes(row.remote_size));
+        if !row.oid.is_empty() {
+            ui.label(format!("oid: {}", row.oid));
+        }
     }
 }
 
+/// One (label, value) fact row.
+fn fact(ui: &mut Ui, label: impl AsRef<str>, value: impl AsRef<str>) {
+    ui.label(egui::RichText::new(label.as_ref()).weak());
+    ui.label(value.as_ref());
+    ui.end_row();
+}

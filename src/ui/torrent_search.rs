@@ -94,6 +94,12 @@ impl TorrentSearchApp {
 impl TorrentSearchApp {
     /// Render the dialog into `ui` (host viewport or legacy window).
     pub fn render(&mut self, ui: &mut Ui) {
+        // Escape closes the dialog (Qt QDialog reject parity).
+        if super::esc_pressed(ui) {
+            self.should_close = true;
+            return;
+        }
+
         // Poll search results.
         if let Some(rx) = &self.search_rx {
             if let Ok(result) = rx.try_recv() {

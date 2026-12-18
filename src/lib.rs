@@ -15,6 +15,7 @@ pub mod icon;
 pub mod lock;
 pub mod model_config;
 pub mod models;
+pub mod notify;
 pub mod paths;
 pub mod platform;
 pub mod service;

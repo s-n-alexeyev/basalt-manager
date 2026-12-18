@@ -144,6 +144,12 @@ fn tail_lines(text: &str, lines: i64) -> String {
 impl LogsApp {
     /// Render the dialog into `ui` (host viewport or legacy window).
     pub fn render(&mut self, ui: &mut Ui) {
+        // Escape closes the dialog (Qt QDialog reject parity).
+        if super::esc_pressed(ui) {
+            self.should_close = true;
+            return;
+        }
+
         // Collect finished load results.
         if let Some(rx) = &self.rx {
             if let Ok(text) = rx.try_recv() {

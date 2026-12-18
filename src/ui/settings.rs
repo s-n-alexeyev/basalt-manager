@@ -79,8 +79,49 @@ impl SettingsApp {
 impl SettingsApp {
     /// Render the dialog into `ui` (host viewport).
     pub fn render(&mut self, ui: &mut Ui) {
+        // Escape closes the dialog (Qt QDialog reject parity).
+        if super::esc_pressed(ui) {
+            self.should_close = true;
+            return;
+        }
+
         self.drain_picker();
         let mut close = false;
+        egui::Panel::bottom("settings_bar").show(ui, |ui| {
+            // Fixed bottom bar (always visible, outside the scroll area):
+            // wizard left, Save/Cancel right — like the original's button row.
+            ui.add_space(6.0);
+            if ui
+                .button(i18n::tr("Engine setup wizard…"))
+                .on_hover_text(i18n::tr(
+                    "Re-run the setup wizard: engine directory, launch mode, config file, models directory and global engine parameters.",
+                ))
+                .clicked()
+            {
+                self.shared.open_dialog(DialogKind::SetupWizard);
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::TOP), |ui| {
+                if ui.button(i18n::tr("Cancel")).clicked() {
+                    close = true;
+                }
+                if ui.button(i18n::tr("Save")).clicked() {
+                    self.save();
+                }
+            });
+            if !self.status.is_empty() {
+                ui.colored_label(egui::Color32::GREEN, &self.status);
+            }
+            ui.label(
+                egui::RichText::new(format!(
+                    "{} v{} — {}",
+                    paths::APP_NAME,
+                    paths::APP_VERSION,
+                    paths::LICENSE_NAME
+                ))
+                .small()
+                .weak(),
+            );
+        });
         egui::CentralPanel::default().show(ui, |ui| {
             egui::ScrollArea::vertical().show(ui, |ui| {
                 let model_aliases = self.model_aliases.clone();
@@ -429,7 +470,7 @@ impl SettingsApp {
                         path_row_hint(
                             ui,
                             &mut d.locales_dir,
-                            i18n::tr("built-in catalog").as_str(),
+                            i18n::tr("Built into the executable").as_str(),
                             &self.shared,
                             PickerTarget::Locales,
                             true,
@@ -439,41 +480,6 @@ impl SettingsApp {
                         );
                         ui.end_row();
                     });
-
-                ui.add_space(8.0);
-                // Original: wizard left, Save/Cancel right in one row; the
-                // nested right-to-left block overflows at 520 px, so the row
-                // is split (wizard above, buttons right-aligned below).
-                if ui
-                    .button(i18n::tr("Engine setup wizard…"))
-                    .on_hover_text(i18n::tr(
-                        "Re-run the setup wizard: engine directory, launch mode, config file, models directory and global engine parameters.",
-                    ))
-                    .clicked()
-                {
-                    self.shared.open_dialog(DialogKind::SetupWizard);
-                }
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::TOP), |ui| {
-                    if ui.button(i18n::tr("Cancel")).clicked() {
-                        close = true;
-                    }
-                    if ui.button(i18n::tr("Save")).clicked() {
-                        self.save();
-                    }
-                });
-                if !self.status.is_empty() {
-                    ui.colored_label(egui::Color32::GREEN, &self.status);
-                }
-                ui.label(
-                    egui::RichText::new(format!(
-                        "{} v{} — {}",
-                        paths::APP_NAME,
-                        paths::APP_VERSION,
-                        paths::LICENSE_NAME
-                    ))
-                    .small()
-                    .weak(),
-                );
             });
         });
         if close {
@@ -482,11 +488,14 @@ impl SettingsApp {
     }
 }
 
-/// A grid label cell (with optional tooltip).
+/// A grid label cell (right-aligned to the field column, like QFormLayout),
+/// with optional tooltip.
 fn row_label(ui: &mut Ui, text: impl AsRef<str>, tip: Option<String>) {
-    let l = ui.label(text.as_ref());
+    let resp = ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        ui.label(text.as_ref())
+    });
     if let Some(t) = tip {
-        l.on_hover_text(t);
+        resp.inner.on_hover_text(t);
     }
 }
 

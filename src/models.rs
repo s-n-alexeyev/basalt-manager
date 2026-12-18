@@ -116,34 +116,15 @@ struct HfRepo {
 }
 
 /// Scan the local models dir and merge with the HF catalog.
-pub async fn scan(models_dir: &Path, owner: &str) -> ScanResult {
-    let mut result = ScanResult::default();
+/// Synchronous local scan: list `.basalt` packs with sizes, mtime and GGUF
+/// info + advice (no HF access — the local list appears immediately, like
+/// the original table; the HF check runs separately via [`scan_updates`]).
+pub fn scan_local(models_dir: &Path) -> Vec<LocalModel> {
+    let mut local = Vec::new();
     if !models_dir.is_dir() {
-        result.hf_error = format!("models dir not found: {}", models_dir.display());
-        return result;
+        return local;
     }
-    let catalog = match fetch_catalog(owner).await {
-        Ok(c) => c,
-        Err(e) => {
-            result.hf_error = e.to_string();
-            return result;
-        }
-    };
-
-    // remote file name -> (repo, entry, download_url)
-    let mut remote_by_file: HashMap<String, (String, TreeEntry, String)> = HashMap::new();
-    for (repo, entries) in &catalog {
-        for entry in entries {
-            let dl = format!("https://huggingface.co/{repo}/resolve/main/{}", entry.path);
-            remote_by_file
-                .entry(entry.path.clone())
-                .or_insert_with(|| (repo.clone(), entry.clone(), dl));
-        }
-    }
-
     let meta_dir = models_dir.join(".cache").join("huggingface").join("download");
-    let mut local_names = std::collections::HashSet::new();
-
     let mut files: Vec<PathBuf> = std::fs::read_dir(models_dir)
         .into_iter()
         .flatten()
@@ -160,38 +141,13 @@ pub async fn scan(models_dir: &Path, owner: &str) -> ScanResult {
         let Some(fname) = path.file_name().map(|s| s.to_string_lossy().into_owned()) else {
             continue;
         };
-        local_names.insert(fname.clone());
-        let meta_path = meta_dir.join(format!("{fname}.metadata"));
-        let (meta_url, etag) = read_metadata(&meta_path);
-        let rem = remote_by_file.get(&fname);
-        let repo = rem.map(|(r, _, _)| r.clone()).unwrap_or_default();
-        let (remote_size, remote_oid) = rem
-            .map(|(_, e, _)| (e.effective_size(), e.oid()))
-            .unwrap_or((None, String::new()));
-        let download_url = if meta_url.starts_with("http") {
-            meta_url
-        } else {
-            rem.map(|(_, _, u)| u.clone()).unwrap_or_default()
-        };
+        let (meta_url, _etag) = read_metadata(&meta_dir.join(format!("{fname}.metadata")));
         let l_size = std::fs::metadata(&path).map(|m| m.len() as i64).unwrap_or(0);
         let mtime = std::fs::metadata(&path)
             .ok()
             .and_then(|m| m.modified().ok())
             .map(fmt_mtime)
             .unwrap_or_default();
-
-        let (status, has_update) = match rem {
-            None => ("not_on_hf".to_string(), false),
-            Some(_) => {
-                let hash_ok = etag.is_empty() || remote_oid.is_empty() || etag == remote_oid;
-                let size_ok = remote_size.is_none() || l_size == remote_size.unwrap();
-                let upd = !(size_ok && hash_ok);
-                (
-                    if upd { "update_available" } else { "up_to_date" }.to_string(),
-                    upd,
-                )
-            }
-        };
 
         // GGUF pack info + per-model advice (best effort).
         let (arch, experts, expert_used, context, advice) = {
@@ -207,16 +163,20 @@ pub async fn scan(models_dir: &Path, owner: &str) -> ScanResult {
             )
         };
 
-        result.local.push(LocalModel {
+        local.push(LocalModel {
             name: fname,
-            path,
-            repo,
-            status,
-            has_update,
+            path: path.clone(),
+            repo: String::new(),
+            status: "not_on_hf".to_string(),
+            has_update: false,
             local_size: l_size,
-            remote_size,
-            download_url,
-            oid: remote_oid,
+            remote_size: None,
+            download_url: if meta_url.starts_with("http") {
+                meta_url
+            } else {
+                String::new()
+            },
+            oid: String::new(),
             mtime,
             arch,
             experts,
@@ -225,9 +185,62 @@ pub async fn scan(models_dir: &Path, owner: &str) -> ScanResult {
             advice,
         });
     }
+    local
+}
+
+/// Asynchronous HF check: fetch the official catalog, patch update states on
+/// the local list and compute the remote-only remainder.
+pub async fn scan_updates(models_dir: &Path, owner: &str, current: &[LocalModel]) -> ScanResult {
+    let mut result = ScanResult::default();
+    let catalog = match fetch_catalog(owner).await {
+        Ok(c) => c,
+        Err(e) => {
+            result.hf_error = e.to_string();
+            result.local = current.to_vec();
+            return result;
+        }
+    };
+
+    // remote file name -> (repo, entry, download_url)
+    let mut remote_by_file: HashMap<String, (String, TreeEntry, String)> = HashMap::new();
+    for (repo, entries) in &catalog {
+        for entry in entries {
+            let dl = format!("https://huggingface.co/{repo}/resolve/main/{}", entry.path);
+            remote_by_file
+                .entry(entry.path.clone())
+                .or_insert_with(|| (repo.clone(), entry.clone(), dl));
+        }
+    }
+
+    let meta_dir = models_dir.join(".cache").join("huggingface").join("download");
+    for m in current {
+        let mut row = m.clone();
+        if let Some((repo, entry, dl)) = remote_by_file.get(&row.name) {
+            row.repo = repo.clone();
+            row.remote_size = entry.effective_size();
+            row.oid = entry.oid();
+            if row.download_url.is_empty() {
+                row.download_url = dl.clone();
+            }
+            let (_meta_url, etag) = read_metadata(&meta_dir.join(format!("{}.metadata", row.name)));
+            let remote_size = row.remote_size;
+            let l_size = row.local_size;
+            let hash_ok = etag.is_empty() || row.oid.is_empty() || etag == row.oid;
+            let size_ok = remote_size.is_none() || l_size == remote_size.unwrap();
+            let upd = !(size_ok && hash_ok);
+            row.has_update = upd;
+            row.status = if upd {
+                "update_available".to_string()
+            } else {
+                "up_to_date".to_string()
+            };
+        }
+        result.local.push(row);
+    }
 
     // remote-only models
-    let mut remote_only: Vec<RemoteModel> = Vec::new();
+    let mut local_names: std::collections::HashSet<String> =
+        current.iter().map(|m| m.name.clone()).collect();
     let mut keys: Vec<&String> = remote_by_file.keys().collect();
     keys.sort();
     for fname in keys {
@@ -235,7 +248,7 @@ pub async fn scan(models_dir: &Path, owner: &str) -> ScanResult {
             continue;
         }
         let (repo, entry, dl) = &remote_by_file[fname];
-        remote_only.push(RemoteModel {
+        result.remote_only.push(RemoteModel {
             name: fname.clone(),
             repo: repo.clone(),
             size: entry.effective_size(),
@@ -244,7 +257,6 @@ pub async fn scan(models_dir: &Path, owner: &str) -> ScanResult {
             official: repo.starts_with(&format!("{owner}/")),
         });
     }
-
     result
 }
 

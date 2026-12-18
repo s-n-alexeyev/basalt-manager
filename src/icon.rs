@@ -62,15 +62,16 @@ pub fn make_hex_icon(size: u32, color: &str) -> Vec<u8> {
     rgba
 }
 
-/// A hexagon ring (outline) — the app logo. `active` tints it green.
-pub fn make_logo_icon(size: u32, active: bool) -> Vec<u8> {
+/// A hexagon ring (outline) — the app logo. `active` tints it green; `theme`
+/// selects the palette (mirrors the original's `icon_theme`: color/dark/light).
+pub fn make_logo_icon(size: u32, active: bool, theme: &str) -> Vec<u8> {
     let cx = size as f64 / 2.0;
     let cy = size as f64 / 2.0;
     let r_out = size as f64 / 2.0 - 1.0;
     let r_in = r_out * 0.62;
     let outer = hexagon_vertices(cx, cy, r_out);
     let inner = hexagon_vertices(cx, cy, r_in);
-    let (cr, cg, cb) = if active { (0x22, 0xC5, 0x5E) } else { (0x71, 0x71, 0x7A) };
+    let (cr, cg, cb) = parse_hex(&ring_color(theme, active));
     let mut rgba = vec![0u8; (size * size * 4) as usize];
     for y in 0..size {
         for x in 0..size {
@@ -100,8 +101,8 @@ pub fn ring_color(theme: &str, active: bool) -> String {
 /// The logo with a busy indicator: a bright dot orbiting the ring, its angle
 /// driven by `spin_step` (one revolution per 12 steps). Used for the animated
 /// tray icon while transfers / engine installs are running.
-pub fn make_logo_icon_busy(size: u32, active: bool, spin_step: u32) -> Vec<u8> {
-    let mut rgba = make_logo_icon(size, active);
+pub fn make_logo_icon_busy(size: u32, active: bool, spin_step: u32, theme: &str) -> Vec<u8> {
+    let mut rgba = make_logo_icon(size, active, theme);
     let cx = size as f64 / 2.0;
     let cy = size as f64 / 2.0;
     let r_out = size as f64 / 2.0 - 1.0;
@@ -131,27 +132,283 @@ pub fn make_logo_icon_busy(size: u32, active: bool, spin_step: u32) -> Vec<u8> {
     rgba
 }
 
+// --- monochrome menu glyphs (parity with `make_mono_menu_icon`) -------------
+
+/// Tiny RGBA canvas for rasterising the menu glyphs.
+struct Glyph {
+    size: u32,
+    rgba: Vec<u8>,
+    color: (u8, u8, u8),
+}
+
+impl Glyph {
+    fn new(size: u32, dark_bg: bool) -> Self {
+        // Original: dark glyph on a light palette, light glyph on a dark one.
+        let color = if dark_bg { (0xF1, 0xF5, 0xF9) } else { (0x0F, 0x17, 0x2A) };
+        Self { size, rgba: vec![0u8; (size * size * 4) as usize], color }
+    }
+    fn s(&self) -> f64 {
+        self.size as f64
+    }
+    fn px(&mut self, x: f64, y: f64) {
+        let ix = x as i64;
+        let iy = y as i64;
+        if ix < 0 || iy < 0 || ix as u32 >= self.size || iy as u32 >= self.size {
+            return;
+        }
+        let idx = ((iy as u32 * self.size + ix as u32) * 4) as usize;
+        self.rgba[idx] = self.color.0;
+        self.rgba[idx + 1] = self.color.1;
+        self.rgba[idx + 2] = self.color.2;
+        self.rgba[idx + 3] = 255;
+    }
+    /// Stroke a segment with a round-capped width.
+    fn line(&mut self, x1: f64, y1: f64, x2: f64, y2: f64, w: f64) {
+        let hw = w / 2.0;
+        let steps = (((x2 - x1).powi(2) + (y2 - y1).powi(2)).sqrt() * 2.0).ceil() as i64;
+        let steps = steps.max(1);
+        for i in 0..=steps {
+            let t = i as f64 / steps as f64;
+            let px = x1 + (x2 - x1) * t;
+            let py = y1 + (y2 - y1) * t;
+            // Stamp a small disc (round cap/join approximation).
+            let r = hw.ceil() as i64;
+            for dy in -r..=r {
+                for dx in -r..=r {
+                    if (dx * dx + dy * dy) as f64 <= hw * hw + hw {
+                        self.px(px + dx as f64, py + dy as f64);
+                    }
+                }
+            }
+        }
+    }
+    fn polyline(&mut self, pts: &[(f64, f64)], w: f64) {
+        for i in 0..pts.len().saturating_sub(1) {
+            self.line(pts[i].0, pts[i].1, pts[i + 1].0, pts[i + 1].1, w);
+        }
+    }
+    fn circle(&mut self, cx: f64, cy: f64, r: f64, w: f64) {
+        let steps = (r * 8.0).ceil() as i64;
+        let mut prev = (cx + r, cy);
+        for i in 1..=steps {
+            let a = std::f64::consts::TAU * i as f64 / steps as f64;
+            let p = (cx + r * a.cos(), cy + r * a.sin());
+            self.line(prev.0, prev.1, p.0, p.1, w);
+            prev = p;
+        }
+    }
+    fn fill_circle(&mut self, cx: f64, cy: f64, r: f64) {
+        let steps = (r * 8.0).ceil() as i64;
+        for i in 0..=steps {
+            for j in 0..=steps {
+                let a = std::f64::consts::TAU * i as f64 / steps as f64;
+                let rr = r * j as f64 / steps as f64;
+                self.px(cx + rr * a.cos(), cy + rr * a.sin());
+            }
+        }
+    }
+    /// Rectangle outline (rounded corners approximated by a plain outline).
+    fn rect(&mut self, x: f64, y: f64, w: f64, h: f64, lw: f64) {
+        self.line(x, y, x + w, y, lw);
+        self.line(x + w, y, x + w, y + h, lw);
+        self.line(x + w, y + h, x, y + h, lw);
+        self.line(x, y + h, x, y, lw);
+    }
+    fn fill_rect(&mut self, x: f64, y: f64, w: f64, h: f64) {
+        for yy in (y as i64)..((y + h) as i64) {
+            for xx in (x as i64)..((x + w) as i64) {
+                self.px(xx as f64, yy as f64);
+            }
+        }
+    }
+    /// Fill a polygon (even-odd ray casting; works for non-convex shapes).
+    fn fill_poly(&mut self, pts: &[(f64, f64)]) {
+        let (min_x, max_x, min_y, max_y) = pts.iter().fold(
+            (f64::MAX, f64::MIN, f64::MAX, f64::MIN),
+            |(a, b, c, d), (x, y)| (a.min(*x), b.max(*x), c.min(*y), d.max(*y)),
+        );
+        for yy in (min_y as i64)..=(max_y as i64) {
+            for xx in (min_x as i64)..=(max_x as i64) {
+                let (px, py) = (xx as f64 + 0.5, yy as f64 + 0.5);
+                let mut inside = false;
+                let n = pts.len();
+                let mut j = n - 1;
+                for i in 0..n {
+                    let (xi, yi) = pts[i];
+                    let (xj, yj) = pts[j];
+                    if (yi > py) != (yj > py)
+                        && px < (xj - xi) * (py - yi) / (yj - yi) + xi
+                    {
+                        inside = !inside;
+                    }
+                    j = i;
+                }
+                if inside {
+                    self.px(px, py);
+                }
+            }
+        }
+    }
+}
+
+/// Monochrome tray-menu glyph (parity with the original's `make_mono_menu_icon`):
+/// `kind` ∈ start/stop/logs/monitor/models/engine/settings/about/bolt/torrent/quit.
+pub fn make_mono_menu_icon(kind: &str, size: u32, dark_bg: bool) -> Vec<u8> {
+    let s = size as f64;
+    let lw = (s * 0.08).max(1.4);
+    let m = s * 0.18;
+    let g = &mut Glyph::new(size, dark_bg);
+    match kind {
+        "stop" => {
+            g.circle(s / 2.0, s / 2.0, s / 2.0 - m, lw);
+            let sq = s * 0.24;
+            g.fill_rect((s - sq) / 2.0, (s - sq) / 2.0, sq, sq);
+        }
+        "start" => {
+            g.fill_poly(&[
+                (s * 0.34, s * 0.26),
+                (s * 0.74, s * 0.50),
+                (s * 0.34, s * 0.74),
+            ]);
+        }
+        "logs" => {
+            g.rect(s * 0.24, s * 0.16, s * 0.52, s * 0.68, lw);
+            for y_frac in [0.38, 0.54, 0.70] {
+                g.line(s * 0.34, s * y_frac, s * 0.66, s * y_frac, lw);
+            }
+        }
+        "monitor" => {
+            g.rect(m, m, s - 2.0 * m, s - 2.0 * m, lw);
+            g.polyline(
+                &[
+                    (s * 0.24, s * 0.54),
+                    (s * 0.38, s * 0.54),
+                    (s * 0.46, s * 0.34),
+                    (s * 0.56, s * 0.68),
+                    (s * 0.64, s * 0.50),
+                    (s * 0.76, s * 0.50),
+                ],
+                lw,
+            );
+        }
+        "models" => {
+            for dy in [-s * 0.11, s * 0.11] {
+                let w = s * 0.58;
+                let h = s * 0.24;
+                g.rect(s / 2.0 - w / 2.0, s / 2.0 + dy - h / 2.0, w, h, lw);
+            }
+        }
+        "engine" => {
+            g.rect(s * 0.14, s * 0.22, s * 0.72, s * 0.56, lw);
+            g.polyline(
+                &[(s * 0.28, s * 0.40), (s * 0.40, s * 0.50), (s * 0.28, s * 0.60)],
+                lw,
+            );
+            g.line(s * 0.48, s * 0.60, s * 0.66, s * 0.60, lw);
+        }
+        "settings" => {
+            let c = s / 2.0;
+            let r_outer = s * 0.26;
+            g.circle(c, c, r_outer, lw);
+            g.circle(c, c, s * 0.10, lw);
+            for deg in (0..360).step_by(60) {
+                let rad = (deg as f64).to_radians();
+                g.line(
+                    c + r_outer * rad.cos(),
+                    c + r_outer * rad.sin(),
+                    c + (r_outer + s * 0.09) * rad.cos(),
+                    c + (r_outer + s * 0.09) * rad.sin(),
+                    lw,
+                );
+            }
+        }
+        "about" => {
+            g.circle(s / 2.0, s / 2.0, s / 2.0 - m, lw);
+            g.fill_rect(s * 0.46, s * 0.30, s * 0.08, s * 0.08);
+            g.line(s * 0.50, s * 0.45, s * 0.50, s * 0.70, lw);
+        }
+        "bolt" => {
+            g.fill_poly(&[
+                (s * 0.55, s * 0.12),
+                (s * 0.28, s * 0.56),
+                (s * 0.46, s * 0.56),
+                (s * 0.40, s * 0.88),
+                (s * 0.72, s * 0.44),
+                (s * 0.54, s * 0.44),
+            ]);
+        }
+        "torrent" => {
+            g.line(s * 0.50, s * 0.12, s * 0.50, s * 0.50, lw);
+            g.polyline(
+                &[(s * 0.36, s * 0.36), (s * 0.50, s * 0.52), (s * 0.64, s * 0.36)],
+                lw,
+            );
+            for y_frac in [0.70, 0.85] {
+                // Cubic wave approximated by a polyline.
+                let mut pts = Vec::new();
+                for i in 0..=12 {
+                    let t = i as f64 / 12.0;
+                    let x = s * (0.24 + 0.52 * t);
+                    let y = s * y_frac - s * 0.09 * (1.0 - t) * (t - 1.0) * 4.0 * 0.5;
+                    pts.push((x, y));
+                }
+                g.polyline(&pts, lw);
+            }
+        }
+        "quit" => {
+            g.rect(s * 0.22, s * 0.20, s * 0.42, s * 0.60, lw);
+            g.line(s * 0.44, s * 0.50, s * 0.78, s * 0.50, lw);
+            g.polyline(
+                &[(s * 0.64, s * 0.36), (s * 0.78, s * 0.50), (s * 0.64, s * 0.64)],
+                lw,
+            );
+        }
+        _ => {}
+    }
+    std::mem::take(&mut g.rgba)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn busy_icon_has_correct_size() {
-        let rgba = make_logo_icon_busy(64, true, 0);
+        let rgba = make_logo_icon_busy(64, true, 0, "color");
         assert_eq!(rgba.len(), 64 * 64 * 4);
     }
 
     #[test]
     fn busy_icon_differs_by_spin_step() {
-        let a = make_logo_icon_busy(64, false, 0);
-        let b = make_logo_icon_busy(64, false, 3);
+        let a = make_logo_icon_busy(64, false, 0, "color");
+        let b = make_logo_icon_busy(64, false, 3, "color");
         assert_ne!(a, b, "different spin steps should move the dot");
     }
 
     #[test]
     fn busy_icon_differs_from_static() {
-        let static_icon = make_logo_icon(64, true);
-        let busy = make_logo_icon_busy(64, true, 0);
+        let static_icon = make_logo_icon(64, true, "color");
+        let busy = make_logo_icon_busy(64, true, 0, "color");
         assert_ne!(static_icon, busy, "busy icon adds the orbiting dot");
+    }
+
+    #[test]
+    fn logo_theme_changes_palette() {
+        let dark = make_logo_icon(64, false, "dark");
+        let light = make_logo_icon(64, false, "light");
+        assert_ne!(dark, light, "themes use different ring palettes");
+    }
+
+    #[test]
+    fn mono_menu_glyphs_have_content() {
+        for kind in [
+            "start", "stop", "logs", "monitor", "models", "engine", "settings", "about", "bolt",
+            "torrent", "quit",
+        ] {
+            let rgba = make_mono_menu_icon(kind, 20, false);
+            assert_eq!(rgba.len(), 20 * 20 * 4);
+            let painted = rgba.chunks(4).any(|p| p[3] > 0);
+            assert!(painted, "glyph {kind} should paint something");
+        }
     }
 }

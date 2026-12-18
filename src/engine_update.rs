@@ -735,6 +735,8 @@ fn apply_archive(
     if !sudo_run(sudo, &["mkdir", "-p", &target_dir.to_string_lossy()]).success() {
         return Err("mkdir failed".to_string());
     }
+    let keep_prev = crate::config::Config::load().keep_prev_versions;
+    keep_prev_engine_binary(target_dir, keep_prev, true);
     // Purge everything except the config dir.
     let purge = format!(
         "cd {} && find . -mindepth 1 -maxdepth 1 ! -name '.' ! -name 'config' -exec rm -rf -- {{}} +",
@@ -773,6 +775,7 @@ fn apply_archive(
             return Err("restore engine config file failed".to_string());
         }
     }
+    keep_prev_engine_binary(target_dir, keep_prev, false);
     let exec_candidate = spec.exec_path.clone().unwrap_or_else(|| engine_bin_path(target_dir));
     if exec_candidate.is_file() {
         verify_elf_matches_host(&exec_candidate)?;
@@ -1053,8 +1056,11 @@ fn apply_archive_native(
     }
     std::fs::create_dir_all(target_dir)
         .map_err(|e| format!("mkdir {}: {e}", target_dir.display()))?;
+    let keep_prev = crate::config::Config::load().keep_prev_versions;
+    keep_prev_engine_binary(target_dir, keep_prev, true);
     purge_dir_except(target_dir, "config")?;
     extract_tar(tmp_archive, target_dir)?;
+    keep_prev_engine_binary(target_dir, keep_prev, false);
     if has_saved_config {
         let _ = std::fs::remove_dir_all(&cfg_target);
         copy_dir_all(tmp_config, &cfg_target).map_err(|e| format!("restore config failed: {e}"))?;
@@ -1070,6 +1076,49 @@ fn apply_archive_native(
         verify_pe_matches_host(&exec_candidate)?;
     }
     Ok(())
+}
+
+
+/// Move the previous engine binary aside as `<name>.prev-<stamp>` before an
+/// install purges the target dir (original updater parity: `keep_prev`),
+/// then keep only `keep` newest backups (`0` = none). Best-effort: a target
+/// dir the user cannot write simply skips the backup.
+fn keep_prev_engine_binary(target_dir: &Path, keep: i64, before: bool) {
+    let exec = engine_bin_path(target_dir);
+    let Some(name) = exec.file_name().map(|n| n.to_string_lossy().into_owned()) else {
+        return;
+    };
+    if before {
+        if keep > 0 && exec.is_file() {
+            let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
+            let prev = exec.with_file_name(format!("{name}.prev-{stamp}"));
+            let _ = std::fs::rename(&exec, &prev);
+        }
+        return;
+    }
+    let mut backups: Vec<PathBuf> = std::fs::read_dir(target_dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| {
+            let p = e.path();
+            let fname = p.file_name().unwrap_or_default().to_string_lossy().to_string();
+            if fname.starts_with(&name) && fname.contains(".prev-") {
+                Some(p)
+            } else {
+                None
+            }
+        })
+        .collect();
+    backups.sort();
+    let to_remove = if keep <= 0 {
+        backups.len()
+    } else {
+        backups.len().saturating_sub(keep as usize)
+    };
+    for p in backups.into_iter().take(to_remove) {
+        let _ = std::fs::remove_file(p);
+    }
 }
 
 /// Write the seed config if absent (native mirror of [`ensure_seed_config`]).
