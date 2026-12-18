@@ -6,6 +6,7 @@ pub mod bencode;
 pub mod create;
 pub mod fetch;
 pub mod search;
+pub mod seeder;
 pub mod tracker;
 pub mod webseed;
 
