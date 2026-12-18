@@ -1,0 +1,310 @@
+//! Torrent file creation, magnet links and repair. Mirrors
+//! `_torrent_piece_length`, `_build_torrent`, `_magnet_link`,
+//! `_torrent_with_url_list` and `_repair_torrent_file`.
+
+use std::collections::BTreeMap;
+use std::io::Read;
+use std::path::Path;
+
+use sha1::{Digest, Sha1};
+
+use super::bencode::{self, Bencode};
+
+/// Piece size ≈ total/1500 rounded up to a power of two, clamped to 1–16 MiB.
+pub fn torrent_piece_length(total: i64) -> i64 {
+    let mut piece = 1i64;
+    let target = (total / 1500).max(1);
+    while piece < target {
+        piece *= 2;
+    }
+    piece.max(1024 * 1024).min(16 * 1024 * 1024)
+}
+
+/// Build a `.torrent` for `[(relative path, file)]` — one entry becomes
+/// `length`, several become a `files` list (pieces run continuously across
+/// file boundaries). Returns (file bytes, info-hash hex).
+///
+/// `on_progress` is called with the count of finished pieces (may be `None`).
+pub fn build_torrent(
+    entries: &[(String, std::path::PathBuf)],
+    title: &str,
+    piece_length: i64,
+    trackers: &[String],
+    comment: &str,
+    url_list: Option<&[String]>,
+    mut on_progress: Option<&mut dyn FnMut(usize)>,
+) -> Result<(Vec<u8>, String), String> {
+    if entries.is_empty() {
+        return Err("no files".to_string());
+    }
+    let mut sizes: Vec<i64> = Vec::new();
+    for (_, path) in entries {
+        let sz = std::fs::metadata(path).map_err(|e| e.to_string())?.len() as i64;
+        sizes.push(sz);
+    }
+    let total: i64 = sizes.iter().sum();
+    if total <= 0 {
+        return Err("empty files".to_string());
+    }
+
+    let pl = piece_length as usize;
+    let mut hashes: Vec<u8> = Vec::new();
+    let mut done = 0usize;
+    let mut buf: Vec<u8> = Vec::new();
+    let mut read_buf = vec![0u8; 4 * 1024 * 1024];
+    for (_, path) in entries {
+        let mut fh = std::fs::File::open(path).map_err(|e| e.to_string())?;
+        loop {
+            let n = fh.read(&mut read_buf).map_err(|e| e.to_string())?;
+            if n == 0 {
+                break;
+            }
+            buf.extend_from_slice(&read_buf[..n]);
+            while buf.len() >= pl {
+                let mut h = Sha1::new();
+                h.update(&buf[..pl]);
+                hashes.extend_from_slice(&h.finalize());
+                buf.drain(..pl);
+                done += 1;
+                if let Some(cb) = on_progress.as_deref_mut() {
+                    cb(done);
+                }
+            }
+        }
+    }
+    if !buf.is_empty() {
+        let mut h = Sha1::new();
+        h.update(&buf);
+        hashes.extend_from_slice(&h.finalize());
+        done += 1;
+        if let Some(cb) = on_progress.as_deref_mut() {
+            cb(done);
+        }
+    }
+
+    // info dict
+    let mut info = BTreeMap::new();
+    info.insert("name".to_string(), Bencode::str(title));
+    info.insert("piece length".to_string(), Bencode::int(piece_length));
+    info.insert("pieces".to_string(), Bencode::bytes(hashes));
+    if entries.len() == 1 {
+        info.insert("length".to_string(), Bencode::int(sizes[0]));
+    } else {
+        let files: Vec<Bencode> = entries
+            .iter()
+            .zip(sizes.iter())
+            .map(|((rel, _), sz)| {
+                let mut f = BTreeMap::new();
+                f.insert("path".to_string(), Bencode::str(rel));
+                f.insert("length".to_string(), Bencode::int(*sz));
+                Bencode::Dict(f)
+            })
+            .collect();
+        info.insert("files".to_string(), Bencode::list(files));
+    }
+    let info_benc = Bencode::Dict(info);
+    let info_bencoded = bencode::encode(&info_benc);
+    let mut ih = Sha1::new();
+    ih.update(&info_bencoded);
+    let info_hash = hex::encode(ih.finalize());
+
+    // meta dict
+    let mut meta = BTreeMap::new();
+    if !trackers.is_empty() {
+        meta.insert("announce".to_string(), Bencode::str(&trackers[0]));
+        let announce_list: Vec<Bencode> = trackers
+            .iter()
+            .map(|t| Bencode::list(vec![Bencode::str(t)]))
+            .collect();
+        meta.insert("announce-list".to_string(), Bencode::list(announce_list));
+    }
+    if !comment.is_empty() {
+        meta.insert("comment".to_string(), Bencode::str(comment));
+    }
+    if let Some(urls) = url_list {
+        if !urls.is_empty() {
+            meta.insert(
+                "url-list".to_string(),
+                Bencode::list(urls.iter().map(|u| Bencode::str(u)).collect()),
+            );
+        }
+    }
+    meta.insert("info".to_string(), info_benc);
+    let file_bytes = bencode::encode(&Bencode::Dict(meta));
+    Ok((file_bytes, info_hash))
+}
+
+/// Percent-encode per Python `urllib.parse.quote(s, safe)`: unreserved
+/// `A-Za-z0-9_.-~` plus the `safe` characters are kept, everything else is
+/// `%XX`-encoded.
+fn quote(s: &str, safe: &str) -> String {
+    let mut out = String::new();
+    for b in s.bytes() {
+        if b.is_ascii_alphanumeric()
+            || b == b'_'
+            || b == b'.'
+            || b == b'-'
+            || b == b'~'
+            || safe.as_bytes().contains(&b)
+        {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+/// Build a magnet link. `dn` uses quote with safe='/', `tr` with safe=''.
+pub fn magnet_link(info_hash: &str, title: &str, trackers: &[String]) -> String {
+    let mut parts = vec![
+        format!("xt=urn:btih:{}", info_hash.trim().to_lowercase()),
+        format!("dn={}", quote(title, "/")),
+    ];
+    for t in trackers {
+        parts.push(format!("tr={}", quote(t, "")));
+    }
+    format!("magnet:?{}", parts.join("&"))
+}
+
+/// Re-bencode an existing `.torrent` with a top-level `url-list`; the info dict
+/// is untouched, so the info-hash is identical.
+pub fn torrent_with_url_list(blob: &[u8], urls: &[String]) -> Result<Vec<u8>, String> {
+    let (top, _) = bencode::decode_at(blob, 0)?;
+    let Bencode::Dict(mut map) = top else {
+        return Err("not a torrent file".to_string());
+    };
+    if !map.contains_key("info") {
+        return Err("not a torrent file".to_string());
+    }
+    map.insert(
+        "url-list".to_string(),
+        Bencode::list(urls.iter().map(|u| Bencode::str(u)).collect()),
+    );
+    Ok(bencode::encode(&Bencode::Dict(map)))
+}
+
+/// Re-encode a `.torrent` whose `info` value was double-bencoded into a byte
+/// string; the info bytes are untouched, so the info-hash is unchanged.
+/// Repairs only when `want_hash` (if given) matches. Returns true when the
+/// file was rewritten.
+pub fn repair_torrent_file(path: &Path, want_hash: &str) -> Result<bool, String> {
+    let Ok(blob) = std::fs::read(path) else {
+        return Ok(false);
+    };
+    let Ok((top, _)) = bencode::decode_at(&blob, 0) else {
+        return Ok(false);
+    };
+    let Bencode::Dict(mut map) = top else {
+        return Ok(false);
+    };
+    if !map.contains_key("info") {
+        return Ok(false);
+    }
+    let info = map.get("info").cloned();
+    let info_bytes: Vec<u8> = match info {
+        Some(Bencode::Bytes(b)) => b,
+        _ => return Ok(false),
+    };
+    let (inner, _) = match bencode::decode_at(&info_bytes, 0) {
+        Ok(v) => v,
+        Err(_) => return Ok(false),
+    };
+    if !matches!(inner, Bencode::Dict(_)) {
+        return Ok(false);
+    }
+    if !want_hash.trim().is_empty() {
+        let mut h = Sha1::new();
+        h.update(&info_bytes);
+        if hex::encode(h.finalize()) != want_hash.trim().to_lowercase() {
+            return Ok(false);
+        }
+    }
+    map.insert("info".to_string(), inner);
+    std::fs::write(path, bencode::encode(&Bencode::Dict(map))).map_err(|e| e.to_string())?;
+    Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn piece_length_clamped() {
+        assert_eq!(torrent_piece_length(0), 1024 * 1024);
+        assert_eq!(torrent_piece_length(1500), 1024 * 1024);
+        // 1500*1024 pieces target ~1024 -> pow2 -> clamped to >=1MiB
+        assert_eq!(torrent_piece_length(16 * 1024 * 1024 * 1500), 16 * 1024 * 1024);
+    }
+
+    #[test]
+    fn magnet_encodes() {
+        let m = magnet_link(
+            "ABC123",
+            "My Model",
+            &["udp://tracker.example:1337/announce".to_string()],
+        );
+        assert!(m.starts_with("magnet:?xt=urn:btih:abc123&dn="));
+        assert!(m.contains("&tr=udp%3A%2F%2Ftracker.example%3A1337%2Fannounce"));
+    }
+
+    #[test]
+    fn build_single_file_torrent() {
+        let dir = std::env::temp_dir().join("bm_torrent_test_single");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("data.basalt");
+        let payload: Vec<u8> = (0..1000u32).map(|i| (i % 251) as u8).collect();
+        std::fs::write(&f, &payload).unwrap();
+
+        let pl = torrent_piece_length(payload.len() as i64);
+        let (bytes, info_hash) =
+            build_torrent(&[("data.basalt".to_string(), f.clone())], "data", pl, &[], "", None, None)
+                .unwrap();
+        // info-hash is 40 hex chars (sha1).
+        assert_eq!(info_hash.len(), 40);
+        // Decode the torrent and check the info dict.
+        let (top, _) = bencode::decode_at(&bytes, 0).unwrap();
+        let map = top.as_dict().unwrap();
+        let info = map.get("info").unwrap().as_dict().unwrap();
+        assert_eq!(info.get("name").unwrap().as_str().unwrap(), "data");
+        assert_eq!(info.get("length").unwrap().as_int(), Some(1000));
+        assert!(info.get("pieces").unwrap().as_bytes().unwrap().len() == 20); // 1 piece
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn build_multi_file_torrent_has_files_list() {
+        let dir = std::env::temp_dir().join("bm_torrent_test_multi");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let f1 = dir.join("p1.basalt");
+        let f2 = dir.join("p2.basalt");
+        std::fs::write(&f1, vec![7u8; 500]).unwrap();
+        std::fs::write(&f2, vec![9u8; 500]).unwrap();
+        let pl = torrent_piece_length(1000);
+        let entries = vec![
+            ("pack-01.basalt".to_string(), f1),
+            ("pack-02.basalt".to_string(), f2),
+        ];
+        let (bytes, _hash) = build_torrent(
+            &entries,
+            "pack",
+            pl,
+            &["http://t/announce".to_string()],
+            "c",
+            None,
+            None,
+        )
+        .unwrap();
+        let (top, _) = bencode::decode_at(&bytes, 0).unwrap();
+        let map = top.as_dict().unwrap();
+        assert_eq!(map.get("announce").unwrap().as_str().unwrap(), "http://t/announce");
+        let info = map.get("info").unwrap().as_dict().unwrap();
+        assert!(info.get("files").unwrap().as_list().unwrap().len() == 2);
+        assert!(info.get("length").is_none());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

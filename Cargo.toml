@@ -29,6 +29,7 @@ reqwest = { version = "0.12", default-features = false, features = ["json", "str
 futures = "0.3"
 
 # crypto / hashing
+sha1 = "0.10"
 sha2 = "0.10"
 hex = "0.4"
 

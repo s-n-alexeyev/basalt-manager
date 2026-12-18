@@ -17,6 +17,7 @@ pub mod models;
 pub mod paths;
 pub mod service;
 pub mod sudo;
+pub mod torrent;
 pub mod transfer;
 pub mod ui;
 pub mod util;

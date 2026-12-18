@@ -1,0 +1,62 @@
+//! Torrent subsystem: bencode codec, torrent creation, magnet links, tracker
+//! defaults and the torrent registry. (UDP tracker / DHT / seeder / webseed /
+//! torrent-search are separate sub-modules added on later passes.)
+
+pub mod bencode;
+pub mod create;
+
+pub use create::{
+    build_torrent, magnet_link, repair_torrent_file, torrent_piece_length, torrent_with_url_list,
+};
+
+use serde_json::{Map, Value};
+
+use crate::config::Config;
+use crate::paths;
+
+/// Built-in tracker list used when `cfg["torrent_trackers"]` is empty.
+pub const DEFAULT_TORRENT_TRACKERS: &[&str] = &[
+    "http://bt1.archive.org:6969/announce",
+    "http://bt2.archive.org:6969/announce",
+    "udp://tracker.opentrackr.org:1337/announce",
+    "udp://open.stealth.si:80/announce",
+    "udp://tracker.dler.com:6969/announce",
+    "udp://tracker.torrent.eu.org:451/announce",
+    "udp://tracker.qu.ax:6969/announce",
+    "udp://evan.im:6969/announce",
+];
+
+/// Tracker list for created torrents: a non-empty `torrent_trackers` config
+/// list, otherwise the built-in defaults. Mirrors `_torrent_trackers`.
+pub fn torrent_trackers(cfg: &Config) -> Vec<String> {
+    let raw: Vec<String> = cfg
+        .torrent_trackers
+        .iter()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect();
+    if !raw.is_empty() {
+        return raw;
+    }
+    DEFAULT_TORRENT_TRACKERS.iter().map(|s| s.to_string()).collect()
+}
+
+/// Load the torrent registry (`~/.config/basalt-manager/torrent_registry.json`).
+pub fn load_torrent_registry() -> Map<String, Value> {
+    std::fs::read_to_string(paths::torrent_registry_path())
+        .ok()
+        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+        .and_then(|v| v.as_object().cloned())
+        .unwrap_or_default()
+}
+
+/// Save the torrent registry (pretty, UTF-8, non-ASCII preserved).
+pub fn save_torrent_registry(reg: &Map<String, Value>) {
+    let path = paths::torrent_registry_path();
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if let Ok(text) = serde_json::to_string_pretty(&Value::Object(reg.clone())) {
+        let _ = std::fs::write(path, text);
+    }
+}
