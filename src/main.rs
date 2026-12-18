@@ -18,6 +18,10 @@ fn main() {
         test_window();
         return;
     }
+    if args.iter().any(|a| a == "--diagnose-engine") {
+        diagnose_engine();
+        return;
+    }
 
     // `--no-lock` skips the single-instance lock (testing only).
     let no_lock = args.iter().any(|a| a == "--no-lock")
@@ -93,6 +97,7 @@ fn run_tray(
                 "monitor" => open_monitor(&shared),
                 "log" => ui::open_logs(shared.clone()),
                 "models" => ui::open_models_manager(shared.clone()),
+                "update" => ui::open_engine_version(shared.clone()),
                 "settings" => ui::open_settings(shared.clone()),
                 "about" => ui::open_about(shared.clone()),
                 "toggle" => handle_toggle(&shared, pending, pwd_rx),
@@ -177,6 +182,8 @@ fn build_menu(active: bool) -> Menu {
     let _ = menu.append(&monitor);
     let models = MenuItemBuilder::new().id(MenuId::new("models")).text(i18n::tr("Models Manager")).build();
     let _ = menu.append(&models);
+    let update = MenuItemBuilder::new().id(MenuId::new("update")).text(i18n::tr("Engine Version")).build();
+    let _ = menu.append(&update);
     let settings = MenuItemBuilder::new().id(MenuId::new("settings")).text(i18n::tr("Settings")).build();
     let _ = menu.append(&settings);
     let about = MenuItemBuilder::new().id(MenuId::new("about")).text(i18n::tr("About")).build();
@@ -275,6 +282,37 @@ fn open_monitor(shared: &ui::Shared) {
     let cfg = shared.config();
     let url = basalt_manager::engine::resolve_monitor_url(&cfg, &shared.sudo);
     let _ = open::that(&url);
+}
+
+/// Diagnostic: exercise engine version detection + GitHub release resolution.
+fn diagnose_engine() {
+    let cfg = config::Config::load();
+    let sudoer = sudo::Sudo::new("");
+    let service = if cfg.service.trim().is_empty() {
+        paths::DEFAULT_SERVICE
+    } else {
+        cfg.service.trim()
+    };
+    println!("service={service}");
+    let local = basalt_manager::engine_update::detect_local_engine_version(service, &sudoer);
+    println!("local_version={local:?}");
+    let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap();
+    match rt.block_on(basalt_manager::engine_update::fetch_all_engine_releases(paths::ENGINE_REPO_URL)) {
+        Ok(rels) => {
+            println!("releases={}", rels.len());
+            for r in rels.iter().take(5) {
+                println!("  {} {} url={}", r.tag, r.date, if r.url.is_empty() { "<none>" } else { "ok" });
+            }
+        }
+        Err(e) => println!("releases error: {e}"),
+    }
+    match rt.block_on(basalt_manager::engine_update::fetch_remote_engine_info(paths::ENGINE_REPO_URL)) {
+        Ok((tag, url)) => println!(
+            "latest={tag} url={:?}",
+            url.map(|u| u.chars().take(70).collect::<String>())
+        ),
+        Err(e) => println!("latest error: {e}"),
+    }
 }
 
 /// Diagnostic: open a minimal egui window to verify winit/wayland window

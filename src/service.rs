@@ -120,6 +120,71 @@ pub fn service_argv_and_dir(cfg: &Config, sudo: &Sudo) -> (Vec<String>, Option<P
     systemd_service_argv(svc, sudo)
 }
 
+/// Resolve the engine executable path and working directory from the systemd
+/// unit. Mirrors `_resolve_engine_target`.
+pub fn resolve_engine_target(service: &str, sudo: &Sudo) -> (Option<PathBuf>, Option<PathBuf>) {
+    let mut exec_path: Option<PathBuf> = None;
+    let mut work_dir: Option<PathBuf> = None;
+
+    let res_show = query_systemd(
+        sudo,
+        &["show", service, "-p", "ExecStart", "-p", "WorkingDirectory", "--value"],
+    );
+    if res_show.code == 0 {
+        let lines: Vec<&str> = res_show.stdout.lines().map(|l| l.trim()).filter(|l| !l.is_empty()).collect();
+        if let Some(first) = lines.first() {
+            // Prefer an explicit "path=..." token, else the first shlex word.
+            let re = regex::Regex::new(r"path=([^\s;]+)").unwrap();
+            let raw_exec = match re.captures(first) {
+                Some(c) => c[1].to_string(),
+                None => {
+                    let parts = crate::util::shlex_split(first);
+                    parts.first().cloned().unwrap_or_default()
+                }
+            };
+            if !raw_exec.is_empty() {
+                exec_path = Some(PathBuf::from(raw_exec));
+            }
+        }
+        if lines.len() > 1 && lines[1] != "[not set]" {
+            work_dir = Some(crate::util::expanduser(lines[1]));
+        }
+    }
+
+    if work_dir.is_none() {
+        if let Some(ep) = &exec_path {
+            if let Some(parent) = ep.parent() {
+                let pstr = parent.to_string_lossy().to_string();
+                if parent.file_name().map(|n| n == "bin").unwrap_or(false)
+                    && !matches!(pstr.as_str(), "/" | "/usr" | "/usr/local")
+                {
+                    if let Some(gp) = parent.parent() {
+                        work_dir = Some(gp.to_path_buf());
+                    }
+                } else if !matches!(pstr.as_str(), "" | "/" | "/usr/bin" | "/bin" | "/usr/local/bin") {
+                    work_dir = Some(parent.to_path_buf());
+                }
+            }
+        }
+    }
+
+    if work_dir.is_none() {
+        let svc = service.to_string();
+        for cand in [
+            PathBuf::from(format!("/opt/{svc}")),
+            PathBuf::from("/opt/Basalt"),
+            crate::engine_update::engine_default_dir(),
+        ] {
+            if cand.exists() {
+                work_dir = Some(cand);
+                break;
+            }
+        }
+    }
+
+    (exec_path, work_dir)
+}
+
 /// Log file for command-mode engine output. Mirrors `command_log_path`.
 pub fn command_log_path(cfg: &Config) -> PathBuf {
     let svc = log_component(&cfg.service);

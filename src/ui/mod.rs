@@ -4,6 +4,7 @@
 //! QDialog windows). Shared mutable state lives in [`Context`].
 
 pub mod about;
+pub mod engine_version;
 pub mod logs;
 pub mod models;
 pub mod password;
@@ -83,6 +84,10 @@ pub fn open_logs(shared: Shared) {
 
 pub fn open_models_manager(shared: Shared) {
     spawn_window("Models Manager", [940.0, 580.0], shared, models::models_factory);
+}
+
+pub fn open_engine_version(shared: Shared) {
+    spawn_window("Engine Version", [560.0, 460.0], shared, engine_version::engine_version_factory);
 }
 
 pub fn open_password_prompt(shared: Shared, result_tx: std::sync::mpsc::Sender<bool>) {

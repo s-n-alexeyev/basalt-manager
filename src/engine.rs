@@ -185,6 +185,25 @@ pub fn resolve_monitor_url(cfg: &Config, sudo: &Sudo) -> String {
     format!("http://{host}:{port}")
 }
 
+/// Resolve just the engine server port (argv `--port`, else config), if valid.
+pub fn resolve_monitor_port(cfg: &Config, sudo: &Sudo) -> Option<u16> {
+    let (argv, work_dir) = service::service_argv_and_dir(cfg, sudo);
+    let path = find_basalt_config_path(cfg, &argv, work_dir.as_deref());
+    let data = read_basalt_config_file(path.as_deref());
+    let server = data.get("server").and_then(|v| v.as_object());
+    let port_str = {
+        let from_argv = argv_option(&argv, "--port");
+        if !from_argv.is_empty() {
+            from_argv
+        } else if let Some(srv) = server {
+            num_str(srv.get("port")).or_else(|| num_str(data.get("port"))).unwrap_or_default()
+        } else {
+            num_str(data.get("port")).unwrap_or_default()
+        }
+    };
+    port_str.trim().parse::<u16>().ok().filter(|p| *p > 0)
+}
+
 fn num_str(v: Option<&Value>) -> Option<String> {
     match v {
         Some(Value::String(s)) => Some(s.clone()),
