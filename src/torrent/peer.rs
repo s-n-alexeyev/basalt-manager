@@ -1,0 +1,449 @@
+//! BitTorrent peer wire protocol: the handshake, length-prefixed message
+//! framing, and a *seeding* peer-connection handler (serves pieces on request
+//! plus the `ut_metadata` extension). Mirrors the peer-wire side of
+//! `TorrentSeeder` (`_handshake`, `_peer_*`, `_ext_handshake_msg`,
+//! `_bitfield_msg`, `_peer_extended`, `_read_span`).
+
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpStream;
+
+use super::bencode::{encode, Bencode};
+
+/// Peer-wire message ids.
+const MSG_UNCHOKE: u8 = 1;
+const MSG_INTERESTED: u8 = 2;
+const MSG_REQUEST: u8 = 6;
+const MSG_PIECE: u8 = 7;
+const MSG_EXTENDED: u8 = 20;
+/// Extension protocol id used for the ut_metadata handshake.
+const EXT_HANDSHAKE: u8 = 0;
+/// ut_metadata message types.
+const META_REQUEST: u8 = 0;
+const META_DATA: u8 = 1;
+const META_REJECT: u8 = 2;
+/// ut_metadata piece size.
+const META_PIECE_SIZE: usize = 16384;
+/// Idle timeout for a peer connection.
+const IDLE_TIMEOUT: Duration = Duration::from_secs(60);
+/// Largest accepted message body (1 MiB).
+const MAX_MSG_LEN: usize = 1 << 20;
+
+/// Shared seeding data for all peer connections of one torrent.
+pub struct SeedData {
+    /// (relative path in the torrent, file on disk), in torrent order.
+    pub entries: Vec<(String, PathBuf)>,
+    /// Per-file sizes (torrent order).
+    pub sizes: Vec<u64>,
+    /// Per-file start offsets in the concatenated data.
+    pub offsets: Vec<u64>,
+    /// Total data size.
+    pub total: u64,
+    /// Piece length.
+    pub piece_length: u64,
+    /// 20-byte info hash.
+    pub info_hash: [u8; 20],
+    /// Raw bencoded `info` dictionary (served via ut_metadata).
+    pub info_raw: Vec<u8>,
+    /// 20-byte peer id announced to peers.
+    pub peer_id: [u8; 20],
+}
+
+impl SeedData {
+    /// Number of pieces.
+    pub fn piece_count(&self) -> usize {
+        if self.total == 0 || self.piece_length == 0 {
+            0
+        } else {
+            ((self.total + self.piece_length - 1) / self.piece_length) as usize
+        }
+    }
+
+    /// Read a byte span across the concatenated files (mirrors `_read_span`).
+    /// Returns `None` if the span runs past the end or a file cannot be read.
+    pub fn read_span(&self, gstart: u64, length: usize) -> Option<Vec<u8>> {
+        let mut out: Vec<u8> = Vec::with_capacity(length);
+        let mut cur = gstart;
+        let mut remaining = length;
+        // First file that contains `gstart`.
+        let mut fidx = 0;
+        while fidx < self.sizes.len() && gstart >= self.offsets[fidx] + self.sizes[fidx] {
+            fidx += 1;
+        }
+        while remaining > 0 && fidx < self.sizes.len() {
+            let local = cur - self.offsets[fidx];
+            let avail = (self.sizes[fidx] - local) as usize;
+            let take = remaining.min(avail);
+            let path = &self.entries.get(fidx)?.1;
+            let mut file = std::fs::File::open(path).ok()?;
+            use std::io::{Read, Seek, SeekFrom};
+            if file.seek(SeekFrom::Start(local)).is_err() {
+                return None;
+            }
+            let mut buf = vec![0u8; take];
+            if file.read_exact(&mut buf).is_err() {
+                return None;
+            }
+            out.extend_from_slice(&buf);
+            cur += take as u64;
+            remaining -= take;
+            fidx += 1;
+        }
+        if remaining == 0 {
+            Some(out)
+        } else {
+            None
+        }
+    }
+}
+
+/// Wrap a message body in its 4-byte big-endian length prefix.
+pub fn frame(body: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(4 + body.len());
+    out.extend_from_slice(&(body.len() as u32).to_be_bytes());
+    out.extend_from_slice(body);
+    out
+}
+
+/// The 68-byte handshake (not length-prefixed).
+pub fn handshake(info_hash: &[u8; 20], peer_id: &[u8; 20]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(68);
+    out.push(19);
+    out.extend_from_slice(b"BitTorrent protocol");
+    out.extend_from_slice(&[0u8; 8]); // reserved
+    out.extend_from_slice(info_hash);
+    out.extend_from_slice(peer_id);
+    out
+}
+
+/// The extended handshake announcing `ut_metadata` (extension id 1).
+pub fn ext_handshake(metadata_size: usize) -> Vec<u8> {
+    let mut m = std::collections::BTreeMap::new();
+    let mut ut = std::collections::BTreeMap::new();
+    ut.insert("ut_metadata".to_string(), Bencode::int(1));
+    m.insert("m".to_string(), Bencode::Dict(ut));
+    m.insert("metadata_size".to_string(), Bencode::int(metadata_size as i64));
+    let mut body = vec![MSG_EXTENDED, EXT_HANDSHAKE];
+    body.extend_from_slice(&encode(&Bencode::Dict(m)));
+    frame(&body)
+}
+
+/// A bitfield with all `piece_count` pieces set (we are a seeder).
+pub fn bitfield(piece_count: usize) -> Vec<u8> {
+    if piece_count == 0 {
+        return Vec::new();
+    }
+    let mut bits = vec![0u8; (piece_count + 7) / 8];
+    for i in 0..piece_count {
+        bits[i >> 3] |= 0x80 >> (i & 7);
+    }
+    let mut body = Vec::with_capacity(1 + bits.len());
+    body.push(5); // bitfield id
+    body.extend_from_slice(&bits);
+    frame(&body)
+}
+
+/// An unchoke message (sent in response to `interested`).
+fn unchoke_message() -> Vec<u8> {
+    frame(&[MSG_UNCHOKE])
+}
+
+/// A piece message: id 7 + index + begin + block data.
+fn piece_message(index: u32, begin: u32, block: &[u8]) -> Vec<u8> {
+    let mut body = Vec::with_capacity(9 + block.len());
+    body.push(MSG_PIECE);
+    body.extend_from_slice(&index.to_be_bytes());
+    body.extend_from_slice(&begin.to_be_bytes());
+    body.extend_from_slice(block);
+    frame(&body)
+}
+
+/// Build a ut_metadata data/reject response for a requested piece.
+fn metadata_response(rid: u8, piece: u32, info_raw: &[u8]) -> Vec<u8> {
+    let start = piece as usize * META_PIECE_SIZE;
+    let mut body = vec![MSG_EXTENDED, rid];
+    if start >= info_raw.len() {
+        // reject
+        let mut m = std::collections::BTreeMap::new();
+        m.insert("msg_type".to_string(), Bencode::int(META_REJECT as i64));
+        m.insert("piece".to_string(), Bencode::int(piece as i64));
+        body.extend_from_slice(&encode(&Bencode::Dict(m)));
+    } else {
+        let chunk = &info_raw[start..(start + META_PIECE_SIZE).min(info_raw.len())];
+        let mut m = std::collections::BTreeMap::new();
+        m.insert("msg_type".to_string(), Bencode::int(META_DATA as i64));
+        m.insert("piece".to_string(), Bencode::int(piece as i64));
+        m.insert("total_size".to_string(), Bencode::int(info_raw.len() as i64));
+        body.extend_from_slice(&encode(&Bencode::Dict(m)));
+        body.extend_from_slice(chunk);
+    }
+    frame(&body)
+}
+
+/// Handle one inbound peer connection: verify the handshake, announce
+/// completeness, then serve piece requests and ut_metadata until the peer
+/// disconnects or goes idle.
+pub async fn handle_peer(stream: TcpStream, data: Arc<SeedData>) {
+    let (mut rd, mut wr) = stream.into_split();
+
+    // --- handshake ---
+    let mut hs = [0u8; 68];
+    if rd.read_exact(&mut hs).await.is_err() {
+        return;
+    }
+    if hs[0] != 19 || &hs[1..20] != b"BitTorrent protocol" {
+        return;
+    }
+    if hs[28..48] != data.info_hash {
+        return;
+    }
+    let mut out = handshake(&data.info_hash, &data.peer_id);
+    out.extend_from_slice(&ext_handshake(data.info_raw.len()));
+    out.extend_from_slice(&bitfield(data.piece_count()));
+    if wr.write_all(&out).await.is_err() {
+        return;
+    }
+
+    // --- message loop ---
+    // The peer's announced ut_metadata extension id (default 1).
+    let mut peer_ut_id: u8 = 1;
+    loop {
+        let mut len_buf = [0u8; 4];
+        match tokio::time::timeout(IDLE_TIMEOUT, rd.read_exact(&mut len_buf)).await {
+            Ok(Ok(_)) => {}
+            _ => break,
+        }
+        let len = u32::from_be_bytes(len_buf) as usize;
+        if len == 0 {
+            continue; // keep-alive
+        }
+        if len > MAX_MSG_LEN {
+            break;
+        }
+        let mut body = vec![0u8; len];
+        if tokio::time::timeout(IDLE_TIMEOUT, rd.read_exact(&mut body)).await.is_err() {
+            break;
+        }
+        let mid = body[0];
+        let payload = &body[1..];
+        match mid {
+            MSG_INTERESTED => {
+                if wr.write_all(&unchoke_message()).await.is_err() {
+                    break;
+                }
+            }
+            // 3 = not_interested: nothing to do (we stay unchoke'd; harmless).
+            MSG_REQUEST => {
+                if payload.len() < 12 {
+                    continue;
+                }
+                let index = u32::from_be_bytes([payload[0], payload[1], payload[2], payload[3]]);
+                let begin = u32::from_be_bytes([payload[4], payload[5], payload[6], payload[7]]);
+                let blk_len = u32::from_be_bytes([payload[8], payload[9], payload[10], payload[11]]) as usize;
+                if blk_len == 0 || blk_len > 32768 {
+                    continue;
+                }
+                let gstart = index as u64 * data.piece_length + begin as u64;
+                match data.read_span(gstart, blk_len) {
+                    Some(chunk) => {
+                        if wr.write_all(&piece_message(index, begin, &chunk)).await.is_err() {
+                            break;
+                        }
+                    }
+                    None => break,
+                }
+            }
+            MSG_EXTENDED => {
+                if payload.is_empty() {
+                    continue;
+                }
+                let ext_id = payload[0];
+                let rest = &payload[1..];
+                if ext_id == EXT_HANDSHAKE {
+                    // Peer's extension handshake: learn its ut_metadata id.
+                    if let Ok(Bencode::Dict(map)) = super::bencode::decode(rest) {
+                        if let Some(m) = map.get("m").and_then(|v| v.as_dict()) {
+                            if let Some(uid) = m.get("ut_metadata").and_then(|v| v.as_int()) {
+                                if uid >= 0 && uid <= 255 {
+                                    peer_ut_id = uid as u8;
+                                }
+                            }
+                        }
+                    }
+                } else if ext_id == peer_ut_id {
+                    // ut_metadata request: {msg_type, piece}
+                    if let Ok(Bencode::Dict(map)) = super::bencode::decode(rest) {
+                        let msg_type = map.get("msg_type").and_then(|v| v.as_int()).unwrap_or(-1);
+                        if msg_type == META_REQUEST as i64 {
+                            if let Some(piece) = map.get("piece").and_then(|v| v.as_int()) {
+                                if piece >= 0 {
+                                    let resp = metadata_response(peer_ut_id, piece as u32, &data.info_raw);
+                                    if wr.write_all(&resp).await.is_err() {
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Spawn a peer listener: accept connections and serve each with `handle_peer`
+/// until `running` is cleared. Returns the bound port and the join handle.
+pub async fn spawn_peer_listener(
+    running: Arc<std::sync::atomic::AtomicBool>,
+    data: Arc<SeedData>,
+    port: u16,
+    max_peers: usize,
+) -> Result<(u16, tokio::task::JoinHandle<()>), String> {
+    let listener = tokio::net::TcpListener::bind(("0.0.0.0", port))
+        .await
+        .map_err(|e| e.to_string())?;
+    let actual_port = listener.local_addr().map(|a| a.port()).unwrap_or(port);
+    let handle = tokio::spawn(async move {
+        use std::sync::atomic::Ordering;
+        // Simple concurrency cap: track live peers with a counter.
+        let live = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        loop {
+            if !running.load(Ordering::Relaxed) {
+                break;
+            }
+            let accepted = tokio::select! {
+                acc = listener.accept() => acc,
+                _ = tokio::time::sleep(Duration::from_millis(200)) => {
+                    // periodic running-check tick
+                    continue;
+                }
+            };
+            let Ok((stream, _addr)) = accepted else { continue };
+            if live.fetch_add(1, Ordering::Relaxed) >= max_peers {
+                live.fetch_sub(1, Ordering::Relaxed);
+                continue;
+            }
+            let data = data.clone();
+            let live2 = live.clone();
+            tokio::spawn(async move {
+                handle_peer(stream, data).await;
+                live2.fetch_sub(1, Ordering::Relaxed);
+            });
+        }
+    });
+    Ok((actual_port, handle))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::Path;
+
+    #[test]
+    fn handshake_format() {
+        let ih = [0xaa; 20];
+        let pid = [0xbb; 20];
+        let hs = handshake(&ih, &pid);
+        assert_eq!(hs.len(), 68);
+        assert_eq!(hs[0], 19);
+        assert_eq!(&hs[1..20], b"BitTorrent protocol");
+        assert_eq!(&hs[28..48], &ih);
+        assert_eq!(&hs[48..68], &pid);
+    }
+
+    #[test]
+    fn bitfield_all_set() {
+        let bf = bitfield(10);
+        // body = id(1) + ceil(10/8)=2 bit bytes = 3; frame = 4 + 3 = 7 total.
+        assert_eq!(bf.len(), 7);
+        assert_eq!(&bf[0..4], &3u32.to_be_bytes()); // body length prefix
+        assert_eq!(bf[4], 5); // bitfield id
+        assert_eq!(bf[5], 0xFF); // first 8 bits set
+        assert_eq!(bf[6], 0xC0); // next 2 bits set
+        assert!(bitfield(0).is_empty());
+    }
+
+    #[test]
+    fn frame_prefixes_length() {
+        let body = vec![1, 2, 3];
+        let f = frame(&body);
+        assert_eq!(&f[0..4], &3u32.to_be_bytes());
+        assert_eq!(&f[4..], &body[..]);
+    }
+
+    fn seed_with_files(dir: &Path, files: &[(&str, &[u8])]) -> SeedData {
+        let mut entries = Vec::new();
+        let mut sizes = Vec::new();
+        for (name, content) in files {
+            let p = dir.join(name);
+            std::fs::write(&p, content).unwrap();
+            entries.push((name.to_string(), p));
+            sizes.push(content.len() as u64);
+        }
+        let mut offsets = Vec::new();
+        let mut acc = 0u64;
+        for s in &sizes {
+            offsets.push(acc);
+            acc += s;
+        }
+        SeedData {
+            entries,
+            sizes,
+            offsets,
+            total: acc,
+            piece_length: 4,
+            info_hash: [0; 20],
+            info_raw: vec![],
+            peer_id: [0; 20],
+        }
+    }
+
+    #[test]
+    fn read_span_within_and_across_files() {
+        let dir = std::env::temp_dir().join("bm_peer_span");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        // file a = "abcd" (4 bytes), file b = "efgh" (4 bytes).
+        let data = seed_with_files(&dir, &[("a", b"abcd"), ("b", b"efgh")]);
+        // Within file a.
+        assert_eq!(data.read_span(0, 2).unwrap(), b"ab".to_vec());
+        // Across the boundary: span 2..6 = "abcd"[2..] + "efgh"[..2] = "cd"+"ef".
+        assert_eq!(data.read_span(2, 4).unwrap(), b"cdef".to_vec());
+        // Whole thing.
+        assert_eq!(data.read_span(0, 8).unwrap(), b"abcdefgh".to_vec());
+        // Past the end → None.
+        assert!(data.read_span(6, 4).is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn metadata_response_data_and_reject() {
+        let info = vec![0x41u8; 40000]; // > 2 pieces of 16384
+        // piece 0 → data (first 16384 bytes).
+        let r0 = metadata_response(1, 0, &info);
+        // frame(4) + [20, 1] + bencoded head + 16384 bytes.
+        assert!(r0.len() > 16384);
+        assert_eq!(r0[4], MSG_EXTENDED);
+        assert_eq!(r0[5], 1);
+        // piece past the end → reject (no chunk).
+        let r_reject = metadata_response(1, 9999, &info);
+        assert!(r_reject.len() < 100);
+        // The reject body contains msg_type 2.
+        let text = String::from_utf8_lossy(&r_reject);
+        assert!(text.contains("msg_type"));
+    }
+
+    #[test]
+    fn piece_count() {
+        let dir = std::env::temp_dir().join("bm_peer_pcount");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let data = seed_with_files(&dir, &[("a", b"abcdefghij")]); // 10 bytes, piece_length 4 → 3 pieces
+        assert_eq!(data.piece_count(), 3);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
