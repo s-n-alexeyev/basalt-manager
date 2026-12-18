@@ -1,0 +1,311 @@
+//! Service control: systemctl queries (plain with sudo fallback), engine
+//! argv/working-dir resolution, command-mode process spawning (new process
+//! group), activity checks and the command log path/rotation. Mirrors
+//! `_query_systemd`, `_service_argv_and_dir`, `is_active`, `_start_backend`,
+//! `_stop_command_backend`, `command_log_path`.
+
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+use crate::config::Config;
+use crate::paths;
+use crate::sudo::{CmdResult, Sudo};
+use crate::util::{expanduser, log_component, shlex_split};
+
+/// Run `systemctl args…` without root; retry with sudo only if the plain call
+/// fails. Mirrors `_query_systemd`.
+pub fn query_systemd(sudo: &Sudo, args: &[&str]) -> CmdResult {
+    let mut plain = Command::new("systemctl");
+    plain.args(args).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let res = match plain.output() {
+        Ok(out) => CmdResult {
+            code: out.status.code().unwrap_or(-1),
+            stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
+            stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
+        },
+        Err(e) => CmdResult {
+            code: -1,
+            stdout: String::new(),
+            stderr: e.to_string(),
+        },
+    };
+    if res.code == 0 {
+        return res;
+    }
+    let mut sargs = vec!["systemctl".to_string()];
+    sargs.extend(args.iter().map(|s| s.to_string()));
+    let fallback = sudo.run_sudo(&sargs, None);
+    if fallback.code == 0 {
+        fallback
+    } else {
+        res
+    }
+}
+
+/// Parse an ExecStart= line (with continuations) into argv. Mirrors
+/// `_parse_execstart_argv`.
+fn parse_execstart_argv(text: &str) -> Vec<String> {
+    let mut entries: Vec<String> = Vec::new();
+    let mut current = String::new();
+    for line in text.lines() {
+        let stripped = line.trim();
+        if !current.is_empty() {
+            current = format!("{current} {stripped}").trim().to_string();
+        } else if let Some(rest) = stripped.strip_prefix("ExecStart=") {
+            current = rest.trim().to_string();
+        } else {
+            continue;
+        }
+        if current.ends_with('\\') {
+            current = current.trim_end_matches('\\').trim_end().to_string();
+            continue;
+        }
+        if !current.is_empty() {
+            entries.push(std::mem::take(&mut current));
+        }
+    }
+    if entries.is_empty() {
+        return Vec::new();
+    }
+    let mut raw = entries.remove(0);
+    while raw.starts_with(|c: char| matches!(c, '-' | '@' | '+' | '!')) {
+        raw = raw[1..].trim_start().to_string();
+    }
+    shlex_split(&raw)
+}
+
+/// Read the unit's ExecStart argv and WorkingDirectory. Mirrors
+/// `_systemd_service_argv`.
+pub fn systemd_service_argv(service: &str, sudo: &Sudo) -> (Vec<String>, Option<PathBuf>) {
+    let res = query_systemd(sudo, &["cat", service]);
+    let argv = if res.code == 0 { parse_execstart_argv(&res.stdout) } else { Vec::new() };
+
+    let mut work_dir: Option<PathBuf> = None;
+    let shown = query_systemd(sudo, &["show", service, "-p", "WorkingDirectory", "--value"]);
+    if shown.code == 0 {
+        let raw = shown.stdout.trim();
+        if !raw.is_empty() && raw != "[not set]" {
+            work_dir = Some(expanduser(raw));
+        }
+    }
+    (argv, work_dir)
+}
+
+/// argv + working dir for the configured launch mode. Mirrors
+/// `_service_argv_and_dir`.
+pub fn service_argv_and_dir(cfg: &Config, sudo: &Sudo) -> (Vec<String>, Option<PathBuf>) {
+    if !cfg.launch_mode_is_daemon() {
+        let command = cfg.launch_command.trim();
+        let argv = shlex_split(command);
+        let mut work_dir = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+        if let Some(first) = argv.first() {
+            let exe = expanduser(first);
+            if exe.is_absolute() {
+                if let Some(p) = exe.parent() {
+                    if p.file_name().map(|n| n == "bin").unwrap_or(false) && p.parent().map(|g| g.is_dir()).unwrap_or(false) {
+                        if let Some(gp) = p.parent() {
+                            work_dir = gp.to_path_buf();
+                        }
+                    }
+                }
+            }
+        }
+        return (argv, Some(work_dir));
+    }
+    let svc = if cfg.service.trim().is_empty() {
+        paths::DEFAULT_SERVICE
+    } else {
+        cfg.service.trim()
+    };
+    systemd_service_argv(svc, sudo)
+}
+
+/// Log file for command-mode engine output. Mirrors `command_log_path`.
+pub fn command_log_path(cfg: &Config) -> PathBuf {
+    let svc = log_component(&cfg.service);
+    let command = cfg.launch_command.trim();
+    let digest = if command.is_empty() {
+        "default".to_string()
+    } else {
+        use sha2::{Digest, Sha256};
+        let mut h = Sha256::new();
+        h.update(command.as_bytes());
+        hex::encode(h.finalize())[..12].to_string()
+    };
+    PathBuf::from(format!(
+        "/tmp/basalt-manager-command-{}-{}-{}.log",
+        unsafe { libc::getuid() },
+        svc,
+        digest
+    ))
+}
+
+/// Keep the command log under a size cap by retaining the tail. Mirrors
+/// `_rotate_command_log`.
+pub fn rotate_command_log(path: &Path, max_bytes: u64, keep_bytes: u64) {
+    let Ok(meta) = std::fs::metadata(path) else {
+        let _ = std::fs::OpenOptions::new().create(true).append(true).open(path);
+        return;
+    };
+    if !meta.is_file() {
+        return;
+    }
+    let size = meta.len();
+    if size <= max_bytes {
+        return;
+    }
+    if let Ok(mut src) = std::fs::File::open(path) {
+        use std::io::{Read, Seek, SeekFrom};
+        let start = size.saturating_sub(keep_bytes);
+        if src.seek(SeekFrom::Start(start)).is_ok() {
+            let mut tail = Vec::new();
+            if src.read_to_end(&mut tail).is_ok() {
+                let _ = std::fs::write(path, tail);
+            }
+        }
+    }
+}
+
+/// Whether the systemd unit is active (plain, sudo fallback).
+pub fn service_is_active(sudo: &Sudo, service: &str) -> bool {
+    let mut plain = Command::new("systemctl");
+    plain.args(["is-active", "--quiet", service]);
+    if let Ok(out) = plain.output() {
+        match out.status.code().unwrap_or(-1) {
+            0 => return true,
+            1 | 3 | 4 => return false,
+            _ => {}
+        }
+    }
+    let res = sudo.run_sudo(
+        &["systemctl".to_string(), "is-active".to_string(), "--quiet".to_string(), service.to_string()],
+        None,
+    );
+    res.code == 0
+}
+
+/// Start the engine. Returns Err(message) on failure.
+pub fn start_daemon(sudo: &Sudo, service: &str) -> Result<(), String> {
+    let res = sudo.run_sudo(
+        &["systemctl".to_string(), "start".to_string(), service.to_string()],
+        None,
+    );
+    if res.code == 0 {
+        Ok(())
+    } else if res.stderr.trim().is_empty() {
+        Err(format!("exit {}", res.code))
+    } else {
+        Err(res.stderr.trim().to_string())
+    }
+}
+
+/// A spawned command-mode engine process (own process group).
+pub struct CmdProcess {
+    pid: u32,
+    group_id: i32,
+}
+
+impl CmdProcess {
+    pub fn pid(&self) -> u32 {
+        self.pid
+    }
+    pub fn group_id(&self) -> i32 {
+        self.group_id
+    }
+    pub fn is_alive(&self) -> bool {
+        // kill(pid, 0) probes existence without signalling.
+        unsafe { libc::kill(self.pid as libc::pid_t, 0) == 0 }
+    }
+}
+
+/// Spawn the launch command in a new process group, logging to the command log.
+/// Mirrors the command branch of `_start_backend`.
+pub fn start_command(cfg: &Config) -> Result<CmdProcess, String> {
+    let command = cfg.launch_command.trim();
+    if command.is_empty() {
+        return Err("launch command is empty".to_string());
+    }
+    let argv = shlex_split(command);
+    if argv.is_empty() {
+        return Err("launch command is empty".to_string());
+    }
+    let log = command_log_path(cfg);
+    if let Some(parent) = log.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    rotate_command_log(&log, 5 * 1024 * 1024, 2 * 1024 * 1024);
+    let log_file = std::fs::OpenOptions::new()
+        .append(true)
+        .create(true)
+        .open(&log)
+        .map_err(|e| e.to_string())?;
+    let log_err = log_file
+        .try_clone()
+        .map_err(|e| e.to_string())?;
+
+    let mut cmd = Command::new(&argv[0]);
+    cmd.args(&argv[1..])
+        .stdin(Stdio::null())
+        .stdout(Stdio::from(log_file))
+        .stderr(Stdio::from(log_err));
+    // New session => child becomes its own process-group leader.
+    use std::os::unix::process::CommandExt;
+    cmd.process_group(0);
+
+    let child = cmd.spawn().map_err(|e| e.to_string())?;
+    let pid = child.id();
+    let group_id = unsafe { libc::getpgid(pid as libc::pid_t) };
+    // Reap later; we track by pid. Leak the Child handle intentionally by
+    // forgetting it (the process is monitored via /proc + kill).
+    std::mem::forget(child);
+    Ok(CmdProcess {
+        pid,
+        group_id: if group_id > 0 { group_id } else { pid as i32 },
+    })
+}
+
+/// Stop a command-mode process group. Mirrors `_stop_command_backend`.
+pub fn stop_command_group(group_id: i32) -> Result<(), String> {
+    // SIGTERM the whole group.
+    let rc = unsafe { libc::kill(-group_id, libc::SIGTERM) };
+    if rc == 0 {
+        return Ok(());
+    }
+    // Fallback: signal the leader directly.
+    let rc2 = unsafe { libc::kill(group_id, libc::SIGTERM) };
+    if rc2 == 0 {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error().to_string())
+    }
+}
+
+/// Stop the systemd unit.
+pub fn stop_daemon(sudo: &Sudo, service: &str) -> Result<(), String> {
+    let res = sudo.run_sudo(
+        &["systemctl".to_string(), "stop".to_string(), service.to_string()],
+        None,
+    );
+    if res.code == 0 {
+        Ok(())
+    } else if res.stderr.trim().is_empty() {
+        Err(format!("exit {}", res.code))
+    } else {
+        Err(res.stderr.trim().to_string())
+    }
+}
+
+/// Restart the systemd unit.
+pub fn restart_daemon(sudo: &Sudo, service: &str) -> Result<(), String> {
+    let res = sudo.run_sudo(
+        &["systemctl".to_string(), "restart".to_string(), service.to_string()],
+        None,
+    );
+    if res.code == 0 {
+        Ok(())
+    } else if res.stderr.trim().is_empty() {
+        Err(format!("exit {}", res.code))
+    } else {
+        Err(res.stderr.trim().to_string())
+    }
+}

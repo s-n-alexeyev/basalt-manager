@@ -6,8 +6,14 @@
 //! engine / model / transfer / torrent subsystems and the egui UI shell.
 
 pub mod config;
+pub mod engine;
 pub mod i18n;
+pub mod icon;
 pub mod lock;
+pub mod models;
 pub mod paths;
+pub mod service;
 pub mod sudo;
 pub mod transfer;
+pub mod ui;
+pub mod util;

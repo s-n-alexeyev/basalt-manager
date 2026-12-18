@@ -1,0 +1,95 @@
+//! UI shell: shared application context, the tray event loop, and the egui
+//! dialog windows. The tray runs on the main thread; each dialog is an
+//! `eframe::run_native` on its own thread (matching the original's separate
+//! QDialog windows). Shared mutable state lives in [`Context`].
+
+pub mod about;
+pub mod logs;
+pub mod models;
+pub mod password;
+pub mod settings;
+
+use std::sync::{Arc, Mutex};
+
+use tokio::runtime::Handle;
+
+use crate::config::Config;
+use crate::sudo::Sudo;
+
+/// State shared between the tray loop and every dialog thread.
+pub struct Context {
+    /// Current application config (save on mutation).
+    pub cfg: Mutex<Config>,
+    /// Privileged-command runner with the cached sudo password.
+    pub sudo: Sudo,
+    /// Tokio handle for background tasks (downloads, HF search, …).
+    pub rt: Handle,
+    /// Active engine process group in command mode (None in daemon mode).
+    pub cmd_group: Mutex<Option<i32>>,
+}
+
+pub type Shared = Arc<Context>;
+
+pub fn new_context(cfg: Config, sudo: Sudo, rt: Handle) -> Shared {
+    Arc::new(Context {
+        cfg: Mutex::new(cfg),
+        sudo,
+        rt,
+        cmd_group: Mutex::new(None),
+    })
+}
+
+impl Context {
+    pub fn config(&self) -> Config {
+        self.cfg.lock().unwrap().clone()
+    }
+    pub fn save_config(&self) {
+        let cfg = self.cfg.lock().unwrap().clone();
+        let _ = cfg.save();
+    }
+    pub fn with_config<R>(&self, f: impl FnOnce(&Config) -> R) -> R {
+        let cfg = self.cfg.lock().unwrap();
+        f(&cfg)
+    }
+}
+
+/// Spawn an egui window on its own thread, built by `factory`.
+pub fn spawn_window<F>(name: &'static str, viewport: [f32; 2], shared: Shared, factory: F)
+where
+    F: FnOnce(Shared) -> Box<dyn eframe::App> + Send + 'static,
+{
+    std::thread::spawn(move || {
+        let options = eframe::NativeOptions {
+            viewport: egui::ViewportBuilder::default().with_inner_size(viewport),
+            ..Default::default()
+        };
+        let _ = eframe::run_native(name, options, Box::new(move |_cc| Ok(factory(shared))));
+    });
+}
+
+// --- dialog launchers -----------------------------------------------------
+
+pub fn open_about(shared: Shared) {
+    spawn_window("About basalt-manager", [420.0, 360.0], shared, about::about_factory);
+}
+
+pub fn open_settings(shared: Shared) {
+    spawn_window("Settings", [560.0, 620.0], shared, settings::settings_factory);
+}
+
+pub fn open_logs(shared: Shared) {
+    spawn_window("Logs", [760.0, 460.0], shared, logs::logs_factory);
+}
+
+pub fn open_models_manager(shared: Shared) {
+    spawn_window("Models Manager", [940.0, 580.0], shared, models::models_factory);
+}
+
+pub fn open_password_prompt(shared: Shared, result_tx: std::sync::mpsc::Sender<bool>) {
+    spawn_window(
+        "Authentication",
+        [420.0, 190.0],
+        shared,
+        move |s| password::password_factory(s, result_tx),
+    );
+}

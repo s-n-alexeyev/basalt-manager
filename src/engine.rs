@@ -1,0 +1,275 @@
+//! Engine resolution: locate the basalt config file, read its server/port/host,
+//! derive the monitor URL and API key, and list model ids from the engine
+//! config. Mirrors `_find_basalt_config_path`, `resolve_monitor_url`,
+//! `resolve_api_key` and `_basalt_config_model_ids`.
+
+use std::path::{Path, PathBuf};
+
+use serde_json::Value;
+
+use crate::config::Config;
+use crate::paths;
+use crate::service;
+use crate::sudo::Sudo;
+use crate::util::{argv_option, expanduser, shlex_split};
+
+/// ENGINE_DEFAULT_DIR — `/opt/basalt`.
+pub fn engine_default_dir() -> PathBuf {
+    PathBuf::from("/opt/basalt")
+}
+
+/// LEGACY_ENGINE_DIRS — `/opt/Basalt`.
+pub fn legacy_engine_dirs() -> Vec<PathBuf> {
+    vec![PathBuf::from("/opt/Basalt")]
+}
+
+/// Resolve the engine config path for the current config, or `None`.
+pub fn find_basalt_config_path(cfg: &Config, argv: &[String], work_dir: Option<&Path>) -> Option<PathBuf> {
+    let configured = cfg.basalt_config.trim();
+    if !configured.is_empty() {
+        let explicit = expanduser(configured);
+        if explicit.is_file() {
+            return Some(explicit);
+        }
+    }
+    let raw_config = argv_option(argv, "--config");
+    let mut candidates: Vec<PathBuf> = Vec::new();
+
+    if !raw_config.is_empty() {
+        let expanded = expanduser(&raw_config);
+        if expanded.is_absolute() {
+            candidates.push(expanded);
+        } else {
+            let mut bases: Vec<PathBuf> = Vec::new();
+            if let Some(wd) = work_dir {
+                bases.push(wd.to_path_buf());
+            }
+            bases.push(std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
+            if let Some(first) = argv.first() {
+                let exe = expanduser(first);
+                if exe.is_absolute() {
+                    if let Some(p) = exe.parent() {
+                        bases.push(p.to_path_buf());
+                        if let Some(gp) = p.parent() {
+                            bases.push(gp.to_path_buf());
+                        }
+                    }
+                }
+            }
+            for base in bases {
+                candidates.push(base.join(&expanded));
+            }
+        }
+    } else {
+        let mut roots: Vec<PathBuf> = Vec::new();
+        if let Some(wd) = work_dir {
+            roots.push(wd.to_path_buf());
+        }
+        if let Some(first) = argv.first() {
+            let exe = expanduser(first);
+            if exe.is_absolute() {
+                if let Some(p) = exe.parent() {
+                    if let Some(gp) = p.parent() {
+                        roots.push(gp.to_path_buf());
+                    }
+                    roots.push(p.to_path_buf());
+                }
+            }
+        }
+        let svc = if cfg.service.trim().is_empty() {
+            paths::DEFAULT_SERVICE
+        } else {
+            cfg.service.trim()
+        };
+        roots.push(paths::engine_home_dir());
+        roots.push(PathBuf::from(format!("/opt/{svc}")));
+        roots.extend(legacy_engine_dirs());
+        roots.push(engine_default_dir());
+        roots.push(paths::home_dir().join(".config").join(svc));
+        roots.push(paths::home_dir().join(".config").join("basalt"));
+
+        for root in roots {
+            candidates.push(root.join("config").join("basalt_config.json"));
+            candidates.push(root.join("basalt_config.json"));
+            candidates.push(root.join("config.json"));
+        }
+    }
+
+    let mut seen = std::collections::HashSet::new();
+    for candidate in candidates {
+        let key = candidate.to_string_lossy().to_string();
+        if !seen.insert(key) {
+            continue;
+        }
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
+/// Read a basalt config JSON file into a map (empty on any error).
+pub fn read_basalt_config_file(path: Option<&Path>) -> serde_json::Map<String, Value> {
+    let mut out = serde_json::Map::new();
+    let Some(path) = path else { return out };
+    if let Ok(raw) = std::fs::read_to_string(path) {
+        if let Ok(Value::Object(obj)) = serde_json::from_str::<Value>(&raw) {
+            out = obj;
+        }
+    }
+    out
+}
+
+/// Resolve (config map, config path) for the current setup.
+pub fn resolve_basalt_config(cfg: &Config, sudo: &Sudo) -> (serde_json::Map<String, Value>, Option<PathBuf>) {
+    let (argv, work_dir) = service::service_argv_and_dir(cfg, sudo);
+    let path = find_basalt_config_path(cfg, &argv, work_dir.as_deref());
+    (read_basalt_config_file(path.as_deref()), path)
+}
+
+/// Derive the monitor URL from the engine config / argv, else the configured
+/// fallback. Mirrors `resolve_monitor_url`.
+pub fn resolve_monitor_url(cfg: &Config, sudo: &Sudo) -> String {
+    let fallback = {
+        let m = cfg.monitor_url.trim();
+        if m.is_empty() {
+            paths::DEFAULT_MONITOR_URL
+        } else {
+            m
+        }
+    }
+    .to_string();
+
+    let (argv, work_dir) = service::service_argv_and_dir(cfg, sudo);
+    let path = find_basalt_config_path(cfg, &argv, work_dir.as_deref());
+    let data = read_basalt_config_file(path.as_deref());
+    let server = data.get("server").and_then(|v| v.as_object());
+
+    let port_str = {
+        let from_argv = argv_option(&argv, "--port");
+        if !from_argv.is_empty() {
+            from_argv
+        } else if let Some(srv) = server {
+            num_str(srv.get("port")).or_else(|| num_str(data.get("port"))).unwrap_or_default()
+        } else {
+            num_str(data.get("port")).unwrap_or_default()
+        }
+    };
+    let Ok(port) = port_str.trim().parse::<u16>() else {
+        return fallback;
+    };
+    if port == 0 {
+        return fallback;
+    }
+
+    let host_raw = {
+        let from_argv = argv_option(&argv, "--host");
+        if !from_argv.is_empty() {
+            from_argv
+        } else if let Some(srv) = server {
+            srv.get("host").and_then(|v| v.as_str()).unwrap_or("").to_string()
+        } else {
+            String::new()
+        }
+    };
+    let host = {
+        let h = host_raw.trim();
+        if h.is_empty() || matches!(h, "0.0.0.0" | "*" | "::" | "[::]") {
+            "127.0.0.1".to_string()
+        } else if h.contains(':') && !h.starts_with('[') {
+            format!("[{h}]")
+        } else {
+            h.to_string()
+        }
+    };
+    format!("http://{host}:{port}")
+}
+
+fn num_str(v: Option<&Value>) -> Option<String> {
+    match v {
+        Some(Value::String(s)) => Some(s.clone()),
+        Some(Value::Number(n)) => Some(n.to_string()),
+        _ => None,
+    }
+}
+
+/// Resolve the engine API key (launch command, argv, or key file).
+pub fn resolve_api_key(cfg: &Config, sudo: &Sudo) -> String {
+    let key = launch_command_api_key(cfg);
+    if !key.is_empty() {
+        return key;
+    }
+    let (argv, work_dir) = service::service_argv_and_dir(cfg, sudo);
+    let key = argv_option(&argv, "--api-key");
+    if !key.is_empty() {
+        return key;
+    }
+    let key_file = argv_option(&argv, "--api-key-file");
+    if key_file.is_empty() {
+        return String::new();
+    }
+    let mut path = expanduser(&key_file);
+    if !path.is_absolute() {
+        if let Some(wd) = &work_dir {
+            path = wd.join(path);
+        }
+    }
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return String::new();
+    };
+    text.lines().map(|l| l.trim()).find(|l| !l.is_empty()).unwrap_or("").to_string()
+}
+
+fn launch_command_api_key(cfg: &Config) -> String {
+    let command = cfg.launch_command.trim();
+    if command.is_empty() {
+        return String::new();
+    }
+    let argv = shlex_split(command);
+    for (i, arg) in argv.iter().enumerate() {
+        if arg == "--api-key" && i + 1 < argv.len() {
+            return argv[i + 1].clone();
+        }
+        if let Some(rest) = arg.strip_prefix("--api-key=") {
+            return rest.to_string();
+        }
+        let mut key_file = String::new();
+        if arg == "--api-key-file" && i + 1 < argv.len() {
+            key_file = argv[i + 1].clone();
+        } else if let Some(rest) = arg.strip_prefix("--api-key-file=") {
+            key_file = rest.to_string();
+        }
+        if !key_file.is_empty() {
+            let Ok(text) = std::fs::read_to_string(expanduser(&key_file)) else {
+                return String::new();
+            };
+            return text.lines().map(|l| l.trim()).find(|l| !l.is_empty()).unwrap_or("").to_string();
+        }
+    }
+    String::new()
+}
+
+/// Map of model file name -> alias from the engine config's `models` list.
+pub fn basalt_config_model_ids(cfg: &Config, sudo: &Sudo) -> std::collections::HashMap<String, String> {
+    let (data, _) = resolve_basalt_config(cfg, sudo);
+    let mut mapping = std::collections::HashMap::new();
+    let Some(Value::Array(models)) = data.get("models") else {
+        return mapping;
+    };
+    for entry in models {
+        let Some(obj) = entry.as_object() else { continue };
+        let model_path = obj.get("model").and_then(|v| v.as_str()).unwrap_or("").trim();
+        if model_path.is_empty() {
+            continue;
+        }
+        let cleaned = model_path.replace('\\', "/");
+        let cleaned = cleaned.trim_end_matches('/');
+        let name = cleaned.rsplit('/').next().unwrap_or("").to_string();
+        if name.is_empty() {
+            continue;
+        }
+        let alias = obj.get("alias").and_then(|v| v.as_str()).unwrap_or(&name).to_string();
+        mapping.insert(name, alias);
+    }
+    mapping
+}

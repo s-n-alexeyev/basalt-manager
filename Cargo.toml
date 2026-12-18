@@ -31,16 +31,11 @@ futures = "0.3"
 # crypto / hashing
 sha2 = "0.10"
 hex = "0.4"
-base64 = "0.22"
 
 # errors / misc
-anyhow = "1"
-thiserror = "2"
 dirs = "6"
 open = "5"
-regex = "1"
 chrono = "0.4"
-url = "2"
 libc = "0.2"
 rand = "0.8"
 

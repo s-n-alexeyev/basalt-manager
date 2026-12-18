@@ -1,7 +1,12 @@
-//! Entry point. Mirrors Python `main()` / `_self_test()`: handle `--self-test`,
-//! take the single-instance lock, load config + languages, then start the tray.
+//! Entry point: single-instance lock, config + i18n load, then the tray event
+//! loop. The tray runs on the main thread; dialogs open on their own threads.
 
-use basalt_manager::{config, i18n, lock, paths, sudo};
+use std::sync::mpsc::{Receiver, channel};
+
+use tray_icon::menu::{Menu, MenuEvent, MenuItemBuilder, MenuId, PredefinedMenuItem};
+use tray_icon::{Icon, TrayIconBuilder, TrayIconEvent};
+
+use basalt_manager::{config, i18n, icon, lock, paths, service, sudo, ui};
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
@@ -10,14 +15,11 @@ fn main() {
         return;
     }
 
-    // Single-instance lock (both current and legacy paths).
     let _lock = match lock::acquire() {
         Some(l) => l,
         None => {
-            // Another copy owns the tray. The full "which file is running"
-            // notice is shown by the UI layer; for now just report and exit.
             if let Some(other) = lock::running_instance_script() {
-                eprintln!("basalt-manager is already running from: {other}");
+                eprintln!("{}: already running from: {other}", paths::APP_NAME);
             }
             std::process::exit(0);
         }
@@ -25,26 +27,242 @@ fn main() {
 
     let cfg = config::Config::load();
     i18n::load_languages(Some(&cfg));
-    let _lang = i18n::set_language(&cfg.lang, Some(&cfg));
+    i18n::set_language(&cfg.lang, Some(&cfg));
 
-    // TODO(ui): start tray + event loop.
-    println!(
-        "basalt-manager {} started (config: {})",
-        paths::APP_VERSION,
-        paths::config_path().display()
-    );
-    let _ = sudo::make_sudo_password_salt();
+    // Reset faillock for this user (best effort), like the original.
+    if let Ok(user) = std::env::var("USER") {
+        let _ = std::process::Command::new("faillock")
+            .args(["--user", &user, "--reset"])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status();
+    }
 
-    // Keep the process alive for the tray; placeholder loop.
-    run_tray(cfg);
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .expect("tokio runtime");
+    let handle = rt.handle().clone();
+    let sudoer = sudo::Sudo::new("");
+    let shared = ui::new_context(cfg, sudoer, handle);
+
+    // Password-prompt plumbing (for sudo-requiring actions).
+    let mut pending: Option<PendingAction> = None;
+    let mut pwd_rx: Option<Receiver<bool>> = None;
+
+    run_tray(shared, &mut pending, &mut pwd_rx);
+    // `run_tray` loops forever; `rt` stays alive in this frame for spawned tasks.
 }
 
-fn run_tray(cfg: config::Config) {
-    // Placeholder: block until Ctrl-C. Real implementation uses tray-icon + egui.
-    println!("launch_mode={} service={} models_dir={}", cfg.launch_mode, cfg.service, cfg.models_dir);
+enum PendingAction {
+    Start,
+    Stop,
+}
+
+fn run_tray(
+    shared: ui::Shared,
+    pending: &mut Option<PendingAction>,
+    pwd_rx: &mut Option<Receiver<bool>>,
+) {
+    let mut last_poll = std::time::Instant::now()
+        - std::time::Duration::from_secs(10);
+
+    // Initial tray icon + menu.
+    let active = is_active(&shared);
+    let mut tray = build_tray(active);
+    let mut last_active = Some(active);
+
     loop {
-        std::thread::sleep(std::time::Duration::from_secs(3600));
+        // --- menu events ---
+        while let Ok(ev) = MenuEvent::receiver().try_recv() {
+            let id = ev.id().0.clone();
+            match id.as_str() {
+                "quit" => std::process::exit(0),
+                "monitor" => open_monitor(&shared),
+                "log" => ui::open_logs(shared.clone()),
+                "models" => ui::open_models_manager(shared.clone()),
+                "settings" => ui::open_settings(shared.clone()),
+                "about" => ui::open_about(shared.clone()),
+                "toggle" => handle_toggle(&shared, pending, pwd_rx),
+                _ => {}
+            }
+        }
+        // --- tray icon events (clicks) ---
+        while let Ok(_ev) = TrayIconEvent::receiver().try_recv() {
+            // Left/middle click actions could be wired here; the menu covers v1.
+        }
+        // --- sudo password result ---
+        if let Some(rx) = pwd_rx.as_ref() {
+            if let Ok(ok) = rx.try_recv() {
+                *pwd_rx = None;
+                if ok {
+                    if let Some(action) = pending.take() {
+                        execute(action, &shared);
+                        refresh_tray(&shared, &mut tray, &mut last_active);
+                    }
+                } else {
+                    *pending = None;
+                }
+            }
+        }
+        // --- status polling ---
+        let poll_ms = shared.with_config(|c| c.poll_ms).max(500);
+        if last_poll.elapsed() >= std::time::Duration::from_millis(poll_ms) {
+            last_poll = std::time::Instant::now();
+            refresh_tray(&shared, &mut tray, &mut last_active);
+        }
+
+        std::thread::sleep(std::time::Duration::from_millis(50));
     }
+}
+
+fn build_tray(active: bool) -> tray_icon::TrayIcon {
+    let rgba = icon::make_logo_icon(64, active);
+    let tray_icon = Icon::from_rgba(rgba, 64, 64).expect("valid icon");
+    let menu = build_menu(active);
+    let tooltip = if active {
+        i18n::tr("Status: running")
+    } else {
+        i18n::tr("Status: stopped")
+    };
+    TrayIconBuilder::new()
+        .with_icon(tray_icon)
+        .with_menu(Box::new(menu))
+        .with_tooltip(tooltip)
+        .with_title(paths::APP_NAME)
+        .build()
+        .expect("tray icon")
+}
+
+fn build_menu(active: bool) -> Menu {
+    let menu = Menu::new();
+    let status = MenuItemBuilder::new()
+        .id(MenuId::new("status"))
+        .text(if active {
+            i18n::tr("Status: running")
+        } else {
+            i18n::tr("Status: stopped")
+        })
+        .enabled(false)
+        .build();
+    let _ = menu.append(&status);
+    let sep1 = PredefinedMenuItem::separator();
+    let _ = menu.append(&sep1);
+
+    let toggle = MenuItemBuilder::new()
+        .id(MenuId::new("toggle"))
+        .text(if active {
+            i18n::tr("Stop engine")
+        } else {
+            i18n::tr("Start engine")
+        })
+        .build();
+    let _ = menu.append(&toggle);
+
+    let log = MenuItemBuilder::new().id(MenuId::new("log")).text(i18n::tr("View Logs")).build();
+    let _ = menu.append(&log);
+    let monitor = MenuItemBuilder::new().id(MenuId::new("monitor")).text(i18n::tr("Monitoring")).build();
+    let _ = menu.append(&monitor);
+    let models = MenuItemBuilder::new().id(MenuId::new("models")).text(i18n::tr("Models Manager")).build();
+    let _ = menu.append(&models);
+    let settings = MenuItemBuilder::new().id(MenuId::new("settings")).text(i18n::tr("Settings")).build();
+    let _ = menu.append(&settings);
+    let about = MenuItemBuilder::new().id(MenuId::new("about")).text(i18n::tr("About")).build();
+    let _ = menu.append(&about);
+
+    let sep2 = PredefinedMenuItem::separator();
+    let _ = menu.append(&sep2);
+    let quit = MenuItemBuilder::new().id(MenuId::new("quit")).text(i18n::tr("Quit")).build();
+    let _ = menu.append(&quit);
+
+    menu
+}
+
+fn refresh_tray(shared: &ui::Shared, tray: &mut tray_icon::TrayIcon, last_active: &mut Option<bool>) {
+    let active = is_active(shared);
+    if Some(active) == *last_active {
+        return;
+    }
+    *last_active = Some(active);
+    // Rebuild icon + menu to reflect the new state.
+    let rgba = icon::make_logo_icon(64, active);
+    if let Ok(new_icon) = Icon::from_rgba(rgba, 64, 64) {
+        let _ = tray.set_icon(Some(new_icon));
+    }
+    tray.set_menu(Some(Box::new(build_menu(active))));
+    let tooltip = if active {
+        i18n::tr("Status: running")
+    } else {
+        i18n::tr("Status: stopped")
+    };
+    let _ = tray.set_tooltip(Some(tooltip));
+}
+
+fn is_active(shared: &ui::Shared) -> bool {
+    let cfg = shared.config();
+    if !cfg.launch_mode_is_daemon() {
+        let gid = *shared.cmd_group.lock().unwrap();
+        return match gid {
+            Some(g) => unsafe { libc::kill(g, 0) == 0 },
+            None => false,
+        };
+    }
+    service::service_is_active(&shared.sudo, &cfg.service)
+}
+
+fn handle_toggle(
+    shared: &ui::Shared,
+    pending: &mut Option<PendingAction>,
+    pwd_rx: &mut Option<Receiver<bool>>,
+) {
+    let cfg = shared.config();
+    let active = is_active(shared);
+    let action = if active { PendingAction::Stop } else { PendingAction::Start };
+
+    // Daemon mode needs sudo; prompt if no password is cached.
+    if cfg.launch_mode_is_daemon() && shared.sudo.password().is_empty() {
+        *pending = Some(action);
+        let (tx, rx) = channel::<bool>();
+        *pwd_rx = Some(rx);
+        ui::open_password_prompt(shared.clone(), tx);
+        return;
+    }
+    execute(action, shared);
+}
+
+fn execute(action: PendingAction, shared: &ui::Shared) {
+    let cfg = shared.config();
+    match action {
+        PendingAction::Start => {
+            if cfg.launch_mode_is_daemon() {
+                let _ = service::start_daemon(&shared.sudo, &cfg.service);
+            } else {
+                match service::start_command(&cfg) {
+                    Ok(proc) => {
+                        *shared.cmd_group.lock().unwrap() = Some(proc.group_id());
+                    }
+                    Err(e) => eprintln!("start failed: {e}"),
+                }
+            }
+        }
+        PendingAction::Stop => {
+            if cfg.launch_mode_is_daemon() {
+                let _ = service::stop_daemon(&shared.sudo, &cfg.service);
+            } else {
+                let gid = *shared.cmd_group.lock().unwrap();
+                if let Some(gid) = gid {
+                    let _ = service::stop_command_group(gid);
+                    *shared.cmd_group.lock().unwrap() = None;
+                }
+            }
+        }
+    }
+}
+
+fn open_monitor(shared: &ui::Shared) {
+    let cfg = shared.config();
+    let url = basalt_manager::engine::resolve_monitor_url(&cfg, &shared.sudo);
+    let _ = open::that(&url);
 }
 
 fn self_test() {
@@ -69,7 +287,6 @@ fn self_test() {
         eprintln!("translation catalog is empty — only 'en' was found");
         std::process::exit(1);
     }
-    // Sanity: hashing + formatting helpers work.
     let salt = sudo::make_sudo_password_salt();
     assert_eq!(salt.len(), 32);
     let h = sudo::sudo_password_hash("pw", &salt);
