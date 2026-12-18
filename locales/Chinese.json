@@ -2,6 +2,11 @@
   "code": "zh",
   "name": "中文",
   "strings": {
+    "Stop and disable": "停止并禁用",
+    "Leave enabled": "保持启用",
+    "Windows service (SCM)": "Windows 服务 (SCM)",
+    "Windows service": "Windows 服务",
+    "Service name:": "服务名称：",
     "Authentication": "身份验证",
     "Enter root password:": "输入 root 密码：",
     "Error": "错误",

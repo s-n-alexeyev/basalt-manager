@@ -185,6 +185,66 @@ impl Context {
     }
 }
 
+/// Whether the engine is currently active. Daemon mode: the service state
+/// (systemd on Unix, SCM on Windows); command mode: the tracked command
+/// process. Mirrors the original's `is_active`.
+pub fn engine_is_active(shared: &Shared) -> bool {
+    let cfg = shared.config();
+    if !cfg.launch_mode_is_daemon() {
+        let gid = *shared.cmd_group.lock().unwrap();
+        return match gid {
+            Some(g) => crate::service::pid_alive(g),
+            None => false,
+        };
+    }
+    crate::service::service_is_active(&shared.sudo, &cfg.service)
+}
+
+/// Stop the engine: daemon mode stops the service, command mode terminates the
+/// tracked process group. Best effort (mirrors the original's `_stop_backend`).
+pub fn stop_backend(shared: &Shared) {
+    let cfg = shared.config();
+    if cfg.launch_mode_is_daemon() {
+        let _ = crate::service::stop_daemon(&shared.sudo, &cfg.service);
+    } else {
+        let gid = *shared.cmd_group.lock().unwrap();
+        if let Some(g) = gid {
+            let _ = crate::service::stop_command_group(g);
+        }
+        *shared.cmd_group.lock().unwrap() = None;
+    }
+}
+
+/// Start the engine: daemon mode starts the service (on Unix that needs a
+/// cached sudo password), command mode spawns the launch command. Returns
+/// whether the start was dispatched. Mirrors the original's `_start_backend`.
+pub fn start_backend(shared: &Shared) -> bool {
+    let cfg = shared.config();
+    if cfg.launch_mode_is_daemon() {
+        if crate::service::daemon_requires_password() && shared.sudo.password().is_empty() {
+            return false;
+        }
+        match crate::service::start_daemon(&shared.sudo, &cfg.service) {
+            Ok(()) => true,
+            Err(e) => {
+                crate::util::warn(&format!("start failed: {e}"));
+                false
+            }
+        }
+    } else {
+        match crate::service::start_command(&cfg) {
+            Ok(proc) => {
+                *shared.cmd_group.lock().unwrap() = Some(proc.group_id());
+                true
+            }
+            Err(e) => {
+                crate::util::warn(&format!("start failed: {e}"));
+                false
+            }
+        }
+    }
+}
+
 /// Minimum window size worth persisting (mirrors the original's 200×150).
 const MIN_GEO_W: u32 = 200;
 const MIN_GEO_H: u32 = 150;

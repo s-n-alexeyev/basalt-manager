@@ -152,7 +152,7 @@ fn main() {
     let force_window = args.iter().any(|a| a == "--window")
         || std::env::var("BASALT_MANAGER_WINDOW").is_ok();
     if !force_window {
-        let active = is_active(&shared);
+        let active = ui::engine_is_active(&shared);
         match build_tray_fallible(active) {
             Ok(tray) => {
                 run_tray(shared, tray, &mut pending, &mut pwd_rx);
@@ -171,28 +171,17 @@ fn main() {
 /// the original's `_autostart_model_load` flow).
 fn autostart_engine(shared: &ui::Shared) {
     let autostart = shared.with_config(|c| c.autostart_on_launch);
-    if !autostart || is_active(shared) {
+    if !autostart || ui::engine_is_active(shared) {
         return;
     }
     // Don't start an engine that has no models configured.
     if basalt_manager::engine::engine_config_has_models(&shared.config(), &shared.sudo) == Some(false) {
         return;
     }
-    let cfg = shared.config();
-    let mut started = false;
-    if cfg.launch_mode_is_daemon() {
-        // Daemon mode on Unix requires a sudo password (skip silently if none
-        // is set); on Windows SCM control needs no password.
-        let need_pw = service::daemon_requires_password();
-        if !need_pw || !shared.sudo.password().is_empty() {
-            let _ = service::start_daemon(&shared.sudo, &cfg.service);
-            started = true;
-        }
-    } else if let Ok(proc) = service::start_command(&cfg) {
-        *shared.cmd_group.lock().unwrap() = Some(proc.group_id());
-        started = true;
-    }
-    if started {
+    // start_backend handles the mode dispatch (daemon: service start, unix
+    // needs a cached sudo password — skipped silently otherwise; command:
+    // spawn + track the process group).
+    if ui::start_backend(shared) {
         spawn_autostart_model_load(shared);
     }
 }
@@ -265,7 +254,7 @@ fn run_tray(
     let mut last_poll = std::time::Instant::now()
         - std::time::Duration::from_secs(10);
 
-    let mut last_active = Some(is_active(&shared));
+    let mut last_active = Some(ui::engine_is_active(&shared));
     // Icon animation state (busy indicator while transfers/installs run).
     let mut spin_step: u32 = 0;
     let mut last_anim = std::time::Instant::now();
@@ -411,7 +400,7 @@ fn build_menu(active: bool) -> Menu {
 }
 
 fn refresh_tray(shared: &ui::Shared, tray: &mut tray_icon::TrayIcon, last_active: &mut Option<bool>) {
-    let active = is_active(shared);
+    let active = ui::engine_is_active(shared);
     if Some(active) == *last_active {
         return;
     }
@@ -430,25 +419,13 @@ fn refresh_tray(shared: &ui::Shared, tray: &mut tray_icon::TrayIcon, last_active
     let _ = tray.set_tooltip(Some(tooltip));
 }
 
-fn is_active(shared: &ui::Shared) -> bool {
-    let cfg = shared.config();
-    if !cfg.launch_mode_is_daemon() {
-        let gid = *shared.cmd_group.lock().unwrap();
-        return match gid {
-            Some(g) => service::pid_alive(g),
-            None => false,
-        };
-    }
-    service::service_is_active(&shared.sudo, &cfg.service)
-}
-
 fn handle_toggle(
     shared: &ui::Shared,
     pending: &mut Option<PendingAction>,
     pwd_rx: &mut Option<Receiver<bool>>,
 ) {
     let cfg = shared.config();
-    let active = is_active(shared);
+    let active = ui::engine_is_active(shared);
     let action = if active { PendingAction::Stop } else { PendingAction::Start };
 
     // Daemon mode needs sudo (Unix); prompt if no password is cached. On
@@ -467,30 +444,12 @@ fn handle_toggle(
 }
 
 fn execute(action: PendingAction, shared: &ui::Shared) {
-    let cfg = shared.config();
     match action {
         PendingAction::Start => {
-            if cfg.launch_mode_is_daemon() {
-                let _ = service::start_daemon(&shared.sudo, &cfg.service);
-            } else {
-                match service::start_command(&cfg) {
-                    Ok(proc) => {
-                        *shared.cmd_group.lock().unwrap() = Some(proc.group_id());
-                    }
-                    Err(e) => util::warn(&format!("start failed: {e}")),
-                }
-            }
+            ui::start_backend(shared);
         }
         PendingAction::Stop => {
-            if cfg.launch_mode_is_daemon() {
-                let _ = service::stop_daemon(&shared.sudo, &cfg.service);
-            } else {
-                let gid = *shared.cmd_group.lock().unwrap();
-                if let Some(gid) = gid {
-                    let _ = service::stop_command_group(gid);
-                    *shared.cmd_group.lock().unwrap() = None;
-                }
-            }
+            ui::stop_backend(shared);
         }
     }
 }
@@ -555,7 +514,7 @@ impl eframe::App for ControlApp {
         let poll_ms = self.shared.with_config(|c| c.poll_ms).max(500);
         if self.last_poll.elapsed() >= std::time::Duration::from_millis(poll_ms) {
             self.last_poll = std::time::Instant::now();
-            self.last_active = Some(is_active(&self.shared));
+            self.last_active = Some(ui::engine_is_active(&self.shared));
         }
         let active = self.last_active.unwrap_or(false);
 

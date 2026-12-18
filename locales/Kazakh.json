@@ -2,6 +2,11 @@
   "code": "kk",
   "name": "Қазақша",
   "strings": {
+    "Stop and disable": "Тоқтату және өшіру",
+    "Leave enabled": "Қосулы қалдыру",
+    "Windows service (SCM)": "Windows қызметі (SCM)",
+    "Windows service": "Windows қызметі",
+    "Service name:": "Қызмет атауы:",
     "Authentication": "Аутентификация",
     "Enter root password:": "Root құпия сөзін енгізіңіз:",
     "Error": "Қате",

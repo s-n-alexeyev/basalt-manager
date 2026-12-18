@@ -2,6 +2,11 @@
   "code": "fr",
   "name": "Français",
   "strings": {
+    "Stop and disable": "Arrêter et désactiver",
+    "Leave enabled": "Laisser activé",
+    "Windows service (SCM)": "Service Windows (SCM)",
+    "Windows service": "Service Windows",
+    "Service name:": "Nom du service :",
     "Authentication": "Authentification",
     "Enter root password:": "Entrez le mot de passe root :",
     "Error": "Erreur",

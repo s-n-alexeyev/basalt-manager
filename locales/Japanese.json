@@ -2,6 +2,11 @@
   "code": "ja",
   "name": "日本語",
   "strings": {
+    "Stop and disable": "停止して無効化",
+    "Leave enabled": "有効のままにする",
+    "Windows service (SCM)": "Windows サービス (SCM)",
+    "Windows service": "Windows サービス",
+    "Service name:": "サービス名：",
     "Authentication": "認証",
     "Enter root password:": "root パスワードを入力してください：",
     "Error": "エラー",

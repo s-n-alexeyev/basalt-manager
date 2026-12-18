@@ -2,6 +2,11 @@
   "code": "pl",
   "name": "Polski",
   "strings": {
+    "Stop and disable": "Zatrzymaj i wyłącz",
+    "Leave enabled": "Zostaw włączone",
+    "Windows service (SCM)": "Usługa Windows (SCM)",
+    "Windows service": "Usługa Windows",
+    "Service name:": "Nazwa usługi:",
     "Authentication": "Uwierzytelnianie",
     "Enter root password:": "Podaj hasło root:",
     "Error": "Błąd",

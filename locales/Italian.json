@@ -2,6 +2,11 @@
   "code": "it",
   "name": "Italiano",
   "strings": {
+    "Stop and disable": "Interrompi e disattiva",
+    "Leave enabled": "Lascia attivo",
+    "Windows service (SCM)": "Servizio Windows (SCM)",
+    "Windows service": "Servizio Windows",
+    "Service name:": "Nome del servizio:",
     "Authentication": "Autenticazione",
     "Enter root password:": "Inserisci la password di root:",
     "Error": "Errore",

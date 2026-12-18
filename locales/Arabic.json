@@ -2,6 +2,11 @@
   "code": "ar",
   "name": "العربية",
   "strings": {
+    "Stop and disable": "إيقاف وتعطيل",
+    "Leave enabled": "إبقاء مفعلاً",
+    "Windows service (SCM)": "خدمة Windows (SCM)",
+    "Windows service": "خدمة Windows",
+    "Service name:": "اسم الخدمة:",
     "Authentication": "المصادقة",
     "Enter root password:": "أدخل كلمة مرور root:",
     "Error": "خطأ",

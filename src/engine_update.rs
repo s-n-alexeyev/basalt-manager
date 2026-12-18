@@ -165,20 +165,23 @@ pub fn select_arch_asset(assets: &[Value]) -> Option<String> {
     None
 }
 
-/// Raise if a downloaded ELF binary's arch mismatches the host.
+/// Raise if a downloaded ELF binary's arch mismatches the host. Header-only
+/// read (the first 64 bytes cover the whole check) — engine binaries can be
+/// gigabytes.
 pub fn verify_elf_matches_host(bin_path: &Path) -> Result<(), String> {
-    if !bin_path.is_file() {
-        return Ok(());
-    }
-    let Ok(bytes) = std::fs::read(bin_path) else {
+    use std::io::Read;
+    let Ok(file) = std::fs::File::open(bin_path) else {
         return Ok(());
     };
-    if bytes.len() < 20 || &bytes[0..4] != b"\x7fELF" {
+    let mut hdr = [0u8; 64];
+    let mut file = file;
+    let n = file.read(&mut hdr).unwrap_or(0);
+    if n < 20 || &hdr[0..4] != b"\x7fELF" {
         return Ok(());
     }
-    let endian_little = bytes[5] == 1;
+    let endian_little = hdr[5] == 1;
     let mut buf = [0u8; 2];
-    buf.copy_from_slice(&bytes[18..20]);
+    buf.copy_from_slice(&hdr[18..20]);
     let e_machine = if endian_little {
         u16::from_le_bytes(buf)
     } else {
@@ -194,6 +197,48 @@ pub fn verify_elf_matches_host(bin_path: &Path) -> Result<(), String> {
         if ea != host_arch {
             return Err(format!(
                 "Downloaded binary is '{ea}', expected '{host_arch}' ({expected_desc})"
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Raise if a downloaded PE binary's arch mismatches the host (the Windows
+/// counterpart of [`verify_elf_matches_host`]). Header-only: the first 0x40
+/// bytes (MZ + `e_lfanew`) plus the 6 bytes at `e_lfanew` (PE signature +
+/// machine). Cross-platform (plain file IO), so it is testable everywhere.
+pub fn verify_pe_matches_host(bin_path: &Path) -> Result<(), String> {
+    use std::io::{Read, Seek, SeekFrom};
+    let Ok(file) = std::fs::File::open(bin_path) else {
+        return Ok(());
+    };
+    let mut file = file;
+    let mut head = [0u8; 0x40];
+    let n = file.read(&mut head).unwrap_or(0);
+    if n < 0x40 || &head[0..2] != b"MZ" {
+        return Ok(());
+    }
+    let e_lfanew =
+        u32::from_le_bytes([head[0x3C], head[0x3D], head[0x3E], head[0x3F]]) as usize;
+    if file.seek(SeekFrom::Start(e_lfanew as u64)).is_err() {
+        return Ok(());
+    }
+    let mut pe_head = [0u8; 6];
+    let n2 = file.read(&mut pe_head).unwrap_or(0);
+    if n2 < 6 || &pe_head[0..4] != b"PE\0\0" {
+        return Ok(());
+    }
+    let machine = u16::from_le_bytes([pe_head[4], pe_head[5]]);
+    let (host_arch, _, expected_desc) = host_arch_aliases();
+    let pe_arch = match machine {
+        0x8664 => Some("x86_64"),
+        0xAA64 => Some("aarch64"),
+        _ => None,
+    };
+    if let Some(pa) = pe_arch {
+        if pa != host_arch {
+            return Err(format!(
+                "Downloaded binary is '{pa}', expected '{host_arch}' ({expected_desc})"
             ));
         }
     }
@@ -823,6 +868,50 @@ fn write_unit_and_enable(spec: &InstallSpec, sudo: &Sudo) -> Result<String, Stri
     Ok(String::new())
 }
 
+/// Rewrite the systemd unit with the current engine dir/config and reload
+/// daemon (mirrors the original's `_rewrite_unit_config`): unlike
+/// [`write_unit_and_enable`], the unit is *not* enabled — it already is.
+/// Returns Err(warning text) on failure. Unix-only.
+#[cfg(unix)]
+pub fn rewrite_unit_config(
+    service: &str,
+    target_dir: &Path,
+    config_path: &Path,
+    lazy: bool,
+    sudo: &Sudo,
+) -> Result<(), String> {
+    if sudo.password().is_empty() {
+        return Err("The systemd unit still points to the old engine config: the administrator password was not provided.".to_string());
+    }
+    let unit_path = PathBuf::from(format!("/etc/systemd/system/{service}.service"));
+    let unit = engine_unit_text(service, target_dir, Some(config_path), lazy);
+    if let Some(parent) = unit_path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if std::fs::write(&unit_path, unit.as_bytes()).is_err() {
+        let res = sudo.run_sudo(
+            &["tee".to_string(), unit_path.to_string_lossy().into_owned()],
+            Some(&unit),
+        );
+        if !res.success() {
+            let err = res.stderr.trim();
+            return Err(format!(
+                "The systemd unit could not be updated: {}",
+                if err.is_empty() { "unit write failed" } else { err }
+            ));
+        }
+    }
+    let res = sudo_run(sudo, &["systemctl", "daemon-reload"]);
+    if !res.success() {
+        let err = res.stderr.trim();
+        return Err(format!(
+            "The systemd unit was updated, but daemon-reload failed: {}",
+            if err.is_empty() { "systemctl daemon-reload" } else { err }
+        ));
+    }
+    Ok(())
+}
+
 /// Convenience: engine home default dir (Unix `/opt/basalt`, Windows
 /// `%ProgramFiles%\basalt`), delegating to [`crate::platform::engine_default_dir`].
 pub fn engine_default_dir() -> PathBuf {
@@ -932,38 +1021,6 @@ fn extract_tar(archive: &Path, target: &Path) -> Result<(), String> {
             err
         })
     }
-}
-
-/// Raise if a downloaded PE binary's arch mismatches the host (the Windows
-/// counterpart of [`verify_elf_matches_host`]).
-#[cfg(windows)]
-fn verify_pe_matches_host(bin_path: &Path) -> Result<(), String> {
-    let Ok(bytes) = std::fs::read(bin_path) else {
-        return Ok(());
-    };
-    if bytes.len() < 0x40 || &bytes[0..2] != b"MZ" {
-        return Ok(());
-    }
-    let e_lfanew =
-        u32::from_le_bytes([bytes[0x3C], bytes[0x3D], bytes[0x3E], bytes[0x3F]]) as usize;
-    if e_lfanew + 6 > bytes.len() || &bytes[e_lfanew..e_lfanew + 4] != b"PE\0\0" {
-        return Ok(());
-    }
-    let machine = u16::from_le_bytes([bytes[e_lfanew + 4], bytes[e_lfanew + 5]]);
-    let (host_arch, _, expected_desc) = host_arch_aliases();
-    let pe_arch = match machine {
-        0x8664 => Some("x86_64"),
-        0xAA64 => Some("aarch64"),
-        _ => None,
-    };
-    if let Some(pa) = pe_arch {
-        if pa != host_arch {
-            return Err(format!(
-                "Downloaded binary is '{pa}', expected '{host_arch}' ({expected_desc})"
-            ));
-        }
-    }
-    Ok(())
 }
 
 /// Native (no sudo/shell) mirror of [`apply_archive`]: back up the config,
@@ -1311,5 +1368,87 @@ mod tests {
         assert_eq!(v["version"], json!(2));
         assert_eq!(v["server"]["port"], json!(8080));
         assert!(v["models"].is_array());
+    }
+
+    fn tmp_file(name: &str, bytes: &[u8]) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("bm_arch_{name}"));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("bin");
+        std::fs::write(&p, bytes).unwrap();
+        p
+    }
+
+    /// Synthetic ELF header (64 bytes) with the given e_machine (offset 0x12).
+    fn elf_header(machine: u16) -> Vec<u8> {
+        let mut h = vec![0u8; 64];
+        h[0..4].copy_from_slice(b"\x7fELF");
+        h[5] = 1; // little endian
+        h[18..20].copy_from_slice(&machine.to_le_bytes()); // e_machine @ 0x12
+        h
+    }
+
+    #[test]
+    fn verify_elf_arch_header_only() {
+        let (host, _, _) = host_arch_aliases();
+        // Matching arch → Ok.
+        let m = if host == "aarch64" { 0xB7 } else { 0x3E };
+        let p = tmp_file("elf_ok", &elf_header(m));
+        assert!(verify_elf_matches_host(&p).is_ok());
+
+        // Opposite known arch → Err (only meaningful on the two known hosts).
+        if host == "x86_64" || host == "aarch64" {
+            let other = if host == "x86_64" { 0xB7 } else { 0x3E };
+            let p = tmp_file("elf_bad", &elf_header(other));
+            assert!(verify_pe_matches_host(&p).is_ok()); // PE check ignores ELF
+            assert!(verify_elf_matches_host(&p).is_err());
+        }
+        // Unknown machine → Ok (cannot judge).
+        let p = tmp_file("elf_unknown", &elf_header(0x28));
+        assert!(verify_elf_matches_host(&p).is_ok());
+        // Not ELF / too short → Ok.
+        let p = tmp_file("elf_not", b"not an elf file at all, really");
+        assert!(verify_elf_matches_host(&p).is_ok());
+        let p = tmp_file("elf_short", &elf_header(0x3E)[..10]);
+        assert!(verify_elf_matches_host(&p).is_ok());
+    }
+
+    /// Synthetic PE: MZ stub (0x40 bytes, e_lfanew=0x80) + payload with the
+    /// PE signature + machine at 0x80.
+    fn pe_file(machine: u16, signature_ok: bool) -> PathBuf {
+        let mut buf = vec![0u8; 0x100];
+        buf[0..2].copy_from_slice(b"MZ");
+        buf[0x3C..0x40].copy_from_slice(&0x80u32.to_le_bytes());
+        if signature_ok {
+            buf[0x80..0x84].copy_from_slice(b"PE\0\0");
+            buf[0x84..0x86].copy_from_slice(&machine.to_le_bytes());
+        }
+        tmp_file("pe", &buf)
+    }
+
+    #[test]
+    fn verify_pe_arch_header_only() {
+        let (host, _, _) = host_arch_aliases();
+        // Matching arch → Ok.
+        let m = if host == "aarch64" { 0xAA64 } else { 0x8664 };
+        let p = pe_file(m, true);
+        assert!(verify_pe_matches_host(&p).is_ok());
+        // Opposite known arch → Err.
+        if host == "x86_64" || host == "aarch64" {
+            let other = if host == "x86_64" { 0xAA64 } else { 0x8664 };
+            let p = pe_file(other, true);
+            assert!(verify_pe_matches_host(&p).is_err());
+        }
+        // Unknown machine → Ok.
+        let p = pe_file(0x014C, true);
+        assert!(verify_pe_matches_host(&p).is_ok());
+        // No PE signature at e_lfanew → Ok.
+        let p = pe_file(0x8664, false);
+        assert!(verify_pe_matches_host(&p).is_ok());
+        // Not MZ / missing → Ok.
+        let p = tmp_file("pe_not", b"no mz here");
+        assert!(verify_pe_matches_host(&p).is_ok());
+        let p = tmp_file("pe_missing", b"");
+        assert!(verify_pe_matches_host(&p).is_ok());
     }
 }

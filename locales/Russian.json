@@ -2,6 +2,8 @@
   "code": "ru",
   "name": "Русский",
   "strings": {
+    "Stop and disable": "Остановить и отключить",
+    "Leave enabled": "Оставить включённой",
     "Windows service (SCM)": "Служба Windows (SCM)",
     "Windows service": "Служба Windows",
     "Service name:": "Имя службы:",

@@ -56,6 +56,12 @@ rand = "0.8"
 
 # Win32 APIs for the Windows port (named mutex, processes, job objects,
 # services, memory). Windows-only target — the Linux build is unaffected.
+# Build script deps: winres embeds the Windows icon + version info (only
+# invoked for the windows target; see build.rs). Not target-gated because
+# build.rs runs on the host.
+[build-dependencies]
+winres = "0.1"
+
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.58", features = [
     "Win32_Foundation",

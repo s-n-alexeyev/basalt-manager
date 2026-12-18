@@ -2,6 +2,11 @@
   "code": "uk",
   "name": "Українська",
   "strings": {
+    "Stop and disable": "Зупинити та вимкнути",
+    "Leave enabled": "Залишити увімкненою",
+    "Windows service (SCM)": "Сервіс Windows (SCM)",
+    "Windows service": "Сервіс Windows",
+    "Service name:": "Назва сервісу:",
     "Authentication": "Авторизація",
     "Enter root password:": "Введіть пароль root:",
     "Error": "Помилка",

@@ -2,9 +2,9 @@
 //! and models directory, tune engine parameters from the hardware suggestion,
 //! and optionally download/install the engine. Mirrors `SetupWizardDialog` +
 //! the controller's `_apply_setup_settings` (engine-config migration from an
-//! existing location, and the post-setup `_auto_register_models` offer). The
-//! backend-restart / systemd-unit-rewrite side effects of `_apply_setup_settings`
-//! are left to the tray's status polling.
+//! existing location, the backend-restart / systemd-unit-rewrite side effects,
+//! the leftover-service offer, and the post-setup `_auto_register_models`
+//! offer).
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -18,6 +18,7 @@ use crate::i18n;
 use crate::paths;
 use crate::sudo::Sudo;
 use crate::ui::Shared;
+use super::{engine_is_active, start_backend, stop_backend};
 
 /// What the engine setup detection found.
 #[derive(Debug, Clone, Default)]
@@ -133,8 +134,14 @@ pub struct WizardChoice {
 }
 
 /// Apply the wizard choice: save config, seed/merge the engine config, mark
-/// setup done. Returns an optional error message.
-pub fn apply_wizard_choice(shared: &Shared, choice: &WizardChoice) -> Result<(), String> {
+/// setup done, then run the original's `_apply_setup_settings` side effects:
+/// restart the engine when it was active and its config changed, rewrite the
+/// systemd unit when the config was moved (daemon mode). Seed/merge failures
+/// are collected as notes (warn + continue — the original notifies and
+/// continues; setup is already marked done). Returns the notes (shown with
+/// the wizard's next status, also logged). A config-migration failure aborts
+/// before anything is saved.
+pub fn apply_wizard_choice(shared: &Shared, choice: &WizardChoice) -> Result<Vec<String>, String> {
     let target = crate::util::expanduser(&choice.install_dir);
     let config_path = crate::util::expanduser(&choice.config_path);
 
@@ -142,10 +149,12 @@ pub fn apply_wizard_choice(shared: &Shared, choice: &WizardChoice) -> Result<(),
     // target (model paths made absolute), leaving the original untouched. A
     // failure aborts before anything is saved (mirrors the original).
     let source_raw = choice.config_source.trim();
+    let mut moved = false;
     if !source_raw.is_empty() {
         let source = crate::util::expanduser(source_raw);
         if source != config_path {
             migrate_engine_config(&source, &config_path, &shared.sudo)?;
+            moved = true;
         }
     }
 
@@ -169,10 +178,27 @@ pub fn apply_wizard_choice(shared: &Shared, choice: &WizardChoice) -> Result<(),
     }
     shared.save_config();
 
-    // Seed or merge the engine config.
+    let mut notes: Vec<String> = Vec::new();
+    if moved {
+        notes.push(i18n::tr_f(
+            "The engine config was moved to {path}; the original file was left untouched.",
+            &[("path", &config_path.to_string_lossy())],
+        ));
+    }
+
+    let was_active = engine_is_active(shared);
+    let mut cfg_changed = false;
+    // Seed or merge the engine config — failures warn and continue (parity
+    // with the original's notify-and-continue).
     if config_path.is_file() {
         if choice.apply_tuning_existing && !choice.engine_tuning.is_empty() {
-            merge_tuning_into_config(&config_path, &choice.engine_tuning, &shared.sudo)?;
+            match merge_tuning_into_config(&config_path, &choice.engine_tuning, &shared.sudo) {
+                Ok(()) => cfg_changed = true,
+                Err(e) => notes.push(i18n::tr_f(
+                    "The engine parameters could not be written to the config: {err}",
+                    &[("err", &e)],
+                )),
+            }
         }
     } else {
         let text = engine_update::engine_seed_config_text(choice.port, Some(&choice.engine_tuning));
@@ -180,11 +206,159 @@ pub fn apply_wizard_choice(shared: &Shared, choice: &WizardChoice) -> Result<(),
             let _ = std::fs::create_dir_all(parent);
         }
         let err = shared.sudo.write_text_file(&config_path, &text);
-        if !err.is_empty() {
-            return Err(err);
+        if err.is_empty() {
+            cfg_changed = true;
+        } else {
+            notes.push(i18n::tr_f(
+                "The engine config file could not be created: {err}",
+                &[("err", &err)],
+            ));
         }
     }
-    Ok(())
+
+    // Side effects (mirror the tail of `_apply_setup_settings`): restart the
+    // engine when it was active and the config moved/changed; rewrite the
+    // systemd unit when the config moved in daemon mode.
+    #[cfg(unix)]
+    let mut restart_needed = was_active && (moved || cfg_changed);
+    #[cfg(not(unix))]
+    let restart_needed = was_active && (moved || cfg_changed);
+    #[cfg(unix)]
+    if moved
+        && launch_mode == crate::config::LAUNCH_MODE_DAEMON
+        && unit_exists(shared)
+    {
+        let svc = service_name(shared);
+        match engine_update::rewrite_unit_config(&svc, &target, &config_path, lazy, &shared.sudo) {
+            Ok(()) => {
+                if was_active {
+                    stop_backend(shared);
+                    start_backend(shared);
+                } else if crate::engine::engine_config_has_models(&shared.config(), &shared.sudo)
+                    == Some(true)
+                {
+                    start_backend(shared);
+                }
+            }
+            Err(warn) => notes.push(warn),
+        }
+        restart_needed = false;
+    }
+    if restart_needed {
+        stop_backend(shared);
+        start_backend(shared);
+    }
+
+    for n in &notes {
+        crate::util::warn(n);
+    }
+    Ok(notes)
+}
+
+/// The configured service name (or the default). Unix-only: the wizard's
+/// systemd-unit and leftover-service flows are Unix concepts.
+#[cfg(unix)]
+fn service_name(shared: &Shared) -> String {
+    shared.with_config(|c| {
+        if c.service.trim().is_empty() {
+            paths::DEFAULT_SERVICE.to_string()
+        } else {
+            c.service.trim().to_string()
+        }
+    })
+}
+
+/// Whether the systemd unit file exists. Unix-only concept.
+#[cfg(unix)]
+fn unit_exists(shared: &Shared) -> bool {
+    Path::new(&format!(
+        "/etc/systemd/system/{}.service",
+        service_name(shared)
+    ))
+    .is_file()
+}
+
+/// A leftover systemd service that would hold the engine port in command
+/// mode (mirrors the original's `_offer_disable_system_service` detection).
+/// Unix-only concept.
+#[cfg(unix)]
+#[derive(Debug, Clone)]
+struct LeftoverService {
+    service: String,
+    unit: String,
+    is_active: bool,
+    is_enabled: bool,
+}
+
+/// `systemctl <verb> --quiet <unit>` exit status (0 == yes). Plain call, no
+/// sudo — the queries need no root.
+#[cfg(unix)]
+fn systemctl_quiet(unit: &str, verb: &str) -> bool {
+    std::process::Command::new("systemctl")
+        .args([verb, "--quiet", unit])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output()
+        .map(|o| o.status.code() == Some(0))
+        .unwrap_or(false)
+}
+
+/// Detect a leftover systemd service for `service`: unit file exists, or the
+/// unit is active, or enabled. `None` when nothing is left over. Unix-only.
+#[cfg(unix)]
+fn check_leftover_service(service: &str) -> Option<LeftoverService> {
+    let unit = format!("{service}.service");
+    let unit_exists = Path::new(&format!("/etc/systemd/system/{unit}")).is_file();
+    let is_active = systemctl_quiet(&unit, "is-active");
+    let is_enabled = systemctl_quiet(&unit, "is-enabled");
+    if !unit_exists && !is_active && !is_enabled {
+        return None;
+    }
+    Some(LeftoverService {
+        service: service.to_string(),
+        unit,
+        is_active,
+        is_enabled,
+    })
+}
+
+/// Stop + disable the leftover service (needs sudo). Collects errors.
+#[cfg(unix)]
+fn disable_leftover_service(info: &LeftoverService, sudo: &Sudo) -> Result<(), String> {
+    let mut errs: Vec<String> = Vec::new();
+    if info.is_active {
+        let res = sudo.run_sudo(
+            &["systemctl".to_string(), "stop".to_string(), info.unit.clone()],
+            None,
+        );
+        if !res.success() {
+            let err = res.stderr.trim();
+            errs.push(if err.is_empty() {
+                "systemctl stop".to_string()
+            } else {
+                err.to_string()
+            });
+        }
+    }
+    if info.is_enabled {
+        let res = sudo.run_sudo(
+            &["systemctl".to_string(), "disable".to_string(), info.unit.clone()],
+            None,
+        );
+        if !res.success() {
+            let err = res.stderr.trim();
+            errs.push(if err.is_empty() {
+                "systemctl disable".to_string()
+            } else {
+                err.to_string()
+            });
+        }
+    }
+    if errs.is_empty() {
+        Ok(())
+    } else {
+        Err(errs.join("; "))
+    }
 }
 
 /// Merge an `engine` tuning block into an existing config JSON (privileged).
@@ -499,6 +673,15 @@ pub struct SetupWizardApp {
     install_state: Option<Arc<Mutex<InstallProgress>>>,
     /// Post-setup offer to register unregistered models (skip-download path).
     auto_register: Option<AutoRegisterScan>,
+    /// Pending confirmation to stop+disable a leftover systemd service
+    /// (command mode; mirrors `_offer_disable_system_service`). Unix-only.
+    #[cfg(unix)]
+    leftover: Option<LeftoverService>,
+    /// The wizard choice held while the leftover-service confirmation is open.
+    #[cfg(unix)]
+    pending_choice: Option<WizardChoice>,
+    /// Notes from `apply_wizard_choice`, shown with the next status message.
+    side_notes: Vec<String>,
     status: String,
     status_ok: bool,
     done: bool,
@@ -546,6 +729,11 @@ impl SetupWizardApp {
             installing: false,
             install_state: None,
             auto_register: None,
+            #[cfg(unix)]
+            leftover: None,
+            #[cfg(unix)]
+            pending_choice: None,
+            side_notes: Vec::new(),
             status: String::new(),
             status_ok: true,
             done: false,
@@ -639,13 +827,41 @@ impl SetupWizardApp {
             engine_tuning: self.current_tuning(),
             apply_tuning_existing: self.apply_tuning,
         };
-        if let Err(e) = apply_wizard_choice(&self.shared, &choice) {
-            self.status = i18n::tr_f("Setup failed: {err}", &[("err", &e)]);
-            self.status_ok = false;
-            return;
+        match apply_wizard_choice(&self.shared, &choice) {
+            Err(e) => {
+                self.status = i18n::tr_f("Setup failed: {err}", &[("err", &e)]);
+                self.status_ok = false;
+                return;
+            }
+            Ok(notes) => {
+                self.side_notes = notes;
+                // Command mode: a leftover systemd service of the same name
+                // holds the port and misleads — offer to stop+disable it
+                // (mirrors `_offer_disable_system_service`). Unix-only.
+                #[cfg(unix)]
+                if choice.launch_mode == crate::config::LAUNCH_MODE_COMMAND {
+                    let svc = service_name(&self.shared);
+                    if let Some(info) = check_leftover_service(&svc) {
+                        self.pending_choice = Some(choice);
+                        self.leftover = Some(info);
+                        return; // the confirmation UI continues the flow
+                    }
+                }
+                self.proceed_after_apply(choice);
+            }
         }
+    }
+
+    /// Continue after `apply_wizard_choice`: skip-download status + the model
+    /// registration offer, or start the engine install.
+    fn proceed_after_apply(&mut self, choice: WizardChoice) {
         if choice.skip_download {
-            self.status = i18n::tr("Setup settings saved. Download a model to start the engine.");
+            let base = i18n::tr("Setup settings saved. Download a model to start the engine.");
+            self.status = if self.side_notes.is_empty() {
+                base
+            } else {
+                format!("{} {base}", self.side_notes.join(" "))
+            };
             self.status_ok = true;
             // Offer to register models found but not yet in the engine config.
             let scan_cfg = self.shared.config();
@@ -659,6 +875,49 @@ impl SetupWizardApp {
         }
         // Install the engine: fetch the latest release, then install.
         self.start_install(&choice);
+    }
+
+    /// Answer the leftover-service confirmation: optionally stop+disable the
+    /// service, then continue the setup flow. Unix-only.
+    #[cfg(unix)]
+    fn confirm_leftover(&mut self, stop_and_disable: bool) {
+        let info = self.leftover.take();
+        let choice = self.pending_choice.take();
+        let (Some(info), Some(choice)) = (info, choice) else {
+            return;
+        };
+        if stop_and_disable {
+            if self.shared.sudo.password().is_empty() {
+                crate::util::warn(
+                    "The systemd service was left enabled: the administrator password was not provided.",
+                );
+            } else {
+                match disable_leftover_service(&info, &self.shared.sudo) {
+                    Ok(()) => self.side_notes.push(i18n::tr_f(
+                        "The systemd service «{service}» was stopped and disabled.",
+                        &[("service", &info.service)],
+                    )),
+                    Err(e) => self.side_notes.push(i18n::tr_f(
+                        "The systemd service could not be disabled: {err}",
+                        &[("err", &e)],
+                    )),
+                }
+            }
+        }
+        self.proceed_after_apply(choice);
+    }
+
+    /// Whether the leftover-service confirmation is pending (Unix-only
+    /// concept; always false elsewhere).
+    fn leftover_pending(&self) -> bool {
+        #[cfg(unix)]
+        {
+            self.leftover.is_some()
+        }
+        #[cfg(not(unix))]
+        {
+            false
+        }
     }
 
     /// Finish the skip-download setup: mark done and open the Models Manager
@@ -806,7 +1065,12 @@ impl eframe::App for SetupWizardApp {
                     if s.done {
                         self.installing = false;
                         if s.ok {
-                            self.status = i18n::tr("Engine installed.");
+                            let base = i18n::tr("Engine installed.");
+                            self.status = if self.side_notes.is_empty() {
+                                base
+                            } else {
+                                format!("{} {base}", self.side_notes.join(" "))
+                            };
                             self.status_ok = true;
                             self.done = true;
                         } else {
@@ -927,6 +1191,30 @@ impl eframe::App for SetupWizardApp {
                     ui.colored_label(color, &self.status);
                 }
 
+                // Leftover systemd service confirmation (command mode;
+                // mirrors the original's `_offer_disable_system_service`).
+                #[cfg(unix)]
+                if self.leftover.is_some() {
+                    ui.add_space(8.0);
+                    ui.label(egui::RichText::new(i18n::tr("Engine Service")).strong());
+                    let question = {
+                        let info = self.leftover.as_ref().unwrap();
+                        i18n::tr_f(
+                            "The systemd service «{service}» is still installed on this system. Stop and disable it so the app can run the engine with its own launch command?",
+                            &[("service", &info.service)],
+                        )
+                    };
+                    ui.label(question);
+                    ui.horizontal(|ui| {
+                        if ui.button(i18n::tr("Stop and disable")).clicked() {
+                            self.confirm_leftover(true);
+                        }
+                        if ui.button(i18n::tr("Leave enabled")).clicked() {
+                            self.confirm_leftover(false);
+                        }
+                    });
+                }
+
                 // Post-setup offer to register unregistered models.
                 if self.auto_register.is_some() && !self.done {
                     ui.add_space(8.0);
@@ -970,7 +1258,13 @@ impl eframe::App for SetupWizardApp {
                         } else {
                             i18n::tr("Install the engine")
                         };
-                        if ui.add_enabled(!self.installing && !self.done, egui::Button::new(ok_label)).clicked() {
+                        if ui
+                            .add_enabled(
+                                !self.installing && !self.done && !self.leftover_pending(),
+                                egui::Button::new(ok_label),
+                            )
+                            .clicked()
+                        {
                             self.on_accept();
                         }
                         if ui.button(i18n::tr("Cancel")).clicked() {

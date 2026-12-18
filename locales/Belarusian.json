@@ -2,6 +2,11 @@
   "code": "be",
   "name": "Беларуская",
   "strings": {
+    "Stop and disable": "Спыніць і адключыць",
+    "Leave enabled": "Пакінуць уключанай",
+    "Windows service (SCM)": "Сэрвіс Windows (SCM)",
+    "Windows service": "Сэрвіс Windows",
+    "Service name:": "Назва сэрвісу:",
     "Authentication": "Аўтарызацыя",
     "Enter root password:": "Увядзіце пароль root:",
     "Error": "Памылка",

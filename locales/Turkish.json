@@ -2,6 +2,11 @@
   "code": "tr",
   "name": "Türkçe",
   "strings": {
+    "Stop and disable": "Durdur ve devre dışı bırak",
+    "Leave enabled": "Etkin bırak",
+    "Windows service (SCM)": "Windows hizmeti (SCM)",
+    "Windows service": "Windows hizmeti",
+    "Service name:": "Hizmet adı:",
     "Authentication": "Kimlik Doğrulama",
     "Enter root password:": "Root parolasını girin:",
     "Error": "Hata",
