@@ -4,6 +4,7 @@
 
 pub mod bencode;
 pub mod create;
+pub mod fetch;
 pub mod search;
 
 pub use create::{
