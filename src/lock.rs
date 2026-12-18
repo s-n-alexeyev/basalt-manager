@@ -5,8 +5,10 @@
 //! the `/proc`-based "which copy is running" helpers are Unix-only and return
 //! `None` on Windows. Mirrors `acquire_single_instance_lock` and friends.
 
+#[cfg(unix)]
 use std::path::Path;
 
+#[cfg(unix)]
 use crate::paths;
 
 #[cfg(unix)]
