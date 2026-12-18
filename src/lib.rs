@@ -5,6 +5,7 @@
 //! config, sudo/privileged I/O, single-instance lock, i18n, then the service /
 //! engine / model / transfer / torrent subsystems and the egui UI shell.
 
+pub mod bench;
 pub mod config;
 pub mod engine;
 pub mod engine_update;
