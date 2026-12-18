@@ -64,6 +64,8 @@ pub struct LocalModel {
     pub experts: i64,
     pub expert_used: i64,
     pub context: i64,
+    /// FACTS-only model advice for this machine (GPU/MoE/KV), pre-localised.
+    pub advice: Vec<String>,
 }
 
 /// Result of a local + remote scan.
@@ -151,6 +153,9 @@ pub async fn scan(models_dir: &Path, owner: &str) -> ScanResult {
         .collect();
     files.sort();
 
+    // Warm hardware once (no-op if already cached at startup) for per-model advice.
+    let hw = crate::gguf::ensure_hardware();
+
     for path in files {
         let Some(fname) = path.file_name().map(|s| s.to_string_lossy().into_owned()) else {
             continue;
@@ -188,15 +193,18 @@ pub async fn scan(models_dir: &Path, owner: &str) -> ScanResult {
             }
         };
 
-        // GGUF pack info (best effort; empty for non-BASALTMF / unreadable packs).
-        let (arch, experts, expert_used, context) = {
+        // GGUF pack info + per-model advice (best effort).
+        let (arch, experts, expert_used, context, advice) = {
             let meta = crate::gguf::read_basalt_pack_meta(&path);
-            if meta.gguf_kv.is_empty() {
-                (String::new(), 0, 0, 0)
-            } else {
-                let s = crate::gguf::gguf_summary(&meta);
-                (s.arch, s.experts as i64, s.expert_used as i64, s.context as i64)
-            }
+            let summary = crate::gguf::gguf_summary(&meta);
+            let adv = crate::gguf::build_model_advice(l_size, &summary, &hw);
+            (
+                summary.arch.clone(),
+                summary.experts as i64,
+                summary.expert_used as i64,
+                summary.context as i64,
+                adv,
+            )
         };
 
         result.local.push(LocalModel {
@@ -214,6 +222,7 @@ pub async fn scan(models_dir: &Path, owner: &str) -> ScanResult {
             experts,
             expert_used,
             context,
+            advice,
         });
     }
 

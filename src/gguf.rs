@@ -689,17 +689,35 @@ pub fn engine_registry_entry(registry: &[Map<String, Value>], repo: &str, name: 
     best.map(|(_, e)| e).unwrap_or_default()
 }
 
-/// Hardware cache (warmed by background threads; read-only elsewhere).
-pub static HW_CACHE: std::sync::OnceLock<Hardware> = std::sync::OnceLock::new();
+/// Hardware cache (warmed by a background thread at startup; read elsewhere).
+pub static HW_CACHE: std::sync::RwLock<Option<Hardware>> = std::sync::RwLock::new(None);
 
+/// Measure the hardware (heavy: nvidia-smi) and store it in the cache.
 pub fn warm_hardware() -> Hardware {
     let hw = detect_hardware();
-    let _ = HW_CACHE.set(hw.clone());
+    if let Ok(mut c) = HW_CACHE.write() {
+        *c = Some(hw.clone());
+    }
     hw
 }
 
+/// Cached hardware (empty until warmed).
 pub fn get_hardware() -> Hardware {
-    HW_CACHE.get().cloned().unwrap_or_default()
+    HW_CACHE.read().ok().and_then(|c| c.clone()).unwrap_or_default()
+}
+
+/// Whether the hardware cache has been warmed.
+pub fn hardware_known() -> bool {
+    HW_CACHE.read().map(|c| c.is_some()).unwrap_or(false)
+}
+
+/// Return cached hardware, warming it first if not yet warmed.
+pub fn ensure_hardware() -> Hardware {
+    if hardware_known() {
+        get_hardware()
+    } else {
+        warm_hardware()
+    }
 }
 
 #[cfg(test)]

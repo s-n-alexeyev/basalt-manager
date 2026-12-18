@@ -207,6 +207,17 @@ impl eframe::App for ModelsApp {
             });
             ui.label(egui::RichText::new(self.models_dir.to_string_lossy()).small().weak());
 
+            // Hardware summary (shown once the cache is warmed).
+            if crate::gguf::hardware_known() {
+                let hw = crate::gguf::get_hardware();
+                let lines = crate::gguf::format_hw_hardware(&hw);
+                ui.collapsing(i18n::tr("Hardware"), |ui| {
+                    for line in &lines {
+                        ui.label(egui::RichText::new(line).small());
+                    }
+                });
+            }
+
             // Active downloads.
             if !self.download_order.is_empty() {
                 ui.add_space(4.0);
@@ -295,7 +306,7 @@ impl ModelsApp {
                         }
                     }
                 }
-                self.ui_model_row(ui, &m.name, Some(m.local_size), m.remote_size, m.has_update, m.download_url.clone(), m.oid.clone(), m.repo.clone(), true, note);
+                self.ui_model_row(ui, &m.name, Some(m.local_size), m.remote_size, m.has_update, m.download_url.clone(), m.oid.clone(), m.repo.clone(), true, note, &m.advice);
             }
         });
     }
@@ -307,7 +318,7 @@ impl ModelsApp {
         }
         egui::ScrollArea::vertical().show(ui, |ui| {
             for m in self.remote_only.clone() {
-                self.ui_model_row(ui, &m.name, None, m.size, false, m.download_url, m.oid, m.repo, false, String::new());
+                self.ui_model_row(ui, &m.name, None, m.size, false, m.download_url, m.oid, m.repo, false, String::new(), &[]);
             }
         });
     }
@@ -325,11 +336,12 @@ impl ModelsApp {
         }
         egui::ScrollArea::vertical().show(ui, |ui| {
             for m in self.search_results.clone() {
-                self.ui_model_row(ui, &m.name, None, m.size, false, m.download_url, m.oid, m.repo, m.official, String::new());
+                self.ui_model_row(ui, &m.name, None, m.size, false, m.download_url, m.oid, m.repo, m.official, String::new(), &[]);
             }
         });
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn ui_model_row(
         &mut self,
         ui: &mut Ui,
@@ -342,6 +354,7 @@ impl ModelsApp {
         repo: String,
         is_local: bool,
         gguf_note: String,
+        advice: &[String],
     ) {
         ui.horizontal(|ui| {
             ui.vertical(|ui| {
@@ -377,6 +390,12 @@ impl ModelsApp {
                 }
             });
         });
+        // Per-model advice (facts only) for local models.
+        if !advice.is_empty() {
+            for line in advice {
+                ui.label(egui::RichText::new(line).small().weak());
+            }
+        }
         ui.separator();
     }
 }

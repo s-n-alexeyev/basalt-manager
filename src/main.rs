@@ -54,6 +54,12 @@ fn main() {
             .status();
     }
 
+    // Warm the hardware cache in the background (nvidia-smi + meminfo) so the
+    // Models Manager has GPU/RAM info ready for per-model advice.
+    std::thread::spawn(|| {
+        basalt_manager::gguf::warm_hardware();
+    });
+
     let rt = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
