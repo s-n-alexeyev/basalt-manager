@@ -11,14 +11,19 @@ pub mod model_params;
 pub mod models;
 pub mod password;
 pub mod settings;
+pub mod torrent_search;
+pub mod torrent_share;
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
+
+use std::collections::HashMap;
 
 use tokio::runtime::Handle;
 
 use crate::config::Config;
 use crate::sudo::Sudo;
+use crate::torrent::seeder::{Seeder, SeederSpec};
 
 /// State shared between the tray loop and every dialog thread.
 pub struct Context {
@@ -30,6 +35,8 @@ pub struct Context {
     pub rt: Handle,
     /// Active engine process group in command mode (None in daemon mode).
     pub cmd_group: Mutex<Option<i32>>,
+    /// Active torrent seeders by model name.
+    pub seeders: Mutex<HashMap<String, Seeder>>,
 }
 
 pub type Shared = Arc<Context>;
@@ -40,7 +47,35 @@ pub fn new_context(cfg: Config, sudo: Sudo, rt: Handle) -> Shared {
         sudo,
         rt,
         cmd_group: Mutex::new(None),
+        seeders: Mutex::new(HashMap::new()),
     })
+}
+
+/// Start seeding a model in the background: build the `.torrent`, serve it via
+/// webseed, announce to trackers, record it in the registry, and keep the
+/// [`Seeder`] in the shared map. Mirrors the controller's `start_seeding`.
+pub fn start_seeding(shared: Shared, spec: SeederSpec) {
+    let name = spec.name.clone();
+    let rt = shared.rt.clone();
+    rt.spawn(async move {
+        match crate::torrent::seeder::start_seeder(spec).await {
+            Ok(seeder) => {
+                if let Ok(mut map) = shared.seeders.lock() {
+                    map.insert(name, seeder);
+                }
+            }
+            Err(e) => eprintln!("seeding failed: {e}"),
+        }
+    });
+}
+
+/// Stop an active seeder (by name), if running.
+pub fn stop_seeding(shared: &Shared, name: &str) {
+    if let Ok(mut map) = shared.seeders.lock() {
+        if let Some(mut seeder) = map.remove(name) {
+            seeder.stop();
+        }
+    }
 }
 
 impl Context {
@@ -104,6 +139,19 @@ pub fn open_model_params(shared: Shared, model_path: PathBuf) {
 
 pub fn open_engine_config(shared: Shared) {
     spawn_window("Engine config", [760.0, 560.0], shared, engine_config::engine_config_factory);
+}
+
+pub fn open_torrent_search(shared: Shared, prefill: Option<String>) {
+    spawn_window(
+        "Torrent Search",
+        [900.0, 540.0],
+        shared,
+        move |s| torrent_search::torrent_search_factory(s, prefill),
+    );
+}
+
+pub fn open_torrent_share(shared: Shared) {
+    spawn_window("Torrent distribution", [780.0, 460.0], shared, torrent_share::torrent_share_factory);
 }
 
 pub fn open_password_prompt(shared: Shared, result_tx: std::sync::mpsc::Sender<bool>) {

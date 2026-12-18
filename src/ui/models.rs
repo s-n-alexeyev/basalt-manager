@@ -157,6 +157,41 @@ impl ModelsApp {
         self.refresh_scan();
     }
 
+    /// Start seeding a local model via torrent (webseed + trackers).
+    fn share_model(&mut self, name: &str) {
+        let path = self.models_dir.join(name);
+        if !path.is_file() {
+            self.status = i18n::tr("Model file not found.");
+            return;
+        }
+        let already = self
+            .shared
+            .seeders
+            .lock()
+            .map(|m| m.contains_key(name))
+            .unwrap_or(false);
+        if already {
+            self.status = i18n::tr("Already seeding this model.");
+            return;
+        }
+        let cfg = self.shared.config();
+        let trackers = crate::torrent::torrent_trackers(&cfg);
+        let webseed_port = cfg.webseed_port;
+        let rel = path
+            .file_name()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_else(|| name.to_string());
+        let spec = crate::torrent::seeder::SeederSpec {
+            name: name.to_string(),
+            entries: vec![(rel, path)],
+            trackers,
+            webseed_port,
+            comment: String::new(),
+        };
+        super::start_seeding(self.shared.clone(), spec);
+        self.status = i18n::tr_f("Seeding {name}…", &[("name", name)]);
+    }
+
     fn poll_results(&mut self) {
         if let Some(rx) = &self.scan_rx {
             if let Ok(result) = rx.try_recv() {
@@ -382,6 +417,9 @@ impl ModelsApp {
                     if ui.button(i18n::tr("Register")).clicked() {
                         let path = self.models_dir.join(name);
                         super::open_model_params(self.shared.clone(), path);
+                    }
+                    if ui.button(i18n::tr("Share")).clicked() {
+                        self.share_model(name);
                     }
                 }
                 let already = self.downloads.contains_key(name);

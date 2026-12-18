@@ -142,6 +142,8 @@ fn run_tray(
                 "monitor" => open_monitor(&shared),
                 "log" => ui::open_logs(shared.clone()),
                 "models" => ui::open_models_manager(shared.clone()),
+                "share" => ui::open_torrent_share(shared.clone()),
+                "torrent_search" => ui::open_torrent_search(shared.clone(), None),
                 "update" => ui::open_engine_version(shared.clone()),
                 "settings" => ui::open_settings(shared.clone()),
                 "about" => ui::open_about(shared.clone()),
@@ -227,6 +229,10 @@ fn build_menu(active: bool) -> Menu {
     let _ = menu.append(&monitor);
     let models = MenuItemBuilder::new().id(MenuId::new("models")).text(i18n::tr("Models Manager")).build();
     let _ = menu.append(&models);
+    let share = MenuItemBuilder::new().id(MenuId::new("share")).text(i18n::tr("Torrent distribution…")).build();
+    let _ = menu.append(&share);
+    let tsearch = MenuItemBuilder::new().id(MenuId::new("torrent_search")).text(i18n::tr("Torrent Search")).build();
+    let _ = menu.append(&tsearch);
     let update = MenuItemBuilder::new().id(MenuId::new("update")).text(i18n::tr("Engine Version")).build();
     let _ = menu.append(&update);
     let settings = MenuItemBuilder::new().id(MenuId::new("settings")).text(i18n::tr("Settings")).build();
