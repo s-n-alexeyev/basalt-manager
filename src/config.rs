@@ -1,0 +1,235 @@
+//! Application configuration: typed known fields plus a catch-all map that
+//! preserves every other key, mirroring the Python `defaults.update(data)`
+//! shallow-merge semantics. The Rust port and a Python copy share the same
+//! `~/.config/basalt-manager/config.json`, so unknown keys must round-trip.
+
+use std::collections::HashMap;
+use std::path::Path;
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
+
+use crate::paths;
+
+/// Launch mode for the engine: a systemd unit (`daemon`) or a local command.
+pub const LAUNCH_MODE_DAEMON: &str = "daemon";
+pub const LAUNCH_MODE_COMMAND: &str = "command";
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Config {
+    // --- engine / service ---
+    pub service: String,
+    pub launch_mode: String,
+    pub launch_command: String,
+    pub models_dir: String,
+    pub basalt_config: String,
+    pub engine_dir: String,
+    pub setup_done: bool,
+
+    // --- Hugging Face / monitor ---
+    pub hf_owner: String,
+    pub hf_search_filter: String,
+    pub monitor_url: String,
+
+    // --- behaviour ---
+    pub autostart_on_launch: bool,
+    pub show_menu_icons: bool,
+    pub click_left: String,
+    pub click_middle: String,
+    pub update_check_interval_h: i64,
+    pub keep_prev_versions: i64,
+    pub poll_ms: u64,
+    pub log_lines: i64,
+    pub autostart_model: String,
+
+    // --- i18n ---
+    pub lang: String,
+    pub locales_dir: String,
+
+    // --- icons ---
+    pub icon_theme: String,
+    pub icon_animation: bool,
+
+    // --- window geometry ---
+    pub window_sizes: HashMap<String, [u32; 2]>,
+    pub split_sizes: HashMap<String, Vec<u32>>,
+
+    // --- seeding / torrent ---
+    pub seeding_port: u16,
+    pub webseed_port: u16,
+    pub external_port: u16,
+    pub dht_enabled: bool,
+    pub torrent_sources: Vec<String>,
+    pub torrent_trackers: Vec<String>,
+    pub engine_tuning: Map<String, Value>,
+
+    // --- sudo password cache ---
+    pub sudo_pass_salt: String,
+    pub sudo_pass_hash: String,
+
+    /// Any keys not covered by the typed fields above. Preserved verbatim so a
+    /// Python copy's settings survive a round-trip through the Rust binary.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            service: paths::DEFAULT_SERVICE.to_string(),
+            launch_mode: LAUNCH_MODE_COMMAND.to_string(),
+            launch_command: String::new(),
+            models_dir: String::new(),
+            basalt_config: String::new(),
+            engine_dir: String::new(),
+            setup_done: false,
+            hf_owner: paths::DEFAULT_HF_OWNER.to_string(),
+            hf_search_filter: paths::DEFAULT_HF_SEARCH_FILTER.to_string(),
+            monitor_url: paths::DEFAULT_MONITOR_URL.to_string(),
+            autostart_on_launch: true,
+            show_menu_icons: true,
+            click_left: "monitor".to_string(),
+            click_middle: "log".to_string(),
+            update_check_interval_h: 24,
+            keep_prev_versions: 0,
+            poll_ms: 5000,
+            log_lines: 150,
+            autostart_model: String::new(),
+            lang: "auto".to_string(),
+            locales_dir: String::new(),
+            icon_theme: "color".to_string(),
+            icon_animation: true,
+            window_sizes: default_window_sizes(),
+            split_sizes: HashMap::new(),
+            seeding_port: 6881,
+            webseed_port: 8081,
+            external_port: 0,
+            dht_enabled: true,
+            torrent_sources: paths::TORRENT_SOURCES.iter().map(|s| s.to_string()).collect(),
+            torrent_trackers: Vec::new(),
+            engine_tuning: Map::new(),
+            sudo_pass_salt: String::new(),
+            sudo_pass_hash: String::new(),
+            extra: Map::new(),
+        }
+    }
+}
+
+fn default_window_sizes() -> HashMap<String, [u32; 2]> {
+    paths::default_window_sizes()
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), [v.0, v.1]))
+        .collect()
+}
+
+impl Config {
+    /// Move `~/.config/basalt-manage` to `~/.config/basalt-manager` once, then
+    /// load `config.json` merged over the defaults. Never fails: a corrupt or
+    /// missing file simply yields defaults.
+    pub fn load() -> Self {
+        migrate_legacy_config();
+        let path = paths::config_path();
+        let first_launch = !path.exists();
+        let mut cfg = Self::default();
+        if first_launch {
+            cfg.icon_theme = detect_system_icon_theme();
+        }
+        if let Ok(text) = std::fs::read_to_string(&path) {
+            if let Ok(Value::Object(obj)) = serde_json::from_str::<Value>(&text) {
+                match serde_json::from_value::<Config>(Value::Object(obj.clone())) {
+                    Ok(loaded) => cfg = loaded,
+                    Err(_) => {
+                        // Unparseable file: keep defaults but preserve raw keys.
+                        cfg.extra = obj;
+                    }
+                }
+            }
+        }
+        if cfg.launch_mode != LAUNCH_MODE_DAEMON && cfg.launch_mode != LAUNCH_MODE_COMMAND {
+            cfg.launch_mode = LAUNCH_MODE_COMMAND.to_string();
+        }
+        cfg
+    }
+
+    /// Write `config.json` (pretty, UTF-8, non-ASCII preserved), creating the
+    /// directory if needed.
+    pub fn save(&self) -> std::io::Result<()> {
+        let path = paths::config_path();
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        // serde_json emits raw UTF-8 (no \uXXXX escaping), matching Python's
+        // ensure_ascii=False; pretty printer uses 2-space indent.
+        let text = serde_json::to_string_pretty(self)?;
+        std::fs::write(path, text)
+    }
+
+    /// True when a sudo password hash is stored.
+    pub fn sudo_password_stored(&self) -> bool {
+        !self.sudo_pass_hash.is_empty() && !self.sudo_pass_salt.is_empty()
+    }
+
+    pub fn launch_mode_is_daemon(&self) -> bool {
+        self.launch_mode == LAUNCH_MODE_DAEMON
+    }
+}
+
+/// `basalt-manage` -> `basalt-manager`: move the old settings directory once.
+fn migrate_legacy_config() {
+    let new_path = paths::config_path();
+    let legacy = paths::legacy_config_dir();
+    let legacy_file = legacy.join("config.json");
+    if new_path.exists() || !legacy_file.is_file() {
+        return;
+    }
+    let new_dir = paths::config_dir();
+    let result = (|| -> std::io::Result<()> {
+        if !new_dir.exists() {
+            if let Some(parent) = new_dir.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            std::fs::rename(&legacy, &new_dir)?;
+        } else {
+            std::fs::create_dir_all(&new_dir)?;
+            std::fs::copy(&legacy_file, &new_path)?;
+        }
+        Ok(())
+    })();
+    let _ = result;
+}
+
+/// Best-effort light/dark detection for the first-launch icon theme.
+fn detect_system_icon_theme() -> String {
+    // KDE: ~/.config/kdeglobals
+    let kdeglobals = paths::home_dir().join(".config").join("kdeglobals");
+    if let Ok(text) = std::fs::read_to_string(&kdeglobals) {
+        let lower = text.to_lowercase();
+        for line in lower.lines() {
+            if line.starts_with("colorscheme=") || line.starts_with("lookandfeelpackage=") {
+                if line.contains("light") || (line.contains("breeze") && !line.contains("dark")) {
+                    return "light".to_string();
+                }
+                if line.contains("dark") || line.contains("obsidian") || line.contains("nord") {
+                    return "dark".to_string();
+                }
+            }
+        }
+    }
+    // GTK theme env var
+    let gtk_theme = std::env::var("GTK_THEME").unwrap_or_default().to_lowercase();
+    if gtk_theme.contains("dark") {
+        return "dark".to_string();
+    }
+    if gtk_theme.contains("light") {
+        return "light".to_string();
+    }
+    "dark".to_string()
+}
+
+/// Convenience: does the given path point inside the config dir? (unused helper
+/// kept for parity with Python geometry helpers.)
+#[allow(dead_code)]
+pub fn under_config_dir(p: &Path) -> bool {
+    p.starts_with(paths::config_dir())
+}

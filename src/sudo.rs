@@ -1,0 +1,247 @@
+//! Privileged command execution and the sudo password cache.
+//!
+//! The Python original funnels every privileged operation through a single
+//! `sudo_fn(args, body)` callable that runs `sudo -S <args>` with the cached
+//! password on stdin. This module reproduces that: a [`Sudo`] holder plus the
+//! password hashing / verification helpers, and privileged text-file I/O with
+//! mandatory backup-before-overwrite.
+
+use std::io::Write;
+use std::path::Path;
+use std::process::{Command, Stdio};
+use std::sync::Mutex;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use chrono::{Local, TimeZone};
+use sha2::{Digest, Sha256};
+
+/// Result of a captured subprocess run.
+#[derive(Debug, Clone)]
+pub struct CmdResult {
+    pub code: i32,
+    pub stdout: String,
+    pub stderr: String,
+}
+
+impl CmdResult {
+    pub fn success(&self) -> bool {
+        self.code == 0
+    }
+}
+
+/// sha256(salt + password) hex digest — the stored sudo password hash.
+pub fn sudo_password_hash(password: &str, salt: &str) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(salt.as_bytes());
+    hasher.update(password.as_bytes());
+    hex::encode(hasher.finalize())
+}
+
+/// 16 random bytes, hex-encoded — the sudo password salt.
+pub fn make_sudo_password_salt() -> String {
+    use rand::Rng;
+    let mut bytes = [0u8; 16];
+    rand::thread_rng().fill(&mut bytes[..]);
+    hex::encode(bytes)
+}
+
+/// Verify a password by running `sudo -S true` (exit 0 == correct).
+pub fn verify_password(password: &str) -> bool {
+    let res = run_sudo_raw(&["true"], Some(&format!("{password}\n")));
+    res.success()
+}
+
+fn run_sudo_raw(args: &[&str], stdin_body: Option<&str>) -> CmdResult {
+    let mut cmd = Command::new("sudo");
+    cmd.arg("-S").args(args);
+    capture(cmd, stdin_body)
+}
+
+/// Run `program args…`, optionally feeding `stdin_body`, capturing output.
+fn capture(mut cmd: Command, stdin_body: Option<&str>) -> CmdResult {
+    cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
+    if stdin_body.is_some() {
+        cmd.stdin(Stdio::piped());
+    } else {
+        cmd.stdin(Stdio::null());
+    }
+    let mut child = match cmd.spawn() {
+        Ok(c) => c,
+        Err(e) => {
+            return CmdResult {
+                code: 127,
+                stdout: String::new(),
+                stderr: e.to_string(),
+            }
+        }
+    };
+    if let Some(body) = stdin_body {
+        if let Some(mut stdin) = child.stdin.take() {
+            let _ = stdin.write_all(body.as_bytes());
+            // stdin dropped here -> EOF for the child.
+        }
+    }
+    match child.wait_with_output() {
+        Ok(out) => CmdResult {
+            code: out.status.code().unwrap_or(-1),
+            stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
+            stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
+        },
+        Err(e) => CmdResult {
+            code: -1,
+            stdout: String::new(),
+            stderr: e.to_string(),
+        },
+    }
+}
+
+/// Holds the cached sudo password and runs privileged / plain commands.
+pub struct Sudo {
+    password: Mutex<String>,
+}
+
+impl Sudo {
+    pub fn new(password: &str) -> Self {
+        Self {
+            password: Mutex::new(password.to_string()),
+        }
+    }
+
+    pub fn set_password(&self, password: &str) {
+        if let Ok(mut p) = self.password.lock() {
+            *p = password.to_string();
+        }
+    }
+
+    pub fn password(&self) -> String {
+        self.password.lock().map(|p| p.clone()).unwrap_or_default()
+    }
+
+    /// Run `sudo -S args…` with the cached password (plus optional body) on
+    /// stdin. Mirrors Python `_run_sudo`.
+    pub fn run_sudo(&self, args: &[String], body: Option<&str>) -> CmdResult {
+        let pw = self.password();
+        let mut stdin = format!("{pw}\n");
+        if let Some(b) = body {
+            stdin.push_str(b);
+        }
+        let arg_refs: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
+        run_sudo_raw(&arg_refs, Some(&stdin))
+    }
+
+    /// Run a command without sudo.
+    pub fn run_plain(&self, args: &[String]) -> CmdResult {
+        if args.is_empty() {
+            return CmdResult {
+                code: 1,
+                stdout: String::new(),
+                stderr: "empty command".into(),
+            };
+        }
+        let mut cmd = Command::new(&args[0]);
+        cmd.args(&args[1..]);
+        capture(cmd, None)
+    }
+
+    /// Read a possibly root-owned file. Returns (text, error).
+    pub fn read_text_file(&self, path: &Path) -> (String, String) {
+        match std::fs::read_to_string(path) {
+            Ok(t) => (t, String::new()),
+            Err(_) => {
+                let p = path.to_string_lossy().to_string();
+                let res = self.run_sudo(&["cat".to_string(), p], None);
+                if res.success() {
+                    (res.stdout, String::new())
+                } else {
+                    let err = if res.stderr.trim().is_empty() {
+                        format!("exit {}", res.code)
+                    } else {
+                        res.stderr.trim().to_string()
+                    };
+                    (String::new(), err)
+                }
+            }
+        }
+    }
+
+    /// Write a possibly root-owned file, backing it up first. Returns "" on
+    /// success, error text otherwise. Mirrors `write_text_file_privileged`.
+    pub fn write_text_file(&self, path: &Path, text: &str) -> String {
+        let backup_err = self.backup_text_file(path);
+        if !backup_err.is_empty() {
+            return backup_err;
+        }
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        match std::fs::write(path, text) {
+            Ok(()) => String::new(),
+            Err(_) => {
+                let p = path.to_string_lossy().to_string();
+                let res = self.run_sudo(&["tee".to_string(), p], Some(text));
+                if res.success() {
+                    String::new()
+                } else if res.stderr.trim().is_empty() {
+                    format!("exit {}", res.code)
+                } else {
+                    res.stderr.trim().to_string()
+                }
+            }
+        }
+    }
+
+    /// Backup `<name>.bak-YYYYmmdd-HHMMSS` before overwrite. Returns "" on
+    /// success / when there is nothing to back up, error text otherwise.
+    pub fn backup_text_file(&self, path: &Path) -> String {
+        if !path.is_file() {
+            return String::new();
+        }
+        let stamp = timestamp_compact();
+        let mut bak = path.with_file_name(format!(
+            "{}.bak-{}",
+            path.file_name().unwrap_or_default().to_string_lossy(),
+            stamp
+        ));
+        let mut n = 1u32;
+        while bak.exists() {
+            bak = path.with_file_name(format!(
+                "{}.bak-{}-{}",
+                path.file_name().unwrap_or_default().to_string_lossy(),
+                stamp,
+                n
+            ));
+            n += 1;
+        }
+        match std::fs::copy(path, &bak) {
+            Ok(_) => String::new(),
+            Err(_) => {
+                let src = path.to_string_lossy().to_string();
+                let dst = bak.to_string_lossy().to_string();
+                let res = self.run_sudo(&["cp".to_string(), "-p".to_string(), "--".to_string(), src, dst], None);
+                if res.success() {
+                    String::new()
+                } else {
+                    let detail = if res.stderr.trim().is_empty() {
+                        format!("cp exit {}", res.code)
+                    } else {
+                        res.stderr.trim().to_string()
+                    };
+                    format!("backup failed: {detail}")
+                }
+            }
+        }
+    }
+}
+
+/// `%Y%m%d-%H%M%S` in local time.
+fn timestamp_compact() -> String {
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    let dt = Local.timestamp_opt(now, 0).single();
+    match dt {
+        Some(dt) => dt.format("%Y%m%d-%H%M%S").to_string(),
+        None => "00000000-000000".to_string(),
+    }
+}

@@ -1,0 +1,49 @@
+[package]
+name = "basalt-manager"
+version = "1.4.0"
+edition = "2024"
+description = "Rust port of basalt-manager: tray app for the basalt inference engine"
+license = "GPL-3.0-or-later"
+
+[lib]
+name = "basalt_manager"
+path = "src/lib.rs"
+
+[[bin]]
+name = "basalt-manager"
+path = "src/main.rs"
+
+[dependencies]
+# UI
+eframe = "0.38"
+egui = "0.38"
+tray-icon = { version = "0.28", default-features = false, features = ["ksni"] }
+
+# serialization / config
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+# async runtime + http (HF API, resumable downloads, engine updates)
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "fs", "io-util", "time", "process"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls", "gzip", "charset", "http2"] }
+futures = "0.3"
+
+# crypto / hashing
+sha2 = "0.10"
+hex = "0.4"
+base64 = "0.22"
+
+# errors / misc
+anyhow = "1"
+thiserror = "2"
+dirs = "6"
+open = "5"
+regex = "1"
+chrono = "0.4"
+url = "2"
+libc = "0.2"
+rand = "0.8"
+
+[profile.release]
+opt-level = 2
+lto = "thin"

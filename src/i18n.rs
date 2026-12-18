@@ -1,0 +1,452 @@
+//! Translation layer: loads the bundled locale catalogs (plus optional override
+//! directories), selects the active language, and exposes `tr` / `tr_n` with
+//! `{placeholder}` substitution and CLDR-style plural rules. Mirrors the Python
+//! `_LANGS` / `_CURRENT` globals and `tr()` / `tr_n()`.
+
+use std::collections::HashMap;
+use std::sync::{OnceLock, RwLock};
+
+use serde::Deserialize;
+
+use crate::config::Config;
+use crate::paths;
+
+/// A catalog value: either a plain string or a map of grammatical-number forms.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(untagged)]
+pub enum TrValue {
+    Str(String),
+    Plural(HashMap<String, String>),
+}
+
+#[derive(Debug, Clone)]
+pub struct LangMeta {
+    pub code: String,
+    pub name: String,
+    pub strings: HashMap<String, TrValue>,
+}
+
+#[derive(Debug, Default)]
+struct I18nState {
+    langs: HashMap<String, LangMeta>,
+    current: HashMap<String, TrValue>,
+    current_code: String,
+}
+
+static STATE: OnceLock<RwLock<I18nState>> = OnceLock::new();
+
+fn state() -> &'static RwLock<I18nState> {
+    STATE.get_or_init(|| RwLock::new(I18nState::default()))
+}
+
+/// Built-in catalogs embedded in the binary, keyed by file stem.
+const BUILTIN_LOCALES: &[(&str, &str)] = &[
+    ("arabic", include_str!("../locales/Arabic.json")),
+    ("belarusian", include_str!("../locales/Belarusian.json")),
+    ("chinese", include_str!("../locales/Chinese.json")),
+    ("french", include_str!("../locales/French.json")),
+    ("german", include_str!("../locales/German.json")),
+    ("italian", include_str!("../locales/Italian.json")),
+    ("japanese", include_str!("../locales/Japanese.json")),
+    ("kazakh", include_str!("../locales/Kazakh.json")),
+    ("korean", include_str!("../locales/Korean.json")),
+    ("polish", include_str!("../locales/Polish.json")),
+    ("portuguese", include_str!("../locales/Portuguese.json")),
+    ("russian", include_str!("../locales/Russian.json")),
+    ("spanish", include_str!("../locales/Spanish.json")),
+    ("turkish", include_str!("../locales/Turkish.json")),
+    ("ukrainian", include_str!("../locales/Ukrainian.json")),
+];
+
+#[derive(Debug, Deserialize)]
+struct CatalogFile {
+    #[serde(default)]
+    code: String,
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    strings: HashMap<String, TrValue>,
+}
+
+fn parse_catalog(json: &str, stem: &str) -> Option<LangMeta> {
+    let data: CatalogFile = serde_json::from_str(json).ok()?;
+    let code = if data.code.trim().is_empty() {
+        stem.to_string()
+    } else {
+        data.code.trim().to_lowercase()
+    };
+    if code.is_empty() {
+        return None;
+    }
+    Some(LangMeta {
+        code: code.clone(),
+        name: if data.name.trim().is_empty() {
+            code.clone()
+        } else {
+            data.name
+        },
+        strings: data.strings,
+    })
+}
+
+fn merge_into(langs: &mut HashMap<String, LangMeta>, meta: LangMeta) {
+    let entry = langs.entry(meta.code.clone()).or_insert_with(|| LangMeta {
+        code: meta.code.clone(),
+        name: meta.name.clone(),
+        strings: HashMap::new(),
+    });
+    if meta.name != entry.code {
+        entry.name = meta.name;
+    }
+    for (k, v) in meta.strings {
+        entry.strings.insert(k, v);
+    }
+}
+
+/// (Re)load catalogs: embedded base, then `cfg.locales_dir`, then
+/// `$BASALT_LOCALES`. Returns the number of languages excluding English.
+pub fn load_languages(cfg: Option<&Config>) -> usize {
+    let mut langs: HashMap<String, LangMeta> = HashMap::new();
+    for (_stem, json) in BUILTIN_LOCALES {
+        if let Some(meta) = parse_catalog(json, _stem) {
+            merge_into(&mut langs, meta);
+        }
+    }
+    // Override directories (later wins per key).
+    let mut dirs: Vec<std::path::PathBuf> = Vec::new();
+    if let Some(cfg) = cfg {
+        let raw = cfg.locales_dir.trim();
+        if !raw.is_empty() {
+            dirs.push(expand_dir(raw));
+        }
+    }
+    let env_dir = std::env::var("BASALT_LOCALES").unwrap_or_default();
+    if !env_dir.trim().is_empty() {
+        dirs.push(expand_dir(env_dir.trim()));
+    }
+    for dir in dirs {
+        if !dir.is_dir() {
+            continue;
+        }
+        let mut entries: Vec<_> = std::fs::read_dir(&dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|e| {
+                e.path()
+                    .extension()
+                    .map(|x| x == "json")
+                    .unwrap_or(false)
+            })
+            .collect();
+        entries.sort_by_key(|e| e.file_name());
+        for entry in entries {
+            let path = entry.path();
+            let stem = path
+                .file_stem()
+                .map(|s| s.to_string_lossy().to_lowercase())
+                .unwrap_or_default();
+            if let Ok(json) = std::fs::read_to_string(&path) {
+                if let Some(meta) = parse_catalog(&json, &stem) {
+                    merge_into(&mut langs, meta);
+                }
+            }
+        }
+    }
+    // English is always present (identity: empty strings -> keys returned as-is).
+    langs
+        .entry(paths::BASE_LANG.to_string())
+        .or_insert_with(|| LangMeta {
+            code: paths::BASE_LANG.to_string(),
+            name: "English".to_string(),
+            strings: HashMap::new(),
+        });
+
+    let count = langs.len().saturating_sub(1);
+    if let Ok(mut st) = state().write() {
+        st.langs = langs;
+    }
+    count
+}
+
+fn expand_dir(raw: &str) -> std::path::PathBuf {
+    let expanded = if raw.starts_with('~') {
+        if let Some(home) = dirs::home_dir() {
+            home.join(raw.trim_start_matches('~').trim_start_matches('/'))
+        } else {
+            std::path::PathBuf::from(raw)
+        }
+    } else {
+        std::path::PathBuf::from(raw)
+    };
+    expanded
+}
+
+/// System language code from `LANG`/`LC_ALL`, lowercased to the language part.
+pub fn detect_system_lang() -> String {
+    let locale = std::env::var("LANG")
+        .or_else(|_| std::env::var("LC_ALL"))
+        .unwrap_or_default();
+    let code = locale
+        .split(['_', '.', ' '])
+        .next()
+        .unwrap_or("")
+        .to_lowercase();
+    code
+}
+
+pub fn resolve_lang(lang_pref: &str) -> String {
+    let pref = if lang_pref == "auto" {
+        detect_system_lang()
+    } else {
+        lang_pref.trim().to_lowercase()
+    };
+    let st = state().read().ok();
+    let known = st
+        .map(|s| s.langs.contains_key(&pref))
+        .unwrap_or(false);
+    if known {
+        pref
+    } else {
+        paths::BASE_LANG.to_string()
+    }
+}
+
+/// Set the active language; returns the resolved code.
+pub fn set_language(lang_pref: &str, cfg: Option<&Config>) -> String {
+    load_languages(cfg);
+    let code = resolve_lang(lang_pref);
+    if let Ok(mut st) = state().write() {
+        st.current = st
+            .langs
+            .get(&code)
+            .map(|m| m.strings.clone())
+            .unwrap_or_default();
+        st.current_code = code.clone();
+    }
+    code
+}
+
+pub fn current_lang() -> String {
+    state()
+        .read()
+        .map(|s| s.current_code.clone())
+        .unwrap_or_else(|_| paths::BASE_LANG.to_string())
+}
+
+pub fn current_code() -> String {
+    current_lang()
+}
+
+/// English-keyed map of a language (presence checks / heritage).
+pub fn tr_dict(lang_pref: &str) -> HashMap<String, TrValue> {
+    let code = resolve_lang(lang_pref);
+    state()
+        .read()
+        .ok()
+        .and_then(|s| s.langs.get(&code).map(|m| m.strings.clone()))
+        .unwrap_or_default()
+}
+
+/// (code, native name) sorted by name case-insensitively; English always present.
+pub fn available_languages() -> Vec<(String, String)> {
+    let st = match state().read() {
+        Ok(s) => s,
+        Err(_) => return Vec::new(),
+    };
+    let mut items: Vec<(String, String)> = st
+        .langs
+        .iter()
+        .map(|(code, m)| (code.clone(), if m.name.is_empty() { code.clone() } else { m.name.clone() }))
+        .collect();
+    items.sort_by(|a, b| a.1.to_lowercase().cmp(&b.1.to_lowercase()));
+    items
+}
+
+fn lookup(text: &str) -> Option<TrValue> {
+    state().read().ok()?.current.get(text).cloned()
+}
+
+/// Translate by English literal. Without arguments the raw translation (with
+/// `{...}` placeholders intact) is returned; with arguments, placeholders are
+/// substituted. Mirrors Python `tr(text, **fmt)`.
+pub fn tr(text: &str) -> String {
+    match lookup(text) {
+        Some(TrValue::Str(s)) => s,
+        Some(TrValue::Plural(forms)) => forms.get("other").cloned().unwrap_or_else(|| text.to_string()),
+        None => text.to_string(),
+    }
+}
+
+/// Translate with `{name}` substitutions.
+pub fn tr_f(text: &str, args: &[(&str, &str)]) -> String {
+    let base = tr(text);
+    apply_format(&base, args)
+}
+
+/// Plural-aware translation. The catalog value may be a dict of number forms
+/// (one/few/many/two/zero/other) picked by the active language's rule, or a
+/// plain string. `count` is always available to `{count}` substitution.
+pub fn tr_n(text: &str, count: i64, args: &[(&str, &str)]) -> String {
+    let raw = lookup(text);
+    let form = match raw {
+        Some(TrValue::Plural(forms)) => {
+            let cat = plural_category(count);
+            forms
+                .get(cat)
+                .or_else(|| forms.get("other"))
+                .cloned()
+                .unwrap_or_else(|| text.to_string())
+        }
+        Some(TrValue::Str(s)) => s,
+        None => text.to_string(),
+    };
+    let mut full: Vec<(&str, String)> = args.iter().map(|(k, v)| (*k, v.to_string())).collect();
+    if !args.iter().any(|(k, _)| *k == "count") {
+        full.push(("count", count.to_string()));
+    }
+    let refs: Vec<(&str, &str)> = full.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    apply_format(&form, &refs)
+}
+
+fn plural_category(n: i64) -> &'static str {
+    let code = current_code();
+    match code.as_str() {
+        "ru" | "uk" | "be" | "pl" => plural_slavic(n),
+        "ar" => plural_arabic(n),
+        _ => plural_simple(n),
+    }
+}
+
+fn plural_simple(n: i64) -> &'static str {
+    if n == 1 {
+        "one"
+    } else {
+        "other"
+    }
+}
+
+fn plural_slavic(n: i64) -> &'static str {
+    if n % 10 == 1 && n % 100 != 11 {
+        "one"
+    } else if (2..=4).contains(&(n % 10)) && !(12..=14).contains(&(n % 100)) {
+        "few"
+    } else {
+        "many"
+    }
+}
+
+fn plural_arabic(n: i64) -> &'static str {
+    if n == 0 {
+        "zero"
+    } else if n == 1 {
+        "one"
+    } else if n == 2 {
+        "two"
+    } else if (3..=10).contains(&n) {
+        "few"
+    } else if (11..=99).contains(&n) {
+        "many"
+    } else {
+        "other"
+    }
+}
+
+/// Substitute `{key}` placeholders (and `{{`/`}}` escapes) in `template`.
+fn apply_format(template: &str, args: &[(&str, &str)]) -> String {
+    if args.is_empty() {
+        return unescape_braces(template);
+    }
+    let mut out = String::with_capacity(template.len());
+    let bytes = template.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        let c = bytes[i] as char;
+        if c == '{' {
+            if i + 1 < bytes.len() && bytes[i + 1] == b'{' {
+                out.push('{');
+                i += 2;
+                continue;
+            }
+            if let Some(rel) = template[i..].find('}') {
+                let key = &template[i + 1..i + rel];
+                // Allow a trailing format spec after ':' by stripping it.
+                let key_name = key.split(':').next().unwrap_or(key).trim();
+                if let Some((_, v)) = args.iter().find(|(k, _)| *k == key_name) {
+                    out.push_str(v);
+                    i += rel + 1;
+                    continue;
+                }
+            }
+            out.push('{');
+            i += 1;
+        } else if c == '}' {
+            if i + 1 < bytes.len() && bytes[i + 1] == b'}' {
+                out.push('}');
+                i += 2;
+                continue;
+            }
+            out.push('}');
+            i += 1;
+        } else {
+            out.push(c);
+            i += c.len_utf8();
+        }
+    }
+    out
+}
+
+fn unescape_braces(template: &str) -> String {
+    if template.contains("{{") || template.contains("}}") {
+        template.replace("{{", "{").replace("}}", "}")
+    } else {
+        template.to_string()
+    }
+}
+
+/// Human-readable byte size using translated units.
+pub fn format_bytes(num: Option<i64>) -> String {
+    let num = match num {
+        None => return "—".to_string(),
+        Some(n) if n < 0 => return "—".to_string(),
+        Some(n) => n,
+    };
+    let units = [tr("B"), tr("KB"), tr("MB"), tr("GB"), tr("TB")];
+    let mut val = num as f64;
+    for (idx, u) in units.iter().enumerate() {
+        if val < 1024.0 || idx == units.len() - 1 {
+            if idx > 0 {
+                return format!("{val:.2} {u}");
+            }
+            return format!("{} {u}", val as i64);
+        }
+        val /= 1024.0;
+    }
+    format!("{num} {}", tr("B"))
+}
+
+/// Wrap tooltip text at word boundaries so long tips stay readable.
+pub fn wrap_tip(text: &str, width: usize) -> String {
+    let mut lines: Vec<String> = Vec::new();
+    for para in text.split('\n') {
+        if para.chars().count() <= width {
+            lines.push(para.to_string());
+            continue;
+        }
+        let mut line = String::new();
+        for word in para.split(' ') {
+            let cur = line.chars().count();
+            if !line.is_empty() && cur + 1 + word.chars().count() > width {
+                lines.push(std::mem::take(&mut line));
+                line.push_str(word);
+            } else if line.is_empty() {
+                line.push_str(word);
+            } else {
+                line.push(' ');
+                line.push_str(word);
+            }
+        }
+        lines.push(line);
+    }
+    lines.join("\n")
+}
