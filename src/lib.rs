@@ -12,6 +12,7 @@ pub mod gguf;
 pub mod i18n;
 pub mod icon;
 pub mod lock;
+pub mod model_config;
 pub mod models;
 pub mod paths;
 pub mod service;

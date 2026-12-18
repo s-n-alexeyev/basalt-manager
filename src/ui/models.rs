@@ -157,6 +157,48 @@ impl ModelsApp {
         self.refresh_scan();
     }
 
+    /// Register a local model in the engine config (hardware-suggested defaults).
+    fn register_model(&mut self, name: &str) {
+        let path = self.models_dir.join(name);
+        if !path.is_file() {
+            self.status = i18n::tr("Model file not found.");
+            return;
+        }
+        let cfg = self.shared.config();
+        let service = if cfg.service.trim().is_empty() {
+            crate::paths::DEFAULT_SERVICE.to_string()
+        } else {
+            cfg.service.trim().to_string()
+        };
+        // Hardware-suggested entry defaults for this pack's architecture.
+        let meta = crate::gguf::read_basalt_pack_meta(&path);
+        let summary = crate::gguf::gguf_summary(&meta);
+        let hw = crate::gguf::get_hardware();
+        let pack_size = std::fs::metadata(&path).map(|m| m.len() as i64).unwrap_or(0);
+        let defaults = crate::gguf::suggest_model_entry(&summary.arch, &summary, &hw, pack_size);
+        match crate::model_config::register_model_in_config(
+            &path,
+            &self.models_dir,
+            &service,
+            &cfg,
+            "",
+            &self.shared.sudo,
+            Some(&defaults),
+        ) {
+            Ok((cfg_path, alias)) => {
+                self.status = i18n::tr_f("Registered {name} as {alias} in {cfg}", &[
+                    ("name", name),
+                    ("alias", &alias),
+                    ("cfg", &cfg_path),
+                ]);
+            }
+            Err(e) => {
+                self.status = i18n::tr_f("Register failed: {err}", &[("err", &e)]);
+            }
+        }
+        self.refresh_scan();
+    }
+
     fn poll_results(&mut self) {
         if let Some(rx) = &self.scan_rx {
             if let Ok(result) = rx.try_recv() {
@@ -375,6 +417,9 @@ impl ModelsApp {
                 if is_local {
                     if ui.button(i18n::tr("Delete")).clicked() {
                         self.delete_local(name);
+                    }
+                    if ui.button(i18n::tr("Register")).clicked() {
+                        self.register_model(name);
                     }
                 }
                 let already = self.downloads.contains_key(name);

@@ -127,6 +127,17 @@ pub fn resolve_basalt_config(cfg: &Config, sudo: &Sudo) -> (serde_json::Map<Stri
     (read_basalt_config_file(path.as_deref()), path)
 }
 
+/// Engine config path: the `basalt_config` setting wins, otherwise auto-detection.
+/// Mirrors `resolve_basalt_config_path`.
+pub fn resolve_basalt_config_path(cfg: &Config, sudo: &Sudo) -> Option<PathBuf> {
+    let configured = cfg.basalt_config.trim();
+    if !configured.is_empty() {
+        return Some(crate::util::expanduser(configured));
+    }
+    let (argv, work_dir) = service::service_argv_and_dir(cfg, sudo);
+    find_basalt_config_path(cfg, &argv, work_dir.as_deref())
+}
+
 /// Derive the monitor URL from the engine config / argv, else the configured
 /// fallback. Mirrors `resolve_monitor_url`.
 pub fn resolve_monitor_url(cfg: &Config, sudo: &Sudo) -> String {
