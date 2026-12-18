@@ -22,6 +22,10 @@ fn main() {
         diagnose_engine();
         return;
     }
+    if args.iter().any(|a| a == "--geo-selftest") {
+        geo_selftest();
+        return;
+    }
 
     // `--no-lock` skips the single-instance lock (testing only).
     let no_lock = args.iter().any(|a| a == "--no-lock")
@@ -633,6 +637,60 @@ impl eframe::App for TestApp {
                 ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
             }
         });
+    }
+}
+
+/// A window that closes itself after the first frame (for `--geo-selftest`).
+struct SelfCloseApp {
+    closed: bool,
+}
+impl eframe::App for SelfCloseApp {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        egui::CentralPanel::default().show(ui, |ui| {
+            ui.label("geometry self-test window");
+        });
+        if !self.closed {
+            self.closed = true;
+            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+    }
+}
+
+/// Diagnostic: exercise the window-geometry persistence path end to end —
+/// open a self-closing window through the real `spawn_window` (GeoApp tracks
+/// the geometry, persists it on close), then verify the config entry. Needs a
+/// display; run with a temp `HOME` so the real config is untouched:
+///   HOME=/tmp/bm_geo_test ./target/debug/basalt-manager --geo-selftest
+fn geo_selftest() {
+    let cfg = config::Config::load();
+    i18n::load_languages(Some(&cfg));
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .expect("tokio runtime");
+    let sudoer = sudo::Sudo::new("");
+    let shared = ui::new_context(cfg, sudoer, rt.handle().clone());
+    let name = "GeoSelfTest";
+    // Start from a clean slate for this key.
+    shared.cfg.lock().unwrap().window_sizes.remove(name);
+    shared.save_config();
+
+    let join = ui::spawn_window(name, [400.0, 300.0], shared.clone(), |_s| {
+        Box::new(SelfCloseApp { closed: false })
+    });
+    let _ = join.join(); // wait for the window to close + geometry to persist
+
+    let reloaded = config::Config::load();
+    let ok = matches!(reloaded.window_sizes.get(name), Some(g) if g.len() >= 2 && g[0] >= 200 && g[1] >= 150);
+    match reloaded.window_sizes.get(name) {
+        Some(g) => println!("geo-selftest {}: window_sizes[{name}] = {g:?}", if ok { "OK" } else { "FAIL" }),
+        None => println!("geo-selftest FAIL: window_sizes[{name}] not saved"),
+    }
+    // Clean up the test entry.
+    shared.cfg.lock().unwrap().window_sizes.remove(name);
+    shared.save_config();
+    if !ok {
+        std::process::exit(1);
     }
 }
 

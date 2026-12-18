@@ -166,7 +166,9 @@ impl eframe::App for GeoApp {
 
 /// Spawn an egui window on its own thread, built by `factory`. The window's
 /// geometry is restored from / persisted to the config (`window_sizes[name]`).
-pub fn spawn_window<F>(name: &'static str, viewport: [f32; 2], shared: Shared, factory: F)
+/// Returns the thread handle (callers normally ignore it; the geometry
+/// self-test joins it to await window close).
+pub fn spawn_window<F>(name: &'static str, viewport: [f32; 2], shared: Shared, factory: F) -> std::thread::JoinHandle<()>
 where
     F: FnOnce(Shared) -> Box<dyn eframe::App> + Send + 'static,
 {
@@ -221,7 +223,7 @@ where
             }
             shared.save_config();
         }
-    });
+    })
 }
 
 // --- dialog launchers -----------------------------------------------------
