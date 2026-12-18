@@ -10,9 +10,10 @@
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, UNIX_EPOCH};
 
 use serde_json::{json, Map, Value};
+use sha1::{Digest, Sha1};
 
 use super::bencode;
 use super::create::{build_torrent, magnet_link, torrent_piece_length};
@@ -109,42 +110,54 @@ pub async fn start_seeder(spec: SeederSpec) -> Result<Seeder, String> {
     if spec.entries.is_empty() {
         return Err("no files to seed".to_string());
     }
-    // Total size + piece length.
-    let mut total_size: i64 = 0;
-    for (_, path) in &spec.entries {
-        let sz = std::fs::metadata(path).map_err(|e| e.to_string())?.len() as i64;
-        total_size += sz;
-    }
+    // Per-file signature (mtime+size) — the reuse/validation cache; also the
+    // total size.
+    let sig = file_signature(&spec.entries)?;
+    let total_size: i64 = sig.iter().map(|p| p[1]).sum();
     if total_size <= 0 {
         return Err("empty files".to_string());
     }
     let piece_length = torrent_piece_length(total_size);
 
-    // Webseed url-list: one URL per entry (webseed serves by rel path / basename).
-    // The actual port is resolved after binding; use the requested port for the
-    // URL when non-zero, else re-bencode after bind.
-    let url_list: Vec<String> = if spec.webseed_port != 0 {
-        spec.entries
-            .iter()
-            .map(|(rel, _)| format!("http://127.0.0.1:{}/{rel}", spec.webseed_port))
-            .collect()
-    } else {
-        Vec::new()
-    };
+    let dir = paths::torrents_dir();
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let torrent_path = dir.join(format!("{}.torrent", spec.name));
 
-    let (mut torrent_bytes, info_hash) = build_torrent(
-        &spec.entries,
-        &spec.name,
-        piece_length,
-        &spec.trackers,
-        &spec.comment,
-        if url_list.is_empty() {
-            None
+    // Reuse the saved .torrent when the files are unchanged (signature match);
+    // otherwise rebuild from the files. This avoids re-hashing large models on
+    // every (re)share / resume.
+    let prev_reg = load_torrent_registry();
+    let cached_sig = prev_reg.get(&spec.name).and_then(|v| v.get("validated")).cloned();
+    let reuse = torrent_path.is_file() && sig_matches(cached_sig.as_ref(), &sig);
+
+    let mut torrent_bytes = if reuse {
+        std::fs::read(&torrent_path).map_err(|e| e.to_string())?
+    } else {
+        // Webseed url-list: one URL per entry. The actual port is resolved
+        // after binding; use the requested port when non-zero, else re-bencode.
+        let url_list: Vec<String> = if spec.webseed_port != 0 {
+            spec.entries
+                .iter()
+                .map(|(rel, _)| format!("http://127.0.0.1:{}/{rel}", spec.webseed_port))
+                .collect()
         } else {
-            Some(&url_list)
-        },
-        None,
-    )?;
+            Vec::new()
+        };
+        let (bytes, _info_hash) = build_torrent(
+            &spec.entries,
+            &spec.name,
+            piece_length,
+            &spec.trackers,
+            &spec.comment,
+            if url_list.is_empty() {
+                None
+            } else {
+                Some(&url_list)
+            },
+            None,
+        )?;
+        bytes
+    };
 
     // Start the web seed server (port 0 → free port), then fix up the url-list.
     let webseed_entries: Vec<WebSeedEntry> = spec.entries.clone();
@@ -160,13 +173,17 @@ pub async fn start_seeder(spec: SeederSpec) -> Result<Seeder, String> {
         torrent_bytes = super::create::torrent_with_url_list(&torrent_bytes, &urls)?;
     }
 
+    // info hash + raw info dict (ut_metadata) from the (possibly reused) torrent.
+    let info_raw = extract_info_raw(&torrent_bytes)?;
+    let mut hasher = Sha1::new();
+    hasher.update(&info_raw);
+    let info_hash = hex::encode(hasher.finalize());
+
     // Save the .torrent file.
-    let dir = paths::torrents_dir();
-    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    let torrent_path = dir.join(format!("{}.torrent", spec.name));
     std::fs::write(&torrent_path, &torrent_bytes).map_err(|e| e.to_string())?;
 
-    // Record in the registry.
+    // Record in the registry (with the validation signature + file list, so
+    // seeding can be resumed and the .torrent reused while files are unchanged).
     let mut reg = load_torrent_registry();
     let mut entry = Map::new();
     entry.insert("info_hash".to_string(), json!(info_hash));
@@ -175,6 +192,11 @@ pub async fn start_seeder(spec: SeederSpec) -> Result<Seeder, String> {
     entry.insert("seeding".to_string(), json!(true));
     entry.insert("torrent_path".to_string(), json!(torrent_path.to_string_lossy()));
     entry.insert("webseed_port".to_string(), json!(actual_port));
+    entry.insert("validated".to_string(), sig_json(&sig));
+    entry.insert(
+        "files".to_string(),
+        json!(spec.entries.iter().map(|(rel, _)| rel.clone()).collect::<Vec<String>>()),
+    );
     reg.insert(spec.name.clone(), Value::Object(entry));
     save_torrent_registry(&reg);
 
@@ -185,12 +207,11 @@ pub async fn start_seeder(spec: SeederSpec) -> Result<Seeder, String> {
     let live = Arc::new(AtomicUsize::new(0));
     let (peer_tx, peer_rx) = tokio::sync::mpsc::unbounded_channel::<Addr>();
 
-    // SeedData for serving pieces to peers.
+    // SeedData for serving pieces to peers (info_raw computed above).
     let info_hash_bytes: [u8; 20] = hex::decode(&info_hash)
         .map_err(|e| e.to_string())?
         .try_into()
         .map_err(|_| "info hash is not 20 bytes".to_string())?;
-    let info_raw = extract_info_raw(&torrent_bytes)?;
     let mut sizes: Vec<u64> = Vec::new();
     let mut offsets: Vec<u64> = Vec::new();
     let mut acc: u64 = 0;
@@ -276,6 +297,46 @@ fn extract_info_raw(torrent_bytes: &[u8]) -> Result<Vec<u8>, String> {
         .cloned()
         .ok_or_else(|| "torrent has no info dict".to_string())?;
     Ok(bencode::encode(&info))
+}
+
+/// Per-file signature `[mtime_ns, size]` — the reuse/validation cache. When it
+/// is unchanged since the last seed, the saved `.torrent` can be reused
+/// instead of re-hashing the (large) files.
+fn file_signature(entries: &[(String, PathBuf)]) -> Result<Vec<[i64; 2]>, String> {
+    let mut sig = Vec::with_capacity(entries.len());
+    for (_, path) in entries {
+        let md = std::fs::metadata(path).map_err(|e| e.to_string())?;
+        let mtime = md
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .map(|d| d.as_nanos() as i64)
+            .unwrap_or(0);
+        sig.push([mtime, md.len() as i64]);
+    }
+    Ok(sig)
+}
+
+/// Encode a signature as a JSON value (registry storage).
+fn sig_json(sig: &[[i64; 2]]) -> Value {
+    Value::Array(sig.iter().map(|p| json!([p[0], p[1]])).collect())
+}
+
+/// Whether the cached (registry) signature matches the current file signature.
+fn sig_matches(cached: Option<&Value>, sig: &[[i64; 2]]) -> bool {
+    let Some(arr) = cached.and_then(|v| v.as_array()) else {
+        return false;
+    };
+    if arr.len() != sig.len() {
+        return false;
+    }
+    arr.iter().enumerate().all(|(i, item)| {
+        item.as_array()
+            .map(|p| {
+                p.len() == 2 && p[0].as_i64() == Some(sig[i][0]) && p[1].as_i64() == Some(sig[i][1])
+            })
+            .unwrap_or(false)
+    })
 }
 
 /// Tracker announce events: 2=started, 1=completed, 0=regular, 3=stopped.
@@ -402,5 +463,27 @@ mod tests {
     #[test]
     fn extract_info_raw_rejects_garbage() {
         assert!(extract_info_raw(b"not a torrent").is_err());
+    }
+
+    #[test]
+    fn file_signature_and_match() {
+        let dir = std::env::temp_dir().join("bm_seeder_sig");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("m.basalt");
+        std::fs::write(&f, b"content").unwrap();
+        let entries = vec![("m.basalt".to_string(), f.clone())];
+        let sig = file_signature(&entries).unwrap();
+        assert_eq!(sig.len(), 1);
+        assert_eq!(sig[0][1], 7); // size of "content"
+        // JSON round-trip + match (the reuse decision).
+        let json = sig_json(&sig);
+        assert!(sig_matches(Some(&json), &sig));
+        // A changed file (different size) does not match → would rebuild.
+        let other = vec![[0i64, 999]];
+        assert!(!sig_matches(Some(&json), &other));
+        // No cached signature → no match.
+        assert!(!sig_matches(None, &sig));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
