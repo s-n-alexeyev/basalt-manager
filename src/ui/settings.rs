@@ -12,6 +12,8 @@ pub struct SettingsApp {
     shared: Shared,
     draft: Config,
     lang_choices: Vec<(String, String)>,
+    /// Aliases of the models in the engine config (for the startup-model combo).
+    model_aliases: Vec<String>,
     status: String,
 }
 
@@ -19,10 +21,13 @@ impl SettingsApp {
     fn new(shared: Shared) -> Self {
         let draft = shared.config();
         let lang_choices = i18n::available_languages();
+        let model_aliases =
+            crate::engine::basalt_config_model_aliases(&draft, &shared.sudo);
         Self {
             shared,
             draft,
             lang_choices,
+            model_aliases,
             status: String::new(),
         }
     }
@@ -44,6 +49,7 @@ impl eframe::App for SettingsApp {
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         egui::CentralPanel::default().show(ui, |ui| {
             egui::ScrollArea::vertical().show(ui, |ui| {
+                let model_aliases = self.model_aliases.clone();
                 let d = &mut self.draft;
 
                 ui.heading(i18n::tr("Settings"));
@@ -74,6 +80,26 @@ impl eframe::App for SettingsApp {
                         ui.add(egui::TextEdit::singleline(&mut d.launch_command).desired_width(f32::INFINITY));
                     });
                     ui.checkbox(&mut d.autostart_on_launch, i18n::tr("Load the engine on app start:"));
+                    ui.horizontal(|ui| {
+                        ui.label(i18n::tr("Model at startup:"));
+                        let cur = d.autostart_model.trim().to_string();
+                        let selected = if cur.is_empty() {
+                            i18n::tr("First in config")
+                        } else if cur == "none" {
+                            i18n::tr("Don't load")
+                        } else {
+                            cur
+                        };
+                        egui::ComboBox::from_id_salt("autostart_model")
+                            .selected_text(selected)
+                            .show_ui(ui, |ui| {
+                                ui.selectable_value(&mut d.autostart_model, String::new(), i18n::tr("First in config"));
+                                ui.selectable_value(&mut d.autostart_model, "none".to_string(), i18n::tr("Don't load"));
+                                for alias in model_aliases.iter() {
+                                    ui.selectable_value(&mut d.autostart_model, alias.clone(), alias.clone());
+                                }
+                            });
+                    });
                     ui.horizontal(|ui| {
                         ui.label(i18n::tr("Models directory:"));
                         ui.add(egui::TextEdit::singleline(&mut d.models_dir).desired_width(f32::INFINITY));

@@ -341,3 +341,66 @@ pub fn basalt_config_model_ids(cfg: &Config, sudo: &Sudo) -> std::collections::H
     }
     mapping
 }
+
+/// Aliases of the models in the engine config, **in config order** (the
+/// startup-model picker needs "first in config" to be deterministic, unlike
+/// the HashMap returned by `basalt_config_model_ids`).
+pub fn basalt_config_model_aliases(cfg: &Config, sudo: &Sudo) -> Vec<String> {
+    let (data, _) = resolve_basalt_config(cfg, sudo);
+    let mut out = Vec::new();
+    let Some(Value::Array(models)) = data.get("models") else {
+        return out;
+    };
+    for entry in models {
+        let Some(obj) = entry.as_object() else { continue };
+        let model_path = obj.get("model").and_then(|v| v.as_str()).unwrap_or("").trim();
+        if model_path.is_empty() {
+            continue;
+        }
+        let cleaned = model_path.replace('\\', "/");
+        let cleaned = cleaned.trim_end_matches('/');
+        let name = cleaned.rsplit('/').next().unwrap_or("").to_string();
+        if name.is_empty() {
+            continue;
+        }
+        let alias = obj.get("alias").and_then(|v| v.as_str()).unwrap_or(&name).to_string();
+        out.push(alias);
+    }
+    out
+}
+
+/// Pick the model to load at startup (mirrors `_pick_autostart_model_id`):
+/// `want == "none"` → nothing; `want` is a configured alias → that alias;
+/// otherwise (empty = "first in config", or a stale value) → the first alias,
+/// or nothing when the config has no models.
+pub fn pick_autostart_model_id(want: &str, aliases: &[String]) -> String {
+    let want = want.trim();
+    if want == "none" {
+        return String::new();
+    }
+    if !want.is_empty() && aliases.iter().any(|a| a == want) {
+        return want.to_string();
+    }
+    aliases.first().cloned().unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pick_autostart_model_id_logic() {
+        let aliases = vec!["first".to_string(), "second".to_string()];
+        // "none" → load nothing.
+        assert_eq!(pick_autostart_model_id("none", &aliases), "");
+        // A configured alias → itself.
+        assert_eq!(pick_autostart_model_id("second", &aliases), "second");
+        // Empty ("first in config") → the first alias.
+        assert_eq!(pick_autostart_model_id("", &aliases), "first");
+        // A stale alias (no longer in the config) → the first alias.
+        assert_eq!(pick_autostart_model_id("gone", &aliases), "first");
+        // No models configured → nothing.
+        assert_eq!(pick_autostart_model_id("", &[]), "");
+        assert_eq!(pick_autostart_model_id("first", &[]), "");
+    }
+}

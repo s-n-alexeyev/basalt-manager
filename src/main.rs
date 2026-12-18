@@ -123,8 +123,9 @@ fn main() {
 
 /// Start the engine on launch if `autostart_on_launch` is set and it is not
 /// already active. Daemon mode needs a cached/argv sudo password (skipped
-/// otherwise); command mode starts without sudo. Mirrors the original's
-/// autostart block (model-load-after-start is deferred).
+/// otherwise); command mode starts without sudo. When the engine is started
+/// this way, the configured startup model is loaded once it is ready (mirrors
+/// the original's `_autostart_model_load` flow).
 fn autostart_engine(shared: &ui::Shared) {
     let autostart = shared.with_config(|c| c.autostart_on_launch);
     if !autostart || is_active(shared) {
@@ -135,14 +136,74 @@ fn autostart_engine(shared: &ui::Shared) {
         return;
     }
     let cfg = shared.config();
+    let mut started = false;
     if cfg.launch_mode_is_daemon() {
         // Daemon mode requires a sudo password; skip silently if none is set.
         if !shared.sudo.password().is_empty() {
             let _ = service::start_daemon(&shared.sudo, &cfg.service);
+            started = true;
         }
     } else if let Ok(proc) = service::start_command(&cfg) {
         *shared.cmd_group.lock().unwrap() = Some(proc.group_id());
+        started = true;
     }
+    if started {
+        spawn_autostart_model_load(shared);
+    }
+}
+
+/// Load the configured startup model after an autostart: wait for the engine
+/// monitor to answer, then POST `/v1/load`. `autostart_model == "none"` (or no
+/// models configured) loads nothing. Mirrors `_autostart_load_model`.
+fn spawn_autostart_model_load(shared: &ui::Shared) {
+    let cfg = shared.config();
+    let want = cfg.autostart_model.trim().to_string();
+    if want == "none" {
+        return;
+    }
+    let aliases = basalt_manager::engine::basalt_config_model_aliases(&cfg, &shared.sudo);
+    let model_id = basalt_manager::engine::pick_autostart_model_id(&want, &aliases);
+    if model_id.is_empty() {
+        return;
+    }
+    let monitor_url = basalt_manager::engine::resolve_monitor_url(&cfg, &shared.sudo);
+    let api_key = basalt_manager::engine::resolve_api_key(&cfg, &shared.sudo);
+    let rt = shared.rt.clone();
+    rt.spawn(async move {
+        load_model_at_startup(&monitor_url, &api_key, &model_id).await;
+    });
+}
+
+async fn load_model_at_startup(monitor_url: &str, api_key: &str, model_id: &str) {
+    let base = monitor_url.trim_end_matches('/');
+    let client = reqwest::Client::new();
+    // Wait for the engine to be ready (its model list answers), up to ~90s.
+    let models_url = format!("{base}/v1/models");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(90);
+    let mut ready = false;
+    while std::time::Instant::now() < deadline {
+        let mut req = client.get(&models_url);
+        if !api_key.is_empty() {
+            req = req.bearer_auth(api_key);
+        }
+        if let Ok(r) = req.timeout(std::time::Duration::from_secs(3)).send().await {
+            if r.status().is_success() {
+                ready = true;
+                break;
+            }
+        }
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    }
+    if !ready {
+        return;
+    }
+    // Load the model.
+    let load_url = format!("{base}/v1/load");
+    let mut req = client.post(&load_url).json(&serde_json::json!({ "model": model_id }));
+    if !api_key.is_empty() {
+        req = req.bearer_auth(api_key);
+    }
+    let _ = req.timeout(std::time::Duration::from_secs(30)).send().await;
 }
 
 enum PendingAction {
