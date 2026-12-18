@@ -29,6 +29,8 @@ pub struct SettingsApp {
     /// Last content-fit window size we requested (auto-size throttle).
     desired_w: f32,
     desired_h: f32,
+    /// Last measured grid extent (diagnostics/auto-size).
+    grid_size: egui::Vec2,
     /// Set by the Cancel button; the host closes the viewport.
     pub should_close: bool,
 }
@@ -48,12 +50,27 @@ impl SettingsApp {
             picker: None,
             desired_w: 0.0,
             desired_h: 0.0,
+            grid_size: egui::Vec2::ZERO,
             should_close: false,
         };
         // Headless measure pass: the window is created at the content-fit size
         // (runtime resizing is impossible on Wayland), so measure once here.
         let ctx = egui::Context::default();
-        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| app.render(ui));
+        // Wide headless viewport: the grid must measure unconstrained column
+        // ideals (the default headless width squeezes the field column).
+        let mut input = egui::RawInput::default();
+        input.viewports = std::iter::once((
+            egui::ViewportId::ROOT,
+            egui::ViewportInfo {
+                inner_rect: Some(egui::Rect::from_min_size(
+                    egui::pos2(0.0, 0.0),
+                    egui::vec2(4000.0, 3000.0),
+                )),
+                ..Default::default()
+            },
+        ))
+        .collect();
+        let mut out = ctx.run_ui(input, |ui| app.render(ui));
         out.textures_delta.clear();
         app
     }
@@ -494,6 +511,7 @@ impl SettingsApp {
         });
         // Content-fit size (measured per language; the window is created at
         // this size — runtime resizing is impossible on Wayland).
+        self.grid_size = grid_size;
         self.desired_w = (grid_size.x + 24.0).max(480.0);
         self.desired_h = (grid_size.y + bar_ir.response.rect.height() + 30.0).max(320.0);
         if close {

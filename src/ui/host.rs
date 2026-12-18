@@ -332,6 +332,9 @@ pub struct HostApp {
     /// Last tray-menu/icon config values we built with (rebuild on change).
     last_show_icons: bool,
     last_theme: String,
+    /// Last applied system theme (window visuals follow the system).
+    system_theme: String,
+    last_theme_check: std::time::Instant,
 }
 
 impl HostApp {
@@ -362,6 +365,9 @@ impl HostApp {
             wizard_requested: wizard_needed,
             last_show_icons,
             last_theme,
+            system_theme: String::new(),
+            // Apply the system theme on the very first tick.
+            last_theme_check: std::time::Instant::now() - Duration::from_secs(31),
         }
     }
 
@@ -637,6 +643,20 @@ impl eframe::App for HostApp {
         }
         // 4. Status polling.
         let poll_ms = self.shared.with_config(|c| c.poll_ms).max(500);
+        // System theme follow-up (cached; gsettings/file reads are cheap but
+        // not per-frame).
+        if self.last_theme_check.elapsed() >= Duration::from_secs(30) {
+            self.last_theme_check = std::time::Instant::now();
+            let theme = crate::config::detect_system_theme();
+            if theme != self.system_theme {
+                self.system_theme = theme.clone();
+                ctx.set_visuals(if theme == "light" {
+                    egui::Visuals::light()
+                } else {
+                    egui::Visuals::dark()
+                });
+            }
+        }
         if self.last_poll.elapsed() >= Duration::from_millis(poll_ms) {
             self.last_poll = Instant::now();
             self.refresh_tray();
@@ -688,6 +708,14 @@ impl eframe::App for HostApp {
         self.maintain_dialogs(ctx);
         // Efficient wakeup: ~20 ticks/s while idle.
         ctx.request_repaint_after(Duration::from_millis(50));
+    }
+
+    fn clear_color(&self, visuals: &egui::Visuals) -> [f32; 4] {
+        // eframe's default is a semi-transparent near-black; follow the
+        // applied visuals instead (system theme).
+        let c = visuals.panel_fill;
+        egui::Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), 255)
+            .to_normalized_gamma_f32()
     }
 
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {

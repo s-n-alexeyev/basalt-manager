@@ -202,6 +202,12 @@ fn migrate_legacy_config() {
     let _ = result;
 }
 
+/// Best-effort light/dark detection of the system theme (window visuals and
+/// the first-launch icon theme).
+pub fn detect_system_theme() -> String {
+    detect_system_icon_theme()
+}
+
 /// Best-effort light/dark detection for the first-launch icon theme.
 fn detect_system_icon_theme() -> String {
     // KDE: ~/.config/kdeglobals
@@ -217,6 +223,19 @@ fn detect_system_icon_theme() -> String {
                     return "dark".to_string();
                 }
             }
+        }
+    }
+    // GNOME: gsettings color-scheme
+    if let Ok(out) = std::process::Command::new("gsettings")
+        .args(["get", "org.gnome.desktop.interface", "color-scheme"])
+        .output()
+    {
+        let v = String::from_utf8_lossy(&out.stdout);
+        if v.contains("prefer-dark") {
+            return "dark".to_string();
+        }
+        if v.contains("prefer-light") {
+            return "light".to_string();
         }
     }
     // GTK theme env var

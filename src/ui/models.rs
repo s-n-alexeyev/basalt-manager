@@ -1090,9 +1090,6 @@ impl ModelsApp {
                         if !info.license.is_empty() {
                             fact(ui, i18n::tr("License"), &info.license);
                         }
-                        if !info.tags.is_empty() {
-                            fact(ui, i18n::tr("Tags"), &info.tags.join(", "));
-                        }
                         if let Some(v) = info.likes {
                             fact(ui, i18n::tr("Likes"), &fmt_num(v));
                         }
@@ -1127,10 +1124,13 @@ impl ModelsApp {
 
 }
 
-/// One (label, value) fact row.
+/// One (label, value) fact row (value wraps — long oids must not inflate
+/// the parameters pane).
 fn fact(ui: &mut Ui, label: impl AsRef<str>, value: impl AsRef<str>) {
     ui.label(egui::RichText::new(label.as_ref()).weak());
-    ui.label(value.as_ref());
+    ui.horizontal_wrapped(|ui| {
+        ui.label(value.as_ref());
+    });
     ui.end_row();
 }
 
@@ -1257,11 +1257,17 @@ fn render_markdown(ui: &mut Ui, text: &str) {
     while i < lines.len() {
         let line = lines[i];
         if let Some(rest) = line.strip_prefix("### ") {
-            ui.label(egui::RichText::new(rest.trim()).strong().size(14.0));
+            ui.horizontal_wrapped(|ui| {
+                ui.label(egui::RichText::new(rest.trim()).strong().size(14.0));
+            });
         } else if let Some(rest) = line.strip_prefix("## ") {
-            ui.label(egui::RichText::new(rest.trim()).strong().size(16.0));
+            ui.horizontal_wrapped(|ui| {
+                ui.label(egui::RichText::new(rest.trim()).strong().size(16.0));
+            });
         } else if let Some(rest) = line.strip_prefix("# ") {
-            ui.label(egui::RichText::new(rest.trim()).strong().size(20.0));
+            ui.horizontal_wrapped(|ui| {
+                ui.label(egui::RichText::new(rest.trim()).strong().size(20.0));
+            });
         } else if line.starts_with("- ") || line.starts_with("* ") {
             ui.horizontal(|ui| {
                 ui.label(egui::RichText::new("•"));
@@ -1296,54 +1302,63 @@ fn render_markdown(ui: &mut Ui, text: &str) {
         } else if line.trim().is_empty() {
             ui.add_space(4.0);
         } else {
-            inline_markdown(ui, line.trim());
+            ui.horizontal_wrapped(|ui| inline_markdown(ui, line.trim()));
         }
         i += 1;
     }
 }
 
-/// Inline markdown: **bold** and [text](url).
+/// Inline markdown: **bold**, [text](url); image syntax is skipped.
 fn inline_markdown(ui: &mut Ui, text: &str) {
     let mut rest = text;
     while !rest.is_empty() {
+        if rest.starts_with("![") {
+            // Images are not rendered; skip the syntax.
+            rest = match rest.find(')') {
+                Some(e) => &rest[e + 1..],
+                None => "",
+            };
+            continue;
+        }
         let bold = rest.find("**");
         let link = rest.find('[');
-        match (bold, link) {
-            (Some(b), Some(l)) if l < b => {
-                if l > 0 {
-                    ui.label(RichText::new(&rest[..l]));
-                }
-                if let Some(end) = rest[l..].find(']') {
-                    let label = &rest[l + 1..l + end];
-                    if let Some(close) = rest[l..].find("](") {
-                        if let Some(end2) = rest[l..].find(')') {
-                            let url = &rest[l + close + 2..l + end2];
-                            ui.hyperlink_to(label, url);
-                            rest = &rest[l + end2 + 1..];
-                            continue;
-                        }
-                    }
-                    ui.label(RichText::new(label));
-                    rest = &rest[l + end + 1..];
-                    continue;
-                }
-                rest = &rest[l + 1..];
-            }
-            (Some(b), _) => {
-                if b > 0 {
-                    ui.label(RichText::new(&rest[..b]));
-                }
-                if let Some(end) = rest[b + 2..].find("**") {
-                    ui.label(RichText::new(&rest[b + 2..b + 2 + end]).strong());
-                    rest = &rest[b + 2 + end + 2..];
-                    continue;
-                }
-                rest = &rest[b + 2..];
-            }
-            _ => {
+        let take_bold = match (bold, link) {
+            (Some(b), Some(l)) => b <= l,
+            (Some(_), None) => true,
+            (None, Some(_)) => false,
+            (None, None) => {
                 ui.label(RichText::new(rest));
+                return;
+            }
+        };
+        if take_bold {
+            let b = bold.unwrap();
+            if b > 0 {
+                ui.label(RichText::new(&rest[..b]));
+            }
+            if let Some(end) = rest[b + 2..].find("**") {
+                ui.label(RichText::new(&rest[b + 2..b + 2 + end]).strong());
+                rest = &rest[b + 2 + end + 2..];
+            } else {
+                ui.label(RichText::new(&rest[b..]));
                 rest = "";
             }
+        } else {
+            let l = link.unwrap();
+            if l > 0 {
+                ui.label(RichText::new(&rest[..l]));
+            }
+            if let Some(close) = rest[l..].find("](") {
+                let label = &rest[l + 1..l + close];
+                if let Some(end2) = rest[l..].find(')') {
+                    let url = &rest[l + close + 2..l + end2];
+                    ui.hyperlink_to(label, url);
+                    rest = &rest[l + end2 + 1..];
+                    continue;
+                }
+            }
+            ui.label(RichText::new(&rest[l..]));
+            rest = "";
         }
     }
 }
