@@ -8,6 +8,7 @@
 pub mod config;
 pub mod engine;
 pub mod engine_update;
+pub mod gguf;
 pub mod i18n;
 pub mod icon;
 pub mod lock;

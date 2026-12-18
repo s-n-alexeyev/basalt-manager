@@ -233,3 +233,67 @@ fn detect_system_icon_theme() -> String {
 pub fn under_config_dir(p: &Path) -> bool {
     p.starts_with(paths::config_dir())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn defaults_match_python() {
+        let cfg = Config::default();
+        assert_eq!(cfg.service, "basalt");
+        assert_eq!(cfg.launch_mode, LAUNCH_MODE_COMMAND);
+        assert_eq!(cfg.hf_owner, "jesdga");
+        assert_eq!(cfg.monitor_url, "http://127.0.0.1:8080");
+        assert_eq!(cfg.poll_ms, 5000);
+        assert_eq!(cfg.log_lines, 150);
+        assert_eq!(cfg.seeding_port, 6881);
+        assert_eq!(cfg.webseed_port, 8081);
+        assert!(cfg.autostart_on_launch);
+        assert!(cfg.dht_enabled);
+    }
+
+    #[test]
+    fn roundtrip_preserves_known_and_extra() {
+        let mut cfg = Config::default();
+        cfg.service = "myservice".to_string();
+        cfg.poll_ms = 1234;
+        cfg.extra.insert("custom_key".to_string(), serde_json::json!(42));
+        cfg.extra.insert("nested".to_string(), serde_json::json!({"a": [1, 2]}));
+
+        let text = serde_json::to_string_pretty(&cfg).unwrap();
+        // Non-ASCII is not escaped (matches ensure_ascii=False).
+        let loaded: Config = serde_json::from_str(&text).unwrap();
+        assert_eq!(loaded.service, "myservice");
+        assert_eq!(loaded.poll_ms, 1234);
+        assert_eq!(loaded.extra.get("custom_key"), Some(&serde_json::json!(42)));
+        assert_eq!(loaded.extra.get("nested"), Some(&serde_json::json!({"a": [1, 2]})));
+    }
+
+    #[test]
+    fn merge_semantics_like_python_update() {
+        // A file with only some keys: known keys override defaults, others keep
+        // defaults, unknown keys land in extra.
+        let file_json = serde_json::json!({
+            "service": "units",
+            "poll_ms": 999,
+            "future_key": "keep me",
+        });
+        let loaded: Config = serde_json::from_value(file_json).unwrap();
+        assert_eq!(loaded.service, "units");
+        assert_eq!(loaded.poll_ms, 999);
+        // Defaults preserved for absent keys.
+        assert_eq!(loaded.hf_owner, "jesdga");
+        assert_eq!(loaded.extra.get("future_key"), Some(&serde_json::json!("keep me")));
+    }
+
+    #[test]
+    fn launch_mode_normalisation() {
+        let mut cfg = Config::default();
+        cfg.launch_mode = "nonsense".to_string();
+        // load() normalises; here we just check the helper logic path.
+        assert!(!cfg.launch_mode_is_daemon());
+        cfg.launch_mode = LAUNCH_MODE_DAEMON.to_string();
+        assert!(cfg.launch_mode_is_daemon());
+    }
+}

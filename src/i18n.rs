@@ -450,3 +450,57 @@ pub fn wrap_tip(text: &str, width: usize) -> String {
     }
     lines.join("\n")
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn slavic_plurals() {
+        assert_eq!(plural_slavic(1), "one");
+        assert_eq!(plural_slavic(21), "one");
+        assert_eq!(plural_slavic(2), "few");
+        assert_eq!(plural_slavic(4), "few");
+        assert_eq!(plural_slavic(5), "many");
+        assert_eq!(plural_slavic(11), "many");
+        assert_eq!(plural_slavic(12), "many");
+        assert_eq!(plural_slavic(0), "many");
+    }
+
+    #[test]
+    fn arabic_plurals() {
+        assert_eq!(plural_arabic(0), "zero");
+        assert_eq!(plural_arabic(1), "one");
+        assert_eq!(plural_arabic(2), "two");
+        assert_eq!(plural_arabic(5), "few");
+        assert_eq!(plural_arabic(11), "many");
+        assert_eq!(plural_arabic(100), "other");
+    }
+
+    #[test]
+    fn simple_plurals() {
+        assert_eq!(plural_simple(1), "one");
+        assert_eq!(plural_simple(0), "other");
+        assert_eq!(plural_simple(42), "other");
+    }
+
+    #[test]
+    fn format_substitution() {
+        assert_eq!(apply_format("Hello {name}", &[("name", "World")]), "Hello World");
+        assert_eq!(apply_format("{count} parts", &[("count", "3")]), "3 parts");
+        assert_eq!(apply_format("no placeholders", &[]), "no placeholders");
+        assert_eq!(apply_format("{a} and {b}", &[("a", "1"), ("b", "2")]), "1 and 2");
+        // Unknown key left as-is.
+        assert_eq!(apply_format("{missing}", &[("other", "x")]), "{missing}");
+    }
+
+    #[test]
+    fn format_bytes_units() {
+        // format_bytes uses tr() for units; with no language loaded units are
+        // the English keys B/KB/MB/…
+        assert_eq!(format_bytes(Some(0)), "0 B");
+        assert!(format_bytes(Some(1536)).contains("KB"));
+        assert_eq!(format_bytes(None), "—");
+        assert_eq!(format_bytes(Some(-5)), "—");
+    }
+}

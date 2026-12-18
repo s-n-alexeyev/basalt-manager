@@ -778,3 +778,64 @@ pub fn engine_default_dir() -> PathBuf {
 fn _unused() {
     let _ = paths::ENGINE_REPO_URL;
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn version_tuple_and_compare() {
+        assert_eq!(parse_version_tuple("v1.2.3"), vec![1, 2, 3]);
+        assert!(is_newer_version("v1.2.0", "v1.1.0"));
+        assert!(!is_newer_version("v1.1.0", "v1.2.0"));
+        assert!(!is_newer_version("v1.0", "v1.0"));
+        assert!(is_newer_version("v2.0", ""));
+        assert!(!is_newer_version("", "v1.0"));
+    }
+
+    #[test]
+    fn extract_version_strings() {
+        assert_eq!(extract_version_string("basalt version 1.4.0-beta"), "1.4.0-beta");
+        assert_eq!(extract_version_string("v0.8.0"), "v0.8.0");
+        assert_eq!(extract_version_string("no version here"), "");
+        assert_eq!(extract_version_string("line1\nrelease 2.10.1 done"), "2.10.1");
+    }
+
+    #[test]
+    fn github_url_parsing() {
+        assert_eq!(
+            github_owner_repo("https://github.com/owner/repo").unwrap(),
+            ("owner".to_string(), "repo".to_string())
+        );
+        assert_eq!(
+            github_owner_repo("https://github.com/owner/repo.git").unwrap(),
+            ("owner".to_string(), "repo".to_string())
+        );
+        assert!(github_owner_repo("not a url").is_err());
+    }
+
+    #[test]
+    fn select_arch_asset_prefers_host() {
+        let assets = vec![
+            json!({"name": "basalt-x86_64-linux.tar.gz", "browser_download_url": "https://x/x86.tar.gz"}),
+            json!({"name": "basalt-aarch64-linux.tar.gz", "browser_download_url": "https://x/arm.tar.gz"}),
+            json!({"name": "basalt-x86_64-linux.tar.gz.sha256", "browser_download_url": "https://x/x86.sha256"}),
+        ];
+        let sel = select_arch_asset(&assets).unwrap();
+        // On x86_64 host: the x86 archive (not the .sha256, not arm).
+        let (host, _, _) = host_arch_aliases();
+        if host == "x86_64" {
+            assert_eq!(sel, "https://x/x86.tar.gz");
+        }
+    }
+
+    #[test]
+    fn seed_config_text() {
+        let text = engine_seed_config_text(8080, None);
+        let v: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(v["version"], json!(2));
+        assert_eq!(v["server"]["port"], json!(8080));
+        assert!(v["models"].is_array());
+    }
+}

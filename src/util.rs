@@ -141,3 +141,42 @@ pub fn argv_option(argv: &[String], name: &str) -> String {
     }
     String::new()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shlex_basic() {
+        assert_eq!(shlex_split("echo hello"), vec!["echo", "hello"]);
+        assert_eq!(shlex_split("cmd --arg 'with space'"), vec!["cmd", "--arg", "with space"]);
+    }
+
+    #[test]
+    fn shlex_double_quotes() {
+        assert_eq!(shlex_split(r#"cmd --x="a b""#), vec!["cmd", "--x=a b"]);
+        assert_eq!(shlex_split(r#"serve --config "/path/c f.json""#), vec!["serve", "--config", "/path/c f.json"]);
+    }
+
+    #[test]
+    fn shlex_unbalanced_falls_back() {
+        // Unbalanced quote -> naive whitespace split.
+        assert_eq!(shlex_split("a 'b c"), vec!["a", "'b", "c"]);
+    }
+
+    #[test]
+    fn argv_option_forms() {
+        let argv = vec!["basalt".to_string(), "serve".to_string(), "--config".to_string(), "/p".to_string()];
+        assert_eq!(argv_option(&argv, "--config"), "/p");
+        let argv2 = vec!["--port=8080".to_string()];
+        assert_eq!(argv_option(&argv2, "--port"), "8080");
+        assert_eq!(argv_option(&argv2, "--missing"), "");
+    }
+
+    #[test]
+    fn log_component_sanitises() {
+        assert_eq!(log_component("my/service"), "my_service");
+        assert_eq!(log_component("  "), "command");
+        assert_eq!(log_component("ok-name_1.2"), "ok-name_1.2");
+    }
+}
