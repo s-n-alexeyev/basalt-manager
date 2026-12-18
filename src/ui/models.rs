@@ -203,6 +203,9 @@ impl eframe::App for ModelsApp {
                     if ui.button(i18n::tr("Refresh")).clicked() {
                         self.refresh_scan();
                     }
+                    if ui.button(i18n::tr("Engine config")).clicked() {
+                        crate::ui::open_engine_config(self.shared.clone());
+                    }
                 });
             });
             ui.label(egui::RichText::new(self.models_dir.to_string_lossy()).small().weak());
