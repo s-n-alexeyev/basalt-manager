@@ -9,6 +9,23 @@ use crate::config::{Config, LAUNCH_MODE_COMMAND, LAUNCH_MODE_DAEMON};
 use crate::i18n;
 use crate::ui::{DialogKind, Shared};
 
+/// Fixed window width — parity with the original's
+/// `setFixedSize(520, sizeHint().height())` (`SettingsDialog` + `_SettingsSizeGuard`).
+pub const SETTINGS_WIDTH: f32 = 520.0;
+/// Central-panel frame margin (all sides).
+const FORM_MARGIN: f32 = 12.0;
+/// Gap between the label column and the field column (QGridLayout spacing).
+const LABEL_FIELD_GAP: f32 = 10.0;
+/// Height of one form row.
+const ROW_HEIGHT: f32 = 21.0;
+/// Vertical gap between rows.
+const ROW_GAP: f32 = 6.0;
+/// Field column never collapses below this (labels get truncated instead).
+const MIN_FIELD_W: f32 = 96.0;
+/// Fixed width of the "…" browse button (original: `setFixedWidth(34)`).
+const PATH_BTN_W: f32 = 34.0;
+const PATH_BTN_GAP: f32 = 4.0;
+
 /// Which field a pending file-picker result should fill.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PickerTarget {
@@ -26,13 +43,8 @@ pub struct SettingsApp {
     status: String,
     /// Pending file-picker result channel + what it fills.
     picker: Option<(PickerTarget, std::sync::mpsc::Receiver<String>)>,
-    /// Last content-fit window size we requested (auto-size throttle).
-    desired_w: f32,
+    /// Last content-fit window height (fixed 520-px width, content height).
     desired_h: f32,
-    /// Last measured grid extent (diagnostics/auto-size).
-    grid_size: egui::Vec2,
-    /// Uniform field width (content-driven, see `new`).
-    field_w: f32,
     /// Set by the Cancel button; the host closes the viewport.
     pub should_close: bool,
 }
@@ -43,32 +55,9 @@ impl SettingsApp {
         let lang_choices = i18n::available_languages();
         let model_aliases =
             crate::engine::basalt_config_model_aliases(&draft, &shared.sudo);
-        // Uniform field width: the widest field content plus padding,
-        // clamped — the form stays compact for short values and grows when
-        // the text is longer (the window follows the measured grid).
-        let mctx = egui::Context::default();
-        // Warm the font atlas: the first layout pass on a fresh context can
-        // report degenerate widths before the font files are loaded.
-        let _ = mctx.fonts_mut(|f| {
-            f.layout_no_wrap("warm".to_owned(), egui::FontId::proportional(14.0), egui::Color32::WHITE)
-        });
-        let mut content_w = 0.0f32;
-        for txt in [
-            draft.service.clone(),
-            draft.launch_command.clone(),
-            draft.models_dir.clone(),
-            draft.basalt_config.clone(),
-            draft.locales_dir.clone(),
-            i18n::tr("Built into the executable"),
-        ] {
-            let w = mctx.fonts_mut(|f| {
-                f.layout_no_wrap(txt, egui::FontId::proportional(14.0), egui::Color32::WHITE)
-                    .size()
-                    .x
-            });
-            content_w = content_w.max(w);
-        }
-        let field_w = (content_w + 28.0).clamp(240.0, 420.0);
+        // Layout is derived at render time from the actual window width
+        // (QGridLayout column-stretch parity), so nothing depends on the
+        // config values here.
         let mut app = Self {
             shared,
             draft,
@@ -76,24 +65,25 @@ impl SettingsApp {
             model_aliases,
             status: String::new(),
             picker: None,
-            desired_w: 0.0,
             desired_h: 0.0,
-            grid_size: egui::Vec2::ZERO,
-            field_w,
             should_close: false,
         };
-        // Headless measure pass: the window is created at the content-fit size
-        // (runtime resizing is impossible on Wayland), so measure once here.
+        // Headless measure pass at the exact fixed window width (520): the
+        // content height (= original's sizeHint().height()) defines the
+        // initial window height; the width is always SETTINGS_WIDTH.
         let ctx = egui::Context::default();
-        // Wide headless viewport: the grid must measure unconstrained column
-        // ideals (the default headless width squeezes the field column).
+        // Warm the font atlas: the first layout pass on a fresh context can
+        // report degenerate widths before the font files are loaded.
+        let _ = ctx.fonts_mut(|f| {
+            f.layout_no_wrap("warm".to_owned(), egui::FontId::proportional(14.0), egui::Color32::WHITE)
+        });
         let mut input = egui::RawInput::default();
         input.viewports = std::iter::once((
             egui::ViewportId::ROOT,
             egui::ViewportInfo {
                 inner_rect: Some(egui::Rect::from_min_size(
                     egui::pos2(0.0, 0.0),
-                    egui::vec2(4000.0, 3000.0),
+                    egui::vec2(SETTINGS_WIDTH, 3000.0),
                 )),
                 ..Default::default()
             },
@@ -104,9 +94,9 @@ impl SettingsApp {
         app
     }
 
-    /// Content-fit window size measured by the headless pass.
+    /// Fixed-size window like the original: 520 wide, height = content.
     pub fn auto_size(&self) -> [f32; 2] {
-        [self.desired_w.max(480.0), self.desired_h.max(320.0)]
+        [SETTINGS_WIDTH, self.desired_h.max(320.0)]
     }
 
     fn save(&mut self) {
@@ -148,451 +138,689 @@ impl SettingsApp {
 
         self.drain_picker();
         let mut close = false;
-        let mut grid_size = egui::Vec2::ZERO;
         let bar_ir = egui::Panel::bottom("settings_bar").show(ui, |ui| {
-            // Fixed bottom bar (always visible, outside the scroll area):
-            // wizard left, Save/Cancel right — like the original's button row.
+            // Fixed bottom bar (always visible): wizard left, Save/Cancel right
+            // — like the original's button row.
             ui.add_space(6.0);
             ui.horizontal(|ui| {
-            if super::glyph_button(&self.shared, ui, "wand", i18n::tr("Engine setup wizard…"), true)
+                if super::glyph_button(
+                    &self.shared,
+                    ui,
+                    "wand",
+                    i18n::tr("Engine setup wizard…"),
+                    true,
+                )
                 .on_hover_text(i18n::tr(
                     "Re-run the setup wizard: engine directory, launch mode, config file, models directory and global engine parameters.",
                 ))
                 .clicked()
-            {
-                self.shared.open_dialog(DialogKind::SetupWizard);
-            }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::TOP), |ui| {
-                if super::glyph_button(&self.shared, ui, "cancel", i18n::tr("Cancel"), true).clicked() {
-                    close = true;
+                {
+                    self.shared.open_dialog(DialogKind::SetupWizard);
                 }
-                if super::glyph_button(&self.shared, ui, "save", i18n::tr("Save"), true).clicked() {
-                    self.save();
-                }
-            });
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::TOP), |ui| {
+                    if super::glyph_button(&self.shared, ui, "cancel", i18n::tr("Cancel"), true)
+                        .clicked()
+                    {
+                        close = true;
+                    }
+                    if super::glyph_button(&self.shared, ui, "save", i18n::tr("Save"), true)
+                        .clicked()
+                    {
+                        self.save();
+                    }
+                });
             });
             if !self.status.is_empty() {
                 ui.colored_label(egui::Color32::GREEN, &self.status);
             }
         });
+
+        let mut content_h = 0.0;
         egui::CentralPanel::default()
-            .frame(egui::Frame::new().inner_margin(12.0))
+            .frame(egui::Frame::new().inner_margin(FORM_MARGIN))
             .show(ui, |ui| {
-            {
+                // Qt QGridLayout parity (`setColumnStretch(0, 0)`,
+                // `setColumnStretch(1, 1)`): column 0 is the natural width of
+                // the widest label in the current language, column 1 is
+                // EVERYTHING that remains of the window width. Every field
+                // gets exactly that column width, so they are uniform and can
+                // never overflow to the right (the original's 520-px dialog).
+                let inner_w = ui.available_width();
+                let labels = row_labels();
+                let label_meas = measure_labels(ui, &labels) + 1.0;
+                let (label_w, field_w) = column_widths(inner_w, label_meas);
+
+                let shared = &self.shared;
+                let draft = &mut self.draft;
+                let picker = &mut self.picker;
+                let status = &mut self.status;
                 let model_aliases = self.model_aliases.clone();
-                let d = &mut self.draft;
+                let lang_choices = self.lang_choices.clone();
 
-                let grid_ir = egui::Grid::new("settings_form")
-                    .num_columns(2)
-                    .spacing([10.0, 6.0])
-                    .show(ui, |ui| {
-                        // 1. service name
-                        row_label(ui, service_name_label(), None);
-                        ui.add(
-                            egui::TextEdit::singleline(&mut d.service)
-                                .desired_width(self.field_w),
-                        );
-                        ui.end_row();
+                let content_ir = ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = ROW_GAP;
 
-                        // 2. sudo password
-                        row_label(ui, i18n::tr("sudo password:"), None);
-                        ui.horizontal(|ui| {
-                            let stored = self.shared.with_config(|c| c.sudo_password_stored());
-                            ui.label(if stored {
-                                i18n::tr("A sudo password is stored.")
-                            } else {
-                                i18n::tr("No sudo password stored.")
-                            });
-                            if ui.button(i18n::tr("Set…")).clicked() {
-                                let (tx, rx) = std::sync::mpsc::channel();
-                                self.shared
-                                    .open_dialog(DialogKind::Password(tx));
-                                // Best-effort: drain the result without blocking the UI.
-                                if let Ok(ok) = rx.try_recv() {
-                                    self.status = if ok {
-                                        i18n::tr("sudo password set")
-                                    } else {
-                                        i18n::tr("sudo password not set")
-                                    };
-                                }
-                            }
-                            if ui.button(i18n::tr("Forget")).clicked() {
-                                let mut cfg = self.shared.cfg.lock().unwrap();
-                                cfg.sudo_pass_hash = String::new();
-                                cfg.sudo_pass_salt = String::new();
-                                drop(cfg);
-                                self.shared.sudo.set_password("");
-                                self.shared.save_config();
-                                self.status = i18n::tr("sudo password forgotten");
-                            }
-                        });
-                        ui.end_row();
-
-                        // 3. launch mode
-                        row_label(ui, i18n::tr("Launch mode:"), None);
-                        combo(
-                            ui,
-                            self.field_w,
-                            "launch_mode",
-                            if d.launch_mode == LAUNCH_MODE_DAEMON {
-                                daemon_label()
-                            } else {
-                                "local command"
-                            },
-                            |ui| {
-                                ui.selectable_value(
-                                    &mut d.launch_mode,
-                                    LAUNCH_MODE_DAEMON.to_string(),
-                                    i18n::tr(daemon_label()),
-                                );
-                                ui.selectable_value(
-                                    &mut d.launch_mode,
-                                    LAUNCH_MODE_COMMAND.to_string(),
-                                    i18n::tr("local command"),
-                                );
-                            },
-                        );
-                        ui.end_row();
-
-                        // 4. launch command (enabled in command mode only)
-                        row_label(ui, i18n::tr("Launch command:"), None);
-                        ui.add_enabled_ui(d.launch_mode == LAUNCH_MODE_COMMAND, |ui| {
+                    // 1. service name
+                    form_row(
+                        ui,
+                        label_w,
+                        field_w,
+                        &i18n::tr(service_name_label()),
+                        None,
+                        |ui| {
                             ui.add(
-                                egui::TextEdit::singleline(&mut d.launch_command)
-                                    .desired_width(self.field_w),
+                                egui::TextEdit::singleline(&mut draft.service)
+                                    .desired_width(field_w),
                             );
-                        });
-                        ui.end_row();
+                        },
+                    );
 
-                        // 5. load engine on start
-                        row_label(ui, i18n::tr("Load the engine on app start:"), None);
-                        field_cell(ui, self.field_w, |ui| {
-                            ui.checkbox(&mut d.autostart_on_launch, "");
-                        });
-                        ui.end_row();
-
-                        // 6. model at startup
-                        row_label(ui, i18n::tr("Model at startup:"), None);
-                        combo(
-                            ui,
-                            self.field_w,
-                            "autostart_model",
-                            {
-                                let cur = d.autostart_model.trim();
-                                if cur.is_empty() {
-                                    i18n::tr("First in config")
-                                } else if cur == "none" {
-                                    i18n::tr("Don't load")
-                                } else {
-                                    cur.to_string()
-                                }
-                            },
-                            |ui| {
-                                ui.selectable_value(
-                                    &mut d.autostart_model,
-                                    String::new(),
-                                    i18n::tr("First in config"),
-                                );
-                                ui.selectable_value(
-                                    &mut d.autostart_model,
-                                    "none".to_string(),
-                                    i18n::tr("Don't load"),
-                                );
-                                for alias in model_aliases.iter() {
-                                    ui.selectable_value(
-                                        &mut d.autostart_model,
-                                        alias.clone(),
-                                        alias.clone(),
+                    // 2. sudo password
+                    form_row(
+                        ui,
+                        label_w,
+                        field_w,
+                        &i18n::tr("sudo password:"),
+                        None,
+                        |ui| {
+                            let stored = shared.with_config(|c| c.sudo_password_stored());
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    if ui.button(i18n::tr("Forget")).clicked() {
+                                        let mut cfg = shared.cfg.lock().unwrap();
+                                        cfg.sudo_pass_hash = String::new();
+                                        cfg.sudo_pass_salt = String::new();
+                                        drop(cfg);
+                                        shared.sudo.set_password("");
+                                        shared.save_config();
+                                        *status = i18n::tr("sudo password forgotten");
+                                    }
+                                    if ui.button(i18n::tr("Set…")).clicked() {
+                                        let (tx, rx) = std::sync::mpsc::channel();
+                                        shared.open_dialog(DialogKind::Password(tx));
+                                        // Best-effort: drain the result without
+                                        // blocking the UI.
+                                        if let Ok(ok) = rx.try_recv() {
+                                            *status = if ok {
+                                                i18n::tr("sudo password set")
+                                            } else {
+                                                i18n::tr("sudo password not set")
+                                            };
+                                        }
+                                    }
+                                    ui.add(
+                                        egui::Label::new(if stored {
+                                            i18n::tr("A sudo password is stored.")
+                                        } else {
+                                            i18n::tr("No sudo password stored.")
+                                        })
+                                        .truncate(),
                                     );
-                                }
-                            },
-                        );
-                        ui.end_row();
+                                },
+                            );
+                        },
+                    );
 
-                        // 7. models directory (+ browse)
-                        row_label(ui, i18n::tr("Models directory:"), None);
-                        let initial = d.models_dir.clone();
-                        path_row(
-                            ui,
-                            self.field_w,
-                            &mut d.models_dir,
-                            &self.shared,
-                            PickerTarget::ModelsDir,
-                            true,
-                            i18n::tr("Models directory:").as_str(),
-                            initial,
-                            &mut self.picker,
-                        );
-                        ui.end_row();
+                    // 3. launch mode
+                    form_row(
+                        ui,
+                        label_w,
+                        field_w,
+                        &i18n::tr("Launch mode:"),
+                        None,
+                        |ui| {
+                            combo(
+                                ui,
+                                field_w,
+                                "launch_mode",
+                                if draft.launch_mode == LAUNCH_MODE_DAEMON {
+                                    daemon_label()
+                                } else {
+                                    "local command"
+                                },
+                                |ui| {
+                                    ui.selectable_value(
+                                        &mut draft.launch_mode,
+                                        LAUNCH_MODE_DAEMON.to_string(),
+                                        i18n::tr(daemon_label()),
+                                    );
+                                    ui.selectable_value(
+                                        &mut draft.launch_mode,
+                                        LAUNCH_MODE_COMMAND.to_string(),
+                                        i18n::tr("local command"),
+                                    );
+                                },
+                            );
+                        },
+                    );
 
-                        // 8. engine config file (+ browse)
-                        row_label(ui, i18n::tr("Engine config file:"), None);
-                        let initial = d.basalt_config.clone();
-                        path_row(
-                            ui,
-                            self.field_w,
-                            &mut d.basalt_config,
-                            &self.shared,
-                            PickerTarget::Config,
-                            false,
-                            i18n::tr("Engine config file:").as_str(),
-                            initial,
-                            &mut self.picker,
-                        );
-                        ui.end_row();
+                    // 4. launch command (enabled in command mode only)
+                    form_row(
+                        ui,
+                        label_w,
+                        field_w,
+                        &i18n::tr("Launch command:"),
+                        None,
+                        |ui| {
+                            ui.add_enabled_ui(draft.launch_mode == LAUNCH_MODE_COMMAND, |ui| {
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut draft.launch_command)
+                                        .desired_width(field_w),
+                                );
+                            });
+                        },
+                    );
 
-                        // 9. poll interval
-                        row_label(
-                            ui,
-                            i18n::tr("Status poll interval (ms):"),
-                            None,
-                        );
-                        {
-                            let mut poll = d.poll_ms as i64;
+                    // 5. load engine on start
+                    form_row(
+                        ui,
+                        label_w,
+                        field_w,
+                        &i18n::tr("Load the engine on app start:"),
+                        None,
+                        |ui| {
+                            ui.checkbox(&mut draft.autostart_on_launch, "");
+                        },
+                    );
+
+                    // 6. model at startup
+                    form_row(
+                        ui,
+                        label_w,
+                        field_w,
+                        &i18n::tr("Model at startup:"),
+                        None,
+                        |ui| {
+                            combo(
+                                ui,
+                                field_w,
+                                "autostart_model",
+                                {
+                                    let cur = draft.autostart_model.trim();
+                                    if cur.is_empty() {
+                                        i18n::tr("First in config")
+                                    } else if cur == "none" {
+                                        i18n::tr("Don't load")
+                                    } else {
+                                        cur.to_string()
+                                    }
+                                },
+                                |ui| {
+                                    ui.selectable_value(
+                                        &mut draft.autostart_model,
+                                        String::new(),
+                                        i18n::tr("First in config"),
+                                    );
+                                    ui.selectable_value(
+                                        &mut draft.autostart_model,
+                                        "none".to_string(),
+                                        i18n::tr("Don't load"),
+                                    );
+                                    for alias in model_aliases.iter() {
+                                        ui.selectable_value(
+                                            &mut draft.autostart_model,
+                                            alias.clone(),
+                                            alias.clone(),
+                                        );
+                                    }
+                                },
+                            );
+                        },
+                    );
+
+                    // 7. models directory (+ browse)
+                    form_row(
+                        ui,
+                        label_w,
+                        field_w,
+                        &i18n::tr("Models directory:"),
+                        None,
+                        |ui| {
+                            let initial = draft.models_dir.clone();
+                            path_row(
+                                ui,
+                                field_w,
+                                &mut draft.models_dir,
+                                shared,
+                                PickerTarget::ModelsDir,
+                                true,
+                                i18n::tr("Models directory:").as_str(),
+                                initial,
+                                picker,
+                            );
+                        },
+                    );
+
+                    // 8. engine config file (+ browse)
+                    form_row(
+                        ui,
+                        label_w,
+                        field_w,
+                        &i18n::tr("Engine config file:"),
+                        None,
+                        |ui| {
+                            let initial = draft.basalt_config.clone();
+                            path_row(
+                                ui,
+                                field_w,
+                                &mut draft.basalt_config,
+                                shared,
+                                PickerTarget::Config,
+                                false,
+                                i18n::tr("Engine config file:").as_str(),
+                                initial,
+                                picker,
+                            );
+                        },
+                    );
+
+                    // 9. poll interval
+                    form_row(
+                        ui,
+                        label_w,
+                        field_w,
+                        &i18n::tr("Status poll interval (ms):"),
+                        None,
+                        |ui| {
+                            let mut poll = draft.poll_ms as i64;
                             if ui
                                 .add(
                                     egui::DragValue::new(&mut poll)
                                         .range(500..=60000)
                                         .speed(100)
-                                        .min_size(egui::vec2(self.field_w, 0.0)),
+                                        .min_size(egui::vec2(field_w, 0.0)),
                                 )
                                 .changed()
                             {
-                                d.poll_ms = poll.max(500) as u64;
+                                draft.poll_ms = poll.max(500) as u64;
                             }
-                        }
-                        ui.end_row();
+                        },
+                    );
 
-                        // 10. initial log lines
-                        row_label(ui, i18n::tr("Initial log lines:"), None);
-                        spin(ui, self.field_w, &mut d.log_lines, 10, 10000, 10);
-                        ui.end_row();
+                    // 10. initial log lines
+                    form_row(
+                        ui,
+                        label_w,
+                        field_w,
+                        &i18n::tr("Initial log lines:"),
+                        None,
+                        |ui| {
+                            spin(ui, field_w, &mut draft.log_lines, 10, 10000, 10);
+                        },
+                    );
 
-                        // 11-13. ports
-                        row_label(ui, i18n::tr("Seeding port:"), None);
-                        spin_u16(ui, self.field_w, &mut d.seeding_port, 1024);
-                        ui.end_row();
-                        row_label(ui, i18n::tr("Web seed port:"), None);
-                        spin_u16(ui, self.field_w, &mut d.webseed_port, 1024);
-                        ui.end_row();
-                        row_label(
-                            ui,
-                            i18n::tr("Advertised external port:"),
-                            None,
-                        );
-                        spin_u16(ui, self.field_w, &mut d.external_port, 0);
-                        ui.end_row();
+                    // 11-13. ports
+                    form_row(
+                        ui,
+                        label_w,
+                        field_w,
+                        &i18n::tr("Seeding port:"),
+                        None,
+                        |ui| {
+                            spin_u16(ui, field_w, &mut draft.seeding_port, 1024);
+                        },
+                    );
+                    form_row(
+                        ui,
+                        label_w,
+                        field_w,
+                        &i18n::tr("Web seed port:"),
+                        None,
+                        |ui| {
+                            spin_u16(ui, field_w, &mut draft.webseed_port, 1024);
+                        },
+                    );
+                    form_row(
+                        ui,
+                        label_w,
+                        field_w,
+                        &i18n::tr("Advertised external port:"),
+                        None,
+                        |ui| {
+                            spin_u16(ui, field_w, &mut draft.external_port, 0);
+                        },
+                    );
 
-                        // 14. DHT
-                        row_label(ui, i18n::tr("Use DHT:"), None);
-                        field_cell(ui, self.field_w, |ui| {
-                            ui.checkbox(&mut d.dht_enabled, "");
-                        });
-                        ui.end_row();
+                    // 14. DHT
+                    form_row(
+                        ui,
+                        label_w,
+                        field_w,
+                        &i18n::tr("Use DHT:"),
+                        None,
+                        |ui| {
+                            ui.checkbox(&mut draft.dht_enabled, "");
+                        },
+                    );
 
-                        // 15. tray icon style
-                        row_label(ui, i18n::tr("Tray icon style:"), None);
-                        combo(
-                            ui,
-                            self.field_w,
-                            "icon_theme",
-                            i18n::tr(match d.icon_theme.as_str() {
-                                "dark" => "Dark theme",
-                                "light" => "Light theme",
-                                _ => "Color",
-                            }),
-                            |ui| {
-                                ui.selectable_value(
-                                    &mut d.icon_theme,
-                                    "color".to_string(),
-                                    i18n::tr("Color"),
-                                );
-                                ui.selectable_value(
-                                    &mut d.icon_theme,
-                                    "dark".to_string(),
-                                    i18n::tr("Dark theme"),
-                                );
-                                ui.selectable_value(
-                                    &mut d.icon_theme,
-                                    "light".to_string(),
-                                    i18n::tr("Light theme"),
-                                );
-                            },
-                        );
-                        ui.end_row();
-
-                        // 16-17. icon animation / menu icons
-                        row_label(ui, i18n::tr("Icon animation:"), None);
-                        field_cell(ui, self.field_w, |ui| {
-                            ui.checkbox(&mut d.icon_animation, "");
-                        });
-                        ui.end_row();
-                        row_label(ui, i18n::tr("Show menu item icons:"), None);
-                        field_cell(ui, self.field_w, |ui| {
-                            ui.checkbox(&mut d.show_menu_icons, "");
-                        });
-                        ui.end_row();
-
-                        // 18-19. tray click behaviour
-                        row_label(ui, i18n::tr("Left mouse button click:"), None);
-                        click_combo(ui, self.field_w, "click_left", &mut d.click_left);
-                        ui.end_row();
-                        row_label(ui, i18n::tr("Middle mouse button click:"), None);
-                        click_combo(ui, self.field_w, "click_middle", &mut d.click_middle);
-                        ui.end_row();
-
-                        // 20. basalt update interval
-                        row_label(
-                            ui,
-                            i18n::tr("Basalt update:"),
-                            Some(i18n::tr(
-                                "How often the app checks for a newer engine version (Never disables all checks).",
-                            )),
-                        );
-                        combo(
-                            ui,
-                            self.field_w,
-                            "update_interval",
-                            i18n::tr(update_interval_label(d.update_check_interval_h)),
-                            |ui| {
-                                for hours in [0i64, 6, 12, 24, 72, 168] {
-                                    ui.selectable_value(
-                                        &mut d.update_check_interval_h,
-                                        hours,
-                                        i18n::tr(update_interval_label(hours)),
-                                    );
-                                }
-                            },
-                        );
-                        ui.end_row();
-
-                        // 21. keep old versions
-                        row_label(
-                            ui,
-                            i18n::tr("Keep old versions:"),
-                            Some(i18n::tr(
-                                "How many copies of the previous model version to keep after an update (0 = keep none, saves disk space)",
-                            )),
-                        );
-                        combo(
-                            ui,
-                            self.field_w,
-                            "keep_prev",
-                            i18n::tr(keep_prev_label(d.keep_prev_versions)),
-                            |ui| {
-                                ui.selectable_value(
-                                    &mut d.keep_prev_versions,
-                                    0,
-                                    i18n::tr("None (no backups)"),
-                                );
-                                ui.selectable_value(
-                                    &mut d.keep_prev_versions,
-                                    1,
-                                    i18n::tr("Last version (1)"),
-                                );
-                                ui.selectable_value(
-                                    &mut d.keep_prev_versions,
-                                    2,
-                                    i18n::tr("Last 2 versions"),
-                                );
-                            },
-                        );
-                        ui.end_row();
-
-                        // 22. interface language (applied immediately)
-                        row_label(ui, i18n::tr("Interface language:"), None);
-                        let lang_before = d.lang.clone();
-                        combo(
-                            ui,
-                            self.field_w,
-                            "lang",
-                            self.lang_choices
-                                .iter()
-                                .find(|(c, _)| *c == d.lang)
-                                .map(|(_, n)| n.clone())
-                                .unwrap_or_else(|| {
-                                    if d.lang == "auto" {
-                                        i18n::tr("Auto-detect")
-                                    } else {
-                                        d.lang.clone()
-                                    }
+                    // 15. tray icon style
+                    form_row(
+                        ui,
+                        label_w,
+                        field_w,
+                        &i18n::tr("Tray icon style:"),
+                        None,
+                        |ui| {
+                            combo(
+                                ui,
+                                field_w,
+                                "icon_theme",
+                                i18n::tr(match draft.icon_theme.as_str() {
+                                    "dark" => "Dark theme",
+                                    "light" => "Light theme",
+                                    _ => "Color",
                                 }),
-                            |ui| {
-                                ui.selectable_value(
-                                    &mut d.lang,
-                                    "auto".to_string(),
-                                    i18n::tr("Auto-detect"),
-                                );
-                                for (code, name) in &self.lang_choices {
-                                    if code == "en" {
-                                        continue;
-                                    }
-                                    ui.selectable_value(&mut d.lang, code.clone(), name.clone());
-                                }
-                            },
-                        );
-                        if d.lang != lang_before {
-                            // The original retranslates immediately on change.
-                            i18n::set_language(&d.lang.clone(), None);
-                        }
-                        ui.end_row();
+                                |ui| {
+                                    ui.selectable_value(
+                                        &mut draft.icon_theme,
+                                        "color".to_string(),
+                                        i18n::tr("Color"),
+                                    );
+                                    ui.selectable_value(
+                                        &mut draft.icon_theme,
+                                        "dark".to_string(),
+                                        i18n::tr("Dark theme"),
+                                    );
+                                    ui.selectable_value(
+                                        &mut draft.icon_theme,
+                                        "light".to_string(),
+                                        i18n::tr("Light theme"),
+                                    );
+                                },
+                            );
+                        },
+                    );
 
-                        // 23. translations folder (+ browse)
-                        row_label(
-                            ui,
-                            i18n::tr("Translations folder:"),
-                            Some(i18n::tr(
-                                "If set, <lang>.json files from this folder override built-in translations key by key (edit a language without rebuilding); invalid files are ignored. Env BASALT_LOCALES takes priority.",
-                            )),
-                        );
-                        let initial = d.locales_dir.clone();
-                        path_row_hint(
-                            ui,
-                            self.field_w,
-                            &mut d.locales_dir,
-                            i18n::tr("Built into the executable").as_str(),
-                            &self.shared,
-                            PickerTarget::Locales,
-                            true,
-                            i18n::tr("Translations folder:").as_str(),
-                            initial,
-                            &mut self.picker,
-                        );
-                        ui.end_row();
-                    });
-                grid_size = grid_ir.response.rect.size();
-            }
-        });
-        // Content-fit size (measured per language; the window is created at
-        // this size — runtime resizing is impossible on Wayland).
-        self.grid_size = grid_size;
-        self.desired_w = (grid_size.x + 24.0).max(480.0);
-        self.desired_h = (grid_size.y + bar_ir.response.rect.height() + 30.0).max(320.0);
+                    // 16-17. icon animation / menu icons
+                    form_row(
+                        ui,
+                        label_w,
+                        field_w,
+                        &i18n::tr("Icon animation:"),
+                        None,
+                        |ui| {
+                            ui.checkbox(&mut draft.icon_animation, "");
+                        },
+                    );
+                    form_row(
+                        ui,
+                        label_w,
+                        field_w,
+                        &i18n::tr("Show menu item icons:"),
+                        None,
+                        |ui| {
+                            ui.checkbox(&mut draft.show_menu_icons, "");
+                        },
+                    );
+
+                    // 18-19. tray click behaviour
+                    form_row(
+                        ui,
+                        label_w,
+                        field_w,
+                        &i18n::tr("Left mouse button click:"),
+                        None,
+                        |ui| {
+                            click_combo(ui, field_w, "click_left", &mut draft.click_left);
+                        },
+                    );
+                    form_row(
+                        ui,
+                        label_w,
+                        field_w,
+                        &i18n::tr("Middle mouse button click:"),
+                        None,
+                        |ui| {
+                            click_combo(ui, field_w, "click_middle", &mut draft.click_middle);
+                        },
+                    );
+
+                    // 20. basalt update interval
+                    form_row(
+                        ui,
+                        label_w,
+                        field_w,
+                        &i18n::tr("Basalt update:"),
+                        Some(i18n::tr(
+                            "How often the app checks for a newer engine version (Never disables all checks).",
+                        )),
+                        |ui| {
+                            combo(
+                                ui,
+                                field_w,
+                                "update_interval",
+                                i18n::tr(update_interval_label(draft.update_check_interval_h)),
+                                |ui| {
+                                    for hours in [0i64, 6, 12, 24, 72, 168] {
+                                        ui.selectable_value(
+                                            &mut draft.update_check_interval_h,
+                                            hours,
+                                            i18n::tr(update_interval_label(hours)),
+                                        );
+                                    }
+                                },
+                            );
+                        },
+                    );
+
+                    // 21. keep old versions
+                    form_row(
+                        ui,
+                        label_w,
+                        field_w,
+                        &i18n::tr("Keep old versions:"),
+                        Some(i18n::tr(
+                            "How many copies of the previous model version to keep after an update (0 = keep none, saves disk space)",
+                        )),
+                        |ui| {
+                            combo(
+                                ui,
+                                field_w,
+                                "keep_prev",
+                                i18n::tr(keep_prev_label(draft.keep_prev_versions)),
+                                |ui| {
+                                    ui.selectable_value(
+                                        &mut draft.keep_prev_versions,
+                                        0,
+                                        i18n::tr("None (no backups)"),
+                                    );
+                                    ui.selectable_value(
+                                        &mut draft.keep_prev_versions,
+                                        1,
+                                        i18n::tr("Last version (1)"),
+                                    );
+                                    ui.selectable_value(
+                                        &mut draft.keep_prev_versions,
+                                        2,
+                                        i18n::tr("Last 2 versions"),
+                                    );
+                                },
+                            );
+                        },
+                    );
+
+                    // 22. interface language (applied immediately)
+                    form_row(
+                        ui,
+                        label_w,
+                        field_w,
+                        &i18n::tr("Interface language:"),
+                        None,
+                        |ui| {
+                            let lang_before = draft.lang.clone();
+                            combo(
+                                ui,
+                                field_w,
+                                "lang",
+                                lang_choices
+                                    .iter()
+                                    .find(|(c, _)| *c == draft.lang)
+                                    .map(|(_, n)| n.clone())
+                                    .unwrap_or_else(|| {
+                                        if draft.lang == "auto" {
+                                            i18n::tr("Auto-detect")
+                                        } else {
+                                            draft.lang.clone()
+                                        }
+                                    }),
+                                |ui| {
+                                    ui.selectable_value(
+                                        &mut draft.lang,
+                                        "auto".to_string(),
+                                        i18n::tr("Auto-detect"),
+                                    );
+                                    for (code, name) in &lang_choices {
+                                        if code == "en" {
+                                            continue;
+                                        }
+                                        ui.selectable_value(
+                                            &mut draft.lang,
+                                            code.clone(),
+                                            name.clone(),
+                                        );
+                                    }
+                                },
+                            );
+                            if draft.lang != lang_before {
+                                // The original retranslates immediately on change.
+                                i18n::set_language(&draft.lang.clone(), None);
+                            }
+                        },
+                    );
+
+                    // 23. translations folder (+ browse)
+                    form_row(
+                        ui,
+                        label_w,
+                        field_w,
+                        &i18n::tr("Translations folder:"),
+                        Some(i18n::tr(
+                            "If set, <lang>.json files from this folder override built-in translations key by key (edit a language without rebuilding); invalid files are ignored. Env BASALT_LOCALES takes priority.",
+                        )),
+                        |ui| {
+                            let initial = draft.locales_dir.clone();
+                            path_row_hint(
+                                ui,
+                                field_w,
+                                &mut draft.locales_dir,
+                                i18n::tr("Built into the executable").as_str(),
+                                shared,
+                                PickerTarget::Locales,
+                                true,
+                                i18n::tr("Translations folder:").as_str(),
+                                initial,
+                                picker,
+                            );
+                        },
+                    );
+                });
+
+                content_h = content_ir.response.rect.height();
+            });
+
+        // Fixed width, content-driven height (original: setFixedSize(520,
+        // sizeHint().height())). The small slack keeps the last row clear of
+        // the bottom bar even if the window manager rounds the height down.
+        self.desired_h = (content_h + bar_ir.response.rect.height() + FORM_MARGIN * 2.0 + 8.0)
+            .max(320.0);
         if close {
             self.should_close = true;
         }
     }
 }
 
-/// A grid label cell (right-aligned to the field column, like QFormLayout),
-/// with optional tooltip.
-/// A field cell of the uniform width: the cell (and thus the column) is
-/// `w` wide; contents are left-aligned inside it.
-fn field_cell(ui: &mut Ui, w: f32, body: impl FnOnce(&mut Ui)) {
-    ui.allocate_ui_with_layout(
-        egui::vec2(w, 24.0),
-        egui::Layout::left_to_right(egui::Align::Center),
-        body,
-    );
+/// Splits the CentralPanel's inner width into the QGridLayout columns:
+/// labels get their measured natural width (bounded so the field column
+/// keeps `MIN_FIELD_W`), fields get the whole remainder.
+fn column_widths(inner_w: f32, label_meas: f32) -> (f32, f32) {
+    let label_w = label_meas.min((inner_w - MIN_FIELD_W - LABEL_FIELD_GAP).max(0.0));
+    let field_w = (inner_w - label_w - LABEL_FIELD_GAP).max(0.0);
+    (label_w, field_w)
 }
 
-fn row_label(ui: &mut Ui, text: impl AsRef<str>, tip: Option<String>) {
-    let resp = ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-        ui.label(text.as_ref())
+/// Width of the widest translated row label in the current language/theme
+/// (QGridLayout column 0 natural width).
+fn measure_labels(ui: &Ui, labels: &[String]) -> f32 {
+    let font_id = egui::TextStyle::Body.resolve(ui.style());
+    let mut w = 0.0f32;
+    ui.ctx().fonts_mut(|f| {
+        for s in labels {
+            let galley = f.layout_no_wrap(s.clone(), font_id.clone(), egui::Color32::WHITE);
+            w = w.max(galley.size().x);
+        }
     });
-    if let Some(t) = tip {
-        resp.inner.on_hover_text(t);
+    w
+}
+
+/// All row labels of the form in the order they are rendered (used to
+/// measure the label column like the original's QGridLayout does).
+fn row_labels() -> Vec<String> {
+    const KEYS: [&str; 22] = [
+        "sudo password:",
+        "Launch mode:",
+        "Launch command:",
+        "Load the engine on app start:",
+        "Model at startup:",
+        "Models directory:",
+        "Engine config file:",
+        "Status poll interval (ms):",
+        "Initial log lines:",
+        "Seeding port:",
+        "Web seed port:",
+        "Advertised external port:",
+        "Use DHT:",
+        "Tray icon style:",
+        "Icon animation:",
+        "Show menu item icons:",
+        "Left mouse button click:",
+        "Middle mouse button click:",
+        "Basalt update:",
+        "Keep old versions:",
+        "Interface language:",
+        "Translations folder:",
+    ];
+    let mut out = Vec::with_capacity(KEYS.len() + 1);
+    out.push(i18n::tr(service_name_label()));
+    for k in KEYS {
+        out.push(i18n::tr(k));
     }
+    out
+}
+
+/// One QGridLayout row: label right-aligned in column 0 (`label_w`), field
+/// left-aligned in column 1 (`field_w`) — every field has the same width.
+fn form_row<R>(
+    ui: &mut Ui,
+    label_w: f32,
+    field_w: f32,
+    label: &str,
+    tip: Option<String>,
+    body: impl FnOnce(&mut Ui) -> R,
+) -> R {
+    let mut result = None;
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = LABEL_FIELD_GAP;
+        ui.allocate_ui_with_layout(
+            egui::vec2(label_w, ROW_HEIGHT),
+            egui::Layout::right_to_left(egui::Align::Center),
+            |ui| {
+                let resp = ui.add(egui::Label::new(label).truncate());
+                if let Some(t) = tip {
+                    resp.on_hover_text(t);
+                }
+            },
+        );
+        result = Some(
+            ui.allocate_ui_with_layout(
+                egui::vec2(field_w, ROW_HEIGHT),
+                egui::Layout::left_to_right(egui::Align::Center),
+                body,
+            )
+            .inner,
+        );
+    });
+    result.expect("form_row body runs immediately")
 }
 
 /// A generic combo cell.
@@ -655,8 +883,13 @@ fn path_row(
     slot: &mut Option<(PickerTarget, std::sync::mpsc::Receiver<String>)>,
 ) {
     ui.horizontal(|ui| {
-        ui.add(egui::TextEdit::singleline(value).desired_width(w));
-        if ui.button("…").clicked() {
+        ui.spacing_mut().item_spacing.x = PATH_BTN_GAP;
+        let edit_w = (w - PATH_BTN_W - PATH_BTN_GAP).max(40.0);
+        ui.add(egui::TextEdit::singleline(value).desired_width(edit_w));
+        if ui
+            .add(egui::Button::new("…").min_size(egui::vec2(PATH_BTN_W, ROW_HEIGHT)))
+            .clicked()
+        {
             let (tx, rx) = std::sync::mpsc::channel();
             *slot = Some((target, rx));
             shared.open_dialog(DialogKind::FilePicker {
@@ -684,12 +917,17 @@ fn path_row_hint(
     slot: &mut Option<(PickerTarget, std::sync::mpsc::Receiver<String>)>,
 ) {
     ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = PATH_BTN_GAP;
+        let edit_w = (w - PATH_BTN_W - PATH_BTN_GAP).max(40.0);
         ui.add(
             egui::TextEdit::singleline(value)
                 .hint_text(hint)
-                .desired_width(w),
+                .desired_width(edit_w),
         );
-        if ui.button("…").clicked() {
+        if ui
+            .add(egui::Button::new("…").min_size(egui::vec2(PATH_BTN_W, ROW_HEIGHT)))
+            .clicked()
+        {
             let (tx, rx) = std::sync::mpsc::channel();
             *slot = Some((target, rx));
             shared.open_dialog(DialogKind::FilePicker {
@@ -765,5 +1003,41 @@ fn daemon_label() -> &'static str {
     #[cfg(unix)]
     {
         "systemd service"
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// QGridLayout parity: label column + gap + field column always equals
+    /// the CentralPanel's inner width (520 - 2*margin), so fields are one
+    /// uniform width and never overflow the fixed 520-px dialog.
+    #[test]
+    fn settings_columns_fill_fixed_width() {
+        let inner = SETTINGS_WIDTH - FORM_MARGIN * 2.0;
+        assert!((inner - 496.0).abs() < 1e-3);
+
+        // Short labels (English/Russian): fields get the wide remainder.
+        let (l, f) = column_widths(inner, 200.0);
+        assert_eq!(l, 200.0);
+        assert!((l + LABEL_FIELD_GAP + f - inner).abs() < 1e-3);
+
+        // Long-word languages (Italian/Kazakh): label column grows, field
+        // column shrinks, total still exactly the 520-px window.
+        let (l2, f2) = column_widths(inner, 320.0);
+        assert_eq!(l2, 320.0);
+        assert!(f2 < f);
+        assert!((l2 + LABEL_FIELD_GAP + f2 - inner).abs() < 1e-3);
+
+        // Absurd labels are truncated instead of collapsing the field column.
+        let (l3, f3) = column_widths(inner, 900.0);
+        assert_eq!(f3, MIN_FIELD_W);
+        assert!((l3 + LABEL_FIELD_GAP + f3 - inner).abs() < 1e-3);
+    }
+
+    /// The measured label list covers every form row (service + 22 keys).
+    #[test]
+    fn row_labels_match_form_rows() {
+        assert_eq!(row_labels().len(), 23);
     }
 }
