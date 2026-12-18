@@ -319,7 +319,7 @@ impl DialogKind {
     pub fn default_size(&self) -> [f32; 2] {
         match self {
             DialogKind::About => [420.0, 360.0],
-            DialogKind::Settings => [600.0, 700.0],
+            DialogKind::Settings => [600.0, 660.0],
             DialogKind::Logs => [760.0, 460.0],
             DialogKind::Models => [1200.0, 720.0],
             DialogKind::EngineVersion => [560.0, 460.0],

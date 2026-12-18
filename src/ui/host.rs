@@ -142,7 +142,12 @@ fn open_dialog(shared: Shared, registry: Arc<Mutex<Vec<DialogEntry>>>, kind: Dia
     let geo_key = kind.geo_key().to_string();
     let default_size = kind.default_size();
     let kind_for_entry = kind.clone();
-    let saved = shared.with_config(|c| c.window_sizes.get(&geo_key).cloned());
+    // Fixed-size dialogs ignore saved geometry (their size is content-driven).
+    let saved = if kind.resizable() {
+        shared.with_config(|c| c.window_sizes.get(&geo_key).cloned())
+    } else {
+        None
+    };
     let current_geo = Arc::new(Mutex::new(saved.unwrap_or_default()));
     let state = match kind {
         DialogKind::About => DialogState::About(about::AboutApp::new(shared.clone())),
@@ -479,7 +484,11 @@ impl HostApp {
                 // Persist the last geometry (size always; position where the
                 // platform reports it — X11).
                 let geo = entry.current_geo.lock().unwrap().clone();
-                if geo.len() >= 2 && geo[0] >= MIN_GEO_W && geo[1] >= MIN_GEO_H {
+                if entry.kind.resizable()
+                    && geo.len() >= 2
+                    && geo[0] >= MIN_GEO_W
+                    && geo[1] >= MIN_GEO_H
+                {
                     {
                         let mut cfg = self.shared.cfg.lock().unwrap();
                         cfg.window_sizes.insert(entry.geo_key.clone(), geo);
@@ -515,7 +524,11 @@ impl HostApp {
                 .collect()
         };
         for (id, title, geo_key, resizable, default_size, state, geo_slot, force_close_slot) in snapshot {
-            let saved = self.shared.with_config(|c| c.window_sizes.get(&geo_key).cloned());
+            let saved = if resizable {
+                self.shared.with_config(|c| c.window_sizes.get(&geo_key).cloned())
+            } else {
+                None
+            };
             let mut initial = default_size;
             if let Some(g) = saved.as_ref() {
                 if g.len() >= 2 && g[0] >= MIN_GEO_W && g[1] >= MIN_GEO_H {
