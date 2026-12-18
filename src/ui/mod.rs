@@ -91,7 +91,7 @@ pub fn start_seeding(shared: Shared, spec: SeederSpec) {
                     map.insert(name, seeder);
                 }
             }
-            Err(e) => eprintln!("seeding failed: {e}"),
+            Err(e) => crate::util::warn(&format!("seeding failed: {e}")),
         }
     });
 }

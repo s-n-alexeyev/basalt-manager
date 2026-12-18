@@ -4,6 +4,14 @@
 
 use std::path::PathBuf;
 
+/// Write a diagnostic to stderr, ignoring write failures: a GUI-subsystem
+/// process launched without a console (e.g. double-clicked in Explorer) has
+/// no valid stderr handle, where `eprintln!` would panic.
+pub fn warn(msg: &str) {
+    use std::io::Write;
+    let _ = writeln!(std::io::stderr(), "{msg}");
+}
+
 /// Split a command line into words the way `shlex.split` does (quotes,
 /// escapes). Falls back to whitespace splitting when quoting is unbalanced.
 pub fn shlex_split(input: &str) -> Vec<String> {

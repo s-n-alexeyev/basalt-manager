@@ -167,14 +167,31 @@ impl EngineVersionApp {
             }
         };
         let unit_path = PathBuf::from(format!("/etc/systemd/system/{service}.service"));
-        let mode = if cfg.launch_mode_is_daemon() {
-            if unit_path.exists() || target_dir.join("bin").join("basalt").is_file() {
-                InstallMode::Replace
-            } else {
-                InstallMode::FreshUnit
+        let mode = {
+            #[cfg(windows)]
+            {
+                // systemd units are Unix-only; Windows installs are Replace
+                // (engine already present) or FreshCommand.
+                if engine_update::engine_bin_path(&target_dir).is_file()
+                    || target_dir.join("VERSION").is_file()
+                {
+                    InstallMode::Replace
+                } else {
+                    InstallMode::FreshCommand
+                }
             }
-        } else {
-            InstallMode::FreshCommand
+            #[cfg(unix)]
+            {
+                if cfg.launch_mode_is_daemon() {
+                    if unit_path.exists() || engine_update::engine_bin_path(&target_dir).is_file() {
+                        InstallMode::Replace
+                    } else {
+                        InstallMode::FreshUnit
+                    }
+                } else {
+                    InstallMode::FreshCommand
+                }
+            }
         };
         let config_path = {
             let resolved = crate::engine::resolve_basalt_config(&cfg, &self.shared.sudo).1;

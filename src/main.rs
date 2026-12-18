@@ -1,15 +1,42 @@
 //! Entry point: single-instance lock, config + i18n load, then the tray event
 //! loop. The tray runs on the main thread; dialogs open on their own threads.
+//!
+//! Built as a GUI-subsystem process on Windows (`windows_subsystem`): a tray
+//! app must not pop a console window when launched from Explorer, and the
+//! hidden UAC install worker must not flash one. Consequently diagnostics go
+//! through [`warn`], which tolerates the missing stderr handle.
+
+#![windows_subsystem = "windows"]
 
 use std::sync::mpsc::{Receiver, channel};
 
 use tray_icon::menu::{Menu, MenuEvent, MenuItemBuilder, MenuId, PredefinedMenuItem};
 use tray_icon::{Icon, TrayIconBuilder, TrayIconEvent};
 
-use basalt_manager::{config, i18n, icon, lock, paths, service, sudo, ui};
+use basalt_manager::{config, i18n, icon, lock, paths, service, sudo, ui, util};
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
+    // UAC elevation worker (Windows-only): performs a privileged install step
+    // (launched hidden via `ShellExecuteW runas`) and exits. Must run before
+    // the single-instance lock so an already-running manager does not block it.
+    #[cfg(windows)]
+    if let Some(pos) = args.iter().position(|a| a == "--uac-install-worker") {
+        match args.get(pos + 1) {
+            Some(manifest) => {
+                std::process::exit(basalt_manager::engine_update::uac_install_worker(manifest));
+            }
+            None => {
+                util::warn("--uac-install-worker requires a manifest path");
+                std::process::exit(2);
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    if args.iter().any(|a| a == "--uac-install-worker") {
+        util::warn("--uac-install-worker is Windows-only (UAC elevation helper)");
+        std::process::exit(2);
+    }
     if args.iter().any(|a| a == "--self-test") {
         self_test();
         return;
@@ -38,7 +65,7 @@ fn main() {
             Some(l) => Some(l),
             None => {
                 if let Some(other) = lock::running_instance_script() {
-                    eprintln!("{}: already running from: {other}", paths::APP_NAME);
+                    util::warn(&format!("{}: already running from: {other}", paths::APP_NAME));
                 }
                 std::process::exit(0);
             }
@@ -131,7 +158,7 @@ fn main() {
                 run_tray(shared, tray, &mut pending, &mut pwd_rx);
                 return;
             }
-            Err(e) => eprintln!("system tray unavailable ({e}); opening control window"),
+            Err(e) => util::warn(&format!("system tray unavailable ({e}); opening control window")),
         }
     }
     run_control_window(shared);
@@ -154,8 +181,10 @@ fn autostart_engine(shared: &ui::Shared) {
     let cfg = shared.config();
     let mut started = false;
     if cfg.launch_mode_is_daemon() {
-        // Daemon mode requires a sudo password; skip silently if none is set.
-        if !shared.sudo.password().is_empty() {
+        // Daemon mode on Unix requires a sudo password (skip silently if none
+        // is set); on Windows SCM control needs no password.
+        let need_pw = service::daemon_requires_password();
+        if !need_pw || !shared.sudo.password().is_empty() {
             let _ = service::start_daemon(&shared.sudo, &cfg.service);
             started = true;
         }
@@ -422,8 +451,12 @@ fn handle_toggle(
     let active = is_active(shared);
     let action = if active { PendingAction::Stop } else { PendingAction::Start };
 
-    // Daemon mode needs sudo; prompt if no password is cached.
-    if cfg.launch_mode_is_daemon() && shared.sudo.password().is_empty() {
+    // Daemon mode needs sudo (Unix); prompt if no password is cached. On
+    // Windows SCM control needs no password.
+    if cfg.launch_mode_is_daemon()
+        && service::daemon_requires_password()
+        && shared.sudo.password().is_empty()
+    {
         *pending = Some(action);
         let (tx, rx) = channel::<bool>();
         *pwd_rx = Some(rx);
@@ -444,7 +477,7 @@ fn execute(action: PendingAction, shared: &ui::Shared) {
                     Ok(proc) => {
                         *shared.cmd_group.lock().unwrap() = Some(proc.group_id());
                     }
-                    Err(e) => eprintln!("start failed: {e}"),
+                    Err(e) => util::warn(&format!("start failed: {e}")),
                 }
             }
         }
@@ -550,7 +583,10 @@ impl eframe::App for ControlApp {
                 } else {
                     PendingAction::Start
                 };
-                if cfg.launch_mode_is_daemon() && self.shared.sudo.password().is_empty() {
+                if cfg.launch_mode_is_daemon()
+                    && service::daemon_requires_password()
+                    && self.shared.sudo.password().is_empty()
+                {
                     self.pending = Some(act);
                     let (tx, rx) = channel::<bool>();
                     self.pwd_rx = Some(rx);

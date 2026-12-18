@@ -718,10 +718,21 @@ impl SetupWizardApp {
         let port = choice.port;
         // Install mode follows the chosen launch mode (mirrors the original's
         // `_engine_setup_plan`: command → fresh_command, else fresh_unit).
-        let install_mode = if choice.launch_mode == crate::config::LAUNCH_MODE_COMMAND {
-            InstallMode::FreshCommand
-        } else {
-            InstallMode::FreshUnit
+        // On Windows systemd units do not exist, so installs are always
+        // command-mode.
+        let install_mode = {
+            #[cfg(windows)]
+            {
+                InstallMode::FreshCommand
+            }
+            #[cfg(unix)]
+            {
+                if choice.launch_mode == crate::config::LAUNCH_MODE_COMMAND {
+                    InstallMode::FreshCommand
+                } else {
+                    InstallMode::FreshUnit
+                }
+            }
         };
         let models_dir = if choice.models_dir.trim().is_empty() {
             None
@@ -773,6 +784,19 @@ impl SetupWizardApp {
     }
 }
 
+/// Label for the daemon launch mode in the wizard: systemd units on Unix,
+/// Windows services (SCM) on Windows.
+fn daemon_label() -> &'static str {
+    #[cfg(windows)]
+    {
+        "Windows service (SCM)"
+    }
+    #[cfg(unix)]
+    {
+        "System service (systemd)"
+    }
+}
+
 impl eframe::App for SetupWizardApp {
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         if self.installing {
@@ -814,12 +838,12 @@ impl eframe::App for SetupWizardApp {
                     ui.label(i18n::tr("Launch mode:"));
                     egui::ComboBox::from_id_salt("wiz_mode")
                         .selected_text(if self.mode == crate::config::LAUNCH_MODE_DAEMON {
-                            i18n::tr("System service (systemd)")
+                            i18n::tr(daemon_label())
                         } else {
                             i18n::tr("Launch command (run by the app)")
                         })
                         .show_ui(ui, |ui| {
-                            ui.selectable_value(&mut self.mode, crate::config::LAUNCH_MODE_DAEMON.to_string(), i18n::tr("System service (systemd)"));
+                            ui.selectable_value(&mut self.mode, crate::config::LAUNCH_MODE_DAEMON.to_string(), i18n::tr(daemon_label()));
                             ui.selectable_value(&mut self.mode, crate::config::LAUNCH_MODE_COMMAND.to_string(), i18n::tr("Launch command (run by the app)"));
                         });
                 });

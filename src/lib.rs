@@ -23,3 +23,9 @@ pub mod torrent;
 pub mod transfer;
 pub mod ui;
 pub mod util;
+
+// Windows-only helpers (UAC elevation + Service Control Manager control).
+#[cfg(windows)]
+pub mod uac;
+#[cfg(windows)]
+pub mod win_services;

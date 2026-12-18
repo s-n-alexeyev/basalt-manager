@@ -12,6 +12,23 @@ use crate::paths;
 use crate::sudo::{CmdResult, Sudo};
 use crate::util::{expanduser, log_component, shlex_split};
 
+#[cfg(windows)]
+use crate::win_services::{self, SvcState};
+
+/// Whether daemon mode requires a sudo password. Unix: yes (`systemctl` runs
+/// through sudo). Windows: no — daemon mode controls a Windows service via the
+/// SCM; elevation is a UAC matter, not a password.
+pub fn daemon_requires_password() -> bool {
+    #[cfg(unix)]
+    {
+        true
+    }
+    #[cfg(windows)]
+    {
+        false
+    }
+}
+
 /// Run `systemctl args…` without root; retry with sudo only if the plain call
 /// fails. Mirrors `_query_systemd`.
 pub fn query_systemd(sudo: &Sudo, args: &[&str]) -> CmdResult {
@@ -117,12 +134,69 @@ pub fn service_argv_and_dir(cfg: &Config, sudo: &Sudo) -> (Vec<String>, Option<P
     } else {
         cfg.service.trim()
     };
-    systemd_service_argv(svc, sudo)
+    #[cfg(windows)]
+    {
+        // Daemon mode on Windows: the service's binary path is the argv; the
+        // working dir is the exe's parent (services otherwise run with
+        // System32 as CWD). No service → empty argv (config search falls back
+        // to the well-known roots).
+        let _ = sudo;
+        match win_services::bin_path(svc) {
+            Some(bp) => {
+                let argv = win_services::parse_bin_path(&bp);
+                let work_dir = argv
+                    .first()
+                    .and_then(|e| Path::new(e).parent())
+                    .map(|p| p.to_path_buf());
+                (argv, work_dir)
+            }
+            None => (Vec::new(), None),
+        }
+    }
+    #[cfg(unix)]
+    {
+        systemd_service_argv(svc, sudo)
+    }
 }
 
-/// Resolve the engine executable path and working directory from the systemd
-/// unit. Mirrors `_resolve_engine_target`.
+/// Resolve the engine executable path and working directory. Unix: from the
+/// systemd unit (mirrors `_resolve_engine_target`). Windows: from the Windows
+/// service's binary path (SCM), falling back to the well-known engine dirs.
 pub fn resolve_engine_target(service: &str, sudo: &Sudo) -> (Option<PathBuf>, Option<PathBuf>) {
+    #[cfg(windows)]
+    {
+        let _ = sudo;
+        if let Some(bp) = win_services::bin_path(service) {
+            let argv = win_services::parse_bin_path(&bp);
+            if let Some(exe) = argv.first() {
+                let exec_path = PathBuf::from(exe.clone());
+                let work_dir = exec_path.parent().map(|p| p.to_path_buf());
+                return (Some(exec_path), work_dir);
+            }
+        }
+        // No service: fall back to the well-known engine dirs.
+        let svc = service.to_string();
+        let mut work_dir = None;
+        for cand in [
+            PathBuf::from(format!("/opt/{svc}")),
+            PathBuf::from("/opt/Basalt"),
+            crate::engine_update::engine_default_dir(),
+        ] {
+            if cand.exists() {
+                work_dir = Some(cand);
+                break;
+            }
+        }
+        (None, work_dir)
+    }
+    #[cfg(unix)]
+    {
+        resolve_engine_target_unix(service, sudo)
+    }
+}
+
+#[cfg(unix)]
+fn resolve_engine_target_unix(service: &str, sudo: &Sudo) -> (Option<PathBuf>, Option<PathBuf>) {
     let mut exec_path: Option<PathBuf> = None;
     let mut work_dir: Option<PathBuf> = None;
 
@@ -231,36 +305,54 @@ pub fn rotate_command_log(path: &Path, max_bytes: u64, keep_bytes: u64) {
     }
 }
 
-/// Whether the systemd unit is active (plain, sudo fallback).
+/// Whether the systemd unit (Unix) / Windows service is active. On Windows the
+/// SCM state is queried instead of `systemctl is-active`.
 pub fn service_is_active(sudo: &Sudo, service: &str) -> bool {
-    let mut plain = Command::new("systemctl");
-    plain.args(["is-active", "--quiet", service]);
-    if let Ok(out) = plain.output() {
-        match out.status.code().unwrap_or(-1) {
-            0 => return true,
-            1 | 3 | 4 => return false,
-            _ => {}
-        }
+    #[cfg(windows)]
+    {
+        let _ = sudo;
+        matches!(win_services::query_state(service), Ok(SvcState::Running))
     }
-    let res = sudo.run_sudo(
-        &["systemctl".to_string(), "is-active".to_string(), "--quiet".to_string(), service.to_string()],
-        None,
-    );
-    res.code == 0
+    #[cfg(unix)]
+    {
+        let mut plain = Command::new("systemctl");
+        plain.args(["is-active", "--quiet", service]);
+        if let Ok(out) = plain.output() {
+            match out.status.code().unwrap_or(-1) {
+                0 => return true,
+                1 | 3 | 4 => return false,
+                _ => {}
+            }
+        }
+        let res = sudo.run_sudo(
+            &["systemctl".to_string(), "is-active".to_string(), "--quiet".to_string(), service.to_string()],
+            None,
+        );
+        res.code == 0
+    }
 }
 
-/// Start the engine. Returns Err(message) on failure.
+/// Start the engine (Unix: `systemctl start`; Windows: SCM `StartService`).
+/// Returns Err(message) on failure.
 pub fn start_daemon(sudo: &Sudo, service: &str) -> Result<(), String> {
-    let res = sudo.run_sudo(
-        &["systemctl".to_string(), "start".to_string(), service.to_string()],
-        None,
-    );
-    if res.code == 0 {
-        Ok(())
-    } else if res.stderr.trim().is_empty() {
-        Err(format!("exit {}", res.code))
-    } else {
-        Err(res.stderr.trim().to_string())
+    #[cfg(windows)]
+    {
+        let _ = sudo;
+        win_services::start(service)
+    }
+    #[cfg(unix)]
+    {
+        let res = sudo.run_sudo(
+            &["systemctl".to_string(), "start".to_string(), service.to_string()],
+            None,
+        );
+        if res.code == 0 {
+            Ok(())
+        } else if res.stderr.trim().is_empty() {
+            Err(format!("exit {}", res.code))
+        } else {
+            Err(res.stderr.trim().to_string())
+        }
     }
 }
 
@@ -437,32 +529,49 @@ pub fn stop_command_group(group_id: i32) -> Result<(), String> {
     }
 }
 
-/// Stop the systemd unit.
+/// Stop the engine (Unix: `systemctl stop`; Windows: SCM `ControlService`
+/// stop + bounded wait).
 pub fn stop_daemon(sudo: &Sudo, service: &str) -> Result<(), String> {
-    let res = sudo.run_sudo(
-        &["systemctl".to_string(), "stop".to_string(), service.to_string()],
-        None,
-    );
-    if res.code == 0 {
-        Ok(())
-    } else if res.stderr.trim().is_empty() {
-        Err(format!("exit {}", res.code))
-    } else {
-        Err(res.stderr.trim().to_string())
+    #[cfg(windows)]
+    {
+        let _ = sudo;
+        win_services::stop(service)
+    }
+    #[cfg(unix)]
+    {
+        let res = sudo.run_sudo(
+            &["systemctl".to_string(), "stop".to_string(), service.to_string()],
+            None,
+        );
+        if res.code == 0 {
+            Ok(())
+        } else if res.stderr.trim().is_empty() {
+            Err(format!("exit {}", res.code))
+        } else {
+            Err(res.stderr.trim().to_string())
+        }
     }
 }
 
-/// Restart the systemd unit.
+/// Restart the engine (Unix: `systemctl restart`; Windows: SCM stop+start).
 pub fn restart_daemon(sudo: &Sudo, service: &str) -> Result<(), String> {
-    let res = sudo.run_sudo(
-        &["systemctl".to_string(), "restart".to_string(), service.to_string()],
-        None,
-    );
-    if res.code == 0 {
-        Ok(())
-    } else if res.stderr.trim().is_empty() {
-        Err(format!("exit {}", res.code))
-    } else {
-        Err(res.stderr.trim().to_string())
+    #[cfg(windows)]
+    {
+        let _ = sudo;
+        win_services::restart(service)
+    }
+    #[cfg(unix)]
+    {
+        let res = sudo.run_sudo(
+            &["systemctl".to_string(), "restart".to_string(), service.to_string()],
+            None,
+        );
+        if res.code == 0 {
+            Ok(())
+        } else if res.stderr.trim().is_empty() {
+            Err(format!("exit {}", res.code))
+        } else {
+            Err(res.stderr.trim().to_string())
+        }
     }
 }

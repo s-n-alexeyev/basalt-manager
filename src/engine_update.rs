@@ -12,6 +12,9 @@ use serde_json::{Map, Value};
 use crate::paths;
 use crate::sudo::Sudo;
 
+#[cfg(windows)]
+use crate::win_services;
+
 pub const ENGINE_RELEASES_LIMIT: usize = 15;
 pub const ENGINE_DEFAULT_PORT: u16 = 8080;
 
@@ -116,8 +119,21 @@ pub fn select_arch_asset(assets: &[Value]) -> Option<String> {
         if has_alias {
             score += 10;
         }
-        if name.contains("linux") {
-            score += 3;
+        #[cfg(unix)]
+        {
+            if name.contains("linux") {
+                score += 3;
+            }
+        }
+        #[cfg(windows)]
+        {
+            // Prefer Windows-named assets; deprioritize Linux ones.
+            if name.contains("windows") || name.contains("win64") || name.contains("win_x64") || name.contains("win-x64") {
+                score += 3;
+            }
+            if name.contains("linux") {
+                score -= 3;
+            }
         }
         if !name.ends_with(".sha256")
             && !name.ends_with(".sha512")
@@ -328,6 +344,20 @@ pub fn detect_local_engine_version(service: &str, sudo: &Sudo) -> String {
     candidates.push("/opt/Basalt".to_string());
     candidates.push("/opt/basalt".to_string());
     candidates.push(format!("/usr/local/share/{service}"));
+    #[cfg(windows)]
+    {
+        // Command mode on Windows: there is no systemd unit to ask, so the
+        // engine dir comes from the manager config (+ the default dir).
+        let mgr = crate::config::Config::load();
+        if !mgr.engine_dir.trim().is_empty() {
+            candidates.push(
+                crate::util::expanduser(mgr.engine_dir.trim())
+                    .to_string_lossy()
+                    .into_owned(),
+            );
+        }
+        candidates.push(crate::platform::engine_default_dir().to_string_lossy().into_owned());
+    }
 
     for d in candidates {
         if d.is_empty() {
@@ -383,7 +413,14 @@ pub fn detect_local_engine_version(service: &str, sudo: &Sudo) -> String {
 // ---------------------------------------------------------------------------
 
 pub fn engine_bin_path(target_dir: &Path) -> PathBuf {
-    target_dir.join("bin").join("basalt")
+    #[cfg(windows)]
+    {
+        target_dir.join("bin").join("basalt.exe")
+    }
+    #[cfg(not(windows))]
+    {
+        target_dir.join("bin").join("basalt")
+    }
 }
 
 pub fn engine_config_path(target_dir: &Path) -> PathBuf {
@@ -522,35 +559,45 @@ pub async fn install_engine(
         set_progress(&state, 0, "download");
         download_archive(&spec.download_url, &tmp_archive, &state).await?;
         set_progress(&state, 85, "install");
-        apply_archive(&spec, sudo, &tmp_archive, &tmp_config, &tmp_config_file)?;
+        #[cfg(unix)]
         let mut warning = String::new();
-        if let Some(md) = &spec.models_dir {
-            warning = ensure_models_dir(sudo, md);
-        }
-        if matches!(spec.mode, InstallMode::FreshUnit | InstallMode::FreshCommand) {
-            ensure_seed_config(&spec, sudo)?;
-        }
-        match spec.mode {
-            InstallMode::FreshUnit => {
-                let unit_warn = write_unit_and_enable(&spec, sudo)?;
-                warning = if warning.is_empty() { unit_warn } else { format!("{warning}\n{unit_warn}") };
+        #[cfg(unix)]
+        {
+            apply_archive(&spec, sudo, &tmp_archive, &tmp_config, &tmp_config_file)?;
+            if let Some(md) = &spec.models_dir {
+                warning = ensure_models_dir(sudo, md);
             }
-            InstallMode::Replace if spec.restart_backend => {
-                let res = sudo.run_sudo(
-                    &["systemctl".to_string(), "restart".to_string(), spec.service.clone()],
-                    None,
-                );
-                if res.code != 0 {
-                    let err = res.stderr.trim();
-                    let msg = format!(
-                        "Engine files are installed, but the service failed to restart: {}",
-                        if err.is_empty() { "systemctl restart" } else { err }
-                    );
-                    warning = if warning.is_empty() { msg } else { format!("{warning}\n{msg}") };
+            if matches!(spec.mode, InstallMode::FreshUnit | InstallMode::FreshCommand) {
+                ensure_seed_config(&spec, sudo)?;
+            }
+            match spec.mode {
+                InstallMode::FreshUnit => {
+                    let unit_warn = write_unit_and_enable(&spec, sudo)?;
+                    warning = if warning.is_empty() { unit_warn } else { format!("{warning}\n{unit_warn}") };
                 }
+                InstallMode::Replace if spec.restart_backend => {
+                    let res = sudo.run_sudo(
+                        &["systemctl".to_string(), "restart".to_string(), spec.service.clone()],
+                        None,
+                    );
+                    if res.code != 0 {
+                        let err = res.stderr.trim();
+                        let msg = format!(
+                            "Engine files are installed, but the service failed to restart: {}",
+                            if err.is_empty() { "systemctl restart" } else { err }
+                        );
+                        warning = if warning.is_empty() { msg } else { format!("{warning}\n{msg}") };
+                    }
+                }
+                _ => {}
             }
-            _ => {}
         }
+        #[cfg(windows)]
+        let warning = {
+            let _ = sudo;
+            windows_install_phase(&spec, &tmp_archive, &tmp_config, &tmp_config_file, &token)
+                .await?
+        };
         set_progress(&state, 100, "done");
         Ok::<String, String>(warning)
     }
@@ -605,11 +652,13 @@ async fn download_archive(url: &str, tmp_archive: &Path, state: &InstallState) -
     Ok(())
 }
 
+#[cfg(unix)]
 fn sudo_run(sudo: &Sudo, args: &[&str]) -> crate::sudo::CmdResult {
     let v: Vec<String> = args.iter().map(|s| s.to_string()).collect();
     sudo.run_sudo(&v, None)
 }
 
+#[cfg(unix)]
 fn apply_archive(
     spec: &InstallSpec,
     sudo: &Sudo,
@@ -687,6 +736,7 @@ fn apply_archive(
     Ok(())
 }
 
+#[cfg(unix)]
 fn copy_preserve(sudo: &Sudo, src: &Path, dst: &Path) -> bool {
     if let Some(parent) = dst.parent() {
         let _ = std::fs::create_dir_all(parent);
@@ -701,6 +751,7 @@ fn copy_preserve(sudo: &Sudo, src: &Path, dst: &Path) -> bool {
     sudo_run(sudo, &["cp", "-a", &src.to_string_lossy(), &dst.to_string_lossy()]).success()
 }
 
+#[cfg(unix)]
 fn ensure_models_dir(sudo: &Sudo, models_dir: &Path) -> String {
     if models_dir.is_dir() {
         return String::new();
@@ -717,6 +768,7 @@ fn ensure_models_dir(sudo: &Sudo, models_dir: &Path) -> String {
     )
 }
 
+#[cfg(unix)]
 fn ensure_seed_config(spec: &InstallSpec, sudo: &Sudo) -> Result<(), String> {
     let cfg_path = spec.config_path.clone().unwrap_or_else(|| engine_config_path(&spec.target_dir));
     if cfg_path.exists() {
@@ -743,6 +795,7 @@ fn ensure_seed_config(spec: &InstallSpec, sudo: &Sudo) -> Result<(), String> {
     }
 }
 
+#[cfg(unix)]
 fn write_unit_and_enable(spec: &InstallSpec, sudo: &Sudo) -> Result<String, String> {
     let unit_path = spec
         .unit_path
@@ -774,6 +827,425 @@ fn write_unit_and_enable(spec: &InstallSpec, sudo: &Sudo) -> Result<String, Stri
 /// `%ProgramFiles%\basalt`), delegating to [`crate::platform::engine_default_dir`].
 pub fn engine_default_dir() -> PathBuf {
     crate::platform::engine_default_dir()
+}
+
+// ---------------------------------------------------------------------------
+// Windows: native install (no sudo/shell helpers) + UAC elevation worker
+// ---------------------------------------------------------------------------
+
+/// Recursively copy a directory (mirrors `cp -a` for the config backup).
+#[cfg(windows)]
+fn copy_dir_all(src: &Path, dst: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(dst)?;
+    for entry in std::fs::read_dir(src)? {
+        let entry = entry?;
+        let ft = entry.file_type()?;
+        let to = dst.join(entry.file_name());
+        if ft.is_dir() {
+            copy_dir_all(&entry.path(), &to)?;
+        } else {
+            std::fs::copy(entry.path(), to)?;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn copy_file_to(src: &Path, dst: &Path) -> Result<(), String> {
+    if let Some(parent) = dst.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    std::fs::copy(src, dst)
+        .map_err(|e| format!("copy {} -> {}: {e}", src.display(), dst.display()))?;
+    Ok(())
+}
+
+/// Remove everything in `target` except the entry named `keep` (mirrors the
+/// Unix `find . -mindepth 1 -maxdepth 1 ! -name config -exec rm -rf`).
+#[cfg(windows)]
+fn purge_dir_except(target: &Path, keep: &str) -> Result<(), String> {
+    let entries = std::fs::read_dir(target)
+        .map_err(|e| format!("purge: read_dir {}: {e}", target.display()))?;
+    let mut errs: Vec<String> = Vec::new();
+    for entry in entries {
+        let entry = match entry {
+            Ok(e) => e,
+            Err(e) => {
+                errs.push(e.to_string());
+                continue;
+            }
+        };
+        if entry.file_name() == keep {
+            continue;
+        }
+        let res = (|| -> std::io::Result<()> {
+            let ft = entry.file_type()?;
+            if ft.is_dir() {
+                std::fs::remove_dir_all(entry.path())?;
+            } else {
+                std::fs::remove_file(entry.path())?;
+            }
+            Ok(())
+        })();
+        if let Err(e) = res {
+            errs.push(format!("{}: {e}", entry.path().display()));
+        }
+    }
+    if errs.is_empty() {
+        Ok(())
+    } else {
+        Err(format!("purge target dir failed: {}", errs.join("; ")))
+    }
+}
+
+/// Extract the downloaded archive into `target`. `tar.exe` (bsdtar, ships with
+/// Windows 10 1803+) handles both `.tar.gz` and `.zip`. Same two-pass logic as
+/// the Unix flow: try `--strip-components=1` (single top-level dir), fall back
+/// to a plain extract.
+#[cfg(windows)]
+fn extract_tar(archive: &Path, target: &Path) -> Result<(), String> {
+    let strip = std::process::Command::new("tar")
+        .args([
+            "-xf",
+            &archive.to_string_lossy(),
+            "-C",
+            &target.to_string_lossy(),
+            "--strip-components=1",
+        ])
+        .output();
+    if let Ok(o) = strip {
+        if o.status.success() {
+            return Ok(());
+        }
+    }
+    let res = std::process::Command::new("tar")
+        .args(["-xf", &archive.to_string_lossy(), "-C", &target.to_string_lossy()])
+        .output()
+        .map_err(|e| format!("tar extract failed (is tar.exe available?): {e}"))?;
+    if res.status.success() {
+        Ok(())
+    } else {
+        let err = String::from_utf8_lossy(&res.stderr).trim().to_string();
+        Err(if err.is_empty() {
+            "tar extract failed".to_string()
+        } else {
+            err
+        })
+    }
+}
+
+/// Raise if a downloaded PE binary's arch mismatches the host (the Windows
+/// counterpart of [`verify_elf_matches_host`]).
+#[cfg(windows)]
+fn verify_pe_matches_host(bin_path: &Path) -> Result<(), String> {
+    let Ok(bytes) = std::fs::read(bin_path) else {
+        return Ok(());
+    };
+    if bytes.len() < 0x40 || &bytes[0..2] != b"MZ" {
+        return Ok(());
+    }
+    let e_lfanew =
+        u32::from_le_bytes([bytes[0x3C], bytes[0x3D], bytes[0x3E], bytes[0x3F]]) as usize;
+    if e_lfanew + 6 > bytes.len() || &bytes[e_lfanew..e_lfanew + 4] != b"PE\0\0" {
+        return Ok(());
+    }
+    let machine = u16::from_le_bytes([bytes[e_lfanew + 4], bytes[e_lfanew + 5]]);
+    let (host_arch, _, expected_desc) = host_arch_aliases();
+    let pe_arch = match machine {
+        0x8664 => Some("x86_64"),
+        0xAA64 => Some("aarch64"),
+        _ => None,
+    };
+    if let Some(pa) = pe_arch {
+        if pa != host_arch {
+            return Err(format!(
+                "Downloaded binary is '{pa}', expected '{host_arch}' ({expected_desc})"
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Native (no sudo/shell) mirror of [`apply_archive`]: back up the config,
+/// purge the target (keeping `config/`), extract, restore, verify the binary.
+#[cfg(windows)]
+fn apply_archive_native(
+    spec: &InstallSpec,
+    tmp_archive: &Path,
+    tmp_config: &Path,
+    tmp_config_file: &Path,
+) -> Result<(), String> {
+    let target_dir = &spec.target_dir;
+    let cfg_target = target_dir.join("config");
+
+    let _ = std::fs::remove_file(tmp_config);
+    let _ = std::fs::remove_file(tmp_config_file);
+    let mut has_saved_config = false;
+    if cfg_target.is_dir() {
+        copy_dir_all(&cfg_target, tmp_config).map_err(|e| format!("backup config failed: {e}"))?;
+        has_saved_config = true;
+    }
+    let config_path = spec
+        .config_path
+        .clone()
+        .unwrap_or_else(|| engine_config_path(target_dir));
+    let mut has_saved_config_file = false;
+    if config_path.is_file() {
+        copy_file_to(&config_path, tmp_config_file)?;
+        has_saved_config_file = true;
+    }
+    std::fs::create_dir_all(target_dir)
+        .map_err(|e| format!("mkdir {}: {e}", target_dir.display()))?;
+    purge_dir_except(target_dir, "config")?;
+    extract_tar(tmp_archive, target_dir)?;
+    if has_saved_config {
+        let _ = std::fs::remove_dir_all(&cfg_target);
+        copy_dir_all(tmp_config, &cfg_target).map_err(|e| format!("restore config failed: {e}"))?;
+    }
+    if has_saved_config_file && tmp_config_file.is_file() {
+        copy_file_to(tmp_config_file, &config_path)?;
+    }
+    let exec_candidate = spec
+        .exec_path
+        .clone()
+        .unwrap_or_else(|| engine_bin_path(target_dir));
+    if exec_candidate.is_file() {
+        verify_pe_matches_host(&exec_candidate)?;
+    }
+    Ok(())
+}
+
+/// Write the seed config if absent (native mirror of [`ensure_seed_config`]).
+#[cfg(windows)]
+fn ensure_seed_config_native(config_path: &Path, seed_text: &str) -> Result<(), String> {
+    if config_path.exists() {
+        return Ok(());
+    }
+    if let Some(parent) = config_path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    std::fs::write(config_path, seed_text.as_bytes())
+        .map_err(|e| format!("seed config write failed: {e}"))
+}
+
+#[cfg(windows)]
+fn append_warning(warning: String, note: &str) -> String {
+    if warning.is_empty() {
+        note.to_string()
+    } else {
+        format!("{warning}\n{note}")
+    }
+}
+
+/// Result-file path for the elevated install worker.
+#[cfg(windows)]
+fn uac_result_path(manifest: &Path) -> PathBuf {
+    PathBuf::from(format!("{}.result.json", manifest.to_string_lossy()))
+}
+
+/// Launch the elevated install worker (UAC prompt) and wait for its result
+/// file. The worker only extracts an already-downloaded archive, so a few
+/// minutes is a generous timeout.
+#[cfg(windows)]
+async fn run_elevated_install_worker(manifest: &Path) -> Result<String, String> {
+    let result_path = uac_result_path(manifest);
+    let _ = std::fs::remove_file(&result_path);
+    let exe = std::env::current_exe().map_err(|e| format!("current_exe: {e}"))?;
+    let args = vec![
+        "--uac-install-worker".to_string(),
+        manifest.to_string_lossy().into_owned(),
+    ];
+    crate::uac::run_elevated(&exe, &args)?;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(300);
+    while std::time::Instant::now() < deadline {
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        if let Ok(text) = std::fs::read_to_string(&result_path) {
+            if let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) {
+                let ok = v.get("ok").and_then(|x| x.as_bool()).unwrap_or(false);
+                let warning = v.get("warning").and_then(|x| x.as_str()).unwrap_or("").to_string();
+                let error = v.get("error").and_then(|x| x.as_str()).unwrap_or("").to_string();
+                let _ = std::fs::remove_file(&result_path);
+                if ok {
+                    return Ok(warning);
+                }
+                return Err(if error.is_empty() {
+                    "elevated install failed".to_string()
+                } else {
+                    error
+                });
+            }
+        }
+    }
+    Err("elevated install timed out (UAC declined or the helper crashed)".to_string())
+}
+
+/// The Windows filesystem phase of an install: apply the archive (directly, or
+/// through an elevated worker when the target needs admin rights), seed the
+/// config, ensure the models dir, then restart the backend (SCM, if a service
+/// exists). Returns the warning text ("" when none).
+#[cfg(windows)]
+async fn windows_install_phase(
+    spec: &InstallSpec,
+    tmp_archive: &Path,
+    tmp_config: &Path,
+    tmp_config_file: &Path,
+    token: &str,
+) -> Result<String, String> {
+    let mut warning = String::new();
+    let seed_text = if matches!(spec.mode, InstallMode::FreshUnit | InstallMode::FreshCommand) {
+        Some(engine_seed_config_text(spec.port, spec.tuning.as_ref()))
+    } else {
+        None
+    };
+    let config_path = spec
+        .config_path
+        .clone()
+        .unwrap_or_else(|| engine_config_path(&spec.target_dir));
+
+    if crate::uac::needs_elevation(&spec.target_dir) && !crate::uac::is_elevated() {
+        // Target needs admin rights and we are not elevated: hand the
+        // filesystem phase to an elevated helper process (UAC prompt).
+        let manifest_path = crate::platform::temp_dir().join(format!("basalt-engine-uac-{token}.json"));
+        let manifest = serde_json::json!({
+            "archive": tmp_archive.to_string_lossy(),
+            "target_dir": spec.target_dir.to_string_lossy(),
+            "config_path": config_path.to_string_lossy(),
+            "seed_config": seed_text,
+            "models_dir": spec.models_dir.as_ref().map(|p| p.to_string_lossy().into_owned()),
+        });
+        std::fs::write(&manifest_path, serde_json::to_vec_pretty(&manifest).unwrap_or_default())
+            .map_err(|e| format!("manifest write failed: {e}"))?;
+        let outcome = run_elevated_install_worker(&manifest_path).await;
+        let _ = std::fs::remove_file(&manifest_path);
+        warning = outcome?;
+    } else {
+        // Elevated manager or user-writable target: apply directly.
+        apply_archive_native(spec, tmp_archive, tmp_config, tmp_config_file)?;
+        if let Some(md) = &spec.models_dir {
+            if !md.is_dir() && std::fs::create_dir_all(md).is_err() {
+                warning = crate::i18n::tr_f(
+                    "The models directory {dir} could not be created — set it in Settings.",
+                    &[("dir", &md.to_string_lossy())],
+                );
+            }
+        }
+        if let Some(seed) = &seed_text {
+            ensure_seed_config_native(&config_path, seed)?;
+        }
+    }
+
+    // Post-install: restart the backend (SCM service, if one exists).
+    if matches!(spec.mode, InstallMode::Replace) && spec.restart_backend {
+        if win_services::exists(&spec.service) {
+            if let Err(e) = win_services::restart(&spec.service) {
+                warning = append_warning(
+                    warning,
+                    &format!("Engine files are installed, but the service failed to restart: {e}"),
+                );
+            }
+        }
+        // No Windows service: nothing to restart here (a command-mode engine
+        // is managed by the manager itself; the next start picks up the files).
+    }
+    if matches!(spec.mode, InstallMode::FreshUnit) {
+        // Mode selection avoids this on Windows; be defensive.
+        warning = append_warning(
+            warning,
+            "systemd service units are Unix-only; on Windows the engine runs in command mode",
+        );
+    }
+    Ok(warning)
+}
+
+/// Entry point of the elevated install worker (`--uac-install-worker
+/// <manifest>`): performs the filesystem phase with admin rights and writes
+/// the result file the parent waits for. Returns the process exit code.
+#[cfg(windows)]
+pub fn uac_install_worker(manifest_path: &str) -> i32 {
+    let outcome: Result<String, String> = (|| {
+        let text = std::fs::read_to_string(manifest_path)
+            .map_err(|e| format!("manifest read failed: {e}"))?;
+        let v: serde_json::Value =
+            serde_json::from_str(&text).map_err(|e| format!("manifest parse failed: {e}"))?;
+        let field = |k: &str| v.get(k).and_then(|x| x.as_str()).unwrap_or("").to_string();
+        let archive = PathBuf::from(field("archive"));
+        let target_dir = PathBuf::from(field("target_dir"));
+        if archive.to_string_lossy().is_empty() || target_dir.to_string_lossy().is_empty() {
+            return Err("manifest is missing fields".to_string());
+        }
+        let config_path = {
+            let s = field("config_path");
+            if s.is_empty() {
+                engine_config_path(&target_dir)
+            } else {
+                PathBuf::from(s)
+            }
+        };
+        let seed_config = {
+            let s = field("seed_config");
+            if s.is_empty() {
+                None
+            } else {
+                Some(s)
+            }
+        };
+        let models_dir = {
+            let s = field("models_dir");
+            if s.is_empty() {
+                None
+            } else {
+                Some(PathBuf::from(s))
+            }
+        };
+
+        let token = crate::platform::user_token();
+        let tmp = crate::platform::temp_dir();
+        let tmp_config = tmp.join(format!("basalt-engine-config-{token}.bak"));
+        let tmp_config_file = tmp.join(format!("basalt-engine-configfile-{token}.bak"));
+        let spec = InstallSpec {
+            download_url: String::new(),
+            version: String::new(),
+            service: String::new(),
+            // The mode only steers the caller's post steps; the worker just
+            // applies files (+ seed/models from the manifest).
+            mode: InstallMode::Replace,
+            target_dir,
+            exec_path: None,
+            port: 0,
+            unit_path: None,
+            restart_backend: false,
+            config_path: Some(config_path.clone()),
+            models_dir: None,
+            tuning: None,
+            lazy: false,
+        };
+        apply_archive_native(&spec, &archive, &tmp_config, &tmp_config_file)?;
+        let mut warning = String::new();
+        if let Some(md) = models_dir {
+            if !md.is_dir() && std::fs::create_dir_all(&md).is_err() {
+                warning = format!(
+                    "The models directory {} could not be created — set it in Settings.",
+                    md.to_string_lossy()
+                );
+            }
+        }
+        if let Some(seed) = seed_config {
+            ensure_seed_config_native(&config_path, &seed)?;
+        }
+        Ok(warning)
+    })();
+    let result_path = uac_result_path(Path::new(manifest_path));
+    let (ok, warning, error) = match outcome {
+        Ok(w) => (true, w, String::new()),
+        Err(e) => (false, String::new(), e),
+    };
+    let out = serde_json::json!({ "ok": ok, "warning": warning, "error": error });
+    let _ = std::fs::write(&result_path, serde_json::to_vec_pretty(&out).unwrap_or_default());
+    if ok {
+        0
+    } else {
+        1
+    }
 }
 
 #[allow(dead_code)]

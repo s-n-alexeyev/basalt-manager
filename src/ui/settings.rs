@@ -59,19 +59,19 @@ impl eframe::App for SettingsApp {
                 ui.group(|ui| {
                     ui.label(egui::RichText::new(i18n::tr("Engine")).strong());
                     ui.horizontal(|ui| {
-                        ui.label(i18n::tr("Systemd service name:"));
+                        ui.label(i18n::tr(service_name_label()));
                         ui.text_edit_singleline(&mut d.service);
                     });
                     ui.horizontal(|ui| {
                         ui.label(i18n::tr("Launch mode:"));
                         egui::ComboBox::from_id_salt("launch_mode")
                             .selected_text(if d.launch_mode == LAUNCH_MODE_DAEMON {
-                                i18n::tr("systemd service")
+                                i18n::tr(daemon_label())
                             } else {
                                 i18n::tr("local command")
                             })
                             .show_ui(ui, |ui| {
-                                ui.selectable_value(&mut d.launch_mode, LAUNCH_MODE_DAEMON.to_string(), i18n::tr("systemd service"));
+                                ui.selectable_value(&mut d.launch_mode, LAUNCH_MODE_DAEMON.to_string(), i18n::tr(daemon_label()));
                                 ui.selectable_value(&mut d.launch_mode, LAUNCH_MODE_COMMAND.to_string(), i18n::tr("local command"));
                             });
                     });
@@ -246,6 +246,32 @@ impl eframe::App for SettingsApp {
                 .weak());
             });
         });
+    }
+}
+
+/// Label for the service-name field: a systemd unit on Unix, a Windows
+/// service on Windows.
+fn service_name_label() -> &'static str {
+    #[cfg(windows)]
+    {
+        "Service name:"
+    }
+    #[cfg(unix)]
+    {
+        "Systemd service name:"
+    }
+}
+
+/// Label for the daemon launch mode: systemd units on Unix, Windows services
+/// (SCM) on Windows.
+fn daemon_label() -> &'static str {
+    #[cfg(windows)]
+    {
+        "Windows service"
+    }
+    #[cfg(unix)]
+    {
+        "systemd service"
     }
 }
 

@@ -2,6 +2,9 @@
   "code": "ru",
   "name": "Русский",
   "strings": {
+    "Windows service (SCM)": "Служба Windows (SCM)",
+    "Windows service": "Служба Windows",
+    "Service name:": "Имя службы:",
     "Authentication": "Авторизация",
     "Enter root password:": "Введите root пароль:",
     "Error": "Ошибка",
