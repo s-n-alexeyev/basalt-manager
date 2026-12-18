@@ -6,10 +6,12 @@
 pub mod about;
 pub mod engine_version;
 pub mod logs;
+pub mod model_params;
 pub mod models;
 pub mod password;
 pub mod settings;
 
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use tokio::runtime::Handle;
@@ -88,6 +90,15 @@ pub fn open_models_manager(shared: Shared) {
 
 pub fn open_engine_version(shared: Shared) {
     spawn_window("Engine Version", [560.0, 460.0], shared, engine_version::engine_version_factory);
+}
+
+pub fn open_model_params(shared: Shared, model_path: PathBuf) {
+    spawn_window(
+        "Launch parameters",
+        [480.0, 580.0],
+        shared,
+        move |s| model_params::model_params_factory(s, model_path),
+    );
 }
 
 pub fn open_password_prompt(shared: Shared, result_tx: std::sync::mpsc::Sender<bool>) {

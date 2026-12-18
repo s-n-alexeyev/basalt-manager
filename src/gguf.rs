@@ -433,6 +433,19 @@ fn arch_kv(arch: &str) -> Option<ArchSpec> {
     Some(s)
 }
 
+/// Allowed `kv` values for an architecture (empty for unknown arch).
+pub fn arch_kv_options(arch: &str) -> Vec<String> {
+    arch_kv(arch)
+        .map(|s| s.allowed.iter().map(|x| x.to_string()).collect())
+        .unwrap_or_default()
+}
+
+/// Whether the architecture is known to the engine (gates kv/gpu-mode/vision
+/// and the flag combos in the params form).
+pub fn arch_known(arch: &str) -> bool {
+    arch_kv(arch).is_some()
+}
+
 fn arch_vision(arch: &str) -> bool {
     matches!(
         arch,
