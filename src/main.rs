@@ -221,6 +221,10 @@ fn run_tray(
         - std::time::Duration::from_secs(10);
 
     let mut last_active = Some(is_active(&shared));
+    // Icon animation state (busy indicator while transfers/installs run).
+    let mut spin_step: u32 = 0;
+    let mut last_anim = std::time::Instant::now();
+    let mut animating = false;
 
     loop {
         // --- menu events ---
@@ -263,6 +267,30 @@ fn run_tray(
         if last_poll.elapsed() >= std::time::Duration::from_millis(poll_ms) {
             last_poll = std::time::Instant::now();
             refresh_tray(&shared, &mut tray, &mut last_active);
+        }
+        // --- icon animation while background work is in flight ---
+        let busy = shared.activity.load(std::sync::atomic::Ordering::Relaxed) > 0;
+        let anim_enabled = shared.with_config(|c| c.icon_animation);
+        if busy && anim_enabled {
+            if last_anim.elapsed() >= std::time::Duration::from_millis(150) {
+                last_anim = std::time::Instant::now();
+                spin_step = spin_step.wrapping_add(1);
+                // Use the cached active state (refreshed by polling) to avoid
+                // hammering systemctl on every animation tick.
+                let active = last_active.unwrap_or(false);
+                let rgba = icon::make_logo_icon_busy(64, active, spin_step);
+                if let Ok(new_icon) = Icon::from_rgba(rgba, 64, 64) {
+                    let _ = tray.set_icon(Some(new_icon));
+                }
+            }
+            animating = true;
+        } else if animating {
+            // Work finished → restore the static icon.
+            let rgba = icon::make_logo_icon(64, last_active.unwrap_or(false));
+            if let Ok(new_icon) = Icon::from_rgba(rgba, 64, 64) {
+                let _ = tray.set_icon(Some(new_icon));
+            }
+            animating = false;
         }
 
         std::thread::sleep(std::time::Duration::from_millis(50));

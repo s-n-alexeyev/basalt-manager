@@ -17,6 +17,7 @@ pub mod torrent_search;
 pub mod torrent_share;
 
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use std::collections::HashMap;
@@ -26,6 +27,26 @@ use tokio::runtime::Handle;
 use crate::config::Config;
 use crate::sudo::Sudo;
 use crate::torrent::seeder::{Seeder, SeederSpec};
+
+/// RAII guard for the global activity counter: increments on creation,
+/// decrements on drop. Held by a background operation (download / install) so
+/// the tray can animate its icon while work is in flight.
+pub struct ActivityGuard {
+    activity: Arc<AtomicUsize>,
+}
+
+impl ActivityGuard {
+    pub fn new(activity: Arc<AtomicUsize>) -> Self {
+        activity.fetch_add(1, Ordering::SeqCst);
+        Self { activity }
+    }
+}
+
+impl Drop for ActivityGuard {
+    fn drop(&mut self) {
+        self.activity.fetch_sub(1, Ordering::SeqCst);
+    }
+}
 
 /// State shared between the tray loop and every dialog thread.
 pub struct Context {
@@ -39,6 +60,9 @@ pub struct Context {
     pub cmd_group: Mutex<Option<i32>>,
     /// Active torrent seeders by model name.
     pub seeders: Mutex<HashMap<String, Seeder>>,
+    /// Number of in-flight background operations (downloads / installs); the
+    /// tray animates its icon while this is positive.
+    pub activity: Arc<AtomicUsize>,
 }
 
 pub type Shared = Arc<Context>;
@@ -50,6 +74,7 @@ pub fn new_context(cfg: Config, sudo: Sudo, rt: Handle) -> Shared {
         rt,
         cmd_group: Mutex::new(None),
         seeders: Mutex::new(HashMap::new()),
+        activity: Arc::new(AtomicUsize::new(0)),
     })
 }
 

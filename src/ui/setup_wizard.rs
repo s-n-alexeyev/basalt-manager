@@ -729,7 +729,10 @@ impl SetupWizardApp {
             Some(crate::util::expanduser(&choice.models_dir))
         };
         let shared = self.shared.clone();
+        let activity = self.shared.activity.clone();
         rt.spawn(async move {
+            // Keep the tray icon animated while fetch + install run.
+            let _guard = crate::ui::ActivityGuard::new(activity);
             // Fetch latest release.
             let (version, url) = match engine_update::fetch_remote_engine_info(paths::ENGINE_REPO_URL).await {
                 Ok(v) => v,

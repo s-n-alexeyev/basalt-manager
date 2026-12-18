@@ -135,7 +135,10 @@ impl ModelsApp {
         self.download_order.push(name.to_string());
         let st = state;
         let rt = self.shared.rt.clone();
+        let activity = self.shared.activity.clone();
         rt.spawn(async move {
+            // Keep the tray icon animated while this download is in flight.
+            let _guard = crate::ui::ActivityGuard::new(activity);
             let _ = transfer::run_transfer(spec, st, cancel).await;
         });
     }

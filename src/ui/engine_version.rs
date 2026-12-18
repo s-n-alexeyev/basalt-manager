@@ -141,7 +141,10 @@ impl EngineVersionApp {
         self.installing = true;
         let rt = self.shared.rt.clone();
         let sudo = self.shared.clone();
+        let activity = self.shared.activity.clone();
         rt.spawn(async move {
+            // Keep the tray icon animated while the engine install runs.
+            let _guard = crate::ui::ActivityGuard::new(activity);
             let _ = engine_update::install_engine(spec, &sudo.sudo, state).await;
         });
     }
