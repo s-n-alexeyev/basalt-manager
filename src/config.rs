@@ -52,7 +52,10 @@ pub struct Config {
     pub icon_animation: bool,
 
     // --- window geometry ---
-    pub window_sizes: HashMap<String, [u32; 2]>,
+    /// Per-window geometry: `[width, height]` or `[width, height, x, y]`
+    /// (position is only stored where the platform exposes it — X11, not
+    /// Wayland). Mirrors the original's variable-length `window_sizes` entries.
+    pub window_sizes: HashMap<String, Vec<u32>>,
     pub split_sizes: HashMap<String, Vec<u32>>,
 
     // --- seeding / torrent ---
@@ -116,10 +119,10 @@ impl Default for Config {
     }
 }
 
-fn default_window_sizes() -> HashMap<String, [u32; 2]> {
+fn default_window_sizes() -> HashMap<String, Vec<u32>> {
     paths::default_window_sizes()
         .into_iter()
-        .map(|(k, v)| (k.to_string(), [v.0, v.1]))
+        .map(|(k, v)| (k.to_string(), vec![v.0, v.1]))
         .collect()
 }
 
@@ -268,6 +271,21 @@ mod tests {
         assert_eq!(loaded.poll_ms, 1234);
         assert_eq!(loaded.extra.get("custom_key"), Some(&serde_json::json!(42)));
         assert_eq!(loaded.extra.get("nested"), Some(&serde_json::json!({"a": [1, 2]})));
+    }
+
+    #[test]
+    fn window_sizes_roundtrip() {
+        let mut cfg = Config::default();
+        // Size-only entry (Wayland) and size+position entry (X11).
+        cfg.window_sizes.insert("Models Manager".to_string(), vec![940, 580]);
+        cfg.window_sizes.insert("Settings".to_string(), vec![560, 620, 100, 50]);
+        let text = serde_json::to_string_pretty(&cfg).unwrap();
+        let loaded: Config = serde_json::from_str(&text).unwrap();
+        assert_eq!(loaded.window_sizes.get("Models Manager"), Some(&vec![940u32, 580]));
+        assert_eq!(
+            loaded.window_sizes.get("Settings"),
+            Some(&vec![560u32, 620, 100, 50])
+        );
     }
 
     #[test]

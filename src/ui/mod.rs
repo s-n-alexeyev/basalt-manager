@@ -119,14 +119,76 @@ impl Context {
     }
 }
 
-/// Spawn an egui window on its own thread, built by `factory`.
+/// Minimum window size worth persisting (mirrors the original's 200×150).
+const MIN_GEO_W: u32 = 200;
+const MIN_GEO_H: u32 = 150;
+
+/// Wraps a dialog app to track its window geometry (size always; position on
+/// X11, where the platform exposes it). The current geometry is kept in a
+/// shared slot that `spawn_window` persists once the window closes.
+struct GeoApp {
+    inner: Box<dyn eframe::App>,
+    current: Arc<Mutex<Vec<u32>>>,
+}
+
+impl eframe::App for GeoApp {
+    fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        self.inner.logic(ctx, frame);
+    }
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        // Size is available everywhere (egui derives it from the window inner
+        // size); position only where the platform reports it (X11, not Wayland).
+        let size = ui.max_rect().size();
+        let w = size.x as u32;
+        let h = size.y as u32;
+        self.inner.ui(ui, frame);
+        if w < MIN_GEO_W || h < MIN_GEO_H {
+            return;
+        }
+        let pos = ui.ctx().input(|i| {
+            i.raw
+                .viewports
+                .get(&egui::ViewportId::ROOT)
+                .and_then(|vi| vi.inner_rect)
+                .map(|r| (r.min.x, r.min.y))
+        });
+        let next = match pos {
+            Some((x, y)) => vec![w, h, x as u32, y as u32],
+            None => vec![w, h],
+        };
+        if let Ok(mut geo) = self.current.lock() {
+            if *geo != next {
+                *geo = next;
+            }
+        }
+    }
+}
+
+/// Spawn an egui window on its own thread, built by `factory`. The window's
+/// geometry is restored from / persisted to the config (`window_sizes[name]`).
 pub fn spawn_window<F>(name: &'static str, viewport: [f32; 2], shared: Shared, factory: F)
 where
     F: FnOnce(Shared) -> Box<dyn eframe::App> + Send + 'static,
 {
+    // Restore a saved size (and position, if it was stored) for this window.
+    let saved = shared.with_config(|c| c.window_sizes.get(name).cloned());
+    let mut initial = viewport;
+    if let Some(g) = saved.as_ref() {
+        if g.len() >= 2 && g[0] >= MIN_GEO_W && g[1] >= MIN_GEO_H {
+            initial = [g[0] as f32, g[1] as f32];
+        }
+    }
+    let mut vb = egui::ViewportBuilder::default().with_inner_size(initial);
+    if let Some(g) = saved.as_ref() {
+        if g.len() >= 4 {
+            vb = vb.with_position([g[2] as f32, g[3] as f32]);
+        }
+    }
+    let current = Arc::new(Mutex::new(saved.unwrap_or_default()));
+
     std::thread::spawn(move || {
         let mut options = eframe::NativeOptions {
-            viewport: egui::ViewportBuilder::default().with_inner_size(viewport),
+            viewport: vb,
             ..Default::default()
         };
         // winit refuses to create an event loop off the main thread unless
@@ -145,7 +207,20 @@ where
                 builder.with_any_thread(true);
             }
         }));
-        let _ = eframe::run_native(name, options, Box::new(move |_cc| Ok(factory(shared))));
+        let geo = GeoApp {
+            inner: factory(shared.clone()),
+            current: current.clone(),
+        };
+        let _ = eframe::run_native(name, options, Box::new(move |_cc| Ok(Box::new(geo))));
+        // Window closed → persist the last geometry.
+        let geo_val = current.lock().unwrap().clone();
+        if geo_val.len() >= 2 && geo_val[0] >= MIN_GEO_W && geo_val[1] >= MIN_GEO_H {
+            {
+                let mut cfg = shared.cfg.lock().unwrap();
+                cfg.window_sizes.insert(name.to_string(), geo_val);
+            }
+            shared.save_config();
+        }
     });
 }
 
