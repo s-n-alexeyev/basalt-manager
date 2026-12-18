@@ -337,7 +337,7 @@ impl DialogKind {
     /// Whether the viewport may be resized (the original's Settings dialog is
     /// fixed-size via `setFixedSize`).
     pub fn resizable(&self) -> bool {
-        !matches!(self, DialogKind::Settings)
+        !matches!(self, DialogKind::Settings | DialogKind::SetupWizard)
     }
 
     /// Window title with parity to the original's `_reg_title` strings

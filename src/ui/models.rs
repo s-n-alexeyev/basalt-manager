@@ -595,7 +595,7 @@ impl ModelsApp {
 
         // --- right pane: model parameters ---
         egui::Panel::right("models_params")
-            .default_size(430.0)
+            .default_size(520.0)
             .show(ui, |ui| {
                 self.ui_params(ui, sel);
             });
@@ -842,24 +842,24 @@ impl ModelsApp {
         };
         ui.group(|ui| {
             ui.label(egui::RichText::new(i18n::tr("Model Parameters")).strong());
-            if !row.local {
-                ui.label(i18n::tr("The model is not installed — only the overview is available."));
-                ui.hyperlink_to(&row.repo, format!("https://huggingface.co/{}", row.repo));
-                ui.label(i18n::format_bytes(row.remote_size));
-                return;
-            }
-            let path = row.path.clone();
-            if self.params_for.as_ref() != Some(&path) {
-                let meta = crate::gguf::read_basalt_pack_meta(&path);
-                let summary = crate::gguf::gguf_summary(&meta);
-                self.params_cache = Some(ParamsCache {
-                    header: crate::gguf::inspect_basalt_header(&path),
-                    meta,
-                    summary,
-                });
-                self.params_for = Some(path);
-            }
-            let Some(cache) = self.params_cache.clone() else { return };
+            // Pack metadata only exists for installed packs; catalog rows show
+            // repository data instead (original parity).
+            let cache: Option<ParamsCache> = if row.local {
+                let path = row.path.clone();
+                if self.params_for.as_ref() != Some(&path) {
+                    let meta = crate::gguf::read_basalt_pack_meta(&path);
+                    let summary = crate::gguf::gguf_summary(&meta);
+                    self.params_cache = Some(ParamsCache {
+                        header: crate::gguf::inspect_basalt_header(&path),
+                        meta,
+                        summary,
+                    });
+                    self.params_for = Some(path);
+                }
+                self.params_cache.clone()
+            } else {
+                None
+            };
             ui.horizontal(|ui| {
                 ui.selectable_value(&mut self.params_tab, PTab::Overview, i18n::tr("Overview"));
                 ui.selectable_value(&mut self.params_tab, PTab::Sections, i18n::tr("Sections"));
@@ -867,72 +867,78 @@ impl ModelsApp {
                 ui.selectable_value(&mut self.params_tab, PTab::Hf, i18n::tr("HF"));
             });
             ui.separator();
-            egui::ScrollArea::vertical().show(ui, |ui| match self.params_tab {
-                PTab::Overview => self.ui_params_overview(ui, row, &cache),
-                PTab::Sections => self.ui_params_sections(ui, row, &cache),
-                PTab::Meta => self.ui_params_meta(ui, &cache),
+            match self.params_tab {
+                PTab::Overview => self.ui_params_overview(ui, row, cache.as_ref()),
+                PTab::Sections => self.ui_params_sections(ui, row, cache.as_ref()),
+                PTab::Meta => self.ui_params_meta(ui, cache.as_ref()),
                 PTab::Hf => self.ui_params_hf(ui, row),
-            });
+            }
         });
     }
 
-    fn ui_params_overview(&mut self, ui: &mut Ui, row: &ViewRow, cache: &ParamsCache) {
+    fn ui_params_overview(&mut self, ui: &mut Ui, row: &ViewRow, cache: Option<&ParamsCache>) {
         ui.hyperlink_to(&row.repo, format!("https://huggingface.co/{}", row.repo));
         let mut title = row.base.clone();
         let mut tags = Vec::new();
-        if cache.summary.experts > 0 {
-            tags.push(i18n::tr("MoE"));
-        }
-        if cache.meta.has_vision {
-            tags.push(i18n::tr("vision"));
+        if let Some(c) = cache {
+            if c.summary.experts > 0 {
+                tags.push(i18n::tr("MoE"));
+            }
+            if c.meta.has_vision {
+                tags.push(i18n::tr("vision"));
+            }
         }
         if !tags.is_empty() {
             title.push_str(&format!(" · {}", tags.join(" · ")));
         }
-        ui.label(egui::RichText::new(title).strong());
-        let s = &cache.summary;
-        let mut meta_segments: Vec<String> = Vec::new();
-        if !s.arch.is_empty() {
-            meta_segments.push(s.arch.clone());
-        }
-        if s.block_count > 0 {
-            meta_segments.push(format!("{} {}", i18n::tr("layers"), s.block_count));
-        }
-        if s.embedding > 0 {
-            meta_segments.push(format!("{} {}", i18n::tr("hidden"), s.embedding));
-        }
-        if s.n_head > 0 {
-            meta_segments.push(format!("heads {}/{}", s.n_head, s.n_kv));
-        }
-        if s.experts > 0 {
-            meta_segments.push(format!(
-                "{} {} ({} {})",
-                i18n::tr("experts"),
-                s.experts,
-                s.expert_used,
-                i18n::tr("active")
+        ui.horizontal_wrapped(|ui| {
+            ui.label(egui::RichText::new(title).strong());
+        });
+        if let Some(c) = cache {
+            let s = &c.summary;
+            let mut meta_segments: Vec<String> = Vec::new();
+            if !s.arch.is_empty() {
+                meta_segments.push(s.arch.clone());
+            }
+            if s.block_count > 0 {
+                meta_segments.push(format!("{} {}", i18n::tr("layers"), s.block_count));
+            }
+            if s.embedding > 0 {
+                meta_segments.push(format!("{} {}", i18n::tr("hidden"), s.embedding));
+            }
+            if s.n_head > 0 {
+                meta_segments.push(format!("heads {}/{}", s.n_head, s.n_kv));
+            }
+            if s.experts > 0 {
+                meta_segments.push(format!(
+                    "{} {} ({} {})",
+                    i18n::tr("experts"),
+                    s.experts,
+                    s.expert_used,
+                    i18n::tr("active")
+                ));
+            }
+            if !meta_segments.is_empty() {
+                ui.label(egui::RichText::new(meta_segments.join(" · ")).small().weak());
+            }
+            // Engine limits line (original: type/context/GPUs/inputs).
+            let hw = crate::gguf::get_hardware();
+            let gpus = hw.gpus.len().max(1);
+            let type_ = if s.experts > 0 { i18n::tr("MoE") } else { "dense".to_string() };
+            let mut inputs = vec!["text".to_string()];
+            if c.meta.has_vision {
+                inputs.push("image".to_string());
+            }
+            ui.label(i18n::tr_f(
+                "Engine limits: {type} model, context up to {ctx} tokens, up to {gpus} GPU(s), inputs: {inputs}.",
+                &[
+                    ("type", &type_),
+                    ("ctx", &s.context.to_string()),
+                    ("gpus", &gpus.to_string()),
+                    ("inputs", &inputs.join(", ")),
+                ],
             ));
         }
-        if !meta_segments.is_empty() {
-            ui.label(egui::RichText::new(meta_segments.join(" · ")).small().weak());
-        }
-        // Engine limits line (original: type/context/GPUs/inputs).
-        let hw = crate::gguf::get_hardware();
-        let gpus = hw.gpus.len().max(1);
-        let type_ = if s.experts > 0 { i18n::tr("MoE") } else { "dense".to_string() };
-        let mut inputs = vec!["text".to_string()];
-        if cache.meta.has_vision {
-            inputs.push("image".to_string());
-        }
-        ui.label(i18n::tr_f(
-            "Engine limits: {type} model, context up to {ctx} tokens, up to {gpus} GPU(s), inputs: {inputs}.",
-            &[
-                ("type", &type_),
-                ("ctx", &s.context.to_string()),
-                ("gpus", &gpus.to_string()),
-                ("inputs", &inputs.join(", ")),
-            ],
-        ));
         ui.add_space(4.0);
         egui::Grid::new("model_facts")
             .num_columns(2)
@@ -944,12 +950,14 @@ impl ModelsApp {
                 if !row.mtime.is_empty() {
                     fact(ui, i18n::tr("Modified"), &row.mtime);
                 }
-                ui.label(i18n::tr("Path"));
-                let path_str = row.path.to_string_lossy().to_string();
-                if ui.button(path_str.clone()).clicked() {
-                    let _ = open::that(&row.path);
+                if row.local {
+                    ui.label(i18n::tr("Path"));
+                    let path_str = row.path.to_string_lossy().to_string();
+                    if ui.button(path_str).clicked() {
+                        let _ = open::that(&row.path);
+                    }
+                    ui.end_row();
                 }
-                ui.end_row();
                 if let Some((base, hashes)) = &self.sha_done {
                     if base == &row.base && !hashes.is_empty() {
                         let value = if hashes.len() > 1 {
@@ -978,29 +986,37 @@ impl ModelsApp {
                     fact(ui, i18n::tr("SHA-256"), &row.oid);
                 }
             });
-        ui.add_space(6.0);
-        if crate::gguf::hardware_known() {
-            ui.label(egui::RichText::new(i18n::tr("Hardware")).strong());
-            ui.label(
-                egui::RichText::new(crate::gguf::format_hw_hardware(&hw).join(" · "))
-                    .small(),
-            );
-        }
-        let advice = crate::gguf::build_model_advice(
-            row.local_size.unwrap_or(0),
-            &cache.summary,
-            &hw,
-        );
-        if !advice.is_empty() {
-            ui.add_space(4.0);
-            ui.label(egui::RichText::new(i18n::tr("Recommendations")).strong());
-            for a in advice {
-                ui.label(egui::RichText::new(format!("• {a}")).small());
+        if cache.is_some() {
+            ui.add_space(6.0);
+            if crate::gguf::hardware_known() {
+                ui.label(egui::RichText::new(i18n::tr("Hardware")).strong());
+                ui.label(
+                    egui::RichText::new(crate::gguf::format_hw_hardware(&crate::gguf::get_hardware()).join(" · "))
+                        .small(),
+                );
+            }
+            if let Some(c) = cache {
+                let advice = crate::gguf::build_model_advice(
+                    row.local_size.unwrap_or(0),
+                    &c.summary,
+                    &crate::gguf::get_hardware(),
+                );
+                if !advice.is_empty() {
+                    ui.add_space(4.0);
+                    ui.label(egui::RichText::new(i18n::tr("Recommendations")).strong());
+                    for a in advice {
+                        ui.label(egui::RichText::new(format!("• {a}")).small());
+                    }
+                }
             }
         }
     }
 
-    fn ui_params_sections(&mut self, ui: &mut Ui, row: &ViewRow, cache: &ParamsCache) {
+    fn ui_params_sections(&mut self, ui: &mut Ui, row: &ViewRow, cache: Option<&ParamsCache>) {
+        let Some(cache) = cache else {
+            ui.label(egui::RichText::new(i18n::tr("No sections.")).weak());
+            return;
+        };
         egui::Grid::new("model_sections")
             .num_columns(3)
             .spacing([8.0, 2.0])
@@ -1028,9 +1044,13 @@ impl ModelsApp {
             });
     }
 
-    fn ui_params_meta(&mut self, ui: &mut Ui, cache: &ParamsCache) {
+    fn ui_params_meta(&mut self, ui: &mut Ui, cache: Option<&ParamsCache>) {
         // Original: "Фильтр параметров…" + Parameter/Value tree grouped by
         // key prefix with collapsible groups and counts.
+        let Some(cache) = cache else {
+            ui.label(egui::RichText::new(i18n::tr("No readable pack metadata (not a .basalt v2 file?)")).weak());
+            return;
+        };
         ui.add(
             egui::TextEdit::singleline(&mut self.meta_filter)
                 .hint_text(i18n::tr("Filter parameters…")),
@@ -1083,6 +1103,12 @@ impl ModelsApp {
                             fact(ui, i18n::tr("Updated"), &info.last_modified);
                         }
                     });
+                if !info.tags.is_empty() {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(egui::RichText::new(i18n::tr("Tags")).weak());
+                        ui.label(info.tags.join(", "));
+                    });
+                }
                 ui.add_space(6.0);
                 ui.separator();
                 ui.add_space(6.0);

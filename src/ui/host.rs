@@ -91,6 +91,15 @@ impl DialogState {
             DialogState::SetupWizard(a) => a.render(ui),
         }
     }
+    /// Content-fit initial size for non-resizable dialogs (measured in the
+    /// headless pass of their `new`).
+    fn auto_size(&self) -> Option<[f32; 2]> {
+        match self {
+            DialogState::Settings(a) => Some(a.auto_size()),
+            DialogState::SetupWizard(a) => Some(a.auto_size()),
+            _ => None,
+        }
+    }
     fn should_close(&self) -> bool {
         match self {
             DialogState::About(a) => a.should_close,
@@ -115,9 +124,10 @@ struct DialogEntry {
     id: ViewportId,
     /// The kind that opened it (window title with parity to the original).
     kind: DialogKind,
+    /// Initial viewport size (content-fit for non-resizable dialogs).
+    initial_size: [f32; 2],
     /// `window_sizes` config key (also the viewport title).
     geo_key: String,
-    default_size: [f32; 2],
     /// Last tracked geometry ([w, h] or [w, h, x, y]); persisted on close.
     current_geo: Arc<Mutex<Vec<u32>>>,
     state: Arc<Mutex<DialogState>>,
@@ -191,11 +201,12 @@ fn open_dialog(shared: Shared, registry: Arc<Mutex<Vec<DialogEntry>>>, kind: Dia
             DialogState::SetupWizard(setup_wizard::SetupWizardApp::new(shared.clone()))
         }
     };
+    let initial_size = state.auto_size().unwrap_or(default_size);
     registry.lock().unwrap().push(DialogEntry {
         id,
         kind: kind_for_entry,
         geo_key,
-        default_size,
+        initial_size,
         current_geo,
         state: Arc::new(Mutex::new(state)),
         force_close: Arc::new(AtomicBool::new(false)),
@@ -516,7 +527,7 @@ impl HostApp {
                     e.kind.title(&cfg),
                     e.geo_key.clone(),
                     e.kind.resizable(),
-                    e.default_size,
+                    e.initial_size,
                     e.state.clone(),
                     e.current_geo.clone(),
                     e.force_close.clone(),

@@ -685,6 +685,9 @@ pub struct SetupWizardApp {
     status: String,
     status_ok: bool,
     done: bool,
+    /// Last content-fit window size we requested (auto-size throttle).
+    desired_w: f32,
+    desired_h: f32,
     /// Set by the Cancel/Close buttons; the host closes the viewport (the
     /// legacy `eframe::App` wrapper translates it into a close command).
     pub should_close: bool,
@@ -713,7 +716,7 @@ impl SetupWizardApp {
             crate::config::LAUNCH_MODE_COMMAND
         }
         .to_string();
-        Self {
+        let mut app = Self {
             shared,
             detected: detected.clone(),
             dir: detected.install_dir.clone(),
@@ -740,8 +743,21 @@ impl SetupWizardApp {
             status: String::new(),
             status_ok: true,
             done: false,
+            desired_w: 620.0,
+            desired_h: 0.0,
             should_close: false,
-        }
+        };
+        // Headless measure pass: content-fit height (runtime resizing is
+        // impossible on Wayland, the window is created at this size).
+        let ctx = egui::Context::default();
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| app.render(ui));
+        out.textures_delta.clear();
+        app
+    }
+
+    /// Content-fit window size measured by the headless pass.
+    pub fn auto_size(&self) -> [f32; 2] {
+        [self.desired_w.max(560.0), self.desired_h.max(320.0)]
     }
 
     fn current_tuning(&self) -> Map<String, Value> {
@@ -1094,7 +1110,9 @@ impl SetupWizardApp {
         }
         let mut close = false;
         egui::CentralPanel::default().show(ui, |ui| {
-            egui::ScrollArea::vertical().show(ui, |ui| {
+            {
+                let y0 = ui.cursor().min.y;
+                egui::Frame::new().inner_margin(12.0).show(ui, |ui| {
                 ui.heading(i18n::tr("Basalt Manager Setup"));
                 ui.add_space(4.0);
                 ui.label(
@@ -1286,8 +1304,10 @@ impl SetupWizardApp {
                             close = true;
                         }
                     });
+                    self.desired_h = ui.cursor().min.y - y0 + 24.0;
                 }
-            });
+                });
+            }
         });
         if close {
             self.should_close = true;

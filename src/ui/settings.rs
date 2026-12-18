@@ -26,6 +26,9 @@ pub struct SettingsApp {
     status: String,
     /// Pending file-picker result channel + what it fills.
     picker: Option<(PickerTarget, std::sync::mpsc::Receiver<String>)>,
+    /// Last content-fit window size we requested (auto-size throttle).
+    desired_w: f32,
+    desired_h: f32,
     /// Set by the Cancel button; the host closes the viewport.
     pub should_close: bool,
 }
@@ -36,15 +39,28 @@ impl SettingsApp {
         let lang_choices = i18n::available_languages();
         let model_aliases =
             crate::engine::basalt_config_model_aliases(&draft, &shared.sudo);
-        Self {
+        let mut app = Self {
             shared,
             draft,
             lang_choices,
             model_aliases,
             status: String::new(),
             picker: None,
+            desired_w: 0.0,
+            desired_h: 0.0,
             should_close: false,
-        }
+        };
+        // Headless measure pass: the window is created at the content-fit size
+        // (runtime resizing is impossible on Wayland), so measure once here.
+        let ctx = egui::Context::default();
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| app.render(ui));
+        out.textures_delta.clear();
+        app
+    }
+
+    /// Content-fit window size measured by the headless pass.
+    pub fn auto_size(&self) -> [f32; 2] {
+        [self.desired_w.max(480.0), self.desired_h.max(320.0)]
     }
 
     fn save(&mut self) {
@@ -86,7 +102,8 @@ impl SettingsApp {
 
         self.drain_picker();
         let mut close = false;
-        egui::Panel::bottom("settings_bar").show(ui, |ui| {
+        let mut grid_size = egui::Vec2::ZERO;
+        let bar_ir = egui::Panel::bottom("settings_bar").show(ui, |ui| {
             // Fixed bottom bar (always visible, outside the scroll area):
             // wizard left, Save/Cancel right — like the original's button row.
             ui.add_space(6.0);
@@ -112,12 +129,14 @@ impl SettingsApp {
                 ui.colored_label(egui::Color32::GREEN, &self.status);
             }
         });
-        egui::CentralPanel::default().show(ui, |ui| {
+        egui::CentralPanel::default()
+            .frame(egui::Frame::new().inner_margin(12.0))
+            .show(ui, |ui| {
             egui::ScrollArea::vertical().show(ui, |ui| {
                 let model_aliases = self.model_aliases.clone();
                 let d = &mut self.draft;
 
-                egui::Grid::new("settings_form")
+                let grid_ir = egui::Grid::new("settings_form")
                     .num_columns(2)
                     .spacing([10.0, 6.0])
                     .show(ui, |ui| {
@@ -470,8 +489,13 @@ impl SettingsApp {
                         );
                         ui.end_row();
                     });
+                grid_size = grid_ir.response.rect.size();
             });
         });
+        // Content-fit size (measured per language; the window is created at
+        // this size — runtime resizing is impossible on Wayland).
+        self.desired_w = (grid_size.x + 24.0).max(480.0);
+        self.desired_h = (grid_size.y + bar_ir.response.rect.height() + 30.0).max(320.0);
         if close {
             self.should_close = true;
         }
