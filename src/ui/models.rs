@@ -7,7 +7,8 @@ use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, mpsc};
 
-use egui::Ui;
+use egui::{RichText, Ui};
+use regex::Regex;
 
 use crate::i18n;
 use crate::models::{self, LocalModel, RemoteModel, ScanResult};
@@ -46,13 +47,18 @@ pub struct ModelsApp {
     params_for: Option<PathBuf>,
     params_cache: Option<ParamsCache>,
     /// SHA-256 worker results: (model name, hex or error).
-    sha_rx: Option<mpsc::Receiver<(String, String)>>,
+    sha_rx: Option<mpsc::Receiver<(String, Vec<(String, String)>)>>,
     sha_busy: bool,
-    sha_done: Option<(String, String)>,
     /// Engine-load worker results: (model name, ok).
     load_rx: Option<mpsc::Receiver<(String, bool)>>,
     /// HF repository info cache (original's `_HF_REPO_CACHE`).
     hf_cache: HashMap<String, HfRepoInfo>,
+    /// Table sort (column + ascending).
+    sort: Option<(SortCol, bool)>,
+    /// Computed SHA-256 per part: (base, [(part name, hex)]).
+    sha_done: Option<(String, Vec<(String, String)>)>,
+    /// Metadata parameter filter.
+    meta_filter: String,
     hf_loading: Option<String>,
     hf_rx: Option<mpsc::Receiver<(String, HfRepoInfo)>>,
     /// Set by the Close button; the host closes the viewport (the legacy
@@ -78,6 +84,7 @@ struct ParamsCache {
 }
 
 /// HF repository info for the parameters pane (original's `_render_hf_payload`).
+#[derive(Clone)]
 struct HfRepoInfo {
     license: String,
     tags: Vec<String>,
@@ -87,17 +94,37 @@ struct HfRepoInfo {
     readme: String,
 }
 
-/// One row of the models table (local model or search result).
+/// One part file of a (possibly multi-part) pack.
+#[derive(Clone)]
+struct PartInfo {
+    name: String,
+    oid: String,
+}
+
+/// One row of the models table: a local pack (parts merged) or a catalog file
+/// that is not installed yet (original: "He установлена" rows).
 struct ViewRow {
     name: String,
+    base: String,
     repo: String,
     local: bool,
     url: String,
     oid: String,
+    parts: Vec<PartInfo>,
     local_size: Option<i64>,
     remote_size: Option<i64>,
     mtime: String,
     status: Option<String>,
+    path: PathBuf,
+}
+
+/// Table sort state (original: clickable column headers with an arrow).
+#[derive(PartialEq, Clone, Copy)]
+enum SortCol {
+    Name,
+    Size,
+    Repo,
+    Status,
 }
 
 impl ModelsApp {
@@ -140,9 +167,11 @@ impl ModelsApp {
             params_cache: None,
             sha_rx: None,
             sha_busy: false,
-            sha_done: None,
             load_rx: None,
             hf_cache: HashMap::new(),
+            sort: None,
+            sha_done: None,
+            meta_filter: String::new(),
             hf_loading: None,
             hf_rx: None,
             should_close: false,
@@ -297,44 +326,134 @@ impl ModelsApp {
 
 
 impl ModelsApp {
-    /// The table's row list: local models, or HF search results once a search
-    /// returned (the original's table doubles as the search view).
+    /// The table's row list: local packs (parts merged) plus catalog files
+    /// that are not installed yet; HF search results replace it once a search
+    /// returned (original: installed rows first, then "He установлена").
     fn view_rows(&self) -> Vec<ViewRow> {
         if self.view_search {
-            return self
+            let mut rows: Vec<ViewRow> = self
                 .search_results
                 .iter()
                 .map(|m| ViewRow {
                     name: m.name.clone(),
+                    base: base_pack_name(&m.name),
                     repo: m.repo.clone(),
                     local: false,
                     url: m.download_url.clone(),
                     oid: m.oid.clone(),
+                    parts: vec![],
                     local_size: None,
                     remote_size: m.size,
                     mtime: String::new(),
                     status: None,
+                    path: PathBuf::new(),
                 })
                 .collect();
+            self.sort_rows(&mut rows);
+            return rows;
         }
-        self.local
+        // Group local files by pack base (multi-part packs merge into one row).
+        let mut groups: Vec<(String, Vec<&crate::models::LocalModel>)> = Vec::new();
+        for m in &self.local {
+            let base = base_pack_name(&m.name);
+            match groups.iter_mut().find(|(b, _)| *b == base) {
+                Some((_, v)) => v.push(m),
+                None => groups.push((base, vec![m])),
+            }
+        }
+        let mut rows: Vec<ViewRow> = Vec::new();
+        for (base, mut parts) in groups {
+            parts.sort_by(|a, b| a.name.cmp(&b.name));
+            let n = parts.len();
+            let name = if n > 1 {
+                format!("{} ({})", base, i18n::tr_n("{count} parts", n as i64, &[]))
+            } else {
+                parts[0].name.clone()
+            };
+            let repo = parts.iter().map(|m| m.repo.clone()).find(|r| !r.is_empty()).unwrap_or_default();
+            let local_size: i64 = parts.iter().map(|m| m.local_size).sum();
+            let remote_size: Option<i64> = {
+                let sizes: Vec<i64> = parts.iter().filter_map(|m| m.remote_size).collect();
+                if sizes.len() == parts.len() && !sizes.is_empty() {
+                    Some(sizes.iter().sum())
+                } else {
+                    None
+                }
+            };
+            let has_update = parts.iter().any(|m| m.has_update);
+            let not_on_hf = parts.iter().all(|m| m.status == "not_on_hf");
+            let status = Some(if has_update {
+                i18n::tr("Update available")
+            } else if not_on_hf {
+                "—".to_string()
+            } else {
+                i18n::tr("Up to date")
+            });
+            let pi: Vec<PartInfo> = parts
+                .iter()
+                .map(|m| PartInfo {
+                    name: m.name.clone(),
+                    oid: m.oid.clone(),
+                })
+                .collect();
+            rows.push(ViewRow {
+                name,
+                base: base.clone(),
+                repo,
+                local: true,
+                url: parts.iter().map(|m| m.download_url.clone()).find(|u| !u.is_empty()).unwrap_or_default(),
+                oid: pi.first().map(|p| p.oid.clone()).unwrap_or_default(),
+                parts: pi,
+                local_size: Some(local_size),
+                remote_size,
+                mtime: parts.iter().map(|m| m.mtime.clone()).filter(|t| !t.is_empty()).last().unwrap_or_default(),
+                status,
+                path: self.models_dir.join(parts.first().map(|m| m.name.clone()).unwrap_or_default()),
+            });
+        }
+        // Catalog files that are not installed yet.
+        let mut remote: Vec<ViewRow> = self
+            .remote_only
             .iter()
             .map(|m| ViewRow {
                 name: m.name.clone(),
+                base: base_pack_name(&m.name),
                 repo: m.repo.clone(),
-                local: true,
+                local: false,
                 url: m.download_url.clone(),
                 oid: m.oid.clone(),
-                local_size: Some(m.local_size),
-                remote_size: m.remote_size,
-                mtime: m.mtime.clone(),
-                status: Some(match m.status.as_str() {
-                    "update_available" => i18n::tr("Update available"),
-                    "up_to_date" => i18n::tr("Up to date"),
-                    _ => "—".to_string(),
-                }),
+                parts: vec![],
+                local_size: None,
+                remote_size: m.size,
+                mtime: String::new(),
+                status: Some(i18n::tr("Not installed")),
+                path: PathBuf::new(),
             })
-            .collect()
+            .collect();
+        remote.sort_by(|a, b| a.name.cmp(&b.name));
+        rows.append(&mut remote);
+        self.sort_rows(&mut rows);
+        rows
+    }
+
+    fn sort_rows(&self, rows: &mut Vec<ViewRow>) {
+        let Some((col, asc)) = self.sort else { return };
+        let key = |r: &ViewRow| -> String {
+            match col {
+                SortCol::Name => r.name.to_lowercase(),
+                SortCol::Size => format!("{:020}", r.local_size.or(r.remote_size).unwrap_or(0)),
+                SortCol::Repo => r.repo.to_lowercase(),
+                SortCol::Status => r.status.clone().unwrap_or_default(),
+            }
+        };
+        rows.sort_by(|a, b| {
+            let (ka, kb) = (key(a), key(b));
+            if asc {
+                ka.cmp(&kb)
+            } else {
+                kb.cmp(&ka)
+            }
+        });
     }
 
     /// Render the dialog into `ui` (host viewport).
@@ -355,7 +474,7 @@ impl ModelsApp {
                 }
             }
         }
-        if any_active || self.searching || self.scanning || self.sha_busy {
+        if any_active || self.searching || self.scanning || self.sha_busy || self.hf_loading.is_some() {
             ui.ctx().request_repaint();
         }
 
@@ -372,13 +491,14 @@ impl ModelsApp {
         // engine actions right) ---
         egui::Panel::bottom("models_bar").show(ui, |ui| {
             ui.horizontal(|ui| {
-                if ui.button(i18n::tr("Refresh / Check")).clicked() {
+                if super::glyph_button(&self.shared, ui, "refresh", i18n::tr("Refresh / Check"), true)
+                    .clicked()
+                {
                     self.view_search = false;
                     self.refresh_scan();
                 }
                 let can_update = sel.is_some() && !self.downloads.contains_key(&sel.unwrap().name);
-                if ui
-                    .add_enabled(can_update, egui::Button::new(i18n::tr("Update Selected")))
+                if super::glyph_button(&self.shared, ui, "download", i18n::tr("Update Selected"), can_update)
                     .clicked()
                 {
                     if let Some(r) = sel {
@@ -390,9 +510,14 @@ impl ModelsApp {
                         );
                     }
                 }
-                if ui
-                    .add_enabled(sel.map(|r| r.local).unwrap_or(false), egui::Button::new(i18n::tr("Delete Selected")))
-                    .clicked()
+                if super::glyph_button(
+                    &self.shared,
+                    ui,
+                    "trash",
+                    i18n::tr("Delete Selected"),
+                    sel.map(|r| r.local).unwrap_or(false),
+                )
+                .clicked()
                 {
                     if let Some(r) = sel {
                         self.delete_local(&r.name);
@@ -406,7 +531,7 @@ impl ModelsApp {
                         ))
                         .desired_width(110.0),
                 );
-                if ui.button("🔎").clicked() {
+                if super::glyph_button(&self.shared, ui, "search", "", true).clicked() {
                     self.start_search();
                 }
                 if self.scanning {
@@ -414,8 +539,7 @@ impl ModelsApp {
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::TOP), |ui| {
                     let local_sel = sel.map(|r| r.local).unwrap_or(false);
-                    if ui
-                        .add_enabled(local_sel, egui::Button::new(i18n::tr("Find in torrents…")))
+                    if super::glyph_button(&self.shared, ui, "torrent", i18n::tr("Find in torrents…"), local_sel)
                         .clicked()
                     {
                         if let Some(r) = sel {
@@ -423,8 +547,7 @@ impl ModelsApp {
                                 .open_dialog(crate::ui::DialogKind::TorrentSearch(Some(r.name.clone())));
                         }
                     }
-                    if ui
-                        .add_enabled(local_sel, egui::Button::new(i18n::tr("Benchmark")))
+                    if super::glyph_button(&self.shared, ui, "gauge", i18n::tr("Benchmark"), local_sel)
                         .clicked()
                     {
                         if let Some(r) = sel {
@@ -433,19 +556,30 @@ impl ModelsApp {
                                 .open_dialog(crate::ui::DialogKind::Bench(r.name.clone(), path));
                         }
                     }
-                    if ui
-                        .add_enabled(self.sha_busy || local_sel, egui::Button::new(i18n::tr("Compute SHA-256")))
-                        .clicked()
+                    if super::glyph_button(
+                        &self.shared,
+                        ui,
+                        "calculator",
+                        i18n::tr("Compute SHA-256"),
+                        self.sha_busy || local_sel,
+                    )
+                    .clicked()
                     {
                         if let Some(r) = sel {
-                            self.compute_sha(&r.name);
+                            let names: Vec<String> = if r.parts.is_empty() {
+                                vec![r.name.clone()]
+                            } else {
+                                r.parts.iter().map(|p| p.name.clone()).collect()
+                            };
+                            self.compute_sha(r.base.clone(), names);
                         }
                     }
-                    if ui.button(i18n::tr("Edit Config")).clicked() {
+                    if super::glyph_button(&self.shared, ui, "pencil", i18n::tr("Edit Config"), true)
+                        .clicked()
+                    {
                         self.shared.open_dialog(crate::ui::DialogKind::EngineConfig);
                     }
-                    if ui
-                        .add_enabled(local_sel, egui::Button::new(i18n::tr("Load into Engine")))
+                    if super::glyph_button(&self.shared, ui, "start", i18n::tr("Load into Engine"), local_sel)
                         .clicked()
                     {
                         if let Some(r) = sel {
@@ -486,10 +620,10 @@ impl ModelsApp {
                     .striped(true)
                     .show(ui, |ui| {
                         ui.label(egui::RichText::new("#").strong());
-                        ui.label(egui::RichText::new(i18n::tr("Model")).strong());
-                        ui.label(egui::RichText::new(i18n::tr("Size")).strong());
-                        ui.label(egui::RichText::new(i18n::tr("Repository")).strong());
-                        ui.label(egui::RichText::new(i18n::tr("Status")).strong());
+                        sort_header(ui, self, SortCol::Name, i18n::tr("Model"));
+                        sort_header(ui, self, SortCol::Size, i18n::tr("Size"));
+                        sort_header(ui, self, SortCol::Repo, i18n::tr("Repository"));
+                        sort_header(ui, self, SortCol::Status, i18n::tr("Status"));
                         ui.end_row();
                         for (i, r) in rows.iter().enumerate() {
                             let selected = self.selected == Some(i);
@@ -628,43 +762,47 @@ impl ModelsApp {
         });
     }
 
-    /// SHA-256 worker for one local pack.
-    fn compute_sha(&mut self, name: &str) {
+    /// SHA-256 worker for the selected pack (all its parts).
+    fn compute_sha(&mut self, base: String, part_names: Vec<String>) {
         if self.sha_busy {
             return;
         }
         self.sha_busy = true;
         self.sha_done = None;
-        let path = self.models_dir.join(name);
-        let name = name.to_string();
+        let dir = self.models_dir.clone();
         let (tx, rx) = mpsc::channel();
         self.sha_rx = Some(rx);
         std::thread::spawn(move || {
             use sha2::{Digest, Sha256};
-            let hex = match std::fs::File::open(&path) {
-                Ok(mut f) => {
-                    let mut h = Sha256::new();
-                    let mut buf = vec![0u8; 1 << 20];
-                    let mut failed = false;
-                    loop {
-                        match std::io::Read::read(&mut f, &mut buf) {
-                            Ok(0) => break,
-                            Ok(n) => h.update(&buf[..n]),
-                            Err(_) => {
-                                failed = true;
-                                break;
+            let mut out: Vec<(String, String)> = Vec::new();
+            for name in &part_names {
+                let path = dir.join(name);
+                let hex = match std::fs::File::open(&path) {
+                    Ok(mut f) => {
+                        let mut h = Sha256::new();
+                        let mut buf = vec![0u8; 1 << 20];
+                        let mut failed = false;
+                        loop {
+                            match std::io::Read::read(&mut f, &mut buf) {
+                                Ok(0) => break,
+                                Ok(n) => h.update(&buf[..n]),
+                                Err(_) => {
+                                    failed = true;
+                                    break;
+                                }
                             }
                         }
+                        if failed {
+                            format!("read failed: {}", path.display())
+                        } else {
+                            hex::encode(h.finalize())
+                        }
                     }
-                    if failed {
-                        format!("read failed: {}", path.display())
-                    } else {
-                        hex::encode(h.finalize())
-                    }
-                }
-                Err(e) => format!("open failed: {e}"),
-            };
-            let _ = tx.send((name.to_string(), hex));
+                    Err(e) => format!("open failed: {e}"),
+                };
+                out.push((name.clone(), hex));
+            }
+            let _ = tx.send((base, out));
         });
     }
 
@@ -710,7 +848,7 @@ impl ModelsApp {
                 ui.label(i18n::format_bytes(row.remote_size));
                 return;
             }
-            let path = self.models_dir.join(&row.name);
+            let path = row.path.clone();
             if self.params_for.as_ref() != Some(&path) {
                 let meta = crate::gguf::read_basalt_pack_meta(&path);
                 let summary = crate::gguf::gguf_summary(&meta);
@@ -740,7 +878,7 @@ impl ModelsApp {
 
     fn ui_params_overview(&mut self, ui: &mut Ui, row: &ViewRow, cache: &ParamsCache) {
         ui.hyperlink_to(&row.repo, format!("https://huggingface.co/{}", row.repo));
-        let mut title = row.name.clone();
+        let mut title = row.base.clone();
         let mut tags = Vec::new();
         if cache.summary.experts > 0 {
             tags.push(i18n::tr("MoE"));
@@ -753,27 +891,30 @@ impl ModelsApp {
         }
         ui.label(egui::RichText::new(title).strong());
         let s = &cache.summary;
+        let mut meta_segments: Vec<String> = Vec::new();
         if !s.arch.is_empty() {
-            let mut meta_line = format!("{} · ", s.arch);
-            if s.block_count > 0 {
-                meta_line.push_str(&format!("{} {} · ", i18n::tr("layers"), s.block_count));
-            }
-            if s.embedding > 0 {
-                meta_line.push_str(&format!("{} {} · ", i18n::tr("hidden"), s.embedding));
-            }
-            if s.n_head > 0 {
-                meta_line.push_str(&format!("heads {}/{} · ", s.n_head, s.n_kv));
-            }
-            if s.experts > 0 {
-                meta_line.push_str(&format!(
-                    "{} {} ({} {})",
-                    i18n::tr("experts"),
-                    s.experts,
-                    s.expert_used,
-                    i18n::tr("active")
-                ));
-            }
-            ui.label(egui::RichText::new(meta_line).small().weak());
+            meta_segments.push(s.arch.clone());
+        }
+        if s.block_count > 0 {
+            meta_segments.push(format!("{} {}", i18n::tr("layers"), s.block_count));
+        }
+        if s.embedding > 0 {
+            meta_segments.push(format!("{} {}", i18n::tr("hidden"), s.embedding));
+        }
+        if s.n_head > 0 {
+            meta_segments.push(format!("heads {}/{}", s.n_head, s.n_kv));
+        }
+        if s.experts > 0 {
+            meta_segments.push(format!(
+                "{} {} ({} {})",
+                i18n::tr("experts"),
+                s.experts,
+                s.expert_used,
+                i18n::tr("active")
+            ));
+        }
+        if !meta_segments.is_empty() {
+            ui.label(egui::RichText::new(meta_segments.join(" · ")).small().weak());
         }
         // Engine limits line (original: type/context/GPUs/inputs).
         let hw = crate::gguf::get_hardware();
@@ -804,13 +945,30 @@ impl ModelsApp {
                     fact(ui, i18n::tr("Modified"), &row.mtime);
                 }
                 ui.label(i18n::tr("Path"));
-                if ui.button(row.name.clone()).clicked() {
-                    let _ = open::that(self.models_dir.join(&row.name));
+                let path_str = row.path.to_string_lossy().to_string();
+                if ui.button(path_str.clone()).clicked() {
+                    let _ = open::that(&row.path);
                 }
                 ui.end_row();
-                if let Some((name, sha)) = &self.sha_done {
-                    if name == &row.name {
-                        fact(ui, i18n::tr("SHA-256"), sha);
+                if let Some((base, hashes)) = &self.sha_done {
+                    if base == &row.base && !hashes.is_empty() {
+                        let value = if hashes.len() > 1 {
+                            hashes
+                                .iter()
+                                .enumerate()
+                                .map(|(i, (_part, sha))| {
+                                    format!(
+                                        "{}: {}",
+                                        i18n::tr_f("Part {n}", &[("n", &(i + 1).to_string())]),
+                                        sha
+                                    )
+                                })
+                                .collect::<Vec<_>>()
+                                .join("\n")
+                        } else {
+                            hashes[0].1.clone()
+                        };
+                        fact(ui, i18n::tr("SHA-256"), &value);
                     }
                 } else if self.sha_busy {
                     ui.label(i18n::tr("SHA-256"));
@@ -823,9 +981,10 @@ impl ModelsApp {
         ui.add_space(6.0);
         if crate::gguf::hardware_known() {
             ui.label(egui::RichText::new(i18n::tr("Hardware")).strong());
-            for line in crate::gguf::format_hw_hardware(&hw) {
-                ui.label(egui::RichText::new(line).small());
-            }
+            ui.label(
+                egui::RichText::new(crate::gguf::format_hw_hardware(&hw).join(" · "))
+                    .small(),
+            );
         }
         let advice = crate::gguf::build_model_advice(
             row.local_size.unwrap_or(0),
@@ -870,29 +1029,27 @@ impl ModelsApp {
     }
 
     fn ui_params_meta(&mut self, ui: &mut Ui, cache: &ParamsCache) {
+        // Original: "Фильтр параметров…" + Parameter/Value tree grouped by
+        // key prefix with collapsible groups and counts.
+        ui.add(
+            egui::TextEdit::singleline(&mut self.meta_filter)
+                .hint_text(i18n::tr("Filter parameters…")),
+        );
+        let filter = self.meta_filter.to_lowercase();
+        let mut tree: MetaNode = MetaNode::default();
+        for (k, v) in &cache.meta.gguf_kv {
+            tree.insert(k, &format_value(v));
+        }
+        egui::Grid::new("model_sections")
+            .num_columns(2)
+            .spacing([8.0, 2.0])
+            .show(ui, |ui| {
+                ui.label(egui::RichText::new(i18n::tr("Parameter")).strong());
+                ui.label(egui::RichText::new(i18n::tr("Value")).strong());
+                ui.end_row();
+            });
         egui::ScrollArea::vertical().show(ui, |ui| {
-            if !cache.meta.pack_name.is_empty() {
-                ui.label(format!("name: {}", cache.meta.pack_name));
-            }
-            if !cache.meta.license.is_empty() {
-                ui.label(format!("license: {}", cache.meta.license));
-            }
-            if cache.meta.has_vision {
-                ui.label("vision: yes");
-            }
-            if cache.meta.has_mtp {
-                ui.label("mtp: yes");
-            }
-            for (k, v) in &cache.meta.gguf_kv {
-                let val = match v {
-                    serde_json::Value::String(s) => s.clone(),
-                    other => other.to_string(),
-                };
-                ui.label(egui::RichText::new(format!("{k}: {val}")).small().weak());
-            }
-            if cache.meta.gguf_kv.is_empty() {
-                ui.label(i18n::tr("No readable pack metadata (not a .basalt v2 file?)"));
-            }
+            tree.render(ui, &filter, 0);
         });
     }
 
@@ -904,30 +1061,35 @@ impl ModelsApp {
             ui.label(format!("oid: {}", row.oid));
         }
         self.start_hf_info(&row.repo);
-        match self.hf_cache.get(&row.repo) {
+        match self.hf_cache.get(&row.repo).cloned() {
             Some(info) => {
-                if !info.license.is_empty() {
-                    ui.label(format!("{}: {}", i18n::tr("License"), info.license));
-                }
-                if !info.tags.is_empty() {
-                    ui.label(format!("{}: {}", i18n::tr("Tags"), info.tags.join(", ")));
-                }
-                if let Some(v) = info.likes {
-                    ui.label(format!("{}: {}", i18n::tr("Likes"), v));
-                }
-                if let Some(v) = info.downloads {
-                    ui.label(format!("{}: {}", i18n::tr("Downloads"), v));
-                }
-                if !info.last_modified.is_empty() {
-                    ui.label(format!("{}: {}", i18n::tr("Modified"), info.last_modified));
-                }
-                if !info.readme.is_empty() {
-                    ui.add_space(4.0);
-                    egui::ScrollArea::vertical()
-                        .max_height(300.0)
-                        .show(ui, |ui| {
-                            ui.label(egui::RichText::new(&info.readme).small().weak());
-                        });
+                egui::Grid::new("hf_facts")
+                    .num_columns(2)
+                    .spacing([8.0, 2.0])
+                    .show(ui, |ui| {
+                        if !info.license.is_empty() {
+                            fact(ui, i18n::tr("License"), &info.license);
+                        }
+                        if !info.tags.is_empty() {
+                            fact(ui, i18n::tr("Tags"), &info.tags.join(", "));
+                        }
+                        if let Some(v) = info.likes {
+                            fact(ui, i18n::tr("Likes"), &fmt_num(v));
+                        }
+                        if let Some(v) = info.downloads {
+                            fact(ui, i18n::tr("Downloads"), &fmt_num(v));
+                        }
+                        if !info.last_modified.is_empty() {
+                            fact(ui, i18n::tr("Updated"), &info.last_modified);
+                        }
+                    });
+                ui.add_space(6.0);
+                ui.separator();
+                ui.add_space(6.0);
+                if info.readme.trim().is_empty() {
+                    ui.label(egui::RichText::new(i18n::tr("No model card.")).weak());
+                } else {
+                    render_markdown(ui, &info.readme);
                 }
             }
             None => {
@@ -936,6 +1098,7 @@ impl ModelsApp {
             }
         }
     }
+
 }
 
 /// One (label, value) fact row.
@@ -943,4 +1106,218 @@ fn fact(ui: &mut Ui, label: impl AsRef<str>, value: impl AsRef<str>) {
     ui.label(egui::RichText::new(label.as_ref()).weak());
     ui.label(value.as_ref());
     ui.end_row();
+}
+
+/// Pack base name: file name without `.basalt` and without a part suffix
+/// (`NAME-02.basalt` → `NAME`), used for merged multi-part rows and titles.
+fn base_pack_name(file_name: &str) -> String {
+    let stem = file_name.strip_suffix(".basalt").unwrap_or(file_name);
+    let re = Regex::new(r"^(.*)-\d{2}$").unwrap();
+    re.captures(stem)
+        .map(|c| c.get(1).map(|m| m.as_str().to_string()).unwrap_or_default())
+        .unwrap_or_else(|| stem.to_string())
+}
+
+/// A sortable table header cell with the sort arrow (original's headers).
+fn sort_header(ui: &mut Ui, app: &mut ModelsApp, col: SortCol, label: impl AsRef<str>) {
+    let arrow = match app.sort {
+        Some((c, true)) if c == col => " ▲",
+        Some((c, false)) if c == col => " ▼",
+        _ => "",
+    };
+    if ui
+        .button(egui::RichText::new(format!("{}{arrow}", label.as_ref())).strong())
+        .clicked()
+    {
+        // Same column flips direction, a new column sorts ascending.
+        app.sort = match app.sort {
+            Some((c, a)) if c == col => Some((c, !a)),
+            _ => Some((col, true)),
+        };
+    }
+}
+
+/// Grouped key/value tree for the "Pack Metadata" tab (original's parameter
+/// tree): nodes are key prefixes, counts are direct keys per group.
+#[derive(Default)]
+struct MetaNode {
+    children: std::collections::BTreeMap<String, MetaNode>,
+    value: Option<String>,
+}
+
+impl MetaNode {
+    fn insert(&mut self, key: &str, value: &str) {
+        let mut segs = key.split('.');
+        let first = segs.next().unwrap_or("").to_string();
+        let rest: Vec<String> = segs.map(|s| s.to_string()).collect();
+        let node = self.children.entry(first).or_default();
+        if rest.is_empty() {
+            node.value = Some(value.to_string());
+        } else {
+            node.insert(&rest.join("."), value);
+        }
+    }
+
+    fn render(&self, ui: &mut Ui, filter: &str, depth: usize) {
+        for (name, node) in &self.children {
+            if node.children.is_empty() {
+                // Leaf row: key: value.
+                if let Some(v) = &node.value {
+                    if !filter.is_empty()
+                        && !name.to_lowercase().contains(filter)
+                        && !v.to_lowercase().contains(filter)
+                    {
+                        continue;
+                    }
+                    ui.horizontal(|ui| {
+                        ui.add_space(depth as f32 * 12.0);
+                        ui.label(egui::RichText::new(name).monospace());
+                        ui.label(v.clone());
+                    });
+                }
+                continue;
+            }
+            let header = format!("{name} · {}", node.count_all());
+            ui.collapsing(egui::RichText::new(header).strong(), |ui| {
+                node.render(ui, filter, depth + 1);
+            });
+        }
+    }
+
+    fn count_all(&self) -> usize {
+        let mut n = usize::from(self.value.is_some());
+        for (_, node) in &self.children {
+            n += node.count_all();
+        }
+        n
+    }
+}
+
+/// Thousands separated by spaces (original's `self._num`).
+fn fmt_num(v: i64) -> String {
+    let neg = v < 0;
+    let digits = v.unsigned_abs().to_string();
+    let mut out = String::new();
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i) % 3 == 0 {
+            out.push(' ');
+        }
+        out.push(c);
+    }
+    if neg {
+        format!("-{out}")
+    } else {
+        out
+    }
+}
+
+fn format_value(v: &serde_json::Value) -> String {
+    match v {
+        serde_json::Value::String(s) => s.clone(),
+        serde_json::Value::Array(a) => a
+            .iter()
+            .map(format_value)
+            .collect::<Vec<_>>()
+            .join(", "),
+        other => other.to_string(),
+    }
+}
+
+/// Minimal markdown renderer for the HF model card (headings, bullets,
+/// tables, links, bold) — the original shows the README in a QTextBrowser.
+fn render_markdown(ui: &mut Ui, text: &str) {
+    let lines: Vec<&str> = text.lines().collect();
+    let mut i = 0;
+    while i < lines.len() {
+        let line = lines[i];
+        if let Some(rest) = line.strip_prefix("### ") {
+            ui.label(egui::RichText::new(rest.trim()).strong().size(14.0));
+        } else if let Some(rest) = line.strip_prefix("## ") {
+            ui.label(egui::RichText::new(rest.trim()).strong().size(16.0));
+        } else if let Some(rest) = line.strip_prefix("# ") {
+            ui.label(egui::RichText::new(rest.trim()).strong().size(20.0));
+        } else if line.starts_with("- ") || line.starts_with("* ") {
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new("•"));
+                inline_markdown(ui, line[2..].trim());
+            });
+        } else if line.starts_with('|') {
+            // Table block: collect until a non-table line.
+            let mut rows: Vec<Vec<String>> = Vec::new();
+            while i < lines.len() && lines[i].starts_with('|') {
+                let cells: Vec<String> = lines[i]
+                    .trim_matches('|')
+                    .split('|')
+                    .map(|c| c.trim().to_string())
+                    .collect();
+                if !cells.iter().all(|c| c.chars().all(|ch| ch == '-' || ch == ':')) {
+                    rows.push(cells);
+                }
+                i += 1;
+            }
+            for (ri, row) in rows.iter().enumerate() {
+                ui.horizontal(|ui| {
+                    for cell in row {
+                        if ri == 0 {
+                            ui.label(egui::RichText::new(cell).strong());
+                        } else {
+                            ui.label(cell.clone());
+                        }
+                    }
+                });
+            }
+            continue;
+        } else if line.trim().is_empty() {
+            ui.add_space(4.0);
+        } else {
+            inline_markdown(ui, line.trim());
+        }
+        i += 1;
+    }
+}
+
+/// Inline markdown: **bold** and [text](url).
+fn inline_markdown(ui: &mut Ui, text: &str) {
+    let mut rest = text;
+    while !rest.is_empty() {
+        let bold = rest.find("**");
+        let link = rest.find('[');
+        match (bold, link) {
+            (Some(b), Some(l)) if l < b => {
+                if l > 0 {
+                    ui.label(RichText::new(&rest[..l]));
+                }
+                if let Some(end) = rest[l..].find(']') {
+                    let label = &rest[l + 1..l + end];
+                    if let Some(close) = rest[l..].find("](") {
+                        if let Some(end2) = rest[l..].find(')') {
+                            let url = &rest[l + close + 2..l + end2];
+                            ui.hyperlink_to(label, url);
+                            rest = &rest[l + end2 + 1..];
+                            continue;
+                        }
+                    }
+                    ui.label(RichText::new(label));
+                    rest = &rest[l + end + 1..];
+                    continue;
+                }
+                rest = &rest[l + 1..];
+            }
+            (Some(b), _) => {
+                if b > 0 {
+                    ui.label(RichText::new(&rest[..b]));
+                }
+                if let Some(end) = rest[b + 2..].find("**") {
+                    ui.label(RichText::new(&rest[b + 2..b + 2 + end]).strong());
+                    rest = &rest[b + 2 + end + 2..];
+                    continue;
+                }
+                rest = &rest[b + 2..];
+            }
+            _ => {
+                ui.label(RichText::new(rest));
+                rest = "";
+            }
+        }
+    }
 }

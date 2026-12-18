@@ -227,6 +227,28 @@ impl Glyph {
         }
     }
 
+    fn fill_circle(&mut self, cx: f64, cy: f64, r: f64) {
+        let y0 = (cy - r - 1.0).floor() as i64;
+        let y1 = (cy + r + 1.0).ceil() as i64;
+        let x0 = (cx - r - 1.0).floor() as i64;
+        let x1 = (cx + r + 1.0).ceil() as i64;
+        for iy in y0..=y1 {
+            for ix in x0..=x1 {
+                let mut cov = 0.0f64;
+                for sy in 0..3 {
+                    for sx in 0..3 {
+                        let px = ix as f64 + (sx as f64 + 0.5) / 3.0;
+                        let py = iy as f64 + (sy as f64 + 0.5) / 3.0;
+                        if (px - cx).powi(2) + (py - cy).powi(2) <= r * r {
+                            cov += 1.0 / 9.0;
+                        }
+                    }
+                }
+                self.blend_pix(ix, iy, cov);
+            }
+        }
+    }
+
     fn round_rect(&mut self, x: f64, y: f64, w: f64, h: f64, r: f64, lw: f64) {
         let half = lw / 2.0;
         let cx = x + w / 2.0;
@@ -417,6 +439,87 @@ pub fn make_mono_menu_icon(kind: &str, size: u32, dark_bg: bool) -> Vec<u8> {
                 &[(s * 0.64, s * 0.36), (s * 0.78, s * 0.50), (s * 0.64, s * 0.64)],
                 lw,
             );
+        }
+        "refresh" => {
+            // Circular arc with a gap + arrowhead at the open end.
+            let c = s / 2.0;
+            let r = s * 0.30;
+            let mut pts = Vec::new();
+            let a0 = 40f64;
+            let a1 = 320f64;
+            for i in 0..=24 {
+                let a = (a0 + (a1 - a0) * i as f64 / 24.0).to_radians();
+                pts.push((c + r * a.cos(), c + r * a.sin()));
+            }
+            g.polyline(&pts, lw);
+            let tip = pts.last().copied().unwrap_or((c, c - r));
+            g.line(tip.0 - s * 0.08, tip.1 - s * 0.06, tip.0, tip.1, lw);
+            g.line(tip.0 + s * 0.06, tip.1 - s * 0.08, tip.0, tip.1, lw);
+        }
+        "download" => {
+            g.line(s * 0.50, s * 0.16, s * 0.50, s * 0.60, lw);
+            g.polyline(
+                &[(s * 0.32, s * 0.44), (s * 0.50, s * 0.62), (s * 0.68, s * 0.44)],
+                lw,
+            );
+            g.line(s * 0.26, s * 0.80, s * 0.74, s * 0.80, lw);
+        }
+        "trash" => {
+            g.line(s * 0.20, s * 0.26, s * 0.80, s * 0.26, lw);
+            g.polyline(
+                &[(s * 0.40, s * 0.26), (s * 0.40, s * 0.18), (s * 0.60, s * 0.18), (s * 0.60, s * 0.26)],
+                lw,
+            );
+            g.round_rect(s * 0.30, s * 0.26, s * 0.40, s * 0.56, 1.5, lw);
+            g.line(s * 0.42, s * 0.36, s * 0.42, s * 0.72, lw);
+            g.line(s * 0.58, s * 0.36, s * 0.58, s * 0.72, lw);
+        }
+        "search" => {
+            g.circle(s * 0.44, s * 0.44, s * 0.22, lw);
+            g.line(s * 0.60, s * 0.60, s * 0.80, s * 0.80, lw);
+        }
+        "pencil" => {
+            g.line(s * 0.30, s * 0.70, s * 0.68, s * 0.32, lw);
+            g.fill_poly(&[
+                (s * 0.22, s * 0.78),
+                (s * 0.32, s * 0.74),
+                (s * 0.26, s * 0.68),
+            ]);
+        }
+        "calculator" => {
+            g.round_rect(s * 0.26, s * 0.14, s * 0.48, s * 0.72, 1.5, lw);
+            g.line(s * 0.34, s * 0.34, s * 0.66, s * 0.34, lw);
+            g.line(s * 0.34, s * 0.52, s * 0.66, s * 0.52, lw);
+            g.line(s * 0.34, s * 0.70, s * 0.66, s * 0.70, lw);
+        }
+        "gauge" => {
+            g.circle(s * 0.50, s * 0.50, s * 0.30, lw);
+            g.line(s * 0.50, s * 0.50, s * 0.68, s * 0.32, lw);
+            g.fill_circle(s * 0.50, s * 0.50, s * 0.05);
+        }
+        "wand" => {
+            g.line(s * 0.24, s * 0.78, s * 0.60, s * 0.40, lw);
+            let sc = (s * 0.70, s * 0.28);
+            let r = s * 0.12;
+            for deg in [0f64, 45.0, 90.0, 135.0] {
+                let rad = deg.to_radians();
+                g.line(
+                    sc.0 - r * rad.cos(),
+                    sc.1 - r * rad.sin(),
+                    sc.0 + r * rad.cos(),
+                    sc.1 + r * rad.sin(),
+                    lw,
+                );
+            }
+        }
+        "save" => {
+            g.round_rect(s * 0.20, s * 0.20, s * 0.60, s * 0.60, 1.0, lw);
+            g.round_rect(s * 0.34, s * 0.20, s * 0.32, s * 0.20, 0.5, lw);
+            g.round_rect(s * 0.34, s * 0.50, s * 0.32, s * 0.20, 0.5, lw);
+        }
+        "cancel" => {
+            g.line(s * 0.30, s * 0.30, s * 0.70, s * 0.70, lw);
+            g.line(s * 0.70, s * 0.30, s * 0.30, s * 0.70, lw);
         }
         _ => {}
     }

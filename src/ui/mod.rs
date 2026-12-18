@@ -407,6 +407,32 @@ impl DialogKind {
 /// dialog viewports through [`Context::open_dialog`].
 pub type DialogOpener = Arc<dyn Fn(DialogKind) + Send + Sync>;
 
+/// Button with a rasterised monochrome glyph before the text (the original's
+/// buttons carry icons). `text` may be empty for an icon-only button.
+pub fn glyph_button(
+    shared: &Shared,
+    ui: &mut egui::Ui,
+    kind: &str,
+    text: impl AsRef<str>,
+    enabled: bool,
+) -> egui::Response {
+    let dark_bg = shared.with_config(|c| c.icon_theme == "dark");
+    let rgba = crate::icon::make_mono_menu_icon(kind, 16, dark_bg);
+    let img = egui::ColorImage::from_rgba_unmultiplied([16, 16], &rgba);
+    let tex = ui.ctx().load_texture(
+        format!("glyph_{kind}"),
+        img,
+        egui::TextureOptions::LINEAR,
+    );
+    ui.add_enabled(
+        enabled,
+        egui::Button::image_and_text(
+            egui::Image::from_texture(&tex).max_size(egui::vec2(16.0, 16.0)),
+            text.as_ref(),
+        ),
+    )
+}
+
 /// Escape closes the dialog (parity with Qt's QDialog `reject`).
 pub fn esc_pressed(ui: &egui::Ui) -> bool {
     ui.input(|i| i.key_pressed(egui::Key::Escape))

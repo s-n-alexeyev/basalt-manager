@@ -91,8 +91,7 @@ impl SettingsApp {
             // wizard left, Save/Cancel right — like the original's button row.
             ui.add_space(6.0);
             ui.horizontal(|ui| {
-            if ui
-                .button(i18n::tr("Engine setup wizard…"))
+            if super::glyph_button(&self.shared, ui, "wand", i18n::tr("Engine setup wizard…"), true)
                 .on_hover_text(i18n::tr(
                     "Re-run the setup wizard: engine directory, launch mode, config file, models directory and global engine parameters.",
                 ))
@@ -101,10 +100,10 @@ impl SettingsApp {
                 self.shared.open_dialog(DialogKind::SetupWizard);
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::TOP), |ui| {
-                if ui.button(i18n::tr("Cancel")).clicked() {
+                if super::glyph_button(&self.shared, ui, "cancel", i18n::tr("Cancel"), true).clicked() {
                     close = true;
                 }
-                if ui.button(i18n::tr("Save")).clicked() {
+                if super::glyph_button(&self.shared, ui, "save", i18n::tr("Save"), true).clicked() {
                     self.save();
                 }
             });
