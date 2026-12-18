@@ -270,6 +270,11 @@ fn lookup(text: &str) -> Option<TrValue> {
 /// Translate by English literal. Without arguments the raw translation (with
 /// `{...}` placeholders intact) is returned; with arguments, placeholders are
 /// substituted. Mirrors Python `tr(text, **fmt)`.
+/// Active language is right-to-left (rows mirror, parity with Qt layoutDirection).
+pub fn is_rtl() -> bool {
+    matches!(current_lang().as_str(), "ar" | "fa" | "he" | "ur")
+}
+
 pub fn tr(text: &str) -> String {
     match lookup(text) {
         Some(TrValue::Str(s)) => s,

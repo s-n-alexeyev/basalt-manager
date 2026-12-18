@@ -91,8 +91,8 @@ impl DialogState {
             DialogState::SetupWizard(a) => a.render(ui),
         }
     }
-    /// Content-fit initial size for non-resizable dialogs (measured in the
-    /// headless pass of their `new`).
+    /// Content-fit initial size for dialogs with a headless measurement
+    /// (Settings / wizard); other dialogs keep their default (scrollable).
     fn auto_size(&self) -> Option<[f32; 2]> {
         match self {
             DialogState::Settings(a) => Some(a.auto_size()),
@@ -519,7 +519,6 @@ impl HostApp {
         let snapshot: Vec<(
             ViewportId,
             String,
-            String,
             bool,
             [f32; 2],
             Arc<Mutex<DialogState>>,
@@ -531,7 +530,6 @@ impl HostApp {
                 .map(|e| (
                     e.id,
                     e.kind.title(&cfg),
-                    e.geo_key.clone(),
                     e.kind.resizable(),
                     e.initial_size,
                     e.state.clone(),
@@ -540,12 +538,10 @@ impl HostApp {
                 ))
                 .collect()
         };
-        for (id, title, geo_key, resizable, default_size, state, geo_slot, force_close_slot) in snapshot {
-            let saved = if resizable {
-                self.shared.with_config(|c| c.window_sizes.get(&geo_key).cloned())
-            } else {
-                None
-            };
+        for (id, title, resizable, default_size, state, geo_slot, force_close_slot) in snapshot {
+            // Size is always computed (headless measurement); saved geometry
+            // no longer overrides it.
+            let saved: Option<Vec<u32>> = None;
             let mut initial = default_size;
             if let Some(g) = saved.as_ref() {
                 if g.len() >= 2 && g[0] >= MIN_GEO_W && g[1] >= MIN_GEO_H {
