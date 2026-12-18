@@ -516,6 +516,156 @@ pub fn delete_bench_run(model_name: &str, run_dir: &str) {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Process runner (phase 2): spawn the bench command, stream stderr as live log,
+// kill the process group on cancel, capture stdout to the result file.
+// ---------------------------------------------------------------------------
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+
+/// Outcome of one bench run.
+#[derive(Debug, Clone)]
+pub struct BenchRunResult {
+    pub ok: bool,
+    pub cancelled: bool,
+    pub code: i64,
+    pub text: String,
+    pub run_dir: PathBuf,
+    pub err: Option<String>,
+}
+
+/// Spawn a bench process group, stream stderr lines to `log_tx`, capture stdout
+/// to `<run_dir>/result.txt`, and honour cancellation (SIGTERM → SIGKILL the
+/// group). Mirrors `BenchWorker`.
+pub async fn run_bench(
+    argv: Vec<String>,
+    run_dir: PathBuf,
+    cancel: Arc<AtomicBool>,
+    log_tx: std::sync::mpsc::Sender<String>,
+) -> BenchRunResult {
+    use tokio::io::{AsyncBufReadExt, BufReader};
+
+    let fail = |err: String, cancelled: bool| BenchRunResult {
+        ok: false,
+        cancelled,
+        code: -1,
+        text: String::new(),
+        run_dir: run_dir.clone(),
+        err: Some(err),
+    };
+
+    if let Err(e) = std::fs::create_dir_all(&run_dir) {
+        return fail(format!("run dir: {e}"), false);
+    }
+    let out_path = run_dir.join("result.txt");
+    if argv.is_empty() {
+        return fail("empty command".to_string(), false);
+    }
+
+    let out_file = match std::fs::File::create(&out_path) {
+        Ok(f) => f,
+        Err(e) => return fail(format!("result file: {e}"), false),
+    };
+
+    let mut cmd = tokio::process::Command::new(&argv[0]);
+    cmd.args(&argv[1..])
+        .current_dir(&run_dir)
+        .stdout(std::process::Stdio::from(out_file))
+        .stderr(std::process::Stdio::piped());
+    #[cfg(unix)]
+    cmd.process_group(0);
+
+    let mut child = match cmd.spawn() {
+        Ok(c) => c,
+        Err(e) => return fail(e.to_string(), false),
+    };
+
+    // Stream stderr → log channel.
+    let log_task = child.stderr.take().map(|stderr| {
+        tokio::spawn(async move {
+            let mut reader = BufReader::new(stderr);
+            let mut line = String::new();
+            loop {
+                line.clear();
+                match reader.read_line(&mut line).await {
+                    Ok(0) => break,
+                    Ok(_) => {
+                        let l = line.trim_end().to_string();
+                        if !l.is_empty() {
+                            let _ = log_tx.send(l);
+                        }
+                    }
+                    Err(_) => break,
+                }
+            }
+        })
+    });
+
+    // Wait, polling for cancellation.
+    let mut cancelled = false;
+    let mut exited: Option<std::process::ExitStatus> = None;
+    loop {
+        if cancel.load(Ordering::Relaxed) {
+            cancelled = true;
+            #[cfg(unix)]
+            if let Some(pid) = child.id() {
+                unsafe {
+                    libc::kill(-(pid as i32), libc::SIGTERM);
+                }
+            }
+            // Give it a moment, then SIGKILL.
+            for _ in 0..15 {
+                match child.try_wait() {
+                    Ok(Some(s)) => {
+                        exited = Some(s);
+                        break;
+                    }
+                    Ok(None) => tokio::time::sleep(std::time::Duration::from_millis(200)).await,
+                    Err(_) => break,
+                }
+            }
+            if exited.is_none() {
+                #[cfg(unix)]
+                if let Some(pid) = child.id() {
+                    unsafe {
+                        libc::kill(-(pid as i32), libc::SIGKILL);
+                    }
+                }
+                let _ = child.wait().await;
+            }
+            break;
+        }
+        match child.try_wait() {
+            Ok(Some(s)) => {
+                exited = Some(s);
+                break;
+            }
+            Ok(None) => tokio::time::sleep(std::time::Duration::from_millis(200)).await,
+            Err(e) => return fail(e.to_string(), cancelled),
+        }
+    }
+
+    if let Some(t) = log_task {
+        let _ = t.await;
+    }
+
+    let code = match &exited {
+        Some(s) => s.code().unwrap_or(-1) as i64,
+        None => if cancelled { -9 } else { -1 },
+    };
+    let text = std::fs::read_to_string(&out_path).unwrap_or_default();
+    let ok = !cancelled && exited.map(|s| s.success()).unwrap_or(false);
+    BenchRunResult {
+        ok,
+        cancelled,
+        code,
+        text,
+        run_dir,
+        err: None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -594,6 +744,48 @@ mod tests {
         assert!(argv.contains(&"-p".to_string()));
         assert!(argv.contains(&"--model".to_string()));
         assert!(argv.contains(&"--logs".to_string()));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn run_bench_captures_output_and_logs() {
+        let dir = std::env::temp_dir().join("bm_bench_run");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (log_tx, log_rx) = std::sync::mpsc::channel();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let argv = vec![
+            "sh".to_string(),
+            "-c".to_string(),
+            "echo stdout-line; echo stderr-line >&2".to_string(),
+        ];
+        let result = run_bench(argv, dir.clone(), cancel, log_tx).await;
+        assert!(result.ok, "err: {:?}", result.err);
+        assert_eq!(result.code, 0);
+        assert!(result.text.contains("stdout-line"));
+        let mut logs = Vec::new();
+        while let Ok(l) = log_rx.try_recv() {
+            logs.push(l);
+        }
+        assert!(logs.iter().any(|l| l.contains("stderr-line")), "logs: {logs:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn run_bench_cancel_kills() {
+        let dir = std::env::temp_dir().join("bm_bench_cancel");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (log_tx, _log_rx) = std::sync::mpsc::channel();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let c2 = cancel.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+            c2.store(true, Ordering::Relaxed);
+        });
+        let argv = vec!["sh".to_string(), "-c".to_string(), "sleep 30".to_string()];
+        let result = run_bench(argv, dir.clone(), cancel, log_tx).await;
+        assert!(result.cancelled);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

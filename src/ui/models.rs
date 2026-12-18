@@ -421,6 +421,10 @@ impl ModelsApp {
                     if ui.button(i18n::tr("Share")).clicked() {
                         self.share_model(name);
                     }
+                    if ui.button(i18n::tr("Benchmark")).clicked() {
+                        let path = self.models_dir.join(name);
+                        super::open_bench(self.shared.clone(), name.to_string(), path);
+                    }
                 }
                 let already = self.downloads.contains_key(name);
                 let label = if has_update {

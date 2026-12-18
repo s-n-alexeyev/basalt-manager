@@ -4,6 +4,7 @@
 //! QDialog windows). Shared mutable state lives in [`Context`].
 
 pub mod about;
+pub mod bench;
 pub mod engine_config;
 pub mod engine_version;
 pub mod logs;
@@ -152,6 +153,15 @@ pub fn open_torrent_search(shared: Shared, prefill: Option<String>) {
 
 pub fn open_torrent_share(shared: Shared) {
     spawn_window("Torrent distribution", [780.0, 460.0], shared, torrent_share::torrent_share_factory);
+}
+
+pub fn open_bench(shared: Shared, model_name: String, model_path: PathBuf) {
+    spawn_window(
+        "Benchmark",
+        [720.0, 620.0],
+        shared,
+        move |s| bench::bench_factory(s, model_name.clone(), model_path.clone()),
+    );
 }
 
 pub fn open_password_prompt(shared: Shared, result_tx: std::sync::mpsc::Sender<bool>) {
