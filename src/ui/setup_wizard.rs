@@ -1,9 +1,12 @@
 //! First-run setup wizard: choose engine directory, launch mode, port, config
 //! and models directory, tune engine parameters from the hardware suggestion,
 //! and optionally download/install the engine. Mirrors `SetupWizardDialog` +
-//! the controller's `_apply_setup_settings` (config-move and auto-register are
-//! deferred).
+//! the controller's `_apply_setup_settings` (engine-config migration from an
+//! existing location, and the post-setup `_auto_register_models` offer). The
+//! backend-restart / systemd-unit-rewrite side effects of `_apply_setup_settings`
+//! are left to the tray's status polling.
 
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use egui::Ui;
@@ -13,6 +16,7 @@ use crate::config::Config;
 use crate::engine_update::{self, InstallMode, InstallProgress, InstallSpec};
 use crate::i18n;
 use crate::paths;
+use crate::sudo::Sudo;
 use crate::ui::Shared;
 
 /// What the engine setup detection found.
@@ -117,6 +121,9 @@ pub fn setup_needed(cfg: &Config, sudo: &crate::sudo::Sudo) -> bool {
 pub struct WizardChoice {
     pub install_dir: String,
     pub config_path: String,
+    /// An existing engine config to copy from (empty = none). Mirrors the
+    /// original's `config_source`; the original file is left untouched.
+    pub config_source: String,
     pub models_dir: String,
     pub port: u16,
     pub launch_mode: String,
@@ -130,6 +137,18 @@ pub struct WizardChoice {
 pub fn apply_wizard_choice(shared: &Shared, choice: &WizardChoice) -> Result<(), String> {
     let target = crate::util::expanduser(&choice.install_dir);
     let config_path = crate::util::expanduser(&choice.config_path);
+
+    // Migrate an existing engine config from another location: copy it to the
+    // target (model paths made absolute), leaving the original untouched. A
+    // failure aborts before anything is saved (mirrors the original).
+    let source_raw = choice.config_source.trim();
+    if !source_raw.is_empty() {
+        let source = crate::util::expanduser(source_raw);
+        if source != config_path {
+            migrate_engine_config(&source, &config_path, &shared.sudo)?;
+        }
+    }
+
     let launch_mode = if choice.launch_mode == "command" {
         crate::config::LAUNCH_MODE_COMMAND
     } else {
@@ -191,6 +210,271 @@ fn merge_tuning_into_config(config_path: &std::path::Path, tuning: &Map<String, 
     Ok(())
 }
 
+/// Copy an engine config from `source` to `dest`, turning relative `model`
+/// paths into absolute ones (resolved against the source's directory). The
+/// source file is left untouched. Mirrors `_migrate_engine_config`.
+fn migrate_engine_config(source: &Path, dest: &Path, sudo: &Sudo) -> Result<(), String> {
+    let (text, err) = sudo.read_text_file(source);
+    if !err.is_empty() && text.trim().is_empty() {
+        return Err(err);
+    }
+    let mut data: Value = serde_json::from_str(&text)
+        .map_err(|_| i18n::tr_f("the file {path} is not valid JSON", &[("path", &source.to_string_lossy())]))?;
+    let obj = data
+        .as_object_mut()
+        .ok_or_else(|| i18n::tr_f("the engine config in {path} is not an object", &[("path", &source.to_string_lossy())]))?;
+    if let Some(Value::Array(models)) = obj.get_mut("models") {
+        let base = source.parent().unwrap_or_else(|| Path::new("."));
+        for entry in models.iter_mut() {
+            let Some(em) = entry.as_object_mut() else { continue };
+            let relative = match em.get("model") {
+                Some(Value::String(raw)) => {
+                    let raw = raw.trim();
+                    !raw.is_empty() && !crate::util::expanduser(raw).is_absolute()
+                }
+                _ => false,
+            };
+            if relative {
+                if let Some(Value::String(raw)) = em.get("model") {
+                    let expanded = crate::util::expanduser(raw.trim());
+                    let joined = base.join(expanded);
+                    let resolved = std::fs::canonicalize(&joined).unwrap_or(joined);
+                    em.insert("model".to_string(), Value::from(resolved.to_string_lossy().into_owned()));
+                }
+            }
+        }
+    }
+    let mut new_text = serde_json::to_string_pretty(&data).map_err(|e| e.to_string())?;
+    new_text.push('\n');
+    let err = sudo.write_text_file(dest, &new_text);
+    if !err.is_empty() {
+        return Err(err);
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Post-setup auto-register (mirrors `_auto_register_models`): offer to add
+// *.basalt files from the models dir that are missing from the engine config,
+// and to tune existing entries that have no hardware parameters.
+// ---------------------------------------------------------------------------
+
+fn real_path(p: &Path) -> PathBuf {
+    std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf())
+}
+
+/// What the post-setup scan found (models to add + bare entries to tune).
+pub struct AutoRegisterScan {
+    pub cfg_file: PathBuf,
+    pub models_dir: PathBuf,
+    /// `.basalt` files in the models dir that are not listed in the config.
+    pub missing: Vec<PathBuf>,
+    /// Config entries that reference a model but carry no tuning parameters.
+    pub bare_count: usize,
+    /// The full config, kept for the write-back on confirm.
+    pub data: Value,
+}
+
+impl AutoRegisterScan {
+    pub fn is_empty(&self) -> bool {
+        self.missing.is_empty() && self.bare_count == 0
+    }
+}
+
+/// Scan for unregistered models + bare entries. `None` when there is nothing
+/// to offer (no config / no models dir / no files / nothing missing).
+pub fn scan_unregistered_models(cfg: &Config, sudo: &Sudo) -> Option<AutoRegisterScan> {
+    let cfg_file = crate::engine::resolve_basalt_config_path(cfg, sudo)?;
+    if !cfg_file.is_file() {
+        return None;
+    }
+    let models_raw = cfg.models_dir.trim();
+    if models_raw.is_empty() {
+        return None;
+    }
+    let models_dir = crate::util::expanduser(models_raw);
+    if !models_dir.is_dir() {
+        return None;
+    }
+    let mut files: Vec<PathBuf> = std::fs::read_dir(&models_dir)
+        .ok()?
+        .filter_map(|e| e.ok())
+        .map(|e| e.path())
+        .filter(|p| {
+            p.is_file()
+                && p.extension()
+                    .map(|e| e.eq_ignore_ascii_case("basalt"))
+                    .unwrap_or(false)
+        })
+        .collect();
+    files.sort();
+    if files.is_empty() {
+        return None;
+    }
+    let (raw, err) = sudo.read_text_file(&cfg_file);
+    if !err.is_empty() && raw.trim().is_empty() {
+        return None;
+    }
+    let data: Value = serde_json::from_str(&raw).ok()?;
+    if !data.is_object() {
+        return None;
+    }
+    let models_list: Vec<Value> = data
+        .get("models")
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_default();
+
+    // Listed model identifiers (realpath + basename) and existing aliases.
+    let mut listed: std::collections::HashSet<String> = std::collections::HashSet::new();
+    for item in &models_list {
+        let mut value = String::new();
+        if let Some(obj) = item.as_object() {
+            value = obj.get("model").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+        } else if let Some(s) = item.as_str() {
+            value = s.trim().to_string();
+        }
+        if !value.is_empty() {
+            listed.insert(real_path(Path::new(&value)).to_string_lossy().into_owned());
+            if let Some(b) = Path::new(&value).file_name() {
+                listed.insert(b.to_string_lossy().into_owned());
+            }
+        }
+    }
+
+    let missing: Vec<PathBuf> = files
+        .into_iter()
+        .filter(|f| {
+            let rp = real_path(f);
+            let name = f.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+            !listed.contains(&rp.to_string_lossy().into_owned()) && !listed.contains(&name)
+        })
+        .collect();
+
+    let bare_count = models_list
+        .iter()
+        .filter(|item| {
+            if let Some(obj) = item.as_object() {
+                let has_model = obj
+                    .get("model")
+                    .and_then(|v| v.as_str())
+                    .map(|s| !s.trim().is_empty())
+                    .unwrap_or(false);
+                has_model && !obj.contains_key("kv") && !obj.contains_key("max-context") && !obj.contains_key("gpu")
+            } else {
+                false
+            }
+        })
+        .count();
+
+    if missing.is_empty() && bare_count == 0 {
+        return None;
+    }
+    Some(AutoRegisterScan {
+        cfg_file,
+        models_dir,
+        missing,
+        bare_count,
+        data,
+    })
+}
+
+/// Apply the auto-register: add the missing files (hardware-tuned entries) and
+/// tune the bare ones, then write the config back. Returns (added, tuned).
+pub fn execute_auto_register(sudo: &Sudo, scan: &AutoRegisterScan) -> Result<(usize, usize), String> {
+    use crate::gguf;
+    use crate::model_config;
+
+    let hw = gguf::ensure_hardware();
+    let hw_known = gguf::hardware_known();
+    let mut data = scan.data.clone();
+    let mut models_list: Vec<Value> = data
+        .get("models")
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_default();
+
+    // Existing dict entries + aliases (for de-dup and defaults).
+    let mut entries: Vec<Map<String, Value>> = models_list
+        .iter()
+        .filter_map(|e| e.as_object().cloned())
+        .collect();
+    let mut aliases: Vec<String> = entries
+        .iter()
+        .filter_map(|e| e.get("alias").and_then(|v| v.as_str()).map(str::to_string))
+        .collect();
+
+    let mut added = 0usize;
+    for f in &scan.missing {
+        let alias = model_config::suggest_model_alias(f, &aliases);
+        let meta = gguf::read_basalt_pack_meta(f);
+        let summary = gguf::gguf_summary(&meta);
+        let arch = summary.arch.clone();
+        let pack_size = std::fs::metadata(f).map(|m| m.len() as i64).unwrap_or(0);
+        let mut entry = Map::new();
+        entry.insert("alias".into(), Value::from(alias.clone()));
+        entry.insert("model".into(), Value::from(f.to_string_lossy().into_owned()));
+        if !arch.is_empty() && hw_known {
+            for (k, v) in gguf::suggest_model_entry(&arch, &summary, &hw, pack_size) {
+                entry.entry(k).or_insert(v);
+            }
+        } else {
+            for (k, v) in model_config::model_entry_defaults(&entries, &alias) {
+                entry.entry(k).or_insert(v);
+            }
+        }
+        models_list.push(Value::Object(entry.clone()));
+        entries.push(entry);
+        aliases.push(alias);
+        added += 1;
+    }
+
+    // Tune existing bare entries in place.
+    let mut tuned = 0usize;
+    for item in models_list.iter_mut() {
+        let Some(obj) = item.as_object_mut() else { continue };
+        let has_model = obj
+            .get("model")
+            .and_then(|v| v.as_str())
+            .map(|s| !s.trim().is_empty())
+            .unwrap_or(false);
+        let is_bare = has_model && !obj.contains_key("kv") && !obj.contains_key("max-context") && !obj.contains_key("gpu");
+        if !is_bare {
+            continue;
+        }
+        let model_str = obj.get("model").and_then(|v| v.as_str()).unwrap_or("");
+        let path = crate::util::expanduser(model_str);
+        if !path.is_file() {
+            continue;
+        }
+        let meta = gguf::read_basalt_pack_meta(&path);
+        let summary = gguf::gguf_summary(&meta);
+        let arch = summary.arch.clone();
+        if arch.is_empty() {
+            continue;
+        }
+        let pack_size = std::fs::metadata(&path).map(|m| m.len() as i64).unwrap_or(0);
+        for (k, v) in gguf::suggest_model_entry(&arch, &summary, &hw, pack_size) {
+            obj.entry(k).or_insert(v);
+        }
+        tuned += 1;
+    }
+
+    if added == 0 && tuned == 0 {
+        return Ok((0, 0));
+    }
+    if let Some(obj) = data.as_object_mut() {
+        obj.insert("models".to_string(), Value::Array(models_list));
+    }
+    let mut text = serde_json::to_string_pretty(&data).map_err(|e| e.to_string())?;
+    text.push('\n');
+    let err = sudo.write_text_file(&scan.cfg_file, &text);
+    if !err.is_empty() {
+        return Err(err);
+    }
+    Ok((added, tuned))
+}
+
 pub struct SetupWizardApp {
     shared: Shared,
     detected: DetectedSetup,
@@ -202,6 +486,8 @@ pub struct SetupWizardApp {
     models: String,
     skip_download: bool,
     apply_tuning: bool,
+    /// Copy an existing engine config (found elsewhere) to the target path.
+    move_config: bool,
     // tuning
     resident_experts: bool,
     budget: i64,
@@ -211,6 +497,8 @@ pub struct SetupWizardApp {
     // install state
     installing: bool,
     install_state: Option<Arc<Mutex<InstallProgress>>>,
+    /// Post-setup offer to register unregistered models (skip-download path).
+    auto_register: Option<AutoRegisterScan>,
     status: String,
     status_ok: bool,
     done: bool,
@@ -249,6 +537,7 @@ impl SetupWizardApp {
             models: detected.models_dir.clone(),
             skip_download: detected.engine_found,
             apply_tuning: false,
+            move_config: true,
             resident_experts,
             budget,
             prompt_cache,
@@ -256,6 +545,7 @@ impl SetupWizardApp {
             ram_reserve,
             installing: false,
             install_state: None,
+            auto_register: None,
             status: String::new(),
             status_ok: true,
             done: false,
@@ -270,6 +560,43 @@ impl SetupWizardApp {
         m.insert("vram-reserve-mib".into(), Value::from(self.vram_reserve));
         m.insert("ram-reserve-mib".into(), Value::from(self.ram_reserve));
         m
+    }
+
+    /// The existing engine config to copy from, if any (mirrors
+    /// `_config_source`): the typed config path when it is an existing file,
+    /// otherwise the detected `config_found`.
+    fn config_source(&self) -> Option<PathBuf> {
+        let field = self.config.trim();
+        if !field.is_empty() {
+            let typed = crate::util::expanduser(field);
+            if typed.is_file() {
+                return Some(typed);
+            }
+        }
+        let raw = self.detected.config_found.trim();
+        if !raw.is_empty() {
+            let found = crate::util::expanduser(raw);
+            if found.is_file() {
+                return Some(found);
+            }
+        }
+        None
+    }
+
+    /// Whether the "move engine config" option applies: a source exists and
+    /// differs from the typed target path.
+    fn move_visible(&self) -> bool {
+        match self.config_source() {
+            Some(src) => {
+                let field = self.config.trim();
+                if field.is_empty() {
+                    return false;
+                }
+                let dest = crate::util::expanduser(field);
+                src != dest
+            }
+            None => false,
+        }
     }
 
     fn on_accept(&mut self) {
@@ -291,9 +618,20 @@ impl SetupWizardApp {
             self.status_ok = false;
             return;
         }
+        // Copy an existing config from another location when asked and it
+        // differs from the target (mirrors the original's `config_source`).
+        let config_source = if self.move_config {
+            match self.config_source() {
+                Some(src) if src != config_path => src.to_string_lossy().into_owned(),
+                _ => String::new(),
+            }
+        } else {
+            String::new()
+        };
         let choice = WizardChoice {
             install_dir: dir.to_string_lossy().into_owned(),
             config_path: config_path.to_string_lossy().into_owned(),
+            config_source,
             models_dir: models.to_string_lossy().into_owned(),
             port: self.port,
             launch_mode: self.mode.clone(),
@@ -309,11 +647,53 @@ impl SetupWizardApp {
         if choice.skip_download {
             self.status = i18n::tr("Setup settings saved. Download a model to start the engine.");
             self.status_ok = true;
-            self.done = true;
+            // Offer to register models found but not yet in the engine config.
+            let scan_cfg = self.shared.config();
+            match scan_unregistered_models(&scan_cfg, &self.shared.sudo) {
+                Some(scan) if !scan.is_empty() => {
+                    self.auto_register = Some(scan);
+                }
+                _ => self.finalize_skip_setup(),
+            }
             return;
         }
         // Install the engine: fetch the latest release, then install.
         self.start_install(&choice);
+    }
+
+    /// Finish the skip-download setup: mark done and open the Models Manager
+    /// (mirrors the original's post-setup `open_models_manager`).
+    fn finalize_skip_setup(&mut self) {
+        self.done = true;
+        super::open_models_manager(self.shared.clone());
+    }
+
+    /// Confirm the auto-register offer: add/tune models, then finalize.
+    fn confirm_auto_register(&mut self, add: bool) {
+        if add {
+            if let Some(scan) = self.auto_register.take() {
+                match execute_auto_register(&self.shared.sudo, &scan) {
+                    Ok((added, tuned)) => {
+                        if added == 0 && tuned == 0 {
+                            self.status = i18n::tr("Setup settings saved.");
+                        } else {
+                            let mut msg = i18n::tr_f("Added {count} models to the engine config.", &[("count", &added.to_string())]);
+                            if tuned > 0 {
+                                msg.push(' ');
+                                msg.push_str(&i18n::tr_f("Configured {count} entries for this hardware.", &[("count", &tuned.to_string())]));
+                            }
+                            self.status = msg;
+                            self.status_ok = true;
+                        }
+                    }
+                    Err(e) => {
+                        self.status = i18n::tr_f("Models could not be added to the engine config: {err}", &[("err", &e)]);
+                        self.status_ok = false;
+                    }
+                }
+            }
+        }
+        self.finalize_skip_setup();
     }
 
     fn start_install(&mut self, choice: &WizardChoice) {
@@ -336,6 +716,18 @@ impl SetupWizardApp {
         let config_path = crate::util::expanduser(&choice.config_path);
         let tuning = choice.engine_tuning.clone();
         let port = choice.port;
+        // Install mode follows the chosen launch mode (mirrors the original's
+        // `_engine_setup_plan`: command → fresh_command, else fresh_unit).
+        let install_mode = if choice.launch_mode == crate::config::LAUNCH_MODE_COMMAND {
+            InstallMode::FreshCommand
+        } else {
+            InstallMode::FreshUnit
+        };
+        let models_dir = if choice.models_dir.trim().is_empty() {
+            None
+        } else {
+            Some(crate::util::expanduser(&choice.models_dir))
+        };
         let shared = self.shared.clone();
         rt.spawn(async move {
             // Fetch latest release.
@@ -362,18 +754,14 @@ impl SetupWizardApp {
                 download_url: url,
                 version: version.clone(),
                 service: service.clone(),
-                mode: if service.starts_with('.') {
-                    InstallMode::FreshCommand
-                } else {
-                    InstallMode::FreshUnit
-                },
+                mode: install_mode,
                 target_dir: target.clone(),
                 exec_path: None,
                 port,
                 unit_path: None,
                 restart_backend: false,
                 config_path: Some(config_path.clone()),
-                models_dir: None,
+                models_dir,
                 tuning: Some(tuning),
                 lazy: false,
             };
@@ -443,6 +831,24 @@ impl eframe::App for SetupWizardApp {
                     ui.label(i18n::tr("Engine config file:"));
                     ui.add(egui::TextEdit::singleline(&mut self.config).desired_width(f32::INFINITY));
                 });
+                // Offer to copy an existing engine config (found elsewhere) to
+                // the target path; the original file stays untouched.
+                if self.move_visible() {
+                    let dest = self.config.trim().to_string();
+                    ui.horizontal(|ui| {
+                        ui.checkbox(&mut self.move_config, i18n::tr("Move the engine config to the new path:"));
+                        ui.label(egui::RichText::new(&dest).small().weak());
+                    });
+                    if self.move_config {
+                        if let Some(src) = self.config_source() {
+                            ui.label(
+                                egui::RichText::new(i18n::tr_f("A copy will be moved from {src}; the original file stays untouched", &[("src", &src.to_string_lossy())]))
+                                    .small()
+                                    .weak(),
+                            );
+                        }
+                    }
+                }
                 ui.horizontal(|ui| {
                     ui.label(i18n::tr("Models directory:"));
                     ui.add(egui::TextEdit::singleline(&mut self.models).desired_width(f32::INFINITY));
@@ -494,23 +900,60 @@ impl eframe::App for SetupWizardApp {
                     ui.colored_label(color, &self.status);
                 }
 
-                ui.add_space(8.0);
-                ui.horizontal(|ui| {
-                    let ok_label = if self.skip_download {
-                        i18n::tr("Save settings")
-                    } else {
-                        i18n::tr("Install the engine")
+                // Post-setup offer to register unregistered models.
+                if self.auto_register.is_some() && !self.done {
+                    ui.add_space(8.0);
+                    ui.label(egui::RichText::new(i18n::tr("Missing Models")).strong());
+                    let text = {
+                        let scan = self.auto_register.as_ref().unwrap();
+                        let missing = scan.missing.len();
+                        let bare = scan.bare_count;
+                        let dir = scan.models_dir.to_string_lossy().into_owned();
+                        if missing > 0 && bare > 0 {
+                            i18n::tr_f(
+                                "Found {count} model files in {dir} that are not in the engine config, and {bare} entries without hardware-tuned parameters. Add and configure them?",
+                                &[("count", &missing.to_string()), ("dir", &dir), ("bare", &bare.to_string())],
+                            )
+                        } else if missing > 0 {
+                            i18n::tr_f(
+                                "Found {count} model files in {dir} that are not in the engine config. Add them to the config?",
+                                &[("count", &missing.to_string()), ("dir", &dir)],
+                            )
+                        } else {
+                            i18n::tr_f(
+                                "{bare} model entries in the engine config have no parameters tuned for this machine. Configure them for this hardware?",
+                                &[("bare", &bare.to_string())],
+                            )
+                        }
                     };
-                    if ui.add_enabled(!self.installing && !self.done, egui::Button::new(ok_label)).clicked() {
-                        self.on_accept();
-                    }
-                    if ui.button(i18n::tr("Cancel")).clicked() {
-                        ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
-                    }
-                    if self.done && ui.button(i18n::tr("Close")).clicked() {
-                        ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
-                    }
-                });
+                    ui.label(text);
+                    ui.horizontal(|ui| {
+                        if ui.button(i18n::tr("Add models")).clicked() {
+                            self.confirm_auto_register(true);
+                        }
+                        if ui.button(i18n::tr("Skip")).clicked() {
+                            self.confirm_auto_register(false);
+                        }
+                    });
+                } else {
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        let ok_label = if self.skip_download {
+                            i18n::tr("Save settings")
+                        } else {
+                            i18n::tr("Install the engine")
+                        };
+                        if ui.add_enabled(!self.installing && !self.done, egui::Button::new(ok_label)).clicked() {
+                            self.on_accept();
+                        }
+                        if ui.button(i18n::tr("Cancel")).clicked() {
+                            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+                        }
+                        if self.done && ui.button(i18n::tr("Close")).clicked() {
+                            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+                        }
+                    });
+                }
             });
         });
     }
@@ -518,4 +961,132 @@ impl eframe::App for SetupWizardApp {
 
 pub fn setup_wizard_factory(shared: Shared) -> Box<dyn eframe::App> {
     Box::new(SetupWizardApp::new(shared))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tmp_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(name);
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn migrate_makes_model_paths_absolute() {
+        let dir = tmp_dir("bm_wiz_migrate");
+        std::fs::create_dir_all(dir.join("sub")).unwrap();
+        let source = dir.join("config.json");
+        std::fs::write(&source, r#"{"models": [{"model": "sub/m.basalt", "alias": "m"}]}"#).unwrap();
+        let dest = dir.join("new").join("config.json");
+        let sudo = Sudo::new("");
+        migrate_engine_config(&source, &dest, &sudo).unwrap();
+
+        let dest_text = std::fs::read_to_string(&dest).unwrap();
+        let dest_json: Value = serde_json::from_str(&dest_text).unwrap();
+        let model = dest_json["models"][0]["model"].as_str().unwrap().to_string();
+        assert!(Path::new(&model).is_absolute(), "model should be absolute: {model}");
+        assert!(model.ends_with("sub/m.basalt"), "model: {model}");
+        // The source is left untouched (still relative).
+        let src_text = std::fs::read_to_string(&source).unwrap();
+        assert!(src_text.contains("\"sub/m.basalt\""));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn migrate_rejects_non_json() {
+        let dir = tmp_dir("bm_wiz_migrate_bad");
+        let source = dir.join("config.json");
+        std::fs::write(&source, b"not json").unwrap();
+        let dest = dir.join("out.json");
+        let sudo = Sudo::new("");
+        assert!(migrate_engine_config(&source, &dest, &sudo).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn scan_setup(dir: &Path, listed: Value) -> (Config, PathBuf, PathBuf) {
+        let models_dir = dir.join("models");
+        std::fs::create_dir_all(&models_dir).unwrap();
+        std::fs::write(models_dir.join("a.basalt"), b"x").unwrap();
+        std::fs::write(models_dir.join("b.basalt"), b"x").unwrap();
+        let cfg_file = dir.join("basalt_config.json");
+        std::fs::write(&cfg_file, serde_json::to_string_pretty(&listed).unwrap()).unwrap();
+        let mut cfg = Config::default();
+        cfg.basalt_config = cfg_file.to_string_lossy().into_owned();
+        cfg.models_dir = models_dir.to_string_lossy().into_owned();
+        (cfg, cfg_file, models_dir)
+    }
+
+    #[test]
+    fn scan_finds_missing_models() {
+        let dir = tmp_dir("bm_wiz_scan");
+        let a = dir.join("models").join("a.basalt");
+        let listed = serde_json::json!({
+            "models": [ { "model": a.to_string_lossy(), "alias": "a", "kv": 8 } ]
+        });
+        let (cfg, _cfg_file, _models) = scan_setup(&dir, listed);
+        let sudo = Sudo::new("");
+        let scan = scan_unregistered_models(&cfg, &sudo).expect("should find missing b");
+        assert_eq!(scan.missing.len(), 1);
+        assert!(scan.missing[0].to_string_lossy().ends_with("b.basalt"));
+        assert_eq!(scan.bare_count, 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn scan_detects_bare_entries() {
+        let dir = tmp_dir("bm_wiz_bare");
+        let a = dir.join("models").join("a.basalt");
+        let b = dir.join("models").join("b.basalt");
+        // Both listed but with no tuning params → bare (nothing missing).
+        let listed = serde_json::json!({
+            "models": [
+                { "model": a.to_string_lossy(), "alias": "a" },
+                { "model": b.to_string_lossy(), "alias": "b" }
+            ]
+        });
+        let (cfg, _cfg_file, _models) = scan_setup(&dir, listed);
+        let sudo = Sudo::new("");
+        let scan = scan_unregistered_models(&cfg, &sudo).expect("should find bare entries");
+        assert_eq!(scan.missing.len(), 0);
+        assert_eq!(scan.bare_count, 2);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn scan_none_when_all_registered() {
+        let dir = tmp_dir("bm_wiz_done");
+        let a = dir.join("models").join("a.basalt");
+        let b = dir.join("models").join("b.basalt");
+        let listed = serde_json::json!({
+            "models": [
+                { "model": a.to_string_lossy(), "alias": "a", "kv": 8 },
+                { "model": b.to_string_lossy(), "alias": "b", "kv": 8 }
+            ]
+        });
+        let (cfg, _cfg_file, _models) = scan_setup(&dir, listed);
+        let sudo = Sudo::new("");
+        assert!(scan_unregistered_models(&cfg, &sudo).is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn execute_adds_missing_models() {
+        let dir = tmp_dir("bm_wiz_exec");
+        let a = dir.join("models").join("a.basalt");
+        let listed = serde_json::json!({
+            "models": [ { "model": a.to_string_lossy(), "alias": "a", "kv": 8 } ]
+        });
+        let (cfg, cfg_file, _models) = scan_setup(&dir, listed);
+        let sudo = Sudo::new("");
+        let scan = scan_unregistered_models(&cfg, &sudo).unwrap();
+        let (added, _tuned) = execute_auto_register(&sudo, &scan).unwrap();
+        assert_eq!(added, 1);
+        let (raw, _) = sudo.read_text_file(&cfg_file);
+        let data: Value = serde_json::from_str(&raw).unwrap();
+        assert_eq!(data["models"].as_array().unwrap().len(), 2);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
