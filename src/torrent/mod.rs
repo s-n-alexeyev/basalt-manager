@@ -7,6 +7,7 @@ pub mod create;
 pub mod fetch;
 pub mod search;
 pub mod tracker;
+pub mod webseed;
 
 pub use create::{
     build_torrent, magnet_link, repair_torrent_file, torrent_piece_length, torrent_with_url_list,
