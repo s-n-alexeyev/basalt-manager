@@ -14,14 +14,26 @@ fn main() {
         self_test();
         return;
     }
+    if args.iter().any(|a| a == "--test-window") {
+        test_window();
+        return;
+    }
 
-    let _lock = match lock::acquire() {
-        Some(l) => l,
-        None => {
-            if let Some(other) = lock::running_instance_script() {
-                eprintln!("{}: already running from: {other}", paths::APP_NAME);
+    // `--no-lock` skips the single-instance lock (testing only).
+    let no_lock = args.iter().any(|a| a == "--no-lock")
+        || std::env::var("BASALT_MANAGER_NO_LOCK").is_ok();
+
+    let _lock = if no_lock {
+        None
+    } else {
+        match lock::acquire() {
+            Some(l) => Some(l),
+            None => {
+                if let Some(other) = lock::running_instance_script() {
+                    eprintln!("{}: already running from: {other}", paths::APP_NAME);
+                }
+                std::process::exit(0);
             }
-            std::process::exit(0);
         }
     };
 
@@ -263,6 +275,34 @@ fn open_monitor(shared: &ui::Shared) {
     let cfg = shared.config();
     let url = basalt_manager::engine::resolve_monitor_url(&cfg, &shared.sudo);
     let _ = open::that(&url);
+}
+
+/// Diagnostic: open a minimal egui window to verify winit/wayland window
+/// creation works in this environment.
+fn test_window() {
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default().with_inner_size([400.0, 300.0]),
+        ..Default::default()
+    };
+    let _ = eframe::run_native(
+        "basalt-manager test window",
+        options,
+        Box::new(|_cc| {
+            Ok(Box::new(TestApp))
+        }),
+    );
+}
+
+struct TestApp;
+impl eframe::App for TestApp {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        egui::CentralPanel::default().show(ui, |ui| {
+            ui.heading("basalt-manager test window");
+            if ui.button("Close").clicked() {
+                ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+        });
+    }
 }
 
 fn self_test() {
