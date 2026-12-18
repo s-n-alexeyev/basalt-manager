@@ -13,11 +13,20 @@ path = "src/lib.rs"
 name = "basalt-manager"
 path = "src/main.rs"
 
+[features]
+default = ["tray-ksni"]
+# Tray backend selection (compile-time, tray-icon picks one):
+#  - tray-ksni: StatusNotifierItem (SNI) over D-Bus — native on KDE, no GTK dep.
+#  - tray-ayatana: libayatana-appindicator (AppIndicator protocol) — widest
+#    legacy-host support; requires system GTK3 + libayatana-appindicator3.
+tray-ksni = ["tray-icon/ksni"]
+tray-ayatana = ["tray-icon/libappindicator"]
+
 [dependencies]
 # UI
 eframe = "0.38"
 egui = "0.38"
-tray-icon = { version = "0.28", default-features = false, features = ["ksni"] }
+tray-icon = { version = "0.28", default-features = false }
 
 # serialization / config
 serde = { version = "1", features = ["derive"] }

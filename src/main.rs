@@ -88,7 +88,22 @@ fn main() {
     let mut pending: Option<PendingAction> = None;
     let mut pwd_rx: Option<Receiver<bool>> = None;
 
-    run_tray(shared, &mut pending, &mut pwd_rx);
+    // Graceful fallback: if no system-tray host is available (or `--window` is
+    // passed), run a control window instead of the tray so the app stays usable
+    // on any DE / WM.
+    let force_window = args.iter().any(|a| a == "--window")
+        || std::env::var("BASALT_MANAGER_WINDOW").is_ok();
+    if !force_window {
+        let active = is_active(&shared);
+        match build_tray_fallible(active) {
+            Ok(tray) => {
+                run_tray(shared, tray, &mut pending, &mut pwd_rx);
+                return;
+            }
+            Err(e) => eprintln!("system tray unavailable ({e}); opening control window"),
+        }
+    }
+    run_control_window(shared);
 }
 
 /// Start the engine on launch if `autostart_on_launch` is set and it is not
@@ -122,16 +137,14 @@ enum PendingAction {
 
 fn run_tray(
     shared: ui::Shared,
+    mut tray: tray_icon::TrayIcon,
     pending: &mut Option<PendingAction>,
     pwd_rx: &mut Option<Receiver<bool>>,
 ) {
     let mut last_poll = std::time::Instant::now()
         - std::time::Duration::from_secs(10);
 
-    // Initial tray icon + menu.
-    let active = is_active(&shared);
-    let mut tray = build_tray(active);
-    let mut last_active = Some(active);
+    let mut last_active = Some(is_active(&shared));
 
     loop {
         // --- menu events ---
@@ -180,9 +193,9 @@ fn run_tray(
     }
 }
 
-fn build_tray(active: bool) -> tray_icon::TrayIcon {
+fn build_tray_fallible(active: bool) -> Result<tray_icon::TrayIcon, String> {
     let rgba = icon::make_logo_icon(64, active);
-    let tray_icon = Icon::from_rgba(rgba, 64, 64).expect("valid icon");
+    let tray_icon = Icon::from_rgba(rgba, 64, 64).map_err(|e| format!("icon: {e}"))?;
     let menu = build_menu(active);
     let tooltip = if active {
         i18n::tr("Status: running")
@@ -195,7 +208,7 @@ fn build_tray(active: bool) -> tray_icon::TrayIcon {
         .with_tooltip(tooltip)
         .with_title(paths::APP_NAME)
         .build()
-        .expect("tray icon")
+        .map_err(|e| format!("tray: {e}"))
 }
 
 fn build_menu(active: bool) -> Menu {
@@ -333,6 +346,131 @@ fn open_monitor(shared: &ui::Shared) {
     let cfg = shared.config();
     let url = basalt_manager::engine::resolve_monitor_url(&cfg, &shared.sudo);
     let _ = open::that(&url);
+}
+
+/// Fallback control window: used when no system-tray host is available (or
+/// `--window` is passed) so the app stays usable on any DE/WM. Mirrors the tray
+/// menu as a small egui window.
+fn run_control_window(shared: ui::Shared) {
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default().with_inner_size([420.0, 540.0]),
+        ..Default::default()
+    };
+    let _ = eframe::run_native(
+        "basalt-manager",
+        options,
+        Box::new(move |_cc| Ok(Box::new(ControlApp::new(shared)))),
+    );
+}
+
+struct ControlApp {
+    shared: ui::Shared,
+    pending: Option<PendingAction>,
+    pwd_rx: Option<Receiver<bool>>,
+    last_active: Option<bool>,
+    last_poll: std::time::Instant,
+}
+
+impl ControlApp {
+    fn new(shared: ui::Shared) -> Self {
+        Self {
+            shared,
+            pending: None,
+            pwd_rx: None,
+            last_active: None,
+            last_poll: std::time::Instant::now() - std::time::Duration::from_secs(10),
+        }
+    }
+}
+
+impl eframe::App for ControlApp {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        // Sudo password result → run the pending action.
+        if let Some(rx) = &self.pwd_rx {
+            if let Ok(ok) = rx.try_recv() {
+                self.pwd_rx = None;
+                if ok {
+                    if let Some(a) = self.pending.take() {
+                        execute(a, &self.shared);
+                    }
+                } else {
+                    self.pending = None;
+                }
+            }
+        }
+        // Throttled status poll.
+        let poll_ms = self.shared.with_config(|c| c.poll_ms).max(500);
+        if self.last_poll.elapsed() >= std::time::Duration::from_millis(poll_ms) {
+            self.last_poll = std::time::Instant::now();
+            self.last_active = Some(is_active(&self.shared));
+        }
+        let active = self.last_active.unwrap_or(false);
+
+        egui::CentralPanel::default().show(ui, |ui| {
+            ui.heading(paths::APP_NAME);
+            ui.add_space(4.0);
+            let (label, color) = if active {
+                (i18n::tr("Status: running"), egui::Color32::GREEN)
+            } else {
+                (i18n::tr("Status: stopped"), egui::Color32::GRAY)
+            };
+            ui.colored_label(color, label);
+            ui.add_space(8.0);
+            if ui
+                .button(if active {
+                    i18n::tr("Stop engine")
+                } else {
+                    i18n::tr("Start engine")
+                })
+                .clicked()
+            {
+                let cfg = self.shared.config();
+                let act = if active {
+                    PendingAction::Stop
+                } else {
+                    PendingAction::Start
+                };
+                if cfg.launch_mode_is_daemon() && self.shared.sudo.password().is_empty() {
+                    self.pending = Some(act);
+                    let (tx, rx) = channel::<bool>();
+                    self.pwd_rx = Some(rx);
+                    ui::open_password_prompt(self.shared.clone(), tx);
+                } else {
+                    execute(act, &self.shared);
+                }
+            }
+            ui.add_space(6.0);
+            let buttons: Vec<(String, u8)> = vec![
+                (i18n::tr("Models Manager"), 0),
+                (i18n::tr("Settings"), 1),
+                (i18n::tr("View Logs"), 2),
+                (i18n::tr("Monitoring"), 3),
+                (i18n::tr("Torrent distribution…"), 4),
+                (i18n::tr("Torrent Search"), 5),
+                (i18n::tr("Engine Version"), 6),
+                (i18n::tr("About"), 7),
+            ];
+            for (text, action) in buttons {
+                if ui.button(text.as_str()).clicked() {
+                    match action {
+                        0 => ui::open_models_manager(self.shared.clone()),
+                        1 => ui::open_settings(self.shared.clone()),
+                        2 => ui::open_logs(self.shared.clone()),
+                        3 => open_monitor(&self.shared),
+                        4 => ui::open_torrent_share(self.shared.clone()),
+                        5 => ui::open_torrent_search(self.shared.clone(), None),
+                        6 => ui::open_engine_version(self.shared.clone()),
+                        _ => ui::open_about(self.shared.clone()),
+                    }
+                }
+            }
+            ui.add_space(8.0);
+            if ui.button(i18n::tr("Quit")).clicked() {
+                std::process::exit(0);
+            }
+        });
+        ui.ctx().request_repaint();
+    }
 }
 
 /// Diagnostic: exercise engine version detection + GitHub release resolution.

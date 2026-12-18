@@ -91,18 +91,15 @@ pub fn dht_nodes_path() -> PathBuf {
     config_dir().join("dht_nodes.json")
 }
 
-fn uid() -> u32 {
-    unsafe { libc::getuid() }
-}
-
-/// `/tmp/basalt-manager-<uid>.lock` — current single-instance lock.
+/// Current single-instance lock file (`/tmp/basalt-manager-<uid>.lock` on Unix,
+/// `%TEMP%\basalt-manager-<user>.lock` on Windows — see `platform`).
 pub fn app_lock_path() -> PathBuf {
-    PathBuf::from(format!("/tmp/{}-{}.lock", APP_NAME, uid()))
+    crate::platform::lock_path(APP_NAME)
 }
 
-/// `/tmp/basalt-manage-<uid>.lock` — legacy lock, still taken to block old copies.
+/// Legacy lock, still taken to block old copies.
 pub fn legacy_lock_path() -> PathBuf {
-    PathBuf::from(format!("/tmp/basalt-manage-{}.lock", uid()))
+    crate::platform::legacy_lock_path()
 }
 
 /// Default window sizes per dialog key (width, height).

@@ -15,6 +15,7 @@ pub mod lock;
 pub mod model_config;
 pub mod models;
 pub mod paths;
+pub mod platform;
 pub mod service;
 pub mod sudo;
 pub mod torrent;
