@@ -48,10 +48,13 @@ use super::{
 pub enum HostMode {
     Tray,
     Window,
+    /// A dialog child process (tray daemon mode): the root window IS the
+    /// dialog; nested dialogs (file picker, …) open as viewports of it.
+    Dialog,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum PendingAction {
+pub enum PendingAction {
     Start,
     Stop,
 }
@@ -137,6 +140,9 @@ struct DialogEntry {
     /// may read it only afterwards (race). Latching it here (while the event
     /// is still visible in this pass's input) makes the X close deterministic.
     force_close: Arc<AtomicBool>,
+    /// The initial size was applied to the viewport (first pass only — later
+    /// passes must NOT re-send it, or a manual user resize would be reverted).
+    size_applied: Arc<AtomicBool>,
 }
 
 /// Create the dialog state and push a registry entry (no-op if the viewport
@@ -159,7 +165,23 @@ fn open_dialog(shared: Shared, registry: Arc<Mutex<Vec<DialogEntry>>>, kind: Dia
         None
     };
     let current_geo = Arc::new(Mutex::new(saved.unwrap_or_default()));
-    let state = match kind {
+    let state = build_state(shared.clone(), kind.clone());
+    let initial_size = state.auto_size().unwrap_or(default_size);
+    registry.lock().unwrap().push(DialogEntry {
+        id,
+        kind: kind_for_entry,
+        geo_key,
+        initial_size,
+        current_geo,
+        state: Arc::new(Mutex::new(state)),
+        force_close: Arc::new(AtomicBool::new(false)),
+        size_applied: Arc::new(AtomicBool::new(false)),
+    });
+}
+
+/// Create the dialog state for `kind` (no registry bookkeeping).
+fn build_state(shared: Shared, kind: DialogKind) -> DialogState {
+    match kind {
         DialogKind::About => DialogState::About(about::AboutApp::new(shared.clone())),
         DialogKind::Settings => DialogState::Settings(settings::SettingsApp::new(shared.clone())),
         DialogKind::Logs => DialogState::Logs(logs::LogsApp::new(shared.clone())),
@@ -183,7 +205,7 @@ fn open_dialog(shared: Shared, registry: Arc<Mutex<Vec<DialogEntry>>>, kind: Dia
             DialogState::ModelParams(model_params::ModelParamsApp::new(shared.clone(), path))
         }
         DialogKind::Password(tx) => {
-            DialogState::Password(password::PasswordApp::new(shared.clone(), tx))
+            DialogState::Password(password::PasswordApp::new(shared.clone(), Some(tx)))
         }
         DialogKind::FilePicker {
             dir,
@@ -200,17 +222,25 @@ fn open_dialog(shared: Shared, registry: Arc<Mutex<Vec<DialogEntry>>>, kind: Dia
         DialogKind::SetupWizard => {
             DialogState::SetupWizard(setup_wizard::SetupWizardApp::new(shared.clone()))
         }
-    };
-    let initial_size = state.auto_size().unwrap_or(default_size);
-    registry.lock().unwrap().push(DialogEntry {
-        id,
-        kind: kind_for_entry,
-        geo_key,
-        initial_size,
-        current_geo,
-        state: Arc::new(Mutex::new(state)),
-        force_close: Arc::new(AtomicBool::new(false)),
-    });
+    }
+}
+
+/// Root-window size for a dialog child process: content-fit measurement for
+/// dialogs that have one (Settings / wizard), default size otherwise. Called
+/// before the window is created (Wayland cannot resize a mapped toplevel).
+pub fn dialog_root_size(shared: &Shared, kind: &DialogKind) -> [f32; 2] {
+    // Resizable dialogs remember the user's manual resize; non-resizable ones
+    // are content-computed (headless measurement).
+    if kind.resizable() {
+        let key = kind.geo_key();
+        if let Some(g) = shared.with_config(|c| c.window_sizes.get(key).cloned()) {
+            if g.len() >= 2 && g[0] >= MIN_GEO_W && g[1] >= MIN_GEO_H {
+                return [g[0] as f32, g[1] as f32];
+            }
+        }
+    }
+    let state = build_state(shared.clone(), kind.clone());
+    state.auto_size().unwrap_or_else(|| kind.default_size())
 }
 
 /// The tray menu (same items/ids as the old `run_tray` menu), with the
@@ -291,6 +321,37 @@ fn build_menu(active: bool, show_icons: bool, theme: &str) -> Menu {
     menu
 }
 
+/// Open the engine monitoring window (parity with the original's embedded
+/// QWebEngineView dialog): the standalone window process when the environment
+/// can run it, the browser otherwise.
+pub fn open_monitor(shared: &Shared) {
+    let cfg = shared.config();
+    let url = crate::engine::resolve_monitor_url(&cfg, &shared.sudo);
+    // Prefer the standalone monitor window (the original's embedded
+    // QWebEngineView dialog); fall back to the browser when the window
+    // cannot run (missing GTK/WebKit, spawn failure, immediate crash).
+    #[cfg(unix)]
+    {
+        if let Ok(exe) = std::env::current_exe() {
+            let mut cmd = std::process::Command::new(exe);
+            cmd.arg("--monitor-window").arg(&url);
+            if let Ok(mut child) = cmd.spawn() {
+                let url_fb = url.clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_millis(800));
+                    if let Ok(Some(status)) = child.try_wait() {
+                        if !status.success() {
+                            let _ = open::that(&url_fb);
+                        }
+                    }
+                });
+                return;
+            }
+        }
+    }
+    let _ = open::that(&url);
+}
+
 /// Build the tray icon (icon + menu + tooltip). Err when no tray host is
 /// available (the caller then falls back to the visible control window).
 pub fn build_tray(active: bool, show_icons: bool, theme: &str) -> Result<TrayIcon, String> {
@@ -329,6 +390,10 @@ pub struct HostApp {
     pwd_rx: Option<Receiver<bool>>,
     /// Open the setup wizard on the first tick (first run / `--wizard`).
     wizard_requested: bool,
+    /// Dialog-mode child process: the root window IS this dialog.
+    dialog_main: Option<DialogState>,
+    /// Last tracked geometry of the dialog-mode root window.
+    root_geo: Arc<Mutex<Vec<u32>>>,
     /// Last tray-menu/icon config values we built with (rebuild on change).
     last_show_icons: bool,
     last_theme: String,
@@ -363,6 +428,8 @@ impl HostApp {
             pending: None,
             pwd_rx: None,
             wizard_requested: wizard_needed,
+            dialog_main: None,
+            root_geo: Arc::new(Mutex::new(Vec::new())),
             last_show_icons,
             last_theme,
             system_theme: String::new(),
@@ -371,32 +438,55 @@ impl HostApp {
         }
     }
 
-    fn open_monitor(&self) {
-        let cfg = self.shared.config();
-        let url = crate::engine::resolve_monitor_url(&cfg, &self.shared.sudo);
-        // Prefer the standalone monitor window (the original's embedded
-        // QWebEngineView dialog); fall back to the browser when the window
-        // cannot run (missing GTK/WebKit, spawn failure, immediate crash).
-        #[cfg(unix)]
-        {
-            if let Ok(exe) = std::env::current_exe() {
-                let mut cmd = std::process::Command::new(exe);
-                cmd.arg("--monitor-window").arg(&url);
-                if let Ok(mut child) = cmd.spawn() {
-                    let url_fb = url.clone();
-                    std::thread::spawn(move || {
-                        std::thread::sleep(std::time::Duration::from_millis(800));
-                        if let Ok(Some(status)) = child.try_wait() {
-                            if !status.success() {
-                                let _ = open::that(&url_fb);
-                            }
-                        }
-                    });
-                    return;
-                }
-            }
+    /// Dialog child process host: the root window is the dialog itself;
+    /// nested dialogs (file picker, …) open as viewports of this process.
+    pub fn new_dialog(shared: Shared, kind: DialogKind) -> Self {
+        let registry: Arc<Mutex<Vec<DialogEntry>>> = Arc::new(Mutex::new(Vec::new()));
+        let sh = shared.clone();
+        let reg = registry.clone();
+        shared.install_dialog_opener(Arc::new(move |k| {
+            open_dialog(sh.clone(), reg.clone(), k);
+        }));
+        let (last_show_icons, last_theme) =
+            shared.with_config(|c| (c.show_menu_icons, c.icon_theme.clone()));
+        // The password prompt in a dialog child has no in-process channel:
+        // the success path reports via IPC (Msg::SudoSet) instead.
+        let state = if matches!(kind, DialogKind::Password(_)) {
+            DialogState::Password(password::PasswordApp::new(shared.clone(), None))
+        } else {
+            build_state(shared.clone(), kind.clone())
+        };
+        let last_active = Some(engine_is_active(&shared));
+        Self {
+            shared,
+            tray: None,
+            mode: HostMode::Dialog,
+            registry,
+            last_poll: Instant::now(),
+            last_anim: Instant::now(),
+            spin_step: 0,
+            animating: false,
+            last_active,
+            pending: None,
+            pwd_rx: None,
+            wizard_requested: false,
+            dialog_main: Some(state),
+            root_geo: Arc::new(Mutex::new(Vec::new())),
+            last_show_icons,
+            last_theme,
+            system_theme: String::new(),
+            last_theme_check: std::time::Instant::now(),
         }
-        let _ = open::that(&url);
+    }
+
+    fn open_monitor(&self) {
+        open_monitor(&self.shared);
+    }
+
+    /// The dialog-mode root window geometry slot (the child process persists
+    /// it after its event loop ends).
+    pub fn geo_slot(&self) -> Arc<Mutex<Vec<u32>>> {
+        self.root_geo.clone()
     }
 
     fn dispatch_menu(&mut self, id: &str) {
@@ -524,6 +614,7 @@ impl HostApp {
             Arc<Mutex<DialogState>>,
             Arc<Mutex<Vec<u32>>>,
             Arc<AtomicBool>,
+            Arc<AtomicBool>,
         )> = {
             let reg = self.registry.lock().unwrap();
             reg.iter()
@@ -535,13 +626,22 @@ impl HostApp {
                     e.state.clone(),
                     e.current_geo.clone(),
                     e.force_close.clone(),
+                    e.size_applied.clone(),
                 ))
                 .collect()
         };
-        for (id, title, resizable, default_size, state, geo_slot, force_close_slot) in snapshot {
-            // Size is always computed (headless measurement); saved geometry
-            // no longer overrides it.
-            let saved: Option<Vec<u32>> = None;
+        for (id, title, resizable, default_size, state, geo_slot, force_close_slot, size_applied) in snapshot {
+            // Resizable dialogs restore the user's last manual geometry (the
+            // tracked slot was initialised from `window_sizes` at open);
+            // non-resizable ones keep their content-computed size.
+            let saved = if resizable {
+                geo_slot
+                    .lock()
+                    .ok()
+                    .and_then(|g| (g.len() >= 2).then(|| g.clone()))
+            } else {
+                None
+            };
             let mut initial = default_size;
             if let Some(g) = saved.as_ref() {
                 if g.len() >= 2 && g[0] >= MIN_GEO_W && g[1] >= MIN_GEO_H {
@@ -550,8 +650,13 @@ impl HostApp {
             }
             let mut builder = ViewportBuilder::default()
                 .with_title(title)
-                .with_resizable(resizable)
-                .with_inner_size(initial);
+                .with_resizable(resizable);
+            // The initial size is sent ONCE (first pass): re-sending it every
+            // pass would revert a manual user resize.
+            let apply_size = !size_applied.load(Ordering::Relaxed);
+            if apply_size {
+                builder = builder.with_inner_size(initial);
+            }
             if let Some(g) = saved.as_ref() {
                 if g.len() >= 4 {
                     builder = builder.with_position([g[2] as f32, g[3] as f32]);
@@ -599,12 +704,22 @@ impl HostApp {
                 let mut s = state.lock().unwrap();
                 s.render(ui);
             });
+            if apply_size {
+                size_applied.store(true, Ordering::Relaxed);
+            }
         }
     }
 }
 
 impl eframe::App for HostApp {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        // Dialog child process: the root window is the dialog; only nested
+        // viewports (file picker, …) need maintenance — no tray, no polling.
+        if self.mode == HostMode::Dialog {
+            self.maintain_dialogs(ctx);
+            ctx.request_repaint_after(Duration::from_millis(50));
+            return;
+        }
         // 0. First-run wizard (the startup decision — force or auto-open when
         //    the engine is not set up — was made in main; open it here).
         if self.wizard_requested {
@@ -715,6 +830,40 @@ impl eframe::App for HostApp {
     }
 
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
+        // Dialog child process: the root window IS the dialog.
+        if self.mode == HostMode::Dialog {
+            if let Some(state) = self.dialog_main.as_mut() {
+                let close = state.should_close();
+                state.render(ui);
+                if close {
+                    ui.ctx()
+                        .send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+            }
+            // Geometry tracking (persisted on exit; a manual resize must be
+            // remembered — the next open restores it).
+            let size = ui.max_rect().size();
+            let w = size.x as u32;
+            let h = size.y as u32;
+            if w >= MIN_GEO_W && h >= MIN_GEO_H {
+                let pos = ui
+                    .ctx()
+                    .input(|i| {
+                        i.raw
+                            .viewports
+                            .get(&ViewportId::ROOT)
+                            .and_then(|vi| vi.inner_rect)
+                    })
+                    .map(|r| (r.min.x, r.min.y));
+                if let Ok(mut g) = self.root_geo.lock() {
+                    *g = match pos {
+                        Some((x, y)) => vec![w, h, x as u32, y as u32],
+                        None => vec![w, h],
+                    };
+                }
+            }
+            return;
+        }
         // Root window content — only in window mode. In tray mode the root is
         // hidden (X11) or an invisible 1-px window (Wayland, where the client
         // cannot hide a mapped toplevel): never render the control buttons.
@@ -772,5 +921,254 @@ impl eframe::App for HostApp {
                 std::process::exit(0);
             }
         });
+    }
+}
+// ---------------------------------------------------------------------------
+// Tray daemon (Unix only): tray icon + menu + status poll + IPC from dialog
+// child processes — WITHOUT any eframe window. On Wayland a mapped toplevel
+// always gets a taskbar entry, so the tray daemon maps nothing: every dialog
+// runs as a child process (its window is a real, visible one; the entry
+// disappears when the dialog closes). The daemon owns what the children ask
+// it for: the seeder map, the engine process group, the sudo password cache
+// and config reloads.
+// ---------------------------------------------------------------------------
+
+/// Spawn a dialog child and track it (killed on quit).
+#[cfg(unix)]
+fn daemon_spawn(children: &mut Vec<std::process::Child>, kind: DialogKind) {
+    if let Some(c) = super::spawn_dialog(&kind) {
+        children.push(c);
+    }
+}
+
+#[cfg(unix)]
+fn daemon_execute(shared: &Shared, action: PendingAction) {
+    match action {
+        PendingAction::Start => {
+            let _ = start_backend(shared);
+        }
+        PendingAction::Stop => {
+            stop_backend(shared);
+        }
+    }
+}
+
+#[cfg(unix)]
+fn cfg_mtime() -> Option<std::time::SystemTime> {
+    std::fs::metadata(paths::config_path())
+        .and_then(|m| m.modified())
+        .ok()
+}
+
+/// Run the tray daemon loop (never returns).
+#[cfg(unix)]
+pub fn run_tray_daemon(shared: Shared, tray: TrayIcon, wizard_needed: bool) -> ! {
+    use std::sync::mpsc;
+
+    // IPC: listener thread → daemon loop.
+    let (tx, rx) = mpsc::channel::<crate::ipc::Msg>();
+    std::thread::spawn(move || crate::ipc::listen_loop(tx));
+    // Sudo password slot (inline NeedSudo answers for dialog children).
+    let sudo_slot = Arc::new(Mutex::new(shared.sudo.password()));
+    crate::ipc::set_sudo_slot(sudo_slot.clone());
+
+    let mut children: Vec<std::process::Child> = Vec::new();
+    let mut pending: Option<PendingAction> = None;
+    let mut wizard_requested = wizard_needed;
+    let mut last_poll = Instant::now() - Duration::from_secs(10);
+    let mut last_anim = Instant::now();
+    let mut spin_step: u32 = 0;
+    let mut animating = false;
+    let mut last_active = Some(engine_is_active(&shared));
+    let (mut last_show_icons, mut last_theme, mut last_lang) =
+        shared.with_config(|c| (c.show_menu_icons, c.icon_theme.clone(), c.lang.clone()));
+    let mut last_cfg_mtime = cfg_mtime();
+    // Force an immediate first poll.
+    let mut force_poll = false;
+
+    loop {
+        std::thread::sleep(Duration::from_millis(50));
+
+        // 0. First-run wizard (decision made in main; open the child here).
+        if wizard_requested {
+            wizard_requested = false;
+            daemon_spawn(&mut children, DialogKind::SetupWizard);
+        }
+
+        // 1. Menu events.
+        loop {
+            match MenuEvent::receiver().try_recv() {
+                Ok(ev) => {
+                    let id = ev.id().0.clone();
+                    match id.as_str() {
+                        "quit" => {
+                            for c in children.iter_mut() {
+                                let _ = c.kill();
+                            }
+                            std::process::exit(0);
+                        }
+                        "monitor" => open_monitor(&shared),
+                        "log" => daemon_spawn(&mut children, DialogKind::Logs),
+                        "models" => daemon_spawn(&mut children, DialogKind::Models),
+                        "share" => daemon_spawn(&mut children, DialogKind::TorrentShare),
+                        "torrent_search" => {
+                            daemon_spawn(&mut children, DialogKind::TorrentSearch(None))
+                        }
+                        "update" => daemon_spawn(&mut children, DialogKind::EngineVersion),
+                        "settings" => daemon_spawn(&mut children, DialogKind::Settings),
+                        "about" => daemon_spawn(&mut children, DialogKind::About),
+                        "toggle" => {
+                            // A pending password prompt is already open.
+                            if pending.is_some() {
+                                continue;
+                            }
+                            let cfg = shared.config();
+                            let active = engine_is_active(&shared);
+                            let action =
+                                if active { PendingAction::Stop } else { PendingAction::Start };
+                            // Daemon mode needs sudo (Unix); prompt via a
+                            // password child when none is cached. Windows SCM
+                            // control needs no password.
+                            if cfg.launch_mode_is_daemon()
+                                && service::daemon_requires_password()
+                                && shared.sudo.password().is_empty()
+                            {
+                                pending = Some(action);
+                                let (tx_pw, _rx_pw) = channel::<bool>();
+                                daemon_spawn(&mut children, DialogKind::Password(tx_pw));
+                            } else {
+                                daemon_execute(&shared, action);
+                                force_poll = true;
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                Err(_) => break, // Empty: normal
+            }
+        }
+        // 2. Tray icon events (the menu covers v1).
+        while let Ok(_ev) = TrayIconEvent::receiver().try_recv() {}
+
+        // 3. IPC messages from dialog children.
+        while let Ok(msg) = rx.try_recv() {
+            match msg {
+                crate::ipc::Msg::SeedStart(spec) => {
+                    let sh = shared.clone();
+                    std::thread::spawn(move || super::start_seeding(sh, *spec));
+                }
+                crate::ipc::Msg::SeedStop(name) => super::stop_seeding(&shared, &name),
+                crate::ipc::Msg::Activity(d) => {
+                    if d >= 0 {
+                        for _ in 0..d {
+                            shared.activity.fetch_add(1, Ordering::SeqCst);
+                        }
+                    } else {
+                        for _ in 0..(-d) {
+                            if shared.activity.load(Ordering::SeqCst) > 0 {
+                                shared.activity.fetch_sub(1, Ordering::SeqCst);
+                            }
+                        }
+                    }
+                }
+                crate::ipc::Msg::EngineGroup(gid) => {
+                    *shared.engine_group.lock().unwrap() = Some(gid);
+                }
+                crate::ipc::Msg::ConfigChanged => super::reload_config(&shared),
+                crate::ipc::Msg::SudoSet(pw) => {
+                    shared.sudo.set_password(&pw);
+                    if let Ok(mut slot) = sudo_slot.lock() {
+                        *slot = pw;
+                    }
+                    super::reload_config(&shared);
+                    if let Some(action) = pending.take() {
+                        daemon_execute(&shared, action);
+                        force_poll = true;
+                    }
+                }
+                crate::ipc::Msg::NeedSudo | crate::ipc::Msg::SudoGot(_) => {}
+            }
+        }
+
+        // 4. Reap finished dialog children.
+        children.retain_mut(|c| matches!(c.try_wait(), Ok(None)));
+
+        // 5. Status polling.
+        let poll_ms = shared.with_config(|c| c.poll_ms).max(500);
+        if force_poll || last_poll.elapsed() >= Duration::from_millis(poll_ms) {
+            force_poll = false;
+            last_poll = Instant::now();
+            // Config file changed on disk (a child saved it; also covers a
+            // child that died before sending ConfigChanged).
+            if let Some(m) = cfg_mtime() {
+                if Some(m) != last_cfg_mtime {
+                    last_cfg_mtime = Some(m);
+                    super::reload_config(&shared);
+                }
+            }
+            // Tray icon/tooltip on engine-state change.
+            let active = engine_is_active(&shared);
+            if Some(active) != last_active {
+                last_active = Some(active);
+                let (si, th) = shared.with_config(|c| (c.show_menu_icons, c.icon_theme.clone()));
+                let rgba = icon::make_logo_icon(64, active, &th);
+                if let Ok(new_icon) = Icon::from_rgba(rgba, 64, 64) {
+                    let _ = tray.set_icon(Some(new_icon));
+                }
+                tray.set_menu(Some(Box::new(build_menu(active, si, &th))));
+                let tooltip = if active {
+                    i18n::tr("Status: running")
+                } else {
+                    i18n::tr("Status: stopped")
+                };
+                let _ = tray.set_tooltip(Some(tooltip));
+                last_show_icons = si;
+                last_theme = th;
+            }
+            // Rebuild menu/icon when the tray-appearance or language config
+            // changed (a dialog child saved it; the reload above picked it up).
+            let (si, th, lg) =
+                shared.with_config(|c| (c.show_menu_icons, c.icon_theme.clone(), c.lang.clone()));
+            if si != last_show_icons || th != last_theme || lg != last_lang {
+                last_lang = lg;
+                last_show_icons = si;
+                last_theme = th.clone();
+                let active = last_active.unwrap_or(false);
+                tray.set_menu(Some(Box::new(build_menu(active, si, &th))));
+                let rgba = if animating {
+                    icon::make_logo_icon_busy(64, active, spin_step, &th)
+                } else {
+                    icon::make_logo_icon(64, active, &th)
+                };
+                if let Ok(new_icon) = Icon::from_rgba(rgba, 64, 64) {
+                    let _ = tray.set_icon(Some(new_icon));
+                }
+            }
+        }
+
+        // 6. Icon animation while background work is in flight.
+        let busy = shared.activity.load(Ordering::Relaxed) > 0;
+        let anim_enabled = shared.with_config(|c| c.icon_animation);
+        if busy && anim_enabled {
+            if last_anim.elapsed() >= Duration::from_millis(150) {
+                last_anim = Instant::now();
+                spin_step = spin_step.wrapping_add(1);
+                let active = last_active.unwrap_or(false);
+                let theme = shared.with_config(|c| c.icon_theme.clone());
+                let rgba = icon::make_logo_icon_busy(64, active, spin_step, &theme);
+                if let Ok(new_icon) = Icon::from_rgba(rgba, 64, 64) {
+                    let _ = tray.set_icon(Some(new_icon));
+                }
+            }
+            animating = true;
+        } else if animating {
+            // Work finished → restore the static icon.
+            animating = false;
+            let theme = shared.with_config(|c| c.icon_theme.clone());
+            let rgba = icon::make_logo_icon(64, last_active.unwrap_or(false), &theme);
+            if let Ok(new_icon) = Icon::from_rgba(rgba, 64, 64) {
+                let _ = tray.set_icon(Some(new_icon));
+            }
+        }
     }
 }

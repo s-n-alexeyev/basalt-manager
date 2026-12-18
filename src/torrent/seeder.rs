@@ -30,6 +30,7 @@ use crate::paths;
 const MAX_PEERS: usize = 50;
 
 /// What to seed.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct SeederSpec {
     /// Model name — registry key and torrent title.
     pub name: String,

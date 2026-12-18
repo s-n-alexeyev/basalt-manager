@@ -24,6 +24,17 @@ fn main() {
             let _ = open::that(&url);
         }
     }
+    // Dialog child process (tray-daemon mode): the eframe root window IS the
+    // dialog. Runs before the single-instance lock (the daemon holds it).
+    if let Some(pos) = args.iter().position(|a| a == "--dialog") {
+        match args.get(pos + 1).and_then(|a| ui::decode_dialog_kind(a)) {
+            Some(kind) => run_dialog_child(kind.to_dialog_kind()),
+            None => {
+                util::warn("--dialog: bad or missing kind");
+                std::process::exit(2);
+            }
+        }
+    }
     // UAC elevation worker (Windows-only): performs a privileged install step
     // (launched hidden via `ShellExecuteW runas`) and exits. Must run before
     // the single-instance lock so an already-running manager does not block it.
@@ -151,7 +162,8 @@ fn main() {
     // control window (root window) replaces the tray menu.
     let force_window = args.iter().any(|a| a == "--window")
         || std::env::var("BASALT_MANAGER_WINDOW").is_ok();
-    let tray = if force_window {
+    #[cfg_attr(not(unix), allow(unused_mut))]
+    let mut tray = if force_window {
         None
     } else {
         let (show_icons, theme) = shared.with_config(|c| (c.show_menu_icons, c.icon_theme.clone()));
@@ -163,6 +175,16 @@ fn main() {
             }
         }
     };
+    // Tray daemon (Unix): NO eframe window at all — a mapped toplevel always
+    // gets a taskbar entry on Wayland, and the client cannot unmap it, so the
+    // tray mode maps nothing and every dialog runs as a child process. No
+    // icon while no dialog is open.
+    #[cfg(unix)]
+    if tray.is_some() {
+        let t = tray.take().expect("checked above");
+        ui::host::run_tray_daemon(shared.clone(), t, wizard_needed);
+        // run_tray_daemon never returns.
+    }
     let mode = if tray.is_some() {
         ui::host::HostMode::Tray
     } else {
@@ -194,6 +216,73 @@ fn main() {
             Ok(Box::new(ui::host::HostApp::new(shared, tray, mode, wizard_needed)))
         }),
     );
+}
+
+/// Run a dialog as a child process (tray-daemon mode): the eframe root window
+/// IS the dialog, so no invisible toplevel is ever mapped (no taskbar entry
+/// while no dialog is open). The window is created at the computed content
+/// size (Wayland cannot resize a mapped toplevel afterwards).
+fn run_dialog_child(kind: ui::DialogKind) -> ! {
+    let cfg = config::Config::load();
+    i18n::load_languages(Some(&cfg));
+    i18n::set_language(&cfg.lang, Some(&cfg));
+
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .expect("tokio runtime");
+    let handle = rt.handle().clone();
+    let sudoer = sudo::Sudo::new("");
+    let shared = ui::new_context(cfg, sudoer, handle);
+
+    // Silent password fetch from the daemon (parity: protected-path operations
+    // need the real password; the config stores only a one-way hash). Empty
+    // when the daemon has none cached. Unix-only (Windows keeps the
+    // single-process host, no IPC).
+    #[cfg(unix)]
+    {
+        let pw = basalt_manager::ipc::request_sudo_password();
+        if !pw.is_empty() {
+            shared.sudo.set_password(&pw);
+        }
+    }
+
+    let size = ui::host::dialog_root_size(&shared, &kind);
+    let title = kind.title(&shared.config());
+    let resizable = kind.resizable();
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_title(title.clone())
+        .with_resizable(resizable)
+        .with_inner_size(size);
+    // Restore the remembered window position (X11 reports it; Wayland does
+    // not, so saved geometry there is size-only).
+    if resizable {
+        if let Some(g) = shared.with_config(|c| c.window_sizes.get(kind.geo_key()).cloned()) {
+            if g.len() >= 4 {
+                viewport = viewport.with_position([g[2] as f32, g[3] as f32]);
+            }
+        }
+    }
+    let options = eframe::NativeOptions {
+        viewport,
+        ..Default::default()
+    };
+    let app = ui::host::HostApp::new_dialog(shared.clone(), kind.clone());
+    let geo_slot = app.geo_slot();
+    let shared_persist = shared.clone();
+    let _ = eframe::run_native(&title, options, Box::new(move |_| Ok(Box::new(app))));
+    // Remember the window geometry (a manual resize must survive restarts).
+    if resizable {
+        if let Ok(g) = geo_slot.lock() {
+            if g.len() >= 2 && g[0] >= ui::MIN_GEO_W && g[1] >= ui::MIN_GEO_H {
+                let mut cfg = shared_persist.cfg.lock().unwrap();
+                cfg.window_sizes.insert(kind.geo_key().to_string(), g.clone());
+                drop(cfg);
+                shared_persist.save_config();
+            }
+        }
+    }
+    std::process::exit(0);
 }
 
 /// Start the engine on launch if `autostart_on_launch` is set and it is not

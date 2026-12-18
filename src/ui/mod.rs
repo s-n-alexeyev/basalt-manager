@@ -40,6 +40,9 @@ pub struct ActivityGuard {
 impl ActivityGuard {
     pub fn new(activity: Arc<AtomicUsize>) -> Self {
         activity.fetch_add(1, Ordering::SeqCst);
+        if crate::ipc::is_child() {
+            crate::ipc::send(&crate::ipc::Msg::Activity(1));
+        }
         Self { activity }
     }
 }
@@ -47,6 +50,9 @@ impl ActivityGuard {
 impl Drop for ActivityGuard {
     fn drop(&mut self) {
         self.activity.fetch_sub(1, Ordering::SeqCst);
+        if crate::ipc::is_child() {
+            crate::ipc::send(&crate::ipc::Msg::Activity(-1));
+        }
     }
 }
 
@@ -62,6 +68,8 @@ pub struct Context {
     pub cmd_group: Mutex<Option<i32>>,
     /// Active torrent seeders by model name.
     pub seeders: Mutex<HashMap<String, Seeder>>,
+    /// Engine process group registered by a dialog child (tray menu stop).
+    pub engine_group: Mutex<Option<i32>>,
     /// Number of in-flight background operations (downloads / installs); the
     /// tray animates its icon while this is positive.
     pub activity: Arc<AtomicUsize>,
@@ -79,6 +87,7 @@ pub fn new_context(cfg: Config, sudo: Sudo, rt: Handle) -> Shared {
         rt,
         cmd_group: Mutex::new(None),
         seeders: Mutex::new(HashMap::new()),
+        engine_group: Mutex::new(None),
         activity: Arc::new(AtomicUsize::new(0)),
         dialog_opener: Mutex::new(None),
     })
@@ -88,6 +97,11 @@ pub fn new_context(cfg: Config, sudo: Sudo, rt: Handle) -> Shared {
 /// webseed, announce to trackers, record it in the registry, and keep the
 /// [`Seeder`] in the shared map. Mirrors the controller's `start_seeding`.
 pub fn start_seeding(shared: Shared, spec: SeederSpec) {
+    // Dialog children delegate to the parent (the seeder map lives there).
+    if crate::ipc::is_child() {
+        crate::ipc::send(&crate::ipc::Msg::SeedStart(Box::new(spec)));
+        return;
+    }
     let name = spec.name.clone();
     let rt = shared.rt.clone();
     rt.spawn(async move {
@@ -109,6 +123,16 @@ pub fn stop_seeding(shared: &Shared, name: &str) {
             seeder.stop();
         }
     }
+}
+
+/// Reload the config from disk (a dialog child process saved it) and re-apply
+/// the interface language. Used by the tray daemon on config-change IPC.
+pub fn reload_config(shared: &Shared) {
+    let new = Config::load();
+    let lang = new.lang.clone();
+    *shared.cfg.lock().unwrap() = new;
+    let cfg = shared.config();
+    crate::i18n::set_language(&lang, Some(&cfg));
 }
 
 /// Resume seeders that were active when the app last exited (registry
@@ -199,7 +223,10 @@ impl Context {
         let opener = self.dialog_opener.lock().unwrap().clone();
         match opener {
             Some(op) => op(kind),
-            None => crate::util::warn("dialog requested before the UI host is ready"),
+            // No in-process host (tray daemon / dialog child): spawn a child.
+            None => {
+                spawn_dialog(&kind);
+            }
         }
     }
 }
@@ -227,6 +254,7 @@ pub fn stop_backend(shared: &Shared) {
         let _ = crate::service::stop_daemon(&shared.sudo, &cfg.service);
     } else {
         let gid = *shared.cmd_group.lock().unwrap();
+        let gid = gid.or(*shared.engine_group.lock().unwrap());
         if let Some(g) = gid {
             let _ = crate::service::stop_command_group(g);
         }
@@ -253,7 +281,12 @@ pub fn start_backend(shared: &Shared) -> Result<(), String> {
     } else {
         match crate::service::start_command(&cfg) {
             Ok(proc) => {
-                *shared.cmd_group.lock().unwrap() = Some(proc.group_id());
+                let gid = proc.group_id();
+                *shared.cmd_group.lock().unwrap() = Some(gid);
+                if crate::ipc::is_child() {
+                    *shared.engine_group.lock().unwrap() = Some(gid);
+                    crate::ipc::send(&crate::ipc::Msg::EngineGroup(gid));
+                }
                 Ok(())
             }
             Err(e) => {
@@ -405,7 +438,91 @@ impl DialogKind {
 
 /// Callback the host installs so dialogs (and the tray/menu layer) can open
 /// dialog viewports through [`Context::open_dialog`].
-pub type DialogOpener = Arc<dyn Fn(DialogKind) + Send + Sync>;
+pub type DialogOpener = Arc<dyn DialogOpenerImpl>;
+
+/// Dialog kinds that can run as a child process (tray mode has no window of
+/// its own; every dialog is a separate process so no invisible root window
+/// ever maps and no taskbar entry appears while no dialog is open).
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub enum SpawnKind {
+    About,
+    Settings,
+    Logs,
+    Models,
+    EngineVersion,
+    EngineConfig,
+    TorrentSearch(Option<String>),
+    TorrentShare,
+    Bench(String, PathBuf),
+    ModelParams(PathBuf),
+    SetupWizard,
+    Password,
+}
+
+impl SpawnKind {
+    pub fn to_dialog_kind(&self) -> DialogKind {
+        match self {
+            SpawnKind::About => DialogKind::About,
+            SpawnKind::Settings => DialogKind::Settings,
+            SpawnKind::Logs => DialogKind::Logs,
+            SpawnKind::Models => DialogKind::Models,
+            SpawnKind::EngineVersion => DialogKind::EngineVersion,
+            SpawnKind::EngineConfig => DialogKind::EngineConfig,
+            SpawnKind::TorrentSearch(p) => DialogKind::TorrentSearch(p.clone()),
+            SpawnKind::TorrentShare => DialogKind::TorrentShare,
+            SpawnKind::Bench(n, p) => DialogKind::Bench(n.clone(), p.clone()),
+            SpawnKind::ModelParams(p) => DialogKind::ModelParams(p.clone()),
+            SpawnKind::SetupWizard => DialogKind::SetupWizard,
+            SpawnKind::Password => DialogKind::Password(std::sync::mpsc::channel().0),
+        }
+    }
+}
+
+pub trait DialogOpenerImpl: Fn(DialogKind) + Send + Sync {}
+impl<F: Fn(DialogKind) + Send + Sync> DialogOpenerImpl for F {}
+
+/// Spawn a dialog child process (hex-encoded JSON kind + child env marker).
+pub fn spawn_dialog(kind: &DialogKind) -> Option<std::process::Child> {
+    let spawn = match kind {
+        DialogKind::About => SpawnKind::About,
+        DialogKind::Settings => SpawnKind::Settings,
+        DialogKind::Logs => SpawnKind::Logs,
+        DialogKind::Models => SpawnKind::Models,
+        DialogKind::EngineVersion => SpawnKind::EngineVersion,
+        DialogKind::EngineConfig => SpawnKind::EngineConfig,
+        DialogKind::TorrentSearch(p) => SpawnKind::TorrentSearch(p.clone()),
+        DialogKind::TorrentShare => SpawnKind::TorrentShare,
+        DialogKind::Bench(n, p) => SpawnKind::Bench(n.clone(), p.clone()),
+        DialogKind::ModelParams(p) => SpawnKind::ModelParams(p.clone()),
+        DialogKind::SetupWizard => SpawnKind::SetupWizard,
+        DialogKind::Password(_) => SpawnKind::Password,
+        // The file picker returns through a channel: in-process hosts only.
+        DialogKind::FilePicker { .. } => return None,
+    };
+    let Ok(exe) = std::env::current_exe() else { return None };
+    let Ok(json) = serde_json::to_string(&spawn) else { return None };
+    let arg = hex::encode(json.as_bytes());
+    let parent_pid = std::process::id();
+    let child = std::process::Command::new(exe)
+        .arg("--dialog")
+        .arg(arg)
+        .env("BASALT_MANAGER_CHILD", "1")
+        .env("BASALT_MANAGER_PARENT_PID", parent_pid.to_string())
+        .spawn();
+    match child {
+        Ok(c) => Some(c),
+        Err(e) => {
+            crate::util::warn(&format!("dialog spawn: {e}"));
+            None
+        }
+    }
+}
+
+/// Decode a `--dialog` argument (hex JSON) into a spawn kind.
+pub fn decode_dialog_kind(arg: &str) -> Option<SpawnKind> {
+    let bytes = hex::decode(arg.trim()).ok()?;
+    serde_json::from_slice::<SpawnKind>(&bytes).ok()
+}
 
 /// Button with a rasterised monochrome glyph before the text (the original's
 /// buttons carry icons). `text` may be empty for an icon-only button.
@@ -439,5 +556,5 @@ pub fn esc_pressed(ui: &egui::Ui) -> bool {
 }
 
 /// Minimum window size worth persisting (mirrors the original's 200×150).
-const MIN_GEO_W: u32 = 200;
-const MIN_GEO_H: u32 = 150;
+pub const MIN_GEO_W: u32 = 200;
+pub const MIN_GEO_H: u32 = 150;

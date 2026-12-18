@@ -12,7 +12,7 @@ use crate::ui::Shared;
 
 pub struct PasswordApp {
     shared: Shared,
-    tx: Sender<bool>,
+    tx: Option<Sender<bool>>,
     input: String,
     error: String,
     attempts: u32,
@@ -24,7 +24,7 @@ pub struct PasswordApp {
 }
 
 impl PasswordApp {
-    pub(crate) fn new(shared: Shared, tx: Sender<bool>) -> Self {
+    pub(crate) fn new(shared: Shared, tx: Option<Sender<bool>>) -> Self {
         Self {
             shared,
             tx,
@@ -39,7 +39,9 @@ impl PasswordApp {
     fn finish(&mut self, ok: bool) {
         if !self.sent {
             self.sent = true;
-            let _ = self.tx.send(ok);
+            if let Some(tx) = &self.tx {
+                let _ = tx.send(ok);
+            }
         }
         self.should_close = true;
     }
@@ -96,6 +98,12 @@ impl PasswordApp {
             cfg.sudo_pass_hash = hash;
             drop(cfg);
             self.shared.save_config();
+        }
+        // Dialog child (no in-process channel): hand the password to the
+        // parent daemon so it can retry its pending engine action. The hash
+        // is one-way, so the password itself travels (socket is 0600).
+        if self.tx.is_none() {
+            crate::ipc::send(&crate::ipc::Msg::SudoSet(password));
         }
         self.finish(true);
     }

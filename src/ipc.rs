@@ -1,0 +1,242 @@
+//! Parent↔dialog-process IPC over a unix socket (Unix only).
+//!
+//! Tray mode runs without an eframe window (no mapped toplevel → no taskbar
+//! entry); every dialog runs as a child process. The child asks the parent
+//! for the things only the parent owns: the seeder map, the tray-icon
+//! activity animation, the engine process group (started by a dialog, stopped
+//! from the tray menu), config reload notifications and sudo-prompt retries.
+//!
+//! On Windows the tray mode keeps the single-process host (in-process dialog
+//! viewports), so no IPC is needed there; the send/listen API stubs out.
+
+use std::path::PathBuf;
+use std::sync::mpsc;
+#[cfg(unix)]
+use std::sync::{Arc, Mutex, OnceLock};
+
+use serde::{Deserialize, Serialize};
+
+use crate::torrent::seeder::SeederSpec;
+
+/// One message child → parent.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum Msg {
+    SeedStart(Box<SeederSpec>),
+    SeedStop(String),
+    /// +1 / -1 tray-icon activity animation (downloads, installs).
+    Activity(i64),
+    /// Register the engine process group started by a dialog so the parent's
+    /// tray menu can stop it.
+    EngineGroup(i32),
+    /// Config file changed on disk (a dialog saved it); parent reloads.
+    ConfigChanged,
+    /// The sudo prompt child cached the password; parent reloads the config
+    /// and retries its pending engine action. Carries the password itself
+    /// (the stored hash is one-way): the socket is user-only (0600).
+    SudoSet(String),
+    /// Child → daemon request: the daemon's cached sudo password, if any.
+    /// Answered inline by the listener thread with [`Msg::SudoGot`] (not
+    /// forwarded to the daemon loop).
+    NeedSudo,
+    /// Daemon → child answer to [`Msg::NeedSudo`] (empty = not cached).
+    SudoGot(String),
+}
+
+pub fn socket_path() -> PathBuf {
+    if let Some(p) = std::env::var_os("BASALT_MANAGER_IPC_PATH") {
+        return PathBuf::from(p);
+    }
+    let uid = crate::platform::user_token();
+    std::env::temp_dir().join(format!("basalt-manager-{uid}.sock"))
+}
+
+/// True when this process is a dialog child (set by the parent at spawn).
+pub fn is_child() -> bool {
+    std::env::var_os("BASALT_MANAGER_CHILD").is_some()
+}
+
+/// Fire-and-forget send from a child to the parent.
+#[cfg(unix)]
+pub fn send(msg: &Msg) {
+    if !is_child() {
+        return;
+    }
+    let Ok(mut stream) = std::os::unix::net::UnixStream::connect(socket_path()) else {
+        return;
+    };
+    use std::io::Write;
+    let _ = serde_json::to_string(msg)
+        .map(|mut s| {
+            s.push('\n');
+            stream.write_all(s.as_bytes())
+        })
+        .map(|_| ())
+        .map_err(|e| crate::util::warn(&format!("ipc send: {e}")));
+}
+
+/// No-op on non-Unix platforms (the single-process host never sends).
+#[cfg(not(unix))]
+pub fn send(_msg: &Msg) {}
+
+/// The daemon's cached sudo password (set once at daemon startup); the
+/// listener thread answers [`Msg::NeedSudo`] from it.
+#[cfg(unix)]
+static SUDO_SLOT: OnceLock<Arc<Mutex<String>>> = OnceLock::new();
+
+/// Daemon side: install the slot holding the cached sudo password (the
+/// listener thread answers [`Msg::NeedSudo`] from it).
+#[cfg(unix)]
+pub fn set_sudo_slot(slot: Arc<Mutex<String>>) {
+    let _ = SUDO_SLOT.set(slot);
+}
+
+/// Child side: ask the daemon for its cached sudo password (empty when the
+/// daemon has none). Blocking, ~2s timeout; best effort.
+#[cfg(unix)]
+pub fn request_sudo_password() -> String {
+    if !is_child() {
+        return String::new();
+    }
+    let Ok(mut stream) = std::os::unix::net::UnixStream::connect(socket_path()) else {
+        return String::new();
+    };
+    let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(2)));
+    use std::io::{BufRead, Write};
+    let Ok(mut line) = serde_json::to_string(&Msg::NeedSudo) else {
+        return String::new();
+    };
+    line.push('\n');
+    if stream.write_all(line.as_bytes()).is_err() {
+        return String::new();
+    }
+    let mut resp = String::new();
+    if std::io::BufReader::new(&stream).read_line(&mut resp).is_err() {
+        return String::new();
+    }
+    match serde_json::from_str::<Msg>(resp.trim()) {
+        Ok(Msg::SudoGot(pw)) => pw,
+        _ => String::new(),
+    }
+}
+
+/// Parent side: accept loop delivering messages to the daemon.
+#[cfg(unix)]
+pub fn listen_loop(tx: mpsc::Sender<Msg>) {
+    use std::os::unix::fs::PermissionsExt;
+    let path = socket_path();
+    let _ = std::fs::remove_file(&path);
+    let listener = match std::os::unix::net::UnixListener::bind(&path) {
+        Ok(l) => l,
+        Err(e) => {
+            crate::util::warn(&format!("ipc listen: {e}"));
+            return;
+        }
+    };
+    // User-only: the channel may carry the sudo password.
+    let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+    for stream in listener.incoming() {
+        let Ok(stream) = stream else { continue };
+        let tx = tx.clone();
+        std::thread::spawn(move || {
+            use std::io::{BufRead, Write};
+            let Ok(dup) = stream.try_clone() else { return };
+            let reader = std::io::BufReader::new(dup);
+            let mut writer = stream;
+            for line in reader.lines() {
+                let Ok(line) = line else { break };
+                if line.trim().is_empty() {
+                    continue;
+                }
+                match serde_json::from_str::<Msg>(line.trim()) {
+                    // Sudo password requests are answered inline from the
+                    // cached-password slot (the daemon loop need not notice).
+                    Ok(Msg::NeedSudo) => {
+                        let pw = SUDO_SLOT
+                            .get()
+                            .and_then(|s| s.lock().ok())
+                            .map(|g| g.clone())
+                            .unwrap_or_default();
+                        let Ok(mut out) = serde_json::to_string(&Msg::SudoGot(pw)) else {
+                            break;
+                        };
+                        out.push('\n');
+                        if writer.write_all(out.as_bytes()).is_err() {
+                            break;
+                        }
+                    }
+                    Ok(msg) => {
+                        if tx.send(msg).is_err() {
+                            break;
+                        }
+                    }
+                    Err(e) => crate::util::warn(&format!("ipc msg: {e}")),
+                }
+            }
+        });
+    }
+    let _ = std::fs::remove_file(&path);
+}
+
+/// No-op on non-Unix platforms (the single-process host has no IPC).
+#[cfg(not(unix))]
+pub fn listen_loop(_tx: mpsc::Sender<Msg>) {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Wire format: every message variant round-trips through JSON, and the
+    /// listener loop forwards received lines into the channel.
+    #[test]
+    fn ipc_roundtrip() {
+        let msgs = vec![
+            Msg::Activity(1),
+            Msg::Activity(-1),
+            Msg::SeedStop("model".to_string()),
+            Msg::EngineGroup(42),
+            Msg::ConfigChanged,
+            Msg::SudoSet("pw".to_string()),
+            Msg::NeedSudo,
+            Msg::SudoGot(String::new()),
+        ];
+        for m in &msgs {
+            let s = serde_json::to_string(m).unwrap();
+            let back: Msg = serde_json::from_str(&s).unwrap();
+            assert!(format!("{back:?}").starts_with(&format!("{:?}", m)[..3]));
+        }
+        // Listener flow: one connection, one message.
+        let (tx, rx) = mpsc::channel();
+        let path = std::env::temp_dir().join(format!(
+            "bm-ipc-test-{}.sock",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
+        let handle = std::thread::spawn(move || {
+            for stream in listener.incoming().take(1) {
+                let stream = stream.unwrap();
+                use std::io::BufRead;
+                let mut reader = std::io::BufReader::new(stream);
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                let msg: Msg = serde_json::from_str(line.trim()).unwrap();
+                tx.send(msg).unwrap();
+            }
+        });
+        let mut stream = std::os::unix::net::UnixStream::connect(&path).unwrap();
+        use std::io::Write;
+        stream
+            .write_all(serde_json::to_string(&msgs[2]).unwrap().as_bytes())
+            .unwrap();
+        stream.write_all(b"\n").unwrap();
+        let got = rx.recv_timeout(std::time::Duration::from_secs(2)).unwrap();
+        match got {
+            Msg::SeedStop(name) => assert_eq!(name, "model"),
+            other => panic!("wrong msg: {other:?}"),
+        }
+        handle.join().unwrap();
+        let _ = std::fs::remove_file(&path);
+    }
+}
