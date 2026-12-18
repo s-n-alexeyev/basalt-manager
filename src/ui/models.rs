@@ -282,7 +282,20 @@ impl ModelsApp {
         }
         egui::ScrollArea::vertical().show(ui, |ui| {
             for m in self.local.clone() {
-                self.ui_model_row(ui, &m.name, Some(m.local_size), m.remote_size, m.has_update, m.download_url.clone(), m.oid.clone(), m.repo.clone(), true);
+                let mut note = String::new();
+                if !m.arch.is_empty() {
+                    note = m.arch.clone();
+                    if m.context > 0 {
+                        note.push_str(&format!(" · ctx {}", m.context));
+                    }
+                    if m.experts > 0 {
+                        note.push_str(&format!(" · MoE {} experts", m.experts));
+                        if m.expert_used > 0 {
+                            note.push_str(&format!(" ({} active)", m.expert_used));
+                        }
+                    }
+                }
+                self.ui_model_row(ui, &m.name, Some(m.local_size), m.remote_size, m.has_update, m.download_url.clone(), m.oid.clone(), m.repo.clone(), true, note);
             }
         });
     }
@@ -294,7 +307,7 @@ impl ModelsApp {
         }
         egui::ScrollArea::vertical().show(ui, |ui| {
             for m in self.remote_only.clone() {
-                self.ui_model_row(ui, &m.name, None, m.size, false, m.download_url, m.oid, m.repo, false);
+                self.ui_model_row(ui, &m.name, None, m.size, false, m.download_url, m.oid, m.repo, false, String::new());
             }
         });
     }
@@ -312,7 +325,7 @@ impl ModelsApp {
         }
         egui::ScrollArea::vertical().show(ui, |ui| {
             for m in self.search_results.clone() {
-                self.ui_model_row(ui, &m.name, None, m.size, false, m.download_url, m.oid, m.repo, m.official);
+                self.ui_model_row(ui, &m.name, None, m.size, false, m.download_url, m.oid, m.repo, m.official, String::new());
             }
         });
     }
@@ -328,6 +341,7 @@ impl ModelsApp {
         oid: String,
         repo: String,
         is_local: bool,
+        gguf_note: String,
     ) {
         ui.horizontal(|ui| {
             ui.vertical(|ui| {
@@ -340,6 +354,9 @@ impl ModelsApp {
                     sub.push_str(&format!(" · {} remote", i18n::format_bytes(Some(rs))));
                 }
                 ui.label(egui::RichText::new(sub).small().weak());
+                if !gguf_note.is_empty() {
+                    ui.label(egui::RichText::new(gguf_note).small().weak());
+                }
             });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if is_local {

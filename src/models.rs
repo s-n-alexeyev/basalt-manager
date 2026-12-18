@@ -59,6 +59,11 @@ pub struct LocalModel {
     pub download_url: String,
     pub oid: String,
     pub mtime: String,
+    /// GGUF-derived info (empty/zero when the pack has no readable meta).
+    pub arch: String,
+    pub experts: i64,
+    pub expert_used: i64,
+    pub context: i64,
 }
 
 /// Result of a local + remote scan.
@@ -183,6 +188,17 @@ pub async fn scan(models_dir: &Path, owner: &str) -> ScanResult {
             }
         };
 
+        // GGUF pack info (best effort; empty for non-BASALTMF / unreadable packs).
+        let (arch, experts, expert_used, context) = {
+            let meta = crate::gguf::read_basalt_pack_meta(&path);
+            if meta.gguf_kv.is_empty() {
+                (String::new(), 0, 0, 0)
+            } else {
+                let s = crate::gguf::gguf_summary(&meta);
+                (s.arch, s.experts as i64, s.expert_used as i64, s.context as i64)
+            }
+        };
+
         result.local.push(LocalModel {
             name: fname,
             path,
@@ -194,6 +210,10 @@ pub async fn scan(models_dir: &Path, owner: &str) -> ScanResult {
             download_url,
             oid: remote_oid,
             mtime,
+            arch,
+            experts,
+            expert_used,
+            context,
         });
     }
 
