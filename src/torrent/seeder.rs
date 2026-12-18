@@ -18,7 +18,7 @@ use super::bencode;
 use super::create::{build_torrent, magnet_link, torrent_piece_length};
 use super::dht::{spawn_dht, Addr};
 use super::peer::{spawn_peer_connector, spawn_peer_listener, SeedData};
-use super::tracker::udp_announce;
+use super::tracker::{http_announce, udp_announce, AnnounceResponse};
 use super::webseed::{spawn_webseed, WebSeed, WebSeedEntry};
 use super::{load_torrent_registry, save_torrent_registry};
 use crate::paths;
@@ -283,8 +283,50 @@ const EVT_STARTED: u32 = 2;
 const EVT_REGULAR: u32 = 0;
 const EVT_STOPPED: u32 = 3;
 
-/// Periodically announce to UDP trackers (started, then regular every interval,
-/// stopped on shutdown). Best effort: tracker failures are logged, not fatal.
+/// Transport-agnostic announce event.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TrkEvent {
+    Started,
+    Regular,
+    Stopped,
+}
+
+/// Announce to a single tracker (UDP or HTTP(S)); `None` when unreachable or
+/// the scheme is unsupported. Best effort.
+async fn announce_one(
+    tracker: &str,
+    info_hash: &[u8; 20],
+    peer_id: &[u8; 20],
+    port: u16,
+    event: TrkEvent,
+    timeout_secs: u64,
+) -> Option<AnnounceResponse> {
+    if tracker.starts_with("udp://") {
+        let ev = match event {
+            TrkEvent::Started => EVT_STARTED,
+            TrkEvent::Regular => EVT_REGULAR,
+            TrkEvent::Stopped => EVT_STOPPED,
+        };
+        udp_announce(tracker, info_hash, peer_id, port, 0, 0, 0, ev, timeout_secs)
+            .await
+            .ok()
+    } else if tracker.starts_with("http://") || tracker.starts_with("https://") {
+        let ev = match event {
+            TrkEvent::Started => "started",
+            TrkEvent::Regular => "none",
+            TrkEvent::Stopped => "stopped",
+        };
+        http_announce(tracker, info_hash, peer_id, port, 0, ev, timeout_secs)
+            .await
+            .ok()
+    } else {
+        None
+    }
+}
+
+/// Periodically announce to trackers (UDP and HTTP(S)): started, then regular
+/// every interval, stopped on shutdown. Discovered peers are fed to the
+/// outbound connector. Best effort: tracker failures are skipped, not fatal.
 async fn announce_loop(
     running: Arc<AtomicBool>,
     info_hash_hex: String,
@@ -303,41 +345,21 @@ async fn announce_loop(
     let mut interval = Duration::from_secs(1800);
     let mut first = true;
     while running.load(Ordering::Relaxed) {
-        let event = if first { EVT_STARTED } else { EVT_REGULAR };
+        let event = if first { TrkEvent::Started } else { TrkEvent::Regular };
         first = false;
         for tracker in &trackers {
             if !running.load(Ordering::Relaxed) {
                 break;
             }
-            if tracker.starts_with("udp://") {
-                match udp_announce(
-                    tracker,
-                    &info_hash20,
-                    &peer_id,
-                    port,
-                    0,
-                    0,
-                    0,
-                    event,
-                    10,
-                )
-                .await
-                {
-                    Ok(resp) => {
-                        // Feed discovered peers to the outbound connector.
-                        for p in resp.peers {
-                            let _ = peer_tx.send(p);
-                        }
-                        if resp.interval > 0 {
-                            interval = Duration::from_secs(resp.interval as u64);
-                        }
-                    }
-                    Err(_) => {
-                        // tracker unreachable; skip
-                    }
+            if let Some(resp) = announce_one(tracker, &info_hash20, &peer_id, port, event, 10).await {
+                // Feed discovered peers to the outbound connector.
+                for p in resp.peers {
+                    let _ = peer_tx.send(p);
+                }
+                if resp.interval > 0 {
+                    interval = Duration::from_secs(resp.interval as u64);
                 }
             }
-            // HTTP trackers: announce URL built but fetch deferred (best effort).
         }
         // Sleep in small increments so shutdown is responsive.
         let mut elapsed = Duration::ZERO;
@@ -349,12 +371,7 @@ async fn announce_loop(
     }
     // Stopped event (best effort).
     for tracker in &trackers {
-        if tracker.starts_with("udp://") {
-            let _ = udp_announce(
-                tracker, &info_hash20, &peer_id, port, 0, 0, 0, EVT_STOPPED, 10,
-            )
-            .await;
-        }
+        let _ = announce_one(tracker, &info_hash20, &peer_id, port, TrkEvent::Stopped, 10).await;
     }
 }
 

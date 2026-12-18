@@ -1,8 +1,12 @@
-//! BitTorrent UDP tracker protocol (connect + announce), HTTP announce URL
-//! building, and an async UDP announce flow. Mirrors `_udp_tracker_*`,
-//! `_http_announce_url` and `_pct_encode`. All wire formats are big-endian.
+//! BitTorrent UDP tracker protocol (connect + announce), HTTP(S) announce
+//! (URL building + fetch + response parsing), and an async UDP announce flow.
+//! Mirrors `_udp_tracker_*`, `_http_announce_url`, `_http_announce` and
+//! `_pct_encode`. All wire formats are big-endian.
 
 use std::net::Ipv4Addr;
+
+use super::bencode::{decode as bdecode, Bencode};
+use super::dht::compact_peers;
 
 /// UDP tracker connect magic (BE constant).
 const UDP_TRACKER_MAGIC: u64 = 0x041727198AA3BA98;
@@ -158,6 +162,91 @@ pub fn http_announce_url(
     format!("{scheme}://{netloc}{path}?{query}")
 }
 
+/// Fetch an HTTP(S) tracker announce and parse the bencoded response.
+/// `event`: "started" / "stopped" / "none" (regular). The original uses a raw
+/// socket with manual HTTP parsing; here it goes through reqwest.
+pub async fn http_announce(
+    tracker_url: &str,
+    info_hash: &[u8; 20],
+    peer_id: &[u8; 20],
+    port: u16,
+    uploaded: u64,
+    event: &str,
+    timeout_secs: u64,
+) -> Result<AnnounceResponse, String> {
+    let url = http_announce_url(tracker_url, info_hash, peer_id, port, uploaded, event);
+    if url.is_empty() {
+        return Err("invalid HTTP tracker URL".to_string());
+    }
+    let client = reqwest::Client::builder()
+        .user_agent("basalt-manager")
+        .build()
+        .map_err(|e| e.to_string())?;
+    let resp = client
+        .get(&url)
+        .timeout(std::time::Duration::from_secs(timeout_secs))
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+    let status = resp.status();
+    if !status.is_success() {
+        return Err(format!("HTTP {}", status.as_u16()));
+    }
+    let body = resp.bytes().await.map_err(|e| e.to_string())?;
+    parse_announce_response(&body)
+}
+
+/// Parse a bencoded tracker announce response (HTTP trackers). Mirrors the
+/// response handling of `_http_poll`: `failure reason` is an error, otherwise
+/// interval / leechers / seeds / peers.
+pub fn parse_announce_response(data: &[u8]) -> Result<AnnounceResponse, String> {
+    let decoded = bdecode(data)?;
+    let map = decoded.as_dict().ok_or_else(|| "announce: not a dict".to_string())?;
+    if let Some(reason) = map.get("failure reason").and_then(|v| v.as_str()) {
+        return Err(reason.to_string());
+    }
+    let mut resp = AnnounceResponse::default();
+    if let Some(i) = map.get("interval").and_then(|v| v.as_int()) {
+        resp.interval = i.max(0) as u32;
+    }
+    if let Some(l) = map.get("leechers").and_then(|v| v.as_int()) {
+        resp.leechers = l.max(0) as u32;
+    }
+    if let Some(s) = map.get("seeds").and_then(|v| v.as_int()) {
+        resp.seeds = s.max(0) as u32;
+    }
+    if let Some(peers) = map.get("peers") {
+        resp.peers = parse_announce_peers(peers);
+    }
+    Ok(resp)
+}
+
+/// Decode the `peers` field: a compact binary string (6 bytes each) or a list
+/// of `{ip, port}` dicts.
+fn parse_announce_peers(peers: &Bencode) -> Vec<(Ipv4Addr, u16)> {
+    if let Some(raw) = peers.as_bytes() {
+        return compact_peers(raw);
+    }
+    let mut out = Vec::new();
+    if let Some(list) = peers.as_list() {
+        for item in list {
+            if let Some(obj) = item.as_dict() {
+                let ip = obj
+                    .get("ip")
+                    .and_then(|v| v.as_str())
+                    .and_then(|s| s.parse::<Ipv4Addr>().ok());
+                let port = obj.get("port").and_then(|v| v.as_int()).unwrap_or(0);
+                if let Some(ip) = ip {
+                    if port > 0 && port <= u16::MAX as i64 {
+                        out.push((ip, port as u16));
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
 fn random_transaction() -> u32 {
     use rand::Rng;
     rand::thread_rng().gen_range(0..u32::MAX)
@@ -310,6 +399,49 @@ mod tests {
     fn http_announce_default_path() {
         let url = http_announce_url("http://tracker.example", &[0u8; 20], &[0u8; 20], 1, 0, "none");
         assert!(url.contains("://tracker.example/announce?"));
+    }
+
+    #[test]
+    fn parse_announce_response_compact_and_fields() {
+        use crate::torrent::bencode::encode;
+        let mut peers = Vec::new();
+        peers.extend_from_slice(&[10, 0, 0, 1]);
+        peers.extend_from_slice(&6881u16.to_be_bytes());
+        let mut m = std::collections::BTreeMap::new();
+        m.insert("interval".to_string(), Bencode::int(120));
+        m.insert("leechers".to_string(), Bencode::int(3));
+        m.insert("seeds".to_string(), Bencode::int(7));
+        m.insert("peers".to_string(), Bencode::bytes(peers));
+        let enc = encode(&Bencode::Dict(m));
+        let r = parse_announce_response(&enc).unwrap();
+        assert_eq!(r.interval, 120);
+        assert_eq!(r.leechers, 3);
+        assert_eq!(r.seeds, 7);
+        assert_eq!(r.peers, vec![(Ipv4Addr::new(10, 0, 0, 1), 6881)]);
+    }
+
+    #[test]
+    fn parse_announce_response_failure() {
+        use crate::torrent::bencode::encode;
+        let mut m = std::collections::BTreeMap::new();
+        m.insert("failure reason".to_string(), Bencode::str("too many peers"));
+        let enc = encode(&Bencode::Dict(m));
+        assert_eq!(parse_announce_response(&enc).unwrap_err(), "too many peers");
+    }
+
+    #[test]
+    fn parse_announce_response_peer_list() {
+        use crate::torrent::bencode::encode;
+        let mut p1 = std::collections::BTreeMap::new();
+        p1.insert("ip".to_string(), Bencode::str("1.2.3.4"));
+        p1.insert("port".to_string(), Bencode::int(7070));
+        let mut m = std::collections::BTreeMap::new();
+        m.insert("interval".to_string(), Bencode::int(900));
+        m.insert("peers".to_string(), Bencode::list(vec![Bencode::Dict(p1)]));
+        let enc = encode(&Bencode::Dict(m));
+        let r = parse_announce_response(&enc).unwrap();
+        assert_eq!(r.interval, 900);
+        assert_eq!(r.peers, vec![(Ipv4Addr::new(1, 2, 3, 4), 7070)]);
     }
 
     #[test]
