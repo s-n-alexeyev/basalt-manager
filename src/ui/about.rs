@@ -7,16 +7,22 @@ use crate::ui::Shared;
 
 pub struct AboutApp {
     _shared: Shared,
+    /// Set by the Close button; the host closes the viewport (the legacy
+    /// `eframe::App` wrapper translates it into a close command).
+    pub should_close: bool,
 }
 
 impl AboutApp {
-    fn new(shared: Shared) -> Self {
-        Self { _shared: shared }
+    pub(crate) fn new(shared: Shared) -> Self {
+        Self {
+            _shared: shared,
+            should_close: false,
+        }
     }
-}
 
-impl eframe::App for AboutApp {
-    fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
+    /// Render the dialog into `ui` (host viewport or legacy window).
+    pub fn render(&mut self, ui: &mut Ui) {
+        let mut close = false;
         egui::CentralPanel::default().show(ui, |ui| {
             ui.vertical_centered(|ui| {
                 ui.add_space(12.0);
@@ -34,13 +40,13 @@ impl eframe::App for AboutApp {
                 });
                 ui.add_space(12.0);
                 if ui.button("Close").clicked() {
-                    ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+                    close = true;
                 }
             });
         });
+        if close {
+            self.should_close = true;
+        }
     }
 }
 
-pub fn about_factory(shared: Shared) -> Box<dyn eframe::App> {
-    Box::new(AboutApp::new(shared))
-}

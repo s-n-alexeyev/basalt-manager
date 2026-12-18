@@ -27,10 +27,6 @@ tray-ayatana = ["tray-icon/libappindicator"]
 eframe = "0.38"
 egui = "0.38"
 tray-icon = { version = "0.28", default-features = false }
-# Direct winit dep: dialogs run eframe windows on their own threads, which needs
-# `EventLoopBuilder::with_any_thread` (winit refuses off-main-thread loops by
-# default). Version matches eframe's winit; features unify with eframe's.
-winit = "0.30"
 
 # serialization / config
 serde = { version = "1", features = ["derive"] }

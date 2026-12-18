@@ -36,10 +36,13 @@ pub struct BenchApp {
     history: Vec<BenchRecord>,
     status: String,
     status_ok: bool,
+    /// Set by the Close button; the host closes the viewport (the legacy
+    /// `eframe::App` wrapper translates it into a close command).
+    pub should_close: bool,
 }
 
 impl BenchApp {
-    fn new(shared: Shared, model_name: String, model_path: PathBuf) -> Self {
+    pub(crate) fn new(shared: Shared, model_name: String, model_path: PathBuf) -> Self {
         let cfg = shared.config();
         let tools = bench::resolve_bench_tools(&cfg, &shared.sudo);
         let presets = bench::bench_presets(&tools);
@@ -62,6 +65,7 @@ impl BenchApp {
             history: Vec::new(),
             status: String::new(),
             status_ok: true,
+            should_close: false,
         };
         app.reload_history();
         app
@@ -226,12 +230,14 @@ fn bench_error_text(key: &str) -> String {
     }
 }
 
-impl eframe::App for BenchApp {
-    fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
+impl BenchApp {
+    /// Render the dialog into `ui` (host viewport or legacy window).
+    pub fn render(&mut self, ui: &mut Ui) {
         self.poll();
         if self.running {
             ui.ctx().request_repaint();
         }
+        let mut close = false;
         egui::CentralPanel::default().show(ui, |ui| {
             egui::ScrollArea::vertical().show(ui, |ui| {
                 ui.heading(i18n::tr_f("Benchmark · {model}", &[("model", &self.model_name)]));
@@ -352,13 +358,13 @@ impl eframe::App for BenchApp {
 
                 ui.add_space(8.0);
                 if ui.button(i18n::tr("Close")).clicked() {
-                    ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+                    close = true;
                 }
             });
         });
+        if close {
+            self.should_close = true;
+        }
     }
 }
 
-pub fn bench_factory(shared: Shared, model_name: String, model_path: PathBuf) -> Box<dyn eframe::App> {
-    Box::new(BenchApp::new(shared, model_name, model_path))
-}

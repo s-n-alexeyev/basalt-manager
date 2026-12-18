@@ -21,10 +21,13 @@ pub struct EngineConfigApp {
     status: String,
     status_ok: bool,
     done: bool,
+    /// Set by the Close button; the host closes the viewport (the legacy
+    /// `eframe::App` wrapper translates it into a close command).
+    pub should_close: bool,
 }
 
 impl EngineConfigApp {
-    fn new(shared: Shared) -> Self {
+    pub(crate) fn new(shared: Shared) -> Self {
         let cfg = shared.config();
         let cfg_path = crate::engine::resolve_basalt_config_path(&cfg, &shared.sudo);
         let mut app = Self {
@@ -36,6 +39,7 @@ impl EngineConfigApp {
             status: String::new(),
             status_ok: true,
             done: false,
+            should_close: false,
         };
         app.load();
         app
@@ -111,8 +115,10 @@ impl EngineConfigApp {
     }
 }
 
-impl eframe::App for EngineConfigApp {
-    fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
+impl EngineConfigApp {
+    /// Render the dialog into `ui` (host viewport or legacy window).
+    pub fn render(&mut self, ui: &mut Ui) {
+        let mut close = false;
         egui::CentralPanel::default().show(ui, |ui| {
             ui.heading(i18n::tr("Engine config"));
             if let Some(p) = &self.cfg_path {
@@ -154,13 +160,13 @@ impl eframe::App for EngineConfigApp {
                     self.status = String::new();
                 }
                 if ui.button(i18n::tr("Close")).clicked() {
-                    ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+                    close = true;
                 }
             });
         });
+        if close {
+            self.should_close = true;
+        }
     }
 }
 
-pub fn engine_config_factory(shared: Shared) -> Box<dyn eframe::App> {
-    Box::new(EngineConfigApp::new(shared))
-}

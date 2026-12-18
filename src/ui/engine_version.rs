@@ -31,10 +31,13 @@ pub struct EngineVersionApp {
     pending_release: Option<EngineRelease>,
     pwd_rx: Option<mpsc::Receiver<bool>>,
     status: String,
+    /// Set by the Cancel button; the host closes the viewport (the legacy
+    /// `eframe::App` wrapper translates it into a close command).
+    pub should_close: bool,
 }
 
 impl EngineVersionApp {
-    fn new(shared: Shared) -> Self {
+    pub(crate) fn new(shared: Shared) -> Self {
         let current = shared.with_config(|c| c.service.clone());
         let mut app = Self {
             shared,
@@ -50,6 +53,7 @@ impl EngineVersionApp {
             pending_release: None,
             pwd_rx: None,
             status: String::new(),
+            should_close: false,
         };
         app.load_local_version();
         app.load_releases();
@@ -125,7 +129,7 @@ impl EngineVersionApp {
             let (tx, rx) = mpsc::channel();
             self.pwd_rx = Some(rx);
             self.pending_release = Some(rel);
-            crate::ui::open_password_prompt(self.shared.clone(), tx);
+            self.shared.open_dialog(crate::ui::DialogKind::Password(tx));
             return;
         }
         self.start_install(rel);
@@ -229,12 +233,14 @@ impl EngineVersionApp {
     }
 }
 
-impl eframe::App for EngineVersionApp {
-    fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
+impl EngineVersionApp {
+    /// Render the dialog into `ui` (host viewport or legacy window).
+    pub fn render(&mut self, ui: &mut Ui) {
         self.poll();
         if self.installing {
             ui.ctx().request_repaint();
         }
+        let mut close = false;
         egui::CentralPanel::default().show(ui, |ui| {
             ui.heading(i18n::tr("Engine Version"));
             ui.add_space(4.0);
@@ -309,13 +315,13 @@ impl eframe::App for EngineVersionApp {
                     self.on_install();
                 }
                 if ui.button(i18n::tr("Cancel")).clicked() {
-                    ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+                    close = true;
                 }
             });
         });
+        if close {
+            self.should_close = true;
+        }
     }
 }
 
-pub fn engine_version_factory(shared: Shared) -> Box<dyn eframe::App> {
-    Box::new(EngineVersionApp::new(shared))
-}

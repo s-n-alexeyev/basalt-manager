@@ -97,10 +97,13 @@ pub struct ModelParamsApp {
     hints: Vec<String>,
     status: String,
     done: bool,
+    /// Set by the Close button; the host closes the viewport (the legacy
+    /// `eframe::App` wrapper translates it into a close command).
+    pub should_close: bool,
 }
 
 impl ModelParamsApp {
-    fn new(shared: Shared, model_path: PathBuf) -> Self {
+    pub(crate) fn new(shared: Shared, model_path: PathBuf) -> Self {
         let cfg = shared.config();
         let models_dir = {
             let d = cfg.models_dir.trim();
@@ -244,6 +247,7 @@ impl ModelParamsApp {
             hints,
             status: String::new(),
             done: false,
+            should_close: false,
         }
     }
 
@@ -309,8 +313,10 @@ impl ModelParamsApp {
     }
 }
 
-impl eframe::App for ModelParamsApp {
-    fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
+impl ModelParamsApp {
+    /// Render the dialog into `ui` (host viewport or legacy window).
+    pub fn render(&mut self, ui: &mut Ui) {
+        let mut close = false;
         egui::CentralPanel::default().show(ui, |ui| {
             egui::ScrollArea::vertical().show(ui, |ui| {
                 ui.heading(i18n::tr_f("Launch parameters — {name}", &[("name", &self.model_name)]));
@@ -377,14 +383,14 @@ impl eframe::App for ModelParamsApp {
                         self.save();
                     }
                     if ui.button(i18n::tr("Close")).clicked() {
-                        ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+                        close = true;
                     }
                 });
             });
         });
+        if close {
+            self.should_close = true;
+        }
     }
 }
 
-pub fn model_params_factory(shared: Shared, model_path: PathBuf) -> Box<dyn eframe::App> {
-    Box::new(ModelParamsApp::new(shared, model_path))
-}

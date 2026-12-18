@@ -21,10 +21,13 @@ pub struct TorrentSearchApp {
     status: String,
     magnet_input: String,
     prefill: Option<String>,
+    /// Set by the Close button; the host closes the viewport (the legacy
+    /// `eframe::App` wrapper translates it into a close command).
+    pub should_close: bool,
 }
 
 impl TorrentSearchApp {
-    fn new(shared: Shared, prefill: Option<String>) -> Self {
+    pub(crate) fn new(shared: Shared, prefill: Option<String>) -> Self {
         let cfg = shared.config();
         let sources = if cfg.torrent_sources.is_empty() {
             TORRENT_SOURCES.iter().map(|s| s.to_string()).collect()
@@ -43,6 +46,7 @@ impl TorrentSearchApp {
             status: String::new(),
             magnet_input: String::new(),
             prefill,
+            should_close: false,
         };
         // Auto-search on open if prefilled.
         if app.prefill.take().is_some() && !app.query.trim().is_empty() {
@@ -87,8 +91,9 @@ impl TorrentSearchApp {
     }
 }
 
-impl eframe::App for TorrentSearchApp {
-    fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
+impl TorrentSearchApp {
+    /// Render the dialog into `ui` (host viewport or legacy window).
+    pub fn render(&mut self, ui: &mut Ui) {
         // Poll search results.
         if let Some(rx) = &self.search_rx {
             if let Ok(result) = rx.try_recv() {
@@ -108,6 +113,7 @@ impl eframe::App for TorrentSearchApp {
             ui.ctx().request_repaint();
         }
 
+        let mut close = false;
         egui::CentralPanel::default().show(ui, |ui| {
             // Search row.
             ui.horizontal(|ui| {
@@ -201,13 +207,13 @@ impl eframe::App for TorrentSearchApp {
 
             ui.horizontal(|ui| {
                 if ui.button(i18n::tr("Close")).clicked() {
-                    ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+                    close = true;
                 }
             });
         });
+        if close {
+            self.should_close = true;
+        }
     }
 }
 
-pub fn torrent_search_factory(shared: Shared, prefill: Option<String>) -> Box<dyn eframe::App> {
-    Box::new(TorrentSearchApp::new(shared, prefill))
-}

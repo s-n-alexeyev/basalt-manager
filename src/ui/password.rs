@@ -17,10 +17,14 @@ pub struct PasswordApp {
     error: String,
     attempts: u32,
     sent: bool,
+    /// Set when the prompt finishes (result sent); the host closes the
+    /// viewport (the legacy `eframe::App` wrapper translates it into a close
+    /// command).
+    pub should_close: bool,
 }
 
 impl PasswordApp {
-    fn new(shared: Shared, tx: Sender<bool>) -> Self {
+    pub(crate) fn new(shared: Shared, tx: Sender<bool>) -> Self {
         Self {
             shared,
             tx,
@@ -28,6 +32,7 @@ impl PasswordApp {
             error: String::new(),
             attempts: 0,
             sent: false,
+            should_close: false,
         }
     }
 
@@ -36,8 +41,7 @@ impl PasswordApp {
             self.sent = true;
             let _ = self.tx.send(ok);
         }
-        // Close the window.
-        // (egui::Context is reachable via any widget; we close from ui().)
+        self.should_close = true;
     }
 
     fn submit(&mut self) {
@@ -108,8 +112,9 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     diff == 0
 }
 
-impl eframe::App for PasswordApp {
-    fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
+impl PasswordApp {
+    /// Render the dialog into `ui` (host viewport or legacy window).
+    pub fn render(&mut self, ui: &mut Ui) {
         let stored = self.shared.with_config(|c| !c.sudo_pass_hash.is_empty());
         let prompt = if stored {
             i18n::tr("Enter the sudo password (the saved one):")
@@ -142,12 +147,6 @@ impl eframe::App for PasswordApp {
                 }
             });
         });
-        if self.sent {
-            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
-        }
     }
 }
 
-pub fn password_factory(shared: Shared, tx: Sender<bool>) -> Box<dyn eframe::App> {
-    Box::new(PasswordApp::new(shared, tx))
-}

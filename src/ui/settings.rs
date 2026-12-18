@@ -15,10 +15,13 @@ pub struct SettingsApp {
     /// Aliases of the models in the engine config (for the startup-model combo).
     model_aliases: Vec<String>,
     status: String,
+    /// Set by the Cancel button; the host closes the viewport (the legacy
+    /// `eframe::App` wrapper translates it into a close command).
+    pub should_close: bool,
 }
 
 impl SettingsApp {
-    fn new(shared: Shared) -> Self {
+    pub(crate) fn new(shared: Shared) -> Self {
         let draft = shared.config();
         let lang_choices = i18n::available_languages();
         let model_aliases =
@@ -29,6 +32,7 @@ impl SettingsApp {
             lang_choices,
             model_aliases,
             status: String::new(),
+            should_close: false,
         }
     }
 
@@ -45,8 +49,10 @@ impl SettingsApp {
     }
 }
 
-impl eframe::App for SettingsApp {
-    fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
+impl SettingsApp {
+    /// Render the dialog into `ui` (host viewport or legacy window).
+    pub fn render(&mut self, ui: &mut Ui) {
+        let mut close = false;
         egui::CentralPanel::default().show(ui, |ui| {
             egui::ScrollArea::vertical().show(ui, |ui| {
                 let model_aliases = self.model_aliases.clone();
@@ -123,7 +129,7 @@ impl eframe::App for SettingsApp {
                     ui.horizontal(|ui| {
                         if ui.button(i18n::tr("Set…")).clicked() {
                             let (tx, rx) = std::sync::mpsc::channel();
-                            crate::ui::open_password_prompt(self.shared.clone(), tx);
+                            self.shared.open_dialog(crate::ui::DialogKind::Password(tx));
                             // Best-effort: drain the result without blocking the UI.
                             if let Ok(ok) = rx.try_recv() {
                                 self.status = if ok {
@@ -233,7 +239,7 @@ impl eframe::App for SettingsApp {
                         self.save();
                     }
                     if ui.button(i18n::tr("Cancel")).clicked() {
-                        ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+                        close = true;
                     }
                 });
                 ui.label(egui::RichText::new(format!(
@@ -246,8 +252,12 @@ impl eframe::App for SettingsApp {
                 .weak());
             });
         });
+        if close {
+            self.should_close = true;
+        }
     }
 }
+
 
 /// Label for the service-name field: a systemd unit on Unix, a Windows
 /// service on Windows.
@@ -273,8 +283,4 @@ fn daemon_label() -> &'static str {
     {
         "systemd service"
     }
-}
-
-pub fn settings_factory(shared: Shared) -> Box<dyn eframe::App> {
-    Box::new(SettingsApp::new(shared))
 }

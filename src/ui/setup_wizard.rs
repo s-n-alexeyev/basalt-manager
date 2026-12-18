@@ -685,6 +685,9 @@ pub struct SetupWizardApp {
     status: String,
     status_ok: bool,
     done: bool,
+    /// Set by the Cancel/Close buttons; the host closes the viewport (the
+    /// legacy `eframe::App` wrapper translates it into a close command).
+    pub should_close: bool,
 }
 
 fn tuning_int(tuning: &Map<String, Value>, key: &str, default: i64) -> i64 {
@@ -692,7 +695,7 @@ fn tuning_int(tuning: &Map<String, Value>, key: &str, default: i64) -> i64 {
 }
 
 impl SetupWizardApp {
-    fn new(shared: Shared) -> Self {
+    pub(crate) fn new(shared: Shared) -> Self {
         let cfg = shared.config();
         let detected = detect_engine_setup(&cfg, &shared.sudo);
         let mut tuning = cfg.engine_tuning.clone();
@@ -737,6 +740,7 @@ impl SetupWizardApp {
             status: String::new(),
             status_ok: true,
             done: false,
+            should_close: false,
         }
     }
 
@@ -924,7 +928,7 @@ impl SetupWizardApp {
     /// (mirrors the original's post-setup `open_models_manager`).
     fn finalize_skip_setup(&mut self) {
         self.done = true;
-        super::open_models_manager(self.shared.clone());
+        self.shared.open_dialog(crate::ui::DialogKind::Models);
     }
 
     /// Confirm the auto-register offer: add/tune models, then finalize.
@@ -1056,8 +1060,9 @@ fn daemon_label() -> &'static str {
     }
 }
 
-impl eframe::App for SetupWizardApp {
-    fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
+impl SetupWizardApp {
+    /// Render the dialog into `ui` (host viewport or legacy window).
+    pub fn render(&mut self, ui: &mut Ui) {
         if self.installing {
             ui.ctx().request_repaint();
             if let Some(state) = &self.install_state {
@@ -1081,6 +1086,7 @@ impl eframe::App for SetupWizardApp {
                 }
             }
         }
+        let mut close = false;
         egui::CentralPanel::default().show(ui, |ui| {
             egui::ScrollArea::vertical().show(ui, |ui| {
                 ui.heading(i18n::tr("Basalt Manager Setup"));
@@ -1268,21 +1274,21 @@ impl eframe::App for SetupWizardApp {
                             self.on_accept();
                         }
                         if ui.button(i18n::tr("Cancel")).clicked() {
-                            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+                            close = true;
                         }
                         if self.done && ui.button(i18n::tr("Close")).clicked() {
-                            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+                            close = true;
                         }
                     });
                 }
             });
         });
+        if close {
+            self.should_close = true;
+        }
     }
 }
 
-pub fn setup_wizard_factory(shared: Shared) -> Box<dyn eframe::App> {
-    Box::new(SetupWizardApp::new(shared))
-}
 
 #[cfg(test)]
 mod tests {

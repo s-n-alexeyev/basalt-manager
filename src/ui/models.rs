@@ -36,6 +36,9 @@ pub struct ModelsApp {
 
     status: String,
     tab: Tab,
+    /// Set by the Close button; the host closes the viewport (the legacy
+    /// `eframe::App` wrapper translates it into a close command).
+    pub should_close: bool,
 }
 
 #[derive(PartialEq, Clone, Copy)]
@@ -46,7 +49,7 @@ enum Tab {
 }
 
 impl ModelsApp {
-    fn new(shared: Shared) -> Self {
+    pub(crate) fn new(shared: Shared) -> Self {
         let cfg = shared.config();
         let models_dir = {
             let d = cfg.models_dir.trim();
@@ -79,6 +82,7 @@ impl ModelsApp {
             download_order: Vec::new(),
             status: String::new(),
             tab: Tab::Local,
+            should_close: false,
         };
         app.refresh_scan();
         app
@@ -224,8 +228,9 @@ impl ModelsApp {
     }
 }
 
-impl eframe::App for ModelsApp {
-    fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
+impl ModelsApp {
+    /// Render the dialog into `ui` (host viewport or legacy window).
+    pub fn render(&mut self, ui: &mut Ui) {
         self.poll_results();
         // Repaint while any download is active.
         let mut any_active = false;
@@ -240,18 +245,19 @@ impl eframe::App for ModelsApp {
             ui.ctx().request_repaint();
         }
 
+        let mut close = false;
         egui::CentralPanel::default().show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.heading(i18n::tr("Models Manager"));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui.button(i18n::tr("Close")).clicked() {
-                        ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+                        close = true;
                     }
                     if ui.button(i18n::tr("Refresh")).clicked() {
                         self.refresh_scan();
                     }
                     if ui.button(i18n::tr("Engine config")).clicked() {
-                        crate::ui::open_engine_config(self.shared.clone());
+                        self.shared.open_dialog(crate::ui::DialogKind::EngineConfig);
                     }
                 });
             });
@@ -332,6 +338,9 @@ impl eframe::App for ModelsApp {
                 Tab::Search => self.ui_search(ui),
             }
         });
+        if close {
+            self.should_close = true;
+        }
     }
 }
 
@@ -428,14 +437,15 @@ impl ModelsApp {
                     }
                     if ui.button(i18n::tr("Register")).clicked() {
                         let path = self.models_dir.join(name);
-                        super::open_model_params(self.shared.clone(), path);
+                        self.shared.open_dialog(crate::ui::DialogKind::ModelParams(path));
                     }
                     if ui.button(i18n::tr("Share")).clicked() {
                         self.share_model(name);
                     }
                     if ui.button(i18n::tr("Benchmark")).clicked() {
                         let path = self.models_dir.join(name);
-                        super::open_bench(self.shared.clone(), name.to_string(), path);
+                        self.shared
+                            .open_dialog(crate::ui::DialogKind::Bench(name.to_string(), path));
                     }
                 }
                 let already = self.downloads.contains_key(name);
@@ -461,6 +471,3 @@ impl ModelsApp {
     }
 }
 
-pub fn models_factory(shared: Shared) -> Box<dyn eframe::App> {
-    Box::new(ModelsApp::new(shared))
-}

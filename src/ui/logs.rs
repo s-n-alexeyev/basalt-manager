@@ -24,10 +24,13 @@ pub struct LogsApp {
     rx: Option<Receiver<String>>,
     auto_refresh: bool,
     last_refresh: Instant,
+    /// Set by the Close button; the host closes the viewport (the legacy
+    /// `eframe::App` wrapper translates it into a close command).
+    pub should_close: bool,
 }
 
 impl LogsApp {
-    fn new(shared: Shared) -> Self {
+    pub(crate) fn new(shared: Shared) -> Self {
         let cfg = shared.config();
         let command_mode = !cfg.launch_mode_is_daemon() && !cfg.launch_command.trim().is_empty();
         let log_path = if command_mode {
@@ -46,6 +49,7 @@ impl LogsApp {
             rx: None,
             auto_refresh: true,
             last_refresh: Instant::now() - Duration::from_secs(10),
+            should_close: false,
         };
         app.refresh();
         app
@@ -137,8 +141,9 @@ fn tail_lines(text: &str, lines: i64) -> String {
     v[v.len() - n..].join("\n")
 }
 
-impl eframe::App for LogsApp {
-    fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
+impl LogsApp {
+    /// Render the dialog into `ui` (host viewport or legacy window).
+    pub fn render(&mut self, ui: &mut Ui) {
         // Collect finished load results.
         if let Some(rx) = &self.rx {
             if let Ok(text) = rx.try_recv() {
@@ -152,6 +157,7 @@ impl eframe::App for LogsApp {
             self.refresh();
         }
 
+        let mut close = false;
         egui::CentralPanel::default().show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.heading(format!(
@@ -165,7 +171,7 @@ impl eframe::App for LogsApp {
                 ));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui.button(i18n::tr("Close")).clicked() {
-                        ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+                        close = true;
                     }
                     if ui.button(i18n::tr("Refresh")).clicked() {
                         self.refresh();
@@ -190,9 +196,9 @@ impl eframe::App for LogsApp {
                 );
             });
         });
+        if close {
+            self.should_close = true;
+        }
     }
 }
 
-pub fn logs_factory(shared: Shared) -> Box<dyn eframe::App> {
-    Box::new(LogsApp::new(shared))
-}

@@ -61,16 +61,20 @@ pub struct TorrentShareApp {
     status: String,
     status_ok: bool,
     pending_clipboard: Option<String>,
+    /// Set by the Close button; the host closes the viewport (the legacy
+    /// `eframe::App` wrapper translates it into a close command).
+    pub should_close: bool,
 }
 
 impl TorrentShareApp {
-    fn new(shared: Shared) -> Self {
+    pub(crate) fn new(shared: Shared) -> Self {
         Self {
             shared,
             entries: load_entries(),
             status: String::new(),
             status_ok: true,
             pending_clipboard: None,
+            should_close: false,
         }
     }
 
@@ -129,19 +133,21 @@ impl TorrentShareApp {
     }
 }
 
-impl eframe::App for TorrentShareApp {
-    fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
+impl TorrentShareApp {
+    /// Render the dialog into `ui` (host viewport or legacy window).
+    pub fn render(&mut self, ui: &mut Ui) {
         // Apply a pending clipboard copy.
         if let Some(text) = self.pending_clipboard.take() {
             ui.ctx().copy_text(text);
         }
 
+        let mut close = false;
         egui::CentralPanel::default().show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.heading(i18n::tr("Torrent distribution"));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui.button(i18n::tr("Close")).clicked() {
-                        ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+                        close = true;
                     }
                     if ui.button(i18n::tr("Refresh")).clicked() {
                         self.entries = load_entries();
@@ -223,9 +229,9 @@ impl eframe::App for TorrentShareApp {
                 ui.colored_label(color, &self.status);
             }
         });
+        if close {
+            self.should_close = true;
+        }
     }
 }
 
-pub fn torrent_share_factory(shared: Shared) -> Box<dyn eframe::App> {
-    Box::new(TorrentShareApp::new(shared))
-}
