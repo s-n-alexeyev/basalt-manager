@@ -342,16 +342,29 @@ pub fn detect_hardware() -> Hardware {
             }
         }
     }
-    if let Ok(text) = std::fs::read_to_string("/proc/meminfo") {
-        for line in text.lines() {
-            let mut cols = line.split_whitespace();
-            let key = cols.next().unwrap_or("");
-            let kb: i64 = cols.next().unwrap_or("0").parse().unwrap_or(0);
-            match key {
-                "MemTotal:" => hw.ram_total = kb * 1024,
-                "MemAvailable:" => hw.ram_avail = kb * 1024,
-                _ => {}
+    #[cfg(unix)]
+    {
+        if let Ok(text) = std::fs::read_to_string("/proc/meminfo") {
+            for line in text.lines() {
+                let mut cols = line.split_whitespace();
+                let key = cols.next().unwrap_or("");
+                let kb: i64 = cols.next().unwrap_or("0").parse().unwrap_or(0);
+                match key {
+                    "MemTotal:" => hw.ram_total = kb * 1024,
+                    "MemAvailable:" => hw.ram_avail = kb * 1024,
+                    _ => {}
+                }
             }
+        }
+    }
+    #[cfg(windows)]
+    {
+        use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+        let mut status = MEMORYSTATUSEX::default();
+        status.dwLength = std::mem::size_of::<MEMORYSTATUSEX>() as u32;
+        if unsafe { GlobalMemoryStatusEx(&mut status) }.is_ok() {
+            hw.ram_total = status.ullTotalPhys as i64;
+            hw.ram_avail = status.ullAvailPhys as i64;
         }
     }
     hw

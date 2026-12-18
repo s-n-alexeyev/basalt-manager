@@ -41,9 +41,8 @@ pub fn legacy_lock_path() -> PathBuf {
     temp_dir().join(format!("basalt-manage-{}.lock", user_token()))
 }
 
-/// Engine install root on Linux (`/opt/basalt`). Windows has no `/opt`; the
-/// engine would live under `%ProgramFiles%` or a user-chosen dir — resolve via
-/// config `engine_dir` there. This is a placeholder returning the Linux path.
+/// Engine install root: `/opt/basalt` on Unix, `%ProgramFiles%\basalt` on
+/// Windows (overridable via the config `engine_dir`).
 pub fn engine_default_dir() -> PathBuf {
     #[cfg(unix)]
     {
@@ -51,8 +50,9 @@ pub fn engine_default_dir() -> PathBuf {
     }
     #[cfg(not(unix))]
     {
-        // TODO(windows): resolve a Windows engine dir (e.g. %ProgramFiles%\basalt).
-        PathBuf::from("basalt")
+        let program_files =
+            std::env::var("ProgramFiles").unwrap_or_else(|_| r"C:\Program Files".to_string());
+        PathBuf::from(program_files).join("basalt")
     }
 }
 

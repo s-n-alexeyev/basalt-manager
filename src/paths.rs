@@ -56,19 +56,31 @@ pub fn default_models_dir() -> PathBuf {
     engine_home_dir().join("models")
 }
 
-/// `~/.config/basalt-manager`
-pub fn config_dir() -> PathBuf {
-    home_dir().join(".config").join(APP_NAME)
+/// Per-platform base dir for app config: `~/.config` on Unix (kept for
+/// compatibility with the PyQt6 copy), `%APPDATA%` on Windows.
+#[cfg(unix)]
+fn config_base() -> PathBuf {
+    home_dir().join(".config")
 }
 
-/// `~/.config/basalt-manager/config.json`
+#[cfg(not(unix))]
+fn config_base() -> PathBuf {
+    dirs::config_dir().unwrap_or_else(|| home_dir().join("AppData").join("Roaming"))
+}
+
+/// `~/.config/basalt-manager` (Unix) / `%APPDATA%\basalt-manager` (Windows)
+pub fn config_dir() -> PathBuf {
+    config_base().join(APP_NAME)
+}
+
+/// `…/basalt-manager/config.json`
 pub fn config_path() -> PathBuf {
     config_dir().join("config.json")
 }
 
-/// `~/.config/basalt-manage` — pre-rename directory, migrated on first load.
+/// Pre-rename directory, migrated on first load.
 pub fn legacy_config_dir() -> PathBuf {
-    home_dir().join(".config").join("basalt-manage")
+    config_base().join("basalt-manage")
 }
 
 pub fn partial_sources_path() -> PathBuf {

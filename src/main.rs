@@ -49,13 +49,17 @@ fn main() {
     i18n::load_languages(Some(&cfg));
     i18n::set_language(&cfg.lang, Some(&cfg));
 
-    // Reset faillock for this user (best effort), like the original.
-    if let Ok(user) = std::env::var("USER") {
-        let _ = std::process::Command::new("faillock")
-            .args(["--user", &user, "--reset"])
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status();
+    // Reset faillock for this user (best effort), like the original. Unix-only
+    // (PAM); skipped on Windows.
+    #[cfg(unix)]
+    {
+        if let Ok(user) = std::env::var("USER") {
+            let _ = std::process::Command::new("faillock")
+                .args(["--user", &user, "--reset"])
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status();
+        }
     }
 
     // Warm the hardware cache in the background (nvidia-smi + meminfo) so the

@@ -770,9 +770,10 @@ fn write_unit_and_enable(spec: &InstallSpec, sudo: &Sudo) -> Result<String, Stri
     Ok(String::new())
 }
 
-/// Convenience: engine home default dir constant re-export.
+/// Convenience: engine home default dir (Unix `/opt/basalt`, Windows
+/// `%ProgramFiles%\basalt`), delegating to [`crate::platform::engine_default_dir`].
 pub fn engine_default_dir() -> PathBuf {
-    PathBuf::from("/opt/basalt")
+    crate::platform::engine_default_dir()
 }
 
 #[allow(dead_code)]

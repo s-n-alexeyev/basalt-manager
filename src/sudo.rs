@@ -45,16 +45,43 @@ pub fn make_sudo_password_salt() -> String {
     hex::encode(bytes)
 }
 
-/// Verify a password by running `sudo -S true` (exit 0 == correct).
+/// Verify a password by running `sudo -S true` (exit 0 == correct). On Windows
+/// there is no sudo and the password is unused, so it is accepted.
 pub fn verify_password(password: &str) -> bool {
-    let res = run_sudo_raw(&["true"], Some(&format!("{password}\n")));
-    res.success()
+    #[cfg(unix)]
+    {
+        let res = run_sudo_raw(&["true"], Some(&format!("{password}\n")));
+        res.success()
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = password;
+        true
+    }
 }
 
 fn run_sudo_raw(args: &[&str], stdin_body: Option<&str>) -> CmdResult {
-    let mut cmd = Command::new("sudo");
-    cmd.arg("-S").args(args);
-    capture(cmd, stdin_body)
+    #[cfg(unix)]
+    {
+        let mut cmd = Command::new("sudo");
+        cmd.arg("-S").args(args);
+        capture(cmd, stdin_body)
+    }
+    #[cfg(not(unix))]
+    {
+        // No sudo on Windows: run the command directly (best effort; operations
+        // genuinely requiring elevation would need UAC, which is not implemented).
+        if args.is_empty() {
+            return CmdResult {
+                code: 127,
+                stdout: String::new(),
+                stderr: "empty command".into(),
+            };
+        }
+        let mut cmd = Command::new(&args[0]);
+        cmd.args(&args[1..]);
+        capture(cmd, stdin_body)
+    }
 }
 
 /// Run `program args…`, optionally feeding `stdin_body`, capturing output.
@@ -118,15 +145,23 @@ impl Sudo {
     }
 
     /// Run `sudo -S args…` with the cached password (plus optional body) on
-    /// stdin. Mirrors Python `_run_sudo`.
+    /// stdin. Mirrors Python `_run_sudo`. On Windows there is no sudo: the
+    /// command runs directly with `body` as stdin (no password).
     pub fn run_sudo(&self, args: &[String], body: Option<&str>) -> CmdResult {
-        let pw = self.password();
-        let mut stdin = format!("{pw}\n");
-        if let Some(b) = body {
-            stdin.push_str(b);
-        }
         let arg_refs: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
-        run_sudo_raw(&arg_refs, Some(&stdin))
+        #[cfg(unix)]
+        {
+            let pw = self.password();
+            let mut stdin = format!("{pw}\n");
+            if let Some(b) = body {
+                stdin.push_str(b);
+            }
+            run_sudo_raw(&arg_refs, Some(&stdin))
+        }
+        #[cfg(not(unix))]
+        {
+            run_sudo_raw(&arg_refs, body)
+        }
     }
 
     /// Run a command without sudo.
@@ -148,17 +183,26 @@ impl Sudo {
         match std::fs::read_to_string(path) {
             Ok(t) => (t, String::new()),
             Err(_) => {
-                let p = path.to_string_lossy().to_string();
-                let res = self.run_sudo(&["cat".to_string(), p], None);
-                if res.success() {
-                    (res.stdout, String::new())
-                } else {
-                    let err = if res.stderr.trim().is_empty() {
-                        format!("exit {}", res.code)
+                #[cfg(unix)]
+                {
+                    let p = path.to_string_lossy().to_string();
+                    let res = self.run_sudo(&["cat".to_string(), p], None);
+                    if res.success() {
+                        (res.stdout, String::new())
                     } else {
-                        res.stderr.trim().to_string()
-                    };
-                    (String::new(), err)
+                        let err = if res.stderr.trim().is_empty() {
+                            format!("exit {}", res.code)
+                        } else {
+                            res.stderr.trim().to_string()
+                        };
+                        (String::new(), err)
+                    }
+                }
+                #[cfg(not(unix))]
+                {
+                    // No sudo on Windows; files are user-writable, so a read
+                    // failure is reported directly.
+                    (String::new(), format!("cannot read {}", path.to_string_lossy()))
                 }
             }
         }
@@ -177,14 +221,21 @@ impl Sudo {
         match std::fs::write(path, text) {
             Ok(()) => String::new(),
             Err(_) => {
-                let p = path.to_string_lossy().to_string();
-                let res = self.run_sudo(&["tee".to_string(), p], Some(text));
-                if res.success() {
-                    String::new()
-                } else if res.stderr.trim().is_empty() {
-                    format!("exit {}", res.code)
-                } else {
-                    res.stderr.trim().to_string()
+                #[cfg(unix)]
+                {
+                    let p = path.to_string_lossy().to_string();
+                    let res = self.run_sudo(&["tee".to_string(), p], Some(text));
+                    if res.success() {
+                        String::new()
+                    } else if res.stderr.trim().is_empty() {
+                        format!("exit {}", res.code)
+                    } else {
+                        res.stderr.trim().to_string()
+                    }
+                }
+                #[cfg(not(unix))]
+                {
+                    format!("cannot write {}", path.to_string_lossy())
                 }
             }
         }
@@ -215,18 +266,25 @@ impl Sudo {
         match std::fs::copy(path, &bak) {
             Ok(_) => String::new(),
             Err(_) => {
-                let src = path.to_string_lossy().to_string();
-                let dst = bak.to_string_lossy().to_string();
-                let res = self.run_sudo(&["cp".to_string(), "-p".to_string(), "--".to_string(), src, dst], None);
-                if res.success() {
-                    String::new()
-                } else {
-                    let detail = if res.stderr.trim().is_empty() {
-                        format!("cp exit {}", res.code)
+                #[cfg(unix)]
+                {
+                    let src = path.to_string_lossy().to_string();
+                    let dst = bak.to_string_lossy().to_string();
+                    let res = self.run_sudo(&["cp".to_string(), "-p".to_string(), "--".to_string(), src, dst], None);
+                    if res.success() {
+                        String::new()
                     } else {
-                        res.stderr.trim().to_string()
-                    };
-                    format!("backup failed: {detail}")
+                        let detail = if res.stderr.trim().is_empty() {
+                            format!("cp exit {}", res.code)
+                        } else {
+                            res.stderr.trim().to_string()
+                        };
+                        format!("backup failed: {detail}")
+                    }
+                }
+                #[cfg(not(unix))]
+                {
+                    format!("backup failed: cannot copy {}", path.to_string_lossy())
                 }
             }
         }

@@ -13,9 +13,10 @@ use crate::service;
 use crate::sudo::Sudo;
 use crate::util::{argv_option, expanduser, shlex_split};
 
-/// ENGINE_DEFAULT_DIR — `/opt/basalt`.
+/// ENGINE_DEFAULT_DIR — `/opt/basalt` on Unix, `%ProgramFiles%\basalt` on
+/// Windows (delegates to [`crate::platform::engine_default_dir`]).
 pub fn engine_default_dir() -> PathBuf {
-    PathBuf::from("/opt/basalt")
+    crate::platform::engine_default_dir()
 }
 
 /// LEGACY_ENGINE_DIRS — `/opt/Basalt`.
