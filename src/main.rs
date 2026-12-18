@@ -155,11 +155,23 @@ fn main() {
     } else {
         ui::host::HostMode::Window
     };
+    // On Wayland the client cannot hide or minimize a mapped toplevel (winit:
+    // `set_visible` is a no-op, `is_visible` is unknown), so in tray mode the
+    // root window is made an invisible 1-px undecorated window instead of the
+    // hidden full-size one used on X11.
+    let wayland = std::env::var_os("WAYLAND_DISPLAY").is_some();
+    let mut root_builder = egui::ViewportBuilder::default()
+        .with_title(paths::APP_NAME)
+        .with_visible(mode == ui::host::HostMode::Window);
+    if mode == ui::host::HostMode::Tray && wayland {
+        root_builder = root_builder
+            .with_inner_size([1.0, 1.0])
+            .with_decorations(false);
+    } else if mode == ui::host::HostMode::Window {
+        root_builder = root_builder.with_inner_size([420.0, 540.0]);
+    }
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_title(paths::APP_NAME)
-            .with_inner_size([420.0, 540.0])
-            .with_visible(mode == ui::host::HostMode::Window),
+        viewport: root_builder,
         ..Default::default()
     };
     let _ = eframe::run_native(

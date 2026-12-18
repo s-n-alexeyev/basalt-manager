@@ -23,7 +23,7 @@
 //!    window X (`ViewportInfo::close_requested`) — the host drops the entry,
 //!    stops registering it (the window goes away) and persists the geometry.
 
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -38,8 +38,8 @@ use crate::paths;
 use crate::service;
 use super::{
     DialogKind, MIN_GEO_H, MIN_GEO_W, Shared, engine_is_active, start_backend, stop_backend,
-    about, bench, engine_config, engine_version, logs, model_params, models, password, settings,
-    setup_wizard, torrent_search, torrent_share,
+    about, bench, engine_config, engine_version, file_picker, logs, model_params, models, password,
+    settings, setup_wizard, torrent_search, torrent_share,
 };
 
 /// How the host was launched: tray icon + hidden root window, or a visible
@@ -69,6 +69,7 @@ enum DialogState {
     Bench(bench::BenchApp),
     ModelParams(model_params::ModelParamsApp),
     Password(password::PasswordApp),
+    FilePicker(file_picker::FilePickerApp),
     SetupWizard(setup_wizard::SetupWizardApp),
 }
 
@@ -86,6 +87,7 @@ impl DialogState {
             DialogState::Bench(a) => a.render(ui),
             DialogState::ModelParams(a) => a.render(ui),
             DialogState::Password(a) => a.render(ui),
+            DialogState::FilePicker(a) => a.render(ui),
             DialogState::SetupWizard(a) => a.render(ui),
         }
     }
@@ -102,6 +104,7 @@ impl DialogState {
             DialogState::Bench(a) => a.should_close,
             DialogState::ModelParams(a) => a.should_close,
             DialogState::Password(a) => a.should_close,
+            DialogState::FilePicker(a) => a.should_close,
             DialogState::SetupWizard(a) => a.should_close,
         }
     }
@@ -116,6 +119,12 @@ struct DialogEntry {
     /// Last tracked geometry ([w, h] or [w, h, x, y]); persisted on close.
     current_geo: Arc<Mutex<Vec<u32>>>,
     state: Arc<Mutex<DialogState>>,
+    /// Set from the viewport's own ui pass when its window was closed via the
+    /// window X: eframe pushes `ViewportEvent::Close` into the child's event
+    /// list, but the child's pass clears it right after — and the root tick
+    /// may read it only afterwards (race). Latching it here (while the event
+    /// is still visible in this pass's input) makes the X close deterministic.
+    force_close: Arc<AtomicBool>,
 }
 
 /// Create the dialog state and push a registry entry (no-op if the viewport
@@ -158,6 +167,18 @@ fn open_dialog(shared: Shared, registry: Arc<Mutex<Vec<DialogEntry>>>, kind: Dia
         DialogKind::Password(tx) => {
             DialogState::Password(password::PasswordApp::new(shared.clone(), tx))
         }
+        DialogKind::FilePicker {
+            dir,
+            title,
+            initial,
+            tx,
+        } => DialogState::FilePicker(file_picker::FilePickerApp::new(
+            shared.clone(),
+            dir,
+            title,
+            initial,
+            tx,
+        )),
         DialogKind::SetupWizard => {
             DialogState::SetupWizard(setup_wizard::SetupWizardApp::new(shared.clone()))
         }
@@ -168,6 +189,7 @@ fn open_dialog(shared: Shared, registry: Arc<Mutex<Vec<DialogEntry>>>, kind: Dia
         default_size,
         current_geo,
         state: Arc::new(Mutex::new(state)),
+        force_close: Arc::new(AtomicBool::new(false)),
     });
 }
 
@@ -380,7 +402,10 @@ impl HostApp {
                             .map(|vi| vi.close_requested())
                             .unwrap_or(false)
                     });
-                if entry.state.lock().unwrap().should_close() || x_closed {
+                if entry.state.lock().unwrap().should_close()
+                    || entry.force_close.load(Ordering::Relaxed)
+                    || x_closed
+                {
                     to_remove.push(i);
                 }
             }
@@ -408,13 +433,21 @@ impl HostApp {
             [f32; 2],
             Arc<Mutex<DialogState>>,
             Arc<Mutex<Vec<u32>>>,
+            Arc<AtomicBool>,
         )> = {
             let reg = self.registry.lock().unwrap();
             reg.iter()
-                .map(|e| (e.id, e.geo_key.clone(), e.default_size, e.state.clone(), e.current_geo.clone()))
+                .map(|e| (
+                    e.id,
+                    e.geo_key.clone(),
+                    e.default_size,
+                    e.state.clone(),
+                    e.current_geo.clone(),
+                    e.force_close.clone(),
+                ))
                 .collect()
         };
-        for (id, geo_key, default_size, state, geo_slot) in snapshot {
+        for (id, geo_key, default_size, state, geo_slot, force_close_slot) in snapshot {
             let saved = self.shared.with_config(|c| c.window_sizes.get(&geo_key).cloned());
             let mut initial = default_size;
             if let Some(g) = saved.as_ref() {
@@ -432,6 +465,23 @@ impl HostApp {
             }
             let vid = id;
             ctx.show_viewport_deferred(id, builder, move |ui, _class| {
+                // Latch the window-X close while the event is still visible:
+                // eframe pushes `ViewportEvent::Close` into the child's event
+                // list on `CloseRequested`, but the child's own pass clears it
+                // right after rendering — the root tick may read it only one
+                // pass later (race). Checking it here (inside this viewport's
+                // pass) makes the X close deterministic.
+                let x_closed = ui
+                    .input(|i| {
+                        i.raw
+                            .viewports
+                            .get(&vid)
+                            .map(|vi| vi.close_requested())
+                            .unwrap_or(false)
+                    });
+                if x_closed {
+                    let _ = force_close_slot.store(true, Ordering::Relaxed);
+                }
                 // Geometry tracking (mirrors the old GeoApp).
                 let size = ui.max_rect().size();
                 let w = size.x as u32;
@@ -528,9 +578,12 @@ impl eframe::App for HostApp {
     }
 
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
-        // Root window content — only runs while the root is VISIBLE (window
-        // mode); in tray mode the root is hidden and the integration runs no
-        // ui pass for it.
+        // Root window content — only in window mode. In tray mode the root is
+        // hidden (X11) or an invisible 1-px window (Wayland, where the client
+        // cannot hide a mapped toplevel): never render the control buttons.
+        if self.mode == HostMode::Tray {
+            return;
+        }
         let active = self.last_active.unwrap_or(false);
         egui::CentralPanel::default().show(ui, |ui| {
             ui.heading(paths::APP_NAME);

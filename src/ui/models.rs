@@ -124,13 +124,14 @@ impl ModelsApp {
             return;
         }
         let dest = self.models_dir.join(name);
+        let keep_prev = self.shared.with_config(|c| c.keep_prev_versions);
         let spec = TransferSpec {
             url: url.to_string(),
             dest,
             expected_oid: oid.to_string(),
             expected_size: size.unwrap_or(0),
             resume: true,
-            keep_prev: 0,
+            keep_prev,
         };
         let state = Arc::new(Mutex::new(TransferState::default()));
         let cancel = Arc::new(AtomicBool::new(false));

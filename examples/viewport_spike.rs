@@ -71,6 +71,26 @@ fn dialog_builder(name: &str, size: [f32; 2]) -> ViewportBuilder {
         .with_inner_size(size)
 }
 
+/// Observation helpers for the close-path diagnosis: which viewports the
+/// integration still reports (raw input) and how many smithay-clipboard
+/// threads exist (one per live window — drops when a window is destroyed).
+fn observe_windows(ctx: &egui::Context) -> (Vec<String>, usize) {
+    let keys: Vec<String> = ctx
+        .input(|i| i.raw.viewports.keys().map(|k| format!("{k:?}")).collect());
+    let smithay = std::fs::read_dir("/proc/self/task")
+        .map(|rd| {
+            rd.filter_map(|e| e.ok())
+                .filter(|e| {
+                    std::fs::read_to_string(e.path().join("comm"))
+                        .map(|c| c.starts_with("smithay"))
+                        .unwrap_or(false)
+                })
+                .count()
+        })
+        .unwrap_or(0);
+    (keys, smithay)
+}
+
 impl eframe::App for Host {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.ticks += 1;
@@ -78,8 +98,8 @@ impl eframe::App for Host {
 
         // Timed sequence (steps flip the open-flags; registration happens
         // every pass below).
-        while self.step < 10 {
-            let at = [0.3, 0.8, 2.0, 2.5, 4.0, 5.0, 6.5, 7.0, 8.0, 9.0][self.step];
+        while self.step < 11 {
+            let at = [0.3, 0.8, 2.0, 2.5, 4.0, 4.6, 5.0, 6.5, 7.0, 8.0, 9.0][self.step];
             if t < at {
                 break;
             }
@@ -102,32 +122,38 @@ impl eframe::App for Host {
                 4 => {
                     println!("[{t:.1}s] step4: OPEN about viewport (concurrent)");
                     self.st.lock().unwrap().open_about = true;
+                    let (keys, sm) = observe_windows(ctx);
+                    println!("[{t:.1}s] step4b: after opens: raw viewports={keys:?} smithay={sm}");
                 }
                 5 => {
                     println!("[{t:.1}s] step5: CLOSE settings (drop registration)");
                     self.st.lock().unwrap().open_settings = false;
                 }
                 6 => {
-                    println!("[{t:.1}s] step6: REOPEN settings");
-                    self.st.lock().unwrap().open_settings = true;
+                    let (keys, sm) = observe_windows(ctx);
+                    println!("[{t:.1}s] step6: AFTER CLOSE settings: raw viewports={keys:?} smithay={sm}");
                 }
                 7 => {
+                    println!("[{t:.1}s] step7: REOPEN settings");
+                    self.st.lock().unwrap().open_settings = true;
+                }
+                8 => {
                     let g = self.st.lock().unwrap().geo.get("settings").cloned();
                     let cr = self.st.lock().unwrap().close_requested.clone();
                     println!(
-                        "[{t:.1}s] step7: settings geo (reopened) = {g:?}; close_requested = {cr:?}"
+                        "[{t:.1}s] step8: settings geo (reopened) = {g:?}; close_requested = {cr:?}"
                     );
                 }
-                8 => {
-                    println!("[{t:.1}s] step8: CLOSE about");
+                9 => {
+                    println!("[{t:.1}s] step9: CLOSE about");
                     self.st.lock().unwrap().open_about = false;
                 }
-                9 => {
+                10 => {
                     let g = self.st.lock().unwrap().geo.clone();
-                    println!("[{t:.1}s] step9: final geometries = {g:?}; ticks={}", self.ticks);
+                    println!("[{t:.1}s] step10: final geometries = {g:?}; ticks={}", self.ticks);
                 }
                 _ => {
-                    println!("[{t:.1}s] step10: EXIT OK");
+                    println!("[{t:.1}s] step11: EXIT OK");
                     std::process::exit(0);
                 }
             }

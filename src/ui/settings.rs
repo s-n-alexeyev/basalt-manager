@@ -1,12 +1,22 @@
-//! Settings dialog: edit the core configuration fields and persist them.
-//! Mirrors the main rows of the Python `SettingsDialog`.
+//! Settings dialog — parity with the Python original's `SettingsDialog`:
+//! one flat form (QFormLayout) with the original's rows in the original
+//! order, its labels/tooltips and Save/Cancel + "Engine setup wizard…"
+//! buttons; fixed 520-px column like the original.
 
 use egui::Ui;
 
 use crate::config::{Config, LAUNCH_MODE_COMMAND, LAUNCH_MODE_DAEMON};
 use crate::i18n;
 use crate::paths;
-use crate::ui::Shared;
+use crate::ui::{DialogKind, Shared};
+
+/// Which field a pending file-picker result should fill.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PickerTarget {
+    ModelsDir,
+    Config,
+    Locales,
+}
 
 pub struct SettingsApp {
     shared: Shared,
@@ -15,8 +25,9 @@ pub struct SettingsApp {
     /// Aliases of the models in the engine config (for the startup-model combo).
     model_aliases: Vec<String>,
     status: String,
-    /// Set by the Cancel button; the host closes the viewport (the legacy
-    /// `eframe::App` wrapper translates it into a close command).
+    /// Pending file-picker result channel + what it fills.
+    picker: Option<(PickerTarget, std::sync::mpsc::Receiver<String>)>,
+    /// Set by the Cancel button; the host closes the viewport.
     pub should_close: bool,
 }
 
@@ -32,6 +43,7 @@ impl SettingsApp {
             lang_choices,
             model_aliases,
             status: String::new(),
+            picker: None,
             should_close: false,
         }
     }
@@ -47,209 +59,421 @@ impl SettingsApp {
         i18n::set_language(&lang, Some(&self.draft));
         self.status = i18n::tr("Saved");
     }
+
+    /// Drain a picker result (if the picker sent one).
+    fn drain_picker(&mut self) {
+        if let Some((target, rx)) = self.picker.take() {
+            if let Ok(path) = rx.try_recv() {
+                match target {
+                    PickerTarget::ModelsDir => self.draft.models_dir = path,
+                    PickerTarget::Config => self.draft.basalt_config = path,
+                    PickerTarget::Locales => self.draft.locales_dir = path,
+                }
+            } else {
+                self.picker = Some((target, rx));
+            }
+        }
+    }
 }
 
 impl SettingsApp {
-    /// Render the dialog into `ui` (host viewport or legacy window).
+    /// Render the dialog into `ui` (host viewport).
     pub fn render(&mut self, ui: &mut Ui) {
+        self.drain_picker();
         let mut close = false;
         egui::CentralPanel::default().show(ui, |ui| {
             egui::ScrollArea::vertical().show(ui, |ui| {
                 let model_aliases = self.model_aliases.clone();
                 let d = &mut self.draft;
 
-                ui.heading(i18n::tr("Settings"));
-                ui.add_space(6.0);
-
-                // --- engine / service ---
-                ui.group(|ui| {
-                    ui.label(egui::RichText::new(i18n::tr("Engine")).strong());
-                    ui.horizontal(|ui| {
-                        ui.label(i18n::tr(service_name_label()));
+                egui::Grid::new("settings_form")
+                    .num_columns(2)
+                    .spacing([10.0, 6.0])
+                    .show(ui, |ui| {
+                        // 1. service name
+                        row_label(ui, service_name_label(), None);
                         ui.text_edit_singleline(&mut d.service);
-                    });
-                    ui.horizontal(|ui| {
-                        ui.label(i18n::tr("Launch mode:"));
-                        egui::ComboBox::from_id_salt("launch_mode")
-                            .selected_text(if d.launch_mode == LAUNCH_MODE_DAEMON {
-                                i18n::tr(daemon_label())
-                            } else {
-                                i18n::tr("local command")
-                            })
-                            .show_ui(ui, |ui| {
-                                ui.selectable_value(&mut d.launch_mode, LAUNCH_MODE_DAEMON.to_string(), i18n::tr(daemon_label()));
-                                ui.selectable_value(&mut d.launch_mode, LAUNCH_MODE_COMMAND.to_string(), i18n::tr("local command"));
-                            });
-                    });
-                    ui.horizontal(|ui| {
-                        ui.label(i18n::tr("Launch command:"));
-                        ui.add(egui::TextEdit::singleline(&mut d.launch_command).desired_width(f32::INFINITY));
-                    });
-                    ui.checkbox(&mut d.autostart_on_launch, i18n::tr("Load the engine on app start:"));
-                    ui.horizontal(|ui| {
-                        ui.label(i18n::tr("Model at startup:"));
-                        let cur = d.autostart_model.trim().to_string();
-                        let selected = if cur.is_empty() {
-                            i18n::tr("First in config")
-                        } else if cur == "none" {
-                            i18n::tr("Don't load")
-                        } else {
-                            cur
-                        };
-                        egui::ComboBox::from_id_salt("autostart_model")
-                            .selected_text(selected)
-                            .show_ui(ui, |ui| {
-                                ui.selectable_value(&mut d.autostart_model, String::new(), i18n::tr("First in config"));
-                                ui.selectable_value(&mut d.autostart_model, "none".to_string(), i18n::tr("Don't load"));
-                                for alias in model_aliases.iter() {
-                                    ui.selectable_value(&mut d.autostart_model, alias.clone(), alias.clone());
-                                }
-                            });
-                    });
-                    ui.horizontal(|ui| {
-                        ui.label(i18n::tr("Models directory:"));
-                        ui.add(egui::TextEdit::singleline(&mut d.models_dir).desired_width(f32::INFINITY));
-                    });
-                    ui.horizontal(|ui| {
-                        ui.label(i18n::tr("Engine config file:"));
-                        ui.add(egui::TextEdit::singleline(&mut d.basalt_config).desired_width(f32::INFINITY));
-                    });
-                });
-                ui.add_space(6.0);
+                        ui.end_row();
 
-                // --- sudo ---
-                ui.group(|ui| {
-                    ui.label(egui::RichText::new(i18n::tr("sudo")).strong());
-                    let stored = self.shared.with_config(|c| c.sudo_password_stored());
-                    ui.label(if stored {
-                        i18n::tr("A sudo password is stored.")
-                    } else {
-                        i18n::tr("No sudo password stored.")
-                    });
-                    ui.horizontal(|ui| {
-                        if ui.button(i18n::tr("Set…")).clicked() {
-                            let (tx, rx) = std::sync::mpsc::channel();
-                            self.shared.open_dialog(crate::ui::DialogKind::Password(tx));
-                            // Best-effort: drain the result without blocking the UI.
-                            if let Ok(ok) = rx.try_recv() {
-                                self.status = if ok {
-                                    i18n::tr("sudo password set")
+                        // 2. sudo password
+                        row_label(ui, i18n::tr("sudo password:"), None);
+                        ui.horizontal(|ui| {
+                            let stored = self.shared.with_config(|c| c.sudo_password_stored());
+                            ui.label(if stored {
+                                i18n::tr("A sudo password is stored.")
+                            } else {
+                                i18n::tr("No sudo password stored.")
+                            });
+                            if ui.button(i18n::tr("Set…")).clicked() {
+                                let (tx, rx) = std::sync::mpsc::channel();
+                                self.shared
+                                    .open_dialog(DialogKind::Password(tx));
+                                // Best-effort: drain the result without blocking the UI.
+                                if let Ok(ok) = rx.try_recv() {
+                                    self.status = if ok {
+                                        i18n::tr("sudo password set")
+                                    } else {
+                                        i18n::tr("sudo password not set")
+                                    };
+                                }
+                            }
+                            if ui.button(i18n::tr("Forget")).clicked() {
+                                let mut cfg = self.shared.cfg.lock().unwrap();
+                                cfg.sudo_pass_hash = String::new();
+                                cfg.sudo_pass_salt = String::new();
+                                drop(cfg);
+                                self.shared.sudo.set_password("");
+                                self.shared.save_config();
+                                self.status = i18n::tr("sudo password forgotten");
+                            }
+                        });
+                        ui.end_row();
+
+                        // 3. launch mode
+                        row_label(ui, i18n::tr("Launch mode:"), None);
+                        combo(
+                            ui,
+                            "launch_mode",
+                            if d.launch_mode == LAUNCH_MODE_DAEMON {
+                                daemon_label()
+                            } else {
+                                "local command"
+                            },
+                            |ui| {
+                                ui.selectable_value(
+                                    &mut d.launch_mode,
+                                    LAUNCH_MODE_DAEMON.to_string(),
+                                    i18n::tr(daemon_label()),
+                                );
+                                ui.selectable_value(
+                                    &mut d.launch_mode,
+                                    LAUNCH_MODE_COMMAND.to_string(),
+                                    i18n::tr("local command"),
+                                );
+                            },
+                        );
+                        ui.end_row();
+
+                        // 4. launch command (enabled in command mode only)
+                        row_label(ui, i18n::tr("Launch command:"), None);
+                        ui.add_enabled_ui(d.launch_mode == LAUNCH_MODE_COMMAND, |ui| {
+                            ui.add(
+                                egui::TextEdit::singleline(&mut d.launch_command)
+                                    .desired_width(f32::INFINITY),
+                            );
+                        });
+                        ui.end_row();
+
+                        // 5. load engine on start
+                        row_label(ui, i18n::tr("Load the engine on app start:"), None);
+                        ui.checkbox(&mut d.autostart_on_launch, "");
+                        ui.end_row();
+
+                        // 6. model at startup
+                        row_label(ui, i18n::tr("Model at startup:"), None);
+                        combo(
+                            ui,
+                            "autostart_model",
+                            {
+                                let cur = d.autostart_model.trim();
+                                if cur.is_empty() {
+                                    i18n::tr("First in config")
+                                } else if cur == "none" {
+                                    i18n::tr("Don't load")
                                 } else {
-                                    i18n::tr("sudo password not set")
-                                };
+                                    cur.to_string()
+                                }
+                            },
+                            |ui| {
+                                ui.selectable_value(
+                                    &mut d.autostart_model,
+                                    String::new(),
+                                    i18n::tr("First in config"),
+                                );
+                                ui.selectable_value(
+                                    &mut d.autostart_model,
+                                    "none".to_string(),
+                                    i18n::tr("Don't load"),
+                                );
+                                for alias in model_aliases.iter() {
+                                    ui.selectable_value(
+                                        &mut d.autostart_model,
+                                        alias.clone(),
+                                        alias.clone(),
+                                    );
+                                }
+                            },
+                        );
+                        ui.end_row();
+
+                        // 7. models directory (+ browse)
+                        row_label(ui, i18n::tr("Models directory:"), None);
+                        let initial = d.models_dir.clone();
+                        path_row(
+                            ui,
+                            &mut d.models_dir,
+                            &self.shared,
+                            PickerTarget::ModelsDir,
+                            true,
+                            i18n::tr("Models directory:").as_str(),
+                            initial,
+                            &mut self.picker,
+                        );
+                        ui.end_row();
+
+                        // 8. engine config file (+ browse)
+                        row_label(ui, i18n::tr("Engine config file:"), None);
+                        let initial = d.basalt_config.clone();
+                        path_row(
+                            ui,
+                            &mut d.basalt_config,
+                            &self.shared,
+                            PickerTarget::Config,
+                            false,
+                            i18n::tr("Engine config file:").as_str(),
+                            initial,
+                            &mut self.picker,
+                        );
+                        ui.end_row();
+
+                        // 9. poll interval
+                        row_label(
+                            ui,
+                            i18n::tr("Status poll interval (ms):"),
+                            None,
+                        );
+                        {
+                            let mut poll = d.poll_ms as i64;
+                            if ui
+                                .add(egui::DragValue::new(&mut poll).range(500..=60000).speed(100))
+                                .changed()
+                            {
+                                d.poll_ms = poll.max(500) as u64;
                             }
                         }
-                        if ui.button(i18n::tr("Forget")).clicked() {
-                            let mut cfg = self.shared.cfg.lock().unwrap();
-                            cfg.sudo_pass_hash = String::new();
-                            cfg.sudo_pass_salt = String::new();
-                            drop(cfg);
-                            self.shared.sudo.set_password("");
-                            self.shared.save_config();
-                            self.status = i18n::tr("sudo password forgotten");
-                        }
-                    });
-                });
-                ui.add_space(6.0);
+                        ui.end_row();
 
-                // --- behaviour ---
-                ui.group(|ui| {
-                    ui.label(egui::RichText::new(i18n::tr("Behaviour")).strong());
-                    ui.horizontal(|ui| {
-                        ui.label(i18n::tr("Status poll interval (ms):"));
-                        let mut poll = d.poll_ms as i64;
-                        if ui.add(egui::DragValue::new(&mut poll).range(500..=60000).speed(100)).changed() {
-                            d.poll_ms = poll.max(500) as u64;
-                        }
-                    });
-                    ui.horizontal(|ui| {
-                        ui.label(i18n::tr("Initial log lines:"));
-                        let mut lines = d.log_lines;
-                        if ui.add(egui::DragValue::new(&mut lines).range(10..=10000).speed(10)).changed() {
-                            d.log_lines = lines;
-                        }
-                    });
-                    ui.horizontal(|ui| {
-                        ui.label(i18n::tr("Language:"));
-                        egui::ComboBox::from_id_salt("lang")
-                            .selected_text(
-                                self.lang_choices
-                                    .iter()
-                                    .find(|(c, _)| *c == d.lang)
-                                    .map(|(_, n)| n.clone())
-                                    .unwrap_or_else(|| d.lang.clone()),
-                            )
-                            .show_ui(ui, |ui| {
-                                ui.selectable_value(&mut d.lang, "auto".to_string(), i18n::tr("Auto (system)"));
+                        // 10. initial log lines
+                        row_label(ui, i18n::tr("Initial log lines:"), None);
+                        spin(ui, &mut d.log_lines, 10, 10000, 10);
+                        ui.end_row();
+
+                        // 11-13. ports
+                        row_label(ui, i18n::tr("Seeding port:"), None);
+                        spin_u16(ui, &mut d.seeding_port, 1024);
+                        ui.end_row();
+                        row_label(ui, i18n::tr("Web seed port:"), None);
+                        spin_u16(ui, &mut d.webseed_port, 1024);
+                        ui.end_row();
+                        row_label(
+                            ui,
+                            i18n::tr("Advertised external port:"),
+                            None,
+                        );
+                        spin_u16(ui, &mut d.external_port, 0);
+                        ui.end_row();
+
+                        // 14. DHT
+                        row_label(ui, i18n::tr("Use DHT:"), None);
+                        ui.checkbox(&mut d.dht_enabled, "");
+                        ui.end_row();
+
+                        // 15. tray icon style
+                        row_label(ui, i18n::tr("Tray icon style:"), None);
+                        combo(
+                            ui,
+                            "icon_theme",
+                            i18n::tr(match d.icon_theme.as_str() {
+                                "dark" => "Dark theme",
+                                "light" => "Light theme",
+                                _ => "Color",
+                            }),
+                            |ui| {
+                                ui.selectable_value(
+                                    &mut d.icon_theme,
+                                    "color".to_string(),
+                                    i18n::tr("Color"),
+                                );
+                                ui.selectable_value(
+                                    &mut d.icon_theme,
+                                    "dark".to_string(),
+                                    i18n::tr("Dark theme"),
+                                );
+                                ui.selectable_value(
+                                    &mut d.icon_theme,
+                                    "light".to_string(),
+                                    i18n::tr("Light theme"),
+                                );
+                            },
+                        );
+                        ui.end_row();
+
+                        // 16-17. icon animation / menu icons
+                        row_label(ui, i18n::tr("Icon animation:"), None);
+                        ui.checkbox(&mut d.icon_animation, "");
+                        ui.end_row();
+                        row_label(ui, i18n::tr("Show menu item icons:"), None);
+                        ui.checkbox(&mut d.show_menu_icons, "");
+                        ui.end_row();
+
+                        // 18-19. tray click behaviour
+                        row_label(ui, i18n::tr("Left mouse button click:"), None);
+                        click_combo(ui, "click_left", &mut d.click_left);
+                        ui.end_row();
+                        row_label(ui, i18n::tr("Middle mouse button click:"), None);
+                        click_combo(ui, "click_middle", &mut d.click_middle);
+                        ui.end_row();
+
+                        // 20. basalt update interval
+                        row_label(
+                            ui,
+                            i18n::tr("Basalt update:"),
+                            Some(i18n::tr(
+                                "How often the app checks for a newer engine version (Never disables all checks).",
+                            )),
+                        );
+                        combo(
+                            ui,
+                            "update_interval",
+                            i18n::tr(update_interval_label(d.update_check_interval_h)),
+                            |ui| {
+                                for hours in [0i64, 6, 12, 24, 72, 168] {
+                                    ui.selectable_value(
+                                        &mut d.update_check_interval_h,
+                                        hours,
+                                        i18n::tr(update_interval_label(hours)),
+                                    );
+                                }
+                            },
+                        );
+                        ui.end_row();
+
+                        // 21. keep old versions
+                        row_label(
+                            ui,
+                            i18n::tr("Keep old versions:"),
+                            Some(i18n::tr(
+                                "How many copies of the previous model version to keep after an update (0 = keep none, saves disk space)",
+                            )),
+                        );
+                        combo(
+                            ui,
+                            "keep_prev",
+                            i18n::tr(keep_prev_label(d.keep_prev_versions)),
+                            |ui| {
+                                ui.selectable_value(
+                                    &mut d.keep_prev_versions,
+                                    0,
+                                    i18n::tr("None (no backups)"),
+                                );
+                                ui.selectable_value(
+                                    &mut d.keep_prev_versions,
+                                    1,
+                                    i18n::tr("Last version (1)"),
+                                );
+                                ui.selectable_value(
+                                    &mut d.keep_prev_versions,
+                                    2,
+                                    i18n::tr("Last 2 versions"),
+                                );
+                            },
+                        );
+                        ui.end_row();
+
+                        // 22. interface language (applied immediately)
+                        row_label(ui, i18n::tr("Interface language:"), None);
+                        let lang_before = d.lang.clone();
+                        combo(
+                            ui,
+                            "lang",
+                            self.lang_choices
+                                .iter()
+                                .find(|(c, _)| *c == d.lang)
+                                .map(|(_, n)| n.clone())
+                                .unwrap_or_else(|| {
+                                    if d.lang == "auto" {
+                                        i18n::tr("Auto-detect")
+                                    } else {
+                                        d.lang.clone()
+                                    }
+                                }),
+                            |ui| {
+                                ui.selectable_value(
+                                    &mut d.lang,
+                                    "auto".to_string(),
+                                    i18n::tr("Auto-detect"),
+                                );
                                 for (code, name) in &self.lang_choices {
                                     if code == "en" {
                                         continue;
                                     }
                                     ui.selectable_value(&mut d.lang, code.clone(), name.clone());
                                 }
-                            });
-                    });
-                });
-                ui.add_space(6.0);
-
-                // --- icons ---
-                ui.group(|ui| {
-                    ui.label(egui::RichText::new(i18n::tr("Icons")).strong());
-                    ui.horizontal(|ui| {
-                        ui.label(i18n::tr("Tray icon style:"));
-                        egui::ComboBox::from_id_salt("icon_theme")
-                            .selected_text(&d.icon_theme)
-                            .show_ui(ui, |ui| {
-                                for theme in ["color", "light", "dark"] {
-                                    ui.selectable_value(&mut d.icon_theme, theme.to_string(), theme);
-                                }
-                            });
-                    });
-                    ui.checkbox(&mut d.icon_animation, i18n::tr("Icon animation:"));
-                    ui.checkbox(&mut d.show_menu_icons, i18n::tr("Show menu item icons:"));
-                });
-                ui.add_space(6.0);
-
-                // --- seeding ---
-                ui.group(|ui| {
-                    ui.label(egui::RichText::new(i18n::tr("Seeding")).strong());
-                    ui.horizontal(|ui| {
-                        ui.label(i18n::tr("Seeding port:"));
-                        let mut p = d.seeding_port as i64;
-                        if ui.add(egui::DragValue::new(&mut p).range(1024..=65535)).changed() {
-                            d.seeding_port = p.clamp(1024, 65535) as u16;
+                            },
+                        );
+                        if d.lang != lang_before {
+                            // The original retranslates immediately on change.
+                            i18n::set_language(&d.lang.clone(), None);
                         }
+                        ui.end_row();
+
+                        // 23. translations folder (+ browse)
+                        row_label(
+                            ui,
+                            i18n::tr("Translations folder:"),
+                            Some(i18n::tr(
+                                "If set, <lang>.json files from this folder override built-in translations key by key (edit a language without rebuilding); invalid files are ignored. Env BASALT_LOCALES takes priority.",
+                            )),
+                        );
+                        let initial = d.locales_dir.clone();
+                        path_row_hint(
+                            ui,
+                            &mut d.locales_dir,
+                            i18n::tr("built-in catalog").as_str(),
+                            &self.shared,
+                            PickerTarget::Locales,
+                            true,
+                            i18n::tr("Translations folder:").as_str(),
+                            initial,
+                            &mut self.picker,
+                        );
+                        ui.end_row();
                     });
-                    ui.horizontal(|ui| {
-                        ui.label(i18n::tr("Web seed port:"));
-                        let mut p = d.webseed_port as i64;
-                        if ui.add(egui::DragValue::new(&mut p).range(1024..=65535)).changed() {
-                            d.webseed_port = p.clamp(1024, 65535) as u16;
-                        }
-                    });
-                    ui.checkbox(&mut d.dht_enabled, i18n::tr("Use DHT:"));
-                });
+
                 ui.add_space(8.0);
-
-                if !self.status.is_empty() {
-                    ui.colored_label(egui::Color32::GREEN, &self.status);
+                // Original: wizard left, Save/Cancel right in one row; the
+                // nested right-to-left block overflows at 520 px, so the row
+                // is split (wizard above, buttons right-aligned below).
+                if ui
+                    .button(i18n::tr("Engine setup wizard…"))
+                    .on_hover_text(i18n::tr(
+                        "Re-run the setup wizard: engine directory, launch mode, config file, models directory and global engine parameters.",
+                    ))
+                    .clicked()
+                {
+                    self.shared.open_dialog(DialogKind::SetupWizard);
                 }
-                ui.horizontal(|ui| {
-                    if ui.button(i18n::tr("Save")).clicked() {
-                        self.save();
-                    }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::TOP), |ui| {
                     if ui.button(i18n::tr("Cancel")).clicked() {
                         close = true;
                     }
+                    if ui.button(i18n::tr("Save")).clicked() {
+                        self.save();
+                    }
                 });
-                ui.label(egui::RichText::new(format!(
-                    "{} v{} — {}",
-                    paths::APP_NAME,
-                    paths::APP_VERSION,
-                    paths::LICENSE_NAME
-                ))
-                .small()
-                .weak());
+                if !self.status.is_empty() {
+                    ui.colored_label(egui::Color32::GREEN, &self.status);
+                }
+                ui.label(
+                    egui::RichText::new(format!(
+                        "{} v{} — {}",
+                        paths::APP_NAME,
+                        paths::APP_VERSION,
+                        paths::LICENSE_NAME
+                    ))
+                    .small()
+                    .weak(),
+                );
             });
         });
         if close {
@@ -258,6 +482,146 @@ impl SettingsApp {
     }
 }
 
+/// A grid label cell (with optional tooltip).
+fn row_label(ui: &mut Ui, text: impl AsRef<str>, tip: Option<String>) {
+    let l = ui.label(text.as_ref());
+    if let Some(t) = tip {
+        l.on_hover_text(t);
+    }
+}
+
+/// A generic combo cell.
+fn combo(
+    ui: &mut Ui,
+    id: &str,
+    selected: impl AsRef<str>,
+    body: impl FnOnce(&mut Ui),
+) {
+    egui::ComboBox::from_id_salt(id)
+        .selected_text(selected.as_ref())
+        .show_ui(ui, body);
+}
+
+/// An integer drag-value cell.
+fn spin(ui: &mut Ui, value: &mut i64, lo: i64, hi: i64, speed: i64) {
+    let mut v = *value;
+    if ui
+        .add(egui::DragValue::new(&mut v).range(lo..=hi).speed(speed as f64))
+        .changed()
+    {
+        *value = v;
+    }
+}
+
+/// A port drag-value cell (u16).
+fn spin_u16(ui: &mut Ui, value: &mut u16, lo: u16) {
+    let mut v = *value as i64;
+    if ui
+        .add(egui::DragValue::new(&mut v).range(lo as i64..=65535).speed(1))
+        .changed()
+    {
+        *value = v.clamp(lo as i64, 65535) as u16;
+    }
+}
+
+/// A text-edit + "…" browse button cell.
+#[allow(clippy::too_many_arguments)]
+fn path_row(
+    ui: &mut Ui,
+    value: &mut String,
+    shared: &Shared,
+    target: PickerTarget,
+    dir: bool,
+    title: &str,
+    initial: String,
+    slot: &mut Option<(PickerTarget, std::sync::mpsc::Receiver<String>)>,
+) {
+    ui.horizontal(|ui| {
+        ui.add(egui::TextEdit::singleline(value).desired_width(f32::INFINITY));
+        if ui.button("…").clicked() {
+            let (tx, rx) = std::sync::mpsc::channel();
+            *slot = Some((target, rx));
+            shared.open_dialog(DialogKind::FilePicker {
+                dir,
+                title: title.to_string(),
+                initial,
+                tx,
+            });
+        }
+    });
+}
+
+/// Like [`path_row`] but with a placeholder hint.
+#[allow(clippy::too_many_arguments)]
+fn path_row_hint(
+    ui: &mut Ui,
+    value: &mut String,
+    hint: &str,
+    shared: &Shared,
+    target: PickerTarget,
+    dir: bool,
+    title: &str,
+    initial: String,
+    slot: &mut Option<(PickerTarget, std::sync::mpsc::Receiver<String>)>,
+) {
+    ui.horizontal(|ui| {
+        ui.add(
+            egui::TextEdit::singleline(value)
+                .hint_text(hint)
+                .desired_width(f32::INFINITY),
+        );
+        if ui.button("…").clicked() {
+            let (tx, rx) = std::sync::mpsc::channel();
+            *slot = Some((target, rx));
+            shared.open_dialog(DialogKind::FilePicker {
+                dir,
+                title: title.to_string(),
+                initial,
+                tx,
+            });
+        }
+    });
+}
+
+/// The tray click-behaviour combo (original's `_fill_click_combo`).
+fn click_combo(ui: &mut Ui, id: &str, value: &mut String) {
+    let items = [
+        ("monitor", i18n::tr("Monitoring")),
+        ("log", i18n::tr("View Logs")),
+        ("toggle", i18n::tr("Start / stop service")),
+        ("models", i18n::tr("Models Manager")),
+        ("settings", i18n::tr("Settings")),
+    ];
+    let selected = items
+        .iter()
+        .find(|(v, _)| v == value)
+        .map(|(_, l)| l.clone())
+        .unwrap_or_else(|| value.clone());
+    combo(ui, id, selected, |ui| {
+        for (v, l) in items {
+            ui.selectable_value(value, v.to_string(), l);
+        }
+    });
+}
+
+fn update_interval_label(hours: i64) -> &'static str {
+    match hours {
+        0 => "Never",
+        6 => "Every 6 hours",
+        12 => "Every 12 hours",
+        24 => "Every day",
+        72 => "Every 3 days",
+        _ => "Every week",
+    }
+}
+
+fn keep_prev_label(n: i64) -> &'static str {
+    match n {
+        1 => "Last version (1)",
+        2 => "Last 2 versions",
+        _ => "None (no backups)",
+    }
+}
 
 /// Label for the service-name field: a systemd unit on Unix, a Windows
 /// service on Windows.

@@ -7,6 +7,7 @@ pub mod about;
 pub mod bench;
 pub mod engine_config;
 pub mod engine_version;
+pub mod file_picker;
 pub mod host;
 pub mod logs;
 pub mod model_params;
@@ -283,6 +284,14 @@ pub enum DialogKind {
     ModelParams(PathBuf),
     /// Sudo password prompt; the result (ok/cancel) goes through the channel.
     Password(std::sync::mpsc::Sender<bool>),
+    /// File/folder picker (the original's QFileDialog rows): `dir` selects a
+    /// folder, otherwise a file; the chosen path goes through the channel.
+    FilePicker {
+        dir: bool,
+        title: String,
+        initial: String,
+        tx: std::sync::mpsc::Sender<String>,
+    },
     SetupWizard,
 }
 
@@ -301,6 +310,7 @@ impl DialogKind {
             DialogKind::Bench(..) => "Benchmark",
             DialogKind::ModelParams(_) => "Launch parameters",
             DialogKind::Password(_) => "Authentication",
+            DialogKind::FilePicker { .. } => "File Picker",
             DialogKind::SetupWizard => "Basalt Manager Setup",
         }
     }
@@ -309,7 +319,7 @@ impl DialogKind {
     pub fn default_size(&self) -> [f32; 2] {
         match self {
             DialogKind::About => [420.0, 360.0],
-            DialogKind::Settings => [560.0, 620.0],
+            DialogKind::Settings => [520.0, 640.0],
             DialogKind::Logs => [760.0, 460.0],
             DialogKind::Models => [940.0, 580.0],
             DialogKind::EngineVersion => [560.0, 460.0],
@@ -319,6 +329,7 @@ impl DialogKind {
             DialogKind::Bench(..) => [720.0, 620.0],
             DialogKind::ModelParams(_) => [480.0, 580.0],
             DialogKind::Password(_) => [420.0, 190.0],
+            DialogKind::FilePicker { .. } => [560.0, 480.0],
             DialogKind::SetupWizard => [620.0, 640.0],
         }
     }
@@ -335,6 +346,9 @@ impl DialogKind {
             }
             DialogKind::TorrentSearch(prefill) => {
                 format!("Torrent Search|{}", prefill.as_deref().unwrap_or(""))
+            }
+            DialogKind::FilePicker { dir, initial, .. } => {
+                format!("File Picker|{dir}|{initial}")
             }
             other => other.geo_key().to_string(),
         };

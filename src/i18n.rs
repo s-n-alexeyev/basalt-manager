@@ -358,41 +358,39 @@ fn apply_format(template: &str, args: &[(&str, &str)]) -> String {
         return unescape_braces(template);
     }
     let mut out = String::with_capacity(template.len());
-    let bytes = template.as_bytes();
-    let mut i = 0;
-    while i < bytes.len() {
-        let c = bytes[i] as char;
-        if c == '{' {
-            if i + 1 < bytes.len() && bytes[i + 1] == b'{' {
+    let mut rest = template;
+    while let Some(pos) = rest.find(['{', '}']) {
+        let (head, after) = rest.split_at(pos);
+        out.push_str(head);
+        if after.starts_with('{') {
+            if after.starts_with("{{") {
                 out.push('{');
-                i += 2;
+                rest = &after[2..];
                 continue;
             }
-            if let Some(rel) = template[i..].find('}') {
-                let key = &template[i + 1..i + rel];
+            if let Some(rel) = after.find('}') {
+                let key = &after[1..rel];
                 // Allow a trailing format spec after ':' by stripping it.
                 let key_name = key.split(':').next().unwrap_or(key).trim();
                 if let Some((_, v)) = args.iter().find(|(k, _)| *k == key_name) {
                     out.push_str(v);
-                    i += rel + 1;
+                    rest = &after[rel + 1..];
                     continue;
                 }
             }
             out.push('{');
-            i += 1;
-        } else if c == '}' {
-            if i + 1 < bytes.len() && bytes[i + 1] == b'}' {
+            rest = &after[1..];
+        } else {
+            if after.starts_with("}}") {
                 out.push('}');
-                i += 2;
+                rest = &after[2..];
                 continue;
             }
             out.push('}');
-            i += 1;
-        } else {
-            out.push(c);
-            i += c.len_utf8();
+            rest = &after[1..];
         }
     }
+    out.push_str(rest);
     out
 }
 
@@ -492,6 +490,15 @@ mod tests {
         assert_eq!(apply_format("{a} and {b}", &[("a", "1"), ("b", "2")]), "1 and 2");
         // Unknown key left as-is.
         assert_eq!(apply_format("{missing}", &[("other", "x")]), "{missing}");
+        // Multibyte translations must survive substitution byte-safely.
+        assert_eq!(
+            apply_format("Версия {version} ниже {current}", &[("version", "1.2"), ("current", "1.0")]),
+            "Версия 1.2 ниже 1.0"
+        );
+        assert_eq!(
+            apply_format("Лицензия: {l}. Исходный код: {r}.", &[("l", "GPL"), ("r", "url")]),
+            "Лицензия: GPL. Исходный код: url."
+        );
     }
 
     #[test]
