@@ -95,9 +95,9 @@ pub fn inspect_basalt_header(path: &Path) -> BasaltHeader {
             continue;
         }
         let offset = read_u64(&raw_head, base + 64);
-        let size = read_u64(&raw_head, base + 80);
-        let sha = hex_bytes(&raw_head[base + 88..base + 120]);
-        let sec_part = if version >= 3 { raw_head[base + 120] } else { 0 };
+        let size = read_u64(&raw_head, base + 72);
+        let sha = hex_bytes(&raw_head[base + 80..base + 112]);
+        let sec_part = if version >= 3 { raw_head[base + 112] } else { 0 };
         info.sections.push(BasaltSection {
             name,
             offset,

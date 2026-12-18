@@ -7,7 +7,6 @@ use egui::Ui;
 
 use crate::config::{Config, LAUNCH_MODE_COMMAND, LAUNCH_MODE_DAEMON};
 use crate::i18n;
-use crate::paths;
 use crate::ui::{DialogKind, Shared};
 
 /// Which field a pending file-picker result should fill.
@@ -91,6 +90,7 @@ impl SettingsApp {
             // Fixed bottom bar (always visible, outside the scroll area):
             // wizard left, Save/Cancel right — like the original's button row.
             ui.add_space(6.0);
+            ui.horizontal(|ui| {
             if ui
                 .button(i18n::tr("Engine setup wizard…"))
                 .on_hover_text(i18n::tr(
@@ -108,19 +108,10 @@ impl SettingsApp {
                     self.save();
                 }
             });
+            });
             if !self.status.is_empty() {
                 ui.colored_label(egui::Color32::GREEN, &self.status);
             }
-            ui.label(
-                egui::RichText::new(format!(
-                    "{} v{} — {}",
-                    paths::APP_NAME,
-                    paths::APP_VERSION,
-                    paths::LICENSE_NAME
-                ))
-                .small()
-                .weak(),
-            );
         });
         egui::CentralPanel::default().show(ui, |ui| {
             egui::ScrollArea::vertical().show(ui, |ui| {
@@ -200,7 +191,7 @@ impl SettingsApp {
                         ui.add_enabled_ui(d.launch_mode == LAUNCH_MODE_COMMAND, |ui| {
                             ui.add(
                                 egui::TextEdit::singleline(&mut d.launch_command)
-                                    .desired_width(f32::INFINITY),
+                                    .desired_width(280.0),
                             );
                         });
                         ui.end_row();
@@ -546,7 +537,7 @@ fn path_row(
     slot: &mut Option<(PickerTarget, std::sync::mpsc::Receiver<String>)>,
 ) {
     ui.horizontal(|ui| {
-        ui.add(egui::TextEdit::singleline(value).desired_width(f32::INFINITY));
+        ui.add(egui::TextEdit::singleline(value).desired_width(280.0));
         if ui.button("…").clicked() {
             let (tx, rx) = std::sync::mpsc::channel();
             *slot = Some((target, rx));
@@ -577,7 +568,7 @@ fn path_row_hint(
         ui.add(
             egui::TextEdit::singleline(value)
                 .hint_text(hint)
-                .desired_width(f32::INFINITY),
+                .desired_width(220.0),
         );
         if ui.button("…").clicked() {
             let (tx, rx) = std::sync::mpsc::channel();

@@ -533,6 +533,7 @@ pub fn delete_bench_run(model_name: &str, run_dir: &str) {
 // kill the process group on cancel, capture stdout to the result file.
 // ---------------------------------------------------------------------------
 
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
@@ -575,15 +576,13 @@ pub async fn run_bench(
         return fail("empty command".to_string(), false);
     }
 
-    let out_file = match std::fs::File::create(&out_path) {
-        Ok(f) => f,
-        Err(e) => return fail(format!("result file: {e}"), false),
-    };
-
+    // Merged output (original: QProcess MergedChannels): both streams feed
+    // the live log and the parsed result text.
+    let merged = Arc::new(Mutex::new(String::new()));
     let mut cmd = tokio::process::Command::new(&argv[0]);
     cmd.args(&argv[1..])
         .current_dir(&run_dir)
-        .stdout(std::process::Stdio::from(out_file))
+        .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped());
     #[cfg(unix)]
     cmd.process_group(0);
@@ -593,10 +592,11 @@ pub async fn run_bench(
         Err(e) => return fail(e.to_string(), false),
     };
 
-    // Stream stderr → log channel.
-    let log_task = child.stderr.take().map(|stderr| {
+    let log_tx_err = log_tx.clone();
+    let stdout_task = child.stdout.take().map(|stream| {
+        let merged = merged.clone();
         tokio::spawn(async move {
-            let mut reader = BufReader::new(stderr);
+            let mut reader = BufReader::new(stream);
             let mut line = String::new();
             loop {
                 line.clear();
@@ -605,7 +605,35 @@ pub async fn run_bench(
                     Ok(_) => {
                         let l = line.trim_end().to_string();
                         if !l.is_empty() {
-                            let _ = log_tx.send(l);
+                            let _ = log_tx.send(l.clone());
+                            if let Ok(mut m) = merged.lock() {
+                                m.push_str(&l);
+                                m.push('\n');
+                            }
+                        }
+                    }
+                    Err(_) => break,
+                }
+            }
+        })
+    });
+    let stderr_task = child.stderr.take().map(|stream| {
+        let merged = merged.clone();
+        tokio::spawn(async move {
+            let mut reader = BufReader::new(stream);
+            let mut line = String::new();
+            loop {
+                line.clear();
+                match reader.read_line(&mut line).await {
+                    Ok(0) => break,
+                    Ok(_) => {
+                        let l = line.trim_end().to_string();
+                        if !l.is_empty() {
+                            let _ = log_tx_err.send(l.clone());
+                            if let Ok(mut m) = merged.lock() {
+                                m.push_str(&l);
+                                m.push('\n');
+                            }
                         }
                     }
                     Err(_) => break,
@@ -658,7 +686,10 @@ pub async fn run_bench(
         }
     }
 
-    if let Some(t) = log_task {
+    if let Some(t) = stdout_task {
+        let _ = t.await;
+    }
+    if let Some(t) = stderr_task {
         let _ = t.await;
     }
 
@@ -666,7 +697,8 @@ pub async fn run_bench(
         Some(s) => s.code().unwrap_or(-1) as i64,
         None => if cancelled { -9 } else { -1 },
     };
-    let text = std::fs::read_to_string(&out_path).unwrap_or_default();
+    let text = merged.lock().map(|m| m.clone()).unwrap_or_default();
+    let _ = std::fs::write(&out_path, &text);
     let ok = !cancelled && exited.map(|s| s.success()).unwrap_or(false);
     BenchRunResult {
         ok,
@@ -826,5 +858,30 @@ mod tests {
         assert!(argv.contains(&"--submitter".to_string()));
         assert!(argv.contains(&"alice".to_string()));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod merge_tests {
+    use super::*;
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn run_bench_merges_stdout_and_stderr() {
+        let dir = std::env::temp_dir().join(format!("bm-bench-merge-{}", std::process::id()));
+        let result = run_bench(
+            vec![
+                "sh".to_string(),
+                "-c".to_string(),
+                "echo out-line; echo err-line >&2".to_string(),
+            ],
+            dir.clone(),
+            Arc::new(AtomicBool::new(false)),
+            std::sync::mpsc::channel().0,
+        )
+        .await;
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(result.ok);
+        assert!(result.text.contains("out-line"), "{}", result.text);
+        assert!(result.text.contains("err-line"), "{}", result.text);
     }
 }

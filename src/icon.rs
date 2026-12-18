@@ -134,7 +134,8 @@ pub fn make_logo_icon_busy(size: u32, active: bool, spin_step: u32, theme: &str)
 
 // --- monochrome menu glyphs (parity with `make_mono_menu_icon`) -------------
 
-/// Tiny RGBA canvas for rasterising the menu glyphs.
+/// Tiny RGBA canvas with coverage-based (anti-aliased) drawing, mirroring the
+/// original's QPainter strokes (round caps/joins, thin pen).
 struct Glyph {
     size: u32,
     rgba: Vec<u8>,
@@ -147,105 +148,159 @@ impl Glyph {
         let color = if dark_bg { (0xF1, 0xF5, 0xF9) } else { (0x0F, 0x17, 0x2A) };
         Self { size, rgba: vec![0u8; (size * size * 4) as usize], color }
     }
-    fn s(&self) -> f64 {
-        self.size as f64
-    }
-    fn px(&mut self, x: f64, y: f64) {
-        let ix = x as i64;
-        let iy = y as i64;
+
+    /// Alpha-blend `cov` (0..1) of the glyph colour into pixel (ix, iy).
+    fn blend_pix(&mut self, ix: i64, iy: i64, cov: f64) {
+        if cov <= 0.0 {
+            return;
+        }
+        let cov = cov.min(1.0);
         if ix < 0 || iy < 0 || ix as u32 >= self.size || iy as u32 >= self.size {
             return;
         }
         let idx = ((iy as u32 * self.size + ix as u32) * 4) as usize;
-        self.rgba[idx] = self.color.0;
-        self.rgba[idx + 1] = self.color.1;
-        self.rgba[idx + 2] = self.color.2;
-        self.rgba[idx + 3] = 255;
+        let a = (cov * 255.0).round() as u32;
+        let da = self.rgba[idx + 3] as u32;
+        let na = a + da * (255 - a) / 255;
+        if na == 0 {
+            return;
+        }
+        let col = [self.color.0, self.color.1, self.color.2];
+        for c in 0..3 {
+            let dc = self.rgba[idx + c] as u32;
+            let mixed = (col[c] as u32 * a + dc * da * (255 - a) / 255) * 255 / na;
+            self.rgba[idx + c] = mixed.min(255) as u8;
+        }
+        self.rgba[idx + 3] = na.min(255) as u8;
     }
-    /// Stroke a segment with a round-capped width.
+
+    /// Distance from point to segment.
+    fn seg_dist(px: f64, py: f64, x1: f64, y1: f64, x2: f64, y2: f64) -> f64 {
+        let dx = x2 - x1;
+        let dy = y2 - y1;
+        let len2 = dx * dx + dy * dy;
+        let t = if len2 > 0.0 {
+            (((px - x1) * dx + (py - y1) * dy) / len2).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let qx = x1 + dx * t - px;
+        let qy = y1 + dy * t - py;
+        (qx * qx + qy * qy).sqrt()
+    }
+
+    /// Stroked segment with round caps/joins (pen width `w`).
     fn line(&mut self, x1: f64, y1: f64, x2: f64, y2: f64, w: f64) {
-        let hw = w / 2.0;
-        let steps = (((x2 - x1).powi(2) + (y2 - y1).powi(2)).sqrt() * 2.0).ceil() as i64;
-        let steps = steps.max(1);
-        for i in 0..=steps {
-            let t = i as f64 / steps as f64;
-            let px = x1 + (x2 - x1) * t;
-            let py = y1 + (y2 - y1) * t;
-            // Stamp a small disc (round cap/join approximation).
-            let r = hw.ceil() as i64;
-            for dy in -r..=r {
-                for dx in -r..=r {
-                    if (dx * dx + dy * dy) as f64 <= hw * hw + hw {
-                        self.px(px + dx as f64, py + dy as f64);
-                    }
-                }
+        let half = w / 2.0;
+        let y0 = (y1.min(y2) - half - 1.0).floor() as i64;
+        let y1i = (y1.max(y2) + half + 1.0).ceil() as i64;
+        let x0 = (x1.min(x2) - half - 1.0).floor() as i64;
+        let x1i = (x1.max(x2) + half + 1.0).ceil() as i64;
+        for iy in y0..=y1i {
+            for ix in x0..=x1i {
+                let d = Self::seg_dist(ix as f64 + 0.5, iy as f64 + 0.5, x1, y1, x2, y2);
+                self.blend_pix(ix, iy, (half + 0.5 - d).clamp(0.0, 1.0));
             }
         }
     }
+
     fn polyline(&mut self, pts: &[(f64, f64)], w: f64) {
         for i in 0..pts.len().saturating_sub(1) {
             self.line(pts[i].0, pts[i].1, pts[i + 1].0, pts[i + 1].1, w);
         }
     }
+
+    /// Stroked circle of radius `r` (pen width `w`).
     fn circle(&mut self, cx: f64, cy: f64, r: f64, w: f64) {
-        let steps = (r * 8.0).ceil() as i64;
-        let mut prev = (cx + r, cy);
-        for i in 1..=steps {
-            let a = std::f64::consts::TAU * i as f64 / steps as f64;
-            let p = (cx + r * a.cos(), cy + r * a.sin());
-            self.line(prev.0, prev.1, p.0, p.1, w);
-            prev = p;
-        }
-    }
-    fn fill_circle(&mut self, cx: f64, cy: f64, r: f64) {
-        let steps = (r * 8.0).ceil() as i64;
-        for i in 0..=steps {
-            for j in 0..=steps {
-                let a = std::f64::consts::TAU * i as f64 / steps as f64;
-                let rr = r * j as f64 / steps as f64;
-                self.px(cx + rr * a.cos(), cy + rr * a.sin());
+        let half = w / 2.0;
+        let y0 = (cy - r - half - 1.0).floor() as i64;
+        let y1 = (cy + r + half + 1.0).ceil() as i64;
+        let x0 = (cx - r - half - 1.0).floor() as i64;
+        let x1 = (cx + r + half + 1.0).ceil() as i64;
+        for iy in y0..=y1 {
+            for ix in x0..=x1 {
+                let px = ix as f64 + 0.5;
+                let py = iy as f64 + 0.5;
+                let d = (((px - cx).powi(2) + (py - cy).powi(2)).sqrt() - r).abs();
+                self.blend_pix(ix, iy, (half + 0.5 - d).clamp(0.0, 1.0));
             }
         }
     }
-    /// Rectangle outline (rounded corners approximated by a plain outline).
-    fn rect(&mut self, x: f64, y: f64, w: f64, h: f64, lw: f64) {
-        self.line(x, y, x + w, y, lw);
-        self.line(x + w, y, x + w, y + h, lw);
-        self.line(x + w, y + h, x, y + h, lw);
-        self.line(x, y + h, x, y, lw);
+
+    fn round_rect(&mut self, x: f64, y: f64, w: f64, h: f64, r: f64, lw: f64) {
+        let half = lw / 2.0;
+        let cx = x + w / 2.0;
+        let cy = y + h / 2.0;
+        let y0 = (y - half - 1.0).floor() as i64;
+        let y1 = (y + h + half + 1.0).ceil() as i64;
+        let x0 = (x - half - 1.0).floor() as i64;
+        let x1 = (x + w + half + 1.0).ceil() as i64;
+        for iy in y0..=y1 {
+            for ix in x0..=x1 {
+                let px = (ix as f64 + 0.5 - cx).abs() - (w / 2.0 - r);
+                let py = (iy as f64 + 0.5 - cy).abs() - (h / 2.0 - r);
+                let qx = px.max(0.0);
+                let qy = py.max(0.0);
+                let d = (qx * qx + qy * qy).sqrt() + px.min(0.0).max(qy.min(0.0)) - r;
+                self.blend_pix(ix, iy, (half + 0.5 - d.abs()).clamp(0.0, 1.0));
+            }
+        }
     }
+
     fn fill_rect(&mut self, x: f64, y: f64, w: f64, h: f64) {
-        for yy in (y as i64)..((y + h) as i64) {
-            for xx in (x as i64)..((x + w) as i64) {
-                self.px(xx as f64, yy as f64);
+        let y0 = y.floor() as i64;
+        let y1 = (y + h).ceil() as i64;
+        let x0 = x.floor() as i64;
+        let x1 = (x + w).ceil() as i64;
+        for iy in y0..=y1 {
+            for ix in x0..=x1 {
+                let mut cov = 0.0f64;
+                for sy in 0..3 {
+                    for sx in 0..3 {
+                        let px = ix as f64 + (sx as f64 + 0.5) / 3.0;
+                        let py = iy as f64 + (sy as f64 + 0.5) / 3.0;
+                        if px >= x && px <= x + w && py >= y && py <= y + h {
+                            cov += 1.0 / 9.0;
+                        }
+                    }
+                }
+                self.blend_pix(ix, iy, cov);
             }
         }
     }
-    /// Fill a polygon (even-odd ray casting; works for non-convex shapes).
+
+    /// Filled polygon (even-odd, 3x3 subsampled for AA).
     fn fill_poly(&mut self, pts: &[(f64, f64)]) {
         let (min_x, max_x, min_y, max_y) = pts.iter().fold(
             (f64::MAX, f64::MIN, f64::MAX, f64::MIN),
             |(a, b, c, d), (x, y)| (a.min(*x), b.max(*x), c.min(*y), d.max(*y)),
         );
-        for yy in (min_y as i64)..=(max_y as i64) {
-            for xx in (min_x as i64)..=(max_x as i64) {
-                let (px, py) = (xx as f64 + 0.5, yy as f64 + 0.5);
-                let mut inside = false;
-                let n = pts.len();
-                let mut j = n - 1;
-                for i in 0..n {
-                    let (xi, yi) = pts[i];
-                    let (xj, yj) = pts[j];
-                    if (yi > py) != (yj > py)
-                        && px < (xj - xi) * (py - yi) / (yj - yi) + xi
-                    {
-                        inside = !inside;
+        for iy in (min_y.floor() as i64)..=(max_y.ceil() as i64) {
+            for ix in (min_x.floor() as i64)..=(max_x.ceil() as i64) {
+                let mut cov = 0.0f64;
+                for sy in 0..3 {
+                    for sx in 0..3 {
+                        let px = ix as f64 + (sx as f64 + 0.5) / 3.0;
+                        let py = iy as f64 + (sy as f64 + 0.5) / 3.0;
+                        let mut inside = false;
+                        let n = pts.len();
+                        let mut j = n - 1;
+                        for i in 0..n {
+                            let (xi, yi) = pts[i];
+                            let (xj, yj) = pts[j];
+                            if (yi > py) != (yj > py)
+                                && px < (xj - xi) * (py - yi) / (yj - yi) + xi
+                            {
+                                inside = !inside;
+                            }
+                            j = i;
+                        }
+                        if inside {
+                            cov += 1.0 / 9.0;
+                        }
                     }
-                    j = i;
                 }
-                if inside {
-                    self.px(px, py);
-                }
+                self.blend_pix(ix, iy, cov);
             }
         }
     }
@@ -257,7 +312,7 @@ pub fn make_mono_menu_icon(kind: &str, size: u32, dark_bg: bool) -> Vec<u8> {
     let s = size as f64;
     let lw = (s * 0.08).max(1.4);
     let m = s * 0.18;
-    let g = &mut Glyph::new(size, dark_bg);
+    let mut g = Glyph::new(size, dark_bg);
     match kind {
         "stop" => {
             g.circle(s / 2.0, s / 2.0, s / 2.0 - m, lw);
@@ -272,13 +327,13 @@ pub fn make_mono_menu_icon(kind: &str, size: u32, dark_bg: bool) -> Vec<u8> {
             ]);
         }
         "logs" => {
-            g.rect(s * 0.24, s * 0.16, s * 0.52, s * 0.68, lw);
+            g.round_rect(s * 0.24, s * 0.16, s * 0.52, s * 0.68, 2.0, lw);
             for y_frac in [0.38, 0.54, 0.70] {
                 g.line(s * 0.34, s * y_frac, s * 0.66, s * y_frac, lw);
             }
         }
         "monitor" => {
-            g.rect(m, m, s - 2.0 * m, s - 2.0 * m, lw);
+            g.round_rect(m, m, s - 2.0 * m, s - 2.0 * m, 2.0, lw);
             g.polyline(
                 &[
                     (s * 0.24, s * 0.54),
@@ -295,11 +350,11 @@ pub fn make_mono_menu_icon(kind: &str, size: u32, dark_bg: bool) -> Vec<u8> {
             for dy in [-s * 0.11, s * 0.11] {
                 let w = s * 0.58;
                 let h = s * 0.24;
-                g.rect(s / 2.0 - w / 2.0, s / 2.0 + dy - h / 2.0, w, h, lw);
+                g.round_rect(s / 2.0 - w / 2.0, s / 2.0 + dy - h / 2.0, w, h, 2.0, lw);
             }
         }
         "engine" => {
-            g.rect(s * 0.14, s * 0.22, s * 0.72, s * 0.56, lw);
+            g.round_rect(s * 0.14, s * 0.22, s * 0.72, s * 0.56, 2.5, lw);
             g.polyline(
                 &[(s * 0.28, s * 0.40), (s * 0.40, s * 0.50), (s * 0.28, s * 0.60)],
                 lw,
@@ -356,7 +411,7 @@ pub fn make_mono_menu_icon(kind: &str, size: u32, dark_bg: bool) -> Vec<u8> {
             }
         }
         "quit" => {
-            g.rect(s * 0.22, s * 0.20, s * 0.42, s * 0.60, lw);
+            g.round_rect(s * 0.22, s * 0.20, s * 0.42, s * 0.60, 2.0, lw);
             g.line(s * 0.44, s * 0.50, s * 0.78, s * 0.50, lw);
             g.polyline(
                 &[(s * 0.64, s * 0.36), (s * 0.78, s * 0.50), (s * 0.64, s * 0.64)],
@@ -365,7 +420,7 @@ pub fn make_mono_menu_icon(kind: &str, size: u32, dark_bg: bool) -> Vec<u8> {
         }
         _ => {}
     }
-    std::mem::take(&mut g.rgba)
+    g.rgba
 }
 
 #[cfg(test)]

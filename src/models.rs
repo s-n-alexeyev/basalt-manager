@@ -239,7 +239,7 @@ pub async fn scan_updates(models_dir: &Path, owner: &str, current: &[LocalModel]
     }
 
     // remote-only models
-    let mut local_names: std::collections::HashSet<String> =
+    let local_names: std::collections::HashSet<String> =
         current.iter().map(|m| m.name.clone()).collect();
     let mut keys: Vec<&String> = remote_by_file.keys().collect();
     keys.sort();

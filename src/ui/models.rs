@@ -35,7 +35,6 @@ pub struct ModelsApp {
     download_order: Vec<String>,
 
     status: String,
-    tab: Tab,
     /// Selected row index in the current view list (original's table
     /// selection; drives the bottom buttons and the parameters pane).
     selected: Option<usize>,
@@ -52,6 +51,10 @@ pub struct ModelsApp {
     sha_done: Option<(String, String)>,
     /// Engine-load worker results: (model name, ok).
     load_rx: Option<mpsc::Receiver<(String, bool)>>,
+    /// HF repository info cache (original's `_HF_REPO_CACHE`).
+    hf_cache: HashMap<String, HfRepoInfo>,
+    hf_loading: Option<String>,
+    hf_rx: Option<mpsc::Receiver<(String, HfRepoInfo)>>,
     /// Set by the Close button; the host closes the viewport (the legacy
     /// `eframe::App` wrapper translates it into a close command).
     pub should_close: bool,
@@ -74,25 +77,27 @@ struct ParamsCache {
     summary: crate::gguf::GgufSummary,
 }
 
+/// HF repository info for the parameters pane (original's `_render_hf_payload`).
+struct HfRepoInfo {
+    license: String,
+    tags: Vec<String>,
+    likes: Option<i64>,
+    downloads: Option<i64>,
+    last_modified: String,
+    readme: String,
+}
+
 /// One row of the models table (local model or search result).
 struct ViewRow {
     name: String,
     repo: String,
     local: bool,
-    has_update: bool,
     url: String,
     oid: String,
     local_size: Option<i64>,
     remote_size: Option<i64>,
     mtime: String,
     status: Option<String>,
-}
-
-#[derive(PartialEq, Clone, Copy)]
-enum Tab {
-    Local,
-    Catalog,
-    Search,
 }
 
 impl ModelsApp {
@@ -128,7 +133,6 @@ impl ModelsApp {
             cancel_flags: HashMap::new(),
             download_order: Vec::new(),
             status: String::new(),
-            tab: Tab::Local,
             selected: None,
             view_search: false,
             params_tab: PTab::Overview,
@@ -138,6 +142,9 @@ impl ModelsApp {
             sha_busy: false,
             sha_done: None,
             load_rx: None,
+            hf_cache: HashMap::new(),
+            hf_loading: None,
+            hf_rx: None,
             should_close: false,
         };
         app.refresh_scan();
@@ -225,50 +232,6 @@ impl ModelsApp {
         self.refresh_scan();
     }
 
-    /// Start seeding a local model via torrent (webseed + trackers).
-    fn share_model(&mut self, name: &str) {
-        let path = self.models_dir.join(name);
-        if !path.is_file() {
-            self.status = i18n::tr("Model file not found.");
-            return;
-        }
-        let already = self
-            .shared
-            .seeders
-            .lock()
-            .map(|m| m.contains_key(name))
-            .unwrap_or(false);
-        if already {
-            self.status = i18n::tr("Already seeding this model.");
-            return;
-        }
-        let cfg = self.shared.config();
-        let trackers = crate::torrent::torrent_trackers(&cfg);
-        let webseed_port = cfg.webseed_port;
-        let dht_nodes = cfg
-            .extra
-            .get("dht_nodes")
-            .and_then(|v| v.as_array())
-            .map(|arr| arr.iter().filter_map(|v| v.as_str()).map(String::from).collect())
-            .unwrap_or_default();
-        let rel = path
-            .file_name()
-            .map(|s| s.to_string_lossy().into_owned())
-            .unwrap_or_else(|| name.to_string());
-        let spec = crate::torrent::seeder::SeederSpec {
-            name: name.to_string(),
-            entries: vec![(rel, path)],
-            trackers,
-            webseed_port,
-            comment: String::new(),
-            seeding_port: cfg.seeding_port,
-            dht_enabled: cfg.dht_enabled,
-            dht_nodes,
-        };
-        super::start_seeding(self.shared.clone(), spec);
-        self.status = i18n::tr_f("Seeding {name}…", &[("name", name)]);
-    }
-
     fn poll_results(&mut self) {
         if let Some(rx) = &self.scan_rx {
             if let Ok(result) = rx.try_recv() {
@@ -287,6 +250,13 @@ impl ModelsApp {
                 self.hf_error = result.hf_error;
                 self.scanning = false;
                 self.scan_rx = None;
+            }
+        }
+        if let Some(rx) = &self.hf_rx {
+            if let Ok((repo, info)) = rx.try_recv() {
+                self.hf_cache.insert(repo.clone(), info);
+                self.hf_loading = None;
+                self.hf_rx = None;
             }
         }
         if let Some(rx) = &self.sha_rx {
@@ -338,7 +308,6 @@ impl ModelsApp {
                     name: m.name.clone(),
                     repo: m.repo.clone(),
                     local: false,
-                    has_update: false,
                     url: m.download_url.clone(),
                     oid: m.oid.clone(),
                     local_size: None,
@@ -354,7 +323,6 @@ impl ModelsApp {
                 name: m.name.clone(),
                 repo: m.repo.clone(),
                 local: true,
-                has_update: m.has_update,
                 url: m.download_url.clone(),
                 oid: m.oid.clone(),
                 local_size: Some(m.local_size),
@@ -592,6 +560,71 @@ impl ModelsApp {
                     }
                 });
             }
+        });
+    }
+
+    /// Fetch HF repository meta + model card for the parameters pane.
+    fn start_hf_info(&mut self, repo: &str) {
+        if self.hf_cache.contains_key(repo) || self.hf_loading.is_some() {
+            return;
+        }
+        self.hf_loading = Some(repo.to_string());
+        let (tx, rx) = mpsc::channel();
+        self.hf_rx = Some(rx);
+        let repo = repo.to_string();
+        let rt = self.shared.rt.clone();
+        rt.spawn(async move {
+            let client = reqwest::Client::new();
+            let api = format!("https://huggingface.co/api/models/{repo}");
+            let meta: serde_json::Value = match client.get(&api).send().await.ok() {
+                Some(r) => r.json().await.ok().unwrap_or(serde_json::Value::Null),
+                None => serde_json::Value::Null,
+            };
+            let readme = match client
+                .get(format!("https://huggingface.co/{repo}/raw/main/README.md"))
+                .send()
+                .await
+                .ok()
+            {
+                Some(r) => r.text().await.ok().unwrap_or_default(),
+                None => String::new(),
+            };
+            let license = meta
+                .get("cardData")
+                .and_then(|c| c.get("license"))
+                .and_then(|v| v.as_str())
+                .or_else(|| meta.get("license").and_then(|v| v.as_str()))
+                .unwrap_or("")
+                .to_string();
+            let tags = meta
+                .get("tags")
+                .and_then(|t| t.as_array())
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|v| v.as_str())
+                        .take(16)
+                        .map(String::from)
+                        .collect()
+                })
+                .unwrap_or_default();
+            let likes = meta.get("likes").and_then(|v| v.as_i64());
+            let downloads = meta.get("downloads").and_then(|v| v.as_i64());
+            let last_modified = meta
+                .get("lastModified")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let _ = tx.send((
+                repo,
+                HfRepoInfo {
+                    license,
+                    tags,
+                    likes,
+                    downloads,
+                    last_modified,
+                    readme,
+                },
+            ));
         });
     }
 
@@ -869,6 +902,38 @@ impl ModelsApp {
         ui.label(i18n::format_bytes(row.remote_size));
         if !row.oid.is_empty() {
             ui.label(format!("oid: {}", row.oid));
+        }
+        self.start_hf_info(&row.repo);
+        match self.hf_cache.get(&row.repo) {
+            Some(info) => {
+                if !info.license.is_empty() {
+                    ui.label(format!("{}: {}", i18n::tr("License"), info.license));
+                }
+                if !info.tags.is_empty() {
+                    ui.label(format!("{}: {}", i18n::tr("Tags"), info.tags.join(", ")));
+                }
+                if let Some(v) = info.likes {
+                    ui.label(format!("{}: {}", i18n::tr("Likes"), v));
+                }
+                if let Some(v) = info.downloads {
+                    ui.label(format!("{}: {}", i18n::tr("Downloads"), v));
+                }
+                if !info.last_modified.is_empty() {
+                    ui.label(format!("{}: {}", i18n::tr("Modified"), info.last_modified));
+                }
+                if !info.readme.is_empty() {
+                    ui.add_space(4.0);
+                    egui::ScrollArea::vertical()
+                        .max_height(300.0)
+                        .show(ui, |ui| {
+                            ui.label(egui::RichText::new(&info.readme).small().weak());
+                        });
+                }
+            }
+            None => {
+                ui.spinner();
+                ui.label(i18n::tr("Loading model card…"));
+            }
         }
     }
 }

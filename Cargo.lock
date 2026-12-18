@@ -474,6 +474,7 @@ dependencies = [
  "hex",
  "libc",
  "open",
+ "png",
  "rand 0.8.8",
  "regex",
  "reqwest",

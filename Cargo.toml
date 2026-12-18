@@ -80,3 +80,6 @@ webkit2gtk = "3.1.0"
 [profile.release]
 opt-level = 2
 lto = "thin"
+
+[dev-dependencies]
+png = "0.18.1"

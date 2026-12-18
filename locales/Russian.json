@@ -549,6 +549,7 @@
     "Show all": "Показывать все",
     "No relevant matches for {query}.": "Релевантных совпадений для «{query}» нет.",
     "Seeding": "Раздаётся",
-    "Show every returned row, including results that share no words with the query.": "Показывать все строки, включая не совпадающие ни одним словом с запросом."
+    "Show every returned row, including results that share no words with the query.": "Показывать все строки, включая не совпадающие ни одним словом с запросом.",
+    "Hide": "Скрыть"
   }
 }

@@ -334,11 +334,16 @@ fn run_monitor_window(url: &str) -> ! {
     } else {
         cfg.service.trim()
     };
-    let (w, h) = cfg
+    let saved = cfg
         .window_sizes
         .get("monitor")
-        .and_then(|g| g.first().zip(g.get(1)).map(|(w, h)| (*w as i32, *h as i32)))
-        .unwrap_or((980, 640));
+        .and_then(|g| g.first().zip(g.get(1)));
+    // A degenerate saved size (e.g. written from a destroyed window) must not
+    // produce an invisible window.
+    let (w, h) = match saved {
+        Some((w, h)) if *w >= 200 && *h >= 150 => (*w as i32, *h as i32),
+        _ => (980, 640),
+    };
     if gtk::init().is_err() {
         util::warn("monitor window: gtk init failed");
         std::process::exit(2);
@@ -347,19 +352,32 @@ fn run_monitor_window(url: &str) -> ! {
     window.set_title(&format!("{service} Monitoring"));
     window.set_default_size(w, h);
     let webview = webkit2gtk::WebView::new();
-    webview.load_uri(url);
     window.add(&webview);
     window.show_all();
-    window.connect_destroy(|_| gtk::main_quit());
+    window.present();
+    webview.load_uri(url);
+    // Capture the size while the window is still alive (after destroy the
+    // widget reports a degenerate size).
+    let size_cell = std::rc::Rc::new(std::cell::RefCell::new((w, h)));
+    {
+        let cell = size_cell.clone();
+        window.connect_configure_event(move |win, _| {
+            *cell.borrow_mut() = win.size();
+            false
+        });
+        let cell2 = size_cell.clone();
+        window.connect_destroy(move |_| {
+            let _ = cell2;
+            gtk::main_quit();
+        });
+    }
     gtk::main();
-    // Persist the window size like the original does for the monitor window.
-    let (nw, nh) = window.size();
+    let (nw, nh) = *size_cell.borrow();
     let mut cfg = config::Config::load();
     cfg.window_sizes.insert("monitor".to_string(), vec![nw as u32, nh as u32]);
     let _ = cfg.save();
     std::process::exit(0);
 }
-
 /// Diagnostic: exercise engine version detection + GitHub release resolution.
 fn diagnose_engine() {
     let cfg = config::Config::load();

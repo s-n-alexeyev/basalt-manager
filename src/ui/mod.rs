@@ -319,7 +319,7 @@ impl DialogKind {
     pub fn default_size(&self) -> [f32; 2] {
         match self {
             DialogKind::About => [420.0, 360.0],
-            DialogKind::Settings => [520.0, 640.0],
+            DialogKind::Settings => [600.0, 700.0],
             DialogKind::Logs => [760.0, 460.0],
             DialogKind::Models => [1200.0, 720.0],
             DialogKind::EngineVersion => [560.0, 460.0],
@@ -332,6 +332,12 @@ impl DialogKind {
             DialogKind::FilePicker { .. } => [560.0, 480.0],
             DialogKind::SetupWizard => [620.0, 640.0],
         }
+    }
+
+    /// Whether the viewport may be resized (the original's Settings dialog is
+    /// fixed-size via `setFixedSize`).
+    pub fn resizable(&self) -> bool {
+        !matches!(self, DialogKind::Settings)
     }
 
     /// Window title with parity to the original's `_reg_title` strings

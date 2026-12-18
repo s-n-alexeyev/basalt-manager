@@ -494,6 +494,7 @@ impl HostApp {
             ViewportId,
             String,
             String,
+            bool,
             [f32; 2],
             Arc<Mutex<DialogState>>,
             Arc<Mutex<Vec<u32>>>,
@@ -505,6 +506,7 @@ impl HostApp {
                     e.id,
                     e.kind.title(&cfg),
                     e.geo_key.clone(),
+                    e.kind.resizable(),
                     e.default_size,
                     e.state.clone(),
                     e.current_geo.clone(),
@@ -512,7 +514,7 @@ impl HostApp {
                 ))
                 .collect()
         };
-        for (id, title, geo_key, default_size, state, geo_slot, force_close_slot) in snapshot {
+        for (id, title, geo_key, resizable, default_size, state, geo_slot, force_close_slot) in snapshot {
             let saved = self.shared.with_config(|c| c.window_sizes.get(&geo_key).cloned());
             let mut initial = default_size;
             if let Some(g) = saved.as_ref() {
@@ -522,6 +524,7 @@ impl HostApp {
             }
             let mut builder = ViewportBuilder::default()
                 .with_title(title)
+                .with_resizable(resizable)
                 .with_inner_size(initial);
             if let Some(g) = saved.as_ref() {
                 if g.len() >= 4 {
