@@ -60,20 +60,59 @@ fn main() {
         basalt_manager::gguf::warm_hardware();
     });
 
+    // argv[1] may carry the sudo password (mirrors the original's convention,
+    // e.g. `basalt-manager <password>`); flags start with '-' and are skipped.
+    let argv_password = args
+        .get(1)
+        .map(|s| s.as_str())
+        .filter(|s| !s.starts_with('-'))
+        .unwrap_or("")
+        .to_string();
+
     let rt = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
         .expect("tokio runtime");
     let handle = rt.handle().clone();
-    let sudoer = sudo::Sudo::new("");
+    let sudoer = sudo::Sudo::new(&argv_password);
     let shared = ui::new_context(cfg, sudoer, handle);
+
+    // Autostart: if configured and the engine is not already active, start it.
+    let no_autostart = args.iter().any(|a| a == "--no-autostart")
+        || std::env::var("BASALT_MANAGER_NO_AUTOSTART").is_ok();
+    if !no_autostart {
+        autostart_engine(&shared);
+    }
 
     // Password-prompt plumbing (for sudo-requiring actions).
     let mut pending: Option<PendingAction> = None;
     let mut pwd_rx: Option<Receiver<bool>> = None;
 
     run_tray(shared, &mut pending, &mut pwd_rx);
-    // `run_tray` loops forever; `rt` stays alive in this frame for spawned tasks.
+}
+
+/// Start the engine on launch if `autostart_on_launch` is set and it is not
+/// already active. Daemon mode needs a cached/argv sudo password (skipped
+/// otherwise); command mode starts without sudo. Mirrors the original's
+/// autostart block (model-load-after-start is deferred).
+fn autostart_engine(shared: &ui::Shared) {
+    let autostart = shared.with_config(|c| c.autostart_on_launch);
+    if !autostart || is_active(shared) {
+        return;
+    }
+    // Don't start an engine that has no models configured.
+    if basalt_manager::engine::engine_config_has_models(&shared.config(), &shared.sudo) == Some(false) {
+        return;
+    }
+    let cfg = shared.config();
+    if cfg.launch_mode_is_daemon() {
+        // Daemon mode requires a sudo password; skip silently if none is set.
+        if !shared.sudo.password().is_empty() {
+            let _ = service::start_daemon(&shared.sudo, &cfg.service);
+        }
+    } else if let Ok(proc) = service::start_command(&cfg) {
+        *shared.cmd_group.lock().unwrap() = Some(proc.group_id());
+    }
 }
 
 enum PendingAction {

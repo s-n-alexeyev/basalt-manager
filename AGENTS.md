@@ -31,8 +31,8 @@
 
 ## Статус порта
 
-- **Готово и проверено**: foundation (paths/config/sudo/lock/i18n/transfer/util), ядро (service/engine/models/engine_update/gguf), tray + меню + poll статусa + toggle/monitor, диалоги About/Settings/Logs/Models Manager (локальные+каталог+поиск+download+GGUF-info)/Password/Engine Version (install/update). 24 unit-теста. Диагностика: `--self-test`, `--no-lock`, `--test-window`, `--diagnose-engine`.
-- **TODO (остальное из оригинала)**: паритет Models Manager (hardware/advice в UI, ModelParamsForm, EngineConfigDialog, sections, torrent-кнопки), autostart на старте, иконка-анимация, window geometry persistence, torrent-стек (bencode/UDP-tracker/DHT/seeder/webseed/torrent-search), benchmark, setup wizard, платформенная совместимость (DE-тест-матрица + fallback; Windows — отдельный этап по команде).
+- **Готово и проверено**: foundation (paths/config/sudo/lock/i18n/transfer/util), ядро (service/engine/models/engine_update/gguf/model_config), tray + меню + poll статусa + toggle/monitor, диалоги About/Settings/Logs/Models Manager (локальные+каталог+поиск+download+GGUF-info+hardware/advice+Register)/Password/Engine Version (install/update)/ModelParamsForm (launch params). Регистрация модели в конфиг движка (suggest_model_alias + register_model_in_config + remove). 30 unit-тестов. Диагностика: `--self-test`, `--no-lock`, `--test-window`, `--diagnose-engine`.
+- **TODO (остальное из оригинала)**: EngineConfigDialog, autostart на старте, иконка-анимация, window geometry persistence, torrent-стек (bencode/UDP-tracker/DHT/seeder/webseed/torrent-search), benchmark, setup wizard, платформенная совместимость (DE-тест-матрица + fallback; Windows — отдельный этап по команде).
 
 ## Правила
 

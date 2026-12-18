@@ -138,6 +138,44 @@ pub fn resolve_basalt_config_path(cfg: &Config, sudo: &Sudo) -> Option<PathBuf> 
     find_basalt_config_path(cfg, &argv, work_dir.as_deref())
 }
 
+/// Whether the engine config has at least one model. `None` — could not check
+/// (no config file / unreadable / unparseable). Mirrors `_engine_config_has_models`.
+pub fn engine_config_has_models(cfg: &Config, sudo: &Sudo) -> Option<bool> {
+    let cfg_file = resolve_basalt_config_path(cfg, sudo)?;
+    if !cfg_file.is_file() {
+        return None;
+    }
+    let (raw, err) = sudo.read_text_file(&cfg_file);
+    if !err.is_empty() && raw.trim().is_empty() {
+        return None;
+    }
+    let data: Value = serde_json::from_str(&raw).ok()?;
+    let obj = data.as_object()?;
+    if let Some(Value::Array(models)) = obj.get("models") {
+        for item in models {
+            let value = match item {
+                Value::Object(o) => o.get("model").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                other => other.as_str().unwrap_or("").to_string(),
+            };
+            if !value.trim().is_empty() {
+                return Some(true);
+            }
+        }
+        return Some(false);
+    }
+    if let Some(Value::String(s)) = obj.get("models") {
+        if !s.trim().is_empty() {
+            return Some(true);
+        }
+    }
+    if let Some(Value::String(s)) = obj.get("model") {
+        if !s.trim().is_empty() {
+            return Some(true);
+        }
+    }
+    Some(false)
+}
+
 /// Derive the monitor URL from the engine config / argv, else the configured
 /// fallback. Mirrors `resolve_monitor_url`.
 pub fn resolve_monitor_url(cfg: &Config, sudo: &Sudo) -> String {
