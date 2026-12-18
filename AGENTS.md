@@ -6,9 +6,10 @@
 
 - Toolchain: rustup default — **nightly** (не stable).
 - `cargo build` / `cargo run` — бинарь `target/debug/basalt-manager`.
-- `cargo run -- --self-test` — диагностика без tray/сети/записей конфиг (локали, пути, hashing).
-- Tray работает через **ksni** (StatusNotifier D-Bus) — нативно для KDE; `tray-icon` с `default-features=false, features=["ksni"]`. Не включай `libappindicator` (на KDE не нужен).
-- UI: **egui 0.38 / eframe 0.38**. Ловушки версии: `Panel::show` принимает `&mut Ui` (не `&Context`); `App::ui(&mut self, ui: &mut egui::Ui, frame: &mut Frame)`.
+- Диагностика/флаги: `--self-test` (локали/пути/hashing без GUI), `--window` (окно управления вместо tray), `--no-lock`, `--no-autostart`, `--test-window`, `--diagnose-engine`.
+- **Tray-бэкенд** — Cargo feature: `tray-ksni` (default; StatusNotifier/SNI через D-Bus, нативно KDE, без GTK) или `tray-ayatana` (libayatana-appindicator; шире legacy-хосты, но нужны системные GTK3 + libayatana-appindicator3). Выбор — на этапе сборки: `cargo build --no-default-features --features tray-ayatana`.
+- **Graceful-fallback**: если tray-хоста нет (или `--window`) — запускается окно управления (`ControlApp`), а не тихий фейл. Это Safety-net для «любого DE».
+- UI: **egui 0.38 / eframe 0.38**. Ловушки версии: `Panel::show` принимает `&mut Ui` (не `&Context`); `App::ui(&mut self, ui: &mut egui::Ui, frame: &mut Frame)`; в edition 2024 `gen` — зарезервированное слово (используй `gen_range`).
 
 ## Архитектура
 
@@ -27,12 +28,14 @@
 - `models` — каталог HF owner + локальный скан `.basalt` (+ GGUF info) + определение обновлений + HF-wide search.
 - `util` — `shlex_split`, `expanduser`, `argv_option`, `log_component`.
 - `icon` — растровые RGBA-иконки (гексагон-логотип, статус-цвет).
-- `ui` — `Context` (Arc: config/sudo/tokio handle/cmd_group) sharится между tray-loops и диалогами. Tray-loop — главный поток (`MenuEvent::receiver()` + poll статусa). Каждый диалог — отдельный поток с `eframe::run_native` (`ui::spawn_window`). Диалоги: `about`, `settings`, `logs`, `models`, `password`, `engine_version`.
+- `torrent` — BitTorrent-стек: `bencode` (кодек), `create` (.torrent + magnet + repair), `search` (парсинг 5 источников + relevance), `fetch` (async-поиск), `tracker` (UDP-tracker wire + HTTP announce), `webseed` (HTTP/1.1 сервер с Range), `seeder` (оркестрация: torrent+webseed+announce+registry). Peer wire protocol + DHT отложены.
+- `platform` — OS-примитивы (cfg-gated): `temp_dir`, `user_token`, `lock_path`, `process::alive`/`kill_group`; Unix-ветки рабочие, Windows-заглушки.
+- `ui` — `Context` (Arc: config/sudo/tokio handle/cmd_group/**seeders**) sharится между tray-loops и диалогами. Tray-loop — главный поток (`MenuEvent::receiver()` + poll статусa); fallback — `ControlApp` (окно). Каждый диалог — отдельный поток с `eframe::run_native` (`ui::spawn_window`). Диалоги: `about`, `settings`, `logs`, `models`, `password`, `engine_version`, `model_params`, `engine_config`, `torrent_search`, `torrent_share`.
 
 ## Статус порта
 
-- **Готово и проверено**: foundation (paths/config/sudo/lock/i18n/transfer/util), ядро (service/engine/models/engine_update/gguf/model_config), tray + меню + poll статусa + toggle/monitor, диалоги About/Settings/Logs/Models Manager (локальные+каталог+поиск+download+GGUF-info+hardware/advice+Register)/Password/Engine Version (install/update)/ModelParamsForm (launch params). Регистрация модели в конфиг движка (suggest_model_alias + register_model_in_config + remove). 30 unit-тестов. Диагностика: `--self-test`, `--no-lock`, `--test-window`, `--diagnose-engine`.
-- **TODO (остальное из оригинала)**: EngineConfigDialog, autostart на старте, иконка-анимация, window geometry persistence, torrent-стек (bencode/UDP-tracker/DHT/seeder/webseed/torrent-search), benchmark, setup wizard, платформенная совместимость (DE-тест-матрица + fallback; Windows — отдельный этап по команде).
+- **Готово и проверено**: foundation (paths/config/sudo/lock/i18n/transfer/util/platform), ядро (service/engine/models/engine_update/gguf/model_config), **torrent-стек** (bencode/create/search/UDP-tracker/webseed/seeder — раздача через webseed+tracker; peer-protocol/DHT отложены), tray + меню + poll + toggle/monitor + graceful-fallback, диалоги About/Settings/Logs/Models Manager/Password/Engine Version/ModelParamsForm/EngineConfig/TorrentSearch/TorrentShare. Регистрация модели в конфиг движка. **59 unit-тестов.** Tray-бэкенд через Cargo features. Проверено на KDE/Wayland: build, self-test, lock, tray SNI, egui-окна, control-window fallback, engine-update, torrent webseed HTTP.
+- **TODO (остальное из оригинала)**: иконка-анимация, window geometry persistence, autostart-модель после старта, benchmark, setup wizard, DE-тест-матрица на реальных DE, Windows-порт (чеклист выше; по команде пользователя), глубокий P2P torrent (peer wire protocol + DHT).
 
 ## Правила
 
@@ -43,6 +46,7 @@
 
 ## Платформенные требования (зафиксированы пользователем 18.12.2026)
 
-- **Работать в любом DE, не только в KDE.** Текущий tray-бэкенд `ksni` (SNI/D-Bus) KDE-центричен. План: тест-матрица (ksni vs ayatana-appindicator на реальных DE) → выбрать бэкенд + graceful-fallback (окно управления, если трей-хоста нет). Caveat: GNOME Wayland требует extension для любой трей-иконки.
-- **Работать на Windows** (реализация отложена, в планах). Движок basalt — **нативно на Windows** (менеджер управляет локальным `basalt.exe`/сервисом; WSL/remote не нужны). Нужен abstraction layer: lock (named mutex), пути (`%APPDATA%`), процессы (Win32/job objects), запуск локального движка, hardware, UAC-привилегии. Tray-часть `tray-icon` уже кросс-платформенная.
+- **Работать в любом DE, не только в KDE.** Сделано: (1) tray-бэкенд вынесен в Cargo features (`tray-ksni` default / `tray-ayatana`); (2) **graceful-fallback** — если tray-хоста нет или `--window`, запускается окно управления (`ControlApp` в `main.rs`), а не тихий фейл. Осталось: тест-матрица на реальных DE (KDE/GNOME/XFCE/Cinnamon). Caveat: GNOME Wayland требует extension для любой трей-иконки (ограничение DE, не приложения).
+- **Работать на Windows** (реализация отложена). Движок basalt — **нативно на Windows** (менеджер управляет локальным `basalt.exe`/сервисом; WSL/remote не нужны). Scaffolding сделан: модуль `platform` (cfg-gated `temp_dir`/`user_token`/`lock_path`/`process::alive`/`kill_group`; Unix-ветки рабочие, Windows-ветки — заглушки/TODO). `tray-icon` кросс-платформен (Win32 tray).
+  - **Windows-чеклист (не сделано):** lock → named mutex/`LockFileEx` (не flock); пути конфига → `%APPDATA%` (частично через `dirs`); процессы → Win32 APIs/job objects (не `/proc`, не process-group `kill(-pgid)`); сервис → Windows Services (`sc`/`windows-service`) или command-mode; привилегии → UAC (не `sudo`); hardware → `nvidia-smi` есть, память через Win API (не `/proc/meminfo`); `service.rs`/`sudo.rs`/`gguf.rs`/`engine_update.rs`/`main.rs` содержат Unix-специфику (`libc::`, `/proc`, `systemctl`, `/opt`, `/tmp`, `faillock`) — требуется cfg-абстракция.
 - Детали, матрицы и открытые вопросы — в плане `/home/user/.opencode/plan/basalt-manager.rust/README.md`.
