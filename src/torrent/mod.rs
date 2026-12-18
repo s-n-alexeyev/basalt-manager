@@ -7,6 +7,7 @@ pub mod bencode;
 pub mod create;
 pub mod dht;
 pub mod fetch;
+pub mod ldp;
 pub mod peer;
 pub mod search;
 pub mod seeder;

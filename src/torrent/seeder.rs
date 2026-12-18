@@ -18,6 +18,7 @@ use sha1::{Digest, Sha1};
 use super::bencode;
 use super::create::{build_torrent, magnet_link, torrent_piece_length};
 use super::dht::{spawn_dht, Addr};
+use super::ldp::spawn_ldp;
 use super::peer::{spawn_peer_connector, spawn_peer_listener, SeedData};
 use super::tracker::{http_announce, udp_announce, AnnounceResponse};
 use super::webseed::{spawn_webseed, WebSeed, WebSeedEntry};
@@ -259,6 +260,10 @@ pub async fn start_seeder(spec: SeederSpec) -> Result<Seeder, String> {
         );
         peer_handles.push(dht);
     }
+
+    // Local Peer Discovery (LAN peers via multicast BT-SEARCH); best effort.
+    let ldp = spawn_ldp(running.clone(), info_hash_bytes, actual_seeding_port, peer_tx.clone());
+    peer_handles.push(ldp);
 
     // Periodic tracker announce loop (feeds discovered peers to the connector).
     let handle = {
