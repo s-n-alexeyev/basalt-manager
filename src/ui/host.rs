@@ -615,6 +615,7 @@ impl HostApp {
             Arc<Mutex<Vec<u32>>>,
             Arc<AtomicBool>,
             Arc<AtomicBool>,
+            Option<[f32; 2]>,
         )> = {
             let reg = self.registry.lock().unwrap();
             reg.iter()
@@ -627,10 +628,11 @@ impl HostApp {
                     e.current_geo.clone(),
                     e.force_close.clone(),
                     e.size_applied.clone(),
+                    e.kind.min_size(),
                 ))
                 .collect()
         };
-        for (id, title, resizable, default_size, state, geo_slot, force_close_slot, size_applied) in snapshot {
+        for (id, title, resizable, default_size, state, geo_slot, force_close_slot, size_applied, min_size) in snapshot {
             // Resizable dialogs restore the user's last manual geometry (the
             // tracked slot was initialised from `window_sizes` at open);
             // non-resizable ones keep their content-computed size.
@@ -651,6 +653,9 @@ impl HostApp {
             let mut builder = ViewportBuilder::default()
                 .with_title(title)
                 .with_resizable(resizable);
+            if let Some(min) = min_size {
+                builder = builder.with_min_inner_size(min);
+            }
             // The initial size is sent ONCE (first pass): re-sending it every
             // pass would revert a manual user resize.
             let apply_size = !size_applied.load(Ordering::Relaxed);
@@ -967,7 +972,8 @@ pub fn run_tray_daemon(shared: Shared, tray: TrayIcon, wizard_needed: bool) -> !
 
     // IPC: listener thread → daemon loop.
     let (tx, rx) = mpsc::channel::<crate::ipc::Msg>();
-    std::thread::spawn(move || crate::ipc::listen_loop(tx));
+    let shared_listener = shared.clone();
+    std::thread::spawn(move || crate::ipc::listen_loop(tx, shared_listener));
     // Sudo password slot (inline NeedSudo answers for dialog children).
     let sudo_slot = Arc::new(Mutex::new(shared.sudo.password()));
     crate::ipc::set_sudo_slot(sudo_slot.clone());
@@ -1086,7 +1092,14 @@ pub fn run_tray_daemon(shared: Shared, tray: TrayIcon, wizard_needed: bool) -> !
                         force_poll = true;
                     }
                 }
-                crate::ipc::Msg::NeedSudo | crate::ipc::Msg::SudoGot(_) => {}
+                crate::ipc::Msg::NeedSudo
+                | crate::ipc::Msg::SudoGot(_)
+                | crate::ipc::Msg::EngineActiveQuery
+                | crate::ipc::Msg::EngineActive(_)
+                | crate::ipc::Msg::StopEngineRequest
+                | crate::ipc::Msg::StopEngineDone(_)
+                | crate::ipc::Msg::StartEngineRequest
+                | crate::ipc::Msg::StartEngineDone(_) => {}
             }
         }
 

@@ -1,210 +1,609 @@
-//! Log viewer. Daemon mode reads the systemd journal (`journalctl -u <service>`);
-//! command mode tails the command output log. Loads on a background thread and
-//! refreshes on demand / periodically.
+//! Log viewer — parity with the Python original's `LogWindow`:
+//! command mode polls the engine HTTP API `/api/logs` (`Authorization: Bearer`,
+//! incremental `after=<last id>`, 1 s interval, reset on engine restart, 401 /
+//! three-error fallback to `tail -n N -F <log_path>`); daemon mode follows
+//! `journalctl -u <service> -n N -f`. UI is the original's plain monospace
+//! text area (no wrap, both scrollbars) with a Close button at the bottom.
 
+use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
-use std::process::Command;
-use std::sync::mpsc::{channel, Receiver};
+use std::process::{Child, Command, Stdio};
+use std::sync::mpsc::{channel, Receiver, TryRecvError};
 use std::time::{Duration, Instant};
 
 use egui::Ui;
+use serde_json::Value;
 
 use crate::i18n;
 use crate::service;
 use crate::ui::Shared;
+
+const DEFAULT_API_URL: &str = "http://127.0.0.1:8080/api/logs";
 
 pub struct LogsApp {
     shared: Shared,
     service: String,
     lines: i64,
     command_mode: bool,
-    log_path: Option<PathBuf>,
     text: String,
-    loading: bool,
-    rx: Option<Receiver<String>>,
-    auto_refresh: bool,
-    last_refresh: Instant,
-    /// Set by the Close button; the host closes the viewport (the legacy
-    /// `eframe::App` wrapper translates it into a close command).
+    /// Placeholder shown while the log is empty (waiting for API / API key
+    /// required), like the original's QPlainTextEdit placeholder.
+    placeholder: String,
+    api_url: String,
+    api_key: String,
+    api_last_id: i64,
+    api_initial: bool,
+    api_failures: u32,
+    api_stopped: bool,
+    api_rx: Option<Receiver<ApiReply>>,
+    last_poll: Instant,
+    fallback_started: bool,
+    log_path: Option<PathBuf>,
+    /// Streaming `tail -F` fallback or `journalctl -f` child.
+    follow_child: Option<Child>,
+    follow_rx: Option<Receiver<String>>,
+    /// Set by the Close button / Esc; the host closes the viewport.
     pub should_close: bool,
+}
+
+enum ApiReply {
+    Network,
+    Status(u16),
+    Ok(String),
 }
 
 impl LogsApp {
     pub(crate) fn new(shared: Shared) -> Self {
         let cfg = shared.config();
-        let command_mode = !cfg.launch_mode_is_daemon() && !cfg.launch_command.trim().is_empty();
+        let command_mode =
+            !cfg.launch_mode_is_daemon() && !cfg.launch_command.trim().is_empty();
         let log_path = if command_mode {
             Some(service::command_log_path(&cfg))
         } else {
             None
         };
+        // Original `LogWindow.__init__`: the URL/key are resolved from the
+        // launch command/config and normalised to scheme://host:port/api/logs.
+        let base = crate::engine::resolve_monitor_url(&cfg, &shared.sudo);
+        let api_key = crate::engine::resolve_api_key(&cfg, &shared.sudo);
+        let api_url = logs_api_url(&base);
+        let service_name = cfg.service.clone();
+        let lines = cfg.log_lines;
         let mut app = Self {
             shared,
-            service: cfg.service.clone(),
-            lines: cfg.log_lines,
+            service: service_name,
+            lines,
             command_mode,
-            log_path,
             text: String::new(),
-            loading: false,
-            rx: None,
-            auto_refresh: true,
-            last_refresh: Instant::now() - Duration::from_secs(10),
+            placeholder: String::new(),
+            api_url,
+            api_key,
+            api_last_id: 0,
+            api_initial: true,
+            api_failures: 0,
+            api_stopped: false,
+            api_rx: None,
+            last_poll: Instant::now() - Duration::from_secs(2),
+            fallback_started: false,
+            log_path,
+            follow_child: None,
+            follow_rx: None,
             should_close: false,
         };
-        app.refresh();
+        if command_mode {
+            app.placeholder = i18n::tr_f(
+                "Waiting for Basalt logs at {url}…",
+                &[("url", &app.api_url)],
+            );
+            app.poll_api();
+        } else {
+            app.placeholder = i18n::tr_f(
+                "{service} Service Log",
+                &[("service", &app.service)],
+            );
+            app.start_journal_follow();
+        }
         app
     }
 
-    fn refresh(&mut self) {
-        if self.loading {
+    /// One `/api/logs` poll (original `_poll_api_logs`).
+    fn poll_api(&mut self) {
+        if self.api_stopped || self.api_rx.is_some() {
             return;
         }
-        self.loading = true;
-        self.last_refresh = Instant::now();
+        let limit = self.lines.clamp(1, 500);
+        let mut url = format!("{}?limit={}", self.api_url, limit);
+        if !self.api_initial && self.api_last_id > 0 {
+            url = format!(
+                "{}?after={}&limit=500",
+                self.api_url, self.api_last_id
+            );
+        }
+        let key = self.api_key.clone();
         let (tx, rx) = channel();
-        self.rx = Some(rx);
-        let mode = if self.command_mode {
-            LogMode::Command
-        } else {
-            LogMode::Journal
-        };
-        let service = self.service.clone();
-        let lines = self.lines;
-        let log_path = self.log_path.clone();
-        let password = self.shared.sudo.password();
-        std::thread::spawn(move || {
-            let text = match mode {
-                LogMode::Command => read_command_log(log_path.as_deref(), lines),
-                LogMode::Journal => read_journal(&service, lines, &password),
+        self.api_rx = Some(rx);
+        self.last_poll = Instant::now();
+        self.shared.rt.spawn(async move {
+            // Transfer timeout covers headers AND body (original
+            // QNetworkRequest.setTransferTimeout(3000)).
+            let msg = match tokio::time::timeout(Duration::from_secs(3), async {
+                let client = reqwest::Client::new();
+                let mut req = client.get(&url);
+                if !key.is_empty() {
+                    req = req.bearer_auth(key);
+                }
+                match req.send().await {
+                    Ok(resp) => {
+                        let status = resp.status().as_u16();
+                        if status == 200 {
+                            match resp.text().await {
+                                Ok(body) => ApiReply::Ok(body),
+                                Err(_) => ApiReply::Network,
+                            }
+                        } else {
+                            ApiReply::Status(status)
+                        }
+                    }
+                    Err(_) => ApiReply::Network,
+                }
+            })
+            .await
+            {
+                Ok(reply) => reply,
+                Err(_) => ApiReply::Network,
             };
-            let _ = tx.send(text);
+            let _ = tx.send(msg);
         });
     }
-}
 
-enum LogMode {
-    Journal,
-    Command,
-}
+    /// Apply one API reply (original `_on_api_logs`).
+    fn handle_api_reply(&mut self, reply: ApiReply) {
+        match reply {
+            ApiReply::Status(401) => {
+                self.api_stopped = true;
+                self.placeholder = i18n::tr(
+                    "Basalt requires an API key; add --api-key KEY or --api-key-file FILE to the launch command.",
+                );
+                self.start_command_fallback();
+            }
+            ApiReply::Network | ApiReply::Status(_) => {
+                self.api_failures = self.api_failures.saturating_add(1);
+                if self.api_failures >= 3 {
+                    self.start_command_fallback();
+                }
+            }
+            ApiReply::Ok(body) => {
+                let parsed = parse_api_payload(&body);
+                let Some((fresh, last)) = parsed else {
+                    self.api_failures = self.api_failures.saturating_add(1);
+                    if self.api_failures >= 3 {
+                        self.start_command_fallback();
+                    }
+                    return;
+                };
+                self.api_failures = 0;
 
-fn read_command_log(path: Option<&std::path::Path>, lines: i64) -> String {
-    let Some(path) = path else {
-        return String::new();
-    };
-    let Ok(text) = std::fs::read_to_string(path) else {
-        return String::new();
-    };
-    tail_lines(&text, lines)
-}
+                // API recovered after a tail fallback: restart from scratch.
+                if self.fallback_started {
+                    self.stop_command_fallback();
+                    self.text.clear();
+                    self.api_last_id = 0;
+                    self.api_initial = true;
+                    self.last_poll = Instant::now() - Duration::from_secs(2);
+                    return;
+                }
+                // Engine restarted (log ids went backwards): restart too.
+                if !self.api_initial && last < self.api_last_id {
+                    self.text.clear();
+                    self.api_last_id = 0;
+                    self.api_initial = true;
+                    self.last_poll = Instant::now() - Duration::from_secs(2);
+                    return;
+                }
 
-fn read_journal(service: &str, lines: i64, password: &str) -> String {
-    // Try without sudo first (works when the user is in the journal group).
-    let plain = Command::new("journalctl")
-        .args(["-u", service, "-n", &lines.to_string(), "--no-pager"])
-        .output();
-    if let Ok(out) = plain {
-        if out.status.success() {
-            return String::from_utf8_lossy(&out.stdout).into_owned();
+                let mut rows = Vec::new();
+                for line in &fresh {
+                    let Some(obj) = line.as_object() else { continue };
+                    let message = obj
+                        .get("msg")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .trim_end();
+                    if message.is_empty() {
+                        continue;
+                    }
+                    let stamp = format_log_timestamp(log_timestamp(obj.get("t")));
+                    let source = obj.get("src").and_then(Value::as_str).unwrap_or("");
+                    let tag = match source {
+                        "srv" => "server",
+                        "eng" => "engine",
+                        other => other,
+                    };
+                    rows.push(format_log_row(&stamp, tag, message));
+                }
+                if !rows.is_empty() {
+                    append_text(&mut self.text, &rows.join("\n"));
+                }
+                // Original: last id is the last fresh line's id, else payload.last.
+                let fresh_last = fresh
+                    .last()
+                    .and_then(|l| l.as_object())
+                    .and_then(|o| o.get("id"))
+                    .map(json_i64)
+                    .unwrap_or(0);
+                self.api_last_id = if fresh_last != 0 { fresh_last } else { last };
+                self.api_initial = false;
+            }
         }
     }
-    // Fall back to sudo -S with the cached password.
-    let mut child = match Command::new("sudo")
-        .args(["-S", "journalctl", "-u", service, "-n", &lines.to_string(), "--no-pager"])
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-    {
-        Ok(c) => c,
-        Err(e) => return format!("journalctl failed: {e}"),
-    };
-    if let Some(mut stdin) = child.stdin.take() {
-        use std::io::Write;
-        let _ = stdin.write_all(format!("{password}\n").as_bytes());
-    }
-    match child.wait_with_output() {
-        Ok(out) => {
-            let text = String::from_utf8_lossy(&out.stdout).into_owned();
-            // Strip the sudo password prompt line if present.
-            text.lines()
-                .filter(|l| !l.starts_with("[sudo] password"))
-                .collect::<Vec<_>>()
-                .join("\n")
+
+    /// Original `_start_command_fallback`: `tail -n N -F <log_path>`.
+    fn start_command_fallback(&mut self) {
+        if self.fallback_started || !self.command_mode {
+            return;
         }
-        Err(e) => format!("journalctl failed: {e}"),
+        let Some(path) = self.log_path.clone() else {
+            return;
+        };
+        // Original `_command_output_log_path` yields None when no log file /
+        // running command exists yet.
+        if !path.is_file() {
+            return;
+        }
+        let lines = self.lines.max(1).to_string();
+        let mut cmd = Command::new("tail");
+        cmd.args(["-n", &lines, "-F"]).arg(&path);
+        cmd.stdout(Stdio::piped()).stderr(Stdio::null());
+        match cmd.spawn() {
+            Ok(mut child) => {
+                let stdout = child.stdout.take();
+                self.follow_child = Some(child);
+                self.follow_rx = Some(spawn_line_reader(stdout));
+                self.fallback_started = true;
+            }
+            Err(_) => {
+                self.fallback_started = false;
+            }
+        }
     }
-}
 
-fn tail_lines(text: &str, lines: i64) -> String {
-    let v: Vec<&str> = text.lines().collect();
-    let n = (lines.max(1) as usize).min(v.len());
-    v[v.len() - n..].join("\n")
-}
+    fn stop_command_fallback(&mut self) {
+        self.kill_follow();
+        self.fallback_started = false;
+    }
 
-impl LogsApp {
-    /// Render the dialog into `ui` (host viewport or legacy window).
+    /// Daemon mode: stream `journalctl -u <service> -n N -f` (original QProcess).
+    fn start_journal_follow(&mut self) {
+        let password = self.shared.sudo.password();
+        let lines = self.lines.max(1).to_string();
+        let mut cmd = if password.is_empty() {
+            let mut c = Command::new("journalctl");
+            c.arg("-u").arg(&self.service).arg("-n").arg(&lines).arg("-f");
+            c
+        } else {
+            let mut c = Command::new("sudo");
+            c.args(["-S", "journalctl", "-u"])
+                .arg(&self.service)
+                .arg("-n")
+                .arg(&lines)
+                .arg("-f");
+            c
+        };
+        cmd.stdin(if password.is_empty() {
+            Stdio::null()
+        } else {
+            Stdio::piped()
+        });
+        cmd.stdout(Stdio::piped()).stderr(Stdio::null());
+        if let Ok(mut child) = cmd.spawn() {
+            if !password.is_empty() {
+                if let Some(mut stdin) = child.stdin.take() {
+                    let _ = stdin.write_all(format!("{password}\n").as_bytes());
+                }
+            }
+            let stdout = child.stdout.take();
+            self.follow_child = Some(child);
+            self.follow_rx = Some(spawn_line_reader(stdout));
+        }
+    }
+
+    fn kill_follow(&mut self) {
+        if let Some(mut child) = self.follow_child.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        self.follow_rx = None;
+    }
+
+    /// Drain API replies and streaming process output.
+    fn drain_async(&mut self) {
+        if let Some(rx) = self.api_rx.take() {
+            match rx.try_recv() {
+                Ok(reply) => self.handle_api_reply(reply),
+                Err(TryRecvError::Empty) => self.api_rx = Some(rx),
+                Err(TryRecvError::Disconnected) => {}
+            }
+        }
+        if let Some(rx) = self.follow_rx.take() {
+            let mut lines = Vec::new();
+            let mut disconnected = false;
+            loop {
+                match rx.try_recv() {
+                    Ok(line) => lines.push(line),
+                    Err(TryRecvError::Empty) => break,
+                    Err(TryRecvError::Disconnected) => {
+                        disconnected = true;
+                        break;
+                    }
+                }
+            }
+            if !disconnected {
+                self.follow_rx = Some(rx);
+            }
+            if !lines.is_empty() {
+                let chunk = lines.join("\n");
+                append_text(&mut self.text, &chunk);
+            }
+        }
+    }
+
+    fn cleanup(&mut self) {
+        self.kill_follow();
+        self.api_rx = None;
+    }
+
+    /// Render the dialog into `ui` (host viewport).
     pub fn render(&mut self, ui: &mut Ui) {
         // Escape closes the dialog (Qt QDialog reject parity).
         if super::esc_pressed(ui) {
+            self.cleanup();
             self.should_close = true;
             return;
         }
 
-        // Collect finished load results.
-        if let Some(rx) = &self.rx {
-            if let Ok(text) = rx.try_recv() {
-                self.text = text;
-                self.loading = false;
-                self.rx = None;
-            }
+        self.drain_async();
+        // The original QTimer polls /api/logs once per second.
+        if self.command_mode
+            && !self.api_stopped
+            && self.api_rx.is_none()
+            && self.last_poll.elapsed() >= Duration::from_secs(1)
+        {
+            self.poll_api();
         }
-        // Auto-refresh every 5s.
-        if self.auto_refresh && !self.loading && self.last_refresh.elapsed() >= Duration::from_secs(5) {
-            self.refresh();
+        // Keep repainting while a poll/follow stream is active: QTimer/QProcess
+        // parity — API replies and tail/journal lines must appear without user
+        // input.
+        let active = self.api_rx.is_some()
+            || self.follow_child.is_some()
+            || self.follow_rx.is_some()
+            || (self.command_mode && !self.api_stopped);
+        if active {
+            ui.ctx().request_repaint_after(Duration::from_millis(150));
         }
 
         let mut close = false;
-        egui::CentralPanel::default().show(ui, |ui| {
+        // Close button bottom-right, outside the text area (original layout).
+        egui::Panel::bottom("logs_bar").show(ui, |ui| {
             ui.horizontal(|ui| {
-                ui.heading(format!(
-                    "{} {}",
-                    i18n::tr("Service log"),
-                    if self.command_mode {
-                        format!("({})", i18n::tr("command"))
-                    } else {
-                        format!("({} — journalctl)", self.service)
-                    }
-                ));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.button(i18n::tr("Close")).clicked() {
+                    if super::glyph_button(&self.shared, ui, "cancel", i18n::tr("Close"), true)
+                        .clicked()
+                    {
                         close = true;
                     }
-                    if ui.button(i18n::tr("Refresh")).clicked() {
-                        self.refresh();
-                    }
-                    ui.checkbox(&mut self.auto_refresh, i18n::tr("Auto"));
                 });
             });
-            if self.loading {
-                ui.spinner();
-            }
-            egui::ScrollArea::vertical()
+        });
+        egui::CentralPanel::default().show(ui, |ui| {
+            egui::ScrollArea::both()
+                .id_salt("logs_scroll")
                 .stick_to_bottom(true)
+                .auto_shrink([false, false])
                 .show(ui, |ui| {
-                let content = if self.text.is_empty() {
-                    i18n::tr("No log output yet.")
-                } else {
-                    self.text.clone()
-                };
-                ui.add(
-                    egui::Label::new(egui::RichText::new(content).monospace())
-                        .wrap_mode(egui::TextWrapMode::Extend),
-                );
-            });
+                    if self.text.is_empty() {
+                        let msg = if self.placeholder.is_empty() {
+                            i18n::tr("No log output yet.")
+                        } else {
+                            self.placeholder.clone()
+                        };
+                        ui.add(
+                            egui::Label::new(egui::RichText::new(msg).monospace().weak()),
+                        );
+                    } else {
+                        ui.add(
+                            egui::Label::new(egui::RichText::new(&self.text).monospace())
+                                .wrap_mode(egui::TextWrapMode::Extend),
+                        );
+                    }
+                });
         });
         if close {
+            self.cleanup();
             self.should_close = true;
         }
     }
 }
 
+impl Drop for LogsApp {
+    fn drop(&mut self) {
+        self.cleanup();
+    }
+}
+
+type LineReader = Receiver<String>;
+
+fn spawn_line_reader(stdout: Option<std::process::ChildStdout>) -> LineReader {
+    let (tx, rx) = channel();
+    if let Some(out) = stdout {
+        std::thread::spawn(move || {
+            let reader = BufReader::new(out);
+            for line in reader.lines() {
+                match line {
+                    Ok(l) => {
+                        if tx.send(l).is_err() {
+                            break;
+                        }
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+    }
+    rx
+}
+
+fn append_text(text: &mut String, chunk: &str) {
+    let filtered: Vec<&str> = chunk
+        .lines()
+        .map(|l| l.trim_end_matches('\r'))
+        .filter(|l| !l.starts_with("[sudo] password"))
+        .collect();
+    if filtered.is_empty() {
+        return;
+    }
+    if !text.is_empty() && !text.ends_with('\n') {
+        text.push('\n');
+    }
+    text.push_str(&filtered.join("\n"));
+}
+
+/// Normalise the monitor URL to `scheme://authority/api/logs`
+/// (original `_start_api_logs`; invalid URLs fall back to
+/// `http://127.0.0.1:8080/api/logs`).
+fn logs_api_url(base: &str) -> String {
+    let trimmed = base.trim();
+    if let Some(idx) = trimmed.find("://") {
+        let scheme = &trimmed[..idx];
+        if scheme == "http" || scheme == "https" {
+            let rest = &trimmed[idx + 3..];
+            let authority = rest.split('/').next().unwrap_or("");
+            if !authority.is_empty() {
+                return format!("{scheme}://{authority}/api/logs");
+            }
+        }
+    }
+    DEFAULT_API_URL.to_string()
+}
+
+/// Original `float(line.get("t") or 0)`; missing/non-numeric `t` becomes 0
+/// (epoch, formatted in local time) and invalid string types yield None.
+fn log_timestamp(v: Option<&Value>) -> Option<f64> {
+    match v {
+        None | Some(Value::Null) => Some(0.0),
+        Some(Value::Number(n)) => n.as_f64(),
+        Some(Value::String(s)) => {
+            let t = s.trim();
+            if t.is_empty() {
+                Some(0.0)
+            } else {
+                t.parse::<f64>().ok()
+            }
+        }
+        _ => None,
+    }
+}
+
+fn json_i64(v: &Value) -> i64 {
+    match v {
+        Value::Number(n) => n
+            .as_i64()
+            .or_else(|| n.as_f64().map(|f| f as i64))
+            .unwrap_or(0),
+        Value::String(s) => s.trim().parse::<i64>().unwrap_or(0),
+        _ => 0,
+    }
+}
+
+/// `datetime.fromtimestamp(t).strftime("%H:%M:%S")` in local time; None
+/// (invalid timestamp) -> empty string (original exception handler).
+fn format_log_timestamp(t: Option<f64>) -> String {
+    let Some(t) = t else { return String::new() };
+    let secs = t.trunc() as i64;
+    chrono::DateTime::from_timestamp(secs, 0)
+        .map(|dt| {
+            dt.with_timezone(&chrono::Local)
+                .format("%H:%M:%S")
+                .to_string()
+        })
+        .unwrap_or_default()
+}
+
+fn format_log_row(stamp: &str, tag: &str, message: &str) -> String {
+    let prefix = [stamp, tag]
+        .iter()
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    if prefix.is_empty() {
+        message.to_string()
+    } else {
+        format!("{prefix} {message}")
+    }
+}
+
+/// Parse `/api/logs`: `{"lines":[{...}],"last": N}` → `(lines, last)`.
+/// Mirrors the original's strict checks: payload must be an object and lines a
+/// list, otherwise `None` (counts as an API failure).
+fn parse_api_payload(body: &str) -> Option<(Vec<Value>, i64)> {
+    let value: Value = serde_json::from_str(body).ok()?;
+    let obj = value.as_object()?;
+    let fresh = match obj.get("lines") {
+        Some(Value::Array(a)) => a.clone(),
+        Some(Value::Null) | None => Vec::new(),
+        _ => return None,
+    };
+    let last = match obj.get("last") {
+        None | Some(Value::Null) => 0,
+        Some(Value::Number(n)) => n
+            .as_i64()
+            .or_else(|| n.as_f64().map(|f| f as i64))
+            .unwrap_or(0),
+        Some(Value::String(s)) => s.trim().parse::<i64>().ok()?,
+        _ => return None,
+    };
+    Some((fresh, last))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn api_url_normalises_origin() {
+        assert_eq!(
+            logs_api_url("http://127.0.0.1:8080"),
+            "http://127.0.0.1:8080/api/logs"
+        );
+        assert_eq!(
+            logs_api_url("http://127.0.0.1:8080/v1/"),
+            "http://127.0.0.1:8080/api/logs"
+        );
+        assert_eq!(
+            logs_api_url("https://host:443/x"),
+            "https://host:443/api/logs"
+        );
+        assert_eq!(logs_api_url("bad-url"), DEFAULT_API_URL);
+        assert_eq!(logs_api_url("ftp://host"), DEFAULT_API_URL);
+    }
+
+    #[test]
+    fn payload_parsing_and_row_format() {
+        let body = r#"{"lines":[{"id":11350,"t":1797613096.703,"src":"srv","msg":"hello\n"},{"id":11351,"t":1797613097.357,"src":"eng","msg":"world"},{"id":11352,"src":"custom","msg":"  "}],"last":11352}"#;
+        let (lines, last) = parse_api_payload(body).unwrap();
+        assert_eq!(last, 11352);
+        assert_eq!(lines.len(), 3);
+        let obj = lines[0].as_object().unwrap();
+        let stamp = format_log_timestamp(log_timestamp(obj.get("t")));
+        assert_eq!(stamp.len(), 8);
+        assert_eq!(&stamp[2..3], ":");
+        let row = format_log_row(&stamp, "server", "hello");
+        assert!(row.ends_with(" server hello"));
+        assert_eq!(format_log_row("", "engine", "world"), "engine world");
+        assert_eq!(format_log_row("", "", "raw"), "raw");
+        assert!(parse_api_payload("not json").is_none());
+        assert!(parse_api_payload(r#"{"lines":"x","last":1}"#).is_none());
+        assert!(parse_api_payload(r#"{"lines":[],"last":"oops"}"#).is_none());
+        assert!(format_log_timestamp(log_timestamp(Some(&serde_json::json!("bad")))).is_empty());
+    }
+}

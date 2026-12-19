@@ -238,6 +238,7 @@ pub fn engine_is_active(shared: &Shared) -> bool {
     let cfg = shared.config();
     if !cfg.launch_mode_is_daemon() {
         let gid = *shared.cmd_group.lock().unwrap();
+        let gid = gid.or(*shared.engine_group.lock().unwrap());
         return match gid {
             Some(g) => crate::service::pid_alive(g),
             None => false,
@@ -246,19 +247,66 @@ pub fn engine_is_active(shared: &Shared) -> bool {
     crate::service::service_is_active(&shared.sudo, &cfg.service)
 }
 
+/// Engine-active check for dialog children: the tray daemon owns the command
+/// mode process group, so ask it over IPC and fall back to the local check.
+pub fn engine_is_active_current(shared: &Shared) -> bool {
+    if crate::ipc::is_child() {
+        if let Some(v) = crate::ipc::request_engine_active() {
+            return v;
+        }
+    }
+    engine_is_active(shared)
+}
+
+/// Stop the engine, delegating to the daemon when called from a dialog child
+/// (command-mode group lives in the tray process). Returns the original
+/// `(ok, err)` result.
+pub fn stop_backend_result_current(shared: &Shared) -> Result<(), String> {
+    if crate::ipc::is_child() {
+        if let Some(r) = crate::ipc::request_stop_engine() {
+            return r;
+        }
+    }
+    stop_backend_result(shared)
+}
+
+/// Start the engine; child dialogs delegate to the daemon so the spawned
+/// process group stays owned and visible to the tray loop.
+pub fn start_backend_current(shared: &Shared) -> Result<(), String> {
+    if crate::ipc::is_child() {
+        if let Some(r) = crate::ipc::request_start_engine() {
+            return r;
+        }
+    }
+    start_backend(shared)
+}
+
 /// Stop the engine: daemon mode stops the service, command mode terminates the
 /// tracked process group. Best effort (mirrors the original's `_stop_backend`).
 pub fn stop_backend(shared: &Shared) {
+    let _ = stop_backend_result(shared);
+}
+
+/// Like [`stop_backend`] but reports the failure (the benchmark stop prompt
+/// shows the error), mirroring the original's `_stop_backend` `(ok, err)`.
+pub fn stop_backend_result(shared: &Shared) -> Result<(), String> {
     let cfg = shared.config();
     if cfg.launch_mode_is_daemon() {
-        let _ = crate::service::stop_daemon(&shared.sudo, &cfg.service);
+        let res = crate::service::stop_daemon(&shared.sudo, &cfg.service);
+        if res.is_ok() {
+            crate::ipc::send(&crate::ipc::Msg::ConfigChanged);
+        }
+        res
     } else {
         let gid = *shared.cmd_group.lock().unwrap();
         let gid = gid.or(*shared.engine_group.lock().unwrap());
-        if let Some(g) = gid {
-            let _ = crate::service::stop_command_group(g);
-        }
+        let res = match gid {
+            Some(g) => crate::service::stop_command_group(g),
+            None => Ok(()),
+        };
         *shared.cmd_group.lock().unwrap() = None;
+        *shared.engine_group.lock().unwrap() = None;
+        res
     }
 }
 
@@ -334,8 +382,8 @@ impl DialogKind {
         match self {
             DialogKind::About => "About basalt-manager",
             DialogKind::Settings => "Settings",
-            DialogKind::Logs => "Logs",
-            DialogKind::Models => "Models Manager",
+            DialogKind::Logs => "log",
+            DialogKind::Models => "models",
             DialogKind::EngineVersion => "Engine Version",
             DialogKind::EngineConfig => "Engine config",
             DialogKind::TorrentSearch(_) => "Torrent Search",
@@ -354,16 +402,25 @@ impl DialogKind {
             DialogKind::About => [420.0, 360.0],
             DialogKind::Settings => [600.0, 660.0],
             DialogKind::Logs => [760.0, 460.0],
-            DialogKind::Models => [1200.0, 720.0],
+            DialogKind::Models => [940.0, 580.0],
             DialogKind::EngineVersion => [560.0, 460.0],
-            DialogKind::EngineConfig => [760.0, 560.0],
+            DialogKind::EngineConfig => [860.0, 620.0],
             DialogKind::TorrentSearch(_) => [900.0, 540.0],
             DialogKind::TorrentShare => [780.0, 460.0],
-            DialogKind::Bench(..) => [720.0, 620.0],
+            DialogKind::Bench(..) => [760.0, 620.0],
             DialogKind::ModelParams(_) => [480.0, 580.0],
             DialogKind::Password(_) => [420.0, 190.0],
             DialogKind::FilePicker { .. } => [560.0, 480.0],
             DialogKind::SetupWizard => [620.0, 640.0],
+        }
+    }
+
+    /// Minimum viewport size for dialogs with an original `setMinimumSize`
+    /// (Benchmark: 760×560).
+    pub fn min_size(&self) -> Option<[f32; 2]> {
+        match self {
+            DialogKind::Bench(..) => Some([760.0, 560.0]),
+            _ => None,
         }
     }
 
@@ -391,8 +448,11 @@ impl DialogKind {
             DialogKind::Logs => {
                 crate::i18n::tr_f("{service} Service Log", &[("service", service)])
             }
+            // The Models window carries no caption (user request): winit sets
+            // an empty window title; the in-window directory heading is gone too.
             DialogKind::Models => {
-                crate::i18n::tr_f("Models — {dir}", &[("dir", cfg.models_dir.trim())])
+                let _ = cfg;
+                String::new()
             }
             DialogKind::EngineVersion => crate::i18n::tr("Engine Version"),
             DialogKind::EngineConfig => crate::i18n::tr_f(

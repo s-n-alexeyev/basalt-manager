@@ -8,6 +8,7 @@
 use std::path::{Path, PathBuf};
 
 use regex::Regex;
+use serde::Deserialize;
 use serde_json::{Map, Value};
 
 use crate::i18n;
@@ -138,6 +139,22 @@ pub struct PackMeta {
     pub has_mtp: bool,
 }
 
+/// Parse the first JSON value of the pack `meta` section text, tolerating
+/// trailing padding bytes / leading junk (original's tolerant `raw_decode`).
+fn parse_pack_meta_json(text: &str) -> Option<Value> {
+    let mut de = serde_json::Deserializer::from_str(text);
+    if let Ok(v) = Value::deserialize(&mut de) {
+        return Some(v);
+    }
+    if let Some(start) = text.find('{') {
+        let mut de2 = serde_json::Deserializer::from_str(&text[start..]);
+        if let Ok(v) = Value::deserialize(&mut de2) {
+            return Some(v);
+        }
+    }
+    None
+}
+
 /// Read the pack's `meta` section (JSON with gguf_kv, name, license).
 pub fn read_basalt_pack_meta(path: &Path) -> PackMeta {
     let header = inspect_basalt_header(path);
@@ -156,21 +173,27 @@ pub fn read_basalt_pack_meta(path: &Path) -> PackMeta {
     let Ok(file) = std::fs::File::open(&source) else {
         return PackMeta::default();
     };
-    use std::io::{Read, Seek, SeekFrom};
+    use std::io::{Seek, SeekFrom};
     let mut reader = std::io::BufReader::new(file);
     if reader.seek(SeekFrom::Start(meta_sec.offset)).is_err() {
         return PackMeta::default();
     }
     let max = (meta_sec.size as usize).min(BASALTMF_META_MAX_BYTES);
-    let mut blob = vec![0u8; max];
-    if reader.read(&mut blob).unwrap_or(0) == 0 {
-        return PackMeta::default();
+    // The `meta` section carries the JSON followed by padding/trailing
+    // bytes: read the whole section (read_to_end, not one `read`, which may
+    // return short) and parse the first JSON value — parity with the
+    // original's tolerant `raw_decode` parsing.
+    let mut blob = Vec::with_capacity(max.min(24 * 1024 * 1024));
+    {
+        use std::io::Read;
+        if reader.take(max as u64).read_to_end(&mut blob).is_err() || blob.is_empty() {
+            return PackMeta::default();
+        }
     }
-    let text = String::from_utf8_lossy(&blob).into_owned();
-
-    let parsed: Value = match serde_json::from_str::<Value>(&text) {
-        Ok(v) => v,
-        Err(_) => return PackMeta::default(),
+    let text = String::from_utf8_lossy(&blob);
+    let parsed: Value = match parse_pack_meta_json(&text) {
+        Some(v) => v,
+        None => return PackMeta::default(),
     };
     let Some(obj) = parsed.as_object() else {
         return PackMeta::default();
@@ -466,11 +489,21 @@ fn arch_vision(arch: &str) -> bool {
     )
 }
 
+/// Whether the architecture supports the vision encoder (`ARCH_VISION`).
+pub fn arch_vision_supported(arch: &str) -> bool {
+    arch_vision(arch)
+}
+
 fn arch_peer(arch: &str) -> bool {
     matches!(
         arch,
         "qwen4exp" | "qwen35" | "qwen35moe" | "deepseek41" | "hy4flash" | "inkling2" | "ernie55" | "glm5next"
     )
+}
+
+/// Whether the architecture supports peer GPU mode (`ARCH_PEER`).
+pub fn arch_peer_supported(arch: &str) -> bool {
+    arch_peer(arch)
 }
 
 fn is_route_flag_arch(arch: &str) -> bool {
@@ -797,6 +830,18 @@ mod tests {
         assert_eq!(s.experts, 128);
         assert_eq!(s.expert_used, 8);
         assert_eq!(s.sampling.get("temp"), Some(&json!(0.7)));
+    }
+
+    #[test]
+    fn meta_json_tolerates_trailing_garbage() {
+        let text = r#"{"format":"basalt","name":"X","gguf_kv":{"general.architecture":"aa","a.b":3}}"garbage-tail\xff"#;
+        let v = parse_pack_meta_json(text).expect("parses first JSON value");
+        assert_eq!(v["name"], "X");
+        assert_eq!(v["gguf_kv"]["general.architecture"], "aa");
+        // Leading padding is tolerated too.
+        let v2 = parse_pack_meta_json("  \x01\x00{\"gguf_kv\":{}}junk").unwrap();
+        assert_eq!(v2["gguf_kv"], json!({}));
+        assert!(parse_pack_meta_json("not json").is_none());
     }
 
     #[test]

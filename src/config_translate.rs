@@ -1,0 +1,455 @@
+//! Engine-config editor helpers: on-hover key help (English table), token
+//! detection in the JSON editor, value facts from a model pack, and the three
+//! translation providers (Google Translate / MyMemory / local engine model).
+//! Mirrors the corresponding Python helper functions.
+
+use std::path::Path;
+use std::sync::OnceLock;
+use std::time::Duration;
+
+use regex::Regex;
+use serde_json::{json, Value};
+
+
+pub const GOOGLE_TRANSLATE_URL: &str = "https://translate.googleapis.com/translate_a/single";
+pub const MYMEMORY_TRANSLATE_URL: &str = "https://api.mymemory.translated.net/get";
+
+pub const CONFIG_KEY_HELP_KEYS: [&str; 17] = [
+    "alias",
+    "model",
+    "max-context",
+    "kv",
+    "vision",
+    "gpu",
+    "gpu-mode",
+    "vram-reserve-mib",
+    "ram-reserve-mib",
+    "prompt-cache",
+    "resident-experts",
+    "resident-budget-gib",
+    "spec",
+    "suffix-draft",
+    "route-prior",
+    "route-tail-skip",
+    "port",
+];
+
+/// `_CONFIG_KEY_HELP`: help text shown in the editor hover bubble.
+pub fn config_key_help(key: &str) -> Option<&'static str> {
+    Some(match key {
+        "alias" => "Model name the engine serves under in the API (the \"model\" field of chat requests).",
+        "model" => "Path to the model pack file on disk.",
+        "max-context" => "Maximum context length in tokens for this model. Engine default: 8192. The engine refuses values the model does not support; every model has its own maximum context.",
+        "kv" => "KV cache quantization type (key-value attention cache). A wrong value for the architecture stops the engine start.",
+        "vision" => "Vision input mode; \"dynamic\" enables the vision encoder only for requests with images.",
+        "gpu" => "Comma-separated GPU indices the model may use, e.g. \"0\" or \"0,1\".",
+        "gpu-mode" => "How the listed GPUs cooperate: \"peer\" enables direct P2P access between them.",
+        "vram-reserve-mib" => "VRAM reserved for the engine's overhead, in MiB.",
+        "ram-reserve-mib" => "System RAM reserved for the engine's overhead, in MiB.",
+        "prompt-cache" => "Number of prompt prefixes kept in cache.",
+        "resident-experts" => "Keep MoE expert weights resident in memory instead of streaming them from disk.",
+        "resident-budget-gib" => "RAM budget for resident MoE experts, in GiB.",
+        "spec" => "Size of the speculative-decoding verification window in tokens; 0 or 1 turns speculation off. Engine default depends on the model's drafter (8 for MTP, 6 for DSpark).",
+        "suffix-draft" => "Prompt-lookup drafting: fill a window from an earlier repeat of at least N tokens; 0 leaves only the drafter. Engine default: 3.",
+        "route-prior" => "MoE routing prior: adds a bonus (LAMBDA) to the router scores of the experts held in memory, so fewer experts are read from disk. true uses the model's default bonus. Changes the output.",
+        "route-tail-skip" => "Skips the experts that no GPU holds when they rank low (R or worse) in every window entry. true uses the default rank. Changes the output.",
+        "port" => "Server port the engine listens on.",
+        _ => return None,
+    })
+}
+
+/// English name of a UI language code (`_LANG_EN_NAMES`).
+pub fn lang_english_name(code: &str) -> String {
+    match code {
+        "ar" => "Arabic".to_string(),
+        "be" => "Belarusian".to_string(),
+        "de" => "German".to_string(),
+        "en" => "English".to_string(),
+        "es" => "Spanish".to_string(),
+        "fr" => "French".to_string(),
+        "it" => "Italian".to_string(),
+        "ja" => "Japanese".to_string(),
+        "kk" => "Kazakh".to_string(),
+        "ko" => "Korean".to_string(),
+        "pl" => "Polish".to_string(),
+        "pt" => "Portuguese".to_string(),
+        "ru" => "Russian".to_string(),
+        "tr" => "Turkish".to_string(),
+        "uk" => "Ukrainian".to_string(),
+        "zh" => "Chinese".to_string(),
+        other => other.to_string(),
+    }
+}
+
+/// System + user messages sent to the local engine for model translation
+/// (`build_engine_tr_messages`).
+pub fn build_engine_tr_messages(key: &str, text: &str, lang: &str) -> Vec<Value> {
+    let mut system = format!(
+        "You translate descriptions of command-line options of a local LLM inference engine (Basalt) into {}.",
+        lang_english_name(lang)
+    );
+    if !key.is_empty() {
+        system.push_str(&format!(" The option being described is --{key}."));
+    }
+    system.push_str(
+        " Rules: output only the translated text, no commentary; keep option names, flag identifiers and code identifiers exactly as in the source; use established technical terminology of the target language for LLM inference; in this domain \"KV\" means the key-value attention cache (never kilovolt, voltage or electrical power), \"state\" means the KV-cache or model state (never a political state), \"prompt cache\" means a cache of prompt prefixes; render \"(default N)\" idiomatically.",
+    );
+    vec![
+        json!({"role": "system", "content": system}),
+        json!({"role": "user", "content": text}),
+    ]
+}
+
+/// Parse Google Translate `translate_a/single?dt=t` JSON: first element is a
+/// list of rows; concatenate `row[0]` strings from each list row.
+pub fn parse_google_translate_json(raw: &str) -> String {
+    let Ok(data) = serde_json::from_str::<Value>(raw) else {
+        return String::new();
+    };
+    let Some(rows) = data.get(0).and_then(|v| v.as_array()) else {
+        return String::new();
+    };
+    let mut out = String::new();
+    for row in rows {
+        if let Some(arr) = row.as_array() {
+            if let Some(first) = arr.first().and_then(|v| v.as_str()) {
+                out.push_str(first);
+            }
+        }
+    }
+    out
+}
+
+/// Parse MyMemory response JSON.
+pub fn parse_mymemory_json(raw: &str) -> String {
+    let Ok(data) = serde_json::from_str::<Value>(raw) else {
+        return String::new();
+    };
+    let status = data.get("responseStatus");
+    let ok = match status {
+        Some(Value::Number(n)) => n.as_i64() == Some(200),
+        Some(Value::String(s)) => s.trim() == "200",
+        _ => false,
+    };
+    if !ok {
+        return String::new();
+    }
+    data.get("responseData")
+        .and_then(|v| v.get("translatedText"))
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().to_string())
+        .unwrap_or_default()
+}
+
+/// Parse engine chat-completion JSON (`choices[0].message.content`).
+pub fn parse_chat_completion_json(raw: &str) -> String {
+    let Ok(data) = serde_json::from_str::<Value>(raw) else {
+        return String::new();
+    };
+    data.get("choices")
+        .and_then(|v| v.get(0))
+        .and_then(|v| v.get("message"))
+        .and_then(|v| v.get("content"))
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().to_string())
+        .unwrap_or_default()
+}
+
+fn key_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r#""([A-Za-z0-9_-]+)"\s*:\s*"#).unwrap())
+}
+
+fn value_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r#""(?:[^"\\]|\\.)*"|-?\d+(?:\.\d+)?|true|false|null"#).unwrap())
+}
+
+/// `_editor_hover_token(line, col)`: `(key, value)` when the cursor is on a
+/// value under a key; `(key, "")` on the key itself; otherwise None.
+/// `col` is a byte column into `line`.
+pub fn editor_hover_token(line: &str, col: usize) -> Option<(String, String)> {
+    let mut key: Option<String> = None;
+    for m in key_re().find_iter(line) {
+        if m.end() <= col {
+            if let Some(c) = key_re().captures(&line[m.start()..m.end()]) {
+                key = c.get(1).map(|g| g.as_str().to_string());
+            }
+        } else {
+            break;
+        }
+    }
+    for m in value_re().find_iter(line) {
+        if m.start() <= col && col < m.end() {
+            let tok = m.as_str();
+            if tok.starts_with('"') {
+                if line.as_bytes().get(m.end()) == Some(&b':') {
+                    return Some((tok[1..tok.len() - 1].to_string(), String::new()));
+                }
+                return key.map(|k| (k, tok[1..tok.len() - 1].to_string()));
+            }
+            return key.map(|k| (k, tok.to_string()));
+        }
+    }
+    None
+}
+
+/// `_editor_entry_model(lines, block_no)`: path from the `model` of the
+/// nearest model entry above `block_no` (up to the entry boundary).
+pub fn editor_entry_model(lines: &[String], block_no: usize) -> String {
+    if lines.is_empty() {
+        return String::new();
+    }
+    let model_re = {
+        static RE: OnceLock<Regex> = OnceLock::new();
+        RE.get_or_init(|| Regex::new(r#""model"\s*:\s*"((?:[^"\\]|\\.)*)""#).unwrap())
+    };
+    let mut i = block_no.min(lines.len() - 1) as isize;
+    while i >= 0 {
+        let s = lines[i as usize].trim();
+        if s.is_empty() {
+            i -= 1;
+            continue;
+        }
+        if let Some(first) = s.chars().next() {
+            if matches!(first, '{' | '}' | '[' | ']') {
+                break;
+            }
+        }
+        if let Some(c) = model_re.captures(&lines[i as usize]) {
+            if let Some(g) = c.get(1) {
+                let raw_value = format!("\"{}\"", g.as_str());
+                if let Ok(Value::String(parsed)) = serde_json::from_str::<Value>(&raw_value) {
+                    return parsed;
+                }
+                return g.as_str().to_string();
+            }
+        }
+        i -= 1;
+    }
+    String::new()
+}
+
+/// Model facts for the hover bubble (`config_value_facts`): architecture and
+/// context length read from the pack metadata.
+#[derive(Debug, Clone, Default)]
+pub struct ValueFacts {
+    pub arch: String,
+    pub context: u32,
+}
+
+/// Read the model facts for a pack path (None when unreadable/absent).
+pub fn pack_value_facts(path: &Path) -> Option<ValueFacts> {
+    if path.as_os_str().is_empty() || !path.is_file() {
+        return None;
+    }
+    let meta = crate::gguf::read_basalt_pack_meta(path);
+    let summary = crate::gguf::gguf_summary(&meta);
+    if !summary.arch.is_empty() || summary.context > 0 {
+        Some(ValueFacts {
+            arch: summary.arch,
+            context: summary.context,
+        })
+    } else {
+        None
+    }
+}
+
+/// `config_value_facts`: facts about the model for the hover bubble.
+pub fn config_value_facts(key: &str, facts: Option<&ValueFacts>) -> Vec<String> {
+    let mut out = Vec::new();
+    let facts = match facts {
+        Some(f) => f,
+        None => return out,
+    };
+    let arch = facts.arch.as_str();
+    if key == "max-context" && facts.context > 0 {
+        out.push(crate::i18n::tr_f(
+            "Model context: {n} tokens",
+            &[("n", &facts.context.to_string())],
+        ));
+    }
+    if key == "kv" && crate::gguf::arch_known(arch) {
+        let vals = crate::gguf::arch_kv_options(arch).join(", ");
+        out.push(crate::i18n::tr_f(
+            "Allowed kv values for this model: {values}",
+            &[("values", &vals)],
+        ));
+    }
+    if key == "vision" && !arch.is_empty() {
+        out.push(if crate::gguf::arch_vision_supported(arch) {
+            crate::i18n::tr("Vision is supported by this model's architecture.")
+        } else {
+            crate::i18n::tr("Vision is not supported by this model's architecture.")
+        });
+    }
+    if matches!(key, "gpu" | "gpu-mode") && !arch.is_empty() {
+        out.push(if crate::gguf::arch_peer_supported(arch) {
+            crate::i18n::tr("Peer GPU mode is supported by this model's architecture.")
+        } else {
+            crate::i18n::tr("Peer GPU mode is not supported by this model's architecture.")
+        });
+    }
+    out
+}
+
+/// Fetch Google Translate (`fetch_google_translation`), 6 s timeout.
+pub async fn fetch_google_translation(text: &str, lang: &str) -> Option<String> {
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(6))
+        .build()
+        .ok()?;
+    let resp = client
+        .get(GOOGLE_TRANSLATE_URL)
+        .query(&[
+            ("client", "gtx".to_string()),
+            ("sl", "auto".to_string()),
+            ("tl", lang.to_string()),
+            ("dt", "t".to_string()),
+            ("q", text.to_string()),
+        ])
+        .send()
+        .await
+        .ok()?;
+    if resp.status() != reqwest::StatusCode::OK {
+        return None;
+    }
+    let raw = resp.text().await.ok()?;
+    let translated = parse_google_translate_json(&raw);
+    if translated.is_empty() {
+        None
+    } else {
+        Some(translated)
+    }
+}
+
+/// Fetch MyMemory (`fetch_mymemory_translation`), 6 s timeout.
+pub async fn fetch_mymemory_translation(text: &str, lang: &str) -> Option<String> {
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(6))
+        .build()
+        .ok()?;
+    let resp = client
+        .get(MYMEMORY_TRANSLATE_URL)
+        .query(&[
+            ("q", text.to_string()),
+            ("langpair", format!("en|{lang}")),
+        ])
+        .send()
+        .await
+        .ok()?;
+    if resp.status() != reqwest::StatusCode::OK {
+        return None;
+    }
+    let raw = resp.text().await.ok()?;
+    let translated = parse_mymemory_json(&raw);
+    if translated.is_empty() {
+        None
+    } else {
+        Some(translated)
+    }
+}
+
+/// Fetch a translation from the local engine chat endpoint
+/// (`fetch_engine_translation`), 30 s timeout.
+pub async fn fetch_engine_translation(
+    url: &str,
+    api_key: &str,
+    model_id: &str,
+    text: &str,
+    lang: &str,
+    key: &str,
+) -> Option<String> {
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(30))
+        .build()
+        .ok()?;
+    let endpoint = format!("{}/v1/chat/completions", url.trim_end_matches('/'));
+    let body = json!({
+        "model": model_id,
+        "stream": false,
+        "messages": build_engine_tr_messages(key, text, lang),
+    });
+    let mut req = client.post(endpoint).json(&body);
+    if !api_key.is_empty() {
+        req = req.header("Authorization", format!("Bearer {api_key}"));
+    }
+    let resp = req.send().await.ok()?;
+    if resp.status() != reqwest::StatusCode::OK {
+        return None;
+    }
+    let raw = resp.text().await.ok()?;
+    let translated = parse_chat_completion_json(&raw);
+    if translated.is_empty() {
+        None
+    } else {
+        Some(translated)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn config_key_help_covers_17_keys() {
+        assert_eq!(CONFIG_KEY_HELP_KEYS.len(), 17);
+        for k in CONFIG_KEY_HELP_KEYS {
+            assert!(config_key_help(k).is_some(), "missing help for {k}");
+        }
+    }
+
+    #[test]
+    fn parses_provider_responses() {
+        assert_eq!(
+            parse_google_translate_json(r#"[[["Hello "],["world!"]]]"#),
+            "Hello world!"
+        );
+        assert_eq!(
+            parse_mymemory_json(r#"{"responseStatus":200,"responseData":{"translatedText":"  Привет  "}}"#),
+            "Привет"
+        );
+        assert_eq!(
+            parse_chat_completion_json(r#"{"choices":[{"message":{"content":"  Ответ  "}}]}"#),
+            "Ответ"
+        );
+    }
+
+    #[test]
+    fn editor_hover_token_like_original() {
+        let line = r#"  "kv": "int8","alias": "foo","max-context": 8192"#;
+        // on key alias (string followed by colon -> key hit)
+        let kb = line.find(r#""alias""#).unwrap() + 3;
+        assert_eq!(editor_hover_token(line, kb), Some(("alias".into(), "".into())));
+        // on value int8
+        let vb = line.find("int8").unwrap() + 1;
+        assert_eq!(editor_hover_token(line, vb), Some(("kv".into(), "int8".into())));
+        // on numeric value
+        let nb = line.find("8192").unwrap() + 2;
+        assert_eq!(editor_hover_token(line, nb), Some(("max-context".into(), "8192".into())));
+        assert_eq!(editor_hover_token(line, 0), None);
+    }
+
+    #[test]
+    fn editor_entry_model_unescapes_path() {
+        let lines = vec![
+            "{".to_string(),
+            r#"  "models": ["#.to_string(),
+            r#"    "model": "C:\\models\\x.basalt","#.to_string(),
+            r#"  ]"#.to_string(),
+        ];
+        let idx = lines.iter().position(|l| l.contains("\"model\":")).unwrap();
+        assert_eq!(editor_entry_model(&lines, idx), r#"C:\models\x.basalt"#);
+    }
+
+    #[test]
+    fn engine_messages_follow_original() {
+        let msgs = build_engine_tr_messages("kv", "KV help", "ru");
+        assert_eq!(msgs.len(), 2);
+        let sys = msgs[0]["content"].as_str().unwrap();
+        assert!(sys.contains("into Russian."));
+        assert!(sys.contains("--kv."));
+        assert!(sys.contains("key-value attention cache"));
+        assert_eq!(msgs[1]["content"], "KV help");
+    }
+}

@@ -17,6 +17,8 @@ use std::sync::{Arc, Mutex, OnceLock};
 use serde::{Deserialize, Serialize};
 
 use crate::torrent::seeder::SeederSpec;
+#[cfg(unix)]
+use crate::ui::Shared;
 
 /// One message child → parent.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -40,6 +42,16 @@ pub enum Msg {
     NeedSudo,
     /// Daemon → child answer to [`Msg::NeedSudo`] (empty = not cached).
     SudoGot(String),
+    /// Child asks the daemon whether the engine is running (command mode
+    /// engine-group knowledge lives in the tray process).
+    EngineActiveQuery,
+    EngineActive(bool),
+    /// Child asks the daemon to stop the engine; answered with the result.
+    StopEngineRequest,
+    StopEngineDone(Result<(), String>),
+    /// Child asks the daemon to start the engine; answered with the result.
+    StartEngineRequest,
+    StartEngineDone(Result<(), String>),
 }
 
 pub fn socket_path() -> PathBuf {
@@ -90,38 +102,86 @@ pub fn set_sudo_slot(slot: Arc<Mutex<String>>) {
     let _ = SUDO_SLOT.set(slot);
 }
 
+/// Child side: one synchronous JSON-line request/response with the daemon.
+#[cfg(unix)]
+fn request_response(msg: &Msg, timeout: std::time::Duration) -> Option<Msg> {
+    if !is_child() {
+        return None;
+    }
+    let mut stream = std::os::unix::net::UnixStream::connect(socket_path()).ok()?;
+    let _ = stream.set_read_timeout(Some(timeout));
+    use std::io::{BufRead, Write};
+    let mut line = serde_json::to_string(msg).ok()?;
+    line.push('\n');
+    stream.write_all(line.as_bytes()).ok()?;
+    let mut resp = String::new();
+    std::io::BufReader::new(&stream).read_line(&mut resp).ok()?;
+    serde_json::from_str::<Msg>(resp.trim()).ok()
+}
+
 /// Child side: ask the daemon for its cached sudo password (empty when the
 /// daemon has none). Blocking, ~2s timeout; best effort.
 #[cfg(unix)]
 pub fn request_sudo_password() -> String {
-    if !is_child() {
-        return String::new();
-    }
-    let Ok(mut stream) = std::os::unix::net::UnixStream::connect(socket_path()) else {
-        return String::new();
-    };
-    let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(2)));
-    use std::io::{BufRead, Write};
-    let Ok(mut line) = serde_json::to_string(&Msg::NeedSudo) else {
-        return String::new();
-    };
-    line.push('\n');
-    if stream.write_all(line.as_bytes()).is_err() {
-        return String::new();
-    }
-    let mut resp = String::new();
-    if std::io::BufReader::new(&stream).read_line(&mut resp).is_err() {
-        return String::new();
-    }
-    match serde_json::from_str::<Msg>(resp.trim()) {
-        Ok(Msg::SudoGot(pw)) => pw,
+    match request_response(&Msg::NeedSudo, std::time::Duration::from_secs(2)) {
+        Some(Msg::SudoGot(pw)) => pw,
         _ => String::new(),
     }
 }
 
+/// Child side: query the daemon's engine-active state (None outside child
+/// mode or when the daemon does not answer).
+#[cfg(unix)]
+pub fn request_engine_active() -> Option<bool> {
+    match request_response(
+        &Msg::EngineActiveQuery,
+        std::time::Duration::from_secs(2),
+    ) {
+        Some(Msg::EngineActive(v)) => Some(v),
+        _ => None,
+    }
+}
+
+/// Child side: ask the daemon to stop the engine and return its result.
+#[cfg(unix)]
+pub fn request_stop_engine() -> Option<Result<(), String>> {
+    match request_response(
+        &Msg::StopEngineRequest,
+        std::time::Duration::from_secs(20),
+    ) {
+        Some(Msg::StopEngineDone(r)) => Some(r),
+        _ => None,
+    }
+}
+
+/// Child side: ask the daemon to start the engine and return its result.
+#[cfg(unix)]
+pub fn request_start_engine() -> Option<Result<(), String>> {
+    match request_response(
+        &Msg::StartEngineRequest,
+        std::time::Duration::from_secs(120),
+    ) {
+        Some(Msg::StartEngineDone(r)) => Some(r),
+        _ => None,
+    }
+}
+
+#[cfg(not(unix))]
+pub fn request_engine_active() -> Option<bool> {
+    None
+}
+#[cfg(not(unix))]
+pub fn request_stop_engine() -> Option<Result<(), String>> {
+    None
+}
+#[cfg(not(unix))]
+pub fn request_start_engine() -> Option<Result<(), String>> {
+    None
+}
+
 /// Parent side: accept loop delivering messages to the daemon.
 #[cfg(unix)]
-pub fn listen_loop(tx: mpsc::Sender<Msg>) {
+pub fn listen_loop(tx: mpsc::Sender<Msg>, shared: Shared) {
     use std::os::unix::fs::PermissionsExt;
     let path = socket_path();
     let _ = std::fs::remove_file(&path);
@@ -137,6 +197,7 @@ pub fn listen_loop(tx: mpsc::Sender<Msg>) {
     for stream in listener.incoming() {
         let Ok(stream) = stream else { continue };
         let tx = tx.clone();
+        let shared = shared.clone();
         std::thread::spawn(move || {
             use std::io::{BufRead, Write};
             let Ok(dup) = stream.try_clone() else { return };
@@ -164,6 +225,44 @@ pub fn listen_loop(tx: mpsc::Sender<Msg>) {
                             break;
                         }
                     }
+                    Ok(Msg::EngineActiveQuery) => {
+                        let Ok(out) =
+                            serde_json::to_string(&Msg::EngineActive(crate::ui::engine_is_active(&shared)))
+                        else {
+                            break;
+                        };
+                        if writer.write_all(out.as_bytes()).is_err()
+                            || writer.write_all(b"\n").is_err()
+                        {
+                            break;
+                        }
+                    }
+                    Ok(Msg::StopEngineRequest) => {
+                        let res = crate::ui::stop_backend_result(&shared);
+                        let Ok(out) =
+                            serde_json::to_string(&Msg::StopEngineDone(res))
+                        else {
+                            break;
+                        };
+                        if writer.write_all(out.as_bytes()).is_err()
+                            || writer.write_all(b"\n").is_err()
+                        {
+                            break;
+                        }
+                    }
+                    Ok(Msg::StartEngineRequest) => {
+                        let res = crate::ui::start_backend(&shared);
+                        let Ok(out) =
+                            serde_json::to_string(&Msg::StartEngineDone(res))
+                        else {
+                            break;
+                        };
+                        if writer.write_all(out.as_bytes()).is_err()
+                            || writer.write_all(b"\n").is_err()
+                        {
+                            break;
+                        }
+                    }
                     Ok(msg) => {
                         if tx.send(msg).is_err() {
                             break;
@@ -179,7 +278,7 @@ pub fn listen_loop(tx: mpsc::Sender<Msg>) {
 
 /// No-op on non-Unix platforms (the single-process host has no IPC).
 #[cfg(not(unix))]
-pub fn listen_loop(_tx: mpsc::Sender<Msg>) {}
+pub fn listen_loop(_tx: mpsc::Sender<Msg>, _shared: crate::ui::Shared) {}
 
 #[cfg(test)]
 mod tests {
@@ -198,6 +297,12 @@ mod tests {
             Msg::SudoSet("pw".to_string()),
             Msg::NeedSudo,
             Msg::SudoGot(String::new()),
+            Msg::EngineActiveQuery,
+            Msg::EngineActive(true),
+            Msg::StopEngineRequest,
+            Msg::StopEngineDone(Ok(())),
+            Msg::StartEngineRequest,
+            Msg::StartEngineDone(Err("x".to_string())),
         ];
         for m in &msgs {
             let s = serde_json::to_string(m).unwrap();

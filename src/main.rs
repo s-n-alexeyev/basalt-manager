@@ -254,6 +254,9 @@ fn run_dialog_child(kind: ui::DialogKind) -> ! {
         .with_title(title.clone())
         .with_resizable(resizable)
         .with_inner_size(size);
+    if let Some(min) = kind.min_size() {
+        viewport = viewport.with_min_inner_size(min);
+    }
     // Restore the remembered window position (X11 reports it; Wayland does
     // not, so saved geometry there is size-only).
     if resizable {
@@ -271,6 +274,14 @@ fn run_dialog_child(kind: ui::DialogKind) -> ! {
     let geo_slot = app.geo_slot();
     let shared_persist = shared.clone();
     let _ = eframe::run_native(&title, options, Box::new(move |_| Ok(Box::new(app))));
+    // Closing the Benchmark window mid-run must not orphan the benchmark
+    // process nor skip the history record: cancel it and wait for the task
+    // to finish its bookkeeping before the child process exits.
+    if matches!(kind, ui::DialogKind::Bench(..)) {
+        let _ = basalt_manager::ui::bench::cancel_active_bench_and_wait(
+            std::time::Duration::from_secs(5),
+        );
+    }
     // Remember the window geometry (a manual resize must survive restarts).
     if resizable {
         if let Ok(g) = geo_slot.lock() {

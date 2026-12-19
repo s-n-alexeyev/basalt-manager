@@ -548,6 +548,19 @@ pub struct BenchRunResult {
     pub err: Option<String>,
 }
 
+/// Append one live log line to the shared capped tail (6000 lines).
+fn push_log_tail(tail: Option<&Mutex<Vec<String>>>, line: &str) {
+    if let Some(tail) = tail {
+        if let Ok(mut v) = tail.lock() {
+            v.push(line.to_string());
+            if v.len() > 6000 {
+                let drop = v.len() - 6000;
+                v.drain(..drop);
+            }
+        }
+    }
+}
+
 /// Spawn a bench process group, stream stderr lines to `log_tx`, capture stdout
 /// to `<run_dir>/result.txt`, and honour cancellation (SIGTERM → SIGKILL the
 /// group). Mirrors `BenchWorker`.
@@ -556,6 +569,18 @@ pub async fn run_bench(
     run_dir: PathBuf,
     cancel: Arc<AtomicBool>,
     log_tx: std::sync::mpsc::Sender<String>,
+) -> BenchRunResult {
+    run_bench_tracked(argv, run_dir, cancel, log_tx, None).await
+}
+
+/// Same as [`run_bench`], additionally appending every live output line to a
+/// shared capped tail so a reopened dialog can adopt a run in progress.
+pub async fn run_bench_tracked(
+    argv: Vec<String>,
+    run_dir: PathBuf,
+    cancel: Arc<AtomicBool>,
+    log_tx: std::sync::mpsc::Sender<String>,
+    tail: Option<Arc<Mutex<Vec<String>>>>,
 ) -> BenchRunResult {
     use tokio::io::{AsyncBufReadExt, BufReader};
 
@@ -595,6 +620,7 @@ pub async fn run_bench(
     let log_tx_err = log_tx.clone();
     let stdout_task = child.stdout.take().map(|stream| {
         let merged = merged.clone();
+        let tail = tail.clone();
         tokio::spawn(async move {
             let mut reader = BufReader::new(stream);
             let mut line = String::new();
@@ -606,6 +632,7 @@ pub async fn run_bench(
                         let l = line.trim_end().to_string();
                         if !l.is_empty() {
                             let _ = log_tx.send(l.clone());
+                            push_log_tail(tail.as_deref(), &l);
                             if let Ok(mut m) = merged.lock() {
                                 m.push_str(&l);
                                 m.push('\n');
@@ -619,6 +646,7 @@ pub async fn run_bench(
     });
     let stderr_task = child.stderr.take().map(|stream| {
         let merged = merged.clone();
+        let tail = tail.clone();
         tokio::spawn(async move {
             let mut reader = BufReader::new(stream);
             let mut line = String::new();
@@ -630,6 +658,7 @@ pub async fn run_bench(
                         let l = line.trim_end().to_string();
                         if !l.is_empty() {
                             let _ = log_tx_err.send(l.clone());
+                            push_log_tail(tail.as_deref(), &l);
                             if let Ok(mut m) = merged.lock() {
                                 m.push_str(&l);
                                 m.push('\n');

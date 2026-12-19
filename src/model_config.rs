@@ -43,6 +43,16 @@ fn model_pack_base(name: &str) -> String {
     }
 }
 
+/// Part number encoded in a multi-part pack filename (`-NN.basalt`), 0 for a
+/// plain file (original `_model_pack_part_num`).
+pub fn model_pack_part_num(name: &str) -> u32 {
+    let re = Regex::new(r"^(.+)-(\d{2})\.basalt$").unwrap();
+    re.captures(name)
+        .and_then(|c| c.get(2))
+        .and_then(|g| g.as_str().parse::<u32>().ok())
+        .unwrap_or(0)
+}
+
 fn split_tokens(stem: &str) -> Vec<String> {
     let re = Regex::new(r"[- ]+").unwrap();
     re.split(stem).filter(|t| !t.is_empty()).map(|s| s.to_string()).collect()

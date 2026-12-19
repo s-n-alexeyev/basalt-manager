@@ -7,6 +7,7 @@
 
 pub mod bench;
 pub mod config;
+pub mod config_translate;
 pub mod engine;
 pub mod engine_update;
 pub mod gguf;

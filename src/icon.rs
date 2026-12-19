@@ -521,6 +521,11 @@ pub fn make_mono_menu_icon(kind: &str, size: u32, dark_bg: bool) -> Vec<u8> {
             g.line(s * 0.30, s * 0.30, s * 0.70, s * 0.70, lw);
             g.line(s * 0.70, s * 0.30, s * 0.30, s * 0.70, lw);
         }
+        "copy" => {
+            // Two overlapping rounded rectangles (copy / duplicate icon).
+            g.round_rect(s * 0.34, s * 0.14, s * 0.42, s * 0.48, 1.5, lw);
+            g.round_rect(s * 0.22, s * 0.38, s * 0.42, s * 0.48, 1.5, lw);
+        }
         _ => {}
     }
     g.rgba

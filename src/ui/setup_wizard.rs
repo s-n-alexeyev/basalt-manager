@@ -438,6 +438,7 @@ fn real_path(p: &Path) -> PathBuf {
 }
 
 /// What the post-setup scan found (models to add + bare entries to tune).
+#[derive(Clone)]
 pub struct AutoRegisterScan {
     pub cfg_file: PathBuf,
     pub models_dir: PathBuf,
@@ -649,6 +650,25 @@ pub fn execute_auto_register(sudo: &Sudo, scan: &AutoRegisterScan) -> Result<(us
     Ok((added, tuned))
 }
 
+/// Fixed wizard width (headless-measured content height drives the window),
+/// parity with the original's `setFixedSize` refit in `SetupWizardDialog`.
+pub const WIZARD_WIDTH: f32 = 620.0;
+const WIZ_FORM_MARGIN: f32 = 12.0;
+const WIZ_LABEL_FIELD_GAP: f32 = 10.0;
+const WIZ_ROW_HEIGHT: f32 = 26.0;
+const WIZ_ROW_GAP: f32 = 6.0;
+const WIZ_SPIN_W: f32 = 72.0;
+const WIZ_PATH_BTN_W: f32 = 34.0;
+const WIZ_PATH_BTN_GAP: f32 = 4.0;
+const WIZ_MIN_FIELD_W: f32 = 120.0;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WizPicker {
+    Dir,
+    Config,
+    Models,
+}
+
 pub struct SetupWizardApp {
     shared: Shared,
     detected: DetectedSetup,
@@ -685,9 +705,15 @@ pub struct SetupWizardApp {
     status: String,
     status_ok: bool,
     done: bool,
+    /// Pending file/folder picker result channel + what it fills.
+    picker: Option<(WizPicker, std::sync::mpsc::Receiver<String>)>,
     /// Last content-fit window size we requested (auto-size throttle).
     desired_w: f32,
     desired_h: f32,
+    /// Height already communicated to the viewport (refit throttle).
+    last_h: f32,
+    /// Engine-found state seen last pass (skip checkbox enable/auto-check).
+    last_found: Option<bool>,
     /// Set by the Cancel/Close buttons; the host closes the viewport (the
     /// legacy `eframe::App` wrapper translates it into a close command).
     pub should_close: bool,
@@ -725,7 +751,7 @@ impl SetupWizardApp {
             config: detected.config_path.clone(),
             models: detected.models_dir.clone(),
             skip_download: detected.engine_found,
-            apply_tuning: false,
+            apply_tuning: true,
             move_config: true,
             resident_experts,
             budget,
@@ -743,21 +769,44 @@ impl SetupWizardApp {
             status: String::new(),
             status_ok: true,
             done: false,
-            desired_w: 620.0,
+            picker: None,
+            desired_w: WIZARD_WIDTH,
             desired_h: 0.0,
+            last_h: 0.0,
+            last_found: None,
             should_close: false,
         };
-        // Headless measure pass: content-fit height (runtime resizing is
-        // impossible on Wayland, the window is created at this size).
+        // Headless measure pass at the exact fixed wizard width: the live
+        // window is created at this content height (runtime resizing is not
+        // reliable on Wayland) and `render` refits dynamically elsewhere.
         let ctx = egui::Context::default();
-        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| app.render(ui));
+        let _ = ctx.fonts_mut(|f| {
+            f.layout_no_wrap(
+                "warm".to_owned(),
+                egui::FontId::proportional(14.0),
+                egui::Color32::WHITE,
+            )
+        });
+        let mut input = egui::RawInput::default();
+        input.viewports = std::iter::once((
+            egui::ViewportId::ROOT,
+            egui::ViewportInfo {
+                inner_rect: Some(egui::Rect::from_min_size(
+                    egui::pos2(0.0, 0.0),
+                    egui::vec2(WIZARD_WIDTH, 3000.0),
+                )),
+                ..Default::default()
+            },
+        ))
+        .collect();
+        let mut out = ctx.run_ui(input, |ui| app.render(ui));
         out.textures_delta.clear();
         app
     }
 
     /// Content-fit window size measured by the headless pass.
     pub fn auto_size(&self) -> [f32; 2] {
-        [self.desired_w.max(560.0), self.desired_h.max(320.0)]
+        [WIZARD_WIDTH, self.desired_h.max(320.0)]
     }
 
     fn current_tuning(&self) -> Map<String, Value> {
@@ -791,32 +840,31 @@ impl SetupWizardApp {
         None
     }
 
-    /// Whether the "move engine config" option applies: a source exists and
-    /// differs from the typed target path.
-    fn move_visible(&self) -> bool {
-        match self.config_source() {
-            Some(src) => {
-                let field = self.config.trim();
-                if field.is_empty() {
-                    return false;
-                }
-                let dest = crate::util::expanduser(field);
-                src != dest
-            }
-            None => false,
-        }
-    }
-
     fn on_accept(&mut self) {
+        if self.dir.trim().is_empty() {
+            self.status = i18n::tr("Enter the engine installation directory.");
+            self.status_ok = false;
+            return;
+        }
         let dir = crate::util::expanduser(self.dir.trim());
         if !dir.is_absolute() {
             self.status = i18n::tr("The engine installation directory must be an absolute path.");
             self.status_ok = false;
             return;
         }
+        if self.config.trim().is_empty() {
+            self.status = i18n::tr("Enter the engine config file.");
+            self.status_ok = false;
+            return;
+        }
         let config_path = crate::util::expanduser(self.config.trim());
         if !config_path.is_absolute() {
             self.status = i18n::tr("The engine config file must be an absolute path.");
+            self.status_ok = false;
+            return;
+        }
+        if self.models.trim().is_empty() {
+            self.status = i18n::tr("Enter the models directory.");
             self.status_ok = false;
             return;
         }
@@ -1077,6 +1125,30 @@ fn daemon_label() -> &'static str {
 }
 
 impl SetupWizardApp {
+    /// Drain a pending file/folder picker result into the matching field.
+    fn drain_picker(&mut self) {
+        if let Some((target, rx)) = self.picker.take() {
+            match rx.try_recv() {
+                Ok(path) => match target {
+                    WizPicker::Dir => self.dir = path,
+                    WizPicker::Config => self.config = path,
+                    WizPicker::Models => self.models = path,
+                },
+                Err(_) => self.picker = Some((target, rx)),
+            }
+        }
+    }
+
+    /// Whether the engine binary (or a VERSION marker) exists in the target dir.
+    fn engine_found_now(&self) -> bool {
+        let raw = self.dir.trim();
+        if raw.is_empty() {
+            return false;
+        }
+        let target = crate::util::expanduser(raw);
+        engine_update::engine_bin_path(&target).is_file() || target.join("VERSION").is_file()
+    }
+
     /// Render the dialog into `ui` (host viewport or legacy window).
     pub fn render(&mut self, ui: &mut Ui) {
         // Escape closes the dialog (Qt QDialog reject parity).
@@ -1084,236 +1156,769 @@ impl SetupWizardApp {
             self.should_close = true;
             return;
         }
+        self.drain_picker();
 
         if self.installing {
             ui.ctx().request_repaint();
-            if let Some(state) = &self.install_state {
-                if let Ok(s) = state.lock() {
-                    if s.done {
-                        self.installing = false;
-                        if s.ok {
-                            let base = i18n::tr("Engine installed.");
-                            self.status = if self.side_notes.is_empty() {
-                                base
-                            } else {
-                                format!("{} {base}", self.side_notes.join(" "))
-                            };
-                            self.status_ok = true;
-                            self.done = true;
-                        } else {
-                            self.status = i18n::tr_f("Engine install failed: {err}", &[("err", &s.error)]);
-                            self.status_ok = false;
-                        }
-                    }
+            let install_done = self
+                .install_state
+                .as_ref()
+                .and_then(|state| state.lock().ok().map(|s| s.clone()))
+                .filter(|s| s.done);
+            if let Some(s) = install_done {
+                self.installing = false;
+                if s.ok {
+                    let base = i18n::tr("Engine installed.");
+                    self.status = if self.side_notes.is_empty() {
+                        base
+                    } else {
+                        format!("{} {base}", self.side_notes.join(" "))
+                    };
+                    self.status_ok = true;
+                    self.done = true;
+                } else {
+                    self.status = i18n::tr_f("Engine install failed: {err}", &[("err", &s.error)]);
+                    self.status_ok = false;
                 }
             }
         }
+
+        // Sync parity (`_sync`): auto-check/disable the skip checkbox from the
+        // engine-found state; keep user toggles otherwise.
+        let found = self.engine_found_now();
+        if self.last_found != Some(found) {
+            if found {
+                self.skip_download = true;
+            } else if self.skip_download {
+                self.skip_download = false;
+            }
+            self.last_found = Some(found);
+        }
+
+        let mut dir = self.dir.clone();
+        let mut mode = self.mode.clone();
+        let mut port = self.port;
+        let mut config = self.config.clone();
+        let mut models = self.models.clone();
+        let mut skip = self.skip_download;
+        let mut move_cb = self.move_config;
+        let mut apply_cb = self.apply_tuning;
+        let mut experts = self.resident_experts;
+        let mut budget = self.budget;
+        let mut prompt_cache = self.prompt_cache;
+        let mut vram_reserve = self.vram_reserve;
+        let mut ram_reserve = self.ram_reserve;
+
+        let src_before = wiz_config_source(&config, &self.detected);
+        let dest_path = wiz_path_or_none(&config);
+        let dest_is_file = dest_path.as_ref().map(|p| p.is_file()).unwrap_or(false);
+        let moving = match (src_before.as_ref(), dest_path.as_ref()) {
+            (Some(s), Some(d)) => s != d,
+            _ => false,
+        };
+        let apply_visible = dest_is_file;
+
+        let move_dest_display = dest_path
+            .as_ref()
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_else(|| paths::engine_default_config().to_string_lossy().into_owned());
+
+        // Labels measured for the right-aligned QGridLayout column 0.
+        let mut labels: Vec<String> = vec![
+            i18n::tr("Engine installation directory:"),
+            i18n::tr("Launch mode:"),
+            i18n::tr("Engine port:"),
+            i18n::tr("Engine config file:"),
+            i18n::tr("Models directory:"),
+            i18n::tr("Keep experts in RAM:"),
+            i18n::tr("Expert budget (GiB):"),
+            i18n::tr("Prompt cache (prompts):"),
+            i18n::tr("VRAM reserve (MiB):"),
+            i18n::tr("RAM reserve (MiB):"),
+        ];
+        let move_label = i18n::tr_f(
+            "Move the engine config to {path}:",
+            &[("path", &move_dest_display)],
+        );
+        if moving {
+            labels.push(move_label.clone());
+        }
+        let apply_label = i18n::tr("Append engine parameters to the config:");
+        if apply_visible {
+            labels.push(apply_label.clone());
+        }
+
         let mut close = false;
-        egui::CentralPanel::default().show(ui, |ui| {
-            {
-                let y0 = ui.cursor().min.y;
-                egui::Frame::new().inner_margin(12.0).show(ui, |ui| {
-                ui.heading(i18n::tr("Basalt Manager Setup"));
-                ui.add_space(4.0);
-                ui.label(
-                    egui::RichText::new(i18n::tr(
-                        "Choose where the engine, its config file and the models live — nothing will be downloaded until you confirm.",
-                    ))
-                    .small()
-                    .weak(),
+        let mut accept_clicked = false;
+        #[cfg(unix)]
+        let mut leftover_action: Option<bool> = None;
+        #[cfg(not(unix))]
+        let leftover_action: Option<bool> = None;
+        let mut auto_action: Option<bool> = None;
+        let mut picker_req: Option<(WizPicker, bool, String, String)> = None;
+
+        let detected = self.detected.clone();
+        let installed = self.installing;
+        let done = self.done;
+        let leftover_pending = self.leftover_pending();
+        let skip_enabled = found;
+        let skip_label = i18n::tr("Basalt already installed — don't download");
+        let cancel_label = if done {
+            i18n::tr("Close")
+        } else {
+            i18n::tr("Cancel")
+        };
+        let ok_enabled = !installed && !done && !leftover_pending;
+
+        // Bottom bar: skip checkbox left, OK/Cancel right (original `buttons`
+        // row). `right_to_left` lays widgets out from the right edge, so add
+        // Cancel first to keep OK on the left of Cancel like the original.
+        let bar_ir = egui::Panel::bottom("wizard_bar").show(ui, |ui| {
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                ui.add_enabled(
+                    skip_enabled,
+                    egui::Checkbox::new(&mut skip, skip_label),
                 );
-                ui.add_space(6.0);
-
-                ui.horizontal(|ui| {
-                    ui.label(i18n::tr("Engine installation directory:"));
-                    ui.add(egui::TextEdit::singleline(&mut self.dir).desired_width(f32::INFINITY));
-                });
-                ui.horizontal(|ui| {
-                    ui.label(i18n::tr("Launch mode:"));
-                    egui::ComboBox::from_id_salt("wiz_mode")
-                        .selected_text(if self.mode == crate::config::LAUNCH_MODE_DAEMON {
-                            i18n::tr(daemon_label())
-                        } else {
-                            i18n::tr("Launch command (run by the app)")
-                        })
-                        .show_ui(ui, |ui| {
-                            ui.selectable_value(&mut self.mode, crate::config::LAUNCH_MODE_DAEMON.to_string(), i18n::tr(daemon_label()));
-                            ui.selectable_value(&mut self.mode, crate::config::LAUNCH_MODE_COMMAND.to_string(), i18n::tr("Launch command (run by the app)"));
-                        });
-                });
-                ui.horizontal(|ui| {
-                    ui.label(i18n::tr("Engine port:"));
-                    let mut p = self.port as i64;
-                    if ui.add(egui::DragValue::new(&mut p).range(1..=65535)).changed() {
-                        self.port = p.clamp(1, 65535) as u16;
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.button(cancel_label).clicked() {
+                        close = true;
                     }
-                });
-                ui.horizontal(|ui| {
-                    ui.label(i18n::tr("Engine config file:"));
-                    ui.add(egui::TextEdit::singleline(&mut self.config).desired_width(f32::INFINITY));
-                });
-                // Offer to copy an existing engine config (found elsewhere) to
-                // the target path; the original file stays untouched.
-                if self.move_visible() {
-                    let dest = self.config.trim().to_string();
-                    ui.horizontal(|ui| {
-                        ui.checkbox(&mut self.move_config, i18n::tr("Move the engine config to the new path:"));
-                        ui.label(egui::RichText::new(&dest).small().weak());
-                    });
-                    if self.move_config {
-                        if let Some(src) = self.config_source() {
-                            ui.label(
-                                egui::RichText::new(i18n::tr_f("A copy will be moved from {src}; the original file stays untouched", &[("src", &src.to_string_lossy())]))
-                                    .small()
-                                    .weak(),
-                            );
-                        }
-                    }
-                }
-                ui.horizontal(|ui| {
-                    ui.label(i18n::tr("Models directory:"));
-                    ui.add(egui::TextEdit::singleline(&mut self.models).desired_width(f32::INFINITY));
-                });
-
-                // Tuning block.
-                ui.add_space(6.0);
-                ui.label(egui::RichText::new(i18n::tr("Engine parameters (global for all models)")).strong());
-                ui.checkbox(&mut self.resident_experts, i18n::tr("Keep experts in RAM:"));
-                ui.horizontal(|ui| {
-                    ui.label(i18n::tr("Expert budget (GiB):"));
-                    ui.add(egui::DragValue::new(&mut self.budget).range(0..=4096));
-                });
-                ui.horizontal(|ui| {
-                    ui.label(i18n::tr("Prompt cache (prompts):"));
-                    ui.add(egui::DragValue::new(&mut self.prompt_cache).range(0..=4096));
-                });
-                ui.horizontal(|ui| {
-                    ui.label(i18n::tr("VRAM reserve (MiB):"));
-                    ui.add(egui::DragValue::new(&mut self.vram_reserve).range(0..=1048576));
-                });
-                ui.horizontal(|ui| {
-                    ui.label(i18n::tr("RAM reserve (MiB):"));
-                    ui.add(egui::DragValue::new(&mut self.ram_reserve).range(0..=1048576));
-                });
-
-                ui.add_space(6.0);
-                ui.checkbox(&mut self.skip_download, i18n::tr("Basalt already installed — don't download"));
-                if !self.detected.config_found.is_empty() {
-                    ui.checkbox(&mut self.apply_tuning, i18n::tr("Append engine parameters to the existing config"));
-                }
-
-                // Install progress.
-                if self.installing {
-                    if let Some(state) = &self.install_state {
-                        if let Ok(s) = state.lock() {
-                            ui.add(egui::ProgressBar::new(s.pct as f32 / 100.0).text(format!("{}%", s.pct)));
-                            ui.label(&s.phase);
-                        }
-                    }
-                }
-
-                if !self.status.is_empty() {
-                    let color = if self.status_ok {
-                        egui::Color32::GREEN
+                    let ok_label = if skip {
+                        i18n::tr("Save settings")
                     } else {
-                        egui::Color32::RED
+                        i18n::tr("Install the engine")
                     };
-                    ui.colored_label(color, &self.status);
-                }
+                    if ui
+                        .add_enabled(ok_enabled, egui::Button::new(ok_label))
+                        .clicked()
+                    {
+                        accept_clicked = true;
+                    }
+                });
+            });
+            ui.add_space(2.0);
+        });
 
-                // Leftover systemd service confirmation (command mode;
-                // mirrors the original's `_offer_disable_system_service`).
-                #[cfg(unix)]
-                if self.leftover.is_some() {
-                    ui.add_space(8.0);
-                    ui.label(egui::RichText::new(i18n::tr("Engine Service")).strong());
-                    let question = {
-                        let info = self.leftover.as_ref().unwrap();
-                        i18n::tr_f(
+        let mut content_h = 0.0;
+
+        egui::CentralPanel::default()
+            .frame(egui::Frame::new().inner_margin(WIZ_FORM_MARGIN))
+            .show(ui, |ui| {
+                let content_ir = ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = WIZ_ROW_GAP;
+
+                    // Head sentence (original `_head_lbl`; word-wrapped).
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(i18n::tr(
+                            "Choose where the engine, its config file and the models live — nothing will be downloaded until you confirm.",
+                        ));
+                    });
+                    ui.add_space(2.0);
+
+                    let inner_w = ui.available_width();
+                    let label_meas = wiz_measure_labels(ui, &labels) + 1.0;
+                    let label_w = label_meas.min(
+                        (inner_w - WIZ_MIN_FIELD_W - WIZ_LABEL_FIELD_GAP).max(0.0),
+                    );
+                    let field_w = (inner_w - label_w - WIZ_LABEL_FIELD_GAP).max(0.0);
+
+                    // 1. installation directory + browse
+                    wiz_form_row(
+                        ui,
+                        label_w,
+                        field_w,
+                        &i18n::tr("Engine installation directory:"),
+                        None,
+                        |ui| {
+                            let initial = dir.clone();
+                            wiz_path_row(
+                                ui,
+                                field_w,
+                                &mut dir,
+                                WizPicker::Dir,
+                                true,
+                                &i18n::tr("Engine installation directory:"),
+                                initial,
+                                &mut picker_req,
+                            );
+                        },
+                    );
+
+                    // 2. launch mode combo
+                    wiz_form_row(
+                        ui,
+                        label_w,
+                        field_w,
+                        &i18n::tr("Launch mode:"),
+                        None,
+                        |ui| {
+                            let selected = if mode == crate::config::LAUNCH_MODE_COMMAND {
+                                i18n::tr("Launch command (run by the app)")
+                            } else {
+                                i18n::tr(daemon_label())
+                            };
+                            egui::ComboBox::from_id_salt("wiz_mode")
+                                .selected_text(selected)
+                                .width(field_w)
+                                .show_ui(ui, |ui| {
+                                    ui.selectable_value(
+                                        &mut mode,
+                                        crate::config::LAUNCH_MODE_DAEMON.to_string(),
+                                        i18n::tr(daemon_label()),
+                                    );
+                                    ui.selectable_value(
+                                        &mut mode,
+                                        crate::config::LAUNCH_MODE_COMMAND.to_string(),
+                                        i18n::tr("Launch command (run by the app)"),
+                                    );
+                                });
+                        },
+                    );
+
+                    // 3. compact engine port spin
+                    wiz_form_row(
+                        ui,
+                        label_w,
+                        field_w,
+                        &i18n::tr("Engine port:"),
+                        None,
+                        |ui| {
+                            let mut p = port as i64;
+                            if ui
+                                .add(
+                                    egui::DragValue::new(&mut p)
+                                        .range(1..=65535)
+                                        .speed(1)
+                                        .min_size(egui::vec2(WIZ_SPIN_W, 0.0)),
+                                )
+                                .changed()
+                            {
+                                port = p.clamp(1, 65535) as u16;
+                            }
+                        },
+                    );
+
+                    // 4. config file + browse
+                    wiz_form_row(
+                        ui,
+                        label_w,
+                        field_w,
+                        &i18n::tr("Engine config file:"),
+                        None,
+                        |ui| {
+                            let initial = if config.trim().is_empty() {
+                                paths::home_dir().to_string_lossy().into_owned()
+                            } else {
+                                config.clone()
+                            };
+                            wiz_path_row(
+                                ui,
+                                field_w,
+                                &mut config,
+                                WizPicker::Config,
+                                false,
+                                &i18n::tr("Engine config file:"),
+                                initial,
+                                &mut picker_req,
+                            );
+                        },
+                    );
+
+                    // 5. hidden move-config row (visible when a source config
+                    // exists at a different path); dynamic label.
+                    if moving {
+                        let changed = wiz_form_row(
+                            ui,
+                            label_w,
+                            field_w,
+                            &move_label,
+                            None,
+                            |ui| ui.checkbox(&mut move_cb, "").changed(),
+                        );
+                        // `_on_move_toggled`: swap the config path when the
+                        // current one is the source/default counterpart.
+                        if changed {
+                            if let Some(src) = src_before.clone() {
+                                let default = paths::engine_default_config();
+                                let cur = crate::util::expanduser(config.trim());
+                                if move_cb && cur == src {
+                                    config = default.to_string_lossy().into_owned();
+                                } else if !move_cb && cur == default {
+                                    config = src.to_string_lossy().into_owned();
+                                }
+                            }
+                        }
+                    }
+
+                    // 6. hidden apply-tuning row (visible when the target config
+                    // already exists).
+                    if apply_visible {
+                        wiz_form_row(
+                            ui,
+                            label_w,
+                            field_w,
+                            &apply_label,
+                            None,
+                            |ui| {
+                                ui.checkbox(&mut apply_cb, "");
+                            },
+                        );
+                    }
+
+                    // 7. models directory + browse
+                    wiz_form_row(
+                        ui,
+                        label_w,
+                        field_w,
+                        &i18n::tr("Models directory:"),
+                        None,
+                        |ui| {
+                            let initial = models.clone();
+                            wiz_path_row(
+                                ui,
+                                field_w,
+                                &mut models,
+                                WizPicker::Models,
+                                true,
+                                &i18n::tr("Models directory:"),
+                                initial,
+                                &mut picker_req,
+                            );
+                        },
+                    );
+
+                    // Tuning block title + intro span both columns.
+                    ui.add_space(2.0);
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(
+                            egui::RichText::new(i18n::tr(
+                                "Engine parameters (global for all models)",
+                            ))
+                            .strong(),
+                        );
+                    });
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(i18n::tr(
+                            "Suggested from this computer's hardware — adjust if needed.",
+                        ));
+                    });
+
+                    // 8-12. tuning rows with 50-char wrapped tooltips on
+                    // label+field (original `add_tuning_row`).
+                    let experts_enabled = !apply_visible || apply_cb;
+                    wiz_form_row(
+                        ui,
+                        label_w,
+                        field_w,
+                        &i18n::tr("Keep experts in RAM:"),
+                        Some(i18n::tr(
+                            "MoE experts stay resident in system RAM instead of being read from disk on every request.",
+                        )),
+                        |ui| {
+                            ui.add_enabled(experts_enabled, egui::Checkbox::new(&mut experts, ""))
+                                .changed();
+                        },
+                    );
+                    wiz_form_row(
+                        ui,
+                        label_w,
+                        field_w,
+                        &i18n::tr("Expert budget (GiB):"),
+                        Some(i18n::tr(
+                            "How much system RAM the engine may keep for experts; suggested from the machine's memory (up to 1/8 of it).",
+                        )),
+                        |ui| {
+                            ui.add_enabled_ui(experts_enabled && experts, |ui| {
+                                let mut b = budget;
+                                if ui
+                                    .add(
+                                        egui::DragValue::new(&mut b)
+                                            .range(0..=4096)
+                                            .speed(1)
+                                            .min_size(egui::vec2(WIZ_SPIN_W, 0.0)),
+                                    )
+                                    .changed()
+                                {
+                                    budget = b;
+                                }
+                            });
+                        },
+                    );
+                    wiz_form_row(
+                        ui,
+                        label_w,
+                        field_w,
+                        &i18n::tr("Prompt cache (prompts):"),
+                        Some(i18n::tr(
+                            "How many recent prompts the engine keeps cached for prefix reuse; suggested from the free RAM (one more per 32 GiB).",
+                        )),
+                        |ui| {
+                            ui.add_enabled_ui(experts_enabled, |ui| {
+                                let mut c = prompt_cache;
+                                if ui
+                                    .add(
+                                        egui::DragValue::new(&mut c)
+                                            .range(0..=4096)
+                                            .speed(1)
+                                            .min_size(egui::vec2(WIZ_SPIN_W, 0.0)),
+                                    )
+                                    .changed()
+                                {
+                                    prompt_cache = c;
+                                }
+                            });
+                        },
+                    );
+                    wiz_form_row(
+                        ui,
+                        label_w,
+                        field_w,
+                        &i18n::tr("VRAM reserve (MiB):"),
+                        Some(i18n::tr(
+                            "Video memory reserved for the engine; suggested as 5% of the total VRAM.",
+                        )),
+                        |ui| {
+                            ui.add_enabled_ui(experts_enabled, |ui| {
+                                let mut v = vram_reserve;
+                                if ui
+                                    .add(
+                                        egui::DragValue::new(&mut v)
+                                            .range(0..=1048576)
+                                            .speed(1)
+                                            .min_size(egui::vec2(WIZ_SPIN_W, 0.0)),
+                                    )
+                                    .changed()
+                                {
+                                    vram_reserve = v;
+                                }
+                            });
+                        },
+                    );
+                    wiz_form_row(
+                        ui,
+                        label_w,
+                        field_w,
+                        &i18n::tr("RAM reserve (MiB):"),
+                        Some(i18n::tr(
+                            "System memory reserved for the engine; suggested as ~1% of the total memory (1-4 GiB).",
+                        )),
+                        |ui| {
+                            ui.add_enabled_ui(experts_enabled, |ui| {
+                                let mut r = ram_reserve;
+                                if ui
+                                    .add(
+                                        egui::DragValue::new(&mut r)
+                                            .range(0..=1048576)
+                                            .speed(1)
+                                            .min_size(egui::vec2(WIZ_SPIN_W, 0.0)),
+                                    )
+                                    .changed()
+                                {
+                                    ram_reserve = r;
+                                }
+                            });
+                        },
+                    );
+
+                    // Summary bullet list (original `summary_lbl` rich text).
+                    let src_after = wiz_config_source(&config, &detected);
+                    let dest_after = wiz_path_or_none(&config);
+                    let moving_after = match (src_after.as_ref(), dest_after.as_ref()) {
+                        (Some(s), Some(d)) => s != d,
+                        _ => false,
+                    };
+                    let mut lines: Vec<String> = Vec::new();
+                    if moving_after && move_cb {
+                        lines.push(i18n::tr(
+                            "Engine config: a copy will be moved to the new path, the original file stays untouched",
+                        ));
+                    } else if let Some(dest) = &dest_after {
+                        if dest.is_file() {
+                            if apply_cb {
+                                lines.push(i18n::tr(
+                                    "Engine config already exists, engine parameters will be merged into it",
+                                ));
+                            } else {
+                                lines.push(i18n::tr(
+                                    "Engine config already exists, it will not be overwritten",
+                                ));
+                            }
+                        } else {
+                            lines.push(i18n::tr_f(
+                                "Engine config will be created (port {port})",
+                                &[("port", &port.to_string())],
+                            ));
+                        }
+                    }
+                    if !lines.is_empty() {
+                        ui.add_space(2.0);
+                        for line in &lines {
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label("•");
+                                ui.label(line);
+                            });
+                        }
+                    }
+
+                    // Install progress.
+                    if installed {
+                        if let Some(state) = &self.install_state {
+                            if let Ok(s) = state.lock() {
+                                ui.add_space(4.0);
+                                ui.add(
+                                    egui::ProgressBar::new(s.pct as f32 / 100.0)
+                                        .text(format!("{}%", s.pct)),
+                                );
+                                ui.label(&s.phase);
+                            }
+                        }
+                    }
+
+                    if !self.status.is_empty() {
+                        let color = if self.status_ok {
+                            egui::Color32::GREEN
+                        } else {
+                            egui::Color32::RED
+                        };
+                        ui.add_space(4.0);
+                        ui.colored_label(color, &self.status);
+                    }
+
+                    // Leftover systemd service confirmation (command mode;
+                    // mirrors the original's `_offer_disable_system_service`).
+                    #[cfg(unix)]
+                    if let Some(info) = self.leftover.clone() {
+                        ui.add_space(8.0);
+                        ui.label(egui::RichText::new(i18n::tr("Engine Service")).strong());
+                        let question = i18n::tr_f(
                             "The systemd service «{service}» is still installed on this system. Stop and disable it so the app can run the engine with its own launch command?",
                             &[("service", &info.service)],
-                        )
-                    };
-                    ui.label(question);
-                    ui.horizontal(|ui| {
-                        if ui.button(i18n::tr("Stop and disable")).clicked() {
-                            self.confirm_leftover(true);
-                        }
-                        if ui.button(i18n::tr("Leave enabled")).clicked() {
-                            self.confirm_leftover(false);
-                        }
-                    });
-                }
+                        );
+                        ui.label(question);
+                        ui.horizontal(|ui| {
+                            if ui.button(i18n::tr("Stop and disable")).clicked() {
+                                leftover_action = Some(true);
+                            }
+                            if ui.button(i18n::tr("Leave enabled")).clicked() {
+                                leftover_action = Some(false);
+                            }
+                        });
+                    }
 
-                // Post-setup offer to register unregistered models.
-                if self.auto_register.is_some() && !self.done {
-                    ui.add_space(8.0);
-                    ui.label(egui::RichText::new(i18n::tr("Missing Models")).strong());
-                    let text = {
-                        let scan = self.auto_register.as_ref().unwrap();
+                    // Post-setup offer to register unregistered models.
+                    if let Some(scan) = self.auto_register.clone().filter(|_| !done) {
+                        ui.add_space(8.0);
+                        ui.label(egui::RichText::new(i18n::tr("Missing Models")).strong());
                         let missing = scan.missing.len();
                         let bare = scan.bare_count;
-                        let dir = scan.models_dir.to_string_lossy().into_owned();
-                        if missing > 0 && bare > 0 {
+                        let dir_s = scan.models_dir.to_string_lossy().into_owned();
+                        let text = if missing > 0 && bare > 0 {
                             i18n::tr_f(
                                 "Found {count} model files in {dir} that are not in the engine config, and {bare} entries without hardware-tuned parameters. Add and configure them?",
-                                &[("count", &missing.to_string()), ("dir", &dir), ("bare", &bare.to_string())],
+                                &[
+                                    ("count", &missing.to_string()),
+                                    ("dir", &dir_s),
+                                    ("bare", &bare.to_string()),
+                                ],
                             )
                         } else if missing > 0 {
                             i18n::tr_f(
                                 "Found {count} model files in {dir} that are not in the engine config. Add them to the config?",
-                                &[("count", &missing.to_string()), ("dir", &dir)],
+                                &[
+                                    ("count", &missing.to_string()),
+                                    ("dir", &dir_s),
+                                ],
                             )
                         } else {
                             i18n::tr_f(
                                 "{bare} model entries in the engine config have no parameters tuned for this machine. Configure them for this hardware?",
                                 &[("bare", &bare.to_string())],
                             )
-                        }
-                    };
-                    ui.label(text);
-                    ui.horizontal(|ui| {
-                        if ui.button(i18n::tr("Add models")).clicked() {
-                            self.confirm_auto_register(true);
-                        }
-                        if ui.button(i18n::tr("Skip")).clicked() {
-                            self.confirm_auto_register(false);
-                        }
-                    });
-                } else {
-                    ui.add_space(8.0);
-                    ui.horizontal(|ui| {
-                        let ok_label = if self.skip_download {
-                            i18n::tr("Save settings")
-                        } else {
-                            i18n::tr("Install the engine")
                         };
-                        if ui
-                            .add_enabled(
-                                !self.installing && !self.done && !self.leftover_pending(),
-                                egui::Button::new(ok_label),
-                            )
-                            .clicked()
-                        {
-                            self.on_accept();
-                        }
-                        if ui.button(i18n::tr("Cancel")).clicked() {
-                            close = true;
-                        }
-                        if self.done && ui.button(i18n::tr("Close")).clicked() {
-                            close = true;
-                        }
-                    });
-                    self.desired_h = ui.cursor().min.y - y0 + 24.0;
-                }
+                        ui.label(text);
+                        ui.horizontal(|ui| {
+                            if ui.button(i18n::tr("Add models")).clicked() {
+                                auto_action = Some(true);
+                            }
+                            if ui.button(i18n::tr("Skip")).clicked() {
+                                auto_action = Some(false);
+                            }
+                        });
+                    }
                 });
-            }
-        });
+                content_h = content_ir.response.rect.height();
+            });
+
+        // Commit form edits.
+        self.dir = dir;
+        self.mode = mode;
+        self.port = port;
+        self.config = config;
+        self.models = models;
+        self.skip_download = skip;
+        self.move_config = move_cb;
+        self.apply_tuning = apply_cb;
+        self.resident_experts = experts;
+        self.budget = budget;
+        self.prompt_cache = prompt_cache;
+        self.vram_reserve = vram_reserve;
+        self.ram_reserve = ram_reserve;
+
+        // Open a picked-file dialog (picker result drains next pass).
+        if let Some((target, dir_pick, title, initial)) = picker_req {
+            let (tx, rx) = std::sync::mpsc::channel();
+            self.picker = Some((target, rx));
+            self.shared.open_dialog(crate::ui::DialogKind::FilePicker {
+                dir: dir_pick,
+                title,
+                initial,
+                tx,
+            });
+        }
+
+        #[cfg(unix)]
+        if let Some(stop) = leftover_action {
+            self.confirm_leftover(stop);
+        }
+        #[cfg(not(unix))]
+        let _ = leftover_action;
+        if let Some(add) = auto_action {
+            self.confirm_auto_register(add);
+        }
+
+        // Content-fit height refit (original `_refit` after `_sync`): height =
+        // content + bottom bar + margins, no leftover slack.
+        self.desired_h = (content_h + bar_ir.response.rect.height() + WIZ_FORM_MARGIN * 2.0)
+            .max(320.0);
+        self.desired_w = WIZARD_WIDTH;
+        if self.last_h == 0.0 {
+            self.last_h = self.desired_h;
+        } else if (self.desired_h - self.last_h).abs() > 0.5 {
+            ui.ctx().send_viewport_cmd(egui::ViewportCommand::InnerSize(
+                egui::vec2(WIZARD_WIDTH, self.desired_h),
+            ));
+            self.last_h = self.desired_h;
+        }
+
+        if accept_clicked {
+            self.on_accept();
+        }
         if close {
             self.should_close = true;
         }
     }
 }
+
+/// Existing engine config source for a config-path field (original
+/// `_config_source`): the typed path when it exists, else the detected
+/// `config_found` when that exists.
+fn wiz_config_source(config_field: &str, detected: &DetectedSetup) -> Option<PathBuf> {
+    let field = config_field.trim();
+    if !field.is_empty() {
+        let typed = crate::util::expanduser(field);
+        if typed.is_file() {
+            return Some(typed);
+        }
+    }
+    let raw = detected.config_found.trim();
+    if !raw.is_empty() {
+        let found = crate::util::expanduser(raw);
+        if found.is_file() {
+            return Some(found);
+        }
+    }
+    None
+}
+
+/// Expanded config path, or None when the field is empty.
+fn wiz_path_or_none(field: &str) -> Option<PathBuf> {
+    let f = field.trim();
+    if f.is_empty() {
+        None
+    } else {
+        Some(crate::util::expanduser(f))
+    }
+}
+
+fn wiz_measure_labels(ui: &Ui, labels: &[String]) -> f32 {
+    let font_id = egui::TextStyle::Body.resolve(ui.style());
+    let mut w = 0.0f32;
+    ui.ctx().fonts_mut(|f| {
+        for s in labels {
+            let galley = f.layout_no_wrap(s.clone(), font_id.clone(), egui::Color32::WHITE);
+            w = w.max(galley.size().x);
+        }
+    });
+    w
+}
+
+fn wiz_form_row<R>(
+    ui: &mut Ui,
+    label_w: f32,
+    field_w: f32,
+    label: &str,
+    tip: Option<String>,
+    body: impl FnOnce(&mut Ui) -> R,
+) -> R {
+    let mut result = None;
+    let tip_wrapped = tip.map(|t| i18n::wrap_tip(&t, 50));
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = WIZ_LABEL_FIELD_GAP;
+        let label_resp = ui
+            .allocate_ui_with_layout(
+                egui::vec2(label_w, WIZ_ROW_HEIGHT),
+                egui::Layout::right_to_left(egui::Align::Center),
+                |ui| ui.add(egui::Label::new(label).truncate()),
+            )
+            .inner;
+        let field_ir = ui.allocate_ui_with_layout(
+            egui::vec2(field_w, WIZ_ROW_HEIGHT),
+            egui::Layout::left_to_right(egui::Align::Center),
+            body,
+        );
+        if let Some(t) = &tip_wrapped {
+            label_resp.on_hover_text(t);
+            ui.interact(
+                field_ir.response.rect,
+                ui.scope_id().with(("wizard_tip", label)),
+                egui::Sense::hover(),
+            )
+            .on_hover_text(t);
+        }
+        result = Some(field_ir.inner);
+    });
+    result.expect("wizard form_row body runs immediately")
+}
+
+#[allow(clippy::too_many_arguments)]
+fn wiz_path_row(
+    ui: &mut Ui,
+    field_w: f32,
+    value: &mut String,
+    target: WizPicker,
+    dir: bool,
+    title: &str,
+    initial: String,
+    request: &mut Option<(WizPicker, bool, String, String)>,
+) {
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = WIZ_PATH_BTN_GAP;
+        let edit_w = (field_w - WIZ_PATH_BTN_W - WIZ_PATH_BTN_GAP).max(60.0);
+        ui.add(egui::TextEdit::singleline(value).desired_width(edit_w));
+        if ui
+            .add(
+                egui::Button::new("…")
+                    .min_size(egui::vec2(WIZ_PATH_BTN_W, WIZ_ROW_HEIGHT)),
+            )
+            .clicked()
+        {
+            *request = Some((target, dir, title.to_string(), initial));
+        }
+    });
+}
+
+
 
 
 #[cfg(test)]

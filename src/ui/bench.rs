@@ -1,19 +1,137 @@
 //! Benchmark dialog: pick a run mode, run it (live log), show parsed results and
-//! the per-model run history. Mirrors `BenchDialog`. Opened per-model from the
-//! Models Manager.
+//! the per-model run history. Mirrors the Python `BenchDialog` / controller
+//! `run_bench` / `_on_bench_done` path: presets with estimates and wrapped
+//! tooltips, editable arguments + monospaced command preview, Results / History
+//! / Log tabs, sortable history with Export/Delete (context menu + confirm),
+//! engine stop/restart prompts, status notifications and adoption of a live run
+//! when the dialog is reopened.
 
-use std::path::PathBuf;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Receiver};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
-use egui::Ui;
+use egui::{vec2, Align2, Color32, RichText, Ui};
 
-use crate::bench::{
-    self, BenchPreset, BenchRecord, BenchRunResult, BenchTools,
-};
+use crate::bench::{self, BenchPreset, BenchRecord, BenchRunResult, BenchTools};
 use crate::i18n;
+use crate::paths;
 use crate::ui::Shared;
+
+const LOG_VIEW_MAX: usize = 6000;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BenchTab {
+    Results,
+    History,
+    Log,
+}
+
+#[derive(Clone)]
+struct ActiveJob {
+    id: String,
+    model_name: String,
+    preset_id: String,
+    preset_label: String,
+    started: Instant,
+    run_dir: PathBuf,
+    stopped_engine: bool,
+    log_tail: Arc<Mutex<Vec<String>>>,
+    cancel: Arc<AtomicBool>,
+    done: Arc<Mutex<Option<BenchRunResult>>>,
+    restart_requested: Arc<AtomicBool>,
+}
+
+fn active_job_slot() -> &'static Mutex<Option<ActiveJob>> {
+    static ACTIVE: OnceLock<Mutex<Option<ActiveJob>>> = OnceLock::new();
+    ACTIVE.get_or_init(|| Mutex::new(None))
+}
+
+fn active_job() -> Option<ActiveJob> {
+    active_job_slot().lock().ok().and_then(|g| g.clone())
+}
+
+/// Dialog child exit hook: stop an in-flight benchmark and wait until its
+/// task has killed the child process and recorded the cancelled run in the
+/// history (keeps the original's record-every-run behavior while preventing
+/// an orphaned `basalt-bench`). Returns `true` when the job completed in time.
+pub fn cancel_active_bench_and_wait(timeout: Duration) -> bool {
+    let Some(job) = active_job() else {
+        return true;
+    };
+    job.cancel.store(true, Ordering::Relaxed);
+    let deadline = Instant::now() + timeout;
+    loop {
+        if active_job().is_none() {
+            return true;
+        }
+        if Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+fn set_active_job(job: Option<ActiveJob>) {
+    if let Ok(mut g) = active_job_slot().lock() {
+        *g = job;
+    }
+}
+
+#[derive(Debug, Clone)]
+struct RunOutcome {
+    ok: bool,
+    cancelled: bool,
+    code: i64,
+    preset: String,
+    dur: i64,
+    text: String,
+    run_dir: Option<PathBuf>,
+    err: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ModalKind {
+    Info,
+    Error,
+    Confirm,
+}
+
+#[derive(Debug, Clone)]
+enum ModalAction {
+    Dismiss,
+    RunBench { stopped_engine: bool },
+    RestartEngine,
+    DeleteHistory { run_dir: String },
+}
+
+#[derive(Debug, Clone)]
+struct MessageModal {
+    title: String,
+    body: String,
+    kind: ModalKind,
+    yes_action: ModalAction,
+}
+
+#[derive(Debug, Clone)]
+struct ExportModal {
+    text: String,
+    path: String,
+}
+
+#[derive(Default)]
+struct UiActions {
+    run_stop: bool,
+    export_last: bool,
+    tab: Option<BenchTab>,
+    sort_click: Option<usize>,
+    history_pick: Option<BenchRecord>,
+    history_del_clicked: bool,
+    history_exp_clicked: bool,
+    ctx_export: Option<BenchRecord>,
+    ctx_delete: Option<BenchRecord>,
+}
 
 pub struct BenchApp {
     shared: Shared,
@@ -21,23 +139,27 @@ pub struct BenchApp {
     model_path: PathBuf,
     tools: BenchTools,
     presets: Vec<BenchPreset>,
-    selected: usize,
+    preset_lang: String,
+    selected: Option<usize>,
+    args_text: String,
     submitter: String,
+    tab: BenchTab,
 
     running: bool,
-    log_rx: Option<Receiver<String>>,
-    result_rx: Option<Receiver<BenchRunResult>>,
-    cancel: Option<Arc<AtomicBool>>,
-    run_start: Option<std::time::Instant>,
+    job: Option<ActiveJob>,
+    log_prefix: Option<String>,
     log_lines: Vec<String>,
-    result: Option<BenchRunResult>,
-    headline: Vec<(String, String)>,
+    elapsed_secs: Option<i64>,
+    last_run: Option<RunOutcome>,
+    view_result: Option<RunOutcome>,
 
     history: Vec<BenchRecord>,
-    status: String,
-    status_ok: bool,
-    /// Set by the Close button; the host closes the viewport (the legacy
-    /// `eframe::App` wrapper translates it into a close command).
+    hist_sort_col: Option<usize>,
+    hist_sort_desc: bool,
+    selected_history_key: Option<String>,
+
+    modal: Option<MessageModal>,
+    export_modal: Option<ExportModal>,
     pub should_close: bool,
 }
 
@@ -46,29 +168,121 @@ impl BenchApp {
         let cfg = shared.config();
         let tools = bench::resolve_bench_tools(&cfg, &shared.sudo);
         let presets = bench::bench_presets(&tools);
+        let preset_lang = i18n::current_lang();
         let mut app = Self {
             shared,
             model_name,
             model_path,
             tools,
             presets,
-            selected: 0,
+            preset_lang,
+            selected: None,
+            args_text: String::new(),
             submitter: String::new(),
+            tab: BenchTab::Results,
             running: false,
-            log_rx: None,
-            result_rx: None,
-            cancel: None,
-            run_start: None,
+            job: None,
+            log_prefix: None,
             log_lines: Vec::new(),
-            result: None,
-            headline: Vec::new(),
+            elapsed_secs: None,
+            last_run: None,
+            view_result: None,
             history: Vec::new(),
-            status: String::new(),
-            status_ok: true,
+            hist_sort_col: None,
+            hist_sort_desc: false,
+            selected_history_key: None,
+            modal: None,
+            export_modal: None,
             should_close: false,
         };
+        if let Some(idx) = app.presets.iter().position(|p| p.available) {
+            app.select_preset(idx);
+        }
         app.reload_history();
+        app.adopt_live();
         app
+    }
+
+    // -- state helpers -----------------------------------------------------
+
+    fn current_preset(&self) -> Option<&BenchPreset> {
+        self.selected.and_then(|i| self.presets.get(i))
+    }
+
+    fn select_preset(&mut self, idx: usize) {
+        self.selected = Some(idx);
+        if let Some(p) = self.presets.get(idx) {
+            self.args_text = p.args.join(" ");
+        }
+    }
+
+    fn refresh_presets_if_needed(&mut self) {
+        let lang = i18n::current_lang();
+        if lang == self.preset_lang {
+            return;
+        }
+        let old_id = self.current_preset().map(|p| p.id.clone());
+        self.presets = bench::bench_presets(&self.tools);
+        self.preset_lang = lang;
+        if let Some(id) = old_id {
+            self.selected = self.presets.iter().position(|p| p.id == id);
+        }
+    }
+
+    fn community_dir() -> PathBuf {
+        paths::config_dir().join("community")
+    }
+
+    fn manual_args(&self, preset: &BenchPreset) -> Option<Vec<String>> {
+        if preset.id == "community" {
+            return None;
+        }
+        Some(crate::util::shlex_split(&self.args_text))
+    }
+
+    fn build_current_command(&self, preset: &BenchPreset) -> Result<Vec<String>, String> {
+        let community = Self::community_dir();
+        let manual = self.manual_args(preset);
+        bench::build_bench_command(
+            preset,
+            &self.tools,
+            Some(self.model_path.as_path()),
+            &self.submitter,
+            Some(&community),
+            None,
+            manual.as_deref(),
+        )
+    }
+
+    fn desc_text(&self) -> String {
+        let Some(preset) = self.current_preset() else {
+            return String::new();
+        };
+        let mut base = format!("{} {}", preset.desc, preset_mins_text(preset.mins));
+        if let Some(secs) = bench::bench_last_estimate(&self.model_name, &preset.id) {
+            let dur = bench::format_bench_elapsed(secs);
+            base.push_str(&format!(
+                " {}",
+                i18n::tr_f(
+                    "Last run of this mode took {dur}.",
+                    &[("dur", &dur)]
+                )
+            ));
+        }
+        base
+    }
+
+    fn command_preview(&self) -> String {
+        let Some(preset) = self.current_preset() else {
+            return String::new();
+        };
+        match self.build_current_command(preset) {
+            Ok(argv) => {
+                let joined = argv.join(" ");
+                format!("{} {}", i18n::tr("Command:"), joined)
+            }
+            Err(key) => bench_error_text(&key),
+        }
     }
 
     fn reload_history(&mut self) {
@@ -76,301 +290,1362 @@ impl BenchApp {
         self.history = hist
             .get(&self.model_name)
             .and_then(|v| v.as_array())
-            .map(|arr| arr.iter().filter_map(|v| serde_json::from_value::<BenchRecord>(v.clone()).ok()).collect())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|v| serde_json::from_value::<BenchRecord>(v.clone()).ok())
+                    .collect()
+            })
             .unwrap_or_default();
+        if let Some(key) = &self.selected_history_key {
+            if !self.history.iter().any(|r| record_key(r) == *key) {
+                self.selected_history_key = None;
+            }
+        }
+        self.apply_history_sort();
     }
 
-    fn start_run(&mut self) {
-        if self.running {
-            return;
-        }
-        let Some(preset) = self.presets.get(self.selected) else {
+    fn history_preset_label(&self, rec: &BenchRecord) -> String {
+        self.presets
+            .iter()
+            .find(|p| p.id == rec.preset)
+            .map(|p| p.label.clone())
+            .unwrap_or_else(|| rec.preset.clone())
+    }
+
+    fn apply_history_sort(&mut self) {
+        let Some(col) = self.hist_sort_col else {
             return;
         };
-        if !preset.available {
-            self.status = i18n::tr("This benchmark tool is not available.");
-            self.status_ok = false;
-            return;
-        }
-        let model = if self.model_path.is_file() {
-            Some(self.model_path.as_path())
+        let desc = self.hist_sort_desc;
+        let labels: HashMap<String, String> = self
+            .presets
+            .iter()
+            .map(|p| (p.id.clone(), p.label.clone()))
+            .collect();
+        self.history.sort_by(|a, b| {
+            let ord = match col {
+                0 => {
+                    let la = labels
+                        .get(&a.preset)
+                        .cloned()
+                        .unwrap_or_else(|| a.preset.clone())
+                        .to_lowercase();
+                    let lb = labels
+                        .get(&b.preset)
+                        .cloned()
+                        .unwrap_or_else(|| b.preset.clone())
+                        .to_lowercase();
+                    la.cmp(&lb)
+                }
+                1 => a.model.to_lowercase().cmp(&b.model.to_lowercase()),
+                2 => a.when.cmp(&b.when),
+                3 => a.dur.cmp(&b.dur),
+                4 => a
+                    .run_dir
+                    .clone()
+                    .unwrap_or_default()
+                    .cmp(&b.run_dir.clone().unwrap_or_default()),
+                _ => std::cmp::Ordering::Equal,
+            };
+            if desc {
+                ord.reverse()
+            } else {
+                ord
+            }
+        });
+    }
+
+    fn on_history_header_sort(&mut self, col: usize) {
+        if self.hist_sort_col == Some(col) {
+            self.hist_sort_desc = !self.hist_sort_desc;
         } else {
-            None
+            self.hist_sort_col = Some(col);
+            self.hist_sort_desc = false;
+        }
+        self.apply_history_sort();
+    }
+
+    fn selected_history_record(&self) -> Option<&BenchRecord> {
+        let key = self.selected_history_key.as_deref()?;
+        self.history.iter().find(|r| record_key(r) == key)
+    }
+
+    fn pick_history(&mut self, rec: &BenchRecord) {
+        self.selected_history_key = Some(record_key(rec));
+        let run_dir = rec
+            .run_dir
+            .clone()
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from);
+        let text = run_dir
+            .as_ref()
+            .map(|d| d.join("result.txt"))
+            .and_then(|p| std::fs::read_to_string(p).ok())
+            .unwrap_or_default();
+        self.view_result = Some(RunOutcome {
+            ok: rec.ok,
+            cancelled: rec.cancelled,
+            code: rec.code,
+            preset: rec.preset.clone(),
+            dur: rec.dur,
+            text,
+            run_dir,
+            err: None,
+        });
+        self.tab = BenchTab::Results;
+    }
+
+    fn export_stem(&self) -> String {
+        if self.model_name.is_empty() {
+            "bench".to_string()
+        } else {
+            self.model_name.clone()
+        }
+    }
+
+    fn default_export_path(&self, run_dir: Option<&str>) -> String {
+        let dir = run_dir.filter(|s| !s.is_empty()).unwrap_or("");
+        Path::new(dir)
+            .join(format!("{}.json", self.export_stem()))
+            .to_string_lossy()
+            .into_owned()
+    }
+
+    fn open_export_text(&mut self, text: String, path: String) {
+        self.export_modal = Some(ExportModal { text, path });
+    }
+
+    fn open_export_last(&mut self) {
+        let Some(run) = self.last_run.clone() else { return };
+        if run.text.trim().is_empty() {
+            return;
+        }
+        let dir = run
+            .run_dir
+            .as_ref()
+            .map(|p| p.to_string_lossy().into_owned());
+        let path = self.default_export_path(dir.as_deref());
+        self.open_export_text(run.text, path);
+    }
+
+    fn open_export_history(&mut self, rec: &BenchRecord) {
+        let run_dir = rec
+            .run_dir
+            .clone()
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from);
+        let text = run_dir
+            .as_ref()
+            .map(|d| d.join("result.txt"))
+            .and_then(|p| std::fs::read_to_string(p).ok())
+            .unwrap_or_default();
+        if text.trim().is_empty() {
+            return;
+        }
+        let dir_s = rec.run_dir.clone();
+        let path = self.default_export_path(dir_s.as_deref());
+        self.open_export_text(text, path);
+    }
+
+    fn open_delete_confirm(&mut self, rec: &BenchRecord) {
+        let label = self.history_preset_label(rec);
+        let body = i18n::tr_f(
+            "Delete the {preset} run from {when} together with its result folder?",
+            &[("preset", &label), ("when", &rec.when)],
+        );
+        self.modal = Some(MessageModal {
+            title: i18n::tr("Delete"),
+            body,
+            kind: ModalKind::Confirm,
+            yes_action: ModalAction::DeleteHistory {
+                run_dir: rec.run_dir.clone().unwrap_or_default(),
+            },
+        });
+    }
+
+    fn save_export(&mut self, path: &str, text: String) {
+        let p = Path::new(path.trim());
+        if p.as_os_str().is_empty() {
+            return;
+        }
+        match std::fs::write(p, text.as_bytes()) {
+            Ok(()) => {
+                self.modal = Some(MessageModal {
+                    title: i18n::tr("Export"),
+                    body: i18n::tr_f("Saved to {path}", &[("path", &p.to_string_lossy())]),
+                    kind: ModalKind::Info,
+                    yes_action: ModalAction::Dismiss,
+                });
+            }
+            Err(e) => {
+                self.modal = Some(MessageModal {
+                    title: i18n::tr("Error"),
+                    body: e.to_string(),
+                    kind: ModalKind::Error,
+                    yes_action: ModalAction::Dismiss,
+                });
+            }
+        }
+    }
+
+    // -- live run adoption and polling -----------------------------------
+
+    fn adopt_live(&mut self) {
+        let Some(job) = active_job() else { return };
+        if job.model_name != self.model_name {
+            return;
+        }
+        self.running = true;
+        self.job = Some(job.clone());
+        if let Some(idx) = self.presets.iter().position(|p| p.id == job.preset_id) {
+            self.select_preset(idx);
+        }
+        self.log_prefix = None;
+        self.elapsed_secs = Some(job.started.elapsed().as_secs() as i64);
+        self.tab = BenchTab::Log;
+        self.last_run = None;
+    }
+
+    fn poll(&mut self) {
+        let Some(job) = self.job.clone() else { return };
+        if !self.running {
+            return;
+        }
+        let tail_lines = job
+            .log_tail
+            .lock()
+            .map(|v| v.clone())
+            .unwrap_or_default();
+        let mut lines: Vec<String> = Vec::new();
+        if let Some(prefix) = &self.log_prefix {
+            lines.push(prefix.clone());
+        }
+        lines.extend(tail_lines);
+        if lines.len() > LOG_VIEW_MAX {
+            let drop = lines.len() - LOG_VIEW_MAX;
+            lines.drain(..drop);
+        }
+        self.log_lines = lines;
+        self.elapsed_secs = Some(job.started.elapsed().as_secs() as i64);
+
+        let finished = job.done.lock().ok().and_then(|g| g.clone());
+        if let Some(result) = finished {
+            let dur = job.started.elapsed().as_secs() as i64;
+            self.running = false;
+            self.elapsed_secs = Some(dur);
+            let outcome = RunOutcome {
+                ok: result.ok,
+                cancelled: result.cancelled,
+                code: result.code,
+                preset: job.preset_id.clone(),
+                dur,
+                text: result.text,
+                run_dir: Some(result.run_dir),
+                err: result.err,
+            };
+            self.last_run = Some(outcome.clone());
+            self.view_result = Some(outcome);
+            self.tab = BenchTab::Results;
+            self.job = None;
+            self.log_prefix = None;
+            self.reload_history();
+            if job.stopped_engine && !job.restart_requested.swap(true, Ordering::SeqCst) {
+                self.modal = Some(MessageModal {
+                    title: i18n::tr("Benchmark"),
+                    body: i18n::tr("The benchmark finished. Start the engine again?"),
+                    kind: ModalKind::Confirm,
+                    yes_action: ModalAction::RestartEngine,
+                });
+            }
+        }
+    }
+
+    fn cancel_run(&mut self) {
+        if let Some(job) = &self.job {
+            job.cancel.store(true, Ordering::Relaxed);
+        }
+    }
+
+    fn show_message(&mut self, title: &str, body: String, kind: ModalKind) {
+        self.modal = Some(MessageModal {
+            title: title.to_string(),
+            body,
+            kind,
+            yes_action: ModalAction::Dismiss,
+        });
+    }
+
+    fn on_run_button(&mut self) {
+        if self.running {
+            self.cancel_run();
+            return;
+        }
+        self.request_run();
+    }
+
+    fn request_run(&mut self) {
+        if active_job().is_some() {
+            self.show_message(
+                &i18n::tr("Benchmark"),
+                i18n::tr("A benchmark is already running. Wait for it to finish or stop it."),
+                ModalKind::Info,
+            );
+            return;
+        }
+        if self.shared.activity.load(Ordering::SeqCst) > 0 {
+            self.show_message(
+                &i18n::tr("Benchmark"),
+                i18n::tr(
+                    "Model downloads are running — the benchmark competes for RAM and disk. Finish them first.",
+                ),
+                ModalKind::Info,
+            );
+            return;
+        }
+        let Some(preset) = self.current_preset().cloned() else {
+            return;
         };
-        let argv = match bench::build_bench_command(
-            preset,
-            &self.tools,
-            model,
-            &self.submitter,
-            None,
-            None,
-            None,
-        ) {
+        if preset.id == "community" {
+            let _ = std::fs::create_dir_all(Self::community_dir());
+        }
+        if let Err(key) = self.build_current_command(&preset) {
+            self.show_message(
+                &i18n::tr("Benchmark"),
+                bench_error_text(&key),
+                ModalKind::Info,
+            );
+            return;
+        }
+        if preset.needs_engine && super::engine_is_active_current(&self.shared) {
+            self.modal = Some(MessageModal {
+                title: i18n::tr("Benchmark"),
+                body: i18n::tr(
+                    "The benchmark needs the GPU to itself, but the engine is running. Stop the engine?",
+                ),
+                kind: ModalKind::Confirm,
+                yes_action: ModalAction::RunBench {
+                    stopped_engine: true,
+                },
+            });
+            return;
+        }
+        self.execute_run(false);
+    }
+
+    fn execute_run(&mut self, stopped_engine: bool) {
+        let Some(preset) = self.current_preset().cloned() else {
+            return;
+        };
+        if stopped_engine {
+            if let Err(err) = super::stop_backend_result_current(&self.shared) {
+                let body = i18n::tr_f(
+                    "Could not stop the engine: {err}",
+                    &[("err", &err)],
+                );
+                self.show_message(&i18n::tr("Benchmark"), body, ModalKind::Error);
+                return;
+            }
+        }
+        if preset.id == "community" {
+            let _ = std::fs::create_dir_all(Self::community_dir());
+        }
+        let argv = match self.build_current_command(&preset) {
             Ok(argv) => argv,
             Err(key) => {
-                self.status = bench_error_text(&key);
-                self.status_ok = false;
+                self.show_message(
+                    &i18n::tr("Benchmark"),
+                    bench_error_text(&key),
+                    ModalKind::Info,
+                );
                 return;
             }
         };
 
-        // Run dir: <config_dir>/bench/<timestamp>.
         let ts = chrono::Local::now().format("%Y%m%d-%H%M%S").to_string();
-        let run_dir = bench::bench_root().join(ts);
-        let (log_tx, log_rx) = mpsc::channel();
-        let (result_tx, result_rx) = mpsc::channel();
-        let cancel = Arc::new(AtomicBool::new(false));
-        let cancel_task = cancel.clone();
+        let run_dir = bench::bench_root().join(&ts);
+        if let Err(e) = std::fs::create_dir_all(&run_dir) {
+            self.show_message(
+                &i18n::tr("Benchmark"),
+                e.to_string(),
+                ModalKind::Error,
+            );
+            return;
+        }
 
+        let started = Instant::now();
+        let job = ActiveJob {
+            id: ts,
+            model_name: self.model_name.clone(),
+            preset_id: preset.id.clone(),
+            preset_label: preset.label.clone(),
+            started,
+            run_dir: run_dir.clone(),
+            stopped_engine,
+            log_tail: Arc::new(Mutex::new(Vec::new())),
+            cancel: Arc::new(AtomicBool::new(false)),
+            done: Arc::new(Mutex::new(None)),
+            restart_requested: Arc::new(AtomicBool::new(false)),
+        };
+        set_active_job(Some(job.clone()));
+
+        let log_prefix = format!("$ {}", argv.join(" "));
+        let (log_tx, log_rx) = std::sync::mpsc::channel::<String>();
+        let tail = job.log_tail.clone();
+        let cancel = job.cancel.clone();
+        let done = job.done.clone();
+        let meta = job.clone();
         let rt = self.shared.rt.clone();
         rt.spawn(async move {
-            let result = bench::run_bench(argv, run_dir, cancel_task, log_tx).await;
-            let _ = result_tx.send(result);
+            // Keep the unused receiver alive for the duration so sends do not
+            // accumulate unboundedly; the shared tail is the real consumer.
+            let _log_rx = log_rx;
+            let result = bench::run_bench_tracked(
+                argv,
+                run_dir,
+                cancel,
+                log_tx,
+                Some(tail),
+            )
+            .await;
+            if let Ok(mut slot) = done.lock() {
+                *slot = Some(result.clone());
+            }
+            // Record every run (including stopped/failed), as the original does.
+            let dur = meta.started.elapsed().as_secs() as i64;
+            let rec = BenchRecord {
+                preset: meta.preset_id.clone(),
+                preset_label: meta.preset_label.clone(),
+                model: meta.model_name.clone(),
+                when: chrono::Local::now().format("%Y-%m-%d %H:%M").to_string(),
+                dur,
+                ok: result.ok,
+                cancelled: result.cancelled,
+                code: result.code,
+                run_dir: Some(meta.run_dir.to_string_lossy().into_owned()),
+            };
+            bench::record_bench_run(&meta.model_name, &rec);
+
+            if let Ok(mut g) = active_job_slot().lock() {
+                let same = g.as_ref().map(|j| j.id == meta.id).unwrap_or(false);
+                if same {
+                    *g = None;
+                }
+            }
+
+            let title = i18n::tr("Benchmark");
+            let body = if result.cancelled {
+                i18n::tr("The benchmark was stopped.")
+            } else if result.ok {
+                i18n::tr_f(
+                    "Benchmark finished in {dur}.",
+                    &[("dur", &bench::format_bench_elapsed(dur))],
+                )
+            } else {
+                i18n::tr_f(
+                    "The benchmark failed (exit code {code}).",
+                    &[("code", &result.code.to_string())],
+                )
+            };
+            crate::notify::notify(&title, &body);
         });
 
         self.running = true;
-        self.log_rx = Some(log_rx);
-        self.result_rx = Some(result_rx);
-        self.cancel = Some(cancel);
-        self.run_start = Some(std::time::Instant::now());
-        self.log_lines = Vec::new();
-        self.result = None;
-        self.headline = Vec::new();
-        self.status = String::new();
+        self.job = Some(job);
+        self.log_prefix = Some(log_prefix);
+        self.log_lines = vec![self.log_prefix.clone().unwrap_or_default()];
+        self.elapsed_secs = Some(0);
+        self.last_run = None;
+        self.tab = BenchTab::Log;
+        let started_notice = i18n::tr_f(
+            "Benchmark started: {preset}",
+            &[("preset", &preset.label)],
+        );
+        crate::notify::notify(&i18n::tr("Benchmark"), &started_notice);
     }
 
-    fn cancel_run(&mut self) {
-        if let Some(c) = &self.cancel {
-            c.store(true, Ordering::Relaxed);
-        }
-    }
+    // -- rendering ---------------------------------------------------------
 
-    fn poll(&mut self) {
-        if let Some(rx) = &self.log_rx {
-            let mut lines = Vec::new();
-            while let Ok(l) = rx.try_recv() {
-                lines.push(l);
-            }
-            if !lines.is_empty() {
-                self.log_lines.extend(lines);
-                // Cap the log tail.
-                if self.log_lines.len() > 2000 {
-                    let drop = self.log_lines.len() - 2000;
-                    self.log_lines.drain(..drop);
-                }
+    /// Render the dialog into `ui` (host viewport or legacy window).
+    pub fn render(&mut self, ui: &mut Ui) {
+        self.refresh_presets_if_needed();
+        self.poll();
+        if self.running {
+            ui.ctx().request_repaint_after(Duration::from_millis(250));
+        }
+
+        // Escape closes a modal first, then the dialog (Qt QDialog reject).
+        if super::esc_pressed(ui) {
+            if self.modal.is_some() {
+                self.modal = None;
+            } else if self.export_modal.is_some() {
+                self.export_modal = None;
+            } else {
+                self.should_close = true;
+                return;
             }
         }
-        if let Some(rx) = &self.result_rx {
-            if let Ok(result) = rx.try_recv() {
-                self.running = false;
-                self.log_rx = None;
-                self.result_rx = None;
-                self.cancel = None;
-                let preset_id = self
-                    .presets
-                    .get(self.selected)
-                    .map(|p| p.id.clone())
-                    .unwrap_or_default();
-                let preset_label = self
-                    .presets
-                    .get(self.selected)
-                    .map(|p| p.label.clone())
-                    .unwrap_or_default();
-                // Parse + headline.
-                let parsed = bench::parse_bench_result(&preset_id, &result.text);
-                self.headline = parsed
-                    .json
-                    .as_ref()
-                    .map(|j| bench::bench_headline(j))
-                    .unwrap_or_default();
-                let dur = self
-                    .run_start
-                    .map(|t| t.elapsed().as_secs() as i64)
-                    .unwrap_or(0);
-                // Record in history.
-                let rec = BenchRecord {
-                    preset: preset_id.clone(),
-                    preset_label: preset_label.clone(),
-                    model: self.model_name.clone(),
-                    when: chrono::Local::now().format("%Y-%m-%d %H:%M").to_string(),
-                    dur,
-                    ok: result.ok,
-                    cancelled: result.cancelled,
-                    code: result.code,
-                    run_dir: Some(result.run_dir.to_string_lossy().into_owned()),
-                };
-                if !result.cancelled {
-                    bench::record_bench_run(&self.model_name, &rec);
-                }
-                let cancelled = result.cancelled;
-                let ok = result.ok;
-                let code = result.code;
-                self.result = Some(result);
-                self.reload_history();
-                self.status = if cancelled {
-                    i18n::tr("Benchmark cancelled.")
-                } else if ok {
-                    i18n::tr("Benchmark finished.")
+
+        let shared = self.shared.clone();
+        let presets = self.presets.clone();
+        let selected = self.selected;
+        let running = self.running;
+        let desc_text = self.desc_text();
+        let cmd_text = self.command_preview();
+        let is_community = self
+            .current_preset()
+            .map(|p| p.id == "community")
+            .unwrap_or(false);
+        let any_available = presets.iter().any(|p| p.available);
+        let can_export = !running
+            && self
+                .last_run
+                .as_ref()
+                .is_some_and(|r| !r.text.trim().is_empty());
+        let elapsed_text = self
+            .elapsed_secs
+            .map(|s| {
+                i18n::tr_f(
+                    "Elapsed: {dur}",
+                    &[("dur", &bench::format_bench_elapsed(s))],
+                )
+            })
+            .unwrap_or_default();
+        let model_label = if self.model_name.is_empty() {
+            "—"
+        } else {
+            self.model_name.as_str()
+        };
+        let head_text = i18n::tr_f("Model: {model}", &[("model", model_label)]);
+        let has_modal_before = self.modal.is_some() || self.export_modal.is_some();
+
+        let mut actions = UiActions::default();
+        let mut args_buf = self.args_text.clone();
+        let mut submitter_buf = self.submitter.clone();
+
+        // Bottom action row first (egui panels take remaining space order).
+        egui::Panel::bottom("bench_action_bar").show(ui, |ui| {
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                let run_label = if running {
+                    i18n::tr("Stop")
                 } else {
-                    i18n::tr_f("Benchmark failed (exit {code}).", &[("code", &code.to_string())])
+                    i18n::tr("Run")
                 };
-                self.status_ok = ok;
+                let icon = if running { "stop" } else { "start" };
+                let enabled = running || any_available;
+                let resp =
+                    super::glyph_button(&shared, ui, icon, run_label, enabled);
+                let resp = if !running && !any_available {
+                    resp.on_hover_text(i18n::wrap_tip(
+                        &i18n::tr(
+                            "basalt-bench / basalt-probe not found next to the engine binary.",
+                        ),
+                        50,
+                    ))
+                } else {
+                    resp
+                };
+                if resp.clicked() {
+                    actions.run_stop = true;
+                }
+                if !elapsed_text.is_empty() {
+                    ui.label(&elapsed_text);
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if super::glyph_button(
+                        &shared,
+                        ui,
+                        "save",
+                        i18n::tr("Export"),
+                        can_export,
+                    )
+                    .clicked()
+                    {
+                        actions.export_last = true;
+                    }
+                });
+            });
+            ui.add_space(2.0);
+        });
+
+        let tab_clicked = std::cell::Cell::new(None::<BenchTab>);
+        let preset_clicked = std::cell::Cell::new(None::<usize>);
+        egui::CentralPanel::default().show(ui, |ui| {
+            ui.label(RichText::new(head_text).strong());
+
+            // Run mode group (QGroupBox "Run mode").
+            egui::Frame::group(ui.style()).show(ui, |ui| {
+                ui.label(RichText::new(i18n::tr("Run mode")).strong());
+                for (i, preset) in presets.iter().enumerate() {
+                    let label = format!(
+                        "{}  ·  {}",
+                        preset.label,
+                        preset_mins_text(preset.mins)
+                    );
+                    let enabled = preset.available && !running;
+                    let resp = ui.add_enabled(
+                        enabled,
+                        egui::RadioButton::new(selected == Some(i), label),
+                    );
+                    let mut tip = preset.desc.clone();
+                    if !preset.available {
+                        tip.push('\n');
+                        tip.push_str(&i18n::tr(
+                            "basalt-bench / basalt-probe not found next to the engine binary.",
+                        ));
+                    }
+                    let resp = resp.on_hover_text(i18n::wrap_tip(&tip, 50));
+                    if resp.clicked() {
+                        preset_clicked.set(Some(i));
+                    }
+                }
+                if !desc_text.is_empty() {
+                    ui.add(egui::Label::new(
+                        RichText::new(&desc_text).italics(),
+                    ));
+                }
+            });
+
+            if is_community {
+                ui.horizontal(|ui| {
+                    ui.label(i18n::tr("Submitter"));
+                    let resp = ui.add(
+                        egui::TextEdit::singleline(&mut submitter_buf)
+                            .hint_text(i18n::tr("Your name for the community table"))
+                            .desired_width(f32::INFINITY),
+                    );
+                    resp.on_hover_text(i18n::wrap_tip(
+                        &i18n::tr(
+                            "One word, up to 40 characters. Shown in the public benchmark table.",
+                        ),
+                        50,
+                    ));
+                });
+            }
+
+            ui.add_space(2.0);
+            ui.label(i18n::tr("Arguments (editable)"));
+            let args_enabled = !running && !is_community;
+            ui.add_enabled(
+                args_enabled,
+                egui::TextEdit::singleline(&mut args_buf)
+                    .desired_width(f32::INFINITY),
+            );
+            if !cmd_text.is_empty() {
+                ui.add(
+                    egui::Label::new(RichText::new(&cmd_text).monospace()).wrap(),
+                );
+            }
+
+            // Tab bar (QTabWidget documentMode look): fixed above content.
+            ui.add_space(2.0);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 18.0;
+                if tab_item(ui, &i18n::tr("Results"), self.tab == BenchTab::Results, true)
+                    .clicked()
+                {
+                    tab_clicked.set(Some(BenchTab::Results));
+                }
+                if tab_item(ui, &i18n::tr("History"), self.tab == BenchTab::History, true)
+                    .clicked()
+                {
+                    tab_clicked.set(Some(BenchTab::History));
+                }
+                if tab_item(ui, &i18n::tr("Log"), self.tab == BenchTab::Log, true)
+                    .clicked()
+                {
+                    tab_clicked.set(Some(BenchTab::Log));
+                }
+            });
+            ui.add_space(4.0);
+
+            self.render_tab_content(ui, &mut actions);
+        });
+
+        if args_buf != self.args_text {
+            self.args_text = args_buf;
+        }
+        if submitter_buf != self.submitter {
+            self.submitter = submitter_buf;
+        }
+
+        if let Some(idx) = preset_clicked.get() {
+            self.select_preset(idx);
+        }
+        if let Some(tab) = tab_clicked.get() {
+            actions.tab = Some(tab);
+        }
+
+        // Apply base-UI actions only when no modal was open this pass.
+        if !has_modal_before {
+            if let Some(tab) = actions.tab {
+                self.tab = tab;
+            }
+            if let Some(col) = actions.sort_click {
+                self.on_history_header_sort(col);
+            }
+            if let Some(rec) = actions.history_pick.clone() {
+                self.pick_history(&rec);
+            }
+            if let Some(rec) = actions.ctx_export.clone() {
+                self.selected_history_key = Some(record_key(&rec));
+                self.open_export_history(&rec);
+            }
+            if let Some(rec) = actions.ctx_delete.clone() {
+                self.selected_history_key = Some(record_key(&rec));
+                self.open_delete_confirm(&rec);
+            }
+            if actions.history_del_clicked {
+                if let Some(rec) = self.selected_history_record().cloned() {
+                    self.open_delete_confirm(&rec);
+                }
+            }
+            if actions.history_exp_clicked {
+                if let Some(rec) = self.selected_history_record().cloned() {
+                    self.open_export_history(&rec);
+                }
+            }
+            if actions.export_last {
+                self.open_export_last();
+            }
+            if actions.run_stop {
+                self.on_run_button();
+            }
+        }
+
+        // Modal overlay (QMessageBox analog), rendered last and on top.
+        let modal_now = self.modal.clone();
+        if let Some(m) = modal_now {
+            draw_backdrop(ui);
+            let mut clicked_yes = false;
+            let mut clicked_no = false;
+            egui::Window::new("bench_message_modal")
+                .title_bar(false)
+                .collapsible(false)
+                .resizable(false)
+                .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
+                .order(egui::Order::Foreground)
+                .show(ui.ctx(), |ui| {
+                    ui.set_max_width(430.0);
+                    let title_color = if m.kind == ModalKind::Error {
+                        Color32::from_rgb(0xB3, 0x26, 0x1E)
+                    } else {
+                        ui.visuals().text_color()
+                    };
+                    ui.label(
+                        RichText::new(&m.title)
+                            .strong()
+                            .color(title_color),
+                    );
+                    ui.add_space(4.0);
+                    ui.add(egui::Label::new(&m.body).wrap());
+                    ui.add_space(8.0);
+                    ui.separator();
+                    ui.horizontal(|ui| {
+                        if m.kind == ModalKind::Confirm {
+                            if ui.button(i18n::tr("No")).clicked() {
+                                clicked_no = true;
+                            }
+                            if ui.button(i18n::tr("Yes")).clicked() {
+                                clicked_yes = true;
+                            }
+                        } else if ui.button("OK").clicked() {
+                            clicked_yes = true;
+                        }
+                    });
+                });
+            if clicked_yes || clicked_no {
+                let action = if clicked_yes {
+                    m.yes_action.clone()
+                } else {
+                    ModalAction::Dismiss
+                };
+                self.modal = None;
+                self.run_modal_action(action);
+            }
+        }
+
+        // Export path dialog (QFileDialog.getSaveFileName analog).
+        if let Some(em) = self.export_modal.clone() {
+            draw_backdrop(ui);
+            let mut path_buf = em.path.clone();
+            let mut save = false;
+            let mut cancel = false;
+            egui::Window::new("bench_export_modal")
+                .title_bar(false)
+                .collapsible(false)
+                .resizable(false)
+                .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
+                .order(egui::Order::Foreground)
+                .show(ui.ctx(), |ui| {
+                    ui.set_width(420.0);
+                    ui.label(RichText::new(i18n::tr("Export")).strong());
+                    ui.add_space(4.0);
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(&em.path).weak().small(),
+                        )
+                        .wrap(),
+                    );
+                    ui.add_space(2.0);
+                    ui.add(
+                        egui::TextEdit::singleline(&mut path_buf)
+                            .desired_width(f32::INFINITY),
+                    );
+                    ui.add_space(8.0);
+                    ui.separator();
+                    ui.horizontal(|ui| {
+                        if ui.button(i18n::tr("Cancel")).clicked() {
+                            cancel = true;
+                        }
+                        if ui
+                            .add_enabled(
+                                !path_buf.trim().is_empty(),
+                                egui::Button::new(i18n::tr("Save")),
+                            )
+                            .clicked()
+                        {
+                            save = true;
+                        }
+                    });
+                    if ui.input(|i| i.key_pressed(egui::Key::Enter))
+                        && !path_buf.trim().is_empty()
+                    {
+                        save = true;
+                    }
+                });
+            if cancel {
+                self.export_modal = None;
+            } else if save {
+                self.export_modal = None;
+                self.save_export(&path_buf, em.text.clone());
+            } else if let Some(em_mut) = &mut self.export_modal {
+                em_mut.path = path_buf;
             }
         }
     }
+
+    fn run_modal_action(&mut self, action: ModalAction) {
+        match action {
+            ModalAction::Dismiss => {}
+            ModalAction::RunBench { stopped_engine } => {
+                self.execute_run(stopped_engine);
+            }
+            ModalAction::RestartEngine => {
+                if let Err(err) = super::start_backend_current(&self.shared) {
+                    let cfg = self.shared.config();
+                    let service = if cfg.service.trim().is_empty() {
+                        paths::DEFAULT_SERVICE.to_string()
+                    } else {
+                        cfg.service.trim().to_string()
+                    };
+                    let body = i18n::tr_f(
+                        "Failed to start {service}: {err}",
+                        &[("service", &service), ("err", &err)],
+                    );
+                    crate::notify::notify(&service, &body);
+                }
+            }
+            ModalAction::DeleteHistory { run_dir } => {
+                bench::delete_bench_run(&self.model_name, &run_dir);
+                self.reload_history();
+            }
+        }
+    }
+
+    fn render_tab_content(&mut self, ui: &mut Ui, actions: &mut UiActions) {
+        let avail_h = ui.available_height().max(80.0);
+        match self.tab {
+            BenchTab::Results => {
+                egui::ScrollArea::vertical()
+                    .id_salt("bench_results_scroll")
+                    .auto_shrink([false, false])
+                    .max_height(avail_h)
+                    .show(ui, |ui| {
+                        if let Some(outcome) = self.view_result.clone() {
+                            render_result(ui, &outcome);
+                        } else {
+                            ui.add(egui::Label::new(
+                                RichText::new(i18n::tr(
+                                    "The result will appear here after a run.",
+                                ))
+                                .weak(),
+                            ));
+                        }
+                    });
+            }
+            BenchTab::History => {
+                self.render_history_tab(ui, actions, avail_h);
+            }
+            BenchTab::Log => {
+                let lines = self.log_lines.clone();
+                let row_h = ui.text_style_height(&egui::TextStyle::Monospace) + 2.0;
+                let stick = self.running;
+                let log_color = ui.visuals().text_color();
+                egui::ScrollArea::both()
+                    .id_salt("bench_log_scroll")
+                    .auto_shrink([false, false])
+                    .max_height(avail_h)
+                    .stick_to_bottom(stick)
+                    .show_rows(ui, row_h, lines.len(), |ui, range| {
+                        for i in range {
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(lines[i].as_str())
+                                        .monospace()
+                                        .color(log_color),
+                                )
+                                .wrap_mode(egui::TextWrapMode::Extend)
+                                .selectable(false),
+                            );
+                        }
+                    });
+            }
+        }
+    }
+
+    fn render_history_tab(
+        &mut self,
+        ui: &mut Ui,
+        actions: &mut UiActions,
+        avail_h: f32,
+    ) {
+        const WIDTHS: [f32; 5] = [118.0, 145.0, 132.0, 100.0, 245.0];
+        const ROW_H: f32 = 24.0;
+        let labels: [String; 5] = [
+            i18n::tr("Mode"),
+            i18n::tr("Model"),
+            i18n::tr("When"),
+            i18n::tr("Duration"),
+            i18n::tr("Folder"),
+        ];
+        let history = self.history.clone();
+        let selected_key = self.selected_history_key.clone();
+        let sort_col = self.hist_sort_col;
+        let sort_desc = self.hist_sort_desc;
+        let mut click_col: Option<usize> = None;
+
+        let table_h = (avail_h - 38.0).max(70.0);
+        egui::ScrollArea::both()
+            .id_salt("bench_history_scroll")
+            .auto_shrink([false, false])
+            .max_height(table_h)
+            .show(ui, |ui| {
+                // Header row.
+                let total_w = WIDTHS.iter().sum::<f32>();
+                let (rect, _) = ui.allocate_exact_size(vec2(total_w, 26.0), egui::Sense::hover());
+                let mut head_ui = ui.new_child(
+                    egui::UiBuilder::new()
+                        .max_rect(rect)
+                        .layout(egui::Layout::left_to_right(egui::Align::Center)),
+                );
+                head_ui.spacing_mut().item_spacing.x = 0.0;
+                for (col, base) in labels.iter().enumerate() {
+                    let arrow = if sort_col == Some(col) {
+                        if sort_desc { " ▼" } else { " ▲" }
+                    } else {
+                        ""
+                    };
+                    let text = format!("{base}{arrow}");
+                    let resp = head_ui.add_sized(
+                        [WIDTHS[col], 26.0],
+                        egui::Button::new(RichText::new(text).strong())
+                            .frame(false),
+                    );
+                    if resp.clicked() {
+                        click_col = Some(col);
+                    }
+                }
+                if let Some(col) = click_col {
+                    actions.sort_click = Some(col);
+                }
+                ui.separator();
+
+                // Data rows.
+                for rec in history.iter() {
+                    let key = record_key(rec);
+                    let selected_row = selected_key.as_deref() == Some(key.as_str());
+                    let (rect, resp) =
+                        ui.allocate_exact_size(vec2(total_w, ROW_H), egui::Sense::click());
+                    if selected_row {
+                        ui.painter().rect_filled(
+                            rect,
+                            2.0,
+                            ui.visuals().selection.bg_fill,
+                        );
+                    }
+                    let label = self.history_preset_label(rec);
+                    let model = if rec.model.is_empty() {
+                        if self.model_name.is_empty() {
+                            "—".to_string()
+                        } else {
+                            self.model_name.clone()
+                        }
+                    } else {
+                        rec.model.clone()
+                    };
+                    let state = if rec.ok {
+                        i18n::tr("Done")
+                    } else if rec.cancelled {
+                        i18n::tr("Stopped")
+                    } else {
+                        i18n::tr("Failed")
+                    };
+                    let dur_text = bench::format_bench_elapsed(rec.dur);
+                    let folder = rec.run_dir.clone().unwrap_or_default();
+                    let cells = [label, model, rec.when.clone(), dur_text, folder];
+                    let color = if !rec.ok {
+                        if rec.cancelled {
+                            Color32::from_rgb(150, 150, 150)
+                        } else {
+                            Color32::from_rgb(0xB3, 0x26, 0x1E)
+                        }
+                    } else {
+                        ui.visuals().text_color()
+                    };
+                    let mut row_ui = ui.new_child(
+                        egui::UiBuilder::new()
+                            .max_rect(rect)
+                            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+                    );
+                    row_ui.spacing_mut().item_spacing.x = 0.0;
+                    for (col, val) in cells.iter().enumerate() {
+                        let tip_src = if col == 4 { val.as_str() } else { state.as_str() };
+                        let tip = i18n::wrap_tip(tip_src, 50);
+                        let r = row_ui.add_sized(
+                            [WIDTHS[col], ROW_H],
+                            egui::Label::new(
+                                RichText::new(val.as_str()).color(color),
+                            )
+                            .truncate()
+                            .sense(egui::Sense::hover()),
+                        );
+                        r.on_hover_text(tip);
+                    }
+                    if resp.clicked() {
+                        actions.history_pick = Some(rec.clone());
+                    }
+                    let rec_menu = rec.clone();
+                    resp.context_menu(|ui| {
+                        if ui.button(i18n::tr("Export")).clicked() {
+                            actions.ctx_export = Some(rec_menu.clone());
+                            ui.close();
+                        }
+                        if ui.button(i18n::tr("Delete")).clicked() {
+                            actions.ctx_delete = Some(rec_menu.clone());
+                            ui.close();
+                        }
+                    });
+                }
+                if history.is_empty() {
+                    ui.add_space(4.0);
+                }
+            });
+
+        ui.add_space(4.0);
+        let shared = self.shared.clone();
+        let selected_exists = self.selected_history_record().is_some();
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            if super::glyph_button(
+                &shared,
+                ui,
+                "trash",
+                i18n::tr("Delete"),
+                selected_exists,
+            )
+            .clicked()
+            {
+                actions.history_del_clicked = true;
+            }
+            if super::glyph_button(
+                &shared,
+                ui,
+                "save",
+                i18n::tr("Export"),
+                selected_exists,
+            )
+            .clicked()
+            {
+                actions.history_exp_clicked = true;
+            }
+        });
+    }
+}
+
+fn preset_mins_text(mins: (i64, i64)) -> String {
+    let min = mins.0.to_string();
+    let max = mins.1.to_string();
+    i18n::tr_f("about {min}–{max} min", &[("min", &min), ("max", &max)])
 }
 
 fn bench_error_text(key: &str) -> String {
     match key {
-        "bench_no_tool" => i18n::tr("Benchmark tool not found."),
+        "bench_no_tool" => i18n::tr(
+            "basalt-bench / basalt-probe not found next to the engine binary.",
+        ),
         "bench_no_model" => i18n::tr("The model file is not available."),
-        "bench_no_fixtures" => i18n::tr("Benchmark fixtures are missing."),
-        "bench_submitter_bad" => i18n::tr("The submitter must be one word up to 40 characters."),
-        _ => key.to_string(),
+        "bench_no_fixtures" => i18n::tr(
+            "Benchmark fixtures are missing (data/bench: conv.ids, struct.ids, prose.ids).",
+        ),
+        "bench_submitter_bad" => i18n::tr(
+            "The submitter must be one word up to 40 characters, no spaces.",
+        ),
+        other => i18n::tr(other),
     }
 }
 
-impl BenchApp {
-    /// Render the dialog into `ui` (host viewport or legacy window).
-    pub fn render(&mut self, ui: &mut Ui) {
-        // Escape closes the dialog (Qt QDialog reject parity).
-        if super::esc_pressed(ui) {
-            self.should_close = true;
-            return;
-        }
+fn record_key(rec: &BenchRecord) -> String {
+    rec.run_dir
+        .clone()
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| format!("{}|{}|{}", rec.preset, rec.when, rec.model))
+}
 
-        self.poll();
-        if self.running {
-            ui.ctx().request_repaint();
-        }
-        let mut close = false;
-        egui::CentralPanel::default().show(ui, |ui| {
-            egui::ScrollArea::vertical().show(ui, |ui| {
-                ui.heading(i18n::tr_f("Benchmark · {model}", &[("model", &self.model_name)]));
-                ui.add_space(4.0);
+fn tab_item(ui: &mut Ui, label: &str, selected: bool, enabled: bool) -> egui::Response {
+    let disabled_color = ui.visuals().widgets.noninteractive.fg_stroke.color;
+    let selected_color = ui.visuals().selection.stroke.color;
+    let idle_color = ui.visuals().widgets.inactive.fg_stroke.color;
+    let color = if !enabled {
+        disabled_color
+    } else if selected {
+        selected_color
+    } else {
+        idle_color
+    };
+    let mut text = RichText::new(label).color(color);
+    if selected {
+        text = text.strong();
+    }
+    let resp = ui.add_enabled(
+        enabled,
+        egui::Button::new(text)
+            .frame(false)
+            .min_size(vec2(0.0, 26.0)),
+    );
+    if selected {
+        ui.painter().hline(
+            resp.rect.x_range(),
+            resp.rect.max.y - 1.0,
+            egui::Stroke::new(2.0, selected_color),
+        );
+    }
+    resp
+}
 
-                // Preset choice.
-                ui.label(egui::RichText::new(i18n::tr("Mode")).strong());
-                let presets = self.presets.clone();
-                let selected = self.selected;
-                for (i, preset) in presets.iter().enumerate() {
-                    let label = if preset.available {
-                        format!("{} (~{}–{} min)", preset.label, preset.mins.0, preset.mins.1)
-                    } else {
-                        format!("{} (n/a)", preset.label)
-                    };
-                    if ui
-                        .add_enabled(
-                            preset.available,
-                            egui::RadioButton::new(selected == i, label),
-                        )
-                        .clicked()
-                    {
-                        self.selected = i;
-                    }
-                    if selected == i && !preset.desc.is_empty() {
-                        ui.label(egui::RichText::new(&preset.desc).small().weak());
-                    }
-                }
+fn render_result(ui: &mut Ui, outcome: &RunOutcome) {
+    let red = Color32::from_rgb(0xB3, 0x26, 0x1E);
+    if let Some(err) = &outcome.err {
+        ui.label(RichText::new(i18n::tr("Error")).strong().color(red));
+        ui.add_space(4.0);
+        ui.add(egui::Label::new(RichText::new(err).monospace()).wrap());
+        return;
+    }
+    if outcome.cancelled {
+        ui.label(RichText::new(i18n::tr("The benchmark was stopped.")).strong());
+    } else if outcome.ok {
+        let dur = bench::format_bench_elapsed(outcome.dur);
+        let text = i18n::tr_f(
+            "Benchmark finished in {dur}.",
+            &[("dur", &dur)],
+        );
+        ui.label(RichText::new(text).strong());
+    } else {
+        let text = i18n::tr_f(
+            "The benchmark failed (exit code {code}).",
+            &[("code", &outcome.code.to_string())],
+        );
+        ui.label(RichText::new(text).strong().color(red));
+    }
+    ui.add_space(4.0);
 
-                // Submitter for community.
-                if self.presets.get(self.selected).map(|p| p.id == "community").unwrap_or(false) {
-                    ui.horizontal(|ui| {
-                        ui.label(i18n::tr("Submitter:"));
-                        ui.text_edit_singleline(&mut self.submitter);
-                    });
-                }
-
-                ui.add_space(6.0);
-                ui.horizontal(|ui| {
-                    if ui.add_enabled(!self.running, egui::Button::new(i18n::tr("Run"))).clicked() {
-                        self.start_run();
-                    }
-                    if ui.add_enabled(self.running, egui::Button::new(i18n::tr("Cancel"))).clicked() {
-                        self.cancel_run();
-                    }
-                    if self.running {
-                        ui.spinner();
-                    }
-                });
-
-                if !self.status.is_empty() {
-                    let color = if self.status_ok {
-                        egui::Color32::GREEN
-                    } else {
-                        egui::Color32::RED
-                    };
-                    ui.colored_label(color, &self.status);
-                }
-
-                // Results headline.
-                if !self.headline.is_empty() {
-                    ui.add_space(4.0);
-                    ui.label(egui::RichText::new(i18n::tr("Results")).strong());
-                    for (k, v) in &self.headline {
-                        ui.label(format!("  {k}: {v}"));
-                    }
-                }
-
-                // Live log.
-                ui.add_space(4.0);
-                ui.label(egui::RichText::new(i18n::tr("Log")).strong());
-                egui::ScrollArea::vertical()
-                    .max_height(180.0)
-                    .stick_to_bottom(true)
-                    .show(ui, |ui| {
-                        for line in &self.log_lines {
-                            ui.label(egui::RichText::new(line).monospace().small());
-                        }
-                    });
-
-                // History.
-                ui.add_space(6.0);
-                ui.label(egui::RichText::new(i18n::tr("History")).strong());
-                if self.history.is_empty() {
-                    ui.label(egui::RichText::new(i18n::tr("No runs yet.")).small().weak());
-                } else {
-                    let mut delete_idx = None;
-                    for (i, rec) in self.history.iter().enumerate() {
-                        ui.horizontal(|ui| {
-                            let status = if rec.cancelled {
-                                i18n::tr("cancelled")
-                            } else if rec.ok {
-                                i18n::tr("ok")
-                            } else {
-                                i18n::tr("failed")
-                            };
-                            ui.label(format!(
-                                "{} · {} · {} · {}",
-                                rec.preset_label,
-                                rec.when,
-                                bench::format_bench_elapsed(rec.dur),
-                                status
-                            ));
-                            if ui.button(i18n::tr("Delete")).clicked() {
-                                delete_idx = Some(i);
-                            }
-                        });
-                    }
-                    if let Some(i) = delete_idx {
-                        if let Some(rec) = self.history.get(i) {
-                            if let Some(rd) = &rec.run_dir {
-                                bench::delete_bench_run(&self.model_name, rd);
-                            }
-                        }
-                        self.reload_history();
-                    }
-                }
-
-                ui.add_space(8.0);
-                if ui.button(i18n::tr("Close")).clicked() {
-                    close = true;
+    let parsed = bench::parse_bench_result(&outcome.preset, &outcome.text);
+    let head: Vec<(String, String)> = parsed
+        .json
+        .as_ref()
+        .map(bench::bench_headline)
+        .unwrap_or_default();
+    if !head.is_empty() {
+        egui::Grid::new("bench_result_facts")
+            .num_columns(2)
+            .spacing([18.0, 3.0])
+            .show(ui, |ui| {
+                for (k, v) in head {
+                    ui.label(RichText::new(k).monospace());
+                    ui.label(RichText::new(v).monospace().strong());
+                    ui.end_row();
                 }
             });
-        });
-        if close {
-            self.should_close = true;
+        ui.add_space(4.0);
+    }
+    if parsed.json.is_none() && !parsed.text.trim().is_empty() {
+        let text = tail_chars(&parsed.text, 8000);
+        ui.add(egui::Label::new(RichText::new(text).monospace()).wrap());
+    } else if parsed.json.is_some() {
+        if let Some(dir) = &outcome.run_dir {
+            let body = i18n::tr_f(
+                "Logs are kept in {dir}.",
+                &[("dir", &dir.to_string_lossy())],
+            );
+            ui.label(body);
         }
     }
 }
 
+fn tail_chars(text: &str, max_chars: usize) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    let start = chars.len().saturating_sub(max_chars);
+    chars[start..].iter().collect()
+}
+
+fn draw_backdrop(ui: &Ui) {
+    let screen = ui.ctx().content_rect();
+    egui::Area::new(egui::Id::unique("bench_modal_backdrop"))
+        .order(egui::Order::Middle)
+        .fixed_pos(screen.min)
+        .show(ui.ctx(), |ui| {
+            let (rect, _) = ui.allocate_exact_size(screen.size(), egui::Sense::click());
+            ui.painter().rect_filled(
+                rect,
+                0.0,
+                Color32::from_black_alpha(70),
+            );
+        });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tail_chars_keeps_the_last_suffix() {
+        assert_eq!(tail_chars("abcdef", 3), "def");
+        assert_eq!(tail_chars("abc", 10), "abc");
+        assert_eq!(tail_chars("", 5), "");
+    }
+
+    #[test]
+    fn error_texts_match_original_keys() {
+        assert!(bench_error_text("bench_no_tool").contains("basalt-bench"));
+        assert_eq!(bench_error_text("unknown-key"), "unknown-key");
+        assert!(bench_error_text("bench_no_fixtures").contains("conv.ids"));
+    }
+
+    /// End-to-end dialog lifecycle against a fake `basalt-bench`: spawn, live
+    /// log tail, parsed result, `result.txt`, history record and active-job
+    /// release. Ignored by default because it writes through `HOME`; run with
+    /// a temporary `HOME` (see the bench runtime command in the plan).
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "writes under HOME; run with a temporary HOME"]
+    async fn execute_run_tracks_logs_and_records_history() {
+        let home = crate::paths::home_dir();
+        assert!(
+            home.starts_with("/tmp") || home.starts_with("/private/tmp"),
+            "run with HOME set to a temp directory, got {home:?}"
+        );
+        let cfg_dir = crate::paths::config_dir();
+        let _ = std::fs::remove_dir_all(cfg_dir.join("bench"));
+        let _ = std::fs::remove_file(crate::paths::bench_history_path());
+
+        let bin_dir = home.join("bin");
+        std::fs::create_dir_all(&bin_dir).unwrap();
+        let script = bin_dir.join("basalt-bench");
+        std::fs::write(
+            &script,
+            "#!/bin/sh\necho 'bench-start' >&2\nsleep 0.6\necho 'bench-second' >&2\nprintf '{\"tps\": 12.34}\\n'\n",
+        )
+        .unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let fixtures = home.join("fixtures");
+        std::fs::create_dir_all(&fixtures).unwrap();
+        for name in ["conv.ids", "struct.ids", "prose.ids"] {
+            std::fs::write(fixtures.join(name), b"x").unwrap();
+        }
+        let model = home.join("models").join("QwenFake.basalt");
+        std::fs::create_dir_all(model.parent().unwrap()).unwrap();
+        std::fs::write(&model, b"fake").unwrap();
+
+        let tools = BenchTools {
+            bench: Some(script),
+            probe: None,
+            fixtures,
+            fixtures_ok: true,
+        };
+        let presets = bench::bench_presets(&tools);
+        let cfg = crate::config::Config::default();
+        let shared = crate::ui::new_context(
+            cfg,
+            crate::sudo::Sudo::new(""),
+            tokio::runtime::Handle::current(),
+        );
+        let mut app = BenchApp {
+            shared,
+            model_name: "QwenFake".to_string(),
+            model_path: model,
+            tools,
+            presets: presets.clone(),
+            preset_lang: i18n::current_lang(),
+            selected: Some(0),
+            args_text: presets[0].args.join(" "),
+            submitter: String::new(),
+            tab: BenchTab::Results,
+            running: false,
+            job: None,
+            log_prefix: None,
+            log_lines: Vec::new(),
+            elapsed_secs: None,
+            last_run: None,
+            view_result: None,
+            history: Vec::new(),
+            hist_sort_col: None,
+            hist_sort_desc: false,
+            selected_history_key: None,
+            modal: None,
+            export_modal: None,
+            should_close: false,
+        };
+        app.execute_run(false);
+        assert!(app.running);
+        assert!(active_job().is_some());
+
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut saw_start_log = false;
+        while app.running && Instant::now() < deadline {
+            app.poll();
+            if app.log_lines.iter().any(|l| l.contains("bench-start")) {
+                saw_start_log = true;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(!app.running, "run did not finish within 10s");
+        assert!(saw_start_log, "live log tail never exposed bench-start");
+        assert!(active_job().is_none());
+        assert_eq!(app.tab, BenchTab::Results);
+        let outcome = app.last_run.as_ref().expect("last_run set");
+        assert!(outcome.ok, "outcome: {outcome:?}");
+        assert!(outcome.text.contains("bench-second"), "{}", outcome.text);
+        assert!(outcome.text.contains("\"tps\": 12.34"), "{}", outcome.text);
+        let run_dir = outcome.run_dir.clone().expect("run_dir");
+        assert!(run_dir.join("result.txt").is_file());
+        assert_eq!(app.history.len(), 1);
+        assert_eq!(app.history[0].preset, "quick");
+        assert_eq!(app.history[0].model, "QwenFake");
+        assert!(app.history[0].ok);
+        assert!(crate::paths::bench_history_path().is_file());
+
+        // A run stopped by the dialog closing mid-flight must kill the child
+        // and still record a cancelled history entry.
+        app.execute_run(false);
+        assert!(app.running);
+        assert!(cancel_active_bench_and_wait(Duration::from_secs(5)));
+        app.poll();
+        assert!(!app.running);
+        assert_eq!(app.history.len(), 2);
+        assert!(app.history[0].cancelled);
+        assert!(!app.history[0].ok);
+    }
+}

@@ -16,10 +16,13 @@ pub const SETTINGS_WIDTH: f32 = 520.0;
 const FORM_MARGIN: f32 = 12.0;
 /// Gap between the label column and the field column (QGridLayout spacing).
 const LABEL_FIELD_GAP: f32 = 10.0;
-/// Height of one form row.
-const ROW_HEIGHT: f32 = 21.0;
+/// Height of one form row (original Qt rows are ~25-26 px tall).
+const ROW_HEIGHT: f32 = 26.0;
 /// Vertical gap between rows.
 const ROW_GAP: f32 = 6.0;
+/// Natural width of a spin box (original QSpinBox is ~65-80 px, never the
+/// full field column).
+const SPIN_W: f32 = 72.0;
 /// Field column never collapses below this (labels get truncated instead).
 const MIN_FIELD_W: f32 = 96.0;
 /// Fixed width of the "…" browse button (original: `setFixedWidth(34)`).
@@ -45,6 +48,10 @@ pub struct SettingsApp {
     picker: Option<(PickerTarget, std::sync::mpsc::Receiver<String>)>,
     /// Last content-fit window height (fixed 520-px width, content height).
     desired_h: f32,
+    /// Height already communicated to the viewport (refit throttle).
+    last_h: f32,
+    /// Last applied window title (language changes update it in place).
+    last_title: String,
     /// Set by the Cancel button; the host closes the viewport.
     pub should_close: bool,
 }
@@ -66,6 +73,8 @@ impl SettingsApp {
             status: String::new(),
             picker: None,
             desired_h: 0.0,
+            last_h: 0.0,
+            last_title: String::new(),
             should_close: false,
         };
         // Headless measure pass at the exact fixed window width (520): the
@@ -150,8 +159,11 @@ impl SettingsApp {
                     i18n::tr("Engine setup wizard…"),
                     true,
                 )
-                .on_hover_text(i18n::tr(
-                    "Re-run the setup wizard: engine directory, launch mode, config file, models directory and global engine parameters.",
+                .on_hover_text(i18n::wrap_tip(
+                    &i18n::tr(
+                        "Re-run the setup wizard: engine directory, launch mode, config file, models directory and global engine parameters.",
+                    ),
+                    50,
                 ))
                 .clicked()
                 {
@@ -318,7 +330,7 @@ impl SettingsApp {
                         label_w,
                         field_w,
                         &i18n::tr("Load the engine on app start:"),
-                        None,
+                        Some(i18n::tr("Start the engine automatically when the app launches.")),
                         |ui| {
                             ui.checkbox(&mut draft.autostart_on_launch, "");
                         },
@@ -330,7 +342,7 @@ impl SettingsApp {
                         label_w,
                         field_w,
                         &i18n::tr("Model at startup:"),
-                        None,
+                        Some(i18n::tr("Which model the engine loads at startup: the first in its config, a chosen one, or none.")),
                         |ui| {
                             combo(
                                 ui,
@@ -421,7 +433,7 @@ impl SettingsApp {
                         label_w,
                         field_w,
                         &i18n::tr("Status poll interval (ms):"),
-                        None,
+                        Some(i18n::tr("How often the app refreshes the engine and service status, in milliseconds.")),
                         |ui| {
                             let mut poll = draft.poll_ms as i64;
                             if ui
@@ -429,7 +441,7 @@ impl SettingsApp {
                                     egui::DragValue::new(&mut poll)
                                         .range(500..=60000)
                                         .speed(100)
-                                        .min_size(egui::vec2(field_w, 0.0)),
+                                        .min_size(egui::vec2(SPIN_W, 0.0)),
                                 )
                                 .changed()
                             {
@@ -444,9 +456,9 @@ impl SettingsApp {
                         label_w,
                         field_w,
                         &i18n::tr("Initial log lines:"),
-                        None,
+                        Some(i18n::tr("How many recent log lines the log window loads when it opens.")),
                         |ui| {
-                            spin(ui, field_w, &mut draft.log_lines, 10, 10000, 10);
+                            spin(ui, SPIN_W, &mut draft.log_lines, 10, 10000, 10);
                         },
                     );
 
@@ -456,9 +468,9 @@ impl SettingsApp {
                         label_w,
                         field_w,
                         &i18n::tr("Seeding port:"),
-                        None,
+                        Some(i18n::tr("Listening port for incoming torrent peers; applies to newly started seeders.")),
                         |ui| {
-                            spin_u16(ui, field_w, &mut draft.seeding_port, 1024);
+                            spin_u16(ui, SPIN_W, &mut draft.seeding_port, 1024);
                         },
                     );
                     form_row(
@@ -466,9 +478,9 @@ impl SettingsApp {
                         label_w,
                         field_w,
                         &i18n::tr("Web seed port:"),
-                        None,
+                        Some(i18n::tr("Listen port of the built-in HTTP web seed server; the .torrent with web seed downloads straight from your machine.")),
                         |ui| {
-                            spin_u16(ui, field_w, &mut draft.webseed_port, 1024);
+                            spin_u16(ui, SPIN_W, &mut draft.webseed_port, 1024);
                         },
                     );
                     form_row(
@@ -476,9 +488,9 @@ impl SettingsApp {
                         label_w,
                         field_w,
                         &i18n::tr("Advertised external port:"),
-                        None,
+                        Some(i18n::tr("Port announced to trackers and DHT when your router forwards an external port to this machine; 0 announces the listening port.")),
                         |ui| {
-                            spin_u16(ui, field_w, &mut draft.external_port, 0);
+                            spin_u16(ui, SPIN_W, &mut draft.external_port, 0);
                         },
                     );
 
@@ -488,7 +500,7 @@ impl SettingsApp {
                         label_w,
                         field_w,
                         &i18n::tr("Use DHT:"),
-                        None,
+                        Some(i18n::tr("Peer discovery and torrent indexing via the DHT network: seeders announce their torrents so DHT crawlers can index them.")),
                         |ui| {
                             ui.checkbox(&mut draft.dht_enabled, "");
                         },
@@ -538,7 +550,7 @@ impl SettingsApp {
                         label_w,
                         field_w,
                         &i18n::tr("Icon animation:"),
-                        None,
+                        Some(i18n::tr("Show a spinning progress badge on the tray icon during downloads, engine install or start and model load/unload; turn off to keep the icon static.")),
                         |ui| {
                             ui.checkbox(&mut draft.icon_animation, "");
                         },
@@ -695,9 +707,7 @@ impl SettingsApp {
                         label_w,
                         field_w,
                         &i18n::tr("Translations folder:"),
-                        Some(i18n::tr(
-                            "If set, <lang>.json files from this folder override built-in translations key by key (edit a language without rebuilding); invalid files are ignored. Env BASALT_LOCALES takes priority.",
-                        )),
+                        None,
                         |ui| {
                             let initial = draft.locales_dir.clone();
                             path_row_hint(
@@ -711,6 +721,9 @@ impl SettingsApp {
                                 i18n::tr("Translations folder:").as_str(),
                                 initial,
                                 picker,
+                                Some(i18n::tr(
+                                    "If set, <lang>.json files from this folder override built-in translations key by key (edit a language without rebuilding); invalid files are ignored. Env BASALT_LOCALES takes priority.",
+                                )),
                             );
                         },
                     );
@@ -720,10 +733,28 @@ impl SettingsApp {
             });
 
         // Fixed width, content-driven height (original: setFixedSize(520,
-        // sizeHint().height())). The small slack keeps the last row clear of
-        // the bottom bar even if the window manager rounds the height down.
-        self.desired_h = (content_h + bar_ir.response.rect.height() + FORM_MARGIN * 2.0 + 8.0)
+        // sizeHint().height())). The slack keeps the last row (and the frame's
+        // bottom margin) clear of the bottom bar even when the window manager
+        // rounds the requested height down or fonts are taller (Arabic, CJK).
+        self.desired_h = (content_h + bar_ir.response.rect.height() + FORM_MARGIN * 2.0 + 4.0)
             .max(320.0);
+        // Parity with retranslate(): the title follows the language, and a
+        // changed content height refits the fixed-size window (original calls
+        // setFixedSize again). The first pass already got its size at creation.
+        let title = DialogKind::Settings.title(&self.shared.config());
+        if !self.last_title.is_empty() && self.last_title != title {
+            ui.ctx()
+                .send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
+        }
+        self.last_title = title;
+        if self.last_h == 0.0 {
+            self.last_h = self.desired_h;
+        } else if (self.desired_h - self.last_h).abs() > 0.5 {
+            ui.ctx().send_viewport_cmd(egui::ViewportCommand::InnerSize(
+                egui::vec2(SETTINGS_WIDTH, self.desired_h),
+            ));
+            self.last_h = self.desired_h;
+        }
         if close {
             self.should_close = true;
         }
@@ -799,26 +830,33 @@ fn form_row<R>(
     body: impl FnOnce(&mut Ui) -> R,
 ) -> R {
     let mut result = None;
+    let tip_wrapped = tip.map(|t| i18n::wrap_tip(&t, 50));
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = LABEL_FIELD_GAP;
-        ui.allocate_ui_with_layout(
-            egui::vec2(label_w, ROW_HEIGHT),
-            egui::Layout::right_to_left(egui::Align::Center),
-            |ui| {
-                let resp = ui.add(egui::Label::new(label).truncate());
-                if let Some(t) = tip {
-                    resp.on_hover_text(t);
-                }
-            },
-        );
-        result = Some(
-            ui.allocate_ui_with_layout(
-                egui::vec2(field_w, ROW_HEIGHT),
-                egui::Layout::left_to_right(egui::Align::Center),
-                body,
+        let label_resp = ui
+            .allocate_ui_with_layout(
+                egui::vec2(label_w, ROW_HEIGHT),
+                egui::Layout::right_to_left(egui::Align::Center),
+                |ui| ui.add(egui::Label::new(label).truncate()),
             )
-            .inner,
+            .inner;
+        let field_ir = ui.allocate_ui_with_layout(
+            egui::vec2(field_w, ROW_HEIGHT),
+            egui::Layout::left_to_right(egui::Align::Center),
+            body,
         );
+        // Original `add_row`: the wrapped tooltip is installed on the label AND
+        // every widget of the field cell.
+        if let Some(t) = &tip_wrapped {
+            label_resp.on_hover_text(t);
+            ui.interact(
+                field_ir.response.rect,
+                ui.scope_id().with(("settings_tip", label)),
+                egui::Sense::hover(),
+            )
+            .on_hover_text(t);
+        }
+        result = Some(field_ir.inner);
     });
     result.expect("form_row body runs immediately")
 }
@@ -904,6 +942,7 @@ fn path_row(
 
 /// Like [`path_row`] but with a placeholder hint.
 #[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)]
 fn path_row_hint(
     ui: &mut Ui,
     w: f32,
@@ -915,15 +954,19 @@ fn path_row_hint(
     title: &str,
     initial: String,
     slot: &mut Option<(PickerTarget, std::sync::mpsc::Receiver<String>)>,
+    tip: Option<String>,
 ) {
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = PATH_BTN_GAP;
         let edit_w = (w - PATH_BTN_W - PATH_BTN_GAP).max(40.0);
-        ui.add(
+        let resp = ui.add(
             egui::TextEdit::singleline(value)
                 .hint_text(hint)
                 .desired_width(edit_w),
         );
+        if let Some(t) = tip {
+            resp.on_hover_text(i18n::wrap_tip(&t, 50));
+        }
         if ui
             .add(egui::Button::new("…").min_size(egui::vec2(PATH_BTN_W, ROW_HEIGHT)))
             .clicked()
