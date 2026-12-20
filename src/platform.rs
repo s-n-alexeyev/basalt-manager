@@ -63,6 +63,56 @@ pub fn engine_default_dir() -> PathBuf {
 /// `OpenProcess`/`TerminateProcess` or job objects. Kept cfg-gated so the Unix
 /// path is unchanged and the Windows gap is explicit.
 pub mod process {
+    #[cfg(unix)]
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    /// Set by the `SIGUSR1` handler when another process asks this dialog
+    /// child/window to focus itself (single-instance reuse on Wayland).
+    #[cfg(unix)]
+    static FOCUS_REQUESTED: AtomicBool = AtomicBool::new(false);
+
+    #[cfg(unix)]
+    extern "C" fn focus_signal_handler(_: libc::c_int) {
+        FOCUS_REQUESTED.store(true, Ordering::SeqCst);
+    }
+
+    /// Install the `SIGUSR1` focus request handler (async-signal-safe work
+    /// happens in the handler; the event loop consumes the flag).
+    pub fn install_focus_signal_handler() {
+        #[cfg(unix)]
+        unsafe {
+            libc::signal(
+                libc::SIGUSR1,
+                focus_signal_handler as *const () as libc::sighandler_t,
+            );
+        }
+    }
+
+    /// Consume a pending focus request (SIGUSR1 / daemon request).
+    pub fn take_focus_request() -> bool {
+        #[cfg(unix)]
+        {
+            FOCUS_REQUESTED.swap(false, Ordering::SeqCst)
+        }
+        #[cfg(not(unix))]
+        {
+            false
+        }
+    }
+
+    /// Ask a running dialog child process to focus itself (`SIGUSR1`).
+    pub fn signal_focus(pid: u32) -> bool {
+        #[cfg(unix)]
+        {
+            unsafe { libc::kill(pid as libc::pid_t, libc::SIGUSR1) == 0 }
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = pid;
+            false
+        }
+    }
+
     /// Whether a process with `pid` exists.
     pub fn alive(pid: u32) -> bool {
         #[cfg(unix)]
@@ -73,6 +123,22 @@ pub mod process {
         #[cfg(not(unix))]
         {
             // TODO(windows): OpenProcess + GetExitCodeProcess, or job object.
+            let _ = pid;
+            false
+        }
+    }
+
+    /// Terminate one process (Unix `kill(pid, SIGTERM)`).
+    ///
+    /// Windows: `false` stub — the port should use OpenProcess /
+    /// TerminateProcess (job objects) here.
+    pub fn terminate(pid: u32) -> bool {
+        #[cfg(unix)]
+        {
+            unsafe { libc::kill(pid as libc::pid_t, libc::SIGTERM) == 0 }
+        }
+        #[cfg(not(unix))]
+        {
             let _ = pid;
             false
         }
@@ -91,5 +157,29 @@ pub mod process {
         {
             false
         }
+    }
+}
+
+#[cfg(all(test, unix))]
+mod focus_signal_tests {
+    use super::process;
+
+    #[test]
+    fn sigusr1_sets_and_consumes_focus_flag() {
+        process::install_focus_signal_handler();
+        let _ = process::take_focus_request();
+        assert!(process::signal_focus(std::process::id()));
+        // Signal delivery is synchronous for the current thread; spin very
+        // briefly to let the handler run if delivered asynchronously.
+        let mut seen = false;
+        for _ in 0..100 {
+            if process::take_focus_request() {
+                seen = true;
+                break;
+            }
+            std::thread::yield_now();
+        }
+        assert!(seen, "SIGUSR1 handler must set the focus request flag");
+        assert!(!process::take_focus_request());
     }
 }

@@ -12,11 +12,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use egui::{vec2, Align2, Color32, RichText, Ui};
+use egui::{Align2, Color32, RichText, Ui};
 
 use crate::bench::{self, BenchPreset, BenchRecord, BenchRunResult, BenchTools};
 use crate::i18n;
 use crate::paths;
+use crate::ui::widgets::{self, TableConfig, TableState, UiCell, UiRow};
 use crate::ui::Shared;
 
 const LOG_VIEW_MAX: usize = 6000;
@@ -154,6 +155,7 @@ pub struct BenchApp {
     view_result: Option<RunOutcome>,
 
     history: Vec<BenchRecord>,
+    history_table: TableState,
     hist_sort_col: Option<usize>,
     hist_sort_desc: bool,
     selected_history_key: Option<String>,
@@ -188,6 +190,7 @@ impl BenchApp {
             last_run: None,
             view_result: None,
             history: Vec::new(),
+            history_table: TableState::default(),
             hist_sort_col: None,
             hist_sort_desc: false,
             selected_history_key: None,
@@ -302,6 +305,7 @@ impl BenchApp {
             }
         }
         self.apply_history_sort();
+        self.history_table.refit();
     }
 
     fn history_preset_label(&self, rec: &BenchRecord) -> String {
@@ -823,50 +827,55 @@ impl BenchApp {
         let mut submitter_buf = self.submitter.clone();
 
         // Bottom action row first (egui panels take remaining space order).
-        egui::Panel::bottom("bench_action_bar").show(ui, |ui| {
-            ui.add_space(4.0);
-            ui.horizontal(|ui| {
-                let run_label = if running {
-                    i18n::tr("Stop")
-                } else {
-                    i18n::tr("Run")
-                };
-                let icon = if running { "stop" } else { "start" };
-                let enabled = running || any_available;
-                let resp =
-                    super::glyph_button(&shared, ui, icon, run_label, enabled);
-                let resp = if !running && !any_available {
-                    resp.on_hover_text(i18n::wrap_tip(
-                        &i18n::tr(
-                            "basalt-bench / basalt-probe not found next to the engine binary.",
-                        ),
-                        50,
-                    ))
-                } else {
-                    resp
-                };
-                if resp.clicked() {
-                    actions.run_stop = true;
-                }
-                if !elapsed_text.is_empty() {
-                    ui.label(&elapsed_text);
-                }
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if super::glyph_button(
-                        &shared,
-                        ui,
-                        "save",
-                        i18n::tr("Export"),
-                        can_export,
-                    )
-                    .clicked()
-                    {
-                        actions.export_last = true;
+        egui::Panel::bottom("bench_action_bar")
+            .frame(egui::Frame::new().inner_margin(egui::Margin {
+                left: 12,
+                right: 12,
+                top: 0,
+                bottom: 12,
+            }))
+            .show(ui, |ui| {
+                widgets::control_row(ui, |ui| {
+                    let run_label = if running {
+                        i18n::tr("Stop")
+                    } else {
+                        i18n::tr("Run")
+                    };
+                    let icon = if running { "stop" } else { "start" };
+                    let enabled = running || any_available;
+                    let resp =
+                        super::glyph_button(&shared, ui, icon, run_label, enabled);
+                    let resp = if !running && !any_available {
+                        resp.on_hover_text(i18n::wrap_tip(
+                            &i18n::tr(
+                                "basalt-bench / basalt-probe not found next to the engine binary.",
+                            ),
+                            50,
+                        ))
+                    } else {
+                        resp
+                    };
+                    if resp.clicked() {
+                        actions.run_stop = true;
                     }
+                    if !elapsed_text.is_empty() {
+                        ui.label(&elapsed_text);
+                    }
+                    widgets::right_in_row(ui, |ui| {
+                        if super::glyph_button(
+                            &shared,
+                            ui,
+                            "save",
+                            i18n::tr("Export"),
+                            can_export,
+                        )
+                        .clicked()
+                        {
+                            actions.export_last = true;
+                        }
+                    });
                 });
             });
-            ui.add_space(2.0);
-        });
 
         let tab_clicked = std::cell::Cell::new(None::<BenchTab>);
         let preset_clicked = std::cell::Cell::new(None::<usize>);
@@ -910,7 +919,7 @@ impl BenchApp {
                 ui.horizontal(|ui| {
                     ui.label(i18n::tr("Submitter"));
                     let resp = ui.add(
-                        egui::TextEdit::singleline(&mut submitter_buf)
+                        widgets::text_field(&mut submitter_buf)
                             .hint_text(i18n::tr("Your name for the community table"))
                             .desired_width(f32::INFINITY),
                     );
@@ -928,8 +937,7 @@ impl BenchApp {
             let args_enabled = !running && !is_community;
             ui.add_enabled(
                 args_enabled,
-                egui::TextEdit::singleline(&mut args_buf)
-                    .desired_width(f32::INFINITY),
+                widgets::text_field(&mut args_buf).desired_width(f32::INFINITY),
             );
             if !cmd_text.is_empty() {
                 ui.add(
@@ -937,29 +945,29 @@ impl BenchApp {
                 );
             }
 
-            // Tab bar (QTabWidget documentMode look): fixed above content.
+            // Framed QTabBar-style tabs connected to a bordered pane.
             ui.add_space(2.0);
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 18.0;
-                if tab_item(ui, &i18n::tr("Results"), self.tab == BenchTab::Results, true)
-                    .clicked()
-                {
-                    tab_clicked.set(Some(BenchTab::Results));
-                }
-                if tab_item(ui, &i18n::tr("History"), self.tab == BenchTab::History, true)
-                    .clicked()
-                {
-                    tab_clicked.set(Some(BenchTab::History));
-                }
-                if tab_item(ui, &i18n::tr("Log"), self.tab == BenchTab::Log, true)
-                    .clicked()
-                {
-                    tab_clicked.set(Some(BenchTab::Log));
-                }
+            let specs = [
+                widgets::TabSpec::new(i18n::tr("Results")),
+                widgets::TabSpec::new(i18n::tr("History")),
+                widgets::TabSpec::new(i18n::tr("Log")),
+            ];
+            let selected_idx = match self.tab {
+                BenchTab::Results => 0,
+                BenchTab::History => 1,
+                BenchTab::Log => 2,
+            };
+            let bar = widgets::tab_bar(ui, "bench_tabs", &specs, selected_idx);
+            if let Some(idx) = bar.clicked {
+                tab_clicked.set(Some(match idx {
+                    0 => BenchTab::Results,
+                    1 => BenchTab::History,
+                    _ => BenchTab::Log,
+                }));
+            }
+            widgets::tab_pane(ui, &bar, |ui| {
+                self.render_tab_content(ui, &mut actions);
             });
-            ui.add_space(4.0);
-
-            self.render_tab_content(ui, &mut actions);
         });
 
         if args_buf != self.args_text {
@@ -1089,7 +1097,7 @@ impl BenchApp {
                     );
                     ui.add_space(2.0);
                     ui.add(
-                        egui::TextEdit::singleline(&mut path_buf)
+                        widgets::text_field(&mut path_buf)
                             .desired_width(f32::INFINITY),
                     );
                     ui.add_space(8.0);
@@ -1210,8 +1218,7 @@ impl BenchApp {
         actions: &mut UiActions,
         avail_h: f32,
     ) {
-        const WIDTHS: [f32; 5] = [118.0, 145.0, 132.0, 100.0, 245.0];
-        const ROW_H: f32 = 24.0;
+        let _ = avail_h;
         let labels: [String; 5] = [
             i18n::tr("Mode"),
             i18n::tr("Model"),
@@ -1223,153 +1230,135 @@ impl BenchApp {
         let selected_key = self.selected_history_key.clone();
         let sort_col = self.hist_sort_col;
         let sort_desc = self.hist_sort_desc;
-        let mut click_col: Option<usize> = None;
+        let export_txt = i18n::tr("Export");
+        let delete_txt = i18n::tr("Delete");
+        let ctx_actions: [(&str, &str); 2] = [
+            (export_txt.as_str(), "export"),
+            (delete_txt.as_str(), "delete"),
+        ];
+        let ui_rows: Vec<UiRow> = history
+            .iter()
+            .map(|rec| {
+                let label = self.history_preset_label(rec);
+                let model = if rec.model.is_empty() {
+                    if self.model_name.is_empty() {
+                        "—".to_string()
+                    } else {
+                        self.model_name.clone()
+                    }
+                } else {
+                    rec.model.clone()
+                };
+                let state = if rec.ok {
+                    i18n::tr("Done")
+                } else if rec.cancelled {
+                    i18n::tr("Stopped")
+                } else {
+                    i18n::tr("Failed")
+                };
+                let dur_text = bench::format_bench_elapsed(rec.dur);
+                let folder = rec.run_dir.clone().unwrap_or_default();
+                let color = if !rec.ok {
+                    if rec.cancelled {
+                        Color32::from_rgb(150, 150, 150)
+                    } else {
+                        Color32::from_rgb(0xB3, 0x26, 0x1E)
+                    }
+                } else {
+                    ui.visuals().text_color()
+                };
+                let cells = [
+                    UiCell::new(label).color(color),
+                    UiCell::new(model).color(color).tip_text(state.clone()),
+                    UiCell::new(rec.when.clone()).color(color).tip_text(state.clone()),
+                    UiCell::new(dur_text).color(color).tip_text(state.clone()),
+                    UiCell::new(folder.clone()).color(color).tip_text(folder),
+                ];
+                UiRow::new(cells.to_vec())
+            })
+            .collect();
 
-        let table_h = (avail_h - 38.0).max(70.0);
-        egui::ScrollArea::both()
-            .id_salt("bench_history_scroll")
-            .auto_shrink([false, false])
-            .max_height(table_h)
-            .show(ui, |ui| {
-                // Header row.
-                let total_w = WIDTHS.iter().sum::<f32>();
-                let (rect, _) = ui.allocate_exact_size(vec2(total_w, 26.0), egui::Sense::hover());
-                let mut head_ui = ui.new_child(
-                    egui::UiBuilder::new()
-                        .max_rect(rect)
-                        .layout(egui::Layout::left_to_right(egui::Align::Center)),
-                );
-                head_ui.spacing_mut().item_spacing.x = 0.0;
-                for (col, base) in labels.iter().enumerate() {
-                    let arrow = if sort_col == Some(col) {
-                        if sort_desc { " ▼" } else { " ▲" }
-                    } else {
-                        ""
-                    };
-                    let text = format!("{base}{arrow}");
-                    let resp = head_ui.add_sized(
-                        [WIDTHS[col], 26.0],
-                        egui::Button::new(RichText::new(text).strong())
-                            .frame(false),
-                    );
-                    if resp.clicked() {
-                        click_col = Some(col);
-                    }
-                }
-                if let Some(col) = click_col {
-                    actions.sort_click = Some(col);
-                }
-                ui.separator();
-
-                // Data rows.
-                for rec in history.iter() {
-                    let key = record_key(rec);
-                    let selected_row = selected_key.as_deref() == Some(key.as_str());
-                    let (rect, resp) =
-                        ui.allocate_exact_size(vec2(total_w, ROW_H), egui::Sense::click());
-                    if selected_row {
-                        ui.painter().rect_filled(
-                            rect,
-                            2.0,
-                            ui.visuals().selection.bg_fill,
-                        );
-                    }
-                    let label = self.history_preset_label(rec);
-                    let model = if rec.model.is_empty() {
-                        if self.model_name.is_empty() {
-                            "—".to_string()
-                        } else {
-                            self.model_name.clone()
-                        }
-                    } else {
-                        rec.model.clone()
-                    };
-                    let state = if rec.ok {
-                        i18n::tr("Done")
-                    } else if rec.cancelled {
-                        i18n::tr("Stopped")
-                    } else {
-                        i18n::tr("Failed")
-                    };
-                    let dur_text = bench::format_bench_elapsed(rec.dur);
-                    let folder = rec.run_dir.clone().unwrap_or_default();
-                    let cells = [label, model, rec.when.clone(), dur_text, folder];
-                    let color = if !rec.ok {
-                        if rec.cancelled {
-                            Color32::from_rgb(150, 150, 150)
-                        } else {
-                            Color32::from_rgb(0xB3, 0x26, 0x1E)
-                        }
-                    } else {
-                        ui.visuals().text_color()
-                    };
-                    let mut row_ui = ui.new_child(
-                        egui::UiBuilder::new()
-                            .max_rect(rect)
-                            .layout(egui::Layout::left_to_right(egui::Align::Center)),
-                    );
-                    row_ui.spacing_mut().item_spacing.x = 0.0;
-                    for (col, val) in cells.iter().enumerate() {
-                        let tip_src = if col == 4 { val.as_str() } else { state.as_str() };
-                        let tip = i18n::wrap_tip(tip_src, 50);
-                        let r = row_ui.add_sized(
-                            [WIDTHS[col], ROW_H],
-                            egui::Label::new(
-                                RichText::new(val.as_str()).color(color),
-                            )
-                            .truncate()
-                            .sense(egui::Sense::hover()),
-                        );
-                        r.on_hover_text(tip);
-                    }
-                    if resp.clicked() {
-                        actions.history_pick = Some(rec.clone());
-                    }
-                    let rec_menu = rec.clone();
-                    resp.context_menu(|ui| {
-                        if ui.button(i18n::tr("Export")).clicked() {
-                            actions.ctx_export = Some(rec_menu.clone());
-                            ui.close();
-                        }
-                        if ui.button(i18n::tr("Delete")).clicked() {
-                            actions.ctx_delete = Some(rec_menu.clone());
-                            ui.close();
-                        }
-                    });
-                }
-                if history.is_empty() {
-                    ui.add_space(4.0);
-                }
-            });
-
-        ui.add_space(4.0);
         let shared = self.shared.clone();
         let selected_exists = self.selected_history_record().is_some();
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 6.0;
-            if super::glyph_button(
-                &shared,
-                ui,
-                "trash",
-                i18n::tr("Delete"),
-                selected_exists,
-            )
-            .clicked()
-            {
-                actions.history_del_clicked = true;
-            }
-            if super::glyph_button(
-                &shared,
-                ui,
-                "save",
-                i18n::tr("Export"),
-                selected_exists,
-            )
-            .clicked()
-            {
-                actions.history_exp_clicked = true;
-            }
+        // History action row at the bottom of the pane (original left-aligned
+        // Delete / Export button row, shared uniform control heights).
+        egui::Panel::bottom("bench_history_bar")
+            .frame(egui::Frame::new().inner_margin(egui::Margin {
+                left: 6,
+                right: 6,
+                top: 6,
+                bottom: 4,
+            }))
+            .show(ui, |ui| {
+                widgets::control_row(ui, |ui| {
+                    if super::glyph_button(&shared, ui, "trash", i18n::tr("Delete"), selected_exists)
+                        .clicked()
+                    {
+                        actions.history_del_clicked = true;
+                    }
+                    if super::glyph_button(&shared, ui, "save", i18n::tr("Export"), selected_exists)
+                        .clicked()
+                    {
+                        actions.history_exp_clicked = true;
+                    }
+                });
+            });
+
+        let selected_idx = selected_key.as_ref().and_then(|key| {
+            history
+                .iter()
+                .position(|r| record_key(r) == *key)
         });
+
+        let mut picked_idx: Option<usize> = None;
+        let mut ctx_hit: Option<(usize, String)> = None;
+        egui::CentralPanel::default()
+            .frame(egui::Frame::new().inner_margin(egui::Margin::same(6)))
+            .show(ui, |ui| {
+                if history.is_empty() {
+                    ui.label(RichText::new(i18n::tr("No history yet.")).weak());
+                    return;
+                }
+                let outcome = widgets::table(
+                    ui,
+                    &mut self.history_table,
+                    TableConfig::new("bench_history", &labels, &ui_rows)
+                        .selected(selected_idx)
+                        .sort(sort_col.map(|c| (c, sort_desc)))
+                        .sortable(true)
+                        // Original: ResizeToContents for cols 0-3, Folder
+                        // (col 4) stretches; others are manually resizable and
+                        // double-click auto-fits.
+                        .stretch(Some(4))
+                        .selectable(true)
+                        .row_height(24.0)
+                        .header_height(26.0)
+                        .min_col(60.0)
+                        .max_height(Some(ui.available_height().max(70.0)))
+                        .context(&ctx_actions),
+                );
+                if let Some(col) = outcome.sort_click {
+                    actions.sort_click = Some(col);
+                }
+                if let Some(ri) = outcome.clicked_row {
+                    picked_idx = Some(ri);
+                }
+                ctx_hit = outcome.context_action;
+            });
+        if let Some(ri) = picked_idx {
+            if let Some(rec) = history.get(ri).cloned() {
+                actions.history_pick = Some(rec);
+            }
+        }
+        if let Some((ri, id)) = ctx_hit {
+            if let Some(rec) = history.get(ri).cloned() {
+                match id.as_str() {
+                    "export" => actions.ctx_export = Some(rec),
+                    "delete" => actions.ctx_delete = Some(rec),
+                    _ => {}
+                }
+            }
+        }
     }
 }
 
@@ -1400,37 +1389,6 @@ fn record_key(rec: &BenchRecord) -> String {
         .clone()
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| format!("{}|{}|{}", rec.preset, rec.when, rec.model))
-}
-
-fn tab_item(ui: &mut Ui, label: &str, selected: bool, enabled: bool) -> egui::Response {
-    let disabled_color = ui.visuals().widgets.noninteractive.fg_stroke.color;
-    let selected_color = ui.visuals().selection.stroke.color;
-    let idle_color = ui.visuals().widgets.inactive.fg_stroke.color;
-    let color = if !enabled {
-        disabled_color
-    } else if selected {
-        selected_color
-    } else {
-        idle_color
-    };
-    let mut text = RichText::new(label).color(color);
-    if selected {
-        text = text.strong();
-    }
-    let resp = ui.add_enabled(
-        enabled,
-        egui::Button::new(text)
-            .frame(false)
-            .min_size(vec2(0.0, 26.0)),
-    );
-    if selected {
-        ui.painter().hline(
-            resp.rect.x_range(),
-            resp.rect.max.y - 1.0,
-            egui::Stroke::new(2.0, selected_color),
-        );
-    }
-    resp
 }
 
 fn render_result(ui: &mut Ui, outcome: &RunOutcome) {
@@ -1601,6 +1559,7 @@ mod tests {
             last_run: None,
             view_result: None,
             history: Vec::new(),
+            history_table: TableState::default(),
             hist_sort_col: None,
             hist_sort_desc: false,
             selected_history_key: None,

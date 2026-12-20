@@ -2,18 +2,21 @@
 //! official HF catalog, HF-wide search, and resumable downloads with live
 //! progress. Mirrors the core of the Python `ModelsManagerDialog`.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, mpsc};
+use std::time::{Duration, Instant};
 
-use egui::{RichText, Ui};
+use egui::{Color32, RichText, Ui};
 use regex::Regex;
 
+use crate::engine;
 use crate::i18n;
 use crate::models::{self, LocalModel, RemoteModel, ScanResult};
 use crate::transfer::{self, TransferPhase, TransferSpec, TransferState};
 use crate::ui::Shared;
+use crate::ui::widgets::{self, AutoTableConfig, TableConfig, TableState, UiCell, UiRow, UiSpan};
 
 /// Horizontal splitter handle width and minimum pane width (the original
 /// QSplitter never collapses its children: `setChildrenCollapsible(False)`).
@@ -21,6 +24,26 @@ const SPLIT_HANDLE_W: f32 = 6.0;
 const SPLIT_MIN_SIDE: f32 = 220.0;
 /// Default split sizes `[640, 400]` (original `splitter.setSizes([640, 400])`).
 const SPLIT_DEFAULT: (f32, f32) = (640.0, 400.0);
+
+/// Original `ROW_COLOR_SCHEME`: `(dark-theme, light-theme)` hex pairs.
+fn theme_row_color(key: &str, dark: bool) -> Option<Color32> {
+    let (dark_hex, light_hex) = match key {
+        "up_to_date" | "loaded" => ("#4ADE80", "#15803D"),
+        "update_available" | "obsolete" => ("#F59E0B", "#B45309"),
+        "dup_hash" => ("#F87171", "#B91C1C"),
+        "models_state_downloading" => ("#FBBF24", "#B45309"),
+        "st_partial" => ("#FB923C", "#C2410C"),
+        _ => return None,
+    };
+    let hex = if dark { dark_hex } else { light_hex };
+    let hex = hex.trim_start_matches('#');
+    let v = u32::from_str_radix(hex, 16).ok()?;
+    Some(Color32::from_rgb(
+        ((v >> 16) & 0xff) as u8,
+        ((v >> 8) & 0xff) as u8,
+        (v & 0xff) as u8,
+    ))
+}
 
 pub struct ModelsApp {
     shared: Shared,
@@ -80,6 +103,21 @@ pub struct ModelsApp {
     split_dirty: bool,
     /// Last rendered pane widths in px (persisted on drag release / close).
     last_split_px: [u32; 2],
+    /// Persisted column widths / fitted state for the resizable grids
+    /// (main table and Sections). Pack Metadata is a tree, not a grid.
+    main_table: TableState,
+    sections_table: TableState,
+    /// Expanded Pack Metadata prefix groups (QTreeWidget default-collapsed;
+    /// filtering expands all groups).
+    meta_expanded: HashSet<String>,
+    /// Last meta filter text applied to the tree expansion/refit logic.
+    meta_filter_applied: String,
+    /// Engine config mapping model file name → alias (`basalt_config_model_ids`).
+    model_ids: HashMap<String, String>,
+    /// Latest `/v1/models` states: model id → raw status string.
+    server_model_states: HashMap<String, String>,
+    /// Background `/v1/models` poller results: `(engine_active, states)`.
+    server_rx: Option<mpsc::Receiver<(bool, HashMap<String, String>)>>,
     /// Set by the Close button; the host closes the viewport (the legacy
     /// `eframe::App` wrapper translates it into a close command).
     pub should_close: bool,
@@ -147,6 +185,7 @@ fn truncate_chars(text: &str, max: usize) -> (String, bool) {
 /// Assemble the HF model-card markdown exactly like `_render_hf_payload`:
 /// repo link, License/Tags/Likes/Downloads/Updated, `---`, README (+ `…`
 /// when truncated), or the unavailable marker when nothing came back.
+#[cfg(test)]
 fn hf_payload_markdown(repo: &str, info: &HfRepoInfo) -> String {
     let mut lines: Vec<String> = Vec::new();
     if !repo.is_empty() {
@@ -222,6 +261,82 @@ struct ViewRow {
     official: bool,
 }
 
+impl ViewRow {
+    /// Name the engine config knows the row by (original `_row_config_name`):
+    /// part 1's file name for a multi-part pack, the row name for a file.
+    fn config_name(&self) -> String {
+        if self.local {
+            self.parts
+                .first()
+                .map(|p| p.name.clone())
+                .unwrap_or_else(|| self.name.clone())
+        } else {
+            self.name.clone()
+        }
+    }
+}
+
+/// Server model-state poll interval (the original controller refreshes its
+/// poll timer every 2 s while a window is open) and monitor-access cache TTL.
+const SERVER_POLL_INTERVAL: Duration = Duration::from_secs(2);
+const SERVER_ACCESS_CACHE: Duration = Duration::from_secs(60);
+
+/// Background poller for `/v1/models` states (original controller
+/// `_refresh_loaded_models` / `_on_loaded_models`). Polls only while the
+/// engine is active (clears states when it stops), resolves the monitor URL /
+/// API key at most once per minute, and feeds a one-slot channel with the
+/// latest snapshot so a slow UI never backs up.
+fn spawn_server_state_poll(shared: Shared) -> mpsc::Receiver<(bool, HashMap<String, String>)> {
+    let (tx, rx) = mpsc::sync_channel(1);
+    let rt = shared.rt.clone();
+    rt.spawn(async move {
+        let mut cached: Option<(Instant, String, String)> = None;
+        loop {
+            let active = crate::ui::engine_is_active_current(&shared);
+            let mut states = HashMap::new();
+            if active {
+                let stale = cached
+                    .as_ref()
+                    .map(|(t, _, _)| t.elapsed() >= SERVER_ACCESS_CACHE)
+                    .unwrap_or(true);
+                if stale {
+                    let cfg = shared.config();
+                    let url = engine::resolve_monitor_url(&cfg, &shared.sudo);
+                    let key = engine::resolve_api_key(&cfg, &shared.sudo);
+                    cached = Some((Instant::now(), url, key));
+                }
+                let (url, key) = match &cached {
+                    Some((_, url, key)) => (url.clone(), key.clone()),
+                    None => unreachable!(),
+                };
+                let client = reqwest::Client::builder()
+                    .timeout(Duration::from_millis(2500))
+                    .build()
+                    .ok();
+                if let Some(client) = client {
+                    let mut req = client.get(format!("{}/v1/models", url.trim_end_matches('/')));
+                    if !key.is_empty() {
+                        req = req.bearer_auth(&key);
+                    }
+                    if let Ok(resp) = req.send().await {
+                        if resp.status() == reqwest::StatusCode::OK {
+                            if let Ok(payload) = resp.json::<serde_json::Value>().await {
+                                states = engine::parse_server_model_states(&payload);
+                            }
+                        }
+                    }
+                }
+            }
+            match tx.try_send((active, states)) {
+                Ok(()) | Err(mpsc::TrySendError::Full(_)) => {}
+                Err(mpsc::TrySendError::Disconnected(_)) => break,
+            }
+            tokio::time::sleep(SERVER_POLL_INTERVAL).await;
+        }
+    });
+    rx
+}
+
 /// Table sort state (original: clickable column headers with an arrow).
 #[derive(PartialEq, Clone, Copy)]
 enum SortCol {
@@ -257,6 +372,8 @@ impl ModelsApp {
                 SPLIT_DEFAULT.0 / (SPLIT_DEFAULT.0 + SPLIT_DEFAULT.1)
             }
         };
+        let model_ids = engine::basalt_config_model_ids(&cfg, &shared.sudo);
+        let server_rx = spawn_server_state_poll(shared.clone());
         let mut app = Self {
             shared,
             models_dir,
@@ -293,6 +410,13 @@ impl ModelsApp {
             split_frac,
             split_dirty: false,
             last_split_px: [0, 0],
+            main_table: TableState::default(),
+            sections_table: TableState::default(),
+            meta_expanded: HashSet::new(),
+            meta_filter_applied: String::new(),
+            model_ids,
+            server_model_states: HashMap::new(),
+            server_rx: Some(server_rx),
             should_close: false,
         };
         app.refresh_scan();
@@ -303,6 +427,9 @@ impl ModelsApp {
         // Local list appears immediately (synchronous scan); the HF check
         // (update detection + catalog remainder) runs in the background.
         self.local = models::scan_local(&self.models_dir);
+        let cfg = self.shared.config();
+        self.model_ids = engine::basalt_config_model_ids(&cfg, &self.shared.sudo);
+        self.main_table.refit();
         if self.scanning {
             return;
         }
@@ -381,10 +508,28 @@ impl ModelsApp {
     }
 
     fn poll_results(&mut self) {
+        // Drain the latest `/v1/models` snapshot (engine active + states).
+        // Inactive engine ticks carry an empty state map, clearing highlights
+        // exactly like the original's `apply_server_states({})`.
+        if let Some(rx) = &self.server_rx {
+            loop {
+                match rx.try_recv() {
+                    Ok((_active, states)) => {
+                        self.server_model_states = states;
+                    }
+                    Err(mpsc::TryRecvError::Empty) => break,
+                    Err(mpsc::TryRecvError::Disconnected) => {
+                        self.server_rx = None;
+                        break;
+                    }
+                }
+            }
+        }
         if let Some(rx) = &self.scan_rx {
             if let Ok(result) = rx.try_recv() {
                 self.local = result.local;
                 self.remote_only = result.remote_only;
+                self.main_table.refit();
                 if !result.hf_error.is_empty() {
                     let title = self.shared.with_config(|c| c.service.clone());
                     crate::notify::notify(
@@ -436,6 +581,7 @@ impl ModelsApp {
                 );
                 self.view_search = !results.is_empty();
                 self.search_results = results;
+                self.main_table.refit();
                 self.searching = false;
                 self.search_rx = None;
             }
@@ -444,7 +590,51 @@ impl ModelsApp {
 }
 
 
+/// Resolve one row's raw server state (original `_row_server_state`): map the
+/// config file name through the engine model ids; when there is exactly one
+/// state and exactly one local model file, fall back to that sole state.
+fn lookup_server_state(
+    states: &HashMap<String, String>,
+    model_ids: &HashMap<String, String>,
+    cfg_name: &str,
+    local_count: usize,
+) -> String {
+    let id = model_ids
+        .get(cfg_name)
+        .map(String::as_str)
+        .unwrap_or(cfg_name);
+    let mut state = states.get(id).cloned().unwrap_or_default();
+    if state.is_empty() && states.len() == 1 && local_count == 1 {
+        if let Some(sole) = states.values().next() {
+            state = sole.clone();
+        }
+    }
+    state
+}
+
+/// Original `_row_is_loaded` predicate: uninstalled rows never count, an
+/// installed row is loaded when its normalized state is loaded/ready/running.
+fn row_loaded_flag(installed: bool, state: &str) -> bool {
+    installed && engine::is_loaded_server_state(state)
+}
+
 impl ModelsApp {
+    /// Raw server state for one row (original `_row_server_state`).
+    fn row_server_state(&self, row: &ViewRow) -> String {
+        lookup_server_state(
+            &self.server_model_states,
+            &self.model_ids,
+            &row.config_name(),
+            self.local.len(),
+        )
+    }
+
+    /// Whether a row is installed and its state is loaded/ready/running
+    /// (original `_row_is_loaded`).
+    fn row_is_loaded(&self, row: &ViewRow) -> bool {
+        row_loaded_flag(row.local, &self.row_server_state(row))
+    }
+
     /// The table's row list: local packs (parts merged) plus catalog files
     /// that are not installed yet; HF search results replace it once a search
     /// returned (original: installed rows first, then "He установлена").
@@ -587,6 +777,8 @@ impl ModelsApp {
         }
 
         self.poll_results();
+        // Wake periodically to drain `/v1/models` states changed while idle.
+        ui.ctx().request_repaint_after(Duration::from_millis(500));
         // Repaint while any download is active.
         let mut any_active = false;
         for state in self.downloads.values() {
@@ -716,26 +908,23 @@ impl ModelsApp {
     /// original's Refresh/Update/Delete + HF search action row underneath,
     /// plus active download progress.
     fn ui_left_pane(&mut self, ui: &mut Ui, rows: &[ViewRow], sel: Option<&ViewRow>) {
+        let mut refresh_clicked = false;
+        let mut update_clicked = false;
+        let mut delete_clicked = false;
+        let mut search_clicked = false;
+        let mut search_enter = false;
         egui::Panel::bottom("models_left_bar").show(ui, |ui| {
-            ui.horizontal_wrapped(|ui| {
+            widgets::control_row(ui, |ui| {
                 if super::glyph_button(&self.shared, ui, "refresh", i18n::tr("Refresh / Check"), true)
                     .clicked()
                 {
-                    self.view_search = false;
-                    self.refresh_scan();
+                    refresh_clicked = true;
                 }
                 let can_update = sel.is_some() && !self.downloads.contains_key(&sel.unwrap().name);
                 if super::glyph_button(&self.shared, ui, "download", i18n::tr("Update Selected"), can_update)
                     .clicked()
                 {
-                    if let Some(r) = sel {
-                        self.start_download(
-                            &r.name,
-                            &r.url,
-                            &r.oid,
-                            r.remote_size.or(r.local_size),
-                        );
-                    }
+                    update_clicked = true;
                 }
                 if super::glyph_button(
                     &self.shared,
@@ -746,26 +935,48 @@ impl ModelsApp {
                 )
                 .clicked()
                 {
-                    if let Some(r) = sel {
-                        self.delete_local(&r.name);
-                    }
+                    delete_clicked = true;
                 }
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.search_query)
+                // Search box takes the remaining row width (original QLineEdit
+                // with stretch=1 and a trailing search action; here a compact
+                // search glyph button sits beside it).
+                let field_w = (ui.available_width() - 32.0).max(96.0);
+                let resp = ui.add(
+                    widgets::text_field(&mut self.search_query)
                         .hint_text(i18n::tr_f(
                             "Search on HF ({filter})",
                             &[("filter", &self.owner)],
                         ))
-                        .desired_width(160.0),
+                        .desired_width(field_w),
                 );
+                if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                    search_enter = true;
+                }
                 if super::glyph_button(&self.shared, ui, "search", "", true).clicked() {
-                    self.start_search();
+                    search_clicked = true;
                 }
                 if self.scanning {
                     ui.spinner();
                 }
             });
         });
+        if refresh_clicked {
+            self.view_search = false;
+            self.refresh_scan();
+        }
+        if update_clicked {
+            if let Some(r) = sel {
+                self.start_download(&r.name, &r.url, &r.oid, r.remote_size.or(r.local_size));
+            }
+        }
+        if delete_clicked {
+            if let Some(r) = sel {
+                self.delete_local(&r.name);
+            }
+        }
+        if search_clicked || search_enter {
+            self.start_search();
+        }
 
         // Active downloads (transfer progress) sit above the action row.
         if !self.download_order.is_empty() {
@@ -821,52 +1032,117 @@ impl ModelsApp {
                 }));
                 return;
             }
-            egui::ScrollArea::both()
-                .id_salt("models_table_scroll")
-                .auto_shrink([false, false])
-                .show(ui, |ui| {
-                    egui::Grid::new("models_table")
-                        .num_columns(5)
-                        .spacing([12.0, 4.0])
-                        .striped(true)
-                        .show(ui, |ui| {
-                            ui.label(egui::RichText::new("#").strong());
-                            sort_header(ui, self, SortCol::Name, i18n::tr("Model"));
-                            sort_header(ui, self, SortCol::Size, i18n::tr("Size"));
-                            sort_header(ui, self, SortCol::Repo, i18n::tr("Repository"));
-                            sort_header(ui, self, SortCol::Status, i18n::tr("Status"));
-                            ui.end_row();
-                            for (i, r) in rows.iter().enumerate() {
-                                let selected = self.selected == Some(i);
-                                ui.label(format!("{}", i + 1));
-                                if ui
-                                    .selectable_label(
-                                        selected,
-                                        egui::RichText::new(&r.name).monospace(),
-                                    )
-                                    .clicked()
-                                {
-                                    self.selected = Some(i);
-                                    self.params_for = None;
-                                }
-                                ui.label(i18n::format_bytes(r.local_size.or(r.remote_size)));
-                                ui.label(egui::RichText::new(&r.repo).weak());
-                                match &r.status {
-                                    Some(s) if s == i18n::tr("Up to date").as_str() => {
-                                        ui.colored_label(egui::Color32::GREEN, s);
-                                    }
-                                    Some(s) if s == i18n::tr("Update available").as_str() => {
-                                        ui.colored_label(egui::Color32::YELLOW, s);
-                                    }
-                                    Some(s) => {
-                                        ui.label(egui::RichText::new(s).weak());
-                                    }
-                                    None => {}
-                                }
-                                ui.end_row();
-                            }
-                        });
-                });
+            let up_to_date = i18n::tr("Up to date");
+            let update_avail = i18n::tr("Update available");
+            let headers: [String; 4] = [
+                i18n::tr("Model"),
+                i18n::tr("Size"),
+                i18n::tr("Repository"),
+                i18n::tr("Status"),
+            ];
+            // Colors mirror the original `ROW_COLOR_SCHEME` / `_apply_row_colors`:
+            // loaded rows green across all four columns (status unless a
+            // transfer/partial override, which this table shows separately),
+            // installed rows default text except status colors, uninstalled
+            // rows dimmed (alpha 140).
+            let visuals = ui.visuals().clone();
+            let dark = visuals.dark_mode;
+            let loaded_color = theme_row_color("loaded", dark).unwrap_or(visuals.text_color());
+            let update_color =
+                theme_row_color("update_available", dark).unwrap_or(visuals.text_color());
+            let text = visuals.text_color();
+            let dim_color = Color32::from_rgba_unmultiplied(text.r(), text.g(), text.b(), 140);
+            let loaded_flags: Vec<bool> = rows.iter().map(|r| self.row_is_loaded(r)).collect();
+            let ui_rows: Vec<UiRow> = rows
+                .iter()
+                .enumerate()
+                .map(|(idx, r)| {
+                    let loaded = loaded_flags[idx];
+                    let installed = r.local;
+                    let base_color = if !installed {
+                        Some(dim_color)
+                    } else if loaded {
+                        Some(loaded_color)
+                    } else {
+                        None
+                    };
+                    let mut name_cell = UiCell::new(r.name.clone()).mono();
+                    if let Some(c) = base_color {
+                        name_cell = name_cell.color(c);
+                    }
+                    if loaded {
+                        name_cell = name_cell.tip_text(i18n::tr("Model loaded"));
+                    }
+                    let mut size_cell =
+                        UiCell::new(i18n::format_bytes(r.local_size.or(r.remote_size))).right();
+                    if let Some(c) = base_color {
+                        size_cell = size_cell.color(c);
+                    }
+                    let repo_text = if r.repo.is_empty() {
+                        "—".to_string()
+                    } else {
+                        r.repo.clone()
+                    };
+                    let mut repo_cell = UiCell::new(repo_text);
+                    if let Some(c) = base_color {
+                        repo_cell = repo_cell.color(c);
+                    }
+                    let status_text = r.status.clone().unwrap_or_default();
+                    let status_color = if loaded {
+                        loaded_color
+                    } else if status_text == up_to_date {
+                        theme_row_color("up_to_date", dark).unwrap_or(loaded_color)
+                    } else if status_text == update_avail {
+                        update_color
+                    } else {
+                        dim_color
+                    };
+                    let status_cell = UiCell::new(status_text).color(status_color);
+                    UiRow::new(vec![name_cell, size_cell, repo_cell, status_cell])
+                })
+                .collect();
+            let sort = self.sort.map(|(col, asc)| {
+                let idx = match col {
+                    SortCol::Name => 0,
+                    SortCol::Size => 1,
+                    SortCol::Repo => 2,
+                    SortCol::Status => 3,
+                };
+                // Widget table sort tuple is (column, descending).
+                (idx, !asc)
+            });
+            let outcome = widgets::table(
+                ui,
+                &mut self.main_table,
+                TableConfig::new("models_main", &headers, &ui_rows)
+                    .row_header(true)
+                    .selected(self.selected)
+                    .sort(sort)
+                    .sortable(true)
+                    .stretch(Some(3))
+                    .stretch_min_content(true)
+                    .selectable(true)
+                    .row_height(24.0)
+                    .header_height(26.0),
+            );
+            if let Some(col) = outcome.sort_click {
+                let mapped = match col {
+                    0 => SortCol::Name,
+                    1 => SortCol::Size,
+                    2 => SortCol::Repo,
+                    _ => SortCol::Status,
+                };
+                self.sort = match self.sort {
+                    Some((c, a)) if c == mapped => Some((c, !a)),
+                    _ => Some((mapped, true)),
+                };
+                self.main_table.refit();
+            }
+            if let Some(ri) = outcome.clicked_row {
+                self.selected = Some(ri);
+                self.params_for = None;
+                self.meta_expanded.clear();
+            }
         });
     }
 
@@ -874,20 +1150,24 @@ impl ModelsApp {
     /// the original's Load into Engine / Edit Config / SHA-256 / Benchmark /
     /// Find in torrents action row underneath.
     fn ui_right_pane(&mut self, ui: &mut Ui, sel: Option<&ViewRow>) {
+        let mut load_clicked = false;
+        let mut edit_config_clicked = false;
+        let mut sha_clicked = false;
+        let mut bench_clicked = false;
+        let mut torrents_clicked = false;
+        let local_sel = sel.map(|r| r.local).unwrap_or(false);
+        let status = self.status.clone();
         egui::Panel::bottom("models_right_bar").show(ui, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                let local_sel = sel.map(|r| r.local).unwrap_or(false);
+            widgets::control_row(ui, |ui| {
                 if super::glyph_button(&self.shared, ui, "start", i18n::tr("Load into Engine"), local_sel)
                     .clicked()
                 {
-                    if let Some(r) = sel {
-                        self.load_into_engine(&r.name);
-                    }
+                    load_clicked = true;
                 }
                 if super::glyph_button(&self.shared, ui, "pencil", i18n::tr("Edit Config"), true)
                     .clicked()
                 {
-                    self.shared.open_dialog(crate::ui::DialogKind::EngineConfig);
+                    edit_config_clicked = true;
                 }
                 if super::glyph_button(
                     &self.shared,
@@ -898,37 +1178,48 @@ impl ModelsApp {
                 )
                 .clicked()
                 {
-                    if let Some(r) = sel {
-                        let names: Vec<String> = if r.parts.is_empty() {
-                            vec![r.name.clone()]
-                        } else {
-                            r.parts.iter().map(|p| p.name.clone()).collect()
-                        };
-                        self.compute_sha(r.base.clone(), names);
-                    }
+                    sha_clicked = true;
                 }
                 if super::glyph_button(&self.shared, ui, "gauge", i18n::tr("Benchmark"), local_sel)
                     .clicked()
                 {
-                    if let Some(r) = sel {
-                        let path = self.models_dir.join(&r.name);
-                        self.shared
-                            .open_dialog(crate::ui::DialogKind::Bench(r.name.clone(), path));
-                    }
+                    bench_clicked = true;
                 }
                 if super::glyph_button(&self.shared, ui, "torrent", i18n::tr("Find in torrents…"), local_sel)
                     .clicked()
                 {
-                    if let Some(r) = sel {
-                        self.shared
-                            .open_dialog(crate::ui::DialogKind::TorrentSearch(Some(r.name.clone())));
-                    }
+                    torrents_clicked = true;
                 }
             });
-            if !self.status.is_empty() {
-                ui.colored_label(egui::Color32::GREEN, &self.status);
+            if !status.is_empty() {
+                ui.colored_label(Color32::from_rgb(120, 190, 120), &status);
             }
         });
+        if let Some(r) = sel {
+            if load_clicked {
+                self.load_into_engine(&r.name);
+            }
+            if sha_clicked {
+                let names: Vec<String> = if r.parts.is_empty() {
+                    vec![r.name.clone()]
+                } else {
+                    r.parts.iter().map(|p| p.name.clone()).collect()
+                };
+                self.compute_sha(r.base.clone(), names);
+            }
+            if bench_clicked {
+                let path = self.models_dir.join(&r.name);
+                let name = r.name.clone();
+                self.shared.open_dialog(crate::ui::DialogKind::Bench(name, path));
+            }
+            if torrents_clicked {
+                self.shared
+                    .open_dialog(crate::ui::DialogKind::TorrentSearch(Some(r.name.clone())));
+            }
+        }
+        if edit_config_clicked {
+            self.shared.open_dialog(crate::ui::DialogKind::EngineConfig);
+        }
         egui::CentralPanel::default().show(ui, |ui| {
             self.ui_params(ui, sel);
         });
@@ -1129,6 +1420,9 @@ impl ModelsApp {
                     summary,
                 });
                 self.params_for = Some(path);
+                self.sections_table.refit();
+                self.meta_expanded.clear();
+                self.meta_filter_applied.clear();
             }
             self.params_cache.clone()
         } else {
@@ -1147,34 +1441,50 @@ impl ModelsApp {
             self.params_tab = PTab::Overview;
         }
 
-        // Fixed tab bar (QTabWidget documentMode look): stays at the top while
-        // the content below scrolls.
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 18.0;
-            if tab_widget(ui, &i18n::tr("Overview"), self.params_tab == PTab::Overview, true).clicked() {
-                self.params_tab = PTab::Overview;
+        // Fixed framed tab bar (QTabWidget documentMode look with a
+        // connected bordered pane): stays at the top while the content
+        // below scrolls. Sections/Meta appear only for installed packs; HF
+        // is disabled without a repository.
+        let mut spec_ptabs: Vec<(PTab, widgets::TabSpec)> = Vec::new();
+        spec_ptabs.push((PTab::Overview, widgets::TabSpec::new(i18n::tr("Overview"))));
+        if installed {
+            spec_ptabs.push((PTab::Sections, widgets::TabSpec::new(i18n::tr("Sections"))));
+            spec_ptabs.push((PTab::Meta, widgets::TabSpec::new(i18n::tr("Pack Metadata"))));
+        }
+        spec_ptabs.push((
+            PTab::Hf,
+            widgets::TabSpec::new(i18n::tr("HF")).enabled(has_repo),
+        ));
+        let selected_idx = spec_ptabs
+            .iter()
+            .position(|(p, _)| *p == self.params_tab)
+            .unwrap_or(0);
+        let specs: Vec<widgets::TabSpec> = spec_ptabs.iter().map(|(_, s)| s.clone()).collect();
+        let bar = widgets::tab_bar(ui, "models_params_tabs", &specs, selected_idx);
+        if let Some(idx) = bar.clicked {
+            if let Some((ptab, _)) = spec_ptabs.get(idx) {
+                self.params_tab = *ptab;
             }
-            if installed && tab_widget(ui, &i18n::tr("Sections"), self.params_tab == PTab::Sections, true).clicked() {
-                self.params_tab = PTab::Sections;
+        }
+        widgets::tab_pane(ui, &bar, |ui| {
+            let h = ui.available_height().max(40.0);
+            // Pack Metadata is a QTreeWidget-style tree with its own filter
+            // header and scroll area; the other tabs scroll as whole pages.
+            if self.params_tab == PTab::Meta {
+                self.ui_params_meta(ui, cache.as_ref());
+                return;
             }
-            if installed && tab_widget(ui, &i18n::tr("Pack Metadata"), self.params_tab == PTab::Meta, true).clicked() {
-                self.params_tab = PTab::Meta;
-            }
-            if tab_widget(ui, &i18n::tr("HF"), self.params_tab == PTab::Hf, has_repo).clicked() {
-                self.params_tab = PTab::Hf;
-            }
+            egui::ScrollArea::vertical()
+                .id_salt("models_params_scroll")
+                .auto_shrink([false, false])
+                .max_height(h)
+                .show(ui, |ui| match self.params_tab {
+                    PTab::Overview => self.ui_params_overview(ui, row, cache.as_ref()),
+                    PTab::Sections => self.ui_params_sections(ui, row, cache.as_ref()),
+                    PTab::Meta => {}
+                    PTab::Hf => self.ui_params_hf(ui, row),
+                });
         });
-        ui.add_space(2.0);
-        ui.separator();
-        egui::ScrollArea::vertical()
-            .id_salt("models_params_scroll")
-            .auto_shrink([false, false])
-            .show(ui, |ui| match self.params_tab {
-                PTab::Overview => self.ui_params_overview(ui, row, cache.as_ref()),
-                PTab::Sections => self.ui_params_sections(ui, row, cache.as_ref()),
-                PTab::Meta => self.ui_params_meta(ui, cache.as_ref()),
-                PTab::Hf => self.ui_params_hf(ui, row),
-            });
     }
 
     fn ui_params_overview(&mut self, ui: &mut Ui, row: &ViewRow, cache: Option<&ParamsCache>) {
@@ -1334,65 +1644,78 @@ impl ModelsApp {
             None
         };
 
-        egui::Grid::new("model_facts")
-            .num_columns(2)
-            .spacing([8.0, 2.0])
-            .show(ui, |ui| {
-                fact(ui, i18n::tr("Status"), row.status.as_deref().unwrap_or("—"));
-                if row.local {
-                    fact(ui, i18n::tr("Disk size"), i18n::format_bytes(row.local_size));
-                }
-                fact(ui, i18n::tr("HF size"), i18n::format_bytes(row.remote_size));
-                if let Some(line) = &dl_line {
-                    fact(ui, i18n::tr("Downloaded"), line);
-                }
-                if row.local {
-                    let mtime = if row.mtime.is_empty() { "—" } else { row.mtime.as_str() };
-                    fact(ui, i18n::tr("Modified"), mtime);
-                    ui.label(i18n::tr("Path"));
-                    let path_str = row.path.to_string_lossy().to_string();
-                    let folder = row.path.parent().map(|p| p.to_path_buf()).unwrap_or_else(|| row.path.clone());
-                    ui.horizontal_wrapped(|ui| {
-                        let link = egui::Label::new(
-                            egui::RichText::new(path_str).underline(),
-                        )
-                        .sense(egui::Sense::click());
-                        let resp = ui.add(link);
-                        if resp.clicked() {
-                            let _ = open::that(&folder);
-                        }
-                        resp.on_hover_text(i18n::tr("Click to open the folder"));
-                    });
-                    ui.end_row();
-                }
-                if let Some((base, hashes)) = &self.sha_done {
-                    if base == &row.base && !hashes.is_empty() {
-                        let value = if hashes.len() > 1 {
-                            hashes
-                                .iter()
-                                .enumerate()
-                                .map(|(i, (_part, sha))| {
-                                    format!(
-                                        "{}: {}",
-                                        i18n::tr_f("Part {n}", &[("n", &(i + 1).to_string())]),
-                                        sha
-                                    )
-                                })
-                                .collect::<Vec<_>>()
-                                .join("\n")
-                        } else {
-                            hashes[0].1.clone()
-                        };
-                        fact(ui, i18n::tr("SHA-256"), &value);
-                    }
-                } else if self.sha_busy {
-                    ui.label(i18n::tr("SHA-256"));
-                    ui.spinner();
-                    ui.end_row();
-                } else if !row.oid.is_empty() {
-                    fact(ui, i18n::tr("SHA-256"), &row.oid);
-                }
-            });
+        // Facts grid: bordered, auto-width, wrapped values (original
+        // `_facts_html` two-column table, now rendered as a real grid table).
+        let mut facts: Vec<(String, UiCell)> = Vec::new();
+        facts.push((
+            i18n::tr("Status"),
+            UiCell::new(row.status.clone().unwrap_or_else(|| "—".to_string())),
+        ));
+        if row.local {
+            facts.push((
+                i18n::tr("Disk size"),
+                UiCell::new(i18n::format_bytes(row.local_size)),
+            ));
+        }
+        facts.push((
+            i18n::tr("HF size"),
+            UiCell::new(i18n::format_bytes(row.remote_size)),
+        ));
+        if let Some(line) = &dl_line {
+            facts.push((i18n::tr("Downloaded"), UiCell::new(line.clone())));
+        }
+        if row.local {
+            let mtime = if row.mtime.is_empty() { "—" } else { row.mtime.as_str() };
+            facts.push((i18n::tr("Modified"), UiCell::new(mtime)));
+            let path_str = row.path.to_string_lossy().to_string();
+            let folder = row
+                .path
+                .parent()
+                .map(|p| p.to_path_buf())
+                .unwrap_or_else(|| row.path.clone());
+            facts.push((
+                i18n::tr("Path"),
+                UiCell::new(path_str)
+                    .color(ui.visuals().hyperlink_color)
+                    .tip_text(i18n::tr("Click to open the folder"))
+                    .link_url(folder.to_string_lossy().to_string()),
+            ));
+        }
+        if let Some((base, hashes)) = &self.sha_done {
+            if base == &row.base && !hashes.is_empty() {
+                let value = if hashes.len() > 1 {
+                    hashes
+                        .iter()
+                        .enumerate()
+                        .map(|(i, (_part, sha))| {
+                            format!(
+                                "{}: {}",
+                                i18n::tr_f("Part {n}", &[("n", &(i + 1).to_string())]),
+                                sha
+                            )
+                        })
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                } else {
+                    hashes[0].1.clone()
+                };
+                facts.push((i18n::tr("SHA-256"), UiCell::new(value).mono()));
+            }
+        } else if self.sha_busy {
+            facts.push((i18n::tr("SHA-256"), UiCell::new("…").weak()));
+        } else if !row.oid.is_empty() {
+            facts.push((i18n::tr("SHA-256"), UiCell::new(row.oid.clone()).mono()));
+        }
+        let fact_rows = widgets::label_value_rows(&facts);
+        let fact_out = widgets::auto_table(
+            ui,
+            AutoTableConfig::new("model_facts", &fact_rows, ui.available_width().max(120.0))
+                .min_col(84.0)
+                .stretch_last(true),
+        );
+        if let Some(url) = fact_out.clicked_link {
+            let _ = open::that(url);
+        }
 
         if cache.is_some() {
             ui.add_space(6.0);
@@ -1483,200 +1806,111 @@ impl ModelsApp {
         ui.label(egui::RichText::new(caption).strong());
         ui.add_space(4.0);
 
-        let mut sort = self.sections_sort;
-        let mut changed = false;
-        egui::Grid::new("model_sections")
-            .num_columns(3)
-            .spacing([12.0, 3.0])
-            .show(ui, |ui| {
-                if section_header(ui, &i18n::tr("Section"), 0, &mut sort, &mut changed) {}
-                if section_header(ui, &i18n::tr("Size"), 1, &mut sort, &mut changed) {}
-                if section_header(ui, &i18n::tr("Share"), 2, &mut sort, &mut changed) {}
-                ui.end_row();
-
-                // Default sort: size descending; clicking the same header flips,
-                // a different one starts ascending for text and descending for
-                // numeric columns (original `_on_section_header_click`).
-                if changed {
-                    self.sections_sort = sort;
+        let mut secs: Vec<&crate::gguf::BasaltSection> =
+            cache.header.sections.iter().collect();
+        let sort = self.sections_sort;
+        secs.sort_by(|a, b| {
+            if sort.0 == 0 {
+                a.name.to_lowercase().cmp(&b.name.to_lowercase())
+            } else {
+                a.size.cmp(&b.size)
+            }
+        });
+        if sort.1 {
+            secs.reverse();
+        }
+        let headers: [String; 3] = [
+            i18n::tr("Section"),
+            i18n::tr("Size"),
+            i18n::tr("Share"),
+        ];
+        let ui_rows: Vec<UiRow> = secs
+            .iter()
+            .map(|sec| {
+                let share = sec.size as f64 * 100.0 / total as f64;
+                let mut name_cell = UiCell::new(sec.name.clone()).mono();
+                if !sec.sha256.is_empty() {
+                    name_cell = name_cell.tip_text(sec.sha256.clone());
                 }
-                let mut secs: Vec<&crate::gguf::BasaltSection> =
-                    cache.header.sections.iter().collect();
-                secs.sort_by(|a, b| {
-                    if sort.0 == 0 {
-                        a.name.to_lowercase().cmp(&b.name.to_lowercase())
-                    } else {
-                        a.size.cmp(&b.size)
-                    }
-                });
-                if sort.1 {
-                    secs.reverse();
-                }
-                for sec in &secs {
-                    let share = sec.size as f64 * 100.0 / total as f64;
-                    let name_resp = ui.add(
-                        egui::Label::new(egui::RichText::new(&sec.name).monospace()),
-                    );
-                    if !sec.sha256.is_empty() {
-                        name_resp.on_hover_text(i18n::wrap_tip(&sec.sha256, 50));
-                    }
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.label(i18n::format_bytes(Some(sec.size as i64)));
-                    });
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.label(format!("{share:.1} %"));
-                    });
-                    ui.end_row();
-                }
-                if cache.header.sections.is_empty() {
-                    ui.label(i18n::tr("No sections."));
-                    ui.end_row();
-                }
-            });
+                UiRow::new(vec![
+                    name_cell,
+                    UiCell::new(i18n::format_bytes(Some(sec.size as i64))).right(),
+                    UiCell::new(format!("{share:.1} %")).right(),
+                ])
+            })
+            .collect();
+        let outcome = widgets::table(
+            ui,
+            &mut self.sections_table,
+            TableConfig::new("model_sections", &headers, &ui_rows)
+                .sort(Some((sort.0, sort.1)))
+                .sortable(true)
+                // Original: col 0 Stretch, cols 1-2 ResizeToContents (manual
+                // resize + double-click auto-fit still work on those).
+                .stretch(Some(0))
+                .row_height(24.0)
+                .header_height(26.0),
+        );
+        if let Some(col) = outcome.sort_click {
+            if self.sections_sort.0 == col {
+                self.sections_sort.1 = !self.sections_sort.1;
+            } else {
+                self.sections_sort.0 = col;
+                // Numeric columns (Size/Share) start descending; Section asc.
+                self.sections_sort.1 = col != 0;
+            }
+            self.sections_table.refit();
+        }
+        if cache.header.sections.is_empty() {
+            ui.label(i18n::tr("No sections."));
+        }
     }
 
     fn ui_params_meta(&mut self, ui: &mut Ui, cache: Option<&ParamsCache>) {
-        // Original `_render_meta_tab`: flat prefix groups (single-segment keys
-        // under "—"), ordered general / arch / tokenizer / rest, bold group
-        // headers with direct-key counts, values shortened with tooltips and a
-        // filter that hides empty groups.
-        let Some(cache) = cache else {
-            ui.label(
-                egui::RichText::new(i18n::tr("No readable pack metadata (not a .basalt v2 file?)"))
-                    .weak(),
-            );
-            return;
-        };
-        let kv = &cache.meta.gguf_kv;
-        if kv.is_empty() {
-            ui.label(
-                egui::RichText::new(i18n::tr("No readable pack metadata (not a .basalt v2 file?)"))
-                    .weak(),
-            );
-            return;
-        }
+        // Original `_render_meta_tab`: prefix groups (single-segment keys under
+        // "—"), ordered general / arch / tokenizer / rest, expandable group
+        // rows with direct-key counts, indented children, shortened values and
+        // tooltips, and a filter that hides empty groups while expanding all
+        // matches. Rendered as a QTreeWidget-style tree/list, not a grid table.
         ui.add(
-            egui::TextEdit::singleline(&mut self.meta_filter)
+            widgets::text_field(&mut self.meta_filter)
                 .hint_text(i18n::tr("Filter parameters…"))
                 .font(egui::TextStyle::Monospace),
         );
         ui.add_space(4.0);
 
-        struct MetaGroup {
-            name: String,
-            items: Vec<MetaRow>,
-        }
-        let arch = cache.summary.arch.clone();
-        let mut groups_map: std::collections::BTreeMap<String, Vec<MetaRow>> =
-            std::collections::BTreeMap::new();
-        for (key, value) in kv {
-            let parts: Vec<&str> = key.split('.').collect();
-            let group = if parts.len() > 1 {
-                parts[..parts.len() - 1].join(".")
-            } else {
-                "—".to_string()
-            };
-            let (shown, tip) = meta_value_text(value);
-            let tail = parts.last().copied().unwrap_or("").to_string();
-            groups_map
-                .entry(group)
-                .or_default()
-                .push(MetaRow { tail, shown, full: key.clone(), tip });
-        }
-        let bucket = |group: &str| -> (usize, String) {
-            let b = if group == "general" {
-                0
-            } else if !arch.is_empty() && (group == arch || group.starts_with(&format!("{arch}."))) {
-                1
-            } else if group.starts_with("tokenizer") {
-                2
-            } else {
-                3
-            };
-            (b, group.to_string())
+        let Some(cache) = cache else {
+            paint_meta_placeholder(
+                ui,
+                &i18n::tr("No readable pack metadata (not a .basalt v2 file?)"),
+            );
+            return;
         };
-        let mut groups: Vec<MetaGroup> = groups_map
-            .into_iter()
-            .map(|(name, mut items)| {
-                items.sort_by(|a, b| {
-                    (&a.tail, &a.shown, &a.full, &a.tip).cmp(&(&b.tail, &b.shown, &b.full, &b.tip))
-                });
-                MetaGroup { name, items }
-            })
-            .collect();
-        groups.sort_by_key(|g| bucket(&g.name));
+        let kv = &cache.meta.gguf_kv;
+        if kv.is_empty() {
+            paint_meta_placeholder(
+                ui,
+                &i18n::tr("No readable pack metadata (not a .basalt v2 file?)"),
+            );
+            return;
+        }
+
+        let groups = build_meta_groups(kv, &cache.summary.arch);
 
         let needle = self.meta_filter.trim().to_lowercase();
-        let filter_on = !needle.is_empty();
-
-        // Tail column width: widest visible tail (original column ResizeToContents).
-        let font_id = egui::FontId::monospace(13.0);
-        let mut tail_w = 0.0f32;
-        for g in &groups {
-            for r in &g.items {
-                let hit = !filter_on
-                    || format!("{} {} {}", r.full.to_lowercase(), r.tail.to_lowercase(), r.shown.to_lowercase())
-                        .contains(&needle);
-                if hit {
-                    let mut w = 0.0f32;
-                    ui.ctx().fonts_mut(|f| {
-                        let galley =
-                            f.layout_no_wrap(r.tail.clone(), font_id.clone(), egui::Color32::WHITE);
-                        w = galley.size().x;
-                    });
-                    tail_w = tail_w.max(w);
-                }
-            }
+        if self.meta_filter_applied != self.meta_filter {
+            self.meta_filter_applied = self.meta_filter.clone();
+            // Filter change: expand all with a filter, collapse all when it
+            // is cleared (original `_apply_meta_filter_rows`).
+            self.meta_expanded = meta_filter_expansion(&groups, &needle);
         }
-        tail_w = (tail_w + 10.0).clamp(48.0, (ui.available_width() * 0.42).max(48.0));
 
-        ui.horizontal(|ui| {
-            ui.add_sized(
-                [tail_w, 0.0],
-                egui::Label::new(egui::RichText::new(i18n::tr("Parameter")).strong()),
-            );
-            ui.label(egui::RichText::new(i18n::tr("Value")).strong());
-        });
-        ui.separator();
-
-        for (gi, g) in groups.iter().enumerate() {
-            let mut hits: Vec<&MetaRow> = Vec::new();
-            for r in &g.items {
-                let hay = format!(
-                    "{} {} {}",
-                    r.full.to_lowercase(),
-                    r.tail.to_lowercase(),
-                    r.shown.to_lowercase()
-                );
-                let hit = !filter_on || hay.contains(&needle);
-                if hit {
-                    hits.push(r);
-                }
+        if let Some(group) = render_meta_tree(ui, &groups, &needle, &self.meta_expanded) {
+            if self.meta_expanded.contains(&group) {
+                self.meta_expanded.remove(&group);
+            } else {
+                self.meta_expanded.insert(group);
             }
-            if filter_on && hits.is_empty() {
-                continue;
-            }
-            let header = format!("{} · {}", g.name, g.items.len());
-            // Filter change resets expansion (original expandAll when filtered,
-            // collapseAll otherwise): include the needle in the id so each
-            // filter change gets a fresh default-open state.
-            let salt = (g.name.clone(), gi, needle.clone());
-            egui::collapsing_header::CollapsingHeader::new(
-                egui::RichText::new(header).strong(),
-            )
-            .id_salt(salt)
-            .default_open(filter_on)
-            .show(ui, |ui| {
-                if filter_on {
-                    for r in &hits {
-                        meta_row(ui, tail_w, r);
-                    }
-                } else {
-                    for r in &g.items {
-                        meta_row(ui, tail_w, r);
-                    }
-                }
-            });
         }
     }
 
@@ -1689,8 +1923,69 @@ impl ModelsApp {
         self.start_hf_info(&row.repo);
         match self.hf_cache.get(&row.repo).cloned() {
             Some(info) => {
-                let doc = hf_payload_markdown(&row.repo, &info);
-                render_markdown(ui, &doc);
+                // Facts as a bordered auto-width two-column grid table,
+                // followed by a separator and the wrapped README Markdown
+                // (same content/order as `_render_hf_payload`).
+                let mut facts: Vec<(String, UiCell)> = Vec::new();
+                if !row.repo.is_empty() {
+                    facts.push((
+                        i18n::tr("Repository"),
+                        UiCell::new(row.repo.clone())
+                            .link_url(format!("https://huggingface.co/{}", quote_repo(&row.repo)))
+                            .color(ui.visuals().hyperlink_color),
+                    ));
+                }
+                if !info.license.is_empty() {
+                    facts.push((i18n::tr("License"), UiCell::new(info.license.clone())));
+                }
+                if !info.tags.is_empty() {
+                    facts.push((
+                        i18n::tr("Tags"),
+                        UiCell::new(info.tags.join(", ")),
+                    ));
+                }
+                if let Some(likes) = info.likes {
+                    facts.push((i18n::tr("Likes"), UiCell::new(likes.to_string())));
+                }
+                if let Some(downloads) = info.downloads {
+                    facts.push((i18n::tr("Downloads"), UiCell::new(fmt_num(downloads))));
+                }
+                if !info.last_modified.is_empty() {
+                    facts.push((i18n::tr("Updated"), UiCell::new(info.last_modified.clone())));
+                }
+                if !facts.is_empty() {
+                    let fact_rows = widgets::label_value_rows(&facts);
+                    let out = widgets::auto_table(
+                        ui,
+                        AutoTableConfig::new(
+                            "hf_facts",
+                            &fact_rows,
+                            ui.available_width().max(120.0),
+                        )
+                        .min_col(84.0)
+                        .stretch_last(true),
+                    );
+                    if let Some(url) = out.clicked_link {
+                        ui.ctx().open_url(egui::OpenUrl::same_tab(url));
+                    }
+                }
+                if !info.readme.is_empty() {
+                    ui.add_space(4.0);
+                    ui.separator();
+                    ui.add_space(4.0);
+                    let readme = if info.readme_truncated {
+                        format!("{}…", info.readme)
+                    } else {
+                        info.readme.clone()
+                    };
+                    render_markdown(ui, &readme);
+                } else if !info.meta_ok {
+                    let mut line = i18n::tr("Model card unavailable");
+                    if !info.meta_err.is_empty() {
+                        line.push_str(&format!(": {}", info.meta_err));
+                    }
+                    render_markdown(ui, &line);
+                }
             }
             None => {
                 ui.horizontal(|ui| {
@@ -1711,79 +2006,6 @@ impl Drop for ModelsApp {
     }
 }
 
-/// One (label, value) fact row (value wraps — long oids must not inflate
-/// the parameters pane).
-fn fact(ui: &mut Ui, label: impl AsRef<str>, value: impl AsRef<str>) {
-    ui.label(egui::RichText::new(label.as_ref()).weak());
-    ui.horizontal_wrapped(|ui| {
-        ui.label(value.as_ref());
-    });
-    ui.end_row();
-}
-
-/// Tab-bar tab (documentMode look): flat text button with a coloured
-/// underline for the selected tab; disabled tabs grey out.
-fn tab_widget(ui: &mut Ui, label: &str, selected: bool, enabled: bool) -> egui::Response {
-    let disabled_color = ui.visuals().widgets.noninteractive.fg_stroke.color;
-    let selected_color = ui.visuals().selection.stroke.color;
-    let idle_color = ui.visuals().widgets.inactive.fg_stroke.color;
-    let color = if !enabled {
-        disabled_color
-    } else if selected {
-        selected_color
-    } else {
-        idle_color
-    };
-    let mut text = egui::RichText::new(label).color(color);
-    if selected {
-        text = text.strong();
-    }
-    let resp = ui.add_enabled(
-        enabled,
-        egui::Button::new(text).frame(false).min_size(egui::vec2(0.0, 26.0)),
-    );
-    if selected {
-        ui.painter().hline(
-            resp.rect.x_range(),
-            resp.rect.max.y - 1.0,
-            egui::Stroke::new(2.0, selected_color),
-        );
-    }
-    resp
-}
-
-/// Sections table column header: clickable, displays the active sort arrow.
-/// Sets `changed` and returns whether the column was clicked.
-fn section_header(
-    ui: &mut Ui,
-    label: &str,
-    col: usize,
-    sort: &mut (usize, bool),
-    changed: &mut bool,
-) -> bool {
-    let arrow = if sort.0 == col {
-        if sort.1 { " ▼" } else { " ▲" }
-    } else {
-        ""
-    };
-    let resp = ui.add(
-        egui::Button::new(egui::RichText::new(format!("{label}{arrow}")).strong())
-            .frame(false),
-    );
-    if resp.clicked() {
-        if sort.0 == col {
-            sort.1 = !sort.1;
-        } else {
-            sort.0 = col;
-            sort.1 = col != 0;
-        }
-        *changed = true;
-        true
-    } else {
-        false
-    }
-}
-
 /// Pack base name: file name without `.basalt` and without a part suffix
 /// (`NAME-02.basalt` → `NAME`), used for merged multi-part rows and titles.
 fn base_pack_name(file_name: &str) -> String {
@@ -1794,30 +2016,359 @@ fn base_pack_name(file_name: &str) -> String {
         .unwrap_or_else(|| stem.to_string())
 }
 
-/// A sortable table header cell with the sort arrow (original's headers).
-fn sort_header(ui: &mut Ui, app: &mut ModelsApp, col: SortCol, label: impl AsRef<str>) {
-    let arrow = match app.sort {
-        Some((c, true)) if c == col => " ▲",
-        Some((c, false)) if c == col => " ▼",
-        _ => "",
-    };
-    if ui
-        .button(egui::RichText::new(format!("{}{arrow}", label.as_ref())).strong())
-        .clicked()
-    {
-        // Same column flips direction, a new column sorts ascending.
-        app.sort = match app.sort {
-            Some((c, a)) if c == col => Some((c, !a)),
-            _ => Some((col, true)),
-        };
-    }
-}
-
 struct MetaRow {
     tail: String,
     shown: String,
     full: String,
     tip: String,
+}
+
+/// One Pack Metadata prefix group (QTreeWidget top-level item).
+struct MetaGroup {
+    name: String,
+    items: Vec<MetaRow>,
+}
+
+/// Uniform row height (QTreeWidget `setUniformRowHeights(True)`).
+const META_ROW_H: f32 = 24.0;
+const META_HEADER_H: f32 = 24.0;
+const META_INDENT: f32 = 20.0;
+const META_PAD: f32 = 7.0;
+
+/// Build the Pack Metadata tree model: keys grouped by all but the last
+/// dot-separated segment (single-segment keys under "—"), children sorted by
+/// `(tail, shown, full, tip)`, groups ordered by
+/// `(bucket, group)` with general=0, arch/arch.*=1, tokenizer*=2, rest=3.
+/// Mirrors `_render_meta_tab`.
+fn build_meta_groups(
+    kv: &serde_json::Map<String, serde_json::Value>,
+    arch: &str,
+) -> Vec<MetaGroup> {
+    let mut groups_map: std::collections::BTreeMap<String, Vec<MetaRow>> =
+        std::collections::BTreeMap::new();
+    for (key, value) in kv {
+        let parts: Vec<&str> = key.split('.').collect();
+        let group = if parts.len() > 1 {
+            parts[..parts.len() - 1].join(".")
+        } else {
+            "—".to_string()
+        };
+        let (shown, tip) = meta_value_text(value);
+        let tail = parts.last().copied().unwrap_or("").to_string();
+        groups_map
+            .entry(group)
+            .or_default()
+            .push(MetaRow { tail, shown, full: key.clone(), tip });
+    }
+    let bucket = |group: &str| -> (usize, String) {
+        let b = if group == "general" {
+            0
+        } else if group == arch || group.starts_with(&format!("{arch}.")) {
+            1
+        } else if group.starts_with("tokenizer") {
+            2
+        } else {
+            3
+        };
+        (b, group.to_string())
+    };
+    let mut groups: Vec<MetaGroup> = groups_map
+        .into_iter()
+        .map(|(name, mut items)| {
+            items.sort_by(|a, b| {
+                (&a.tail, &a.shown, &a.full, &a.tip).cmp(&(&b.tail, &b.shown, &b.full, &b.tip))
+            });
+            MetaGroup { name, items }
+        })
+        .collect();
+    groups.sort_by_key(|g| bucket(&g.name));
+    groups
+}
+
+/// `_apply_meta_filter_rows` haystack match: full key, tail and shown value,
+/// all lowercase, needle already trimmed/lowercased.
+fn meta_row_matches(row: &MetaRow, needle: &str) -> bool {
+    needle.is_empty()
+        || format!(
+            "{} {} {}",
+            row.full.to_lowercase(),
+            row.tail.to_lowercase(),
+            row.shown.to_lowercase()
+        )
+        .contains(needle)
+}
+
+/// A group is hidden while a filter is active when none of its children
+/// match; with no filter every group stays visible.
+fn meta_group_visible(group: &MetaGroup, needle: &str) -> bool {
+    needle.is_empty() || group.items.iter().any(|row| meta_row_matches(row, needle))
+}
+
+/// `_apply_meta_filter_rows` expansion rule: a non-empty filter expands every
+/// group (empty-hit groups are then hidden by `meta_group_visible`); clearing
+/// the filter collapses everything.
+fn meta_filter_expansion(groups: &[MetaGroup], needle: &str) -> HashSet<String> {
+    if needle.is_empty() {
+        HashSet::new()
+    } else {
+        groups.iter().map(|g| g.name.clone()).collect()
+    }
+}
+
+/// Column 0 width for the Parameter column (QHeaderView ResizeToContents):
+/// wide enough for the displayed child names and the header label, capped so
+/// the Stretch Value column keeps useful room.
+fn meta_col0_width(
+    ui: &Ui,
+    groups: &[MetaGroup],
+    headers: &[String; 2],
+    avail_w: f32,
+) -> f32 {
+    let style = ui.style().clone();
+    let mono = egui::TextStyle::Monospace.resolve(&style);
+    let body = egui::TextStyle::Body.resolve(&style);
+    let header_w = ui.ctx().fonts_mut(|f| {
+        f.layout_no_wrap(headers[0].clone(), body, Color32::WHITE)
+            .size()
+            .x
+    });
+    let mut desired = header_w + 2.0 * META_PAD;
+    for g in groups {
+        for r in &g.items {
+            let w = ui.ctx().fonts_mut(|f| {
+                f.layout_no_wrap(r.tail.clone(), mono.clone(), Color32::WHITE)
+                    .size()
+                    .x
+            });
+            desired = desired.max(
+                META_INDENT + 2.0 * META_PAD + w + 4.0,
+            );
+        }
+    }
+    let cap = (avail_w - 140.0).max(90.0);
+    let lo = cap.min(120.0);
+    desired.min(cap).max(lo)
+}
+
+/// Paint the unbordered QTreeWidget header row ("Parameter" / "Value") and
+/// return its rect.
+fn paint_meta_header(
+    ui: &mut Ui,
+    headers: &[String; 2],
+    avail_w: f32,
+    col0_w: f32,
+) -> egui::Rect {
+    let (rect, _) = ui.allocate_exact_size(
+        egui::vec2(avail_w, META_HEADER_H),
+        egui::Sense::hover(),
+    );
+    let painter = ui.painter().with_clip_rect(rect);
+    painter.rect_filled(rect, 0, widgets::header_fill(ui));
+    painter.hline(
+        rect.x_range(),
+        rect.bottom() - 0.5,
+        egui::Stroke::new(1.0, widgets::border_color(ui)),
+    );
+    let style = ui.style().clone();
+    let font = egui::TextStyle::Body.resolve(&style);
+    let color = ui.visuals().strong_text_color();
+    let cols = [col0_w.max(0.0), (avail_w - col0_w).max(0.0)];
+    let mut x = rect.left();
+    for (i, w) in cols.iter().copied().enumerate() {
+        let cell = egui::Rect::from_min_size(egui::pos2(x, rect.top()), egui::vec2(w, rect.height()));
+        let galley = widgets::elide_galley(
+            ui,
+            headers.get(i).map(|s| s.as_str()).unwrap_or(""),
+            &font,
+            color,
+            (w - 2.0 * META_PAD).max(0.0),
+        );
+        let pos = egui::pos2(
+            cell.left() + META_PAD,
+            cell.center().y - galley.size().y * 0.5,
+        );
+        ui.painter()
+            .with_clip_rect(cell)
+            .galley(pos, galley, color);
+        x += w;
+    }
+    rect
+}
+
+/// Disabled placeholder item in the metadata tree (`_add_meta_placeholder`):
+/// header stays visible, body shows a weak disabled message.
+fn paint_meta_placeholder(ui: &mut Ui, message: &str) {
+    let headers: [String; 2] = [i18n::tr("Parameter"), i18n::tr("Value")];
+    let avail_w = ui.available_width().max(40.0);
+    let col0_w = meta_col0_width(ui, &[], &headers, avail_w);
+    paint_meta_header(ui, &headers, avail_w, col0_w);
+    let (rect, _) = ui.allocate_exact_size(
+        egui::vec2(avail_w, META_ROW_H),
+        egui::Sense::hover(),
+    );
+    let style = ui.style().clone();
+    let font = egui::TextStyle::Monospace.resolve(&style);
+    let color = ui.visuals().weak_text_color();
+    let galley = widgets::elide_galley(
+        ui,
+        message,
+        &font,
+        color,
+        (avail_w - 2.0 * META_PAD).max(0.0),
+    );
+    let pos = egui::pos2(
+        rect.left() + META_PAD,
+        rect.center().y - galley.size().y * 0.5,
+    );
+    ui.painter()
+        .with_clip_rect(rect)
+        .galley(pos, galley, color);
+}
+
+/// Render the expandable Pack Metadata tree. Group rows are clickable to
+/// collapse/expand (QTreeWidget arrow), children are indented in two columns
+/// with wrapped tooltips on the full key and on a value tooltip that differs
+/// from the shown text. Returns the clicked top-level group name, if any.
+fn render_meta_tree(
+    ui: &mut Ui,
+    groups: &[MetaGroup],
+    needle: &str,
+    expanded: &HashSet<String>,
+) -> Option<String> {
+    let headers: [String; 2] = [i18n::tr("Parameter"), i18n::tr("Value")];
+    let avail_w = ui.available_width().max(40.0);
+    let col0_w = meta_col0_width(ui, groups, &headers, avail_w);
+    paint_meta_header(ui, &headers, avail_w, col0_w);
+
+    let filter_on = !needle.is_empty();
+    let visuals = ui.visuals().clone();
+    let hover_bg = if visuals.dark_mode {
+        Color32::from_rgb(43, 46, 53)
+    } else {
+        Color32::from_rgb(237, 241, 247)
+    };
+    let text_color = visuals.text_color();
+    let strong_color = visuals.strong_text_color();
+    let arrow_color = visuals.weak_text_color();
+    let mut clicked: Option<String> = None;
+
+    let list_h = ui.available_height().max(60.0);
+    egui::ScrollArea::vertical()
+        .id_salt("model_meta_tree")
+        .auto_shrink([false, false])
+        .max_height(list_h)
+        .show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            let style = ui.style().clone();
+            let mono = egui::TextStyle::Monospace.resolve(&style);
+            let row_w = ui.available_width().max(40.0);
+            for g in groups {
+                if !meta_group_visible(g, needle) {
+                    continue;
+                }
+                let hits: Vec<&MetaRow> = if filter_on {
+                    g.items
+                        .iter()
+                        .filter(|r| meta_row_matches(r, needle))
+                        .collect()
+                } else {
+                    g.items.iter().collect()
+                };
+                let is_expanded = expanded.contains(&g.name);
+                // Top-level group row: arrow + bold group name + item count.
+                let (rect, resp) = ui.allocate_exact_size(
+                    egui::vec2(row_w, META_ROW_H),
+                    egui::Sense::click(),
+                );
+                if resp.hovered() {
+                    ui.painter().rect_filled(rect, 0, hover_bg);
+                }
+                let arrow = if is_expanded { "▾" } else { "▸" };
+                let arrow_galley = ui.ctx().fonts_mut(|f| {
+                    f.layout_no_wrap(arrow.to_owned(), mono.clone(), arrow_color)
+                });
+                let arrow_w = arrow_galley.size().x;
+                let arrow_pos = egui::pos2(
+                    rect.left() + META_PAD,
+                    rect.center().y - arrow_galley.size().y * 0.5,
+                );
+                ui.painter()
+                    .with_clip_rect(rect)
+                    .galley(arrow_pos, arrow_galley, arrow_color);
+                let label = format!("{} · {}", g.name, g.items.len());
+                let galley = widgets::elide_galley(
+                    ui,
+                    &label,
+                    &mono,
+                    strong_color,
+                    (row_w - 2.0 * META_PAD - arrow_w - 6.0).max(0.0),
+                );
+                let pos = egui::pos2(
+                    rect.left() + META_PAD + arrow_w + 6.0,
+                    rect.center().y - galley.size().y * 0.5,
+                );
+                ui.painter()
+                    .with_clip_rect(rect)
+                    .galley(pos, galley, strong_color);
+                if resp.clicked() {
+                    clicked = Some(g.name.clone());
+                }
+                if !is_expanded {
+                    continue;
+                }
+                // Indented children: tail in column 0, shown value in column 1.
+                for r in hits {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 0.0;
+                        ui.add_space(META_INDENT);
+                        let name_w = (col0_w - META_INDENT).max(20.0);
+                        let value_w = (row_w - col0_w).max(20.0);
+                        let (name_rect, name_resp) = ui.allocate_exact_size(
+                            egui::vec2(name_w, META_ROW_H),
+                            egui::Sense::hover(),
+                        );
+                        let ng = widgets::elide_galley(
+                            ui,
+                            &r.tail,
+                            &mono,
+                            text_color,
+                            (name_w - 2.0 * META_PAD).max(0.0),
+                        );
+                        let npos = egui::pos2(
+                            name_rect.left() + META_PAD,
+                            name_rect.center().y - ng.size().y * 0.5,
+                        );
+                        ui.painter()
+                            .with_clip_rect(name_rect)
+                            .galley(npos, ng, text_color);
+                        let _ = name_resp.on_hover_text(i18n::wrap_tip(&r.full, 50));
+
+                        let (value_rect, value_resp) = ui.allocate_exact_size(
+                            egui::vec2(value_w, META_ROW_H),
+                            egui::Sense::hover(),
+                        );
+                        let vg = widgets::elide_galley(
+                            ui,
+                            &r.shown,
+                            &mono,
+                            text_color,
+                            (value_w - 2.0 * META_PAD).max(0.0),
+                        );
+                        let vpos = egui::pos2(
+                            value_rect.left() + META_PAD,
+                            value_rect.center().y - vg.size().y * 0.5,
+                        );
+                        ui.painter()
+                            .with_clip_rect(value_rect)
+                            .galley(vpos, vg, text_color);
+                        if !r.tip.is_empty() && r.tip != r.shown {
+                            let _ = value_resp.on_hover_text(i18n::wrap_tip(&r.tip, 50));
+                        }
+                    });
+                }
+            }
+        });
+    clicked
 }
 
 /// Truncated display + tooltip for a gguf_kv value (original `_meta_value_text`):
@@ -1864,26 +2415,6 @@ fn meta_scalar(v: &serde_json::Value) -> String {
         serde_json::Value::Array(_) => format_value(v),
         other => other.to_string(),
     }
-}
-
-/// One metadata child row: tail key in the first column, shortened value in the
-/// second; hover tips wrapped to 50 chars (value tooltip omitted when equal to
-/// the shown text, as in the original).
-fn meta_row(ui: &mut Ui, tail_w: f32, r: &MetaRow) {
-    ui.horizontal(|ui| {
-        let tail_resp = ui.add_sized(
-            [tail_w, 0.0],
-            egui::Label::new(egui::RichText::new(&r.tail).monospace()),
-        );
-        tail_resp.on_hover_text(i18n::wrap_tip(&r.full, 50));
-        let value_resp = ui.add(
-            egui::Label::new(egui::RichText::new(&r.shown).monospace()),
-        );
-        let tip = i18n::wrap_tip(&r.tip, 50);
-        if !tip.is_empty() && r.tip != r.shown {
-            value_resp.on_hover_text(tip);
-        }
-    });
 }
 
 /// Thousands separated by spaces (original's `self._num`).
@@ -1955,6 +2486,196 @@ fn render_markdown(ui: &mut Ui, text: &str) {
     render_markdown_lines(ui, &lines);
 }
 
+#[derive(Clone)]
+struct LinkHit {
+    start: usize,
+    end: usize,
+    url: String,
+}
+
+/// Lay out inline Markdown segments into one wrapping LayoutJob galley and
+/// record the character ranges of links. Prose wraps at word boundaries with
+/// the engine's any-character fallback for very long tokens; code uses
+/// anywhere breaking so commands cannot overflow the pane.
+fn layout_inline(
+    ui: &Ui,
+    segs: &[MdSeg],
+    heading: Option<usize>,
+    force_bold: bool,
+    max_width: f32,
+    break_anywhere: bool,
+) -> (std::sync::Arc<egui::Galley>, Vec<LinkHit>) {
+    let style = ui.style().clone();
+    let mut job = egui::text::LayoutJob::default();
+    job.wrap.max_width = max_width.max(20.0);
+    job.wrap.break_anywhere = break_anywhere;
+    let mut hits: Vec<LinkHit> = Vec::new();
+    let mut char_pos = 0usize;
+    for seg in segs {
+        if seg.text.is_empty() {
+            continue;
+        }
+        let count = seg.text.chars().count();
+        let start = char_pos;
+        char_pos += count;
+        let mut rt = RichText::new(seg.text.clone());
+        if force_bold || seg.style.bold {
+            rt = rt.strong();
+        }
+        if seg.style.italic {
+            rt = rt.italics();
+        }
+        if seg.style.strike {
+            rt = rt.strikethrough();
+        }
+        if seg.style.code {
+            rt = rt.code();
+        }
+        if let Some(level) = heading {
+            let size = match level {
+                1 => 22.0,
+                2 => 19.0,
+                3 => 16.0,
+                4 => 15.0,
+                _ => 14.0,
+            };
+            rt = rt.size(size).strong();
+        }
+        if let Some(url) = &seg.url {
+            rt = rt.color(ui.visuals().hyperlink_color);
+            hits.push(LinkHit {
+                start,
+                end: char_pos,
+                url: url.clone(),
+            });
+        }
+        rt.append_to(
+            &mut job,
+            &style,
+            egui::FontSelection::Default,
+            egui::Align::Center,
+        );
+    }
+    let galley = ui.ctx().fonts_mut(|f| f.layout_job(job));
+    (galley, hits)
+}
+
+fn hit_link(galley: &egui::Galley, hits: &[LinkHit], rel: egui::Vec2) -> Option<String> {
+    if hits.is_empty() {
+        return None;
+    }
+    let idx = galley.cursor_from_pos(rel).index.0;
+    hits.iter()
+        .find(|h| idx >= h.start && idx < h.end)
+        .map(|h| h.url.clone())
+}
+
+fn render_inline(
+    ui: &mut Ui,
+    segs: &[MdSeg],
+    heading: Option<usize>,
+    force_bold: bool,
+) {
+    let max_width = ui.available_width().max(20.0);
+    let (galley, hits) = layout_inline(ui, segs, heading, force_bold, max_width, false);
+    let response = ui.add(
+        egui::Label::new(egui::WidgetText::Galley(galley.clone())).sense(egui::Sense::click()),
+    );
+    let pointer = ui.input(|i| i.pointer.hover_pos());
+    if let Some(p) = pointer {
+        if let Some(rel) = response.rect.contains(p).then(|| p - response.rect.min) {
+            if let Some(url) = hit_link(&galley, &hits, rel) {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                if response.clicked() {
+                    ui.ctx().open_url(egui::OpenUrl::same_tab(url));
+                }
+            }
+        }
+    }
+}
+
+fn render_code_block(ui: &mut Ui, code_lines: &[&str]) {
+    let code_text = code_lines.join("\n");
+    let outer_w = ui.available_width().max(96.0);
+    let margin = 6.0f32;
+    let inner_w = (outer_w - 2.0 * margin).max(48.0);
+    egui::Frame::new()
+        .fill(ui.visuals().extreme_bg_color)
+        .inner_margin(margin)
+        .show(ui, |ui| {
+            // Constrain the frame content to the pane width so long lines
+            // wrap instead of widening the block and pushing the copy badge
+            // off-screen. The badge is laid out in a reserved row that
+            // tracks every resize.
+            ui.set_min_width(inner_w);
+            ui.set_max_width(inner_w);
+            let now = ui.input(|i| i.time);
+            let fb_id = egui::Id::unique(("md_copy_feedback", code_text.as_str()));
+            let copied_until: f64 = ui
+                .ctx()
+                .data_mut(|d| d.get_temp::<f64>(fb_id))
+                .unwrap_or(0.0);
+            ui.allocate_ui_with_layout(
+                egui::vec2(inner_w, 20.0),
+                egui::Layout::right_to_left(egui::Align::Center),
+                |ui| {
+                    let dark_bg = ui.visuals().dark_mode;
+                    let rgba = crate::icon::make_mono_menu_icon("copy", 16, dark_bg);
+                    let img = egui::ColorImage::from_rgba_unmultiplied([16, 16], &rgba);
+                    let tex = ui.ctx().load_texture(
+                        format!("glyph_copy_{dark_bg}"),
+                        img,
+                        egui::TextureOptions::LINEAR,
+                    );
+                    let btn = ui.add(
+                        egui::Button::image(
+                            egui::Image::from_texture(&tex).max_size(egui::vec2(14.0, 14.0)),
+                        )
+                        .frame(false)
+                        .small()
+                        .min_size(egui::vec2(22.0, 20.0)),
+                    );
+                    let btn = btn.on_hover_text(i18n::tr("Copy"));
+                    if btn.clicked() {
+                        ui.ctx().copy_text(code_text.clone());
+                        ui.ctx().data_mut(|d| d.insert_temp(fb_id, now + 1.5));
+                    }
+                    if copied_until > now {
+                        ui.label(
+                            egui::RichText::new(i18n::tr("Copied"))
+                                .small()
+                                .color(ui.visuals().selection.stroke.color),
+                        );
+                        ui.ctx().request_repaint_after(std::time::Duration::from_millis(250));
+                    }
+                },
+            );
+            if code_lines.is_empty() {
+                ui.add_space(6.0);
+            }
+            let style = ui.style().clone();
+            let mut base_font = egui::TextStyle::Monospace.resolve(&style);
+            base_font.size = 13.0;
+            let color = ui.visuals().strong_text_color();
+            let line_h = ui.ctx().fonts_mut(|f| f.row_height(&base_font));
+            for line in code_lines {
+                if line.trim_end().is_empty() {
+                    ui.add_space(line_h);
+                    continue;
+                }
+                let mut job = egui::text::LayoutJob::default();
+                job.wrap.max_width = inner_w;
+                job.wrap.break_anywhere = true;
+                let mut format = egui::text::TextFormat::default();
+                format.font_id = base_font.clone();
+                format.color = color;
+                job.append(line, 0.0, format);
+                let galley = ui.ctx().fonts_mut(|f| f.layout_job(job));
+                ui.add(egui::Label::new(egui::WidgetText::Galley(galley)));
+            }
+        });
+}
+
 fn render_markdown_lines(ui: &mut Ui, lines: &[&str]) {
     let mut i = 0usize;
     let mut table_no = 0usize;
@@ -1977,62 +2698,7 @@ fn render_markdown_lines(ui: &mut Ui, lines: &[&str]) {
                 code_lines.push(lines[i]);
                 i += 1;
             }
-            let code_text = code_lines.join("\n");
-            egui::Frame::new()
-                .fill(ui.visuals().extreme_bg_color)
-                .inner_margin(6.0)
-                .show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    // Small copy badge in the upper-right corner (user request):
-                    // click copies the fenced block to the clipboard, briefly
-                    // showing "Copied".
-                    let now = ui.input(|i| i.time);
-                    let fb_id = egui::Id::unique(("md_copy_feedback", code_text.as_str()));
-                    let copied_until: f64 = ui
-                        .ctx()
-                        .data_mut(|d| d.get_temp::<f64>(fb_id))
-                        .unwrap_or(0.0);
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
-                        let dark_bg = ui.visuals().dark_mode;
-                        let rgba = crate::icon::make_mono_menu_icon("copy", 16, dark_bg);
-                        let img = egui::ColorImage::from_rgba_unmultiplied([16, 16], &rgba);
-                        let tex = ui.ctx().load_texture(
-                            format!("glyph_copy_{dark_bg}"),
-                            img,
-                            egui::TextureOptions::LINEAR,
-                        );
-                        let btn = ui.add(
-                            egui::Button::image(
-                                egui::Image::from_texture(&tex).max_size(egui::vec2(14.0, 14.0)),
-                            )
-                            .frame(false)
-                            .small(),
-                        );
-                        let btn = btn.on_hover_text(i18n::tr("Copy"));
-                        if btn.clicked() {
-                            ui.ctx().copy_text(code_text.clone());
-                            ui.ctx().data_mut(|d| d.insert_temp(fb_id, now + 1.5));
-                        }
-                        if copied_until > now {
-                            ui.label(
-                                egui::RichText::new(i18n::tr("Copied"))
-                                    .small()
-                                    .color(ui.visuals().selection.stroke.color),
-                            );
-                        }
-                        ui.ctx().request_repaint_after(std::time::Duration::from_millis(250));
-                    });
-                    if code_lines.is_empty() {
-                        ui.add_space(6.0);
-                    }
-                    for line in &code_lines {
-                        if line.is_empty() {
-                            ui.add_space(6.0);
-                        } else {
-                            ui.add(egui::Label::new(RichText::new(*line).monospace()));
-                        }
-                    }
-                });
+            render_code_block(ui, &code_lines);
             ui.add_space(6.0);
             continue;
         }
@@ -2040,7 +2706,7 @@ fn render_markdown_lines(ui: &mut Ui, lines: &[&str]) {
         // 2. ATX heading.
         if let Some((level, content)) = atx_heading(raw) {
             let segs = parse_inline(content);
-            ui.horizontal_wrapped(|ui| render_segments(ui, &segs, Some(level), true));
+            render_inline(ui, &segs, Some(level), true);
             ui.add_space(5.0);
             i += 1;
             continue;
@@ -2076,7 +2742,8 @@ fn render_markdown_lines(ui: &mut Ui, lines: &[&str]) {
             continue;
         }
 
-        // 5. GFM table: header + delimiter row + body rows.
+        // 5. GFM table: header + delimiter row + body rows, rendered as a
+        // bordered auto-width grid whose cells wrap inline segments.
         if raw.contains('|') && i + 1 < lines.len() && is_table_delimiter(lines[i + 1]) {
             let mut rows: Vec<Vec<String>> = vec![split_table_row(raw)];
             i += 2;
@@ -2089,21 +2756,53 @@ fn render_markdown_lines(ui: &mut Ui, lines: &[&str]) {
                 i += 1;
             }
             let cols = rows.iter().map(|r| r.len()).max().unwrap_or(0).max(1);
-            // Borderless table (user request: no vertical column stripes and
-            // no boxed frame; Qt's document-mode QTextBrowser look).
-            egui::Grid::new(format!("hf_md_table_{table_no}"))
-                .num_columns(cols)
-                .spacing([14.0, 3.0])
-                .show(ui, |ui| {
-                    for (ri, row) in rows.iter().enumerate() {
-                        for c in 0..cols {
+            let ui_rows: Vec<UiRow> = rows
+                .iter()
+                .enumerate()
+                .map(|(ri, row)| {
+                    let cells: Vec<UiCell> = (0..cols)
+                        .map(|c| {
                             let cell = row.get(c).map(|s| s.as_str()).unwrap_or("");
                             let segs = parse_inline(cell);
-                            ui.horizontal(|ui| render_segments(ui, &segs, None, ri == 0));
-                        }
-                        ui.end_row();
-                    }
-                });
+                            let spans: Vec<UiSpan> = segs
+                                .iter()
+                                .map(|seg| {
+                                    let mut sp = UiSpan::new(seg.text.clone());
+                                    if seg.style.bold || ri == 0 {
+                                        sp = sp.bold();
+                                    }
+                                    if seg.style.italic {
+                                        sp = sp.italic();
+                                    }
+                                    if seg.style.strike {
+                                        sp = sp.strike();
+                                    }
+                                    if seg.style.code {
+                                        sp = sp.code();
+                                    }
+                                    sp.url(seg.url.clone())
+                                })
+                                .collect();
+                            UiCell::new("").spans(spans)
+                        })
+                        .collect();
+                    UiRow::new(cells)
+                })
+                .collect();
+            let out = widgets::auto_table(
+                ui,
+                AutoTableConfig::new(
+                    &format!("hf_md_table_{table_no}"),
+                    &ui_rows,
+                    ui.available_width().max(120.0),
+                )
+                .header_rows(1)
+                .min_col(42.0)
+                .stretch_last(true),
+            );
+            if let Some(url) = out.clicked_link {
+                ui.ctx().open_url(egui::OpenUrl::same_tab(url));
+            }
             ui.add_space(5.0);
             table_no += 1;
             continue;
@@ -2124,7 +2823,7 @@ fn render_markdown_lines(ui: &mut Ui, lines: &[&str]) {
         if i + 1 < lines.len() && !is_thematic_break(raw) {
             if let Some(level) = setext_underline(lines[i + 1]) {
                 let segs = parse_inline(raw.trim());
-                ui.horizontal_wrapped(|ui| render_segments(ui, &segs, Some(level), true));
+                render_inline(ui, &segs, Some(level), true);
                 ui.add_space(5.0);
                 i += 2;
                 continue;
@@ -2159,7 +2858,7 @@ fn render_markdown_lines(ui: &mut Ui, lines: &[&str]) {
         }
         if !para.is_empty() {
             let segs = parse_inline(&para);
-            ui.horizontal_wrapped(|ui| render_segments(ui, &segs, None, false));
+            render_inline(ui, &segs, None, false);
             ui.add_space(4.0);
         }
     }
@@ -2805,7 +3504,7 @@ fn render_list_item(ui: &mut Ui, item: &MdListItem) {
         MdListKind::Task(false) => ("☐".to_string(), Some(false)),
         MdListKind::Task(true) => ("☒".to_string(), Some(true)),
     };
-    ui.horizontal(|ui| {
+    ui.horizontal_top(|ui| {
         if indent > 0.0 {
             ui.add_space(indent);
         }
@@ -2818,55 +3517,9 @@ fn render_list_item(ui: &mut Ui, item: &MdListItem) {
         ui.add_space(4.0);
         ui.vertical(|ui| {
             let segs = parse_inline(&item.content);
-            ui.horizontal_wrapped(|ui| render_segments(ui, &segs, None, false));
+            render_inline(ui, &segs, None, false);
         });
     });
-}
-
-fn render_segments(
-    ui: &mut Ui,
-    segs: &[MdSeg],
-    heading: Option<usize>,
-    force_bold: bool,
-) {
-    // Adjacent inline segments must be laid out without the widget gap:
-    // `**License**: mit` renders as "License: mit", not "License : mit".
-    let saved_gap = ui.spacing().item_spacing.x;
-    ui.spacing_mut().item_spacing.x = 0.0;
-    for seg in segs {
-        if seg.text.is_empty() {
-            continue;
-        }
-        let mut rt = RichText::new(seg.text.clone());
-        if force_bold || seg.style.bold {
-            rt = rt.strong();
-        }
-        if seg.style.italic {
-            rt = rt.italics();
-        }
-        if seg.style.strike {
-            rt = rt.strikethrough();
-        }
-        if seg.style.code {
-            rt = rt.code();
-        }
-        if let Some(level) = heading {
-            let size = match level {
-                1 => 22.0,
-                2 => 19.0,
-                3 => 16.0,
-                4 => 15.0,
-                _ => 14.0,
-            };
-            rt = rt.size(size).strong();
-        }
-        if let Some(url) = &seg.url {
-            ui.add(egui::Hyperlink::from_label_and_url(rt, url));
-        } else {
-            ui.label(rt);
-        }
-    }
-    ui.spacing_mut().item_spacing.x = saved_gap;
 }
 
 #[cfg(test)]
@@ -3024,6 +3677,217 @@ mod tests {
         assert_eq!(
             split_table_row("| a | b \\| c |"),
             vec!["a".to_string(), "b | c".to_string()]
+        );
+    }
+
+    #[test]
+    fn loaded_model_mapping_and_row_colors() {
+        let states: HashMap<String, String> = [
+            ("qwen-alias", "Loaded"),
+            ("llama", "loading-model"),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect();
+        let ids: HashMap<String, String> = [
+            ("qwen-01.basalt", "qwen-alias"),
+            ("llama.basalt", "llama"),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect();
+        assert_eq!(
+            lookup_server_state(&states, &ids, "qwen-01.basalt", 3),
+            "Loaded"
+        );
+        assert_eq!(
+            lookup_server_state(&states, &ids, "llama.basalt", 2),
+            "loading-model"
+        );
+        assert_eq!(lookup_server_state(&states, &ids, "unmapped", 2), "");
+
+        // Sole-state fallback applies only with one local file and one state.
+        let sole: HashMap<String, String> =
+            [("engine-id".to_string(), "Ready".to_string())]
+                .into_iter()
+                .collect();
+        let empty_ids = HashMap::new();
+        assert_eq!(lookup_server_state(&sole, &empty_ids, "x.basalt", 1), "Ready");
+        assert_eq!(lookup_server_state(&sole, &empty_ids, "x.basalt", 2), "");
+
+        assert!(row_loaded_flag(true, "Loaded"));
+        assert!(row_loaded_flag(true, " running "));
+        assert!(row_loaded_flag(true, "ready"));
+        assert!(!row_loaded_flag(true, "loading"));
+        assert!(!row_loaded_flag(true, "unloaded"));
+        assert!(!row_loaded_flag(false, "running"));
+
+        // Multi-part pack config name = part 1 file; plain local file = name.
+        let pack = ViewRow {
+            name: "Qwen (2 parts)".to_string(),
+            base: "Qwen".to_string(),
+            repo: String::new(),
+            local: true,
+            url: String::new(),
+            oid: String::new(),
+            parts: vec![
+                PartInfo { name: "Qwen-01.basalt".to_string(), oid: String::new() },
+                PartInfo { name: "Qwen-02.basalt".to_string(), oid: String::new() },
+            ],
+            local_size: Some(2),
+            remote_size: Some(2),
+            mtime: String::new(),
+            status: Some("Up to date".to_string()),
+            path: PathBuf::new(),
+            official: true,
+        };
+        assert_eq!(pack.config_name(), "Qwen-01.basalt");
+        let single = ViewRow {
+            parts: Vec::new(),
+            name: "llama.basalt".to_string(),
+            ..pack
+        };
+        assert_eq!(single.config_name(), "llama.basalt");
+        let remote = ViewRow {
+            local: false,
+            parts: Vec::new(),
+            ..single
+        };
+        assert_eq!(remote.config_name(), "llama.basalt");
+        assert!(!row_loaded_flag(remote.local, "running"));
+
+        // Exact original palette pairs.
+        assert_eq!(theme_row_color("loaded", true), Some(Color32::from_rgb(0x4A, 0xDE, 0x80)));
+        assert_eq!(theme_row_color("loaded", false), Some(Color32::from_rgb(0x15, 0x80, 0x3D)));
+        assert_eq!(
+            theme_row_color("up_to_date", false),
+            Some(Color32::from_rgb(0x15, 0x80, 0x3D))
+        );
+        assert_eq!(
+            theme_row_color("update_available", true),
+            Some(Color32::from_rgb(0xF5, 0x9E, 0x0B))
+        );
+        assert_eq!(
+            theme_row_color("update_available", false),
+            Some(Color32::from_rgb(0xB4, 0x53, 0x09))
+        );
+        assert_eq!(theme_row_color("unknown", true), None);
+    }
+
+    fn meta_fixture() -> Vec<MetaGroup> {
+        let kv = serde_json::json!({
+            "zz.tool": "bar",
+            "general.alignment": "64",
+            "tokenizer.ggml.model": "llama",
+            "extra.x": true,
+            "qwen.block_size": 32,
+            "qwen.block_count": 32,
+            "qwen.expert.foo": "eh",
+            "qwen.attention.head_count": 8,
+            "alone": "x",
+            "mm.x": 1,
+        });
+        build_meta_groups(kv.as_object().unwrap(), "qwen")
+    }
+
+    #[test]
+    fn meta_tree_groups_and_sorting_match_qtreewidget() {
+        let groups = meta_fixture();
+        let names: Vec<&str> = groups.iter().map(|g| g.name.as_str()).collect();
+        // General → arch → tokenizer → rest; "—" is a rest bucket group and
+        // sorts after ASCII names (U+2014 > 'z').
+        assert_eq!(
+            names,
+            vec![
+                "general",
+                "qwen",
+                "qwen.attention",
+                "qwen.expert",
+                "tokenizer.ggml",
+                "extra",
+                "mm",
+                "zz",
+                "—"
+            ]
+        );
+        let qwen = groups.iter().find(|g| g.name == "qwen").unwrap();
+        let tails: Vec<&str> = qwen.items.iter().map(|r| r.tail.as_str()).collect();
+        assert_eq!(tails, vec!["block_count", "block_size"]);
+        assert_eq!(qwen.items[0].shown, "32");
+        assert_eq!(qwen.items[0].full, "qwen.block_count");
+        let alone = groups.iter().find(|g| g.name == "—").unwrap();
+        assert_eq!(alone.items[0].tail, "alone");
+        assert_eq!(alone.items[0].full, "alone");
+    }
+
+    #[test]
+    fn meta_filter_matches_expands_all_and_collapses_on_clear() {
+        let groups = meta_fixture();
+        let row = |full: &str| -> &MetaRow {
+            groups
+                .iter()
+                .flat_map(|g| g.items.iter())
+                .find(|r| r.full == full)
+                .unwrap()
+        };
+        assert!(meta_row_matches(row("general.alignment"), "64"));
+        assert!(meta_row_matches(row("zz.tool"), "bar"));
+        assert!(meta_row_matches(row("extra.x"), "true"));
+        assert!(meta_row_matches(row("qwen.attention.head_count"), "attention"));
+        assert!(meta_row_matches(row("qwen.attention.head_count"), "qwen.att"));
+        assert!(meta_row_matches(row("general.alignment"), ""));
+        assert!(!meta_row_matches(row("general.alignment"), "zzz"));
+
+        // Original `_apply_meta_filter_rows`: a non-empty filter hides groups
+        // without hits and expands all remaining ones; clearing collapses all.
+        let needle = "attention";
+        assert!(meta_group_visible(
+            groups.iter().find(|g| g.name == "qwen.attention").unwrap(),
+            needle
+        ));
+        assert!(!meta_group_visible(
+            groups.iter().find(|g| g.name == "qwen").unwrap(),
+            needle
+        ));
+        assert!(meta_group_visible(
+            groups.iter().find(|g| g.name == "general").unwrap(),
+            ""
+        ));
+        let expanded = meta_filter_expansion(&groups, needle);
+        assert_eq!(expanded.len(), groups.len());
+        assert!(expanded.contains("qwen.attention"));
+        // Even groups absent from the filter expansion set (every group is
+        // expanded) are hidden individually by `meta_group_visible`.
+        assert!(meta_filter_expansion(&groups, "").is_empty());
+        // Filtering by value text works as well.
+        assert!(meta_group_visible(
+            groups.iter().find(|g| g.name == "zz").unwrap(),
+            "bar"
+        ));
+    }
+
+    #[test]
+    fn meta_value_text_truncates_strings_and_summarizes_arrays() {
+        let long: String = (0..80).map(|i| (b'a' + (i % 26) as u8) as char).collect();
+        let (shown, tip) = meta_value_text(&serde_json::Value::String(long.clone()));
+        assert_eq!(tip, long);
+        let expected = format!("{}…{}", &long[..28], &long[long.len() - 16..]);
+        assert_eq!(shown, expected);
+        assert_eq!(shown.chars().count(), 28 + 1 + 16);
+
+        let short = serde_json::Value::String("x".repeat(64));
+        assert_eq!(meta_value_text(&short), ("x".repeat(64), "x".repeat(64)));
+        assert_eq!(
+            meta_value_text(&serde_json::json!([1, "a", true])),
+            ("[3]".to_string(), "1, a, True".to_string())
+        );
+        assert_eq!(
+            meta_value_text(&serde_json::json!(true)),
+            ("True".to_string(), "True".to_string())
+        );
+        assert_eq!(
+            meta_value_text(&serde_json::Value::Null),
+            ("None".to_string(), "None".to_string())
         );
     }
 }

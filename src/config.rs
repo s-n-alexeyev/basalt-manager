@@ -52,9 +52,10 @@ pub struct Config {
     pub icon_animation: bool,
 
     // --- window geometry ---
-    /// Per-window geometry: `[width, height]` or `[width, height, x, y]`
-    /// (position is only stored where the platform exposes it — X11, not
-    /// Wayland). Mirrors the original's variable-length `window_sizes` entries.
+    /// Per-window geometry. This Wayland-only port writes `[width, height]`
+    /// (Wayland exposes no client-readable toplevel position); legacy PyQt
+    /// X11 entries `[width, height, x, y]` are still preserved byte-for-byte
+    /// on round-trip but ignored beyond size on open.
     pub window_sizes: HashMap<String, Vec<u32>>,
     pub split_sizes: HashMap<String, Vec<u32>>,
 
@@ -295,7 +296,8 @@ mod tests {
     #[test]
     fn window_sizes_roundtrip() {
         let mut cfg = Config::default();
-        // Size-only entry (Wayland) and size+position entry (X11).
+        // Size-only entry written by this port and a legacy PyQt X11
+        // size+position entry preserved on round-trip.
         cfg.window_sizes.insert("Models Manager".to_string(), vec![940, 580]);
         cfg.window_sizes.insert("Settings".to_string(), vec![560, 620, 100, 50]);
         let text = serde_json::to_string_pretty(&cfg).unwrap();

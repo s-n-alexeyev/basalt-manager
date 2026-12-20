@@ -3,6 +3,7 @@
 //! config. Mirrors `_find_basalt_config_path`, `resolve_monitor_url`,
 //! `resolve_api_key` and `_basalt_config_model_ids`.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use serde_json::Value;
@@ -370,6 +371,66 @@ pub fn basalt_config_model_aliases(cfg: &Config, sudo: &Sudo) -> Vec<String> {
     out
 }
 
+/// Server model states that mean the model is loaded into engine memory
+/// (original `ENGINE_LOADED_STATES`).
+pub const ENGINE_LOADED_STATES: [&str; 3] = ["loaded", "ready", "running"];
+
+/// Normalize a server-reported model state (original `_norm_server_state`):
+/// strip, lowercase, hyphens to underscores. `None`/empty → `""`.
+pub fn normalize_server_state(value: &str) -> String {
+    value.trim().to_lowercase().replace('-', "_")
+}
+
+/// Whether a server state means the model is loaded/ready/running.
+pub fn is_loaded_server_state(value: &str) -> bool {
+    let norm = normalize_server_state(value);
+    ENGINE_LOADED_STATES.contains(&norm.as_str())
+}
+
+/// Python truthy string coercion used by `_on_loaded_models`: empty/null/false/0
+/// become `""`, booleans become `"True"`, numbers their decimal text.
+fn server_state_text(value: Option<&Value>) -> String {
+    match value {
+        None | Some(Value::Null) => String::new(),
+        Some(Value::Bool(false)) => String::new(),
+        Some(Value::Bool(true)) => "True".to_string(),
+        Some(Value::Number(n)) => {
+            if n.as_f64() == Some(0.0) {
+                String::new()
+            } else {
+                n.to_string()
+            }
+        }
+        Some(Value::String(s)) => s.clone(),
+        _ => String::new(),
+    }
+}
+
+/// Parse `/v1/models` into `model_id -> raw status string` (original
+/// `_on_loaded_models`): prefer the `data` list, fall back to `models`; each
+/// row's `status` may be an object with `value` or a scalar. Empty ids skipped.
+pub fn parse_server_model_states(payload: &Value) -> HashMap<String, String> {
+    let mut states = HashMap::new();
+    let rows = payload
+        .get("data")
+        .and_then(|v| v.as_array())
+        .or_else(|| payload.get("models").and_then(|v| v.as_array()));
+    for row in rows.into_iter().flatten() {
+        let Some(obj) = row.as_object() else { continue };
+        let model_id = server_state_text(obj.get("id"));
+        if model_id.is_empty() {
+            continue;
+        }
+        let value = match obj.get("status") {
+            Some(Value::Object(o)) => server_state_text(o.get("value")),
+            Some(v) => server_state_text(Some(v)),
+            None => String::new(),
+        };
+        states.insert(model_id, value);
+    }
+    states
+}
+
 /// Pick the model to load at startup (mirrors `_pick_autostart_model_id`):
 /// `want == "none"` → nothing; `want` is a configured alias → that alias;
 /// otherwise (empty = "first in config", or a stale value) → the first alias,
@@ -388,6 +449,43 @@ pub fn pick_autostart_model_id(want: &str, aliases: &[String]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn server_model_state_parse_and_normalize() {
+        use serde_json::json;
+        let payload = json!({
+            "data": [
+                {"id": "qwen", "status": {"value": "Loaded"}},
+                {"id": "llama", "status": "ready"},
+                {"id": "gemma", "status": "loading-model"},
+                {"id": "", "status": "running"},
+                {"id": "bad", "status": false},
+                {"id": "num", "status": 2},
+                17
+            ]
+        });
+        let states = parse_server_model_states(&payload);
+        assert_eq!(states.len(), 5);
+        assert_eq!(states.get("qwen").map(String::as_str), Some("Loaded"));
+        assert_eq!(states.get("llama").map(String::as_str), Some("ready"));
+        assert_eq!(states.get("gemma").map(String::as_str), Some("loading-model"));
+        assert_eq!(states.get("bad").map(String::as_str), Some(""));
+        assert_eq!(states.get("num").map(String::as_str), Some("2"));
+        assert!(is_loaded_server_state(" Loaded "));
+        assert!(is_loaded_server_state("READY"));
+        assert!(is_loaded_server_state("running"));
+        assert!(!is_loaded_server_state("loading"));
+        assert_eq!(normalize_server_state(" Loading-Now "), "loading_now");
+
+        // `models` fallback when `data` is not a list.
+        let fallback = json!({
+            "data": {},
+            "models": [{"id": "a", "status": "running"}]
+        });
+        let st = parse_server_model_states(&fallback);
+        assert_eq!(st.get("a").map(String::as_str), Some("running"));
+        assert!(parse_server_model_states(&json!("nope")).is_empty());
+    }
 
     #[test]
     fn pick_autostart_model_id_logic() {

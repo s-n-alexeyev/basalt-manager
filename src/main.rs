@@ -10,7 +10,27 @@
 
 use basalt_manager::{config, i18n, lock, paths, sudo, ui, util};
 
+/// Force winit's Wayland backend on Linux (the application does not use X11).
+/// `with_wayland` sets the forced backend; `None` would otherwise fall back to
+/// X11 whenever `WAYLAND_DISPLAY` is absent.
+fn force_wayland(options: &mut eframe::NativeOptions) {
+    #[cfg(target_os = "linux")]
+    {
+        options.event_loop_builder = Some(Box::new(|builder| {
+            use winit::platform::wayland::EventLoopBuilderExtWayland as _;
+            builder.with_wayland();
+        }));
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = options;
+    }
+}
+
 fn main() {
+    // Install the SIGUSR1 focus handler first (before any spawn race; the
+    // parent sets SIGUSR1 ignored pre-exec so early signals cannot terminate).
+    basalt_manager::platform::process::install_focus_signal_handler();
     let args: Vec<String> = std::env::args().collect();
     // Standalone monitor window (parity with the original's QWebEngineView
     // dialog): runs as its own process with its own event loop; the parent
@@ -190,25 +210,26 @@ fn main() {
     } else {
         ui::host::HostMode::Window
     };
-    // On Wayland the client cannot hide or minimize a mapped toplevel (winit:
-    // `set_visible` is a no-op, `is_visible` is unknown), so in tray mode the
-    // root window is made an invisible 1-px undecorated window instead of the
-    // hidden full-size one used on X11.
-    let wayland = std::env::var_os("WAYLAND_DISPLAY").is_some();
+    // Linux tray mode runs `run_tray_daemon` (no mapped toplevel at all) and
+    // never reaches this code. If a tray root window is still needed (Windows
+    // single-process host), render it as a hidden 1-px undecorated window —
+    // Wayland cannot hide a mapped toplevel client-side.
     let mut root_builder = egui::ViewportBuilder::default()
         .with_title(paths::APP_NAME)
+        .with_clamp_size_to_monitor_size(false)
         .with_visible(mode == ui::host::HostMode::Window);
-    if mode == ui::host::HostMode::Tray && wayland {
+    if mode == ui::host::HostMode::Tray {
         root_builder = root_builder
             .with_inner_size([1.0, 1.0])
             .with_decorations(false);
     } else if mode == ui::host::HostMode::Window {
         root_builder = root_builder.with_inner_size([420.0, 540.0]);
     }
-    let options = eframe::NativeOptions {
+    let mut options = eframe::NativeOptions {
         viewport: root_builder,
         ..Default::default()
     };
+    force_wayland(&mut options);
     let _ = eframe::run_native(
         paths::APP_NAME,
         options,
@@ -253,23 +274,24 @@ fn run_dialog_child(kind: ui::DialogKind) -> ! {
     let mut viewport = egui::ViewportBuilder::default()
         .with_title(title.clone())
         .with_resizable(resizable)
+        // eframe clamps initial sizes to `largest_monitor_point_size`, which
+        // uses winit's integer-rounded monitor scale factor on Wayland
+        // fractional scaling (1440 px / 2 = 720 pt for a 1152-pt monitor):
+        // a taller content-fit Settings window would silently lose its
+        // bottom rows. The requested size already fits the real monitor.
+        .with_clamp_size_to_monitor_size(false)
         .with_inner_size(size);
     if let Some(min) = kind.min_size() {
         viewport = viewport.with_min_inner_size(min);
     }
-    // Restore the remembered window position (X11 reports it; Wayland does
-    // not, so saved geometry there is size-only).
-    if resizable {
-        if let Some(g) = shared.with_config(|c| c.window_sizes.get(kind.geo_key()).cloned()) {
-            if g.len() >= 4 {
-                viewport = viewport.with_position([g[2] as f32, g[3] as f32]);
-            }
-        }
-    }
-    let options = eframe::NativeOptions {
+    // Wayland cannot restore toplevel positions (and does not report them), so
+    // remembered geometry is size-only. Legacy PyQt [w, h, x, y] entries are
+    // ignored beyond their first two elements.
+    let mut options = eframe::NativeOptions {
         viewport,
         ..Default::default()
     };
+    force_wayland(&mut options);
     let app = ui::host::HostApp::new_dialog(shared.clone(), kind.clone());
     let geo_slot = app.geo_slot();
     let shared_persist = shared.clone();
@@ -287,7 +309,8 @@ fn run_dialog_child(kind: ui::DialogKind) -> ! {
         if let Ok(g) = geo_slot.lock() {
             if g.len() >= 2 && g[0] >= ui::MIN_GEO_W && g[1] >= ui::MIN_GEO_H {
                 let mut cfg = shared_persist.cfg.lock().unwrap();
-                cfg.window_sizes.insert(kind.geo_key().to_string(), g.clone());
+                // Wayland-only persistence: size only, never X11 position.
+                cfg.window_sizes.insert(kind.geo_key().to_string(), vec![g[0], g[1]]);
                 drop(cfg);
                 shared_persist.save_config();
             }
@@ -428,6 +451,11 @@ async fn load_model_at_startup(title: &str, monitor_url: &str, api_key: &str, mo
 fn run_monitor_window(url: &str) -> ! {
     use gtk::prelude::*;
     use webkit2gtk::WebViewExt as _;
+    // Linux/Wayland only: never let GTK fall back to X11/XWayland.
+    #[cfg(target_os = "linux")]
+    unsafe {
+        std::env::set_var("GDK_BACKEND", "wayland");
+    }
     let cfg = config::Config::load();
     let service = if cfg.service.trim().is_empty() {
         paths::DEFAULT_SERVICE
@@ -456,6 +484,16 @@ fn run_monitor_window(url: &str) -> ! {
     window.show_all();
     window.present();
     webview.load_uri(url);
+    // Single-instance reuse: the parent sends SIGUSR1 when Monitoring is
+    // invoked again; present/raise the existing window (Wayland-native GTK).
+    let focus_window = window.clone();
+    let _ = gtk::glib::timeout_add_local(std::time::Duration::from_millis(200), move || {
+        if basalt_manager::platform::process::take_focus_request() {
+            focus_window.set_urgency_hint(true);
+            focus_window.present();
+        }
+        gtk::glib::ControlFlow::Continue
+    });
     // Capture the size while the window is still alive (after destroy the
     // widget reports a degenerate size).
     let size_cell = std::rc::Rc::new(std::cell::RefCell::new((w, h)));
@@ -512,10 +550,13 @@ fn diagnose_engine() {
 /// Diagnostic: open a minimal egui window to verify winit/wayland window
 /// creation works in this environment.
 fn test_window() {
-    let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default().with_inner_size([400.0, 300.0]),
+    let mut options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_clamp_size_to_monitor_size(false)
+            .with_inner_size([400.0, 300.0]),
         ..Default::default()
     };
+    force_wayland(&mut options);
     let _ = eframe::run_native(
         "basalt-manager test window",
         options,

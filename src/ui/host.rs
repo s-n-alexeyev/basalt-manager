@@ -30,8 +30,9 @@ use std::time::{Duration, Instant};
 
 use egui::{Ui, ViewportBuilder, ViewportId};
 use tray_icon::menu::{Icon as MenuIcon, IconMenuItemBuilder, Menu, MenuEvent, MenuId, PredefinedMenuItem};
-use tray_icon::{Icon, TrayIcon, TrayIconBuilder, TrayIconEvent};
+use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 
+use crate::config::Config;
 use crate::icon;
 use crate::i18n;
 use crate::paths;
@@ -57,6 +58,31 @@ pub enum HostMode {
 pub enum PendingAction {
     Start,
     Stop,
+}
+
+/// Tray-click action identifiers, matching the original `TRAY_ACTIONS`.
+pub const TRAY_ACTIONS: [&str; 5] = ["monitor", "log", "toggle", "models", "settings"];
+
+/// `_tray_click_action`: trimmed lowercase config value when it names a valid
+/// action, otherwise the binding's default (`click_left` → `monitor`,
+/// `click_middle` → `log`).
+pub(crate) fn tray_click_action(raw: &str, default: &'static str) -> &'static str {
+    let action = raw.trim().to_lowercase();
+    match TRAY_ACTIONS.iter().find(|a| **a == action).copied() {
+        Some(a) => a,
+        None => default,
+    }
+}
+
+/// Resolve a tray click event to the configured action. Only button-up Left
+/// (`Trigger`) and Middle (`MiddleClick`) trigger actions; right-click and
+/// double-click only refresh the status (original `on_tray_activated`).
+pub(crate) fn tray_action_for_button(button: MouseButton, cfg: &Config) -> Option<&'static str> {
+    match button {
+        MouseButton::Left => Some(tray_click_action(&cfg.click_left, "monitor")),
+        MouseButton::Middle => Some(tray_click_action(&cfg.click_middle, "log")),
+        _ => None,
+    }
 }
 
 /// Type-erased open dialog.
@@ -131,9 +157,12 @@ struct DialogEntry {
     initial_size: [f32; 2],
     /// `window_sizes` config key (also the viewport title).
     geo_key: String,
-    /// Last tracked geometry ([w, h] or [w, h, x, y]); persisted on close.
+    /// Last tracked geometry ([w, h]); persisted on close (Wayland cannot read
+    /// toplevel position, so sizes are the only persisted component).
     current_geo: Arc<Mutex<Vec<u32>>>,
     state: Arc<Mutex<DialogState>>,
+    /// A duplicate invocation asked to focus/reuse this already-open dialog.
+    focus_requested: Arc<AtomicBool>,
     /// Set from the viewport's own ui pass when its window was closed via the
     /// window X: eframe pushes `ViewportEvent::Close` into the child's event
     /// list, but the child's pass clears it right after — and the root tick
@@ -145,22 +174,32 @@ struct DialogEntry {
     size_applied: Arc<AtomicBool>,
 }
 
-/// Create the dialog state and push a registry entry (no-op if the viewport
-/// id is already open). Shared by the host opener and the host itself.
+/// Create the dialog state and push a registry entry. If a singleton dialog
+/// of the same kind is already open, its focus flag is raised instead (single
+/// instance reuse: the existing window is focused/activated, never duplicated).
+/// Shared by the host opener and the host itself.
 fn open_dialog(shared: Shared, registry: Arc<Mutex<Vec<DialogEntry>>>, kind: DialogKind) {
     let id = kind.viewport_id();
+    let key = kind.instance_key();
     {
         let reg = registry.lock().unwrap();
-        if reg.iter().any(|e| e.id == id) {
-            return; // already open
+        if let Some(existing) = reg.iter().find(|e| e.kind.instance_key() == key) {
+            existing.focus_requested.store(true, Ordering::SeqCst);
+            return;
         }
     }
     let geo_key = kind.geo_key().to_string();
     let default_size = kind.default_size();
     let kind_for_entry = kind.clone();
     // Fixed-size dialogs ignore saved geometry (their size is content-driven).
+    // Legacy PyQt configs may hold [w, h, x, y]; Wayland-only persistence keeps
+    // just the size.
     let saved = if kind.resizable() {
-        shared.with_config(|c| c.window_sizes.get(&geo_key).cloned())
+        shared.with_config(|c| {
+            c.window_sizes
+                .get(&geo_key)
+                .map(|g| g.iter().take(2).copied().collect::<Vec<u32>>())
+        })
     } else {
         None
     };
@@ -175,6 +214,7 @@ fn open_dialog(shared: Shared, registry: Arc<Mutex<Vec<DialogEntry>>>, kind: Dia
         current_geo,
         state: Arc::new(Mutex::new(state)),
         force_close: Arc::new(AtomicBool::new(false)),
+        focus_requested: Arc::new(AtomicBool::new(false)),
         size_applied: Arc::new(AtomicBool::new(false)),
     });
 }
@@ -245,7 +285,7 @@ pub fn dialog_root_size(shared: &Shared, kind: &DialogKind) -> [f32; 2] {
 
 /// The tray menu (same items/ids as the old `run_tray` menu), with the
 /// original's monochrome item glyphs when `show_icons` is set.
-fn build_menu(active: bool, show_icons: bool, theme: &str) -> Menu {
+fn build_menu(active: bool, show_icons: bool, theme: &str, wizard_open: bool) -> Menu {
     let dark_bg = theme == "dark";
     let menu = Menu::new();
     let mk = |id: &str, text: String, enabled: bool, glyph: Option<&str>| {
@@ -296,21 +336,51 @@ fn build_menu(active: bool, show_icons: bool, theme: &str) -> Menu {
     );
     let _ = menu.append(&toggle);
 
-    let log = mk("log", i18n::tr("View Logs"), true, Some("logs"));
+    let log = mk(
+        "log",
+        i18n::tr("View Logs"),
+        !wizard_open,
+        Some("logs"),
+    );
     let _ = menu.append(&log);
-    let monitor = mk("monitor", i18n::tr("Monitoring"), true, Some("monitor"));
+    let monitor = mk(
+        "monitor",
+        i18n::tr("Monitoring"),
+        !wizard_open,
+        Some("monitor"),
+    );
     let _ = menu.append(&monitor);
-    let models = mk("models", i18n::tr("Models Manager"), true, Some("models"));
+    let models = mk(
+        "models",
+        i18n::tr("Models Manager"),
+        !wizard_open,
+        Some("models"),
+    );
     let _ = menu.append(&models);
     let share = mk("share", i18n::tr("Torrent distribution…"), true, Some("torrent"));
     let _ = menu.append(&share);
     let tsearch = mk("torrent_search", i18n::tr("Torrent Search"), true, None);
     let _ = menu.append(&tsearch);
-    let update = mk("update", i18n::tr("Engine Version"), true, Some("engine"));
+    let update = mk(
+        "update",
+        i18n::tr("Engine Version"),
+        !wizard_open,
+        Some("engine"),
+    );
     let _ = menu.append(&update);
-    let settings = mk("settings", i18n::tr("Settings"), true, Some("settings"));
+    let settings = mk(
+        "settings",
+        i18n::tr("Settings"),
+        !wizard_open,
+        Some("settings"),
+    );
     let _ = menu.append(&settings);
-    let about = mk("about", i18n::tr("About"), true, Some("about"));
+    let about = mk(
+        "about",
+        i18n::tr("About"),
+        !wizard_open,
+        Some("about"),
+    );
     let _ = menu.append(&about);
 
     let sep2 = PredefinedMenuItem::separator();
@@ -321,27 +391,68 @@ fn build_menu(active: bool, show_icons: bool, theme: &str) -> Menu {
     menu
 }
 
+/// Last spawned monitor-window child (pid + generation). Generation changes
+/// when the user toggles the window closed so the delayed browser fallback of
+/// a deliberately closed window does not fire.
+#[cfg(unix)]
+fn monitor_slot() -> &'static Mutex<(Option<u32>, u64)> {
+    static SLOT: std::sync::OnceLock<Mutex<(Option<u32>, u64)>> = std::sync::OnceLock::new();
+    SLOT.get_or_init(|| Mutex::new((None, 0)))
+}
+
+#[cfg(unix)]
+fn monitor_live_pid() -> Option<u32> {
+    let mut slot = monitor_slot().lock().unwrap();
+    match slot.0 {
+        Some(pid) if crate::platform::process::alive(pid) => Some(pid),
+        _ => {
+            slot.0 = None;
+            None
+        }
+    }
+}
+
 /// Open the engine monitoring window (parity with the original's embedded
 /// QWebEngineView dialog): the standalone window process when the environment
-/// can run it, the browser otherwise.
+/// can run it, the browser otherwise. An already-open monitor window is
+/// focused in the original; since the child process is external we keep it
+/// single-instance instead of spawning duplicates.
 pub fn open_monitor(shared: &Shared) {
     let cfg = shared.config();
     let url = crate::engine::resolve_monitor_url(&cfg, &shared.sudo);
-    // Prefer the standalone monitor window (the original's embedded
-    // QWebEngineView dialog); fall back to the browser when the window
-    // cannot run (missing GTK/WebKit, spawn failure, immediate crash).
     #[cfg(unix)]
     {
+        if let Some(pid) = monitor_live_pid() {
+            // Single instance: request the existing monitoring window to
+            // present/focus itself (Wayland activation via its SIGUSR1 handler).
+            crate::platform::process::signal_focus(pid);
+            return;
+        }
         if let Ok(exe) = std::env::current_exe() {
             let mut cmd = std::process::Command::new(exe);
             cmd.arg("--monitor-window").arg(&url);
             if let Ok(mut child) = cmd.spawn() {
+                let pid = child.id();
+                let generation = {
+                    let mut slot = monitor_slot().lock().unwrap();
+                    slot.0 = Some(pid);
+                    slot.1
+                };
                 let url_fb = url.clone();
                 std::thread::spawn(move || {
                     std::thread::sleep(std::time::Duration::from_millis(800));
                     if let Ok(Some(status)) = child.try_wait() {
                         if !status.success() {
-                            let _ = open::that(&url_fb);
+                            let still_current = {
+                                let mut slot = monitor_slot().lock().unwrap();
+                                if slot.0 == Some(pid) {
+                                    slot.0 = None;
+                                }
+                                slot.1 == generation
+                            };
+                            if still_current {
+                                let _ = open::that(&url_fb);
+                            }
                         }
                     }
                 });
@@ -349,7 +460,43 @@ pub fn open_monitor(shared: &Shared) {
             }
         }
     }
+    #[cfg(not(unix))]
+    {
+        let _ = &cfg;
+    }
     let _ = open::that(&url);
+}
+
+/// Tray-click "monitor" action (`toggle_monitor` in the original): close an
+/// already-open standalone window, otherwise open it. Browser fallback has no
+/// process handle, so repeated clicks simply re-open/focus the URL.
+pub fn toggle_monitor(shared: &Shared) {
+    // Close-then-open logic: check the tracked pid, clear the generation so
+    // the fallback thread ignores the deliberate shutdown, then terminate.
+    #[cfg(unix)]
+    {
+        let closed_pid = {
+            let mut slot = monitor_slot().lock().unwrap();
+            match slot.0 {
+                Some(pid) if crate::platform::process::alive(pid) => {
+                    slot.0 = None;
+                    slot.1 = slot.1.wrapping_add(1);
+                    Some(pid)
+                }
+                _ => None,
+            }
+        };
+        if let Some(pid) = closed_pid {
+            let _ = crate::platform::process::terminate(pid);
+            return;
+        }
+    }
+    open_monitor(shared);
+}
+
+/// Menu entries disabled while the setup wizard is open (`_set_wizard_menu_lock`).
+fn menu_locked_by_wizard(id: &str) -> bool {
+    matches!(id, "log" | "monitor" | "models" | "update" | "settings" | "about")
 }
 
 /// Build the tray icon (icon + menu + tooltip). Err when no tray host is
@@ -357,7 +504,7 @@ pub fn open_monitor(shared: &Shared) {
 pub fn build_tray(active: bool, show_icons: bool, theme: &str) -> Result<TrayIcon, String> {
     let rgba = icon::make_logo_icon(64, active, theme);
     let tray_icon = Icon::from_rgba(rgba, 64, 64).map_err(|e| format!("icon: {e}"))?;
-    let menu = build_menu(active, show_icons, theme);
+    let menu = build_menu(active, show_icons, theme, false);
     let tooltip = if active {
         i18n::tr("Status: running")
     } else {
@@ -397,6 +544,8 @@ pub struct HostApp {
     /// Last tray-menu/icon config values we built with (rebuild on change).
     last_show_icons: bool,
     last_theme: String,
+    /// Whether the setup wizard was open at the last menu rebuild.
+    last_wizard_open: bool,
     /// Last applied system theme (window visuals follow the system).
     system_theme: String,
     last_theme_check: std::time::Instant,
@@ -432,6 +581,7 @@ impl HostApp {
             root_geo: Arc::new(Mutex::new(Vec::new())),
             last_show_icons,
             last_theme,
+            last_wizard_open: false,
             system_theme: String::new(),
             // Apply the system theme on the very first tick.
             last_theme_check: std::time::Instant::now() - Duration::from_secs(31),
@@ -445,6 +595,22 @@ impl HostApp {
         let sh = shared.clone();
         let reg = registry.clone();
         shared.install_dialog_opener(Arc::new(move |k| {
+            // Top-level dialogs requested by a dialog child go through the
+            // tray daemon so its process registry enforces single-instance
+            // (focus an already-open window, otherwise spawn one). Only
+            // channel-backed local dialogs (file picker / password prompt) are
+            // opened as nested viewports of this child process.
+            if crate::ipc::is_child()
+                && !matches!(
+                    k,
+                    DialogKind::Password(_) | DialogKind::FilePicker { .. }
+                )
+            {
+                if let Some(spawn) = k.to_spawn_kind() {
+                    crate::ipc::send(&crate::ipc::Msg::OpenDialog(spawn));
+                    return;
+                }
+            }
             open_dialog(sh.clone(), reg.clone(), k);
         }));
         let (last_show_icons, last_theme) =
@@ -474,6 +640,7 @@ impl HostApp {
             root_geo: Arc::new(Mutex::new(Vec::new())),
             last_show_icons,
             last_theme,
+            last_wizard_open: false,
             system_theme: String::new(),
             last_theme_check: std::time::Instant::now(),
         }
@@ -489,10 +656,38 @@ impl HostApp {
         self.root_geo.clone()
     }
 
+    /// Apply the wizard menu lock immediately when the wizard opens/closes.
+    fn rebuild_menu_for_wizard(&self, wizard_open: bool) {
+        let Some(tray) = self.tray.as_ref() else { return };
+        let (show_icons, theme) =
+            self.shared.with_config(|c| (c.show_menu_icons, c.icon_theme.clone()));
+        let active = self.last_active.unwrap_or(false);
+        tray.set_menu(Some(Box::new(build_menu(
+            active,
+            show_icons,
+            &theme,
+            wizard_open,
+        ))));
+    }
+
+    /// True while a setup-wizard viewport is open.
+    fn wizard_open(&self) -> bool {
+        let reg = self.registry.lock().unwrap();
+        reg.iter().any(|e| {
+            matches!(e.kind, DialogKind::SetupWizard)
+                && !e.state.lock().map(|s| s.should_close()).unwrap_or(true)
+        })
+    }
+
     fn dispatch_menu(&mut self, id: &str) {
+        if menu_locked_by_wizard(id) && self.wizard_open() {
+            return;
+        }
         match id {
             "quit" => std::process::exit(0),
             "monitor" => self.open_monitor(),
+            // Single-instance UX override: View Logs reuses/focuses an already
+            // open log window instead of closing and reopening it.
             "log" => self.shared.open_dialog(DialogKind::Logs),
             "models" => self.shared.open_dialog(DialogKind::Models),
             "share" => self.shared.open_dialog(DialogKind::TorrentShare),
@@ -502,6 +697,21 @@ impl HostApp {
             "about" => self.shared.open_dialog(DialogKind::About),
             "toggle" => self.handle_toggle(),
             _ => {}
+        }
+    }
+
+    /// Tray click dispatch, shared by Left (`Trigger`) and Middle (`MiddleClick`
+    /// in ksni) actions — original `_run_tray_action`.
+    fn dispatch_tray_action(&mut self, action: &str) {
+        match action {
+            // Single-instance UX override: the log action focuses/reuses an
+            // open Logs window rather than toggling it closed.
+            "log" => self.shared.open_dialog(DialogKind::Logs),
+            "toggle" => self.handle_toggle(),
+            "models" => self.shared.open_dialog(DialogKind::Models),
+            "settings" => self.shared.open_dialog(DialogKind::Settings),
+            // Original `_run_tray_action` default: toggle the monitor window.
+            _ => toggle_monitor(&self.shared),
         }
     }
 
@@ -550,7 +760,8 @@ impl HostApp {
         if let Ok(new_icon) = Icon::from_rgba(rgba, 64, 64) {
             let _ = tray.set_icon(Some(new_icon));
         }
-        tray.set_menu(Some(Box::new(build_menu(active, show_icons, &theme))));
+        let wiz = self.wizard_open();
+        tray.set_menu(Some(Box::new(build_menu(active, show_icons, &theme, wiz))));
         let tooltip = if active {
             i18n::tr("Status: running")
         } else {
@@ -588,8 +799,8 @@ impl HostApp {
             let mut reg = self.registry.lock().unwrap();
             for i in to_remove.into_iter().rev() {
                 let entry = reg.remove(i);
-                // Persist the last geometry (size always; position where the
-                // platform reports it — X11).
+                // Persist the last size (Wayland has no client-readable
+                // position; legacy [w, h, x, y] entries are trimmed at open).
                 let geo = entry.current_geo.lock().unwrap().clone();
                 if entry.kind.resizable()
                     && geo.len() >= 2
@@ -615,6 +826,7 @@ impl HostApp {
             Arc<Mutex<Vec<u32>>>,
             Arc<AtomicBool>,
             Arc<AtomicBool>,
+            Arc<AtomicBool>,
             Option<[f32; 2]>,
         )> = {
             let reg = self.registry.lock().unwrap();
@@ -627,12 +839,24 @@ impl HostApp {
                     e.state.clone(),
                     e.current_geo.clone(),
                     e.force_close.clone(),
+                    e.focus_requested.clone(),
                     e.size_applied.clone(),
                     e.kind.min_size(),
                 ))
                 .collect()
         };
-        for (id, title, resizable, default_size, state, geo_slot, force_close_slot, size_applied, min_size) in snapshot {
+        for (
+            id,
+            title,
+            resizable,
+            default_size,
+            state,
+            geo_slot,
+            force_close_slot,
+            focus_slot,
+            size_applied,
+            min_size,
+        ) in snapshot {
             // Resizable dialogs restore the user's last manual geometry (the
             // tracked slot was initialised from `window_sizes` at open);
             // non-resizable ones keep their content-computed size.
@@ -652,23 +876,37 @@ impl HostApp {
             }
             let mut builder = ViewportBuilder::default()
                 .with_title(title)
-                .with_resizable(resizable);
+                .with_resizable(resizable)
+                // Same fractional-scale clamp trap as `run_dialog_child`
+                // (winit's rounded monitor scale would cap content-fit
+                // windows at 720 pt on a 1152-pt monitor).
+                .with_clamp_size_to_monitor_size(false);
             if let Some(min) = min_size {
                 builder = builder.with_min_inner_size(min);
             }
             // The initial size is sent ONCE (first pass): re-sending it every
-            // pass would revert a manual user resize.
+            // pass would revert a manual user resize. Wayland cannot restore
+            // toplevel positions (and does not report them), so only the size
+            // is restored.
             let apply_size = !size_applied.load(Ordering::Relaxed);
             if apply_size {
                 builder = builder.with_inner_size(initial);
             }
-            if let Some(g) = saved.as_ref() {
-                if g.len() >= 4 {
-                    builder = builder.with_position([g[2] as f32, g[3] as f32]);
-                }
-            }
             let vid = id;
             ctx.show_viewport_deferred(id, builder, move |ui, _class| {
+                // Single-instance reuse: a duplicate open raised this flag.
+                // Focus the existing window and request activation (Wayland's
+                // xdg_activation path via RequestUserAttention; winit Wayland
+                // implements focus_window as a no-op).
+                if focus_slot.swap(false, Ordering::SeqCst) {
+                    ui.ctx()
+                        .send_viewport_cmd(egui::ViewportCommand::Focus);
+                    ui.ctx().send_viewport_cmd(
+                        egui::ViewportCommand::RequestUserAttention(
+                            egui::UserAttentionType::Critical,
+                        ),
+                    );
+                }
                 // Latch the window-X close while the event is still visible:
                 // eframe pushes `ViewportEvent::Close` into the child's event
                 // list on `CloseRequested`, but the child's own pass clears it
@@ -686,19 +924,12 @@ impl HostApp {
                 if x_closed {
                     let _ = force_close_slot.store(true, Ordering::Relaxed);
                 }
-                // Geometry tracking (mirrors the old GeoApp).
+                // Size tracking (Wayland exposes no toplevel position).
                 let size = ui.max_rect().size();
                 let w = size.x as u32;
                 let h = size.y as u32;
                 if w >= MIN_GEO_W && h >= MIN_GEO_H {
-                    let pos = ui
-                        .ctx()
-                        .input(|i| i.raw.viewports.get(&vid).and_then(|vi| vi.inner_rect))
-                        .map(|r| (r.min.x, r.min.y));
-                    let next = match pos {
-                        Some((x, y)) => vec![w, h, x as u32, y as u32],
-                        None => vec![w, h],
-                    };
+                    let next = vec![w, h];
                     if let Ok(mut geo) = geo_slot.lock() {
                         if *geo != next {
                             *geo = next;
@@ -721,6 +952,21 @@ impl eframe::App for HostApp {
         // Dialog child process: the root window is the dialog; only nested
         // viewports (file picker, …) need maintenance — no tray, no polling.
         if self.mode == HostMode::Dialog {
+            // Single-instance reuse: the tray daemon signalled SIGUSR1 when a
+            // duplicate invocation hit this already-open dialog. Focus/activate
+            // the existing window (Wayland xdg_activation via attention request).
+            if crate::platform::process::take_focus_request() {
+                ctx.send_viewport_cmd_to(
+                    ViewportId::ROOT,
+                    egui::ViewportCommand::Focus,
+                );
+                ctx.send_viewport_cmd_to(
+                    ViewportId::ROOT,
+                    egui::ViewportCommand::RequestUserAttention(
+                        egui::UserAttentionType::Critical,
+                    ),
+                );
+            }
             self.maintain_dialogs(ctx);
             ctx.request_repaint_after(Duration::from_millis(50));
             return;
@@ -730,6 +976,8 @@ impl eframe::App for HostApp {
         if self.wizard_requested {
             self.wizard_requested = false;
             self.shared.open_dialog(DialogKind::SetupWizard);
+            self.last_wizard_open = true;
+            self.rebuild_menu_for_wizard(true);
         }
         // 1. Menu events.
         loop {
@@ -741,8 +989,37 @@ impl eframe::App for HostApp {
                 Err(_) => break, // Empty: normal
             }
         }
-        // 2. Tray icon events (clicks): the menu covers v1 (as before).
-        while let Ok(_ev) = TrayIconEvent::receiver().try_recv() {}
+        // 2. Tray icon events (ksni maps primary activation to Left+Up and
+        //    secondary to Middle+Up; Windows emits Down+Up, so only Up acts).
+        while let Ok(ev) = TrayIconEvent::receiver().try_recv() {
+            match ev {
+                TrayIconEvent::Click {
+                    button,
+                    button_state: MouseButtonState::Up,
+                    ..
+                } => {
+                    let cfg = self.shared.config();
+                    if let Some(action) = tray_action_for_button(button, &cfg) {
+                        // Original `on_tray_activated`: Trigger and MiddleClick
+                        // are ignored while the setup wizard is open.
+                        if !self.wizard_open() {
+                            // Original `refresh_status()` before running the action.
+                            self.refresh_tray();
+                            self.dispatch_tray_action(action);
+                        }
+                    }
+                }
+                TrayIconEvent::Click { .. }
+                | TrayIconEvent::DoubleClick { .. }
+                | TrayIconEvent::Enter { .. }
+                | TrayIconEvent::Move { .. }
+                | TrayIconEvent::Leave { .. } => {
+                    // Context/right/double-click only refreshes status.
+                    self.refresh_tray();
+                }
+                _ => {}
+            }
+        }
         // 3. Sudo password result → run the pending action.
         if let Some(rx) = self.pwd_rx.as_ref() {
             if let Ok(ok) = rx.try_recv() {
@@ -779,12 +1056,17 @@ impl eframe::App for HostApp {
             // Rebuild menu/icon when the tray-appearance config changed.
             let (show_icons, theme) =
                 self.shared.with_config(|c| (c.show_menu_icons, c.icon_theme.clone()));
-            if show_icons != self.last_show_icons || theme != self.last_theme {
+            let wiz_open = self.wizard_open();
+            if show_icons != self.last_show_icons
+                || theme != self.last_theme
+                || wiz_open != self.last_wizard_open
+            {
                 self.last_show_icons = show_icons;
                 self.last_theme = theme.clone();
+                self.last_wizard_open = wiz_open;
                 if let Some(tray) = self.tray.as_ref() {
                     let active = self.last_active.unwrap_or(false);
-                    tray.set_menu(Some(Box::new(build_menu(active, show_icons, &theme))));
+                    tray.set_menu(Some(Box::new(build_menu(active, show_icons, &theme, wiz_open))));
                     let rgba = if self.animating {
                         icon::make_logo_icon_busy(64, active, self.spin_step, &theme)
                     } else {
@@ -822,6 +1104,13 @@ impl eframe::App for HostApp {
         }
         // 6. Dialog viewports.
         self.maintain_dialogs(ctx);
+        // Wizard closed via its window X or its Close button: drop the menu
+        // lock immediately.
+        let wiz_open = self.wizard_open();
+        if wiz_open != self.last_wizard_open {
+            self.last_wizard_open = wiz_open;
+            self.rebuild_menu_for_wizard(wiz_open);
+        }
         // Efficient wakeup: ~20 ticks/s while idle.
         ctx.request_repaint_after(Duration::from_millis(50));
     }
@@ -851,53 +1140,72 @@ impl eframe::App for HostApp {
             let w = size.x as u32;
             let h = size.y as u32;
             if w >= MIN_GEO_W && h >= MIN_GEO_H {
-                let pos = ui
-                    .ctx()
-                    .input(|i| {
-                        i.raw
-                            .viewports
-                            .get(&ViewportId::ROOT)
-                            .and_then(|vi| vi.inner_rect)
-                    })
-                    .map(|r| (r.min.x, r.min.y));
                 if let Ok(mut g) = self.root_geo.lock() {
-                    *g = match pos {
-                        Some((x, y)) => vec![w, h, x as u32, y as u32],
-                        None => vec![w, h],
-                    };
+                    *g = vec![w, h];
                 }
             }
             return;
         }
         // Root window content — only in window mode. In tray mode the root is
-        // hidden (X11) or an invisible 1-px window (Wayland, where the client
-        // cannot hide a mapped toplevel): never render the control buttons.
+        // an invisible 1-px undecorated window (Wayland cannot hide a mapped
+        // toplevel client-side): never render the control buttons.
         if self.mode == HostMode::Tray {
             return;
         }
         let active = self.last_active.unwrap_or(false);
+        let mut toggle_clicked = false;
+        let mut quit_clicked = false;
+        let mut monitor_clicked = false;
+        let mut open_action: Option<DialogKind> = None;
+
+        // Bottom quit bar (declared before CentralPanel, like Settings).
+        egui::Panel::bottom("host_control_bar")
+            .frame(egui::Frame::new().inner_margin(egui::Margin {
+                left: 12,
+                right: 12,
+                top: 0,
+                bottom: 10,
+            }))
+            .show(ui, |ui| {
+                super::widgets::control_row(ui, |ui| {
+                    super::widgets::right_in_row(ui, |ui| {
+                        if super::widgets::text_button(ui, i18n::tr("Quit"), true).clicked() {
+                            quit_clicked = true;
+                        }
+                    });
+                });
+            });
+
         egui::CentralPanel::default().show(ui, |ui| {
-            ui.heading(paths::APP_NAME);
             ui.add_space(4.0);
+            ui.heading(paths::APP_NAME);
+            ui.add_space(10.0);
             let (label, color) = if active {
                 (i18n::tr("Status: running"), egui::Color32::GREEN)
             } else {
                 (i18n::tr("Status: stopped"), egui::Color32::GRAY)
             };
-            ui.colored_label(color, label);
-            ui.add_space(8.0);
-            if ui
-                .button(if active {
-                    i18n::tr("Stop engine")
-                } else {
-                    i18n::tr("Start engine")
-                })
-                .clicked()
-            {
-                self.handle_toggle();
-            }
-            ui.add_space(6.0);
-            let buttons: Vec<(String, u8)> = vec![
+            // Status + primary toggle share one aligned control line.
+            super::widgets::control_row(ui, |ui| {
+                ui.colored_label(color, label);
+                super::widgets::right_in_row(ui, |ui| {
+                    let text = if active {
+                        i18n::tr("Stop engine")
+                    } else {
+                        i18n::tr("Start engine")
+                    };
+                    let resp = ui.add(
+                        egui::Button::new(text).min_size(egui::vec2(150.0, super::widgets::CTRL_H)),
+                    );
+                    if resp.clicked() {
+                        toggle_clicked = true;
+                    }
+                });
+            });
+            ui.add_space(10.0);
+            ui.separator();
+            ui.add_space(10.0);
+            let entries: Vec<(String, u8)> = vec![
                 (i18n::tr("Models Manager"), 0),
                 (i18n::tr("Settings"), 1),
                 (i18n::tr("View Logs"), 2),
@@ -907,25 +1215,51 @@ impl eframe::App for HostApp {
                 (i18n::tr("Engine Version"), 6),
                 (i18n::tr("About"), 7),
             ];
-            for (text, action) in buttons {
-                if ui.button(text.as_str()).clicked() {
-                    match action {
-                        0 => self.shared.open_dialog(DialogKind::Models),
-                        1 => self.shared.open_dialog(DialogKind::Settings),
-                        2 => self.shared.open_dialog(DialogKind::Logs),
-                        3 => self.open_monitor(),
-                        4 => self.shared.open_dialog(DialogKind::TorrentShare),
-                        5 => self.shared.open_dialog(DialogKind::TorrentSearch(None)),
-                        6 => self.shared.open_dialog(DialogKind::EngineVersion),
-                        _ => self.shared.open_dialog(DialogKind::About),
+            let spacing = 8.0;
+            let btn_w = ((ui.available_width() - spacing) / 2.0).max(120.0);
+            egui::Grid::new("host_control_grid")
+                .num_columns(2)
+                .spacing([spacing, 8.0])
+                .show(ui, |ui| {
+                    for row in entries.chunks(2) {
+                        for (text, action) in row {
+                            let resp = ui.add(
+                                egui::Button::new(text.as_str())
+                                    .min_size(egui::vec2(btn_w, super::widgets::CTRL_H)),
+                            );
+                            if resp.clicked() {
+                                match *action {
+                                    0 => open_action = Some(DialogKind::Models),
+                                    1 => open_action = Some(DialogKind::Settings),
+                                    2 => open_action = Some(DialogKind::Logs),
+                                    3 => monitor_clicked = true,
+                                    4 => open_action = Some(DialogKind::TorrentShare),
+                                    5 => open_action = Some(DialogKind::TorrentSearch(None)),
+                                    6 => open_action = Some(DialogKind::EngineVersion),
+                                    _ => open_action = Some(DialogKind::About),
+                                }
+                            }
+                        }
+                        if row.len() == 1 {
+                            ui.allocate_space(egui::vec2(btn_w, super::widgets::CTRL_H));
+                        }
+                        ui.end_row();
                     }
-                }
-            }
-            ui.add_space(8.0);
-            if ui.button(i18n::tr("Quit")).clicked() {
-                std::process::exit(0);
-            }
+                });
         });
+
+        if toggle_clicked {
+            self.handle_toggle();
+        }
+        if monitor_clicked {
+            self.open_monitor();
+        }
+        if let Some(kind) = open_action {
+            self.shared.open_dialog(kind);
+        }
+        if quit_clicked {
+            std::process::exit(0);
+        }
     }
 }
 // ---------------------------------------------------------------------------
@@ -938,11 +1272,39 @@ impl eframe::App for HostApp {
 // and config reloads.
 // ---------------------------------------------------------------------------
 
-/// Spawn a dialog child and track it (killed on quit).
+/// A dialog child process tracked by the tray daemon.
 #[cfg(unix)]
-fn daemon_spawn(children: &mut Vec<std::process::Child>, kind: DialogKind) {
+struct DaemonChild {
+    child: std::process::Child,
+    /// Stable single-instance key (`DialogKind::instance_key`).
+    key: String,
+    /// Whether this child is the setup wizard (locks tray actions).
+    wizard: bool,
+}
+
+/// Spawn a dialog child and track it (killed on quit). If a live child with
+/// the same singleton key is already open, signal it to focus/present itself
+/// instead of spawning a duplicate.
+#[cfg(unix)]
+fn daemon_spawn(children: &mut Vec<DaemonChild>, kind: DialogKind) {
+    children.retain_mut(|c| matches!(c.child.try_wait(), Ok(None)));
+    let key = kind.instance_key().to_string();
+    if let Some(pos) = children.iter().position(|c| c.key == key) {
+        if crate::platform::process::signal_focus(children[pos].child.id()) {
+            return;
+        }
+        // Child exited between reap and signal: kill/reap the handle and
+        // fall through to spawn a fresh instance.
+        let _ = children[pos].child.kill();
+        let _ = children[pos].child.wait();
+        children.remove(pos);
+    }
     if let Some(c) = super::spawn_dialog(&kind) {
-        children.push(c);
+        children.push(DaemonChild {
+            child: c,
+            key,
+            wizard: matches!(kind, DialogKind::SetupWizard),
+        });
     }
 }
 
@@ -978,7 +1340,7 @@ pub fn run_tray_daemon(shared: Shared, tray: TrayIcon, wizard_needed: bool) -> !
     let sudo_slot = Arc::new(Mutex::new(shared.sudo.password()));
     crate::ipc::set_sudo_slot(sudo_slot.clone());
 
-    let mut children: Vec<std::process::Child> = Vec::new();
+    let mut children: Vec<DaemonChild> = Vec::new();
     let mut pending: Option<PendingAction> = None;
     let mut wizard_requested = wizard_needed;
     let mut last_poll = Instant::now() - Duration::from_secs(10);
@@ -989,6 +1351,7 @@ pub fn run_tray_daemon(shared: Shared, tray: TrayIcon, wizard_needed: bool) -> !
     let (mut last_show_icons, mut last_theme, mut last_lang) =
         shared.with_config(|c| (c.show_menu_icons, c.icon_theme.clone(), c.lang.clone()));
     let mut last_cfg_mtime = cfg_mtime();
+    let mut last_wizard_open = children.iter().any(|c| c.wizard);
     // Force an immediate first poll.
     let mut force_poll = false;
 
@@ -1006,14 +1369,19 @@ pub fn run_tray_daemon(shared: Shared, tray: TrayIcon, wizard_needed: bool) -> !
             match MenuEvent::receiver().try_recv() {
                 Ok(ev) => {
                     let id = ev.id().0.clone();
+                    if menu_locked_by_wizard(&id) && children.iter().any(|c| c.wizard) {
+                        continue;
+                    }
                     match id.as_str() {
                         "quit" => {
                             for c in children.iter_mut() {
-                                let _ = c.kill();
+                                let _ = c.child.kill();
                             }
                             std::process::exit(0);
                         }
                         "monitor" => open_monitor(&shared),
+                        // Single-instance UX override: reuse/focus an already
+                        // open Logs window instead of closing and reopening.
                         "log" => daemon_spawn(&mut children, DialogKind::Logs),
                         "models" => daemon_spawn(&mut children, DialogKind::Models),
                         "share" => daemon_spawn(&mut children, DialogKind::TorrentShare),
@@ -1053,8 +1421,62 @@ pub fn run_tray_daemon(shared: Shared, tray: TrayIcon, wizard_needed: bool) -> !
                 Err(_) => break, // Empty: normal
             }
         }
-        // 2. Tray icon events (the menu covers v1).
-        while let Ok(_ev) = TrayIconEvent::receiver().try_recv() {}
+        // 2. Tray icon events: configured click actions after refreshing
+        //    status (only button-up Left/Middle trigger — see HostApp).
+        //    Pending password prompts suppress toggle as in the original.
+        while let Ok(ev) = TrayIconEvent::receiver().try_recv() {
+            match ev {
+                TrayIconEvent::Click {
+                    button,
+                    button_state: MouseButtonState::Up,
+                    ..
+                } => {
+                    let cfg = shared.config();
+                    if let Some(action) = tray_action_for_button(button, &cfg) {
+                        // Original `on_tray_activated`: Trigger/MiddleClick are
+                        // ignored while the setup wizard is open.
+                        if children.iter().any(|c| c.wizard) {
+                            continue;
+                        }
+                        force_poll = true;
+                        match action {
+                            "log" => daemon_spawn(&mut children, DialogKind::Logs),
+                            "toggle" => {
+                                if pending.is_none() {
+                                    let active = engine_is_active(&shared);
+                                    let wanted = if active {
+                                        PendingAction::Stop
+                                    } else {
+                                        PendingAction::Start
+                                    };
+                                    if cfg.launch_mode_is_daemon()
+                                        && service::daemon_requires_password()
+                                        && shared.sudo.password().is_empty()
+                                    {
+                                        pending = Some(wanted);
+                                        let (tx_pw, _rx_pw) = channel::<bool>();
+                                        daemon_spawn(&mut children, DialogKind::Password(tx_pw));
+                                    } else {
+                                        daemon_execute(&shared, wanted);
+                                    }
+                                }
+                            }
+                            "models" => daemon_spawn(&mut children, DialogKind::Models),
+                            "settings" => daemon_spawn(&mut children, DialogKind::Settings),
+                            _ => toggle_monitor(&shared),
+                        }
+                    }
+                }
+                TrayIconEvent::Click { .. }
+                | TrayIconEvent::DoubleClick { .. }
+                | TrayIconEvent::Enter { .. }
+                | TrayIconEvent::Move { .. }
+                | TrayIconEvent::Leave { .. } => {
+                    force_poll = true;
+                }
+                _ => {}
+            }
+        }
 
         // 3. IPC messages from dialog children.
         while let Ok(msg) = rx.try_recv() {
@@ -1081,6 +1503,10 @@ pub fn run_tray_daemon(shared: Shared, tray: TrayIcon, wizard_needed: bool) -> !
                     *shared.engine_group.lock().unwrap() = Some(gid);
                 }
                 crate::ipc::Msg::ConfigChanged => super::reload_config(&shared),
+                crate::ipc::Msg::OpenDialog(spawn) => {
+                    daemon_spawn(&mut children, spawn.to_dialog_kind())
+                }
+                crate::ipc::Msg::OpenWizard => daemon_spawn(&mut children, DialogKind::SetupWizard),
                 crate::ipc::Msg::SudoSet(pw) => {
                     shared.sudo.set_password(&pw);
                     if let Ok(mut slot) = sudo_slot.lock() {
@@ -1104,7 +1530,17 @@ pub fn run_tray_daemon(shared: Shared, tray: TrayIcon, wizard_needed: bool) -> !
         }
 
         // 4. Reap finished dialog children.
-        children.retain_mut(|c| matches!(c.try_wait(), Ok(None)));
+        children.retain_mut(|c| matches!(c.child.try_wait(), Ok(None)));
+
+        // Wizard opened/closed -> enable/disable menu entries like the
+        // original `_set_wizard_menu_lock`.
+        let wizard_open = children.iter().any(|c| c.wizard);
+        if wizard_open != last_wizard_open {
+            last_wizard_open = wizard_open;
+            let (si, th) = shared.with_config(|c| (c.show_menu_icons, c.icon_theme.clone()));
+            let active = last_active.unwrap_or(false);
+            tray.set_menu(Some(Box::new(build_menu(active, si, &th, wizard_open))));
+        }
 
         // 5. Status polling.
         let poll_ms = shared.with_config(|c| c.poll_ms).max(500);
@@ -1128,7 +1564,12 @@ pub fn run_tray_daemon(shared: Shared, tray: TrayIcon, wizard_needed: bool) -> !
                 if let Ok(new_icon) = Icon::from_rgba(rgba, 64, 64) {
                     let _ = tray.set_icon(Some(new_icon));
                 }
-                tray.set_menu(Some(Box::new(build_menu(active, si, &th))));
+                tray.set_menu(Some(Box::new(build_menu(
+                    active,
+                    si,
+                    &th,
+                    last_wizard_open,
+                ))));
                 let tooltip = if active {
                     i18n::tr("Status: running")
                 } else {
@@ -1147,7 +1588,12 @@ pub fn run_tray_daemon(shared: Shared, tray: TrayIcon, wizard_needed: bool) -> !
                 last_show_icons = si;
                 last_theme = th.clone();
                 let active = last_active.unwrap_or(false);
-                tray.set_menu(Some(Box::new(build_menu(active, si, &th))));
+                tray.set_menu(Some(Box::new(build_menu(
+                    active,
+                    si,
+                    &th,
+                    last_wizard_open,
+                ))));
                 let rgba = if animating {
                     icon::make_logo_icon_busy(64, active, spin_step, &th)
                 } else {
@@ -1183,5 +1629,40 @@ pub fn run_tray_daemon(shared: Shared, tray: TrayIcon, wizard_needed: bool) -> !
                 let _ = tray.set_icon(Some(new_icon));
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::Config;
+    use crate::sudo::Sudo;
+    use std::sync::atomic::Ordering;
+
+    fn test_shared() -> (tokio::runtime::Runtime, Shared) {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let shared = super::super::new_context(Config::default(), Sudo::new(""), rt.handle().clone());
+        (rt, shared)
+    }
+
+    #[test]
+    fn open_dialog_reuses_open_singleton_and_raises_focus() {
+        let (_rt, shared) = test_shared();
+        let registry = Arc::new(Mutex::new(Vec::new()));
+        open_dialog(shared.clone(), registry.clone(), DialogKind::About);
+        {
+            let reg = registry.lock().unwrap();
+            assert_eq!(reg.len(), 1);
+            assert!(!reg[0].focus_requested.load(Ordering::SeqCst));
+        }
+        let first_id = registry.lock().unwrap()[0].id;
+        // Invoking the same dialog again must not create a second window; it
+        // raises the existing window's focus flag instead.
+        open_dialog(shared, registry.clone(), DialogKind::About);
+        let reg = registry.lock().unwrap();
+        assert_eq!(reg.len(), 1);
+        assert_eq!(reg[0].id, first_id);
+        assert!(reg[0].focus_requested.load(Ordering::SeqCst));
+        assert!(!reg[0].force_close.load(Ordering::SeqCst));
     }
 }

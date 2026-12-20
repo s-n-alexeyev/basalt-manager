@@ -126,9 +126,9 @@ pub fn parse_mymemory_json(raw: &str) -> String {
         return String::new();
     };
     let status = data.get("responseStatus");
+    // Python `data.get("responseStatus") != 200`: numeric 200/200.0 only.
     let ok = match status {
-        Some(Value::Number(n)) => n.as_i64() == Some(200),
-        Some(Value::String(s)) => s.trim() == "200",
+        Some(Value::Number(n)) => n.as_f64() == Some(200.0),
         _ => false,
     };
     if !ok {
@@ -295,8 +295,11 @@ pub fn config_value_facts(key: &str, facts: Option<&ValueFacts>) -> Vec<String> 
 
 /// Fetch Google Translate (`fetch_google_translation`), 6 s timeout.
 pub async fn fetch_google_translation(text: &str, lang: &str) -> Option<String> {
+    // Google's translate endpoint rejects HTTP/2 requests from this client
+    // with 429 Too Many Requests; HTTP/1.1 returns 200 with the same query.
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(6))
+        .http1_only()
         .build()
         .ok()?;
     let resp = client

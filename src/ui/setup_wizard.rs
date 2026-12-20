@@ -1792,9 +1792,19 @@ impl SetupWizardApp {
         self.desired_h = (content_h + bar_ir.response.rect.height() + WIZ_FORM_MARGIN * 2.0)
             .max(320.0);
         self.desired_w = WIZARD_WIDTH;
+        // Fixed-size dialog: re-assert the content-fit size against the
+        // compositor (KWin's remember-window-position scripts may restore a
+        // stale remembered size over the requested one right after mapping).
+        let actual = ui.ctx().input(|i| i.viewport_rect().size());
         if self.last_h == 0.0 {
             self.last_h = self.desired_h;
-        } else if (self.desired_h - self.last_h).abs() > 0.5 {
+        } else if crate::ui::fixed_size_refit_needed(
+            WIZARD_WIDTH,
+            self.desired_h,
+            self.last_h,
+            actual.x,
+            actual.y,
+        ) {
             ui.ctx().send_viewport_cmd(egui::ViewportCommand::InnerSize(
                 egui::vec2(WIZARD_WIDTH, self.desired_h),
             ));

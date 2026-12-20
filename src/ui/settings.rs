@@ -43,7 +43,13 @@ pub struct SettingsApp {
     lang_choices: Vec<(String, String)>,
     /// Aliases of the models in the engine config (for the startup-model combo).
     model_aliases: Vec<String>,
-    status: String,
+    /// Pending password-prompt result channel (kept alive while the prompt is
+    /// open; the Password dialog updates the shared cache/store on success).
+    pwd_rx: Option<std::sync::mpsc::Receiver<bool>>,
+    /// Set after Save accepts the dialog (prevents Cancel's language rollback).
+    committed: bool,
+    /// The wizard button both accepts the settings and opens the wizard.
+    open_wizard_after: bool,
     /// Pending file-picker result channel + what it fills.
     picker: Option<(PickerTarget, std::sync::mpsc::Receiver<String>)>,
     /// Last content-fit window height (fixed 520-px width, content height).
@@ -70,7 +76,9 @@ impl SettingsApp {
             draft,
             lang_choices,
             model_aliases,
-            status: String::new(),
+            pwd_rx: None,
+            committed: false,
+            open_wizard_after: false,
             picker: None,
             desired_h: 0.0,
             last_h: 0.0,
@@ -108,16 +116,58 @@ impl SettingsApp {
         [SETTINGS_WIDTH, self.desired_h.max(320.0)]
     }
 
-    fn save(&mut self) {
+    /// Accept (Save / wizard): persist the draft, apply the language and
+    /// notify the tray daemon (dialog children). No status line — the original
+    /// simply closes on accept.
+    fn accept_settings(&mut self) {
         {
             let mut cfg = self.shared.cfg.lock().unwrap();
             *cfg = self.draft.clone();
         }
         self.shared.save_config();
-        // Apply language change immediately.
+        crate::ipc::send(&crate::ipc::Msg::ConfigChanged);
         let lang = self.draft.lang.clone();
         i18n::set_language(&lang, Some(&self.draft));
-        self.status = i18n::tr("Saved");
+        self.committed = true;
+    }
+
+    /// Reject (Cancel / Esc / X): roll the live language preview back to the
+    /// saved config value (original `finish(False)`).
+    fn cancel_settings(&mut self) {
+        if self.committed {
+            return;
+        }
+        let cfg = self.shared.config();
+        if self.draft.lang != cfg.lang {
+            i18n::set_language(&cfg.lang, Some(&cfg));
+            self.draft.lang = cfg.lang;
+        }
+    }
+
+    /// Drain the password-prompt result channel so the prompt can finish and
+    /// the next frame reflects the updated sudo status.
+    fn drain_password(&mut self) {
+        let done = match self.pwd_rx.as_ref().map(|rx| rx.try_recv()) {
+            Some(Ok(_)) | Some(Err(std::sync::mpsc::TryRecvError::Disconnected)) => true,
+            _ => false,
+        };
+        if done {
+            self.pwd_rx = None;
+        }
+    }
+
+    /// sudo row status text, matching `_refresh_sudo_status`: Saved = hash on
+    /// disk, Entered = password cached in memory only, Not saved = neither.
+    fn sudo_status(&self) -> String {
+        let stored = self.shared.with_config(|c| c.sudo_password_stored());
+        let entered = !self.shared.sudo.password().is_empty();
+        if stored {
+            i18n::tr("Saved")
+        } else if entered {
+            i18n::tr("Entered")
+        } else {
+            i18n::tr("Not saved")
+        }
     }
 
     /// Drain a picker result (if the picker sent one).
@@ -139,55 +189,86 @@ impl SettingsApp {
 impl SettingsApp {
     /// Render the dialog into `ui` (host viewport).
     pub fn render(&mut self, ui: &mut Ui) {
-        // Escape closes the dialog (Qt QDialog reject parity).
+        // Escape closes the dialog (Qt QDialog reject parity), rolling the
+        // live language preview back like the original's reject().
         if super::esc_pressed(ui) {
+            self.cancel_settings();
             self.should_close = true;
             return;
         }
 
         self.drain_picker();
-        let mut close = false;
-        let bar_ir = egui::Panel::bottom("settings_bar").show(ui, |ui| {
-            // Fixed bottom bar (always visible): wizard left, Save/Cancel right
-            // — like the original's button row.
-            ui.add_space(6.0);
-            ui.horizontal(|ui| {
-                if super::glyph_button(
-                    &self.shared,
-                    ui,
-                    "wand",
-                    i18n::tr("Engine setup wizard…"),
-                    true,
-                )
-                .on_hover_text(i18n::wrap_tip(
-                    &i18n::tr(
-                        "Re-run the setup wizard: engine directory, launch mode, config file, models directory and global engine parameters.",
-                    ),
-                    50,
-                ))
-                .clicked()
-                {
-                    self.shared.open_dialog(DialogKind::SetupWizard);
-                }
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::TOP), |ui| {
-                    if super::glyph_button(&self.shared, ui, "cancel", i18n::tr("Cancel"), true)
-                        .clicked()
+        self.drain_password();
+        let mut save_clicked = false;
+        let mut cancel_clicked = false;
+        let mut wizard_clicked = false;
+        let bar_ir = egui::Panel::bottom("settings_bar")
+            .frame(egui::Frame::new().inner_margin(egui::Margin {
+                left: 12,
+                right: 12,
+                top: 0,
+                bottom: 12,
+            }))
+            .show(ui, |ui| {
+                // Fixed bottom bar (always visible): wizard left, Save/Cancel
+                // right — like the original's button row. Symmetric outer
+                // margins with the form above (top 12 / bottom 12).
+                super::widgets::control_row(ui, |ui| {
+                    if super::glyph_button(
+                        &self.shared,
+                        ui,
+                        "wand",
+                        i18n::tr("Engine setup wizard…"),
+                        true,
+                    )
+                    .on_hover_text(i18n::wrap_tip(
+                        &i18n::tr(
+                            "Re-run the setup wizard: engine directory, launch mode, config file, models directory and global engine parameters.",
+                        ),
+                        50,
+                    ))
+                    .clicked()
                     {
-                        close = true;
+                        wizard_clicked = true;
                     }
-                    if super::glyph_button(&self.shared, ui, "save", i18n::tr("Save"), true)
-                        .clicked()
-                    {
-                        self.save();
-                    }
+                    super::widgets::right_in_row(ui, |ui| {
+                        if super::glyph_button(&self.shared, ui, "cancel", i18n::tr("Cancel"), true)
+                            .clicked()
+                        {
+                            cancel_clicked = true;
+                        }
+                        if super::glyph_button(&self.shared, ui, "save", i18n::tr("Save"), true)
+                            .clicked()
+                        {
+                            save_clicked = true;
+                        }
+                    });
                 });
             });
-            if !self.status.is_empty() {
-                ui.colored_label(egui::Color32::GREEN, &self.status);
-            }
-        });
+        if cancel_clicked {
+            self.cancel_settings();
+            self.should_close = true;
+            return;
+        }
+        if save_clicked {
+            self.accept_settings();
+            self.should_close = true;
+            return;
+        }
+        if wizard_clicked {
+            // Original `_on_wizard_btn`: accept the settings first, close the
+            // dialog, then open the setup wizard.
+            self.accept_settings();
+            self.should_close = true;
+            self.open_wizard_after = true;
+            return;
+        }
 
         let mut content_h = 0.0;
+        let mut forget_sudo = false;
+        let mut set_sudo = false;
+        let mut new_pwd_rx: Option<std::sync::mpsc::Receiver<bool>> = None;
+        let sudo_status = self.sudo_status();
         egui::CentralPanel::default()
             .frame(egui::Frame::new().inner_margin(FORM_MARGIN))
             .show(ui, |ui| {
@@ -205,7 +286,6 @@ impl SettingsApp {
                 let shared = &self.shared;
                 let draft = &mut self.draft;
                 let picker = &mut self.picker;
-                let status = &mut self.status;
                 let model_aliases = self.model_aliases.clone();
                 let lang_choices = self.lang_choices.clone();
 
@@ -227,7 +307,9 @@ impl SettingsApp {
                         },
                     );
 
-                    // 2. sudo password
+                    // 2. sudo password: inline Saved / Entered / Not saved
+                    // status + Set…/Forget buttons, exactly like the original
+                    // `_refresh_sudo_status` row (no bottom status line).
                     form_row(
                         ui,
                         label_w,
@@ -236,39 +318,32 @@ impl SettingsApp {
                         None,
                         |ui| {
                             let stored = shared.with_config(|c| c.sudo_password_stored());
+                            let entered = !shared.sudo.password().is_empty();
+                            let row_h = ROW_HEIGHT;
                             ui.with_layout(
                                 egui::Layout::right_to_left(egui::Align::Center),
                                 |ui| {
-                                    if ui.button(i18n::tr("Forget")).clicked() {
-                                        let mut cfg = shared.cfg.lock().unwrap();
-                                        cfg.sudo_pass_hash = String::new();
-                                        cfg.sudo_pass_salt = String::new();
-                                        drop(cfg);
-                                        shared.sudo.set_password("");
-                                        shared.save_config();
-                                        *status = i18n::tr("sudo password forgotten");
+                                    ui.spacing_mut().item_spacing.x = 4.0;
+                                    if ui
+                                        .add_enabled(
+                                            stored || entered,
+                                            egui::Button::new(i18n::tr("Forget"))
+                                                .min_size(egui::vec2(0.0, row_h)),
+                                        )
+                                        .clicked()
+                                    {
+                                        forget_sudo = true;
                                     }
-                                    if ui.button(i18n::tr("Set…")).clicked() {
-                                        let (tx, rx) = std::sync::mpsc::channel();
-                                        shared.open_dialog(DialogKind::Password(tx));
-                                        // Best-effort: drain the result without
-                                        // blocking the UI.
-                                        if let Ok(ok) = rx.try_recv() {
-                                            *status = if ok {
-                                                i18n::tr("sudo password set")
-                                            } else {
-                                                i18n::tr("sudo password not set")
-                                            };
-                                        }
+                                    if ui
+                                        .add(
+                                            egui::Button::new(i18n::tr("Set…"))
+                                                .min_size(egui::vec2(0.0, row_h)),
+                                        )
+                                        .clicked()
+                                    {
+                                        set_sudo = true;
                                     }
-                                    ui.add(
-                                        egui::Label::new(if stored {
-                                            i18n::tr("A sudo password is stored.")
-                                        } else {
-                                            i18n::tr("No sudo password stored.")
-                                        })
-                                        .truncate(),
-                                    );
+                                    ui.add(egui::Label::new(sudo_status.as_str()).truncate());
                                 },
                             );
                         },
@@ -696,7 +771,8 @@ impl SettingsApp {
                             );
                             if draft.lang != lang_before {
                                 // The original retranslates immediately on change.
-                                i18n::set_language(&draft.lang.clone(), None);
+                                let preview = draft.clone();
+                                i18n::set_language(&draft.lang, Some(&preview));
                             }
                         },
                     );
@@ -732,11 +808,29 @@ impl SettingsApp {
                 content_h = content_ir.response.rect.height();
             });
 
+        if forget_sudo {
+            {
+                let mut cfg = self.shared.cfg.lock().unwrap();
+                cfg.sudo_pass_hash = String::new();
+                cfg.sudo_pass_salt = String::new();
+            }
+            self.shared.sudo.set_password("");
+            self.shared.save_config();
+        }
+        if set_sudo {
+            let (tx, rx) = std::sync::mpsc::channel();
+            new_pwd_rx = Some(rx);
+            self.shared.open_dialog(DialogKind::Password(tx));
+        }
+        if let Some(rx) = new_pwd_rx {
+            self.pwd_rx = Some(rx);
+        }
+
         // Fixed width, content-driven height (original: setFixedSize(520,
-        // sizeHint().height())). The slack keeps the last row (and the frame's
-        // bottom margin) clear of the bottom bar even when the window manager
-        // rounds the requested height down or fonts are taller (Arabic, CJK).
-        self.desired_h = (content_h + bar_ir.response.rect.height() + FORM_MARGIN * 2.0 + 4.0)
+        // sizeHint().height())). The central frame contributes FORM_MARGIN on
+        // top and bottom; the bottom bar owns its own 12-px bottom margin and
+        // the controls height (no extra slack — equal top/bottom spacing).
+        self.desired_h = (content_h + bar_ir.response.rect.height() + FORM_MARGIN * 2.0)
             .max(320.0);
         // Parity with retranslate(): the title follows the language, and a
         // changed content height refits the fixed-size window (original calls
@@ -747,17 +841,44 @@ impl SettingsApp {
                 .send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
         }
         self.last_title = title;
+        let actual = ui.ctx().input(|i| i.viewport_rect().size());
+        // Fixed-size dialog: re-assert the content-fit size against the
+        // compositor. Some Wayland window managers (KWin's remember-window-
+        // position script) restore a stale remembered size right after the
+        // toplevel maps; if the content height needs a different size, the
+        // dialog would otherwise lose its bottom rows behind the fixed bar.
         if self.last_h == 0.0 {
             self.last_h = self.desired_h;
-        } else if (self.desired_h - self.last_h).abs() > 0.5 {
+        } else if crate::ui::fixed_size_refit_needed(
+            SETTINGS_WIDTH,
+            self.desired_h,
+            self.last_h,
+            actual.x,
+            actual.y,
+        ) {
             ui.ctx().send_viewport_cmd(egui::ViewportCommand::InnerSize(
                 egui::vec2(SETTINGS_WIDTH, self.desired_h),
             ));
             self.last_h = self.desired_h;
         }
-        if close {
-            self.should_close = true;
+        if self.open_wizard_after {
+            self.open_wizard_after = false;
+            // Dialog child (tray daemon): ask the daemon to spawn the wizard
+            // after this process exits; in-process host opens a viewport.
+            if crate::ipc::is_child() {
+                crate::ipc::send(&crate::ipc::Msg::OpenWizard);
+            } else {
+                self.shared.open_dialog(DialogKind::SetupWizard);
+            }
         }
+    }
+}
+
+impl Drop for SettingsApp {
+    fn drop(&mut self) {
+        // A window-X close never reaches render's Esc/Cancel path; roll back
+        // the live language preview there too (original reject handler).
+        self.cancel_settings();
     }
 }
 

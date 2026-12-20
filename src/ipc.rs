@@ -17,6 +17,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use serde::{Deserialize, Serialize};
 
 use crate::torrent::seeder::SeederSpec;
+use crate::ui::SpawnKind;
 #[cfg(unix)]
 use crate::ui::Shared;
 
@@ -32,6 +33,12 @@ pub enum Msg {
     EngineGroup(i32),
     /// Config file changed on disk (a dialog saved it); parent reloads.
     ConfigChanged,
+    /// Dialog child asks the daemon to open (or focus) a top-level dialog,
+    /// enforcing one live window per singleton key.
+    OpenDialog(SpawnKind),
+    /// A dialog child accepted Settings and asks the tray daemon to spawn the
+    /// setup wizard after the child exits (original accept-then-open sequence).
+    OpenWizard,
     /// The sudo prompt child cached the password; parent reloads the config
     /// and retries its pending engine action. Carries the password itself
     /// (the stored hash is one-way): the socket is user-only (0600).
@@ -294,6 +301,7 @@ mod tests {
             Msg::SeedStop("model".to_string()),
             Msg::EngineGroup(42),
             Msg::ConfigChanged,
+            Msg::OpenDialog(SpawnKind::About),
             Msg::SudoSet("pw".to_string()),
             Msg::NeedSudo,
             Msg::SudoGot(String::new()),

@@ -21,38 +21,79 @@ use crate::gguf::Hardware;
 use crate::i18n;
 use crate::ui::Shared;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum HoverId {
-    Editor {
-        key: String,
-        value: String,
-        model_path: String,
-    },
-    Key {
-        key: String,
-        desc: String,
-    },
+#[derive(Debug, Clone)]
+struct EditorHover {
+    key: String,
+    value: String,
+    model_path: String,
+    anchor: Pos2,
+    since: Instant,
+    timer_done: bool,
+    /// Unique identity of this hover target (Python's `_tr_hov` tuple object).
+    identity: u64,
 }
 
 #[derive(Debug, Clone)]
-struct HoverNow {
-    id: HoverId,
+struct KeyPending {
+    key: String,
+    desc: String,
     anchor: Pos2,
+    item_top: f32,
+    since: Instant,
+}
+
+#[derive(Debug, Clone)]
+struct KeyTarget {
+    key: String,
+    anchor: Pos2,
+    item_top: f32,
+    identity: u64,
+}
+
+/// Placement data of the translation/help bubble.
+#[derive(Debug, Clone)]
+struct BubbleAnchor {
+    x: f32,
+    /// Normally the bubble is placed at this y (below the editor anchor or
+    /// below the key item).
+    y_down: f32,
+    /// For editor hover this is the editor anchor y; for key items this is the
+    /// item top (original `mapTo(0, -bh - 4)` flip position).
+    up_origin: f32,
+    /// Whether the flip position uses the key-item rule (`item_top - bh - 4`).
+    key_item_up: bool,
 }
 
 #[derive(Debug, Clone)]
 struct BubbleState {
     text: String,
+    anchor: BubbleAnchor,
+}
+
+#[derive(Debug, Clone)]
+struct EditorDetect {
+    key: String,
+    value: String,
+    model_path: String,
     anchor: Pos2,
 }
 
 #[derive(Debug, Clone)]
+struct KeyDetect {
+    key: String,
+    desc: String,
+    anchor: Pos2,
+    item_top: f32,
+}
+
+#[derive(Debug, Clone)]
 struct TrMsg {
-    seq: u64,
-    lang: String,
     text: String,
+    lang: String,
     source: String,
     translated: Option<String>,
+    epoch: u64,
+    target_id: Option<u64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -106,14 +147,30 @@ pub struct EngineConfigApp {
     loaded_rx: Option<Receiver<Vec<String>>>,
     monitor_url: String,
     api_key: String,
-    tr_rx: Option<Receiver<TrMsg>>,
-    tr_seq: u64,
-    hover: Option<HoverNow>,
-    hover_since: Option<Instant>,
+    tr_tx: mpsc::Sender<TrMsg>,
+    tr_rx: Receiver<TrMsg>,
+    /// In-flight `(text, lang, source)` triples (original `_tr_inflight`).
+    tr_inflight: HashSet<(String, String, String)>,
+    /// Incremented whenever the translation source changes.
+    source_epoch: u64,
+    /// Next unique target identity.
+    next_target_id: u64,
+    /// Editor hover target (`_tr_hov`): key/value under the cursor.
+    editor_hover: Option<EditorHover>,
+    /// Key-description hover currently under the pointer (for Enter/Leave).
+    key_pointer_source: Option<(String, String)>,
+    /// Key description timer (1000 ms in `_CliKeyItem`).
+    key_pending: Option<KeyPending>,
+    /// Key target after the timer fires (`_tr_item`).
+    key_target: Option<KeyTarget>,
+    /// 300 ms hide timer (`_tr_hide_timer`).
     hide_at: Option<Instant>,
+    /// Last shown base text (`_tr_base_text`).
+    tr_base_text: String,
     bubble: Option<BubbleState>,
     bubble_rect: Option<Rect>,
-    tr_requested_for: Option<HoverId>,
+    bubble_pointer_inside: bool,
+    keys_scroll_prev: egui::Vec2,
     fact_cache: HashMap<String, Option<ValueFacts>>,
     /// Modal message/question (QMessageBox analog; rendered as an overlay).
     modal: Option<ModalState>,
@@ -148,12 +205,14 @@ fn is_json_path(path: &Path) -> bool {
 }
 
 fn saved_translate_source(cfg: &crate::config::Config) -> String {
+    // Python `str(cfg.get("key_translate_source") or "google")` +
+    // `findData(saved_source)`; an unknown value falls back to Google,
+    // and values are compared exactly (no trimming).
     let raw = cfg
         .extra
         .get("key_translate_source")
         .and_then(|v| v.as_str())
-        .unwrap_or("")
-        .trim();
+        .unwrap_or("google");
     match raw {
         "mymemory" | "model" | "none" => raw.to_string(),
         _ => "google".to_string(),
@@ -215,6 +274,7 @@ impl EngineConfigApp {
             let key = api_key.clone();
             rt.spawn(async move {
                 let mut prev: Vec<String> = Vec::new();
+                let mut first_poll = true;
                 loop {
                     let mut loaded: Vec<String> = Vec::new();
                     let client = reqwest::Client::builder()
@@ -232,34 +292,21 @@ impl EngineConfigApp {
                         if let Ok(resp) = req.send().await {
                             if resp.status() == reqwest::StatusCode::OK {
                                 if let Ok(payload) = resp.json::<Value>().await {
-                                    let rows = payload
-                                        .get("data")
-                                        .and_then(|v| v.as_array())
-                                        .or_else(|| payload.get("models").and_then(|v| v.as_array()));
-                                    for row in rows.into_iter().flatten() {
-                                        let Some(obj) = row.as_object() else { continue };
-                                        let id = obj.get("id").and_then(|v| v.as_str()).unwrap_or("");
-                                        if id.is_empty() {
-                                            continue;
-                                        }
-                                        let state = obj.get("status");
-                                        let value = match state {
-                                            Some(Value::Object(o)) => {
-                                                o.get("value").and_then(|v| v.as_str()).unwrap_or("")
-                                            }
-                                            Some(Value::String(s)) => s.as_str(),
-                                            _ => "",
-                                        };
-                                        let norm = value.trim().to_lowercase().replace('-', "_");
-                                        if matches!(norm.as_str(), "loaded" | "ready" | "running") {
-                                            loaded.push(id.to_string());
+                                    let states =
+                                        crate::engine::parse_server_model_states(&payload);
+                                    for (id, value) in states {
+                                        if crate::engine::is_loaded_server_state(&value) {
+                                            loaded.push(id);
                                         }
                                     }
                                 }
                             }
                         }
                     }
-                    if loaded != prev {
+                    // Always send the first poll (even empty) so the dialog can
+                    // refresh the model-translation option; then only changes.
+                    if loaded != prev || first_poll {
+                        first_poll = false;
                         prev = loaded.clone();
                         if loaded_tx.send(loaded).is_err() {
                             break;
@@ -270,6 +317,7 @@ impl EngineConfigApp {
             });
         }
 
+        let (tr_tx, tr_rx) = mpsc::channel();
         let mut app = Self {
             shared,
             cfg_path,
@@ -289,14 +337,21 @@ impl EngineConfigApp {
             loaded_rx: Some(loaded_rx),
             monitor_url,
             api_key,
-            tr_rx: None,
-            tr_seq: 0,
-            hover: None,
-            hover_since: None,
+            tr_tx,
+            tr_rx,
+            tr_inflight: HashSet::new(),
+            source_epoch: 0,
+            next_target_id: 1,
+            editor_hover: None,
+            key_pointer_source: None,
+            key_pending: None,
+            key_target: None,
             hide_at: None,
+            tr_base_text: String::new(),
             bubble: None,
             bubble_rect: None,
-            tr_requested_for: None,
+            bubble_pointer_inside: false,
+            keys_scroll_prev: egui::Vec2::ZERO,
             fact_cache: HashMap::new(),
             modal: None,
             models_dir,
@@ -305,6 +360,10 @@ impl EngineConfigApp {
         };
         let _ = &mut app.keys_rx;
         app.load();
+        // Original __init__ calls _refresh_translate_combo() unconditionally:
+        // a persisted `model` source with no loaded ids resets to Google with
+        // signals blocked (not persisted).
+        app.refresh_translate_combo();
         app
     }
 
@@ -335,26 +394,81 @@ impl EngineConfigApp {
         self.shared.save_config();
     }
 
+    fn fresh_target_id(&mut self) -> u64 {
+        let id = self.next_target_id;
+        self.next_target_id += 1;
+        id
+    }
+
+    /// Current translation target identity (`_tr_anchor_target`): key item
+    /// preferred, then editor hover tuple; `None` when neither exists.
+    fn current_target_identity(&self) -> Option<u64> {
+        if let Some(t) = &self.key_target {
+            Some(t.identity)
+        } else {
+            self.editor_hover.as_ref().map(|h| h.identity)
+        }
+    }
+
+    /// Key used in the model-translation prompt (`_tr_hover_key`).
+    fn hover_key(&self) -> String {
+        if let Some(t) = &self.key_target {
+            return t.key.clone();
+        }
+        self.editor_hover
+            .as_ref()
+            .map(|h| h.key.clone())
+            .unwrap_or_default()
+    }
+
+    /// `_refresh_translate_combo`: disable Model translation when no model is
+    /// loaded; if it was selected, reset to Google WITHOUT persisting config
+    /// (Qt signals are blocked during this reset).
+    fn refresh_translate_combo(&mut self) {
+        if self.translate_source == "model" && self.loaded_models.is_empty() {
+            self.translate_source = "google".to_string();
+        }
+    }
+
     fn change_translate_source(&mut self, src: String) {
         if src == self.translate_source {
             return;
         }
         self.translate_source = src.clone();
+        // `_on_translate_source_changed`: epoch guard + immediate hide (does
+        // not cancel in-flight fetches; stale completions are discarded and
+        // still cached), then persist the selected source.
+        self.source_epoch += 1;
+        self.hide_tr_now();
         self.persist_translate_source(&src);
-        self.clear_hover_state();
-        self.tr_seq += 1;
-        self.tr_rx = None;
     }
 
-    fn clear_hover_state(&mut self) {
-        self.hover = None;
-        self.hover_since = None;
+    /// `_tr_hide_now`: cancel the 300 ms timer, clear the key item target and
+    /// hide the bubble. The editor hover tuple is deliberately kept, exactly
+    /// like the original.
+    fn hide_tr_now(&mut self) {
         self.hide_at = None;
+        self.key_target = None;
         self.bubble = None;
         self.bubble_rect = None;
-        self.tr_requested_for = None;
-        self.tr_rx = None;
-        self.tr_seq += 1;
+        self.bubble_pointer_inside = false;
+    }
+
+    /// `_tr_schedule_hide`: without a visible bubble just clear the key item;
+    /// otherwise arm the 300 ms hide timer.
+    fn schedule_hide(&mut self, now: Instant) {
+        if self.bubble.is_none() {
+            self.key_target = None;
+            return;
+        }
+        self.hide_at = Some(now + Duration::from_millis(300));
+    }
+
+    /// `_tr_hov_leave`: source left the editor (or became an invalid token).
+    fn editor_hov_leave(&mut self, now: Instant) {
+        self.editor_hover = None;
+        self.key_target = None;
+        self.schedule_hide(now);
     }
 
     fn facts_for_path(&mut self, path: &str) -> Option<ValueFacts> {
@@ -369,65 +483,110 @@ impl EngineConfigApp {
         v
     }
 
-    fn bubble_text_with_facts(&mut self, id: &HoverId, base: String) -> String {
-        if let HoverId::Editor { key, model_path, .. } = id {
-            let facts = self.facts_for_path(model_path);
-            if let Some(f) = facts {
-                let fs = config_value_facts(key, Some(&f));
+    /// `_render_tr_bubble`: base text plus editor facts (when an editor hover
+    /// target is active), anchored below the editor anchor or key item.
+    fn render_tr_bubble(&mut self) {
+        if self.tr_base_text.is_empty() {
+            return;
+        }
+        let mut text = self.tr_base_text.clone();
+        if let Some((key, model_path)) = self
+            .editor_hover
+            .as_ref()
+            .map(|h| (h.key.clone(), h.model_path.clone()))
+        {
+            if let Some(f) = self.facts_for_path(&model_path) {
+                let fs = config_value_facts(&key, Some(&f));
                 if !fs.is_empty() {
-                    return format!("{base}\n{}", fs.join("\n"));
+                    text = format!("{text}\n{}", fs.join("\n"));
                 }
             }
         }
-        base
+        let anchor = if let Some(t) = &self.key_target {
+            BubbleAnchor {
+                x: t.anchor.x,
+                y_down: t.anchor.y,
+                up_origin: t.item_top,
+                key_item_up: true,
+            }
+        } else if let Some(h) = &self.editor_hover {
+            BubbleAnchor {
+                x: h.anchor.x,
+                y_down: h.anchor.y,
+                up_origin: h.anchor.y,
+                key_item_up: false,
+            }
+        } else {
+            return;
+        };
+        self.bubble = Some(BubbleState { text, anchor });
     }
 
-    fn set_bubble(&mut self, hover: &HoverNow, text: String) {
-        self.bubble = Some(BubbleState {
-            text,
-            anchor: hover.anchor,
-        });
+    /// `_show_tr_bubble`.
+    fn show_tr_bubble(&mut self, translated: String) {
+        self.tr_base_text = translated;
+        self.render_tr_bubble();
     }
 
-    fn request_translation(&mut self, hover: &HoverNow, text: &str, lang: &str) {
-        self.tr_requested_for = Some(hover.id.clone());
+    /// `_start_tr_for`.
+    fn start_tr_for(&mut self, text: &str, lang: &str) {
         let raw_source = self.translate_source.clone();
+        if raw_source == "none" {
+            if self.key_target.is_some() {
+                // Key descriptions: "Don't translate" hides the bubble.
+                self.hide_tr_now();
+            } else {
+                // Editor help: show the source text (help + facts) immediately.
+                self.show_tr_bubble(text.to_string());
+            }
+            return;
+        }
         let source = if raw_source == "model"
-            && (self.loaded_models.is_empty() || self.monitor_url.trim().is_empty())
+            && (self.loaded_models.is_empty() || self.monitor_url.is_empty())
         {
             "google".to_string()
         } else {
             raw_source
         };
         if let Some(cached) = cached_translation(text, lang, &source) {
-            let full = self.bubble_text_with_facts(&hover.id, cached);
-            self.set_bubble(hover, full);
+            self.show_tr_bubble(cached);
             return;
         }
-        self.tr_seq += 1;
-        let seq = self.tr_seq;
-        let (tx, rx) = mpsc::channel();
-        self.tr_rx = Some(rx);
+        self.start_tr_fetch(text, lang, &source);
+    }
+
+    /// `_start_tr_fetch`: deduplicated by `(text, lang, source)` in-flight set;
+    /// captures target identity and source epoch; always computes the model
+    /// fallback to Google when the model fetch fails and the target+epoch are
+    /// still current.
+    fn start_tr_fetch(&mut self, text: &str, lang: &str, source: &str) {
+        let triple = (text.to_string(), lang.to_string(), source.to_string());
+        if self.tr_inflight.contains(&triple) {
+            return;
+        }
+        self.tr_inflight.insert(triple.clone());
+        let target_id = self.current_target_identity();
+        let epoch = self.source_epoch;
         let rt = self.shared.rt.clone();
         let monitor = self.monitor_url.clone();
         let api_key = self.api_key.clone();
         let model_id = self.loaded_models.first().cloned().unwrap_or_default();
-        let key_for_prompt = match &hover.id {
-            HoverId::Editor { key, .. } => key.clone(),
-            HoverId::Key { key, .. } => key.clone(),
-        };
+        let key_for_prompt = self.hover_key();
+        let tx = self.tr_tx.clone();
         let text_s = text.to_string();
         let lang_s = lang.to_string();
-        let source_s = source.clone();
+        let source_s = source.to_string();
         rt.spawn(async move {
-            let mut used = source_s.clone();
             let translated = match source_s.as_str() {
                 "google" => fetch_google_translation(&text_s, &lang_s).await,
                 "mymemory" => fetch_mymemory_translation(&text_s, &lang_s).await,
                 "model" => {
-                    let mut res = None;
-                    if !model_id.is_empty() && !monitor.trim().is_empty() {
-                        res = fetch_engine_translation(
+                    // `_start_tr_for` already falls back to Google when no
+                    // model is loaded or monitor_url is empty.
+                    if model_id.is_empty() || monitor.is_empty() {
+                        None
+                    } else {
+                        fetch_engine_translation(
                             &monitor,
                             &api_key,
                             &model_id,
@@ -435,67 +594,116 @@ impl EngineConfigApp {
                             &lang_s,
                             &key_for_prompt,
                         )
-                        .await;
+                        .await
                     }
-                    if res.is_none() {
-                        if let Some(g) = fetch_google_translation(&text_s, &lang_s).await {
-                            used = "google".to_string();
-                            res = Some(g);
-                        }
-                    }
-                    res
                 }
                 _ => None,
             };
             let _ = tx.send(TrMsg {
-                seq,
-                lang: lang_s,
                 text: text_s,
-                source: used,
+                lang: lang_s,
+                source: source_s,
                 translated,
+                epoch,
+                target_id,
             });
         });
     }
 
-    fn maybe_start_hover(&mut self) {
-        let Some(hover) = self.hover.clone() else { return };
-        if self.tr_requested_for.as_ref() == Some(&hover.id) {
+    /// `_start_tr_fetch` completion callback.
+    fn on_tr_complete(&mut self, msg: TrMsg) {
+        let triple = (
+            msg.text.clone(),
+            msg.lang.clone(),
+            msg.source.clone(),
+        );
+        self.tr_inflight.remove(&triple);
+        let translated = msg.translated.unwrap_or_default();
+        if translated.is_empty() {
+            // Model provider failed: retry Google only while the source epoch
+            // and the target identity are unchanged.
+            if msg.source == "model"
+                && msg.epoch == self.source_epoch
+                && msg.target_id == self.current_target_identity()
+            {
+                self.start_tr_fetch(&msg.text, &msg.lang, "google");
+            }
             return;
         }
-        let elapsed = self
-            .hover_since
-            .map(|t| t.elapsed() >= Duration::from_millis(1000))
-            .unwrap_or(false);
-        if !elapsed {
+        // Cache regardless of visibility, language, epoch or target changes.
+        cache_translation(&msg.text, &msg.lang, &msg.source, &translated);
+        if i18n::current_lang() != msg.lang
+            || msg.epoch != self.source_epoch
+            || msg.target_id != self.current_target_identity()
+        {
+            return;
+        }
+        self.show_tr_bubble(translated);
+    }
+
+    /// `_editor_hover_show` (1000 ms editor timer).
+    fn editor_hover_show(&mut self, now: Instant) {
+        let Some(h) = self.editor_hover.as_ref() else {
+            return;
+        };
+        if h.timer_done {
+            return;
+        }
+        if now.duration_since(h.since) < Duration::from_millis(1000)
+            || !self.editor_hover.as_ref().is_some_and(|h| !h.timer_done)
+        {
+            return;
+        }
+        let key = self.editor_hover.as_ref().unwrap().key.clone();
+        let Some(help) = config_key_help(&key) else { return };
+        let Some(h) = self.editor_hover.as_mut() else { return };
+        h.timer_done = true;
+        let lang = i18n::current_lang();
+        if lang == "en" {
+            self.hide_tr_now();
+            return;
+        }
+        // Stop the 300 ms hide timer, then fetch/show the help text.
+        self.hide_at = None;
+        self.start_tr_for(help, &lang);
+    }
+
+    /// `_on_key_hover` (fires after the 1000 ms key-description timer).
+    fn fire_key_hover(&mut self) {
+        if !self
+            .key_pending
+            .as_ref()
+            .is_some_and(|p| p.since.elapsed() >= Duration::from_millis(1000))
+        {
+            return;
+        }
+        let Some(p) = self.key_pending.take() else {
+            return;
+        };
+        if p.desc.is_empty() {
             return;
         }
         let lang = i18n::current_lang();
         if lang == "en" {
-            self.tr_requested_for = Some(hover.id.clone());
-            self.bubble = None;
             return;
         }
-        match hover.id.clone() {
-            HoverId::Key { key, desc } => {
-                if self.translate_source == "none" {
-                    self.tr_requested_for = Some(hover.id.clone());
-                    self.bubble = None;
-                    return;
-                }
-                let _ = key;
-                self.request_translation(&hover, &desc, &lang);
-            }
-            HoverId::Editor { key, .. } => {
-                let Some(help) = config_key_help(&key) else { return };
-                if self.translate_source == "none" {
-                    self.tr_requested_for = Some(hover.id.clone());
-                    let full = self.bubble_text_with_facts(&hover.id, help.to_string());
-                    self.set_bubble(&hover, full);
-                } else {
-                    self.request_translation(&hover, help, &lang);
-                }
-            }
-        }
+        // Stop hide timer, clear editor target, install the key item target.
+        // The widget object identity is stable per key item (even after a
+        // leave/re-enter), unlike editor hover tuple objects.
+        self.hide_at = None;
+        self.editor_hover = None;
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        std::hash::Hash::hash(&p.key, &mut hasher);
+        std::hash::Hash::hash(&p.desc, &mut hasher);
+        let identity = std::hash::Hasher::finish(&hasher) | (1u64 << 63);
+        let desc = p.desc.clone();
+        self.key_target = Some(KeyTarget {
+            key: p.key,
+            anchor: p.anchor,
+            item_top: p.item_top,
+            identity,
+        });
+        self.start_tr_for(&desc, &lang);
     }
 
     fn check_models(&mut self, interactive: bool) {
@@ -656,22 +864,21 @@ impl EngineConfigApp {
                 self.loaded_rx = None;
             }
             if let Some(v) = new_loaded {
-                self.loaded_models = v;
-                if self.translate_source == "model" && self.loaded_models.is_empty() {
-                    self.translate_source = "google".to_string();
-                    self.clear_hover_state();
+                // `apply_loaded_models`: early return when the list is unchanged.
+                if v != self.loaded_models {
+                    self.loaded_models = v;
+                    // Refresh the combo's Model option; resets a selected
+                    // model source to Google without persisting config.
+                    self.refresh_translate_combo();
                 }
             }
         }
-        let mut incoming_tr: Option<TrMsg> = None;
-        if let Some(rx) = &self.tr_rx {
-            match rx.try_recv() {
-                Ok(m) => {
-                    incoming_tr = Some(m);
-                    self.tr_rx = None;
-                }
-                Err(TryRecvError::Empty) => {}
-                Err(TryRecvError::Disconnected) => self.tr_rx = None,
+        let mut incoming_tr: Vec<TrMsg> = Vec::new();
+        loop {
+            match self.tr_rx.try_recv() {
+                Ok(m) => incoming_tr.push(m),
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => break,
             }
         }
 
@@ -726,81 +933,88 @@ impl EngineConfigApp {
         // Bottom bar: Check Models, Launch keys, translation combo, stretch,
         // Save, Close (original button row). Panels must be declared bottom-
         // first so CentralPanel keeps only the remaining space.
-        egui::Panel::bottom("engine_config_bar").show(ui, |ui| {
-            ui.add_space(4.0);
-            ui.horizontal(|ui| {
-                if models_enabled {
-                    if super::glyph_button(&shared, ui, "search", i18n::tr("Check Models"), true)
-                        .clicked()
-                    {
-                        check_clicked = true;
+        egui::Panel::bottom("engine_config_bar")
+            .frame(egui::Frame::new().inner_margin(egui::Margin {
+                left: 12,
+                right: 12,
+                top: 0,
+                bottom: 8,
+            }))
+            .show(ui, |ui| {
+                super::widgets::control_row(ui, |ui| {
+                    if models_enabled {
+                        if super::glyph_button(&shared, ui, "search", i18n::tr("Check Models"), true)
+                            .clicked()
+                        {
+                            check_clicked = true;
+                        }
                     }
-                }
-                let keys_resp = ui
-                    .add_enabled(
-                        keys_enabled,
-                        egui::Button::new(i18n::tr("Launch keys")).selected(keys_button_active),
-                    )
-                    .on_hover_text(i18n::wrap_tip(
-                        &i18n::tr("Engine help is not available"),
+                    let keys_resp = ui
+                        .add_enabled(
+                            keys_enabled,
+                            egui::Button::new(i18n::tr("Launch keys"))
+                                .selected(keys_button_active)
+                                .min_size(egui::vec2(0.0, super::widgets::CTRL_H)),
+                        )
+                        .on_hover_text(i18n::wrap_tip(
+                            &i18n::tr("Engine help is not available"),
+                            50,
+                        ));
+                    if keys_resp.clicked() {
+                        keys_toggle_clicked = true;
+                    }
+                    let tr_label = match self.translate_source.as_str() {
+                        "mymemory" => i18n::tr("MyMemory"),
+                        "model" => i18n::tr("Model translation"),
+                        "none" => i18n::tr("Don't translate"),
+                        _ => i18n::tr("Google Translate"),
+                    };
+                    let combo_resp = egui::ComboBox::from_id_salt("engine_tr_source")
+                        .selected_text(tr_label)
+                        .width(190.0)
+                        .show_ui(ui, |ui| {
+                            let options = [
+                                ("google", i18n::tr("Google Translate")),
+                                ("mymemory", i18n::tr("MyMemory")),
+                                ("model", i18n::tr("Model translation")),
+                                ("none", i18n::tr("Don't translate")),
+                            ];
+                            for (val, label) in options {
+                                if val == "model" && !has_model {
+                                    ui.add_enabled_ui(false, |ui| {
+                                        let _ = ui.selectable_label(
+                                            self.translate_source == val,
+                                            label,
+                                        );
+                                    });
+                                } else if ui
+                                    .selectable_label(self.translate_source == val, label)
+                                    .clicked()
+                                {
+                                    source_choice = Some(val.to_string());
+                                }
+                            }
+                        });
+                    combo_resp.response.on_hover_text(i18n::wrap_tip(
+                        &i18n::tr(
+                            "Translation method for key descriptions on hover; the model option needs a model loaded in the engine",
+                        ),
                         50,
                     ));
-                if keys_resp.clicked() {
-                    keys_toggle_clicked = true;
-                }
-                let tr_label = match self.translate_source.as_str() {
-                    "mymemory" => i18n::tr("MyMemory"),
-                    "model" => i18n::tr("Model translation"),
-                    "none" => i18n::tr("Don't translate"),
-                    _ => i18n::tr("Google Translate"),
-                };
-                let combo_resp = egui::ComboBox::from_id_salt("engine_tr_source")
-                    .selected_text(tr_label)
-                    .width(190.0)
-                    .show_ui(ui, |ui| {
-                        let options = [
-                            ("google", i18n::tr("Google Translate")),
-                            ("mymemory", i18n::tr("MyMemory")),
-                            ("model", i18n::tr("Model translation")),
-                            ("none", i18n::tr("Don't translate")),
-                        ];
-                        for (val, label) in options {
-                            if val == "model" && !has_model {
-                                ui.add_enabled_ui(false, |ui| {
-                                    let _ = ui.selectable_label(
-                                        self.translate_source == val,
-                                        label,
-                                    );
-                                });
-                            } else if ui
-                                .selectable_label(self.translate_source == val, label)
-                                .clicked()
-                            {
-                                source_choice = Some(val.to_string());
-                            }
+                    super::widgets::right_in_row(ui, |ui| {
+                        if super::glyph_button(&shared, ui, "cancel", i18n::tr("Close"), true)
+                            .clicked()
+                        {
+                            close_clicked = true;
+                        }
+                        if super::glyph_button(&shared, ui, "save", i18n::tr("Save"), true)
+                            .clicked()
+                        {
+                            save_clicked = true;
                         }
                     });
-                combo_resp.response.on_hover_text(i18n::wrap_tip(
-                    &i18n::tr(
-                        "Translation method for key descriptions on hover; the model option needs a model loaded in the engine",
-                    ),
-                    50,
-                ));
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if super::glyph_button(&shared, ui, "cancel", i18n::tr("Close"), true)
-                        .clicked()
-                    {
-                        close_clicked = true;
-                    }
-                    if super::glyph_button(&shared, ui, "save", i18n::tr("Save"), true)
-                        .clicked()
-                    {
-                        save_clicked = true;
-                    }
                 });
             });
-            ui.add_space(2.0);
-        });
 
         if keys_toggle_clicked {
             self.keys_visible = !self.keys_visible;
@@ -818,23 +1032,23 @@ impl EngineConfigApp {
             self.should_close = true;
         }
 
-        let mut hover_probe: Option<HoverNow> = None;
         let mut hide_keys = false;
         let mut copied_key: Option<String> = None;
-        let mut key_clear_hover = false;
+        let mut key_detected: Option<KeyDetect> = None;
+        let mut keys_scroll_offset: Option<egui::Vec2> = None;
 
         if self.keys_visible {
             egui::Panel::right("config_keys")
                 .default_size(320.0)
                 .min_size(220.0)
                 .show(ui, |ui| {
-                    ui.horizontal(|ui| {
+                    super::widgets::control_row(ui, |ui| {
                         let title = match &self.copy_feedback {
                             Some((k, _)) => i18n::tr_f("Copied: {key}", &[("key", k)]),
                             None => i18n::tr("Launch keys"),
                         };
                         ui.label(RichText::new(title).strong());
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        super::widgets::right_in_row(ui, |ui| {
                             let resp = super::glyph_button(&shared, ui, "cancel", "", true);
                             if resp
                                 .on_hover_text(i18n::wrap_tip(&i18n::tr("Hide keys"), 50))
@@ -845,7 +1059,7 @@ impl EngineConfigApp {
                         });
                     });
                     ui.add(
-                        egui::TextEdit::singleline(&mut self.keys_filter)
+                        super::widgets::text_field(&mut self.keys_filter)
                             .hint_text(i18n::tr("Filter keys…")),
                     );
                     ui.add_space(2.0);
@@ -868,7 +1082,8 @@ impl EngineConfigApp {
                         }
                         KeysState::Ok => {
                             let query = self.keys_filter.trim().to_lowercase();
-                            egui::ScrollArea::vertical()
+                            let scroll_out = egui::ScrollArea::vertical()
+                                .id_salt("config_keys_scroll")
                                 .auto_shrink([false, false])
                                 .show(ui, |ui| {
                                     for (idx, (key, desc)) in self.keys.iter().enumerate() {
@@ -886,9 +1101,9 @@ impl EngineConfigApp {
                                                 )
                                                 .selectable(false),
                                             );
-                                            let mut desc_resp = None;
+                                            let mut desc_rect = None;
                                             if !desc.is_empty() {
-                                                desc_resp = Some(ui.add(
+                                                let resp = ui.add(
                                                     egui::Label::new(
                                                         RichText::new(desc.clone())
                                                             .small()
@@ -896,12 +1111,13 @@ impl EngineConfigApp {
                                                     )
                                                     .selectable(false)
                                                     .wrap(),
-                                                ));
+                                                );
+                                                desc_rect = Some(resp.rect);
                                             }
-                                            (kresp, desc_resp)
+                                            (kresp, desc_rect)
                                         });
                                         let item_rect = item_ir.response.rect;
-                                        let (_kresp, desc_resp) = item_ir.inner;
+                                        let (_kresp, desc_rect) = item_ir.inner;
                                         let click_resp = ui.interact(
                                             item_rect,
                                             ui.scope_id().with(("key_item", idx, key)),
@@ -909,21 +1125,29 @@ impl EngineConfigApp {
                                         );
                                         if click_resp.clicked() {
                                             copied_key = Some(key.clone());
-                                            key_clear_hover = true;
                                         }
-                                        if let Some(dr) = desc_resp {
-                                            if dr.hovered() {
-                                                hover_probe = Some(HoverNow {
-                                                    id: HoverId::Key {
-                                                        key: key.clone(),
-                                                        desc: desc.clone(),
-                                                    },
-                                                    anchor: pos2(dr.rect.left(), dr.rect.bottom() + 4.0),
-                                                });
-                                            }
+                                        // The click overlay above spans the whole
+                                        // item and steals `hovered()` from the
+                                        // description label, so detect hover from the
+                                        // stored label rect (respecting the scroll
+                                        // viewport clip). Original `_CliKeyItem`:
+                                        // only the description label starts the
+                                        // 1000 ms timer; the bubble anchor is the
+                                        // full item bottom-left + 4 px.
+                                        if desc_hover_under_pointer(ui, desc_rect) {
+                                            key_detected = Some(KeyDetect {
+                                                key: key.clone(),
+                                                desc: desc.clone(),
+                                                anchor: pos2(
+                                                    item_rect.left(),
+                                                    item_rect.bottom() + 4.0,
+                                                ),
+                                                item_top: item_rect.top(),
+                                            });
                                         }
                                     }
                                 });
+                            keys_scroll_offset = Some(scroll_out.state.clamped_offset());
                         }
                     }
                 });
@@ -933,13 +1157,20 @@ impl EngineConfigApp {
             self.keys_visible = false;
         }
         if let Some(key) = copied_key {
+            // `_copy_key`: hide the bubble immediately, copy, show feedback.
+            self.hide_tr_now();
             ui.ctx().copy_text(key.clone());
             self.copy_feedback = Some((key, Instant::now()));
         }
-        if key_clear_hover {
-            self.clear_hover_state();
+        if let Some(offset) = keys_scroll_offset {
+            if offset != self.keys_scroll_prev {
+                self.keys_scroll_prev = offset;
+                // Both keys scroll bars call `_tr_hide_now` on valueChanged.
+                self.hide_tr_now();
+            }
         }
 
+        let mut editor_detected: Option<EditorDetect> = None;
         // Central editor pane: editor fills the pane, JSON status sits below.
         egui::CentralPanel::default().show(ui, |ui| {
             if !self.load_error.is_empty() {
@@ -970,13 +1201,19 @@ impl EngineConfigApp {
                                 if let Some((key, value)) = editor_hover_token(line, col_byte) {
                                     if config_key_help(&key).is_some() {
                                         let model_path = editor_entry_model(&lines, line_no);
-                                        hover_probe = Some(HoverNow {
-                                            id: HoverId::Editor {
-                                                key,
-                                                value,
-                                                model_path,
-                                            },
-                                            anchor: pos2(p.x, p.y + 20.0),
+                                        let style = ui.style().clone();
+                                        let mono_font =
+                                            egui::TextStyle::Monospace.resolve(&style);
+                                        let row_h = ui.ctx().fonts_mut(|f| {
+                                            f.row_height(&mono_font)
+                                        });
+                                        editor_detected = Some(EditorDetect {
+                                            key,
+                                            value,
+                                            model_path,
+                                            // Original anchor: cursor viewport point
+                                            // mapped with fontMetrics().height() + 6.
+                                            anchor: pos2(p.x, p.y + row_h + 6.0),
                                         });
                                     }
                                 }
@@ -1002,78 +1239,128 @@ impl EngineConfigApp {
             }
         });
 
-        // Hover state machine (1000 ms delay, 300 ms hide timer, editable/
-        // list targets like the original timers).
+        // ---- Translation hover state machine (exact Python timers) --------
+        // 1000 ms editor timer, 1000 ms key-description timer, 300 ms hide
+        // timer, in-flight dedupe by (text,lang,source), source epoch guard,
+        // target identity guard and busy cursor while fetches are running.
         let now = Instant::now();
-        match hover_probe {
-            Some(h) => {
-                let changed = self
-                    .hover
+        let pointer = ui.ctx().input(|i| i.pointer.hover_pos());
+        let over_bubble_prev = if self.bubble.is_some() {
+            pointer
+                .zip(self.bubble_rect)
+                .map(|(p, r)| r.contains(p))
+                .unwrap_or(false)
+        } else {
+            false
+        };
+
+        // Key description Enter/Leave (Qt `_CliKeyItem.eventFilter`).
+        let key_now = if over_bubble_prev {
+            None
+        } else {
+            key_detected.clone()
+        };
+        let key_sig = key_now.as_ref().map(|k| (k.key.clone(), k.desc.clone()));
+        if self.key_pointer_source != key_sig {
+            if self.key_pointer_source.is_some() {
+                // Event Leave: stop the 1000 ms timer, emit hover_left.
+                self.key_pending = None;
+                self.schedule_hide(now);
+            }
+            if let Some(k) = &key_now {
+                // Event Enter: starts the 1000 ms timer only (does not stop
+                // an existing hide timer).
+                self.key_pending = Some(KeyPending {
+                    key: k.key.clone(),
+                    desc: k.desc.clone(),
+                    anchor: k.anchor,
+                    item_top: k.item_top,
+                    since: now,
+                });
+            }
+            self.key_pointer_source = key_sig;
+        } else if let (Some(p), Some(k)) = (self.key_pending.as_mut(), key_now.as_ref()) {
+            p.anchor = k.anchor;
+            p.item_top = k.item_top;
+        }
+
+        // Editor hover (`_editor_hover_at` / `_hov_leave`).
+        let ed_now = if over_bubble_prev {
+            None
+        } else {
+            editor_detected.clone()
+        };
+        match ed_now {
+            Some(det) => {
+                let same = self
+                    .editor_hover
                     .as_ref()
-                    .map(|old| old.id != h.id)
-                    .unwrap_or(true);
-                if changed {
-                    self.hover = Some(h.clone());
-                    self.hover_since = Some(now);
-                    self.hide_at = None;
-                    self.bubble = None;
-                    self.bubble_rect = None;
-                    self.tr_rx = None;
-                    self.tr_seq += 1;
-                    self.tr_requested_for = None;
-                } else if let Some(old) = self.hover.as_mut() {
-                    old.anchor = h.anchor;
-                    // Re-entering the source target cancels a pending hide.
-                    self.hide_at = None;
+                    .is_some_and(|h| h.key == det.key && h.value == det.value);
+                if !same {
+                    // New token: stop timer, hide bubble now, install new tuple.
+                    // Same token returns early and keeps the original anchor.
+                    self.hide_tr_now();
+                    let identity = self.fresh_target_id();
+                    self.editor_hover = Some(EditorHover {
+                        key: det.key,
+                        value: det.value,
+                        model_path: det.model_path,
+                        anchor: det.anchor,
+                        since: now,
+                        timer_done: false,
+                        identity,
+                    });
                 }
             }
             None => {
-                if self.hover.is_some() {
-                    if self.bubble.is_some() {
-                        let pointer = ui.ctx().input(|i| i.pointer.hover_pos());
-                        let over_bubble = pointer
-                            .map(|p| self.bubble_rect.map(|r| r.contains(p)).unwrap_or(false))
-                            .unwrap_or(false);
-                        if over_bubble {
-                            self.hide_at = None;
-                        } else if self.hide_at.is_none() {
-                            self.hide_at = Some(now + Duration::from_millis(300));
-                        }
-                        if let Some(deadline) = self.hide_at {
-                            if now >= deadline {
-                                self.clear_hover_state();
-                            }
-                        }
-                    } else {
-                        // Nothing visible yet: dropping the target immediately
-                        // makes an in-flight answer ignored (original too).
-                        self.clear_hover_state();
-                    }
+                if self.editor_hover.is_some() {
+                    self.editor_hov_leave(now);
                 }
             }
         }
 
-        if let Some(msg) = incoming_tr {
-            if msg.seq == self.tr_seq {
-                if let Some(t) = msg.translated {
-                    if i18n::current_lang() == msg.lang {
-                        cache_translation(&msg.text, &msg.lang, &msg.source, &t);
-                        if let Some(h) = self.hover.clone() {
-                            if self.tr_requested_for.as_ref() == Some(&h.id) && self.hide_at.is_none() {
-                                let full = self.bubble_text_with_facts(&h.id, t);
-                                self.set_bubble(&h, full);
-                            }
-                        }
-                    }
-                }
+        // Timers fire.
+        self.editor_hover_show(now);
+        self.fire_key_hover();
+
+        // Bubble enter/leave (`_TrBubble.enter_hold` / `left`).
+        let over_now = if self.bubble.is_some() {
+            pointer
+                .zip(self.bubble_rect)
+                .map(|(p, r)| r.contains(p))
+                .unwrap_or(false)
+        } else {
+            false
+        };
+        if over_now {
+            // Enter stops the 300 ms hide timer.
+            self.hide_at = None;
+        } else if self.bubble_pointer_inside {
+            // Left schedules a fresh 300 ms hide.
+            self.schedule_hide(now);
+        }
+        self.bubble_pointer_inside = over_now;
+
+        // 300 ms hide timer expiry.
+        if let Some(deadline) = self.hide_at {
+            if now >= deadline {
+                self.hide_tr_now();
             }
         }
-        self.maybe_start_hover();
 
-        if self.bubble.is_some() && self.modal.is_none() {
-            let bubble = self.bubble.clone().unwrap();
-            let rect = draw_tr_bubble(ui, bubble.anchor, &bubble.text);
-            self.bubble_rect = Some(rect);
+        // Network completions: cache always; show only when visible
+        // (dialog rendering), language/epoch/target all still match.
+        for msg in incoming_tr {
+            self.on_tr_complete(msg);
+        }
+
+        if self.modal.is_none() {
+            if let Some(bubble) = self.bubble.clone() {
+                let rect = draw_tr_bubble(ui, &bubble.anchor, &bubble.text);
+                self.bubble_rect = Some(rect);
+            } else {
+                self.bubble_rect = None;
+            }
         } else {
             self.bubble_rect = None;
         }
@@ -1139,12 +1426,20 @@ impl EngineConfigApp {
                 }
             }
         }
+
+        // Application-level busy cursor while any translation is in flight.
+        if !self.tr_inflight.is_empty() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Progress);
+        }
     }
 }
 
-/// Draw the translated/help bubble as a foreground popup at `anchor`, clamped
-/// into the viewport and flipped above when it would overflow the bottom.
-fn draw_tr_bubble(ui: &Ui, anchor: Pos2, text: &str) -> Rect {
+/// Draw the translated/help bubble as a foreground popup with the original
+/// width/height limits: max width `min(480, max(160, dialog_width - 24))`,
+/// 260-px height with scrolling, horizontal clamping and flip-above when it
+/// would overflow the bottom. Editor flip uses `max(8, y - bh - 4)`; a command
+/// key item flips from its top edge (`item_top - bh - 4`).
+fn draw_tr_bubble(ui: &Ui, anchor: &BubbleAnchor, text: &str) -> Rect {
     let content = ui.ctx().content_rect();
     let max_w = (content.width() - 24.0).max(160.0).min(480.0);
     let wrap_w = (max_w - 16.0).max(40.0);
@@ -1154,15 +1449,19 @@ fn draw_tr_bubble(ui: &Ui, anchor: Pos2, text: &str) -> Rect {
     let galley = ui.ctx().fonts_mut(|f| {
         f.layout(text.to_owned(), font_id, text_color, wrap_w)
     });
-    let bw = galley.size().x + 16.0;
-    let bh = galley.size().y + 12.0;
-    let max_x = (content.right() - bw - 8.0).max(content.left() + 8.0);
-    let x = anchor.x.clamp(content.left() + 8.0, max_x);
-    let mut y = anchor.y;
+    let bw = (galley.size().x + 16.0).min(max_w);
+    let bh = galley.size().y.min(244.0) + 16.0;
+    let min_x = content.left() + 8.0;
+    let max_x = (content.right() - bw - 8.0).max(min_x);
+    let x = anchor.x.clamp(min_x, max_x);
+    let mut y = anchor.y_down;
     if y + bh > content.bottom() - 8.0 {
-        y = (anchor.y - bh - 4.0).max(content.top() + 8.0);
+        y = if anchor.key_item_up {
+            anchor.up_origin - bh - 4.0
+        } else {
+            (anchor.up_origin - bh - 4.0).max(content.top() + 8.0)
+        };
     }
-    y = y.max(content.top() + 8.0);
     let resp = egui::Area::new(egui::Id::unique("engine_config_tr_bubble"))
         .order(egui::Order::Foreground)
         .fixed_pos(pos2(x, y))
@@ -1172,7 +1471,8 @@ fn draw_tr_bubble(ui: &Ui, anchor: Pos2, text: &str) -> Rect {
                 .show(ui, |ui| {
                     ui.set_max_width(wrap_w);
                     egui::ScrollArea::vertical()
-                        .max_height(260.0)
+                        .id_salt("engine_config_tr_bubble_scroll")
+                        .max_height(244.0)
                         .show(ui, |ui| {
                             ui.add(egui::Label::new(text).wrap());
                         });
@@ -1534,9 +1834,71 @@ pub fn parse_cli_help(text: &str) -> Vec<(String, String)> {
     result
 }
 
+/// Hover test for a key's description label. `Ui::rect_contains_pointer`
+/// checks the pointer position, the current layer and the scroll viewport
+/// clip, so the full-item click overlay on the same layer cannot mask it the
+/// way `Label::hovered()` did.
+fn desc_hover_under_pointer(ui: &Ui, desc_rect: Option<Rect>) -> bool {
+    desc_rect.is_some_and(|rect| ui.rect_contains_pointer(rect))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn key_description_hover_is_detected_under_click_overlay() {
+        let ctx = egui::Context::default();
+        let mut input = egui::RawInput::default();
+        input.screen_rect = Some(Rect::from_min_size(pos2(0.0, 0.0), egui::vec2(420.0, 240.0)));
+        let mut desc_rect: Option<Rect> = None;
+        let mut item_rect: Option<Rect> = None;
+        let mut detected = false;
+        // First pass measures the layout; the second feeds a PointerMoved
+        // event over the measured description rect while the click overlay
+        // spans the whole key item (label + description) on the same layer.
+        for pass in 0..2 {
+            if pass == 1 {
+                input.events.clear();
+                let dr = desc_rect.expect("description rect measured on pass 0");
+                input.events.push(egui::Event::PointerMoved(dr.center()));
+            }
+            let mut out = ctx.run_ui(input.clone(), |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    let item_ir = ui.scope(|ui| {
+                        let key = ui.add(
+                            egui::Label::new(RichText::new("--kv").monospace().strong())
+                                .selectable(false),
+                        );
+                        let desc = ui.add(
+                            egui::Label::new(
+                                RichText::new("KV cache format and GPU").small().weak(),
+                            )
+                            .selectable(false)
+                            .wrap(),
+                        );
+                        (key, desc)
+                    });
+                    let ir = item_ir.response.rect;
+                    let dr = item_ir.inner.1.rect;
+                    let _click =
+                        ui.interact(ir, egui::Id::unique("cli_key_overlay"), egui::Sense::click());
+                    if pass == 0 {
+                        desc_rect = Some(dr);
+                        item_rect = Some(ir);
+                        assert!(!desc_hover_under_pointer(ui, None));
+                    } else {
+                        detected = desc_hover_under_pointer(ui, Some(dr));
+                    }
+                });
+            });
+            out.textures_delta.clear();
+        }
+        let dr = desc_rect.unwrap();
+        let ir = item_rect.unwrap();
+        assert!(ir.contains(dr.center()), "overlay spans the item including desc");
+        assert!(detected, "pointer over description must start the hover timer");
+    }
 
     #[test]
     fn parse_cli_help_extracts_keys_and_descriptions() {

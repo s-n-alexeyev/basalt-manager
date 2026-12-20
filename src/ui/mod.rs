@@ -17,6 +17,7 @@ pub mod settings;
 pub mod setup_wizard;
 pub mod torrent_search;
 pub mod torrent_share;
+pub mod widgets;
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -217,14 +218,22 @@ impl Context {
     pub fn install_dialog_opener(&self, opener: DialogOpener) {
         *self.dialog_opener.lock().unwrap() = Some(opener);
     }
-    /// Open a dialog viewport through the installed host opener. A no-op
-    /// (logged) when the host is not running yet.
+    /// Open a dialog viewport through the installed host opener, or spawn a
+    /// child process when no in-process host owns windows.
     pub fn open_dialog(&self, kind: DialogKind) {
         let opener = self.dialog_opener.lock().unwrap().clone();
         match opener {
             Some(op) => op(kind),
-            // No in-process host (tray daemon / dialog child): spawn a child.
+            // No in-process host: tray-mode dialog child. Route top-level
+            // dialogs through the tray daemon so it can enforce one live
+            // window per singleton key and focus an already-open one.
             None => {
+                if crate::ipc::is_child() {
+                    if let Some(spawn) = kind.to_spawn_kind() {
+                        crate::ipc::send(&crate::ipc::Msg::OpenDialog(spawn));
+                        return;
+                    }
+                }
                 spawn_dialog(&kind);
             }
         }
@@ -494,6 +503,33 @@ impl DialogKind {
         };
         egui::ViewportId::from_hash_of(key)
     }
+
+    /// Stable single-instance key: one live window per dialog kind, ignoring
+    /// arguments (prefill, model path, picker title/initial). Any invocation
+    /// while a window with this key is open focuses/reuses that window.
+    pub fn instance_key(&self) -> &'static str {
+        self.geo_key()
+    }
+
+    /// Serializable kind for a dialog child process (`None` for the picker,
+    /// which returns through an in-process channel only).
+    pub fn to_spawn_kind(&self) -> Option<SpawnKind> {
+        Some(match self {
+            DialogKind::About => SpawnKind::About,
+            DialogKind::Settings => SpawnKind::Settings,
+            DialogKind::Logs => SpawnKind::Logs,
+            DialogKind::Models => SpawnKind::Models,
+            DialogKind::EngineVersion => SpawnKind::EngineVersion,
+            DialogKind::EngineConfig => SpawnKind::EngineConfig,
+            DialogKind::TorrentSearch(p) => SpawnKind::TorrentSearch(p.clone()),
+            DialogKind::TorrentShare => SpawnKind::TorrentShare,
+            DialogKind::Bench(n, p) => SpawnKind::Bench(n.clone(), p.clone()),
+            DialogKind::ModelParams(p) => SpawnKind::ModelParams(p.clone()),
+            DialogKind::SetupWizard => SpawnKind::SetupWizard,
+            DialogKind::Password(_) => SpawnKind::Password,
+            DialogKind::FilePicker { .. } => return None,
+        })
+    }
 }
 
 /// Callback the host installs so dialogs (and the tray/menu layer) can open
@@ -543,33 +579,33 @@ impl<F: Fn(DialogKind) + Send + Sync> DialogOpenerImpl for F {}
 
 /// Spawn a dialog child process (hex-encoded JSON kind + child env marker).
 pub fn spawn_dialog(kind: &DialogKind) -> Option<std::process::Child> {
-    let spawn = match kind {
-        DialogKind::About => SpawnKind::About,
-        DialogKind::Settings => SpawnKind::Settings,
-        DialogKind::Logs => SpawnKind::Logs,
-        DialogKind::Models => SpawnKind::Models,
-        DialogKind::EngineVersion => SpawnKind::EngineVersion,
-        DialogKind::EngineConfig => SpawnKind::EngineConfig,
-        DialogKind::TorrentSearch(p) => SpawnKind::TorrentSearch(p.clone()),
-        DialogKind::TorrentShare => SpawnKind::TorrentShare,
-        DialogKind::Bench(n, p) => SpawnKind::Bench(n.clone(), p.clone()),
-        DialogKind::ModelParams(p) => SpawnKind::ModelParams(p.clone()),
-        DialogKind::SetupWizard => SpawnKind::SetupWizard,
-        DialogKind::Password(_) => SpawnKind::Password,
-        // The file picker returns through a channel: in-process hosts only.
-        DialogKind::FilePicker { .. } => return None,
+    // The file picker returns through a channel: in-process hosts only.
+    let Some(spawn) = kind.to_spawn_kind() else {
+        return None;
     };
     let Ok(exe) = std::env::current_exe() else { return None };
     let Ok(json) = serde_json::to_string(&spawn) else { return None };
     let arg = hex::encode(json.as_bytes());
     let parent_pid = std::process::id();
-    let child = std::process::Command::new(exe)
-        .arg("--dialog")
+    let mut cmd = std::process::Command::new(exe);
+    cmd.arg("--dialog")
         .arg(arg)
         .env("BASALT_MANAGER_CHILD", "1")
-        .env("BASALT_MANAGER_PARENT_PID", parent_pid.to_string())
-        .spawn();
-    match child {
+        .env("BASALT_MANAGER_PARENT_PID", parent_pid.to_string());
+    // Until the child installs its SIGUSR1 handler, the signal must be
+    // ignored rather than taking the default terminate action (a duplicate
+    // invocation racing startup would otherwise kill the child).
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        unsafe {
+            cmd.pre_exec(|| {
+                libc::signal(libc::SIGUSR1, libc::SIG_IGN);
+                Ok(())
+            });
+        }
+    }
+    match cmd.spawn() {
         Ok(c) => Some(c),
         Err(e) => {
             crate::util::warn(&format!("dialog spawn: {e}"));
@@ -606,7 +642,8 @@ pub fn glyph_button(
         egui::Button::image_and_text(
             egui::Image::from_texture(&tex).max_size(egui::vec2(16.0, 16.0)),
             text.as_ref(),
-        ),
+        )
+        .min_size(egui::vec2(0.0, widgets::CTRL_H)),
     )
 }
 
@@ -618,3 +655,86 @@ pub fn esc_pressed(ui: &egui::Ui) -> bool {
 /// Minimum window size worth persisting (mirrors the original's 200×150).
 pub const MIN_GEO_W: u32 = 200;
 pub const MIN_GEO_H: u32 = 150;
+
+/// Whether a fixed-content-size dialog (Settings / wizard) must re-send its
+/// measured inner size. The compositor may restore a stale remembered size
+/// right after mapping (KWin's remember-window-position script), so comparing
+/// only the previously requested height is not enough: the current viewport
+/// size must match the content-fit width and height too. `last_h == 0` is the
+/// initial headless measure pass and must not emit a viewport command.
+pub(crate) fn fixed_size_refit_needed(
+    desired_w: f32,
+    desired_h: f32,
+    last_h: f32,
+    actual_w: f32,
+    actual_h: f32,
+) -> bool {
+    if last_h <= 0.0 {
+        return false;
+    }
+    (desired_h - last_h).abs() > 0.5
+        || (actual_w - desired_w).abs() > 0.5
+        || (actual_h - desired_h).abs() > 0.5
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fixed_size_refit_reasserts_compositor_restored_stale_size() {
+        // Headless measure pass: never emit a command.
+        assert!(!fixed_size_refit_needed(520.0, 804.0, 0.0, 520.0, 3000.0));
+        // Compositor restored a stale 523.2×652.8 over the requested size.
+        assert!(fixed_size_refit_needed(520.0, 804.0, 804.0, 523.2, 652.8));
+        // Stale remembered height only.
+        assert!(fixed_size_refit_needed(520.0, 804.0, 804.0, 520.0, 720.0));
+        // Steady state: content-fit size applied.
+        assert!(!fixed_size_refit_needed(520.0, 804.0, 804.0, 520.0, 804.0));
+        assert!(!fixed_size_refit_needed(520.0, 804.0, 804.0, 519.9, 804.3));
+        // Content height changed after language/state update.
+        assert!(fixed_size_refit_needed(620.0, 539.0, 572.0, 620.0, 572.0));
+    }
+
+    #[test]
+    fn singleton_instance_keys_ignore_arguments() {
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let bench_a = DialogKind::Bench("m1".into(), PathBuf::from("/m1.basalt"));
+        let bench_b = DialogKind::Bench("m2".into(), PathBuf::from("/m2.basalt"));
+        assert_eq!(bench_a.instance_key(), "Benchmark");
+        assert_eq!(bench_a.instance_key(), bench_b.instance_key());
+        assert_ne!(bench_a.viewport_id(), bench_b.viewport_id());
+
+        let ts_a = DialogKind::TorrentSearch(None);
+        let ts_b = DialogKind::TorrentSearch(Some("qwen".into()));
+        assert_eq!(ts_a.instance_key(), "Torrent Search");
+        assert_eq!(ts_a.instance_key(), ts_b.instance_key());
+
+        let mp_a = DialogKind::ModelParams(PathBuf::from("/a"));
+        let mp_b = DialogKind::ModelParams(PathBuf::from("/b"));
+        assert_eq!(mp_a.instance_key(), mp_b.instance_key());
+
+        let fp_a = DialogKind::FilePicker {
+            dir: true,
+            title: "Dir".into(),
+            initial: "/a".into(),
+            tx: tx.clone(),
+        };
+        let fp_b = DialogKind::FilePicker {
+            dir: false,
+            title: "File".into(),
+            initial: "/b".into(),
+            tx,
+        };
+        assert_eq!(fp_a.instance_key(), fp_b.instance_key());
+        assert!(fp_a.to_spawn_kind().is_none());
+        assert!(matches!(
+            DialogKind::Password(std::sync::mpsc::channel().0).to_spawn_kind(),
+            Some(SpawnKind::Password)
+        ));
+        assert!(matches!(
+            bench_a.to_spawn_kind(),
+            Some(SpawnKind::Bench(_, _))
+        ));
+    }
+}

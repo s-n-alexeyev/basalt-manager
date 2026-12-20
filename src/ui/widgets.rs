@@ -1,0 +1,1280 @@
+//! Shared widget helpers added in round 8: uniform control rows (vertical
+//! centering / equal heights), framed QTabBar-style tabs with a connected pane,
+//! the resizable grid table (QTableWidget / HeaderAutosize parity), and the
+//! auto-width wrapped table used for HF facts and Markdown tables.
+
+use egui::text::{LayoutJob, TextFormat};
+use egui::{
+    Align, Color32, CornerRadius, FontId, FontSelection, Rect, Response, RichText, Sense, Stroke,
+    StrokeKind, TextStyle, Ui, pos2, vec2,
+};
+
+use crate::i18n;
+
+/// Uniform height of labelled/icon buttons and single-line fields in bars.
+pub const CTRL_H: f32 = 28.0;
+/// Height of a tab in the shared framed tab bar.
+pub const TAB_H: f32 = 30.0;
+
+/// One horizontal bar row: all controls centred vertically on a uniform
+/// `CTRL_H` line (no mixed top-aligned groups).
+pub fn control_row<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        ui.set_min_height(CTRL_H);
+        add(ui)
+    })
+    .inner
+}
+
+/// Right-aligned slice of a [`control_row`], still centred vertically.
+pub fn right_in_row<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
+    ui.allocate_ui_with_layout(
+        vec2(ui.available_width(), CTRL_H),
+        egui::Layout::right_to_left(Align::Center),
+        add,
+    )
+    .inner
+}
+
+/// Plain text button with the uniform bar height.
+pub fn text_button(ui: &mut Ui, text: impl Into<RichText>, enabled: bool) -> Response {
+    ui.add_enabled(
+        enabled,
+        egui::Button::new(text.into()).min_size(vec2(0.0, CTRL_H)),
+    )
+}
+
+/// Single-line text field with the uniform bar height.
+pub fn text_field<'t>(text: &'t mut String) -> egui::TextEdit<'t> {
+    egui::TextEdit::singleline(text).min_size(vec2(0.0, CTRL_H))
+}
+
+// ---------------------------------------------------------------------------
+// Framed tabs
+// ---------------------------------------------------------------------------
+
+#[derive(Clone)]
+pub struct TabSpec {
+    pub label: String,
+    pub enabled: bool,
+}
+
+impl TabSpec {
+    pub fn new(label: impl Into<String>) -> Self {
+        Self {
+            label: label.into(),
+            enabled: true,
+        }
+    }
+    pub fn enabled(mut self, enabled: bool) -> Self {
+        self.enabled = enabled;
+        self
+    }
+}
+
+#[derive(Clone)]
+pub struct TabBarOutcome {
+    pub clicked: Option<usize>,
+    /// Rect of the selected tab (in screen coords), used to mask the pane top
+    /// border under it so the selected tab visually merges with the content.
+    pub selected_rect: Rect,
+    pub pane_fill: Color32,
+    pub stroke: Stroke,
+}
+
+/// Palette helper: crisp QFrame / grid line color for the current theme.
+pub fn border_color(ui: &Ui) -> Color32 {
+    if ui.visuals().dark_mode {
+        Color32::from_rgb(98, 102, 112)
+    } else {
+        Color32::from_rgb(190, 195, 204)
+    }
+}
+
+pub fn pane_fill(ui: &Ui) -> Color32 {
+    if ui.visuals().dark_mode {
+        Color32::from_rgb(32, 34, 38)
+    } else {
+        Color32::from_rgb(255, 255, 255)
+    }
+}
+
+pub fn header_fill(ui: &Ui) -> Color32 {
+    if ui.visuals().dark_mode {
+        Color32::from_rgb(54, 57, 64)
+    } else {
+        Color32::from_rgb(235, 238, 244)
+    }
+}
+
+/// Framed, rounded tab bar (Qt Fusion QTabBar look). Replaces the old flat
+/// underlined text buttons in Models and Benchmark.
+pub fn tab_bar(
+    ui: &mut Ui,
+    id_salt: &str,
+    tabs: &[TabSpec],
+    selected: usize,
+) -> TabBarOutcome {
+    let visuals = ui.visuals().clone();
+    let style = ui.style().clone();
+    let font_id = TextStyle::Button.resolve(&style);
+    let base_fill = pane_fill(ui);
+    let border = if visuals.dark_mode {
+        Color32::from_rgb(104, 109, 119)
+    } else {
+        Color32::from_rgb(165, 170, 180)
+    };
+    let stroke = Stroke::new(1.0, border);
+    let inactive_fill = if visuals.dark_mode {
+        Color32::from_rgb(47, 50, 57)
+    } else {
+        Color32::from_rgb(230, 233, 239)
+    };
+    let hover_fill = if visuals.dark_mode {
+        Color32::from_rgb(61, 66, 77)
+    } else {
+        Color32::from_rgb(217, 222, 233)
+    };
+    let idle_text = visuals.weak_text_color();
+    let selected_text = visuals.strong_text_color();
+    let disabled_text = visuals.widgets.noninteractive.fg_stroke.color;
+
+    let widths: Vec<f32> = tabs
+        .iter()
+        .map(|tab| {
+            let galley = ui.ctx().fonts_mut(|f| {
+                f.layout_no_wrap(tab.label.clone(), font_id.clone(), Color32::WHITE)
+            });
+            (galley.size().x + 26.0).max(58.0)
+        })
+        .collect();
+    let total_w: f32 = widths.iter().sum();
+    let avail = ui.available_width();
+    let widths: Vec<f32> = if total_w > avail && total_w > 0.0 {
+        let min_total = tabs.len() as f32 * 42.0;
+        if min_total >= avail {
+            vec![(avail / tabs.len().max(1) as f32).max(20.0); tabs.len()]
+        } else {
+            widths
+                .iter()
+                .map(|w| {
+                    let min_w = w.min(42.0);
+                    min_w + (w - min_w) * ((avail - min_total) / (total_w - min_total))
+                })
+                .collect()
+        }
+    } else {
+        widths
+    };
+
+    let mut clicked = None;
+    let mut selected_rect = Rect::ZERO;
+    ui.push_id(id_salt, |ui| {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            for (idx, tab) in tabs.iter().enumerate() {
+                let w = widths.get(idx).copied().unwrap_or(58.0);
+                let sense = if tab.enabled {
+                    Sense::click()
+                } else {
+                    Sense::hover()
+                };
+                let (rect, resp) = ui.allocate_exact_size(vec2(w, TAB_H), sense);
+                if idx == selected {
+                    selected_rect = rect;
+                }
+                let enabled = tab.enabled;
+                let is_sel = idx == selected;
+                let hovered = enabled && resp.hovered();
+                let fill = if !enabled {
+                    if visuals.dark_mode {
+                        Color32::from_rgb(38, 40, 45)
+                    } else {
+                        Color32::from_rgb(240, 242, 246)
+                    }
+                } else if is_sel {
+                    base_fill
+                } else if hovered {
+                    hover_fill
+                } else {
+                    inactive_fill
+                };
+                // Selected tab reaches the bottom edge to merge with the pane;
+                // inactive tabs sit 2 px lower.
+                let top_off = if is_sel { 1.0 } else { 3.0 };
+                let tab_rect = Rect::from_min_max(
+                    pos2(rect.left() + 0.5, rect.top() + top_off),
+                    pos2(rect.right() - 0.5, rect.max.y),
+                );
+                let cr = if is_sel {
+                    CornerRadius {
+                        nw: 5,
+                        ne: 5,
+                        sw: 0,
+                        se: 0,
+                    }
+                } else {
+                    CornerRadius {
+                        nw: 4,
+                        ne: 4,
+                        sw: 0,
+                        se: 0,
+                    }
+                };
+                let painter = ui.painter().with_clip_rect(rect);
+                painter.rect_filled(tab_rect, cr, fill);
+                painter.rect_stroke(tab_rect, cr, stroke, StrokeKind::Inside);
+                if is_sel {
+                    // Open the bottom border so the tab joins the content pane.
+                    let open = Rect::from_min_max(
+                        pos2(tab_rect.left() + 1.0, tab_rect.bottom() - 2.0),
+                        pos2(tab_rect.right() - 1.0, tab_rect.bottom() + 1.0),
+                    );
+                    painter.rect_filled(open, 0, base_fill);
+                }
+                let color = if !enabled {
+                    disabled_text
+                } else if is_sel {
+                    selected_text
+                } else {
+                    idle_text
+                };
+                let galley = ui.ctx().fonts_mut(|f| {
+                    f.layout_no_wrap(tab.label.clone(), font_id.clone(), color)
+                });
+                let text_pos = tab_rect.center() - galley.size() * 0.5;
+                painter.galley(text_pos, galley, color);
+                if enabled && resp.clicked() {
+                    clicked = Some(idx);
+                }
+            }
+        });
+    });
+
+    TabBarOutcome {
+        clicked,
+        selected_rect,
+        pane_fill: base_fill,
+        stroke,
+    }
+}
+
+/// Framed content pane visually connected to the selected tab above it.
+pub fn tab_pane<R>(
+    ui: &mut Ui,
+    bar: &TabBarOutcome,
+    add: impl FnOnce(&mut Ui) -> R,
+) -> R {
+    let fill = bar.pane_fill;
+    let stroke = bar.stroke;
+    let inner = egui::Frame::new()
+        .fill(fill)
+        .stroke(stroke)
+        .corner_radius(CornerRadius {
+            nw: 0,
+            ne: 0,
+            sw: 4,
+            se: 4,
+        })
+        .inner_margin(egui::Margin::same(6))
+        .show(ui, |ui| add(ui));
+    // Mask the pane's top border under the selected tab (drawn after the
+    // frame so it cannot be hidden by a fill).
+    let fr = inner.response.rect;
+    let sel = bar.selected_rect;
+    if fr.is_positive() && sel.width() > 4.0 {
+        let mask = Rect::from_min_max(
+            pos2(sel.left() + 2.0, fr.top() - 0.5),
+            pos2(sel.right() - 2.0, fr.top() + 1.5),
+        );
+        let painter = ui.painter().with_clip_rect(mask);
+        painter.rect_filled(mask, 0, fill);
+    }
+    inner.inner
+}
+
+// ---------------------------------------------------------------------------
+// Shared resizable grid table
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Default)]
+pub struct TableState {
+    widths: Vec<f32>,
+    fitted: bool,
+}
+
+impl TableState {
+    /// Recompute automatic widths from the current content on the next pass
+    /// (called after a list refresh / reload, like QTableWidget re-fit).
+    pub fn refit(&mut self) {
+        self.fitted = false;
+    }
+}
+
+/// One styled inline span for rich table cells (Markdown tables).
+#[derive(Clone)]
+pub struct UiSpan {
+    pub text: String,
+    pub bold: bool,
+    pub italic: bool,
+    pub strike: bool,
+    pub code: bool,
+    pub url: Option<String>,
+}
+
+impl UiSpan {
+    pub fn new(text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            bold: false,
+            italic: false,
+            strike: false,
+            code: false,
+            url: None,
+        }
+    }
+    pub fn bold(mut self) -> Self {
+        self.bold = true;
+        self
+    }
+    pub fn italic(mut self) -> Self {
+        self.italic = true;
+        self
+    }
+    pub fn strike(mut self) -> Self {
+        self.strike = true;
+        self
+    }
+    pub fn code(mut self) -> Self {
+        self.code = true;
+        self
+    }
+    pub fn url(mut self, url: Option<String>) -> Self {
+        self.url = url;
+        self
+    }
+}
+
+#[derive(Clone)]
+pub struct UiCell {
+    pub text: String,
+    pub spans: Vec<UiSpan>,
+    pub mono: bool,
+    pub bold: bool,
+    pub weak: bool,
+    pub color: Option<Color32>,
+    pub align_right: bool,
+    pub tip: Option<String>,
+    pub indent: f32,
+    pub link: Option<String>,
+}
+
+impl UiCell {
+    pub fn new(text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            spans: Vec::new(),
+            mono: false,
+            bold: false,
+            weak: false,
+            color: None,
+            align_right: false,
+            tip: None,
+            indent: 0.0,
+            link: None,
+        }
+    }
+    pub fn mono(mut self) -> Self {
+        self.mono = true;
+        self
+    }
+    pub fn bold(mut self) -> Self {
+        self.bold = true;
+        self
+    }
+    pub fn weak(mut self) -> Self {
+        self.weak = true;
+        self
+    }
+    pub fn color(mut self, c: Color32) -> Self {
+        self.color = Some(c);
+        self
+    }
+    pub fn right(mut self) -> Self {
+        self.align_right = true;
+        self
+    }
+    pub fn tip_text(mut self, t: impl Into<String>) -> Self {
+        self.tip = Some(t.into());
+        self
+    }
+    pub fn indent(mut self, v: f32) -> Self {
+        self.indent = v;
+        self
+    }
+    pub fn link_url(mut self, url: impl Into<String>) -> Self {
+        self.link = Some(url.into());
+        self
+    }
+    /// Rich inline spans. `text` is kept as the plain joined fallback.
+    pub fn spans(mut self, spans: Vec<UiSpan>) -> Self {
+        self.text = spans.iter().map(|s| s.text.as_str()).collect::<String>();
+        self.spans = spans;
+        self
+    }
+}
+
+pub struct UiRow {
+    pub cells: Vec<UiCell>,
+}
+
+impl UiRow {
+    pub fn new(cells: Vec<UiCell>) -> Self {
+        Self { cells }
+    }
+}
+
+pub struct TableConfig<'a> {
+    pub id: &'a str,
+    pub headers: &'a [String],
+    pub rows: &'a [UiRow],
+    pub row_header: bool,
+    pub selected_row: Option<usize>,
+    pub sort: Option<(usize, bool)>,
+    pub sortable: bool,
+    pub stretch_col: Option<usize>,
+    /// Qt `setStretchLastSection(True)` semantics: the stretch column takes
+    /// the remaining pane width but never shrinks below its content-fit width
+    /// (a horizontal scrollbar appears instead). `false` mirrors a Stretch
+    /// section mode that simply fills the remaining space.
+    pub stretch_min_content: bool,
+    pub row_h: f32,
+    pub header_h: f32,
+    pub selectable: bool,
+    pub min_col_w: f32,
+    pub max_height: Option<f32>,
+    pub context_actions: &'a [(&'a str, &'a str)],
+}
+
+impl<'a> TableConfig<'a> {
+    pub fn new(id: &'a str, headers: &'a [String], rows: &'a [UiRow]) -> Self {
+        Self {
+            id,
+            headers,
+            rows,
+            row_header: false,
+            selected_row: None,
+            sort: None,
+            sortable: false,
+            stretch_col: None,
+            stretch_min_content: false,
+            row_h: 24.0,
+            header_h: 26.0,
+            selectable: false,
+            min_col_w: 48.0,
+            max_height: None,
+            context_actions: &[],
+        }
+    }
+    pub fn row_header(mut self, v: bool) -> Self {
+        self.row_header = v;
+        self
+    }
+    pub fn selected(mut self, v: Option<usize>) -> Self {
+        self.selected_row = v;
+        self
+    }
+    pub fn sort(mut self, v: Option<(usize, bool)>) -> Self {
+        self.sort = v;
+        self
+    }
+    pub fn sortable(mut self, v: bool) -> Self {
+        self.sortable = v;
+        self
+    }
+    pub fn stretch(mut self, v: Option<usize>) -> Self {
+        self.stretch_col = v;
+        self
+    }
+    pub fn stretch_min_content(mut self, v: bool) -> Self {
+        self.stretch_min_content = v;
+        self
+    }
+    pub fn row_height(mut self, v: f32) -> Self {
+        self.row_h = v;
+        self
+    }
+    pub fn header_height(mut self, v: f32) -> Self {
+        self.header_h = v;
+        self
+    }
+    pub fn selectable(mut self, v: bool) -> Self {
+        self.selectable = v;
+        self
+    }
+    pub fn min_col(mut self, v: f32) -> Self {
+        self.min_col_w = v;
+        self
+    }
+    pub fn max_height(mut self, v: Option<f32>) -> Self {
+        self.max_height = v;
+        self
+    }
+    pub fn context(mut self, v: &'a [(&'a str, &'a str)]) -> Self {
+        self.context_actions = v;
+        self
+    }
+}
+
+#[derive(Default)]
+pub struct TableOutcome {
+    pub sort_click: Option<usize>,
+    pub clicked_row: Option<usize>,
+    pub context_action: Option<(usize, String)>,
+}
+
+const CELL_PAD_X: f32 = 7.0;
+
+fn cell_font(ui: &Ui, cell: &UiCell) -> FontId {
+    let style = ui.style();
+    if cell.mono {
+        TextStyle::Monospace.resolve(style)
+    } else {
+        TextStyle::Body.resolve(style)
+    }
+}
+
+fn header_font(ui: &Ui) -> FontId {
+    TextStyle::Body.resolve(ui.style())
+}
+
+fn header_color(ui: &Ui) -> Color32 {
+    ui.visuals().strong_text_color()
+}
+
+fn text_color(ui: &Ui, cell: &UiCell) -> Color32 {
+    if let Some(c) = cell.color {
+        c
+    } else if cell.weak {
+        ui.visuals().weak_text_color()
+    } else if cell.bold {
+        ui.visuals().strong_text_color()
+    } else {
+        ui.visuals().text_color()
+    }
+}
+
+fn measure_text(ui: &Ui, text: &str, font: &FontId) -> f32 {
+    ui.ctx().fonts_mut(|f| {
+        f.layout_no_wrap(text.to_owned(), font.clone(), Color32::WHITE)
+            .size()
+            .x
+    })
+}
+
+/// Layout a single line, eliding with `…` when wider than `max_w`.
+pub(crate) fn elide_galley(
+    ui: &Ui,
+    text: &str,
+    font: &FontId,
+    color: Color32,
+    max_w: f32,
+) -> std::sync::Arc<egui::Galley> {
+    let full = ui
+        .ctx()
+        .fonts_mut(|f| f.layout_no_wrap(text.to_owned(), font.clone(), color));
+    if full.size().x <= max_w || max_w <= 0.0 {
+        if full.size().x > max_w && max_w <= 0.0 {
+            return ui.ctx().fonts_mut(|f| {
+                f.layout_no_wrap("…".to_owned(), font.clone(), color)
+            });
+        }
+        return full;
+    }
+    let chars: Vec<char> = text.chars().collect();
+    let mut lo = 0usize;
+    let mut hi = chars.len();
+    while lo < hi {
+        let mid = (lo + hi).div_ceil(2);
+        let mut candidate: String = chars[..mid].iter().collect();
+        candidate.push('…');
+        let w = ui.ctx().fonts_mut(|f| {
+            f.layout_no_wrap(candidate, font.clone(), Color32::WHITE)
+                .size()
+                .x
+        });
+        if w <= max_w {
+            lo = mid;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    let mut candidate: String = chars[..lo].iter().collect();
+    candidate.push('…');
+    ui.ctx()
+        .fonts_mut(|f| f.layout_no_wrap(candidate, font.clone(), color))
+}
+
+fn natural_col_width(ui: &Ui, cfg: &TableConfig<'_>, col: usize) -> f32 {
+    let hfont = header_font(ui);
+    let mut w = measure_text(ui, cfg.headers.get(col).map(|s| s.as_str()).unwrap_or(""), &hfont);
+    if cfg.sortable {
+        w += 18.0; // space for the sort arrow
+    }
+    for row in cfg.rows {
+        if let Some(cell) = row.cells.get(col) {
+            let font = cell_font(ui, cell);
+            w = w.max(cell.indent + measure_text(ui, &cell.text, &font));
+        }
+    }
+    (w + 2.0 * CELL_PAD_X + 4.0).max(cfg.min_col_w)
+}
+
+/// Shared QTableWidget-style grid table: frames, header, row-number header,
+/// both grid lines, hover/selection, sort arrows, resizable columns (drag the
+/// separator; double-click fits the column to its content) and a stretch
+/// column. Widths survive across frames in `state`.
+pub fn table(ui: &mut Ui, state: &mut TableState, cfg: TableConfig<'_>) -> TableOutcome {
+    let ncols = cfg.headers.len();
+    if ncols == 0 {
+        return TableOutcome::default();
+    }
+    let view_w = ui.available_width().max(1.0);
+    let row_hw = if cfg.row_header { 42.0 } else { 0.0 };
+    let fitted_col = cfg.stretch_col.filter(|c| *c < ncols);
+
+    if !state.fitted || state.widths.len() != ncols {
+        state.widths = (0..ncols)
+            .map(|c| natural_col_width(ui, &cfg, c))
+            .collect();
+        state.fitted = true;
+    }
+    // Adapt widths vector length defensively.
+    if state.widths.len() != ncols {
+        state.widths.resize(ncols, cfg.min_col_w.max(40.0));
+    }
+
+    let visuals = ui.visuals().clone();
+    let dark = visuals.dark_mode;
+    let base_fill = pane_fill(ui);
+    let head_bg = header_fill(ui);
+    let line_color = border_color(ui);
+    let line_stroke = Stroke::new(1.0, line_color);
+    let selected_bg = visuals.selection.bg_fill;
+    let hover_bg = if dark {
+        Color32::from_rgb(43, 46, 53)
+    } else {
+        Color32::from_rgb(237, 241, 247)
+    };
+    let resize_highlight = Stroke::new(2.0, visuals.weak_text_color());
+
+    let mut effective = state.widths.clone();
+    let natural = state.widths.clone();
+    let recompute_stretch = |eff: &mut Vec<f32>| {
+        if let Some(sc) = fitted_col {
+            let other: f32 = eff
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| *i != sc)
+                .map(|(_, w)| *w)
+                .sum();
+            let remaining = (view_w - row_hw - other).max(cfg.min_col_w);
+            eff[sc] = if cfg.stretch_min_content {
+                remaining.max(natural.get(sc).copied().unwrap_or(cfg.min_col_w))
+            } else {
+                remaining
+            };
+        }
+    };
+    recompute_stretch(&mut effective);
+
+    let mut out = TableOutcome::default();
+    let row_h = cfg.row_h;
+    let head_h = cfg.header_h;
+    let total_h = head_h + row_h * cfg.rows.len() as f32;
+    let mut scroll = egui::ScrollArea::both()
+        .id_salt(format!("tbl_scroll_{}", cfg.id))
+        .auto_shrink([false, false]);
+    if let Some(mh) = cfg.max_height {
+        scroll = scroll.max_height(mh);
+    }
+    scroll.show(ui, |ui| {
+        let content_w = row_hw + effective.iter().sum::<f32>();
+        let (full_rect, _) = ui.allocate_exact_size(
+            vec2(content_w.max(1.0), total_h.max(head_h)),
+            Sense::hover(),
+        );
+        let origin = full_rect.min;
+        let painter = ui.painter().with_clip_rect(full_rect);
+
+        // Base background.
+        painter.rect_filled(full_rect, 0, base_fill);
+
+        // Header.
+        let head_rect = Rect::from_min_size(origin, vec2(content_w, head_h));
+        painter.rect_filled(head_rect, 0, head_bg);
+        let pointer_pos = ui.ctx().input(|i| i.pointer.hover_pos());
+        let mut x = origin.x;
+        if cfg.row_header {
+            let rr = Rect::from_min_size(pos2(x, origin.y), vec2(row_hw, head_h));
+            painter.rect_filled(rr, 0, head_bg);
+            x += row_hw;
+        }
+        let hfont = header_font(ui);
+        let hcolor = header_color(ui);
+        for col in 0..ncols {
+            let w = effective[col];
+            let cell_rect = Rect::from_min_size(pos2(x, origin.y), vec2(w, head_h));
+            let arrow = match cfg.sort {
+                Some((sc, desc)) if sc == col => {
+                    if desc {
+                        " ▼"
+                    } else {
+                        " ▲"
+                    }
+                }
+                _ => "",
+            };
+            let label = format!(
+                "{}{}",
+                cfg.headers.get(col).map(|s| s.as_str()).unwrap_or(""),
+                arrow
+            );
+            let galley = elide_galley(
+                ui,
+                &label,
+                &hfont,
+                hcolor,
+                (w - 2.0 * CELL_PAD_X).max(0.0),
+            );
+            let text_pos = pos2(
+                cell_rect.left() + CELL_PAD_X,
+                cell_rect.center().y - galley.size().y * 0.5,
+            );
+            painter
+                .with_clip_rect(cell_rect)
+                .galley(text_pos, galley, hcolor);
+
+            if cfg.sortable {
+                let sort_rect = Rect::from_min_max(
+                    cell_rect.left_top(),
+                    pos2(cell_rect.right() - 5.0, cell_rect.bottom()),
+                );
+                let resp = ui.interact(
+                    sort_rect,
+                    egui::Id::unique((cfg.id, "hdr_sort", col)),
+                    Sense::click(),
+                );
+                if resp.clicked() {
+                    out.sort_click = Some(col);
+                }
+                let hovered = resp.hovered();
+                if hovered {
+                    painter.rect_filled(
+                        sort_rect,
+                        0,
+                        Color32::from_white_alpha(if dark { 10 } else { 6 }),
+                    );
+                }
+            }
+
+            // Resize handle on the right edge (stretch column is fixed by
+            // definition, QHeaderView stretch mode).
+            if Some(col) != fitted_col {
+                let sep_rect = Rect::from_center_size(
+                    pos2(cell_rect.right(), cell_rect.center().y),
+                    vec2(7.0, head_h),
+                );
+                let resp = ui.interact(
+                    sep_rect,
+                    egui::Id::unique((cfg.id, "hdr_resize", col)),
+                    Sense::click_and_drag(),
+                );
+                if resp.double_clicked() {
+                    let nat = natural_col_width(ui, &cfg, col);
+                    state.widths[col] = nat;
+                    effective[col] = nat;
+                    recompute_stretch(&mut effective);
+                } else if resp.dragged() {
+                    if let Some(p) = ui.ctx().input(|i| i.pointer.interact_pos()) {
+                        let left = origin.x + row_hw
+                            + effective[..col].iter().sum::<f32>();
+                        let new_w = (p.x - left).clamp(cfg.min_col_w, 1200.0);
+                        state.widths[col] = new_w;
+                        effective[col] = new_w;
+                        state.fitted = true;
+                        recompute_stretch(&mut effective);
+                    }
+                }
+                if resp.hovered() || resp.dragged() {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+                    painter.vline(
+                        cell_rect.right(),
+                        cell_rect.y_range().shrink(3.0),
+                        resize_highlight,
+                    );
+                }
+            } else if let Some(p) = pointer_pos {
+                // Hover feedback for the fixed stretch column border too.
+                if (p.x - cell_rect.right()).abs() <= 3.0 && cell_rect.contains(p) {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+                }
+            }
+            // Grid line at the right boundary (outer border drawn later).
+            if col + 1 < ncols {
+                painter.vline(cell_rect.right(), cell_rect.y_range(), line_stroke);
+            }
+            x += w;
+        }
+        painter.hline(head_rect.x_range(), head_rect.bottom() - 0.5, line_stroke);
+
+        // Body rows.
+        for (ri, row) in cfg.rows.iter().enumerate() {
+            let row_rect = Rect::from_min_size(
+                pos2(origin.x, origin.y + head_h + ri as f32 * row_h),
+                vec2(content_w.max(1.0), row_h),
+            );
+            let selected = cfg.selected_row == Some(ri);
+            let resp = ui.interact(
+                row_rect,
+                egui::Id::unique((cfg.id, "tblrow", ri)),
+                if cfg.selectable {
+                    Sense::click()
+                } else {
+                    Sense::hover()
+                },
+            );
+            if selected {
+                painter.rect_filled(row_rect, 0, selected_bg);
+            } else if cfg.selectable && resp.hovered() {
+                painter.rect_filled(row_rect, 0, hover_bg);
+            }
+
+            let mut x = origin.x;
+            if cfg.row_header {
+                let rr = Rect::from_min_size(
+                    pos2(x, row_rect.top()),
+                    vec2(row_hw, row_h),
+                );
+                painter.rect_filled(rr, 0, head_bg);
+                let text = (ri + 1).to_string();
+                let font = TextStyle::Body.resolve(ui.style());
+                let color = visuals.text_color();
+                let galley = ui
+                    .ctx()
+                    .fonts_mut(|f| f.layout_no_wrap(text, font, color));
+                let pos = pos2(
+                    rr.center().x - galley.size().x * 0.5,
+                    rr.center().y - galley.size().y * 0.5,
+                );
+                painter.galley(pos, galley, color);
+                painter.vline(rr.right(), rr.y_range(), line_stroke);
+                x += row_hw;
+            }
+
+            for col in 0..ncols {
+                let w = effective[col];
+                let cell_rect = Rect::from_min_size(
+                    pos2(x, row_rect.top()),
+                    vec2(w, row_h),
+                );
+                if let Some(cell) = row.cells.get(col) {
+                    let font = cell_font(ui, cell);
+                    let color = text_color(ui, cell);
+                    let avail = (w - 2.0 * CELL_PAD_X - cell.indent).max(0.0);
+                    let galley = elide_galley(ui, &cell.text, &font, color, avail);
+                    let tx = if cell.align_right {
+                        cell_rect.right() - CELL_PAD_X - galley.size().x
+                    } else {
+                        cell_rect.left() + CELL_PAD_X + cell.indent
+                    };
+                    let ty = cell_rect.center().y - galley.size().y * 0.5;
+                    painter
+                        .with_clip_rect(cell_rect)
+                        .galley(pos2(tx, ty), galley, color);
+                }
+                // Internal vertical grid line (outer border is painted later).
+                if col + 1 < ncols {
+                    painter.vline(cell_rect.right(), cell_rect.y_range(), line_stroke);
+                }
+                x += w;
+            }
+
+            // Horizontal grid line under every data row.
+            painter.hline(row_rect.x_range(), row_rect.bottom() - 0.5, line_stroke);
+
+            // Row tooltip: pick the cell under the pointer (or the first
+            // non-empty cell tip).
+            let tip = if let Some(p) = pointer_pos {
+                if row_rect.contains(p) {
+                    // Scan cells by x around row_header_w to find hovered cell.
+                    let mut cx = origin.x + row_hw;
+                    let mut found = None;
+                    for col in 0..ncols {
+                        let w = effective[col];
+                        if p.x >= cx && p.x < cx + w {
+                            found = row
+                                .cells
+                                .get(col)
+                                .and_then(|c| c.tip.clone())
+                                .filter(|s| !s.is_empty());
+                            break;
+                        }
+                        cx += w;
+                    }
+                    found.or_else(|| {
+                        row.cells
+                            .iter()
+                            .find_map(|c| c.tip.clone().filter(|s| !s.is_empty()))
+                    })
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+            let mut resp = resp;
+            if let Some(t) = tip {
+                resp = resp.on_hover_text(i18n::wrap_tip(&t, 50));
+            }
+            if resp.clicked() {
+                out.clicked_row = Some(ri);
+            }
+            if !cfg.context_actions.is_empty() {
+                let mut chosen: Option<String> = None;
+                let actions = cfg.context_actions;
+                resp.context_menu(|ui| {
+                    for (label, id) in actions {
+                        if ui.button(*label).clicked() {
+                            chosen = Some((*id).to_string());
+                            ui.close();
+                        }
+                    }
+                });
+                if let Some(id) = chosen {
+                    out.context_action = Some((ri, id));
+                }
+            }
+        }
+
+        // Outer border on top of all fills/lines.
+        painter.rect_stroke(full_rect, 0, line_stroke, StrokeKind::Inside);
+    });
+    out
+}
+
+// ---------------------------------------------------------------------------
+// Auto-width wrapped table (HF facts + Markdown tables)
+// ---------------------------------------------------------------------------
+
+pub struct AutoTableConfig<'a> {
+    pub id: &'a str,
+    pub rows: &'a [UiRow],
+    /// First `header_rows` rows are styled as a table header.
+    pub header_rows: usize,
+    pub max_width: f32,
+    pub min_col_w: f32,
+    pub stretch_last: bool,
+}
+
+impl<'a> AutoTableConfig<'a> {
+    pub fn new(id: &'a str, rows: &'a [UiRow], max_width: f32) -> Self {
+        Self {
+            id,
+            rows,
+            header_rows: 0,
+            max_width,
+            min_col_w: 56.0,
+            stretch_last: true,
+        }
+    }
+    pub fn header_rows(mut self, v: usize) -> Self {
+        self.header_rows = v;
+        self
+    }
+    pub fn min_col(mut self, v: f32) -> Self {
+        self.min_col_w = v;
+        self
+    }
+    pub fn stretch_last(mut self, v: bool) -> Self {
+        self.stretch_last = v;
+        self
+    }
+}
+
+#[derive(Default)]
+pub struct AutoTableOutcome {
+    pub clicked_link: Option<String>,
+}
+
+const AUTO_PAD_X: f32 = 7.0;
+const AUTO_PAD_Y: f32 = 4.0;
+
+/// Compute fitted column widths and wrapped cell galleys shared by the
+/// auto-table painter and measurement/tests.
+pub fn fit_auto_widths(natural: &[f32], min_col: f32, max_width: f32) -> Vec<f32> {
+    let n = natural.len();
+    if n == 0 {
+        return Vec::new();
+    }
+    let max_width = max_width.max(1.0);
+    let mut widths: Vec<f32> = natural
+        .iter()
+        .map(|w| w.max(min_col).min(max_width.max(min_col)))
+        .collect();
+    let total: f32 = widths.iter().sum();
+    if total > max_width {
+        let min_total = min_col * n as f32;
+        if min_total >= max_width {
+            let each = (max_width / n as f32).max(1.0);
+            widths.fill(each);
+        } else {
+            let avail_excess = max_width - min_total;
+            let nat_excess = (total - min_total).max(0.001);
+            let ratio = (avail_excess / nat_excess).clamp(0.0, 1.0);
+            for w in &mut widths {
+                *w = min_col + (*w - min_col) * ratio;
+            }
+        }
+    }
+    widths
+}
+
+fn auto_table_fill(ui: &Ui) -> (Color32, Color32) {
+    (pane_fill(ui), header_fill(ui))
+}
+
+/// Paint an auto-width wrapped table with a full border and grid lines. Cell
+/// text wraps by words (and falls back to character breaks for long tokens);
+/// the available width is recomputed every pass so resizing stays responsive.
+pub fn auto_table(ui: &mut Ui, cfg: AutoTableConfig<'_>) -> AutoTableOutcome {
+    let ncols = cfg
+        .rows
+        .iter()
+        .map(|r| r.cells.len())
+        .max()
+        .unwrap_or(0)
+        .max(1);
+    if cfg.rows.is_empty() {
+        return AutoTableOutcome::default();
+    }
+    let style = ui.style().clone();
+    let base_font = TextStyle::Body.resolve(&style);
+    let mono_font = TextStyle::Monospace.resolve(&style);
+    let visuals = ui.visuals().clone();
+    let dark = visuals.dark_mode;
+    let text_normal = visuals.text_color();
+    let text_weak = visuals.weak_text_color();
+    let text_bold = visuals.strong_text_color();
+    let (base_fill, head_bg) = auto_table_fill(ui);
+    let line_color = border_color(ui);
+    let line_stroke = Stroke::new(1.0, line_color);
+    let max_width = cfg.max_width.max(1.0);
+
+    // Natural (unwrapped) widths.
+    let mut natural = vec![0.0f32; ncols];
+    for row in cfg.rows {
+        for (c, cell) in row.cells.iter().enumerate().take(ncols) {
+            let w = if cell.spans.is_empty() {
+                let font = if cell.mono { &mono_font } else { &base_font };
+                measure_text(ui, &cell.text, font)
+            } else {
+                cell.spans
+                    .iter()
+                    .map(|sp| {
+                        let font = if sp.code { &mono_font } else { &base_font };
+                        measure_text(ui, &sp.text, font)
+                    })
+                    .sum::<f32>()
+            };
+            natural[c] = natural[c].max(cell.indent + w);
+        }
+    }
+    for w in &mut natural {
+        *w += 2.0 * AUTO_PAD_X + 2.0;
+    }
+    let mut widths = fit_auto_widths(&natural, cfg.min_col_w, max_width);
+    if cfg.stretch_last && widths.len() == ncols {
+        let sum: f32 = widths.iter().sum();
+        if sum < max_width {
+            *widths.last_mut().unwrap() += max_width - sum;
+        }
+    }
+
+    // Layout every cell with its final wrap width. Rich spans keep their
+    // styles and record character ranges of links for click / hover tests.
+    let mut layouts: Vec<Vec<Option<std::sync::Arc<egui::Galley>>>> = Vec::new();
+    let mut link_spans: Vec<Vec<Vec<(usize, usize, String)>>> = Vec::new();
+    let mut row_heights: Vec<f32> = Vec::new();
+    for (ri, row) in cfg.rows.iter().enumerate() {
+        let mut one_row = Vec::new();
+        let mut one_links = Vec::new();
+        let mut max_h = 22.0f32;
+        let is_head = ri < cfg.header_rows;
+        for c in 0..ncols {
+            let Some(cell) = row.cells.get(c) else {
+                one_row.push(None);
+                one_links.push(Vec::new());
+                continue;
+            };
+            let wrap_w = (widths[c] - 2.0 * AUTO_PAD_X - cell.indent).max(8.0);
+            let mut job = LayoutJob::default();
+            job.wrap.max_width = wrap_w;
+            let mut links = Vec::new();
+            if cell.spans.is_empty() {
+                let font = if cell.mono {
+                    mono_font.clone()
+                } else {
+                    base_font.clone()
+                };
+                let color = if is_head && cell.color.is_none() {
+                    text_bold
+                } else if let Some(col) = cell.color {
+                    col
+                } else if cell.weak {
+                    text_weak
+                } else if cell.bold {
+                    text_bold
+                } else {
+                    text_normal
+                };
+                let mut format = TextFormat::default();
+                format.font_id = font;
+                format.color = color;
+                job.append(&cell.text, 0.0, format);
+            } else {
+                let mut char_pos = 0usize;
+                for sp in &cell.spans {
+                    if sp.text.is_empty() {
+                        continue;
+                    }
+                    let mut rt = RichText::new(sp.text.clone());
+                    if sp.bold || (is_head && cell.bold) || (is_head && cell.spans.iter().all(|s| s.bold)) {
+                        rt = rt.strong();
+                    }
+                    if sp.italic {
+                        rt = rt.italics();
+                    }
+                    if sp.strike {
+                        rt = rt.strikethrough();
+                    }
+                    if sp.code {
+                        rt = rt.code();
+                    }
+                    if let Some(url) = &sp.url {
+                        rt = rt.color(visuals.hyperlink_color);
+                        links.push((
+                            char_pos,
+                            char_pos + sp.text.chars().count(),
+                            url.clone(),
+                        ));
+                    }
+                    rt.append_to(&mut job, &style, FontSelection::Default, Align::Center);
+                    char_pos += sp.text.chars().count();
+                }
+            }
+            let galley = ui.ctx().fonts_mut(|f| f.layout_job(job));
+            max_h = max_h.max(galley.size().y + 2.0 * AUTO_PAD_Y);
+            one_row.push(Some(galley));
+            one_links.push(links);
+        }
+        layouts.push(one_row);
+        link_spans.push(one_links);
+        row_heights.push(max_h);
+    }
+    let total_w: f32 = widths.iter().sum();
+    let total_h: f32 = row_heights.iter().sum();
+    let (full_rect, _) = ui.allocate_exact_size(vec2(total_w, total_h), Sense::hover());
+    let origin = full_rect.min;
+    let painter = ui.painter().with_clip_rect(full_rect);
+    painter.rect_filled(full_rect, 0, base_fill);
+
+    let mut y = origin.y;
+    let mut out = AutoTableOutcome::default();
+    for (ri, row_h) in row_heights.iter().enumerate() {
+        let row_rect = Rect::from_min_size(pos2(origin.x, y), vec2(total_w, *row_h));
+        if ri < cfg.header_rows {
+            painter.rect_filled(row_rect, 0, head_bg);
+        }
+        let mut x = origin.x;
+        let row = &cfg.rows[ri];
+        for c in 0..ncols {
+            let w = widths[c];
+            let cell_rect = Rect::from_min_size(pos2(x, y), vec2(w, *row_h));
+            if let Some(Some(galley)) = layouts.get(ri).and_then(|v| v.get(c)) {
+                let indent = row.cells.get(c).map(|c| c.indent).unwrap_or(0.0);
+                painter.with_clip_rect(cell_rect).galley(
+                    pos2(cell_rect.left() + AUTO_PAD_X + indent, cell_rect.top() + AUTO_PAD_Y),
+                    galley.clone(),
+                    text_normal,
+                );
+            }
+            if let Some(cell) = row.cells.get(c) {
+                let cell_links = link_spans
+                    .get(ri)
+                    .and_then(|v| v.get(c))
+                    .map(|v| v.as_slice())
+                    .unwrap_or(&[]);
+                if cell.link.is_some() || !cell_links.is_empty() {
+                    let resp = ui.interact(
+                        cell_rect,
+                        egui::Id::unique((cfg.id, "auto_link", ri, c)),
+                        Sense::click(),
+                    );
+                    let pointer = ui.ctx().input(|i| i.pointer.hover_pos());
+                    let mut hit: Option<&str> = None;
+                    if let Some(p) = pointer {
+                        if cell_rect.contains(p) {
+                            if let Some(spans) = layouts.get(ri).and_then(|v| v.get(c)).and_then(|g| g.as_ref()) {
+                                let cursor = spans.cursor_from_pos(p - cell_rect.min);
+                                let idx = cursor.index.0;
+                                for (start, end, url) in cell_links {
+                                    if idx >= *start && idx < *end {
+                                        hit = Some(url.as_str());
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if let Some(url) = hit {
+                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                        if resp.clicked() {
+                            out.clicked_link = Some(url.to_string());
+                        }
+                    } else if let Some(url) = &cell.link {
+                        if resp.hovered() {
+                            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                        }
+                        if resp.clicked() {
+                            out.clicked_link = Some(url.clone());
+                        }
+                    }
+                }
+            }
+            if c + 1 < ncols {
+                painter.vline(cell_rect.right(), cell_rect.y_range(), line_stroke);
+            }
+            x += w;
+        }
+        painter.hline(row_rect.x_range(), row_rect.bottom() - 0.5, line_stroke);
+        y += *row_h;
+    }
+    painter.rect_stroke(full_rect, 0, line_stroke, StrokeKind::Inside);
+    let _ = dark;
+    out
+}
+
+/// Convenience: default styled body cell for a two-column label/value auto
+/// table (used by HF facts and metadata-like tables).
+pub fn label_value_rows(rows: &[(String, UiCell)]) -> Vec<UiRow> {
+    rows.iter()
+        .map(|(label, value)| {
+            UiRow::new(vec![
+                UiCell::new(label.clone()).bold().weak(),
+                value.clone(),
+            ])
+        })
+        .collect()
+}
