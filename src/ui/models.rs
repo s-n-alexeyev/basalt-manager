@@ -1325,6 +1325,13 @@ impl ModelsApp {
                     v
                 })
                 .collect();
+            // Base names parallel to the rows: the SHA job is keyed by the
+            // pack base (original `_sha_active` / `_sha_job_for_row`).
+            let bases_per_row: Vec<String> = rows.iter().map(|r| r.base.clone()).collect();
+            // The row-number column (original vertical header) is never
+            // painted by `RowProgressDelegate`: the bar starts at the first
+            // data column.
+            const ROW_NUM_W: f32 = 42.0;
             let view_w = ui.available_width().max(1.0);
             let phase = (ui.input(|i| i.time) % 2.4) / 2.4;
             let dl_active: HashSet<String> = self.downloads.keys().cloned().collect();
@@ -1336,7 +1343,9 @@ impl ModelsApp {
             let sha_pct = self.sha_pct.unwrap_or(0.0);
             let overlay = |ri: usize, rect: egui::Rect, p: &egui::Painter, ph: f64| {
                 let Some(row_names) = names_per_row.get(ri) else { return };
-                let sha_here = !sha_row.is_empty() && row_names.iter().any(|n| n == &sha_row);
+                // The SHA job matches the row's pack base, not part names.
+                let sha_here = !sha_row.is_empty()
+                    && bases_per_row.get(ri).map(|b| b == &sha_row).unwrap_or(false);
                 let vals: Vec<f64> = row_names
                     .iter()
                     .filter_map(|n| dl_snapshot.get(n).map(|(p, _)| *p))
@@ -1348,19 +1357,23 @@ impl ModelsApp {
                 } else {
                     0.0
                 };
+                // Bar and sweep start at the first data column: the row-number
+                // header is never painted (original delegate).
+                let start_x = rect.left() + ROW_NUM_W;
                 if pct > 0.0 {
                     let filled = progress_bar_fill(view_w as f64, pct) as f32;
-                    if filled > 0.0 {
+                    let w = filled.min(rect.right() + 1.0) - start_x;
+                    if w > 0.0 {
                         p.rect_filled(
                             egui::Rect::from_min_size(
-                                egui::pos2(rect.left(), rect.top()),
-                                egui::vec2(filled, rect.height()),
+                                egui::pos2(start_x, rect.top()),
+                                egui::vec2(w, rect.height()),
                             ),
                             0,
                             egui::Color32::from_rgba_unmultiplied(56, 189, 248, 60),
                         );
                         let edge_x = filled - 1.5;
-                        if rect.left() <= edge_x && edge_x <= rect.right() + 1.0 {
+                        if start_x <= edge_x && edge_x <= rect.right() + 1.0 {
                             p.rect_filled(
                                 egui::Rect::from_min_size(
                                     egui::pos2(edge_x, rect.top()),
@@ -1374,18 +1387,18 @@ impl ModelsApp {
                 } else if dl_active.iter().any(|n| row_names.contains(n)) || sha_here {
                     let (left, band) = sweep_band(view_w as f64, ph);
                     let (left, band) = (left as f32, band as f32);
-                    let w = ((left + band).min(rect.right() + 1.0)) - rect.left();
+                    let w = ((left + band).min(rect.right() + 1.0)) - start_x;
                     if w > 0.0 {
                         p.rect_filled(
                             egui::Rect::from_min_size(
-                                egui::pos2(rect.left(), rect.top()),
+                                egui::pos2(start_x, rect.top()),
                                 egui::vec2(w, rect.height()),
                             ),
                             0,
                             egui::Color32::from_rgba_unmultiplied(56, 189, 248, 55),
                         );
                         let edge_x = left + band - 1.5;
-                        if rect.left() <= edge_x && edge_x <= rect.right() + 1.0 {
+                        if start_x <= edge_x && edge_x <= rect.right() + 1.0 {
                             p.rect_filled(
                                 egui::Rect::from_min_size(
                                     egui::pos2(edge_x, rect.top()),
