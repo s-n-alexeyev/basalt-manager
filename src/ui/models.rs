@@ -1499,15 +1499,9 @@ impl ModelsApp {
         let mut bench_clicked = false;
         let mut torrents_clicked = false;
         let local_sel = sel.map(|r| r.local).unwrap_or(false);
-        // Live SHA-256 progress caption (original `_on_sha_progress`).
-        let status = if self.sha_busy {
-            match self.sha_pct {
-                Some(p) => i18n::tr_f("Computing SHA-256: {pct}%", &[("pct", &format!("{p:.0}"))]),
-                None => i18n::tr("Computing SHA-256…"),
-            }
-        } else {
-            self.status.clone()
-        };
+        // No dialog-level SHA caption: the original shows SHA progress only
+        // in the row status/bar and the "Cancel verification" button.
+        let status = self.status.clone();
         egui::Panel::bottom("models_right_bar").show(ui, |ui| {
             widgets::control_row(ui, |ui| {
                 if super::glyph_button(&self.shared, ui, "start", i18n::tr("Load into Engine"), local_sel)
@@ -2106,8 +2100,6 @@ impl ModelsApp {
                 };
                 facts.push((i18n::tr("SHA-256"), UiCell::new(value).mono()));
             }
-        } else if self.sha_busy {
-            facts.push((i18n::tr("SHA-256"), UiCell::new("…").weak()));
         } else if !row.oid.is_empty() {
             facts.push((i18n::tr("SHA-256"), UiCell::new(row.oid.clone()).mono()));
         }
