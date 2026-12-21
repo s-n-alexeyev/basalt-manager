@@ -481,7 +481,12 @@ impl Glyph {
         let col = [self.color.0, self.color.1, self.color.2];
         for c in 0..3 {
             let dc = self.rgba[idx + c] as u32;
-            let mixed = (col[c] as u32 * a + dc * da * (255 - a) / 255) * 255 / na;
+            // Source-over un-premultiply: num is colour×alpha (×255 scale),
+            // na is the combined alpha on the same scale — dividing num by na
+            // (WITHOUT an extra ×255) yields the composited un-premultiplied
+            // colour. The old `* 255 / na` clamped every covered pixel to 255,
+            // i.e. painted all glyphs white — invisible on light themes.
+            let mixed = (col[c] as u32 * a + dc * da * (255 - a) / 255) / na;
             self.rgba[idx + c] = mixed.min(255) as u8;
         }
         self.rgba[idx + 3] = na.min(255) as u8;
@@ -644,10 +649,18 @@ impl Glyph {
 /// Monochrome tray-menu glyph (parity with the original's `make_mono_menu_icon`):
 /// `kind` ∈ start/stop/logs/monitor/models/engine/settings/about/bolt/torrent/quit.
 pub fn make_mono_menu_icon(kind: &str, size: u32, dark_bg: bool) -> Vec<u8> {
+    // Legacy palette kept for the tray/menu glyphs (original Qt palette).
+    let color = if dark_bg { (0xF1, 0xF5, 0xF9) } else { (0x0F, 0x17, 0x2A) };
+    make_mono_menu_icon_with_color(kind, size, color)
+}
+
+/// Same glyph rasterisation with an explicit RGB colour: callers that derive
+/// the colour from the theme's visuals (no hardcoded palette) use this.
+pub fn make_mono_menu_icon_with_color(kind: &str, size: u32, color: (u8, u8, u8)) -> Vec<u8> {
     let s = size as f64;
     let lw = (s * 0.08).max(1.4);
     let m = s * 0.18;
-    let mut g = Glyph::new(size, dark_bg);
+    let mut g = Glyph::with_color(size, color);
     match kind {
         "stop" => {
             g.circle(s / 2.0, s / 2.0, s / 2.0 - m, lw);
@@ -847,6 +860,16 @@ pub fn make_mono_menu_icon(kind: &str, size: u32, dark_bg: bool) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mono_glyph_with_color_rasterizes_opaque_dark_pixels() {
+        let rgba = make_mono_menu_icon_with_color("copy", 16, (35, 38, 41));
+        let opaque: Vec<&[u8]> = rgba.chunks(4).filter(|p| p[3] > 128).collect();
+        assert!(opaque.len() > 20, "glyph too faint: {}", opaque.len());
+        // Covered pixels must carry the requested colour (the old composite
+        // math clamped them to white — the light-theme invisibility bug).
+        assert!(opaque.iter().any(|p| p[0] == 35 && p[1] == 38 && p[2] == 41));
+    }
 
     #[test]
     fn busy_icon_has_correct_size() {

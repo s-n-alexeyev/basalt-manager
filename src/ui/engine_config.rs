@@ -294,6 +294,11 @@ pub struct EngineConfigApp {
     /// Open right-click context menu over the editor (Copy/Paste/Select all,
     /// matching the Qt editor's native menu): position + editor widget id.
     ctx_menu: Option<CtxMenu>,
+    /// Editor selection snapshot from the last button-free frame: egui
+    /// collapses the selection on ANY button press (its text-cursor
+    /// interaction reacts to `any_pressed`), so the right-click that opens
+    /// the context menu restores this snapshot right after `TextEdit::show`.
+    sel_snapshot: Option<egui::text::CCursorRange>,
     /// Key-description hover currently under the pointer (for Enter/Leave).
     key_pointer_source: Option<(String, String)>,
     /// Key description timer (1000 ms in `_CliKeyItem`).
@@ -354,6 +359,26 @@ fn saved_translate_source(cfg: &crate::config::Config) -> String {
         "mymemory" | "model" | "none" => raw.to_string(),
         _ => "google".to_string(),
     }
+}
+
+/// Selection snapshot transition for the editor context menu. egui's TextEdit
+/// collapses the selection on ANY button press (its cursor interaction reacts
+/// to `any_pressed`), so on the right-click frame that opens the menu the
+/// pre-press snapshot is returned for restore; button-free frames refresh the
+/// snapshot instead. Returns `None` when there is nothing to restore.
+fn ctx_menu_selection_transition(
+    snapshot: &mut Option<egui::text::CCursorRange>,
+    current: Option<egui::text::CCursorRange>,
+    secondary_clicked: bool,
+    no_buttons_pressed: bool,
+) -> Option<egui::text::CCursorRange> {
+    if secondary_clicked {
+        return snapshot.clone();
+    }
+    if no_buttons_pressed {
+        *snapshot = current;
+    }
+    None
 }
 
 impl EngineConfigApp {
@@ -481,6 +506,7 @@ impl EngineConfigApp {
             next_target_id: 1,
             editor_hover: None,
             ctx_menu: None,
+            sel_snapshot: None,
             key_pointer_source: None,
             key_pending: None,
             key_target: None,
@@ -1477,13 +1503,37 @@ impl EngineConfigApp {
                                     .show(ui);
                                 // Right-click opens the editing context menu
                                 // (Copy / Paste / Select all), like the Qt
-                                // editor's native menu.
-                                if output.response.response.secondary_clicked() {
+                                // editor's native menu. egui's TextEdit
+                                // collapses the selection on ANY button press
+                                // (its cursor interaction reacts to
+                                // `any_pressed`), so on the right-click frame
+                                // the pre-press selection is restored from the
+                                // snapshot; button-free frames refresh it.
+                                let ed_id = output.response.response.id;
+                                let secondary = output.response.response.secondary_clicked();
+                                let cur_range =
+                                    egui::widgets::text_edit::TextEditState::load(ui.ctx(), ed_id)
+                                        .and_then(|s| s.cursor.char_range());
+                                let restore = ctx_menu_selection_transition(
+                                    &mut self.sel_snapshot,
+                                    cur_range,
+                                    secondary,
+                                    ui.ctx().input(|i| !i.pointer.any_pressed()),
+                                );
+                                if let Some(range) = restore {
+                                    if let Some(mut state) =
+                                        egui::widgets::text_edit::TextEditState::load(
+                                            ui.ctx(),
+                                            ed_id,
+                                        )
+                                    {
+                                        state.cursor.set_char_range(Some(range));
+                                        state.store(ui.ctx(), ed_id);
+                                    }
+                                }
+                                if secondary {
                                     if let Some(p) = ui.ctx().input(|i| i.pointer.hover_pos()) {
-                                        self.ctx_menu = Some(CtxMenu {
-                                            pos: p,
-                                            id: output.response.response.id,
-                                        });
+                                        self.ctx_menu = Some(CtxMenu { pos: p, id: ed_id });
                                     }
                                 }
                                 let pointer = ui.ctx().input(|i| i.pointer.hover_pos());
@@ -2167,6 +2217,38 @@ fn desc_hover_under_pointer(ui: &Ui, desc_rect: Option<Rect>) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ctx_menu_selection_snapshot_survives_right_click() {
+        let mk = |a: usize, b: usize| {
+            egui::text::CCursorRange::two(
+                egui::text::CCursor::new(a),
+                egui::text::CCursor::new(b),
+            )
+        };
+        let ids = |o: &Option<egui::text::CCursorRange>| {
+            o.map(|r| (r.primary.index.0, r.secondary.index.0))
+        };
+        let range = mk(3, 9);
+        let expected = ids(&Some(range));
+        let mut snap: Option<egui::text::CCursorRange> = None;
+        // Button-free frame: the snapshot picks up the live selection.
+        assert_eq!(ctx_menu_selection_transition(&mut snap, Some(range), false, true), None);
+        assert_eq!(ids(&snap), expected);
+        // Right-click: egui already collapsed the selection — restore the
+        // snapshot so Copy/Paste still see it.
+        assert_eq!(
+            ctx_menu_selection_transition(&mut snap, Some(mk(5, 5)), true, true),
+            Some(range)
+        );
+        // While a button is held the snapshot is not refreshed over the
+        // collapsed range.
+        assert_eq!(ctx_menu_selection_transition(&mut snap, None, false, false), None);
+        assert_eq!(ids(&snap), expected);
+        // Empty snapshot: nothing to restore.
+        let mut empty: Option<egui::text::CCursorRange> = None;
+        assert_eq!(ctx_menu_selection_transition(&mut empty, None, true, true), None);
+    }
 
     #[test]
     fn key_description_hover_is_detected_under_click_overlay() {

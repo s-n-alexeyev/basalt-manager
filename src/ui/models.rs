@@ -2692,24 +2692,43 @@ fn render_code_block(ui: &mut Ui, code_lines: &[&str], clip: Rect) {
             .fixed_pos(badge_pos)
             .show(ui.ctx(), |ui| {
                 ui.set_clip_rect(clip);
-                let dark_bg = ui.visuals().dark_mode;
-            let rgba = crate::icon::make_mono_menu_icon("copy", 16, dark_bg);
+                // No hardcoded colours: the glyph takes the theme's code-text
+            // colour and sits on a theme-derived chip (same recipe as the
+            // "Copied" pill), so it stays visible on any block fill in both
+            // themes. The texture key carries the colour so a theme switch
+            // can never reuse a stale palette.
+            let tc = ui.visuals().strong_text_color();
+            let glyph_color = (tc.r(), tc.g(), tc.b());
+            let rgba = crate::icon::make_mono_menu_icon_with_color("copy", 16, glyph_color);
             let img = egui::ColorImage::from_rgba_unmultiplied([16, 16], &rgba);
             let tex = ui.ctx().load_texture(
-                format!("glyph_copy_{dark_bg}"),
+                format!(
+                    "glyph_copy_{}_{}_{}",
+                    glyph_color.0, glyph_color.1, glyph_color.2
+                ),
                 img,
                 egui::TextureOptions::LINEAR,
             );
-            let btn = ui
-                .add(
-                    egui::Button::image(
-                        egui::Image::from_texture(&tex).max_size(egui::vec2(14.0, 14.0)),
+            let chip = egui::Frame::new()
+                .fill(ui.visuals().window_fill)
+                .stroke(egui::Stroke::new(1.0, super::widgets::border_color(ui)))
+                .corner_radius(4.0)
+                .inner_margin(egui::Margin::same(2));
+            let mut btn_resp = None;
+            chip.show(ui, |ui| {
+                btn_resp = Some(
+                    ui.add(
+                        egui::Button::image(
+                            egui::Image::from_texture(&tex).max_size(egui::vec2(14.0, 14.0)),
+                        )
+                        .frame(false)
+                        .small()
+                        .min_size(egui::vec2(22.0, 20.0)),
                     )
-                    .frame(false)
-                    .small()
-                    .min_size(egui::vec2(22.0, 20.0)),
-                )
-                .on_hover_text(i18n::tr("Copy"));
+                    .on_hover_text(i18n::tr("Copy")),
+                );
+            });
+            let btn = btn_resp.unwrap();
                 // Clicks outside the scroll viewport never reach the badge.
                 let inside = ui
                     .input(|i| i.pointer.hover_pos())
