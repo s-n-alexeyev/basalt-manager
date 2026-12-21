@@ -581,15 +581,23 @@ impl ModelsApp {
                 self.hf_rx = None;
             }
         }
+        // Drain the progress channel fully each frame: the worker emits one
+        // message per 1 MiB chunk (thousands per job) and a single recv per
+        // frame made the displayed percentage lag the real progress by
+        // orders of magnitude (user: bar stalls at 3-4% then jumps to done).
         if let Some(rx) = &self.sha_prog_rx {
-            if let Ok((done, total, pct)) = rx.try_recv() {
+            while let Ok((done, total, pct)) = rx.try_recv() {
                 self.sha_done_bytes = done;
                 self.sha_total_bytes = total;
                 self.sha_pct = Some(pct);
             }
         }
         if let Some(rx) = &self.sha_rx {
-            if let Ok((base, out, cancelled, _done, _total)) = rx.try_recv() {
+            let mut final_msg = None;
+            while let Ok((base, out, cancelled, _done, _total)) = rx.try_recv() {
+                final_msg = Some((base, out, cancelled));
+            }
+            if let Some((base, out, cancelled)) = final_msg {
                 self.sha_busy = false;
                 self.sha_pct = None;
                 self.sha_cancel = None;
