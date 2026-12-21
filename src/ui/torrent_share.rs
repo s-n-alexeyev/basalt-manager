@@ -525,19 +525,23 @@ impl TorrentShareApp {
                             self.selected = Some(ri);
                         }
                         let menu_resp = resp.context_menu(|ui| {
-                            if ui.button(i18n::tr("Seed")).clicked() {
+                            if super::widgets::menu_item(ui, &i18n::tr("Seed"), true) {
                                 ctx_menu = Some((ri, "seed"));
                                 ui.close();
                             }
-                            if ui.button(i18n::tr("Stop")).clicked() {
+                            if super::widgets::menu_item(ui, &i18n::tr("Stop"), true) {
                                 ctx_menu = Some((ri, "stop"));
                                 ui.close();
                             }
-                            if ui.button(i18n::tr("Save .torrent with web seed")).clicked() {
+                            if super::widgets::menu_item(
+                                ui,
+                                &i18n::tr("Save .torrent with web seed"),
+                                true,
+                            ) {
                                 ctx_menu = Some((ri, "webseed"));
                                 ui.close();
                             }
-                            if ui.button(i18n::tr("Copy magnet link")).clicked() {
+                            if super::widgets::menu_item(ui, &i18n::tr("Copy magnet link"), true) {
                                 ctx_menu = Some((ri, "copy"));
                                 ui.close();
                             }

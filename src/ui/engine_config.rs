@@ -709,13 +709,13 @@ impl EngineConfigApp {
                     .inner_margin(egui::Margin::same(4))
                     .show(ui, |ui| {
                         ui.set_min_width(150.0);
-                        if ui.button(i18n::tr("Copy")).clicked() {
+                        if super::widgets::menu_item(ui, &i18n::tr("Copy"), true) {
                             action = Some("copy");
                         }
-                        if ui.button(i18n::tr("Paste")).clicked() {
+                        if super::widgets::menu_item(ui, &i18n::tr("Paste"), true) {
                             action = Some("paste");
                         }
-                        if ui.button(i18n::tr("Select all")).clicked() {
+                        if super::widgets::menu_item(ui, &i18n::tr("Select all"), true) {
                             action = Some("select_all");
                         }
                     })

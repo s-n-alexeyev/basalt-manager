@@ -27,6 +27,37 @@ pub fn control_row<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
     .inner
 }
 
+/// Flat native-menu row (no button frame / "cartouche"): label with padding,
+/// hover highlight, dimmed disabled items; returns true on click. Used by the
+/// context menus (models table, engine config) so they look like native menus.
+pub fn menu_item(ui: &mut Ui, label: &str, enabled: bool) -> bool {
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let galley = ui
+        .ctx()
+        .fonts_mut(|f| f.layout_no_wrap(label.to_string(), font.clone(), egui::Color32::WHITE));
+    let pad_x = 10.0;
+    let w = galley.size().x + 2.0 * pad_x;
+    let h = 24.0;
+    let (rect, resp) = ui.allocate_at_least(vec2(w, h), egui::Sense::click());
+    if enabled && resp.hovered() {
+        ui.painter()
+            .rect_filled(rect, 2.0, ui.visuals().widgets.hovered.bg_fill);
+    }
+    let color = if enabled {
+        ui.visuals().text_color()
+    } else {
+        ui.visuals().weak_text_color()
+    };
+    ui.painter().text(
+        egui::pos2(rect.left() + pad_x, rect.center().y),
+        egui::Align2::LEFT_CENTER,
+        label,
+        font,
+        color,
+    );
+    resp.clicked() && enabled
+}
+
 /// Right-aligned slice of a [`control_row`], still centred vertically.
 pub fn right_in_row<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
     ui.allocate_ui_with_layout(
@@ -1009,10 +1040,7 @@ pub fn table(ui: &mut Ui, state: &mut TableState, cfg: TableConfig<'_>) -> Table
                             ui.separator();
                             continue;
                         }
-                        if ui
-                            .add_enabled(*enabled, egui::Button::new(label.as_str()))
-                            .clicked()
-                        {
+                        if menu_item(ui, label, *enabled) {
                             chosen = Some(id.clone());
                             ui.close();
                         }
