@@ -531,6 +531,12 @@ pub struct TableConfig<'a> {
     pub min_col_w: f32,
     pub max_height: Option<f32>,
     pub context_actions: &'a [(&'a str, &'a str)],
+    /// Row overlay callback (original `RowProgressDelegate`): called after
+    /// each row is painted with `(row_index, row_rect, painter, phase)` — the
+    /// caller paints download progress / sweep bands over the row.
+    pub row_overlay: Option<&'a (dyn Fn(usize, Rect, &egui::Painter, f64) + 'a)>,
+    /// Animation phase (0..1) handed to [`Self::row_overlay`].
+    pub overlay_phase: f64,
 }
 
 impl<'a> TableConfig<'a> {
@@ -551,7 +557,17 @@ impl<'a> TableConfig<'a> {
             min_col_w: 48.0,
             max_height: None,
             context_actions: &[],
+            row_overlay: None,
+            overlay_phase: 0.0,
         }
+    }
+    pub fn row_overlay(mut self, f: &'a (dyn Fn(usize, Rect, &egui::Painter, f64) + 'a)) -> Self {
+        self.row_overlay = Some(f);
+        self
+    }
+    pub fn overlay_phase(mut self, v: f64) -> Self {
+        self.overlay_phase = v;
+        self
     }
     pub fn row_header(mut self, v: bool) -> Self {
         self.row_header = v;
@@ -914,6 +930,11 @@ pub fn table(ui: &mut Ui, state: &mut TableState, cfg: TableConfig<'_>) -> Table
 
             // Horizontal grid line under every data row.
             painter.hline(row_rect.x_range(), row_rect.bottom() - 0.5, line_stroke);
+            // Row overlay (original `RowProgressDelegate` paints download
+            // progress over the row after the cell content).
+            if let Some(ov) = cfg.row_overlay {
+                ov(ri, row_rect, &painter, cfg.overlay_phase);
+            }
 
             // Row tooltip: pick the cell under the pointer (or the first
             // non-empty cell tip).
