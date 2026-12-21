@@ -1098,13 +1098,15 @@ pub fn decode_dialog_kind(arg: &str) -> Option<SpawnKind> {
 /// Button with a rasterised monochrome glyph before the text (the original's
 /// buttons carry icons). `text` may be empty for an icon-only button.
 pub fn glyph_button(
-    shared: &Shared,
+    _shared: &Shared,
     ui: &mut egui::Ui,
     kind: &str,
     text: impl AsRef<str>,
     enabled: bool,
 ) -> egui::Response {
-    let dark_bg = shared.with_config(|c| c.icon_theme == "dark");
+    // Original `_mono_menu_color`: system palette lightness (our visuals are
+    // system-theme driven), not the icon_theme setting.
+    let dark_bg = ui.visuals().dark_mode;
     let rgba = crate::icon::make_mono_menu_icon(kind, 16, dark_bg);
     let img = egui::ColorImage::from_rgba_unmultiplied([16, 16], &rgba);
     let tex = ui.ctx().load_texture(

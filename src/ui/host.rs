@@ -320,8 +320,10 @@ pub fn dialog_root_size(shared: &Shared, kind: &DialogKind) -> [f32; 2] {
 
 /// The tray menu (same items/ids as the old `run_tray` menu), with the
 /// original's monochrome item glyphs when `show_icons` is set.
-fn build_menu(shared: &Shared, active: bool, show_icons: bool, theme: &str, wizard_open: bool, service: &str) -> Menu {
-    let dark_bg = theme == "dark";
+fn build_menu(shared: &Shared, active: bool, show_icons: bool, _theme: &str, wizard_open: bool, service: &str) -> Menu {
+    // Original `_mono_menu_color`: glyph color follows the SYSTEM palette
+    // lightness, not the icon_theme setting.
+    let dark_bg = crate::config::detect_system_theme_cached() == "dark";
     let menu = Menu::new();
     let mk = |id: &str, text: String, enabled: bool, glyph: Option<&str>| {
         let ic = glyph.and_then(|k| {

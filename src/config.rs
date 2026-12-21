@@ -209,6 +209,27 @@ pub fn detect_system_theme() -> String {
     detect_system_icon_theme()
 }
 
+/// Cached light/dark detection (30 s TTL): menu glyph colors need the system
+/// palette lightness on every rebuild without re-reading kdeglobals per frame
+/// (original `_mono_menu_color` reads the live Qt palette).
+pub fn detect_system_theme_cached() -> String {
+    static CACHE: std::sync::Mutex<Option<(std::time::Instant, String)>> =
+        std::sync::Mutex::new(None);
+    let now = std::time::Instant::now();
+    if let Ok(g) = CACHE.lock() {
+        if let Some((at, v)) = &*g {
+            if now.duration_since(*at).as_secs() < 30 {
+                return v.clone();
+            }
+        }
+    }
+    let v = detect_system_icon_theme();
+    if let Ok(mut g) = CACHE.lock() {
+        *g = Some((now, v.clone()));
+    }
+    v
+}
+
 /// Best-effort light/dark detection for the first-launch icon theme.
 fn detect_system_icon_theme() -> String {
     // KDE: ~/.config/kdeglobals
