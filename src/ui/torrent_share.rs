@@ -501,9 +501,11 @@ impl TorrentShareApp {
                         painter.vline(row_rect.left() + model_w + size_w, row_rect.y_range(), stroke);
                         painter.hline(row_rect.x_range(), row_rect.bottom() - 0.5, stroke);
 
-                        // Selection area excludes the action column.
+                        // Selection area excludes the action column; anchored
+                        // at the row's TOP-left (left_bottom shifted the hit
+                        // area one row down).
                         let select_rect = Rect::from_min_size(
-                            row_rect.left_bottom(),
+                            row_rect.left_top(),
                             egui::vec2(avail - action_w, row_h),
                         );
                         let resp = ui.interact(
@@ -534,9 +536,10 @@ impl TorrentShareApp {
                         });
                         let _ = menu_resp;
 
-                        // Per-row seeding toggle button (action column).
+                        // Per-row seeding toggle button (action column),
+                        // anchored at the row's top-left inside the row.
                         let btn_rect = Rect::from_min_size(
-                            row_rect.left_bottom() + egui::vec2(avail - action_w + 6.0, 3.0),
+                            row_rect.left_top() + egui::vec2(avail - action_w + 6.0, 3.0),
                             egui::vec2(action_w - 12.0, row_h - 6.0),
                         );
                         let btn_resp = ui.interact(btn_rect, egui::Id::unique(("share_btn", ri)), egui::Sense::click());

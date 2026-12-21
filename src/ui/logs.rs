@@ -3,7 +3,8 @@
 //! incremental `after=<last id>`, 1 s interval, reset on engine restart, 401 /
 //! three-error fallback to `tail -n N -F <log_path>`); daemon mode follows
 //! `journalctl -u <service> -n N -f`. UI is the original's plain monospace
-//! text area (no wrap, both scrollbars) with a Close button at the bottom.
+//! text area (no wrap, both scrollbars) filling the window (no bottom bar —
+//! the user dropped the Close-button section; closing via Esc / window X).
 
 use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
@@ -381,19 +382,8 @@ impl LogsApp {
             ui.ctx().request_repaint_after(Duration::from_millis(150));
         }
 
-        let mut close = false;
-        // Close button bottom-right, outside the text area (original layout).
-        egui::Panel::bottom("logs_bar").show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if super::glyph_button(&self.shared, ui, "cancel", i18n::tr("Close"), true)
-                        .clicked()
-                    {
-                        close = true;
-                    }
-                });
-            });
-        });
+        // No bottom bar: the user asked to drop the Close-button section —
+        // the text area fills the window; closing goes through Esc / window X.
         egui::CentralPanel::default().show(ui, |ui| {
             egui::ScrollArea::both()
                 .id_salt("logs_scroll")
@@ -417,10 +407,6 @@ impl LogsApp {
                     }
                 });
         });
-        if close {
-            self.cleanup();
-            self.should_close = true;
-        }
     }
 }
 
