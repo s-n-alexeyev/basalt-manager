@@ -297,9 +297,13 @@ pub fn tab_pane<R>(
     let stroke = bar.stroke;
     let cursor = ui.cursor().min;
     let view_bottom = cursor.y + ui.available_height();
-    let h = (view_bottom - bar.bottom).max(24.0);
+    // The frame's top border row is shifted up by 1 px so it lands EXACTLY on
+    // the tab row's bottom-border row: one shared line instead of two
+    // adjacent ones (no erasing, no mask).
+    let frame_top = bar.bottom - 1.0;
+    let h = (view_bottom - frame_top).max(24.0);
     let frame_rect =
-        Rect::from_min_size(pos2(cursor.x, bar.bottom), vec2(ui.available_width(), h));
+        Rect::from_min_size(pos2(cursor.x, frame_top), vec2(ui.available_width(), h));
     let cr = CornerRadius {
         nw: 0,
         ne: 0,
@@ -314,14 +318,17 @@ pub fn tab_pane<R>(
         stroke,
         StrokeKind::Inside,
     );
+    // Under the selected tab the shared border row must NOT show (the tab
+    // opens into the pane). The band stays strictly inside the tab's side
+    // columns, so the outline sides stay continuous and only the 1 px line
+    // under the active tab disappears (painted with the tab's own fill color).
     let sel = bar.selected_rect;
     if sel.width() > 4.0 {
-        let mask = Rect::from_min_max(
-            pos2(sel.left() - 0.5, frame_rect.top() - 0.5),
-            pos2(sel.right() + 0.5, frame_rect.top() + 1.5),
+        let band = Rect::from_min_max(
+            pos2(sel.left() + 1.0, frame_rect.top()),
+            pos2(sel.right() - 1.0, frame_rect.top() + 1.0),
         );
-        let painter = ui.painter().with_clip_rect(mask);
-        painter.rect_filled(mask, 0, fill);
+        ui.painter().rect_filled(band, 0, fill);
     }
     let inner = frame_rect.shrink(6.0);
     let out = ui.scope_builder(
