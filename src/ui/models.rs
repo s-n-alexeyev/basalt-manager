@@ -1451,6 +1451,41 @@ impl ModelsApp {
                     }
                 }
             };
+            // Original `_show_table_menu`: dynamic per-row context menu.
+            let seeded_names: HashSet<String> = self
+                .shared
+                .seeders
+                .lock()
+                .map(|m| m.keys().cloned().collect())
+                .unwrap_or_default();
+            let reg = crate::torrent::load_torrent_registry();
+            let per_row: Vec<RowCtxInfo> = rows
+                .iter()
+                .map(|r| {
+                    let st = self.row_server_state(r);
+                    let mut names = vec![r.name.clone()];
+                    names.extend(r.parts.iter().map(|p| p.name.clone()));
+                    RowCtxInfo {
+                        installed: r.local,
+                        loaded: self.row_is_loaded(r),
+                        loading: st == "loading" || st == "unloading",
+                        update: r.status.as_deref() == Some(i18n::tr("Update available").as_str()),
+                        url: r.url.clone(),
+                        base: r.base.clone(),
+                        names: names.clone(),
+                        has_partial: names.iter().any(|n| partial_lookup.contains_key(n)),
+                        reg: reg.contains_key(&r.name),
+                        seeded: seeded_names.contains(&r.name),
+                    }
+                })
+                .collect();
+            let sha_busy_local = self.sha_busy;
+            let row_ctx = |ri: usize, items: &mut Vec<(String, String, bool)>| {
+                let Some(info) = per_row.get(ri) else { return };
+                let dl = info.names.iter().any(|n| dl_active.contains(n));
+                let sha_here = sha_busy_local && sha_row == info.base;
+                items.append(&mut models_row_menu_items(info, dl, sha_here));
+            };
             let outcome = widgets::table(
                 ui,
                 &mut self.main_table,
@@ -1465,8 +1500,128 @@ impl ModelsApp {
                     .row_height(24.0)
                     .header_height(26.0)
                     .row_overlay(&overlay)
-                    .overlay_phase(phase),
+                    .overlay_phase(phase)
+                    .row_context(&row_ctx),
             );
+            if let Some(ri) = outcome.right_clicked_row {
+                self.selected = Some(ri);
+            }
+            if let Some((ri, id)) = outcome.context_action {
+                if let Some(r) = rows.get(ri) {
+                    let names: Vec<String> = {
+                        let mut v = vec![r.name.clone()];
+                        v.extend(r.parts.iter().map(|p| p.name.clone()));
+                        v
+                    };
+                    match id.as_str() {
+                        "toggle_load" => {
+                            if self.row_is_loaded(r) {
+                                self.unload_into_engine(&r.config_name());
+                            } else {
+                                self.load_into_engine(&r.name);
+                            }
+                        }
+                        "stop_dl" => {
+                            for n in &names {
+                                if let Some(c) = self.cancel_flags.get(n) {
+                                    c.store(true, Ordering::Relaxed);
+                                }
+                            }
+                            self.refresh_partials();
+                        }
+                        "download" => {
+                            if r.parts.is_empty() {
+                                self.start_download(
+                                    &r.name,
+                                    &r.url,
+                                    &r.oid,
+                                    r.remote_size.or(r.local_size),
+                                );
+                            } else {
+                                for p in &r.parts {
+                                    self.start_download(&p.name, &p.url, &p.oid, p.size);
+                                }
+                            }
+                        }
+                        "delete" => self.delete_local(&r.name),
+                        "sha" => self.compute_sha(r.base.clone(), names),
+                        "sha_cancel" => {
+                            if let Some(c) = &self.sha_cancel {
+                                c.store(true, Ordering::Relaxed);
+                            }
+                        }
+                        "edit_config" => {
+                            self.shared
+                                .open_dialog(crate::ui::DialogKind::EngineConfig);
+                        }
+                        "bench" => {
+                            let path = self.models_dir.join(&r.name);
+                            self.shared
+                                .open_dialog(crate::ui::DialogKind::Bench(r.name.clone(), path));
+                        }
+                        "torrents" => {
+                            self.shared
+                                .open_dialog(crate::ui::DialogKind::TorrentSearch(Some(
+                                    r.name.clone(),
+                                )));
+                        }
+                        "magnet" => {
+                            if let Some(obj) = crate::torrent::load_torrent_registry()
+                                .get(&r.name)
+                                .and_then(|v| v.as_object())
+                            {
+                                let info_hash = obj
+                                    .get("info_hash")
+                                    .and_then(|v| v.as_str())
+                                    .unwrap_or("")
+                                    .to_string();
+                                let mut trackers: Vec<String> = obj
+                                    .get("trackers")
+                                    .and_then(|v| v.as_array())
+                                    .map(|a| {
+                                        a.iter()
+                                            .filter_map(|t| t.as_str())
+                                            .map(|s| s.to_string())
+                                            .collect()
+                                    })
+                                    .unwrap_or_default();
+                                if trackers.is_empty() {
+                                    trackers = crate::torrent::DEFAULT_TORRENT_TRACKERS
+                                        .iter()
+                                        .map(|s| s.to_string())
+                                        .collect();
+                                }
+                                let link = crate::torrent::create::magnet_link(
+                                    &info_hash,
+                                    &r.name,
+                                    &trackers,
+                                );
+                                ui.ctx().copy_text(link);
+                                let title = self.shared.with_config(|c| c.service.clone());
+                                crate::notify::notify(
+                                    &title,
+                                    &i18n::tr(
+                                        "The magnet link was copied to the clipboard",
+                                    ),
+                                );
+                            }
+                        }
+                        "create_torrent" => {
+                            self.shared
+                                .open_dialog(crate::ui::DialogKind::TorrentShare);
+                        }
+                        "seed" => {
+                            if let Some(spec) =
+                                super::torrent_share::seeder_spec_for(&self.shared, &r.name)
+                            {
+                                super::start_seeding(self.shared.clone(), spec);
+                            }
+                        }
+                        "stop_seed" => super::stop_seeding(&self.shared, &r.name),
+                        _ => {}
+                    }
+                }
+            }
             if let Some(col) = outcome.sort_click {
                 let mapped = match col {
                     0 => SortCol::Name,
@@ -1772,11 +1927,24 @@ impl ModelsApp {
         });
     }
 
+    /// Unload the model from the running engine (POST /v1/unload, original
+    /// `_do_model_action("unload")`).
+    fn unload_into_engine(&mut self, name: &str) {
+        self.engine_action(name, "unload");
+    }
+
     /// Load the selected model into the running engine (POST /v1/load).
     fn load_into_engine(&mut self, name: &str) {
+        self.engine_action(name, "load");
+    }
+
+    /// POST `{base}/v1/{action}` with {"model": name} (original
+    /// `_do_model_action`); the reply feeds the load_rx status channel.
+    fn engine_action(&mut self, name: &str, action: &str) {
         let (tx, rx) = mpsc::channel();
         self.load_rx = Some(rx);
         let name = name.to_string();
+        let action = action.to_string();
         let cfg = self.shared.config();
         let monitor_url = crate::engine::resolve_monitor_url(&cfg, &self.shared.sudo);
         let api_key = crate::engine::resolve_api_key(&cfg, &self.shared.sudo);
@@ -1784,7 +1952,7 @@ impl ModelsApp {
         rt.spawn(async move {
             let base = monitor_url.trim_end_matches('/');
             let client = reqwest::Client::new();
-            let url = format!("{base}/v1/load");
+            let url = format!("{base}/v1/{action}");
             let mut req = client.post(&url).json(&serde_json::json!({ "model": name }));
             if !api_key.is_empty() {
                 req = req.bearer_auth(api_key);
@@ -2791,6 +2959,112 @@ fn progress_bar_fill(view_w: f64, pct: f64) -> f64 {
 fn sweep_band(view_w: f64, phase: f64) -> (f64, f64) {
     let band: f64 = 60.0_f64.max(view_w * 0.25);
     (-band + phase * (view_w + 2.0_f64 * band), band)
+}
+
+/// Per-row state snapshot for the models table context menu (original
+/// `_show_table_menu` inputs).
+struct RowCtxInfo {
+    installed: bool,
+    loaded: bool,
+    loading: bool,
+    update: bool,
+    url: String,
+    base: String,
+    names: Vec<String>,
+    has_partial: bool,
+    reg: bool,
+    seeded: bool,
+}
+
+/// Context menu items for one row, in the original's order (empty label =
+/// separator; third element = enabled).
+fn models_row_menu_items(
+    info: &RowCtxInfo,
+    dl: bool,
+    sha_here: bool,
+) -> Vec<(String, String, bool)> {
+    let mut items: Vec<(String, String, bool)> = Vec::new();
+    if info.installed {
+        items.push((
+            i18n::tr(if info.loaded {
+                "Unload from Engine"
+            } else {
+                "Load into Engine"
+            })
+            .to_string(),
+            "toggle_load".to_string(),
+            !info.loading,
+        ));
+    }
+    if dl {
+        items.push((
+            i18n::tr("Stop Download").to_string(),
+            "stop_dl".to_string(),
+            true,
+        ));
+    } else {
+        let label = if !info.installed || info.update {
+            i18n::tr("Download Model")
+        } else {
+            i18n::tr("Update Selected")
+        };
+        items.push((label.to_string(), "download".to_string(), !info.url.is_empty()));
+    }
+    if info.installed || info.has_partial {
+        items.push((
+            i18n::tr("Delete Selected").to_string(),
+            "delete".to_string(),
+            !dl,
+        ));
+    }
+    if info.installed {
+        items.push((
+            i18n::tr(if sha_here {
+                "Cancel verification"
+            } else {
+                "Compute SHA-256"
+            })
+            .to_string(),
+            if sha_here { "sha_cancel" } else { "sha" }.to_string(),
+            true,
+        ));
+    }
+    items.push((String::new(), String::new(), false));
+    items.push((
+        i18n::tr("Edit Config").to_string(),
+        "edit_config".to_string(),
+        true,
+    ));
+    items.push((
+        i18n::tr("Benchmark").to_string(),
+        "bench".to_string(),
+        info.installed,
+    ));
+    items.push((
+        i18n::tr("Find in torrents…").to_string(),
+        "torrents".to_string(),
+        true,
+    ));
+    if info.installed {
+        items.push((
+            i18n::tr(if info.reg {
+                "Copy magnet link"
+            } else {
+                "Create torrent…"
+            })
+            .to_string(),
+            if info.reg { "magnet" } else { "create_torrent" }.to_string(),
+            true,
+        ));
+    }
+    if info.installed && info.reg {
+        items.push((
+            i18n::tr(if info.seeded { "Stop seeding" } else { "Start seeding" }).to_string(),
+            if info.seeded { "stop_seed" } else { "seed" }.to_string(),
+            true,
+        ));
+    }
+    items
 }
 
 /// Status override for partial / corrupt downloads on disk (original
@@ -4355,6 +4629,62 @@ mod tests {
         let alone = groups.iter().find(|g| g.name == "—").unwrap();
         assert_eq!(alone.items[0].tail, "alone");
         assert_eq!(alone.items[0].full, "alone");
+    }
+
+    #[test]
+    fn models_row_menu_matches_reference_order() {
+        let base = |installed: bool, reg: bool| RowCtxInfo {
+            installed,
+            loaded: false,
+            loading: false,
+            update: false,
+            url: "u".to_string(),
+            base: "b".to_string(),
+            names: vec!["b.basalt".to_string()],
+            has_partial: false,
+            reg,
+            seeded: false,
+        };
+        fn ids(v: &[(String, String, bool)]) -> Vec<&str> {
+            v.iter().map(|i| i.1.as_str()).collect()
+        }
+        // Installed, not loaded, no download, in registry: full menu in the
+        // original's order (empty id = separator).
+        let items = models_row_menu_items(&base(true, true), false, false);
+        assert_eq!(
+            ids(&items),
+            vec![
+                "toggle_load",
+                "download",
+                "delete",
+                "sha",
+                "",
+                "edit_config",
+                "bench",
+                "torrents",
+                "magnet",
+                "seed",
+            ]
+        );
+        // Separators carry enabled=false by convention; everything else on.
+        assert!(items.iter().filter(|i| !i.0.is_empty()).all(|i| i.2));
+        // Downloading row: Stop Download replaces the download item and
+        // delete is disabled while transferring.
+        let items = models_row_menu_items(&base(true, false), true, false);
+        assert_eq!(items[1].1, "stop_dl");
+        assert!(!items[2].2);
+        // Uninstalled row: Download Model, no load/sha/seeding/magnet items.
+        let items = models_row_menu_items(&base(false, true), false, false);
+        assert_eq!(items[0].1, "download");
+        assert!(!items.iter().any(|i| i.1 == "sha" || i.1 == "toggle_load" || i.1 == "seed"));
+        // Loaded + sha active + seeded: unload/cancel/stop labels.
+        let mut info = base(true, true);
+        info.loaded = true;
+        info.seeded = true;
+        let items = models_row_menu_items(&info, false, true);
+        assert_eq!(items[0].0, i18n::tr("Unload from Engine"));
+        assert_eq!(items[3].1, "sha_cancel");
+        assert_eq!(items[9].0, i18n::tr("Stop seeding"));
     }
 
     #[test]

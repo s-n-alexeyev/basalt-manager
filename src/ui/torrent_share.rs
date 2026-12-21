@@ -28,6 +28,56 @@ struct Entry {
     webseed_port: u16,
 }
 
+/// Seeder spec for a registry entry (used by the share dialog and by the
+/// models-table context-menu seeding toggle).
+pub(crate) fn seeder_spec_for(
+    shared: &Shared,
+    name: &str,
+) -> Option<crate::torrent::seeder::SeederSpec> {
+    let cfg = shared.config();
+    let models_dir = {
+        let d = cfg.models_dir.trim();
+        if d.is_empty() {
+            crate::paths::default_models_dir()
+        } else {
+            crate::util::expanduser(d)
+        }
+    };
+    let entry = load_entries().into_iter().find(|e| e.name == name)?;
+    let rels: Vec<String> = if entry.files.is_empty() {
+        vec![name.to_string()]
+    } else {
+        entry.files.clone()
+    };
+    let entries: Vec<(String, PathBuf)> = rels
+        .iter()
+        .map(|rel| (rel.clone(), models_dir.join(rel)))
+        .collect();
+    if entries.is_empty() || !entries.iter().all(|(_, p)| p.is_file()) {
+        return None;
+    }
+    let dht_nodes: Vec<String> = cfg
+        .extra
+        .get("dht_nodes")
+        .and_then(|v| v.as_array())
+        .map(|arr| arr.iter().filter_map(|v| v.as_str()).map(String::from).collect())
+        .unwrap_or_default();
+    Some(crate::torrent::seeder::SeederSpec {
+        name: name.to_string(),
+        entries,
+        trackers: if entry.trackers.is_empty() {
+            crate::torrent::torrent_trackers(&cfg)
+        } else {
+            entry.trackers.clone()
+        },
+        webseed_port: cfg.webseed_port,
+        comment: String::new(),
+        seeding_port: cfg.seeding_port,
+        dht_enabled: cfg.dht_enabled,
+        dht_nodes,
+    })
+}
+
 fn load_entries() -> Vec<Entry> {
     let reg = load_torrent_registry();
     let mut names: Vec<&String> = reg.keys().collect();
@@ -195,50 +245,8 @@ impl TorrentShareApp {
     /// Rebuild the seeding spec from the registry entry (same construction
     /// as `resume_seeders`).
     fn seeder_spec(&self, name: &str) -> Option<crate::torrent::seeder::SeederSpec> {
-        let cfg = self.shared.config();
-        let models_dir = {
-            let d = cfg.models_dir.trim();
-            if d.is_empty() {
-                crate::paths::default_models_dir()
-            } else {
-                crate::util::expanduser(d)
-            }
-        };
-        let entry = self.entries.iter().find(|e| e.name == name)?;
-        let rels: Vec<String> = if entry.files.is_empty() {
-            vec![name.to_string()]
-        } else {
-            entry.files.clone()
-        };
-        let entries: Vec<(String, PathBuf)> = rels
-            .iter()
-            .map(|rel| (rel.clone(), models_dir.join(rel)))
-            .collect();
-        if entries.is_empty() || !entries.iter().all(|(_, p)| p.is_file()) {
-            return None;
-        }
-        let dht_nodes: Vec<String> = cfg
-            .extra
-            .get("dht_nodes")
-            .and_then(|v| v.as_array())
-            .map(|arr| arr.iter().filter_map(|v| v.as_str()).map(String::from).collect())
-            .unwrap_or_default();
-        Some(crate::torrent::seeder::SeederSpec {
-            name: name.to_string(),
-            entries,
-            trackers: if entry.trackers.is_empty() {
-                crate::torrent::torrent_trackers(&cfg)
-            } else {
-                entry.trackers.clone()
-            },
-            webseed_port: cfg.webseed_port,
-            comment: String::new(),
-            seeding_port: cfg.seeding_port,
-            dht_enabled: cfg.dht_enabled,
-            dht_nodes,
-        })
+        seeder_spec_for(&self.shared, name)
     }
-
     fn copy_magnet(&mut self, entry: &Entry) {
         let trackers = if entry.trackers.is_empty() {
             DEFAULT_TORRENT_TRACKERS.iter().map(|s| s.to_string()).collect()

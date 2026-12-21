@@ -531,6 +531,10 @@ pub struct TableConfig<'a> {
     pub min_col_w: f32,
     pub max_height: Option<f32>,
     pub context_actions: &'a [(&'a str, &'a str)],
+    /// Dynamic per-row context menu (original `_show_table_menu`): the
+    /// callback fills `(label, id, enabled)` items; an empty label renders a
+    /// separator. Takes precedence over [`Self::context_actions`].
+    pub row_context: Option<&'a (dyn Fn(usize, &mut Vec<(String, String, bool)>) + 'a)>,
     /// Row overlay callback (original `RowProgressDelegate`): called after
     /// each row is painted with `(row_index, row_rect, painter, phase)` — the
     /// caller paints download progress / sweep bands over the row.
@@ -557,9 +561,17 @@ impl<'a> TableConfig<'a> {
             min_col_w: 48.0,
             max_height: None,
             context_actions: &[],
+            row_context: None,
             row_overlay: None,
             overlay_phase: 0.0,
         }
+    }
+    pub fn row_context(
+        mut self,
+        f: &'a (dyn Fn(usize, &mut Vec<(String, String, bool)>) + 'a),
+    ) -> Self {
+        self.row_context = Some(f);
+        self
     }
     pub fn row_overlay(mut self, f: &'a (dyn Fn(usize, Rect, &egui::Painter, f64) + 'a)) -> Self {
         self.row_overlay = Some(f);
@@ -624,6 +636,9 @@ pub struct TableOutcome {
     pub sort_click: Option<usize>,
     pub clicked_row: Option<usize>,
     pub context_action: Option<(usize, String)>,
+    /// Row under the right-click that opened the context menu (the original
+    /// selects the row before showing the menu).
+    pub right_clicked_row: Option<usize>,
     /// `(row, col)` of a checkbox cell the user clicked (Seed toggles).
     pub check_toggle: Option<(usize, usize)>,
 }
@@ -973,13 +988,32 @@ pub fn table(ui: &mut Ui, state: &mut TableState, cfg: TableConfig<'_>) -> Table
             if resp.clicked() {
                 out.clicked_row = Some(ri);
             }
-            if !cfg.context_actions.is_empty() {
+            if resp.secondary_clicked() {
+                out.right_clicked_row = Some(ri);
+            }
+            if cfg.row_context.is_some() || !cfg.context_actions.is_empty() {
                 let mut chosen: Option<String> = None;
+                let row_ctx = cfg.row_context;
                 let actions = cfg.context_actions;
                 resp.context_menu(|ui| {
-                    for (label, id) in actions {
-                        if ui.button(*label).clicked() {
-                            chosen = Some((*id).to_string());
+                    let mut items: Vec<(String, String, bool)> = Vec::new();
+                    if let Some(f) = row_ctx {
+                        f(ri, &mut items);
+                    } else {
+                        for (label, id) in actions {
+                            items.push(((*label).to_string(), (*id).to_string(), true));
+                        }
+                    }
+                    for (label, id, enabled) in &items {
+                        if label.is_empty() {
+                            ui.separator();
+                            continue;
+                        }
+                        if ui
+                            .add_enabled(*enabled, egui::Button::new(label.as_str()))
+                            .clicked()
+                        {
+                            chosen = Some(id.clone());
                             ui.close();
                         }
                     }
