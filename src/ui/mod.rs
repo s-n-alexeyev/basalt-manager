@@ -554,8 +554,9 @@ pub fn themed_visuals(light: bool) -> egui::Visuals {
     v.widgets.inactive.fg_stroke.color = chrome;
     v.widgets.hovered.fg_stroke.color = chrome;
     v.widgets.active.fg_stroke.color = chrome;
-    // KDE/Breeze highlight for selected rows and list items (both themes).
-    v.selection.bg_fill = egui::Color32::from_rgb(0x3D, 0xAE, 0xE9);
+    // Selected rows / buttons use the APP accent (same violet as the selected
+    // tab underline), not egui/KDE sky blue (user report).
+    v.selection.bg_fill = accent_color(light);
     v
 }
 
@@ -1213,6 +1214,15 @@ mod tests {
         // Disabled checks tooltip order: active vs starting.
         shared.engine_starting.store(true, Ordering::SeqCst);
         assert!(tray_tooltip(&shared, true).contains("starting engine"));
+    }
+
+    #[test]
+    fn selection_highlight_uses_app_accent_not_sky_blue() {
+        // User report: selected rows/buttons must use the app accent (the
+        // violet tab underline), not the sky-blue KDE highlight.
+        assert_eq!(themed_visuals(false).selection.bg_fill, accent_color(false));
+        assert_eq!(themed_visuals(true).selection.bg_fill, accent_color(true));
+        assert_ne!(accent_color(false), egui::Color32::from_rgb(0x3D, 0xAE, 0xE9));
     }
 
     #[test]
