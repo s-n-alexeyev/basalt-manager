@@ -276,6 +276,24 @@ impl Sudo {
         }
     }
 
+    /// Write only when the parsed JSON differs from what is already on disk
+    /// (key order ignored): a no-op save must not touch the engine config —
+    /// no backup churn, no mtime churn, no reformatting (user request: don't
+    /// break `~/.basalt` on every write).
+    pub fn write_text_file_if_changed(&self, path: &Path, text: &str) -> String {
+        if let Ok(current) = std::fs::read_to_string(path) {
+            if let (Ok(a), Ok(b)) = (
+                serde_json::from_str::<serde_json::Value>(&current),
+                serde_json::from_str::<serde_json::Value>(text),
+            ) {
+                if json_equal_unordered(&a, &b) {
+                    return String::new();
+                }
+            }
+        }
+        self.write_text_file(path, text)
+    }
+
     /// Write a possibly root-owned file, backing it up first. Returns "" on
     /// success, error text otherwise. Mirrors `write_text_file_privileged`.
     pub fn write_text_file(&self, path: &Path, text: &str) -> String {
@@ -369,5 +387,74 @@ fn timestamp_compact() -> String {
     match dt {
         Some(dt) => dt.format("%Y%m%d-%H%M%S").to_string(),
         None => "00000000-000000".to_string(),
+    }
+}
+
+/// Order-insensitive JSON equality: object keys compared as sets, arrays in
+/// order, numbers numerically. Used to skip no-op config rewrites.
+fn json_equal_unordered(a: &serde_json::Value, b: &serde_json::Value) -> bool {
+    use serde_json::Value;
+    match (a, b) {
+        (Value::Null, Value::Null) => true,
+        (Value::Bool(x), Value::Bool(y)) => x == y,
+        (Value::Number(x), Value::Number(y)) => {
+            match (x.as_f64(), y.as_f64()) {
+                (Some(nx), Some(ny)) => nx == ny,
+                _ => x == y,
+            }
+        }
+        (Value::String(x), Value::String(y)) => x == y,
+        (Value::Array(x), Value::Array(y)) => {
+            x.len() == y.len() && x.iter().zip(y.iter()).all(|(p, q)| json_equal_unordered(p, q))
+        }
+        (Value::Object(x), Value::Object(y)) => {
+            x.len() == y.len()
+                && x.iter().all(|(k, v)| {
+                    y.get(k).map(|w| json_equal_unordered(v, w)).unwrap_or(false)
+                })
+        }
+        _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unordered_json_equality_ignores_key_order() {
+        let a: serde_json::Value =
+            serde_json::from_str(r#"{"engine": {"kv": "fp8", "port": 8080}, "models": [1, 2]}"#).unwrap();
+        let b: serde_json::Value =
+            serde_json::from_str(r#"{"models": [1, 2], "engine": {"port": 8080, "kv": "fp8"}}"#).unwrap();
+        assert!(json_equal_unordered(&a, &b));
+        let c: serde_json::Value =
+            serde_json::from_str(r#"{"engine": {"kv": "int8", "port": 8080}, "models": [1, 2]}"#).unwrap();
+        assert!(!json_equal_unordered(&a, &c));
+        let d: serde_json::Value = serde_json::from_str(r#"{"engine": {"kv": "fp8", "port": 8080.0}, "models": [1, 2]}"#).unwrap();
+        assert!(json_equal_unordered(&a, &d));
+    }
+
+    #[test]
+    fn config_round_trip_preserves_key_order() {
+        // preserve_order: serialize must keep the on-disk key order instead of
+        // alphabetizing the engine config catalog.
+        let text = r#"{
+  "models": [
+    {
+      "alias": "m",
+      "model": "/m/x.basalt",
+      "kv": "fp8"
+    }
+  ],
+  "engine": {
+    "port": 8080
+  }
+}"#;
+        let v: serde_json::Value = serde_json::from_str(text).unwrap();
+        let out = serde_json::to_string(&v).unwrap();
+        let pos_alias = out.find("\"alias\"").unwrap();
+        let pos_kv = out.find("\"kv\"").unwrap();
+        assert!(pos_alias < pos_kv, "key order was alphabetized: {out}");
     }
 }

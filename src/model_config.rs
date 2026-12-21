@@ -378,7 +378,7 @@ pub fn register_model_in_config(
         };
     }
 
-    let err = sudo.write_text_file(&cfg_file, &text);
+    let err = sudo.write_text_file_if_changed(&cfg_file, &text);
     if !err.is_empty() {
         return Err(err);
     }
@@ -458,7 +458,7 @@ pub fn remove_model_from_config(
         let mut text = serde_json::to_string_pretty(&Value::Object(obj.clone()))
             .map_err(|e| e.to_string())?;
         text.push('\n');
-        let err = sudo.write_text_file(cfg_file, &text);
+        let err = sudo.write_text_file_if_changed(cfg_file, &text);
         if !err.is_empty() {
             return Err(err);
         }

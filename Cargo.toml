@@ -46,7 +46,10 @@ tray-icon = { version = "0.28", default-features = false }
 
 # serialization / config
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+# preserve_order: keep the on-disk key order of the engine config / manager
+# config on parse+serialize — the default BTreeMap alphabetized ~/.basalt on
+# every rewrite (user request: don't churn the config catalog).
+serde_json = { version = "1", features = ["preserve_order"] }
 
 # async runtime + http (HF API, resumable downloads, engine updates)
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "fs", "io-util", "time", "process", "net"] }

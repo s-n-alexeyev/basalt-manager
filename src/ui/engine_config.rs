@@ -1051,7 +1051,7 @@ impl EngineConfigApp {
         let Some(path) = self.cfg_path.clone() else { return };
         let mut text = self.text.trim_end_matches('\n').to_string();
         text.push('\n');
-        let err = self.shared.sudo.write_text_file(&path, &text);
+        let err = self.shared.sudo.write_text_file_if_changed(&path, &text);
         if err.is_empty() {
             self.should_close = true;
         } else {

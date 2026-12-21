@@ -210,7 +210,7 @@ pub fn apply_wizard_choice(shared: &Shared, choice: &WizardChoice) -> Result<Vec
         if let Some(parent) = config_path.parent() {
             let _ = std::fs::create_dir_all(parent);
         }
-        let err = shared.sudo.write_text_file(&config_path, &text);
+        let err = shared.sudo.write_text_file_if_changed(&config_path, &text);
         if err.is_empty() {
             cfg_changed = true;
         } else {
@@ -423,7 +423,7 @@ fn merge_tuning_into_config(config_path: &std::path::Path, tuning: &Map<String, 
     }
     let mut text = serde_json::to_string_pretty(&data).map_err(|e| e.to_string())?;
     text.push('\n');
-    let err = sudo.write_text_file(config_path, &text);
+    let err = sudo.write_text_file_if_changed(config_path, &text);
     if !err.is_empty() {
         return Err(err);
     }
@@ -466,7 +466,7 @@ fn migrate_engine_config(source: &Path, dest: &Path, sudo: &Sudo) -> Result<(), 
     }
     let mut new_text = serde_json::to_string_pretty(&data).map_err(|e| e.to_string())?;
     new_text.push('\n');
-    let err = sudo.write_text_file(dest, &new_text);
+    let err = sudo.write_text_file_if_changed(dest, &new_text);
     if !err.is_empty() {
         return Err(err);
     }
@@ -691,7 +691,7 @@ pub fn execute_auto_register(sudo: &Sudo, scan: &AutoRegisterScan) -> Result<(us
     }
     let mut text = serde_json::to_string_pretty(&data).map_err(|e| e.to_string())?;
     text.push('\n');
-    let err = sudo.write_text_file(&scan.cfg_file, &text);
+    let err = sudo.write_text_file_if_changed(&scan.cfg_file, &text);
     if !err.is_empty() {
         return Err(err);
     }
