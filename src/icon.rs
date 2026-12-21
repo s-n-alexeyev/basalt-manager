@@ -875,6 +875,30 @@ mod tests {
     }
 
     #[test]
+    fn busy_logo_has_spin_arc_pixels_idle_does_not() {
+        // Original `_current_tray_icon` spinning overlay: background ring +
+        // arc stroke (ring_stroke colour per theme/active). The idle logo has
+        // none of those pixels.
+        let idle = make_logo_icon(64, false, "color");
+        let busy = make_logo_icon_busy(64, false, 0, "color");
+        let arc = [0xF5, 0x9E, 0x0B]; // ring_stroke for the "color" theme
+        let count = |rgba: &Vec<u8>| {
+            rgba.chunks(4)
+                .filter(|p| {
+                    p[3] > 200
+                        && (p[0] as i32 - arc[0]).abs() <= 6
+                        && (p[1] as i32 - arc[1]).abs() <= 6
+                        && (p[2] as i32 - arc[2]).abs() <= 6
+                })
+                .count()
+        };
+        let idle_n = count(&idle);
+        let busy_n = count(&busy);
+        assert!(busy_n > 50, "busy logo missing spin arc: {busy_n}");
+        assert_eq!(idle_n, 0, "idle logo must not paint the arc");
+    }
+
+    #[test]
     fn mono_glyph_copy_is_centered_in_canvas() {
         for size in [16u32, 32] {
             let rgba = make_mono_menu_icon_with_color("copy", size, (35, 38, 41));

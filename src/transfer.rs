@@ -145,6 +145,14 @@ pub async fn run_transfer(
     cancel: Arc<AtomicBool>,
 ) -> TransferOutcome {
     let tmp_path = part_path(&spec.dest);
+    // Original: register the download source so an interrupted `.part` can
+    // resume after a restart (even from a third-party repo).
+    register_partial_source(
+        &tmp_path,
+        &spec.url,
+        &spec.expected_oid,
+        (spec.expected_size > 0).then_some(spec.expected_size),
+    );
     let _ = std::fs::create_dir_all(spec.dest.parent().unwrap_or(Path::new(".")));
     if !spec.resume && tmp_path.exists() {
         let _ = std::fs::remove_file(&tmp_path);
@@ -202,6 +210,7 @@ pub async fn run_transfer(
                     s.prev_kept = p.to_string_lossy().into_owned();
                 }
             }
+            remove_partial_source(&tmp_path);
             TransferOutcome::Done { dest, prev_kept: prev }
         }
         Err(err) => {
@@ -222,6 +231,210 @@ fn part_path(dest: &Path) -> PathBuf {
     dest.parent()
         .unwrap_or(Path::new("."))
         .join(format!(".{name}.part"))
+}
+
+// ---------------------------------------------------------------------------
+// Partial downloads and their source registry (original `find_partial_downloads`,
+// `register_partial_source` / `remove_partial_source`, `_refresh_partials`).
+// ---------------------------------------------------------------------------
+
+/// One partial (or corrupt) download found on disk.
+#[derive(Debug, Clone)]
+pub struct PartialInfo {
+    pub name: String,
+    pub part_path: PathBuf,
+    pub size: u64,
+    pub bad: bool,
+    pub url: String,
+    pub oid: String,
+    pub repo: String,
+}
+
+/// Registry of download sources keyed by `.part` path (original
+/// `PARTIAL_SOURCES_PATH = CONFIG_DIR / "partial_sources.json"`).
+pub fn partial_sources_path() -> PathBuf {
+    crate::paths::config_dir().join("partial_sources.json")
+}
+
+fn load_partial_sources() -> serde_json::Value {
+    std::fs::read_to_string(partial_sources_path())
+        .ok()
+        .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+        .filter(|v| v.is_object())
+        .unwrap_or_else(|| serde_json::json!({}))
+}
+
+fn write_partial_sources(value: &serde_json::Value) {
+    let path = partial_sources_path();
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if let Ok(text) = serde_json::to_string_pretty(value) {
+        let _ = std::fs::write(path, text);
+    }
+}
+
+/// `https://huggingface.co/{owner}/{repo}/…` → `{owner}/{repo}` (original
+/// `_repo_from_hf_url`).
+fn repo_from_hf_url(url: &str) -> String {
+    let rest = url.split("huggingface.co/").nth(1).unwrap_or("");
+    let mut parts = rest.split('/').filter(|s| !s.is_empty());
+    match (parts.next(), parts.next()) {
+        (Some(a), Some(b)) => format!("{a}/{b}"),
+        _ => String::new(),
+    }
+}
+
+/// Record where a `.part` is downloaded from so it can resume after a restart
+/// (original `register_partial_source`).
+pub fn register_partial_source(part_path: &Path, url: &str, oid: &str, size: Option<i64>) {
+    if url.is_empty() {
+        return;
+    }
+    let mut sources = load_partial_sources();
+    let mut entry = serde_json::Map::new();
+    entry.insert("url".to_string(), serde_json::json!(url));
+    entry.insert("oid".to_string(), serde_json::json!(oid.trim().to_lowercase()));
+    entry.insert("repo".to_string(), serde_json::json!(repo_from_hf_url(url)));
+    entry.insert(
+        "ts".to_string(),
+        serde_json::json!(std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0)),
+    );
+    if let Some(s) = size {
+        if s > 0 {
+            entry.insert("size".to_string(), serde_json::json!(s));
+        }
+    }
+    sources[part_path.to_string_lossy().as_ref()] = serde_json::Value::Object(entry);
+    write_partial_sources(&sources);
+}
+
+/// Drop a finished download's registry entry (original
+/// `remove_partial_source`).
+pub fn remove_partial_source(part_path: &Path) {
+    let mut sources = load_partial_sources();
+    let key = part_path.to_string_lossy().into_owned();
+    if sources
+        .as_object_mut()
+        .and_then(|o| o.remove(&key))
+        .is_some()
+    {
+        write_partial_sources(&sources);
+    }
+}
+
+/// Pure scan (original `find_partial_downloads` without the registry cleanup):
+/// `.*.part` files plus `.*.part.sha-bad-*` corrupt markers; url/oid from the
+/// HF metadata sidecar, repo/url/oid topped up from the source registry.
+pub fn find_partial_downloads_in(
+    models_dir: &Path,
+    sources: &serde_json::Value,
+) -> Vec<PartialInfo> {
+    let mut found: Vec<PartialInfo> = Vec::new();
+    let meta_dir = models_dir.join(".cache").join("huggingface").join("download");
+    let mut parts: Vec<PathBuf> = match std::fs::read_dir(models_dir) {
+        Ok(rd) => rd
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .collect(),
+        Err(_) => Vec::new(),
+    };
+    parts.sort();
+    for part_file in parts {
+        let fname = match part_file.file_name().map(|s| s.to_string_lossy().into_owned()) {
+            Some(n) => n,
+            None => continue,
+        };
+        let target = if fname.starts_with('.') && fname.ends_with(".part") {
+            fname[1..fname.len() - 5].to_string()
+        } else if fname.ends_with(".part") {
+            fname[..fname.len() - 5].to_string()
+        } else if fname.starts_with('.') && fname.contains(".part.sha-bad-") {
+            let base = &fname[1..];
+            match base.find(".part.sha-bad-") {
+                Some(cut) if cut > 0 => base[..cut].to_string(),
+                _ => continue,
+            }
+        } else {
+            continue;
+        };
+        let bad = fname.contains(".part.sha-bad-");
+        let size = std::fs::metadata(&part_file).map(|m| m.len()).unwrap_or(0);
+        let (mut url, mut oid) = (String::new(), String::new());
+        if !bad {
+            let meta = meta_dir.join(format!("{target}.metadata"));
+            if let Ok(text) = std::fs::read_to_string(&meta) {
+                let lines: Vec<&str> = text.lines().collect();
+                if let Some(l) = lines.first() {
+                    if l.trim().starts_with("http") {
+                        url = l.trim().to_string();
+                    }
+                }
+                if let Some(l) = lines.get(1) {
+                    oid = l.trim().trim_matches('"').to_lowercase();
+                }
+            }
+            if let Some(entry) = sources.get(part_file.to_string_lossy().as_ref()) {
+                if url.is_empty() {
+                    if let Some(u) = entry.get("url").and_then(|v| v.as_str()) {
+                        url = u.to_string();
+                    }
+                }
+                if oid.is_empty() {
+                    if let Some(o) = entry.get("oid").and_then(|v| v.as_str()) {
+                        oid = o.to_string();
+                    }
+                }
+            }
+        }
+        let repo = sources
+            .get(part_file.to_string_lossy().as_ref())
+            .and_then(|e| e.get("repo"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        found.push(PartialInfo {
+            name: target,
+            part_path: part_file,
+            size,
+            bad,
+            url,
+            oid,
+            repo,
+        });
+    }
+    found
+}
+
+/// Scan + stale registry cleanup (original: drop registry keys whose part
+/// path no longer exists on disk).
+pub fn find_partial_downloads(models_dir: &Path) -> Vec<PartialInfo> {
+    let mut sources = load_partial_sources();
+    let found = find_partial_downloads_in(models_dir, &sources);
+    let alive: std::collections::HashSet<String> = found
+        .iter()
+        .map(|p| p.part_path.to_string_lossy().into_owned())
+        .collect();
+    let stale: Vec<String> = sources
+        .as_object()
+        .map(|o| {
+            o.keys()
+                .filter(|k| !alive.contains(k.as_str()))
+                .cloned()
+                .collect()
+        })
+        .unwrap_or_default();
+    if !stale.is_empty() {
+        if let Some(obj) = sources.as_object_mut() {
+            for k in stale {
+                obj.remove(&k);
+            }
+            write_partial_sources(&sources);
+        }
+    }
+    found
 }
 
 fn set_phase(state: &Arc<Mutex<TransferState>>, phase: TransferPhase, kind: &str, detail: &str) {
@@ -526,5 +739,47 @@ fn prune_prev_backups(dir: &Path, keep: i64, name: Option<String>) {
     };
     for p in backups.into_iter().take(to_remove) {
         let _ = std::fs::remove_file(p);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn find_partial_downloads_lists_parts_and_corrupt_markers() {
+        let dir = std::env::temp_dir().join("basalt_partial_scan_test");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join(".cache").join("huggingface").join("download")).unwrap();
+        std::fs::write(dir.join(".Model-A.basalt.part"), vec![0u8; 100]).unwrap();
+        std::fs::write(
+            dir.join(".cache").join("huggingface").join("download").join("Model-A.basalt.metadata"),
+            "https://huggingface.co/jesdga/Model-A/resolve/main/Model-A.basalt\n\"abc\"\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join(".Model-B.basalt.part.sha-bad-20260101-000000"),
+            vec![0u8; 50],
+        )
+        .unwrap();
+        let sources = serde_json::json!({
+            dir.join(".Model-A.basalt.part").to_string_lossy(): {
+                "url": "https://huggingface.co/jesdga/Model-A",
+                "oid": "def",
+                "repo": "jesdga/Model-A",
+            }
+        });
+        let found = find_partial_downloads_in(&dir, &sources);
+        assert_eq!(found.len(), 2);
+        let a = found.iter().find(|p| p.name == "Model-A.basalt").unwrap();
+        assert!(!a.bad);
+        assert_eq!(a.size, 100);
+        assert_eq!(a.repo, "jesdga/Model-A");
+        assert_eq!(a.oid, "abc");
+        assert!(a.url.starts_with("https://huggingface.co/jesdga/Model-A"));
+        let b = found.iter().find(|p| p.name == "Model-B.basalt").unwrap();
+        assert!(b.bad);
+        assert_eq!(b.size, 50);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

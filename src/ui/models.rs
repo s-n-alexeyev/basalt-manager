@@ -62,6 +62,9 @@ pub struct ModelsApp {
     search_results: Vec<RemoteModel>,
 
     downloads: HashMap<String, Arc<Mutex<TransferState>>>,
+    /// Partial (`.part` / sha-bad) files on disk (original `_partials`,
+    /// `_partials_bad`, `_partial_paths` via `_refresh_partials`).
+    partials: Vec<crate::transfer::PartialInfo>,
     cancel_flags: HashMap<String, Arc<AtomicBool>>,
     download_order: Vec<String>,
 
@@ -113,6 +116,7 @@ pub struct ModelsApp {
     /// (main table and Sections). Pack Metadata is a tree, not a grid.
     main_table: TableState,
     sections_table: TableState,
+    meta_table: TableState,
     /// Expanded Pack Metadata prefix groups (QTreeWidget default-collapsed;
     /// filtering expands all groups).
     meta_expanded: HashSet<String>,
@@ -394,6 +398,7 @@ impl ModelsApp {
             search_rx: None,
             search_results: Vec::new(),
             downloads: HashMap::new(),
+            partials: Vec::new(),
             cancel_flags: HashMap::new(),
             download_order: Vec::new(),
             status: String::new(),
@@ -424,6 +429,7 @@ impl ModelsApp {
             last_split_px: [0, 0],
             main_table: TableState::default(),
             sections_table: TableState::default(),
+            meta_table: TableState::default(),
             meta_expanded: HashSet::new(),
             meta_filter_applied: String::new(),
             model_ids,
@@ -439,6 +445,7 @@ impl ModelsApp {
         // Local list appears immediately (synchronous scan); the HF check
         // (update detection + catalog remainder) runs in the background.
         self.local = models::scan_local(&self.models_dir);
+        self.refresh_partials();
         let cfg = self.shared.config();
         self.model_ids = engine::basalt_config_model_ids(&cfg, &self.shared.sudo);
         self.main_table.refit();
@@ -456,6 +463,11 @@ impl ModelsApp {
             let result = models::scan_updates(&dir, &owner, &current).await;
             let _ = tx.send(result);
         });
+    }
+
+    /// Rescan `.part`/sha-bad files (original `_refresh_partials`).
+    fn refresh_partials(&mut self) {
+        self.partials = crate::transfer::find_partial_downloads(&self.models_dir);
     }
 
     fn start_search(&mut self) {
@@ -601,10 +613,14 @@ impl ModelsApp {
                     finished.push(name.clone());
                 }
             }
+            let had_finished = !finished.is_empty();
             for name in finished {
                 self.download_order.retain(|n| *n != name);
                 self.downloads.remove(&name);
                 self.cancel_flags.remove(&name);
+            }
+            if had_finished {
+                self.refresh_partials();
             }
         }
         if let Some(rx) = &self.load_rx {
@@ -792,6 +808,41 @@ impl ModelsApp {
             .collect();
         remote.sort_by(|a, b| a.name.cmp(&b.name));
         rows.append(&mut remote);
+        // Orphan partials (original `_rebuild_rows`: a `.part`/sha-bad file
+        // without a catalog or local entry still gets a row so its status
+        // stays visible and resumable).
+        let mut known_names: HashSet<String> = rows
+            .iter()
+            .flat_map(|r| {
+                let mut v = vec![r.name.clone(), r.base.clone()];
+                v.extend(r.parts.iter().map(|p| p.name.clone()));
+                v
+            })
+            .collect();
+        for p in &self.partials {
+            if known_names.contains(&p.name) {
+                continue;
+            }
+            known_names.insert(p.name.clone());
+            rows.push(ViewRow {
+                name: p.name.clone(),
+                base: base_pack_name(&p.name),
+                repo: p.repo.clone(),
+                local: false,
+                url: p.url.clone(),
+                oid: p.oid.clone(),
+                parts: vec![PartInfo {
+                    name: p.name.clone(),
+                    oid: p.oid.clone(),
+                }],
+                local_size: None,
+                remote_size: None,
+                mtime: String::new(),
+                status: None,
+                path: self.models_dir.join(&p.name),
+                official: false,
+            });
+        }
         self.sort_rows(&mut rows);
         rows
     }
@@ -1063,6 +1114,8 @@ impl ModelsApp {
                     c.store(true, Ordering::Relaxed);
                 }
             }
+            // The `.part` stays on disk for resume: refresh the partial status.
+            self.refresh_partials();
         }
         if delete_clicked {
             if let Some(r) = sel {
@@ -1116,6 +1169,18 @@ impl ModelsApp {
                 .iter()
                 .filter_map(|(n, st)| {
                     st.lock().ok().map(|s| (n.clone(), (s.pct, s.status.clone())))
+                })
+                .collect();
+            // Original `_row_override`: partial (and corrupt) files on disk
+            // override the status when no transfer/SHA job is active.
+            let partial_lookup: HashMap<String, (bool, u64, String)> = self
+                .partials
+                .iter()
+                .map(|p| {
+                    (
+                        p.name.clone(),
+                        (p.bad, p.size, p.part_path.to_string_lossy().into_owned()),
+                    )
                 })
                 .collect();
             // Original `_row_override`: an active SHA job overrides the row
@@ -1218,6 +1283,17 @@ impl ModelsApp {
                                 i18n::format_bytes(Some(*total as i64))
                             ));
                         }
+                    } else if let Some((key, text, tip)) = partial_status_override(
+                        names.iter().find_map(|n| partial_lookup.get(n)),
+                        r.remote_size,
+                    ) {
+                        status_text = text;
+                        status_color = if key == "st_sha_bad" {
+                            theme_row_color("st_sha_bad", dark).unwrap_or(dim_color)
+                        } else {
+                            theme_row_color("st_partial", dark).unwrap_or(status_color)
+                        };
+                        status_tip = Some(tip);
                     }
                     let mut status_cell = UiCell::new(status_text).color(status_color);
                     if let Some(t) = status_tip {
@@ -2093,11 +2169,32 @@ impl ModelsApp {
             self.meta_expanded = meta_filter_expansion(&groups, &needle);
         }
 
-        if let Some(group) = render_meta_tree(ui, &groups, &needle, &self.meta_expanded) {
-            if self.meta_expanded.contains(&group) {
-                self.meta_expanded.remove(&group);
-            } else {
-                self.meta_expanded.insert(group);
+        // User request 22.12.2026: render like the other tabs through the
+        // shared grid table (same header band / grid / rows); group rows stay
+        // clickable to collapse/expand, the filter logic is unchanged.
+        let rows = meta_table_rows(&groups, &needle, &self.meta_expanded);
+        let ui_rows: Vec<UiRow> = rows
+            .iter()
+            .map(|r| UiRow::new(r.cells.to_vec()))
+            .collect();
+        let headers: [String; 2] = [i18n::tr("Parameter"), i18n::tr("Value")];
+        let outcome = widgets::table(
+            ui,
+            &mut self.meta_table,
+            TableConfig::new("model_meta", &headers, &ui_rows)
+                .stretch(Some(0))
+                .row_height(META_ROW_H)
+                .header_height(26.0),
+        );
+        if let Some(ri) = outcome.clicked_row {
+            if let Some(r) = rows.get(ri) {
+                if r.group {
+                    if self.meta_expanded.contains(&r.group_name) {
+                        self.meta_expanded.remove(&r.group_name);
+                    } else {
+                        self.meta_expanded.insert(r.group_name.clone());
+                    }
+                }
             }
         }
     }
@@ -2219,7 +2316,6 @@ struct MetaGroup {
 
 /// Uniform row height (QTreeWidget `setUniformRowHeights(True)`).
 const META_ROW_H: f32 = 24.0;
-const META_HEADER_H: f32 = 24.0;
 const META_INDENT: f32 = 20.0;
 const META_PAD: f32 = 7.0;
 
@@ -2303,265 +2399,109 @@ fn meta_filter_expansion(groups: &[MetaGroup], needle: &str) -> HashSet<String> 
     }
 }
 
-/// Column 0 width for the Parameter column (QHeaderView ResizeToContents):
-/// wide enough for the displayed child names and the header label, capped so
-/// the Stretch Value column keeps useful room.
-fn meta_col0_width(
-    ui: &Ui,
-    groups: &[MetaGroup],
-    headers: &[String; 2],
-    avail_w: f32,
-) -> f32 {
-    let style = ui.style().clone();
-    let mono = egui::TextStyle::Monospace.resolve(&style);
-    let body = egui::TextStyle::Body.resolve(&style);
-    let header_w = ui.ctx().fonts_mut(|f| {
-        f.layout_no_wrap(headers[0].clone(), body, Color32::WHITE)
-            .size()
-            .x
-    });
-    let mut desired = header_w + 2.0 * META_PAD;
-    for g in groups {
-        for r in &g.items {
-            let w = ui.ctx().fonts_mut(|f| {
-                f.layout_no_wrap(r.tail.clone(), mono.clone(), Color32::WHITE)
-                    .size()
-                    .x
-            });
-            desired = desired.max(
-                META_INDENT + 2.0 * META_PAD + w + 4.0,
-            );
-        }
-    }
-    let cap = (avail_w - 140.0).max(90.0);
-    let lo = cap.min(120.0);
-    desired.min(cap).max(lo)
-}
 
-/// Paint the unbordered QTreeWidget header row ("Parameter" / "Value") and
-/// return its rect.
-fn paint_meta_header(
-    ui: &mut Ui,
-    headers: &[String; 2],
-    avail_w: f32,
-    col0_w: f32,
-) -> egui::Rect {
-    let (rect, _) = ui.allocate_exact_size(
-        egui::vec2(avail_w, META_HEADER_H),
-        egui::Sense::hover(),
-    );
-    let painter = ui.painter().with_clip_rect(rect);
-    painter.rect_filled(rect, 0, widgets::header_fill(ui));
-    painter.hline(
-        rect.x_range(),
-        rect.bottom() - 0.5,
-        egui::Stroke::new(1.0, widgets::border_color(ui)),
-    );
-    let style = ui.style().clone();
-    let font = egui::TextStyle::Body.resolve(&style);
-    let color = ui.visuals().strong_text_color();
-    let cols = [col0_w.max(0.0), (avail_w - col0_w).max(0.0)];
-    let mut x = rect.left();
-    for (i, w) in cols.iter().copied().enumerate() {
-        let cell = egui::Rect::from_min_size(egui::pos2(x, rect.top()), egui::vec2(w, rect.height()));
-        let galley = widgets::elide_galley(
-            ui,
-            headers.get(i).map(|s| s.as_str()).unwrap_or(""),
-            &font,
-            color,
-            (w - 2.0 * META_PAD).max(0.0),
-        );
-        let pos = egui::pos2(
-            cell.left() + META_PAD,
-            cell.center().y - galley.size().y * 0.5,
-        );
-        ui.painter()
-            .with_clip_rect(cell)
-            .galley(pos, galley, color);
-        x += w;
-    }
-    rect
-}
 
-/// Disabled placeholder item in the metadata tree (`_add_meta_placeholder`):
-/// header stays visible, body shows a weak disabled message.
-fn paint_meta_placeholder(ui: &mut Ui, message: &str) {
-    let headers: [String; 2] = [i18n::tr("Parameter"), i18n::tr("Value")];
-    let avail_w = ui.available_width().max(40.0);
-    let col0_w = meta_col0_width(ui, &[], &headers, avail_w);
-    paint_meta_header(ui, &headers, avail_w, col0_w);
-    let (rect, _) = ui.allocate_exact_size(
-        egui::vec2(avail_w, META_ROW_H),
-        egui::Sense::hover(),
-    );
-    let style = ui.style().clone();
-    let font = egui::TextStyle::Monospace.resolve(&style);
-    let color = ui.visuals().weak_text_color();
-    let galley = widgets::elide_galley(
-        ui,
-        message,
-        &font,
-        color,
-        (avail_w - 2.0 * META_PAD).max(0.0),
-    );
-    let pos = egui::pos2(
-        rect.left() + META_PAD,
-        rect.center().y - galley.size().y * 0.5,
-    );
-    ui.painter()
-        .with_clip_rect(rect)
-        .galley(pos, galley, color);
-}
 
-/// Render the expandable Pack Metadata tree. Group rows are clickable to
-/// collapse/expand (QTreeWidget arrow), children are indented in two columns
-/// with wrapped tooltips on the full key and on a value tooltip that differs
-/// from the shown text. Returns the clicked top-level group name, if any.
-fn render_meta_tree(
-    ui: &mut Ui,
-    groups: &[MetaGroup],
-    needle: &str,
-    expanded: &HashSet<String>,
-) -> Option<String> {
-    let headers: [String; 2] = [i18n::tr("Parameter"), i18n::tr("Value")];
-    let avail_w = ui.available_width().max(40.0);
-    let col0_w = meta_col0_width(ui, groups, &headers, avail_w);
-    paint_meta_header(ui, &headers, avail_w, col0_w);
-
-    let filter_on = !needle.is_empty();
-    let visuals = ui.visuals().clone();
-    let hover_bg = if visuals.dark_mode {
-        Color32::from_rgb(43, 46, 53)
-    } else {
-        Color32::from_rgb(237, 241, 247)
-    };
-    let text_color = visuals.text_color();
-    let strong_color = visuals.strong_text_color();
-    let arrow_color = visuals.weak_text_color();
-    let mut clicked: Option<String> = None;
-
-    let list_h = ui.available_height().max(60.0);
-    egui::ScrollArea::vertical()
-        .id_salt("model_meta_tree")
-        .auto_shrink([false, false])
-        .max_height(list_h)
-        .show(ui, |ui| {
-            ui.spacing_mut().item_spacing.y = 0.0;
-            let style = ui.style().clone();
-            let mono = egui::TextStyle::Monospace.resolve(&style);
-            let row_w = ui.available_width().max(40.0);
-            for g in groups {
-                if !meta_group_visible(g, needle) {
-                    continue;
-                }
-                let hits: Vec<&MetaRow> = if filter_on {
-                    g.items
-                        .iter()
-                        .filter(|r| meta_row_matches(r, needle))
-                        .collect()
-                } else {
-                    g.items.iter().collect()
-                };
-                let is_expanded = expanded.contains(&g.name);
-                // Top-level group row: arrow + bold group name + item count.
-                let (rect, resp) = ui.allocate_exact_size(
-                    egui::vec2(row_w, META_ROW_H),
-                    egui::Sense::click(),
-                );
-                if resp.hovered() {
-                    ui.painter().rect_filled(rect, 0, hover_bg);
-                }
-                let arrow = if is_expanded { "▾" } else { "▸" };
-                let arrow_galley = ui.ctx().fonts_mut(|f| {
-                    f.layout_no_wrap(arrow.to_owned(), mono.clone(), arrow_color)
-                });
-                let arrow_w = arrow_galley.size().x;
-                let arrow_pos = egui::pos2(
-                    rect.left() + META_PAD,
-                    rect.center().y - arrow_galley.size().y * 0.5,
-                );
-                ui.painter()
-                    .with_clip_rect(rect)
-                    .galley(arrow_pos, arrow_galley, arrow_color);
-                let label = format!("{} · {}", g.name, g.items.len());
-                let galley = widgets::elide_galley(
-                    ui,
-                    &label,
-                    &mono,
-                    strong_color,
-                    (row_w - 2.0 * META_PAD - arrow_w - 6.0).max(0.0),
-                );
-                let pos = egui::pos2(
-                    rect.left() + META_PAD + arrow_w + 6.0,
-                    rect.center().y - galley.size().y * 0.5,
-                );
-                ui.painter()
-                    .with_clip_rect(rect)
-                    .galley(pos, galley, strong_color);
-                if resp.clicked() {
-                    clicked = Some(g.name.clone());
-                }
-                if !is_expanded {
-                    continue;
-                }
-                // Indented children: tail in column 0, shown value in column 1.
-                for r in hits {
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 0.0;
-                        ui.add_space(META_INDENT);
-                        let name_w = (col0_w - META_INDENT).max(20.0);
-                        let value_w = (row_w - col0_w).max(20.0);
-                        let (name_rect, name_resp) = ui.allocate_exact_size(
-                            egui::vec2(name_w, META_ROW_H),
-                            egui::Sense::hover(),
-                        );
-                        let ng = widgets::elide_galley(
-                            ui,
-                            &r.tail,
-                            &mono,
-                            text_color,
-                            (name_w - 2.0 * META_PAD).max(0.0),
-                        );
-                        let npos = egui::pos2(
-                            name_rect.left() + META_PAD,
-                            name_rect.center().y - ng.size().y * 0.5,
-                        );
-                        ui.painter()
-                            .with_clip_rect(name_rect)
-                            .galley(npos, ng, text_color);
-                        let _ = name_resp.on_hover_text(i18n::wrap_tip(&r.full, 50));
-
-                        let (value_rect, value_resp) = ui.allocate_exact_size(
-                            egui::vec2(value_w, META_ROW_H),
-                            egui::Sense::hover(),
-                        );
-                        let vg = widgets::elide_galley(
-                            ui,
-                            &r.shown,
-                            &mono,
-                            text_color,
-                            (value_w - 2.0 * META_PAD).max(0.0),
-                        );
-                        let vpos = egui::pos2(
-                            value_rect.left() + META_PAD,
-                            value_rect.center().y - vg.size().y * 0.5,
-                        );
-                        ui.painter()
-                            .with_clip_rect(value_rect)
-                            .galley(vpos, vg, text_color);
-                        if !r.tip.is_empty() && r.tip != r.shown {
-                            let _ = value_resp.on_hover_text(i18n::wrap_tip(&r.tip, 50));
-                        }
-                    });
-                }
-            }
-        });
-    clicked
-}
 
 /// Truncated display + tooltip for a gguf_kv value (original `_meta_value_text`):
 /// lists show `[N]` with their joined values as tooltip (capped at 4000 chars),
 /// strings longer than 64 chars show `first28…last16` with the full string.
+/// Disabled placeholder in the metadata tab (original `_add_meta_placeholder`):
+/// a weak message in place of the table body; the table widget owns its header.
+fn paint_meta_placeholder(ui: &mut Ui, message: &str) {
+    let color = ui.visuals().weak_text_color();
+    ui.colored_label(color, message);
+}
+
+/// Status override for partial / corrupt downloads on disk (original
+/// `_row_override` tail): `st_partial` with the percentage of `remote_size`
+/// (or raw bytes when the size is unknown) and the `.part` path as tooltip;
+/// `st_sha_bad` with the corrupt-part message and the renamed path.
+fn partial_status_override(
+    part: Option<&(bool, u64, String)>,
+    remote_size: Option<i64>,
+) -> Option<(&'static str, String, String)> {
+    let (bad, size, path) = part?;
+    if *bad {
+        return Some((
+            "st_sha_bad",
+            i18n::tr_f(
+                "Corrupt part: {size}",
+                &[("size", &i18n::format_bytes(Some(*size as i64)))],
+            ),
+            i18n::tr_f(
+                "SHA-256 mismatch — the app renamed the downloaded part, it cannot be resumed: {path}",
+                &[("path", path)],
+            ),
+        ));
+    }
+    let total = remote_size.unwrap_or(0);
+    let text = if total > 0 {
+        format!("{:.2}%", *size as f64 * 100.0 / total as f64)
+    } else {
+        i18n::format_bytes(Some(*size as i64))
+    };
+    Some(("st_partial", text, path.clone()))
+}
+
+/// One row of the Pack Metadata grid table (user request 22.12.2026: render
+/// the tab like the other tables): a collapsible group header or a leaf entry.
+struct MetaTableRow {
+    group: bool,
+    group_name: String,
+    cells: [UiCell; 2],
+}
+
+/// Build the metadata table rows with the original visibility rules
+/// (`_row_override`-style groups + `_apply_meta_filter_rows` filter): hidden
+/// groups skip entirely, collapsed groups show only their header row, leaf
+/// names carry the full-key tooltip and values the shown/full tooltip.
+fn meta_table_rows(
+    groups: &[MetaGroup],
+    needle: &str,
+    expanded: &HashSet<String>,
+) -> Vec<MetaTableRow> {
+    let filter_on = !needle.is_empty();
+    let mut out = Vec::new();
+    for g in groups {
+        if !meta_group_visible(g, needle) {
+            continue;
+        }
+        let is_expanded = expanded.contains(&g.name);
+        let arrow = if is_expanded { "▾" } else { "▸" };
+        out.push(MetaTableRow {
+            group: true,
+            group_name: g.name.clone(),
+            cells: [
+                UiCell::new(format!("{} {} · {}", arrow, g.name, g.items.len())).bold(),
+                UiCell::new(String::new()),
+            ],
+        });
+        if !is_expanded {
+            continue;
+        }
+        for r in g.items.iter() {
+            if filter_on && !meta_row_matches(r, needle) {
+                continue;
+            }
+            let mut name = UiCell::new(r.tail.clone()).mono().indent(META_INDENT);
+            if r.full != r.tail {
+                name = name.tip_text(r.full.clone());
+            }
+            let mut value = UiCell::new(r.shown.clone()).mono();
+            if !r.tip.is_empty() && r.tip != r.shown {
+                value = value.tip_text(r.tip.clone());
+            }
+            out.push(MetaTableRow {
+                group: false,
+                group_name: String::new(),
+                cells: [name, value],
+            });
+        }
+    }
+    out
+}
+
 fn meta_value_text(value: &serde_json::Value) -> (String, String) {
     match value {
         serde_json::Value::Array(items) => {
@@ -4083,6 +4023,77 @@ mod tests {
         let alone = groups.iter().find(|g| g.name == "—").unwrap();
         assert_eq!(alone.items[0].tail, "alone");
         assert_eq!(alone.items[0].full, "alone");
+    }
+
+    #[test]
+    fn partial_status_override_matches_reference() {
+        let good = (false, 1048576u64, "/m/.A.basalt.part".to_string());
+        let (key, text, tip) = partial_status_override(Some(&good), None).unwrap();
+        assert_eq!(key, "st_partial");
+        assert_eq!(tip, "/m/.A.basalt.part");
+        assert!(text.contains("MB"), "{text}");
+        let (key, text, _) = partial_status_override(Some(&good), Some(2097152)).unwrap();
+        assert_eq!(key, "st_partial");
+        assert_eq!(text, "50.00%");
+        let bad = (true, 512u64, "/m/.B.basalt.part.sha-bad-1".to_string());
+        let (key, text, tip) = partial_status_override(Some(&bad), None).unwrap();
+        assert_eq!(key, "st_sha_bad");
+        assert!(text.starts_with("Corrupt part:"), "{text}");
+        assert!(tip.contains(".B.basalt.part.sha-bad-1"), "{tip}");
+        assert!(partial_status_override(None, None).is_none());
+    }
+
+    #[test]
+    fn meta_table_rows_collapsible_groups_and_filter() {
+        let groups = meta_fixture();
+        let mut expanded: HashSet<String> = HashSet::new();
+        expanded.insert("qwen".to_string());
+        let rows = meta_table_rows(&groups, "", &expanded);
+        // Group headers keep the original order; only expanded groups
+        // contribute leaf rows.
+        let group_rows: Vec<&str> = rows
+            .iter()
+            .filter(|r| r.group)
+            .map(|r| r.group_name.as_str())
+            .collect();
+        assert_eq!(
+            group_rows,
+            vec![
+                "general",
+                "qwen",
+                "qwen.attention",
+                "qwen.expert",
+                "tokenizer.ggml",
+                "extra",
+                "mm",
+                "zz",
+                "—"
+            ]
+        );
+        let leaves: Vec<&str> = rows
+            .iter()
+            .filter(|r| !r.group)
+            .map(|r| r.cells[0].text.as_str())
+            .collect();
+        assert_eq!(leaves, vec!["block_count", "block_size"]);
+        // Group header carries the chevron and the direct-key count.
+        assert!(rows[1].cells[0].text.starts_with("▾ qwen · "));
+        // Collapsed groups: header row only.
+        let collapsed = meta_table_rows(&groups, "", &HashSet::new());
+        assert!(collapsed.iter().all(|r| r.group));
+        // Active filter (UI expands everything on filter change): groups and
+        // leaves without matches disappear.
+        let all = meta_filter_expansion(&groups, "block");
+        let filtered = meta_table_rows(&groups, "block", &all);
+        assert_eq!(
+            filtered
+                .iter()
+                .filter(|r| r.group)
+                .map(|r| r.group_name.as_str())
+                .collect::<Vec<_>>(),
+            vec!["qwen"]
+        );
+        assert_eq!(filtered.iter().filter(|r| !r.group).count(), 2);
     }
 
     #[test]
