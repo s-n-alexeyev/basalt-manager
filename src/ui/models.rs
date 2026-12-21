@@ -482,10 +482,10 @@ impl ModelsApp {
         self.download_order.push(name.to_string());
         let st = state;
         let rt = self.shared.rt.clone();
-        let activity = self.shared.activity.clone();
+        let shared_guard = self.shared.clone();
         rt.spawn(async move {
             // Keep the tray icon animated while this download is in flight.
-            let _guard = crate::ui::ActivityGuard::new(activity);
+            let _guard = crate::ui::ActivityGuard::transfer(&shared_guard);
             let _ = transfer::run_transfer(spec, st, cancel).await;
         });
     }
@@ -515,6 +515,9 @@ impl ModelsApp {
             loop {
                 match rx.try_recv() {
                     Ok((_active, states)) => {
+                        // Feed the tray animation/tooltip (loading/unloading and
+                        // loaded-model lines) even while this dialog is open.
+                        super::apply_server_model_states(&self.shared, &states);
                         self.server_model_states = states;
                     }
                     Err(mpsc::TryRecvError::Empty) => break,
@@ -779,14 +782,33 @@ impl ModelsApp {
         self.poll_results();
         // Wake periodically to drain `/v1/models` states changed while idle.
         ui.ctx().request_repaint_after(Duration::from_millis(500));
-        // Repaint while any download is active.
+        // Repaint while any download is active; also publish the active jobs
+        // for the tray tooltip (`_transfer_progress_text`).
         let mut any_active = false;
-        for state in self.downloads.values() {
+        let mut jobs: Vec<(String, String)> = Vec::new();
+        for name in &self.download_order {
+            let Some(state) = self.downloads.get(name) else { continue };
             if let Ok(s) = state.lock() {
-                if matches!(s.phase, TransferPhase::Running | TransferPhase::Reconnecting | TransferPhase::Pending) {
+                let active = matches!(
+                    s.phase,
+                    TransferPhase::Running | TransferPhase::Reconnecting | TransferPhase::Pending
+                );
+                if active {
                     any_active = true;
+                    let detail = if !s.status.trim().is_empty() {
+                        s.status.trim().to_string()
+                    } else if s.pct > 0.0 {
+                        format!("{}%", s.pct.round() as u32)
+                    } else {
+                        String::new()
+                    };
+                    jobs.push((name.clone(), detail));
                 }
             }
+        }
+        let changed = shared_transfer_details_changed(&self.shared, &jobs);
+        if changed {
+            super::set_transfer_details(&self.shared, jobs);
         }
         if any_active || self.searching || self.scanning || self.sha_busy || self.hf_loading.is_some() {
             ui.ctx().request_repaint();
@@ -2594,62 +2616,37 @@ fn render_inline(
     }
 }
 
+/// `true` when the published active-download job list differs from `jobs`.
+fn shared_transfer_details_changed(shared: &Shared, jobs: &[(String, String)]) -> bool {
+    let cur = shared.transfer_details.lock().map(|g| g.clone()).unwrap_or_default();
+    cur != jobs
+}
+
+/// Narrow right padding reserved for the top-right copy badge so code text
+/// never runs under it.
+const CODE_COPY_RIGHT_PAD: f32 = 26.0;
+
 fn render_code_block(ui: &mut Ui, code_lines: &[&str]) {
     let code_text = code_lines.join("\n");
     let outer_w = ui.available_width().max(96.0);
     let margin = 6.0f32;
     let inner_w = (outer_w - 2.0 * margin).max(48.0);
-    egui::Frame::new()
+    let wrap_w = (inner_w - CODE_COPY_RIGHT_PAD).max(48.0);
+    let badge_id = ui.next_auto_id();
+    let fb_id = badge_id.with("copy_feedback");
+    let now = ui.input(|i| i.time);
+    let copied_until: f64 = ui
+        .ctx()
+        .data_mut(|d| d.get_temp::<f64>(fb_id))
+        .unwrap_or(0.0);
+    let frame_rect = egui::Frame::new()
         .fill(ui.visuals().extreme_bg_color)
         .inner_margin(margin)
         .show(ui, |ui| {
-            // Constrain the frame content to the pane width so long lines
-            // wrap instead of widening the block and pushing the copy badge
-            // off-screen. The badge is laid out in a reserved row that
-            // tracks every resize.
+            // Constrain content to the pane width so long lines wrap instead
+            // of widening the block and pushing the overlay badge off-screen.
             ui.set_min_width(inner_w);
             ui.set_max_width(inner_w);
-            let now = ui.input(|i| i.time);
-            let fb_id = egui::Id::unique(("md_copy_feedback", code_text.as_str()));
-            let copied_until: f64 = ui
-                .ctx()
-                .data_mut(|d| d.get_temp::<f64>(fb_id))
-                .unwrap_or(0.0);
-            ui.allocate_ui_with_layout(
-                egui::vec2(inner_w, 20.0),
-                egui::Layout::right_to_left(egui::Align::Center),
-                |ui| {
-                    let dark_bg = ui.visuals().dark_mode;
-                    let rgba = crate::icon::make_mono_menu_icon("copy", 16, dark_bg);
-                    let img = egui::ColorImage::from_rgba_unmultiplied([16, 16], &rgba);
-                    let tex = ui.ctx().load_texture(
-                        format!("glyph_copy_{dark_bg}"),
-                        img,
-                        egui::TextureOptions::LINEAR,
-                    );
-                    let btn = ui.add(
-                        egui::Button::image(
-                            egui::Image::from_texture(&tex).max_size(egui::vec2(14.0, 14.0)),
-                        )
-                        .frame(false)
-                        .small()
-                        .min_size(egui::vec2(22.0, 20.0)),
-                    );
-                    let btn = btn.on_hover_text(i18n::tr("Copy"));
-                    if btn.clicked() {
-                        ui.ctx().copy_text(code_text.clone());
-                        ui.ctx().data_mut(|d| d.insert_temp(fb_id, now + 1.5));
-                    }
-                    if copied_until > now {
-                        ui.label(
-                            egui::RichText::new(i18n::tr("Copied"))
-                                .small()
-                                .color(ui.visuals().selection.stroke.color),
-                        );
-                        ui.ctx().request_repaint_after(std::time::Duration::from_millis(250));
-                    }
-                },
-            );
             if code_lines.is_empty() {
                 ui.add_space(6.0);
             }
@@ -2664,7 +2661,7 @@ fn render_code_block(ui: &mut Ui, code_lines: &[&str]) {
                     continue;
                 }
                 let mut job = egui::text::LayoutJob::default();
-                job.wrap.max_width = inner_w;
+                job.wrap.max_width = wrap_w;
                 job.wrap.break_anywhere = true;
                 let mut format = egui::text::TextFormat::default();
                 format.font_id = base_font.clone();
@@ -2673,7 +2670,69 @@ fn render_code_block(ui: &mut Ui, code_lines: &[&str]) {
                 let galley = ui.ctx().fonts_mut(|f| f.layout_job(job));
                 ui.add(egui::Label::new(egui::WidgetText::Galley(galley)));
             }
+        })
+        .response
+        .rect;
+
+    // Copy badge overlays the top-right corner (no reserved top row).
+    let badge_pos = egui::pos2(
+        frame_rect.right() - margin - 22.0,
+        frame_rect.top() + margin,
+    );
+    let mut just_clicked = false;
+    egui::Area::new(badge_id)
+        .order(egui::Order::Foreground)
+        .fixed_pos(badge_pos)
+        .show(ui.ctx(), |ui| {
+            let dark_bg = ui.visuals().dark_mode;
+            let rgba = crate::icon::make_mono_menu_icon("copy", 16, dark_bg);
+            let img = egui::ColorImage::from_rgba_unmultiplied([16, 16], &rgba);
+            let tex = ui.ctx().load_texture(
+                format!("glyph_copy_{dark_bg}"),
+                img,
+                egui::TextureOptions::LINEAR,
+            );
+            let btn = ui
+                .add(
+                    egui::Button::image(
+                        egui::Image::from_texture(&tex).max_size(egui::vec2(14.0, 14.0)),
+                    )
+                    .frame(false)
+                    .small()
+                    .min_size(egui::vec2(22.0, 20.0)),
+                )
+                .on_hover_text(i18n::tr("Copy"));
+            if btn.clicked() {
+                ui.ctx().copy_text(code_text.clone());
+                ui.ctx().data_mut(|d| d.insert_temp(fb_id, now + 1.5));
+                just_clicked = true;
+            }
         });
+    if just_clicked || copied_until > now {
+        // Overlay feedback pill to the left of the badge (no layout jump).
+        let fb_pos = egui::pos2(
+            frame_rect.right() - margin - 22.0 - 52.0,
+            frame_rect.top() + margin + 2.0,
+        );
+        egui::Area::new(badge_id.with("copied"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(fb_pos)
+            .show(ui.ctx(), |ui| {
+                egui::Frame::new()
+                    .fill(ui.visuals().window_fill)
+                    .corner_radius(4)
+                    .inner_margin(egui::Margin::symmetric(3, 1))
+                    .show(ui, |ui| {
+                        ui.label(
+                            egui::RichText::new(i18n::tr("Copied"))
+                                .small()
+                                .color(ui.visuals().selection.stroke.color),
+                        );
+                    });
+            });
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_millis(250));
+    }
 }
 
 fn render_markdown_lines(ui: &mut Ui, lines: &[&str]) {

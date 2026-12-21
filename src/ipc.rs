@@ -28,6 +28,18 @@ pub enum Msg {
     SeedStop(String),
     /// +1 / -1 tray-icon activity animation (downloads, installs).
     Activity(i64),
+    /// +1 / -1 downloads/transfers in flight (tooltip caption).
+    TransferActivity(i64),
+    /// +1 / -1 engine installs in flight (tooltip caption).
+    InstallActivity(i64),
+    /// Current engine-install progress percentage (tooltip caption).
+    InstallPct(u32),
+    /// Engine stopped: clear engine-start spin and model-spin state.
+    StopBusy,
+    /// Latest `/v1/models` snapshot ([model, state] pairs + loaded models).
+    ModelState(Vec<(String, String)>, Vec<String>),
+    /// Latest transfer jobs (name, detail) for the download tooltip caption.
+    TransferDetails(Vec<(String, String)>),
     /// Register the engine process group started by a dialog so the parent's
     /// tray menu can stop it.
     EngineGroup(i32),
@@ -59,6 +71,20 @@ pub enum Msg {
     /// Child asks the daemon to start the engine; answered with the result.
     StartEngineRequest,
     StartEngineDone(Result<(), String>),
+    /// Engine Version dialog accepted: install this release through the
+    /// controller (prompts, password, progress, done side effects).
+    EngineVersionInstall(crate::engine_update::InstallRequest),
+    /// Setup wizard accepted with a choice: controller applies settings and
+    /// starts the fetch/install (or skip) flow.
+    WizardChoice(Box<crate::ui::setup_wizard::WizardChoice>),
+    /// Local engine version learned by the Engine Version dialog.
+    EngineVersionLocal(String),
+    /// Answer to a prompt/question/message dialog opened by the controller.
+    /// Routed inline by the listener thread to the waiting controller thread.
+    PromptAnswer {
+        id: u64,
+        answer: crate::ui::PromptAnswer,
+    },
 }
 
 pub fn socket_path() -> PathBuf {
@@ -80,6 +106,15 @@ pub fn send(msg: &Msg) {
     if !is_child() {
         return;
     }
+    emit(msg);
+}
+
+/// Connect to the daemon socket regardless of the child-env marker. Used by
+/// controller threads inside the tray daemon to ask the daemon loop to open a
+/// tracked singleton dialog (Models Manager after a fresh install) and by
+/// children forwarding activity messages.
+#[cfg(unix)]
+pub fn emit(msg: &Msg) {
     let Ok(mut stream) = std::os::unix::net::UnixStream::connect(socket_path()) else {
         return;
     };
@@ -96,6 +131,73 @@ pub fn send(msg: &Msg) {
 /// No-op on non-Unix platforms (the single-process host never sends).
 #[cfg(not(unix))]
 pub fn send(_msg: &Msg) {}
+#[cfg(not(unix))]
+pub fn emit(_msg: &Msg) {}
+
+/// Pending prompt waiters (prompt id → channel). The listener thread routes
+/// `Msg::PromptAnswer` directly to the matching waiting controller thread.
+#[cfg(unix)]
+static PROMPT_WAITERS: OnceLock<Mutex<std::collections::HashMap<u64, mpsc::Sender<crate::ui::PromptAnswer>>>> =
+    OnceLock::new();
+
+#[cfg(unix)]
+fn waiter_map() -> &'static Mutex<std::collections::HashMap<u64, mpsc::Sender<crate::ui::PromptAnswer>>> {
+    PROMPT_WAITERS.get_or_init(|| Mutex::new(std::collections::HashMap::new()))
+}
+
+/// Daemon side: register a waiter for a prompt child's answer. The caller
+/// must register before spawning the child so the answer cannot race past it.
+#[cfg(unix)]
+pub fn register_prompt_waiter(id: u64) -> mpsc::Receiver<crate::ui::PromptAnswer> {
+    let (tx, rx) = mpsc::channel();
+    if let Ok(mut map) = waiter_map().lock() {
+        map.insert(id, tx);
+    }
+    rx
+}
+
+/// Remove a registered waiter when the child could not be spawned.
+#[cfg(unix)]
+pub fn cancel_prompt_waiter(id: u64) {
+    if let Ok(mut map) = waiter_map().lock() {
+        map.remove(&id);
+    }
+}
+
+#[cfg(not(unix))]
+pub fn cancel_prompt_waiter(_id: u64) {}
+
+#[cfg(unix)]
+fn route_prompt_answer(id: u64, answer: crate::ui::PromptAnswer) {
+    let tx = waiter_map().lock().ok().and_then(|mut map| map.remove(&id));
+    if let Some(tx) = tx {
+        let _ = tx.send(answer);
+    }
+}
+
+/// Daemon side: wait for the registered prompt answer.
+#[cfg(unix)]
+pub fn wait_prompt(id: u64, rx: mpsc::Receiver<crate::ui::PromptAnswer>, timeout: std::time::Duration) -> Option<crate::ui::PromptAnswer> {
+    match rx.recv_timeout(timeout) {
+        Ok(a) => Some(a),
+        Err(_) => {
+            if let Ok(mut map) = waiter_map().lock() {
+                map.remove(&id);
+            }
+            None
+        }
+    }
+}
+
+#[cfg(not(unix))]
+pub fn register_prompt_waiter(_id: u64) -> mpsc::Receiver<crate::ui::PromptAnswer> {
+    let (_tx, rx) = mpsc::channel();
+    rx
+}
+#[cfg(not(unix))]
+pub fn wait_prompt(_id: u64, _rx: mpsc::Receiver<crate::ui::PromptAnswer>, _timeout: std::time::Duration) -> Option<crate::ui::PromptAnswer> {
+    None
+}
 
 /// The daemon's cached sudo password (set once at daemon startup); the
 /// listener thread answers [`Msg::NeedSudo`] from it.
@@ -270,6 +372,19 @@ pub fn listen_loop(tx: mpsc::Sender<Msg>, shared: Shared) {
                             break;
                         }
                     }
+                    Ok(Msg::PromptAnswer { id, answer }) => {
+                        route_prompt_answer(id, answer);
+                    }
+                    Ok(Msg::SudoSet(pw)) => {
+                        // Make the password visible to the controller thread
+                        // immediately (before the child's follow-up prompt
+                        // answer arrives) and still notify the daemon loop so
+                        // its pending tray action can retry.
+                        shared.sudo.set_password(&pw);
+                        if tx.send(Msg::SudoSet(pw)).is_err() {
+                            break;
+                        }
+                    }
                     Ok(msg) => {
                         if tx.send(msg).is_err() {
                             break;
@@ -298,6 +413,12 @@ mod tests {
         let msgs = vec![
             Msg::Activity(1),
             Msg::Activity(-1),
+            Msg::TransferActivity(1),
+            Msg::InstallActivity(-1),
+            Msg::InstallPct(42),
+            Msg::StopBusy,
+            Msg::ModelState(vec![("m".into(), "loading".into())], vec!["m".into()]),
+            Msg::TransferDetails(vec![("m".into(), "42%".into())]),
             Msg::SeedStop("model".to_string()),
             Msg::EngineGroup(42),
             Msg::ConfigChanged,
@@ -311,6 +432,17 @@ mod tests {
             Msg::StopEngineDone(Ok(())),
             Msg::StartEngineRequest,
             Msg::StartEngineDone(Err("x".to_string())),
+            Msg::EngineVersionInstall(crate::engine_update::InstallRequest {
+                tag: "v1.2.3".into(),
+                url: "https://example.com/x.tar.gz".into(),
+                local: "v1.2.2".into(),
+                latest: "v1.2.3".into(),
+            }),
+            Msg::EngineVersionLocal("v1.2.2".into()),
+            Msg::PromptAnswer {
+                id: 7,
+                answer: crate::ui::PromptAnswer::Bool(true),
+            },
         ];
         for m in &msgs {
             let s = serde_json::to_string(m).unwrap();
@@ -338,10 +470,14 @@ mod tests {
                 tx.send(msg).unwrap();
             }
         });
+        let seed_stop = msgs
+            .iter()
+            .find(|m| matches!(m, Msg::SeedStop(_)))
+            .expect("SeedStop variant in msgs");
         let mut stream = std::os::unix::net::UnixStream::connect(&path).unwrap();
         use std::io::Write;
         stream
-            .write_all(serde_json::to_string(&msgs[2]).unwrap().as_bytes())
+            .write_all(serde_json::to_string(seed_stop).unwrap().as_bytes())
             .unwrap();
         stream.write_all(b"\n").unwrap();
         let got = rx.recv_timeout(std::time::Duration::from_secs(2)).unwrap();

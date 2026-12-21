@@ -187,7 +187,7 @@ fn main() {
         None
     } else {
         let (show_icons, theme) = shared.with_config(|c| (c.show_menu_icons, c.icon_theme.clone()));
-        match ui::host::build_tray(ui::engine_is_active(&shared), show_icons, &theme) {
+        match ui::host::build_tray(&shared, ui::engine_is_active(&shared), show_icons, &theme) {
             Ok(t) => Some(t),
             Err(e) => {
                 util::warn(&format!("system tray unavailable ({e}); opening control window"));
@@ -214,8 +214,11 @@ fn main() {
     // never reaches this code. If a tray root window is still needed (Windows
     // single-process host), render it as a hidden 1-px undecorated window —
     // Wayland cannot hide a mapped toplevel client-side.
+    let root_theme = shared.with_config(|c| c.icon_theme.clone());
+    let root_icon = ui::window_icon_logo(ui::engine_is_active(&shared), &root_theme);
     let mut root_builder = egui::ViewportBuilder::default()
         .with_title(paths::APP_NAME)
+        .with_icon(root_icon)
         .with_clamp_size_to_monitor_size(false)
         .with_visible(mode == ui::host::HostMode::Window);
     if mode == ui::host::HostMode::Tray {
@@ -271,8 +274,15 @@ fn run_dialog_child(kind: ui::DialogKind) -> ! {
     let size = ui::host::dialog_root_size(&shared, &kind);
     let title = kind.title(&shared.config());
     let resizable = kind.resizable();
+    let icon_theme = shared.with_config(|c| c.icon_theme.clone());
+    let icon = if kind.uses_question_icon() {
+        ui::window_icon_question()
+    } else {
+        ui::window_icon_logo(ui::engine_is_active(&shared), &icon_theme)
+    };
     let mut viewport = egui::ViewportBuilder::default()
         .with_title(title.clone())
+        .with_icon(icon)
         .with_resizable(resizable)
         // eframe clamps initial sizes to `largest_monitor_point_size`, which
         // uses winit's integer-rounded monitor scale factor on Wayland
@@ -292,10 +302,31 @@ fn run_dialog_child(kind: ui::DialogKind) -> ! {
         ..Default::default()
     };
     force_wayland(&mut options);
+    ui::prompt::reset_prompt_answered();
     let app = ui::host::HostApp::new_dialog(shared.clone(), kind.clone());
     let geo_slot = app.geo_slot();
     let shared_persist = shared.clone();
     let _ = eframe::run_native(&title, options, Box::new(move |_| Ok(Box::new(app))));
+    // Window X close on a prompt/password child (not a button answer): report
+    // Cancel over IPC so a waiting controller thread never hangs.
+    #[cfg(unix)]
+    if !ui::prompt::prompt_was_answered() {
+        match &kind {
+            ui::DialogKind::Prompt { id, spec, .. } => {
+                basalt_manager::ipc::send(&basalt_manager::ipc::Msg::PromptAnswer {
+                    id: *id,
+                    answer: spec.cancel_answer(),
+                });
+            }
+            ui::DialogKind::PasswordPrompt(id) => {
+                basalt_manager::ipc::send(&basalt_manager::ipc::Msg::PromptAnswer {
+                    id: *id,
+                    answer: ui::PromptAnswer::Bool(false),
+                });
+            }
+            _ => {}
+        }
+    }
     // Closing the Benchmark window mid-run must not orphan the benchmark
     // process nor skip the history record: cancel it and wait for the task
     // to finish its bookkeeping before the child process exits.

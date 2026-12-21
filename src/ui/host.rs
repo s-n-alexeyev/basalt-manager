@@ -38,10 +38,25 @@ use crate::i18n;
 use crate::paths;
 use crate::service;
 use super::{
-    DialogKind, MIN_GEO_H, MIN_GEO_W, Shared, engine_is_active, start_backend, stop_backend,
+    DialogKind, MIN_GEO_H, MIN_GEO_W, Shared, engine_is_active, install, prompt, start_backend,
+    stop_backend, update_check,
     about, bench, engine_config, engine_version, file_picker, logs, model_params, models, password,
     settings, setup_wizard, torrent_search, torrent_share,
 };
+
+#[cfg(unix)]
+fn adjust_counter(counter: &std::sync::atomic::AtomicUsize, delta: i64) {
+    if delta >= 0 {
+        counter.fetch_add(delta as usize, Ordering::SeqCst);
+    } else {
+        for _ in 0..(-delta) {
+            let cur = counter.load(Ordering::SeqCst);
+            if cur == 0 || counter.compare_exchange(cur, cur - 1, Ordering::SeqCst, Ordering::SeqCst).is_err() {
+                break;
+            }
+        }
+    }
+}
 
 /// How the host was launched: tray icon + hidden root window, or a visible
 /// control window (no tray host available, or `--window`).
@@ -98,6 +113,7 @@ enum DialogState {
     Bench(bench::BenchApp),
     ModelParams(model_params::ModelParamsApp),
     Password(password::PasswordApp),
+    Prompt(prompt::PromptApp),
     FilePicker(file_picker::FilePickerApp),
     SetupWizard(setup_wizard::SetupWizardApp),
 }
@@ -116,6 +132,7 @@ impl DialogState {
             DialogState::Bench(a) => a.render(ui),
             DialogState::ModelParams(a) => a.render(ui),
             DialogState::Password(a) => a.render(ui),
+            DialogState::Prompt(a) => a.render(ui),
             DialogState::FilePicker(a) => a.render(ui),
             DialogState::SetupWizard(a) => a.render(ui),
         }
@@ -124,6 +141,7 @@ impl DialogState {
     /// (Settings / wizard); other dialogs keep their default (scrollable).
     fn auto_size(&self) -> Option<[f32; 2]> {
         match self {
+            DialogState::About(a) => Some(a.auto_size()),
             DialogState::Settings(a) => Some(a.auto_size()),
             DialogState::SetupWizard(a) => Some(a.auto_size()),
             _ => None,
@@ -142,8 +160,19 @@ impl DialogState {
             DialogState::Bench(a) => a.should_close,
             DialogState::ModelParams(a) => a.should_close,
             DialogState::Password(a) => a.should_close,
+            DialogState::Prompt(a) => a.should_close,
             DialogState::FilePicker(a) => a.should_close,
             DialogState::SetupWizard(a) => a.should_close,
+        }
+    }
+
+    /// Window was closed by X: abort channel/waiter prompts so a controller
+    /// thread never hangs waiting for an answer.
+    fn abort(&mut self) {
+        match self {
+            DialogState::Password(a) => a.abort(),
+            DialogState::Prompt(a) => a.abort(),
+            _ => {}
         }
     }
 }
@@ -245,8 +274,14 @@ fn build_state(shared: Shared, kind: DialogKind) -> DialogState {
             DialogState::ModelParams(model_params::ModelParamsApp::new(shared.clone(), path))
         }
         DialogKind::Password(tx) => {
-            DialogState::Password(password::PasswordApp::new(shared.clone(), Some(tx)))
+            DialogState::Password(password::PasswordApp::new(shared.clone(), Some(tx), None))
         }
+        DialogKind::PasswordPrompt(id) => {
+            DialogState::Password(password::PasswordApp::new(shared.clone(), None, Some(id)))
+        }
+        DialogKind::Prompt { id, spec, tx } => DialogState::Prompt(prompt::PromptApp::new(
+            spec, Some(tx), Some(id),
+        )),
         DialogKind::FilePicker {
             dir,
             title,
@@ -285,7 +320,7 @@ pub fn dialog_root_size(shared: &Shared, kind: &DialogKind) -> [f32; 2] {
 
 /// The tray menu (same items/ids as the old `run_tray` menu), with the
 /// original's monochrome item glyphs when `show_icons` is set.
-fn build_menu(active: bool, show_icons: bool, theme: &str, wizard_open: bool) -> Menu {
+fn build_menu(shared: &Shared, active: bool, show_icons: bool, theme: &str, wizard_open: bool, service: &str) -> Menu {
     let dark_bg = theme == "dark";
     let menu = Menu::new();
     let mk = |id: &str, text: String, enabled: bool, glyph: Option<&str>| {
@@ -304,8 +339,10 @@ fn build_menu(active: bool, show_icons: bool, theme: &str, wizard_open: bool) ->
             .build()
     };
 
+    // Original status row: a colored dot (green active / gray inactive) and
+    // `Service status: active/inactive` text.
     let status_ic = MenuIcon::from_rgba(
-        icon::make_hex_icon(24, if active { "#22C55E" } else { "#71717A" }),
+        icon::make_dot_icon(24, if active { "#22C55E" } else { "#71717A" }),
         24,
         24,
     )
@@ -313,9 +350,9 @@ fn build_menu(active: bool, show_icons: bool, theme: &str, wizard_open: bool) ->
     let status = IconMenuItemBuilder::new()
         .id(MenuId::new("status"))
         .text(if active {
-            i18n::tr("Status: running")
+            i18n::tr("Service status: active")
         } else {
-            i18n::tr("Status: stopped")
+            i18n::tr("Service status: inactive")
         })
         .enabled(false)
         .icon(status_ic)
@@ -327,60 +364,37 @@ fn build_menu(active: bool, show_icons: bool, theme: &str, wizard_open: bool) ->
     let toggle = mk(
         "toggle",
         if active {
-            i18n::tr("Stop engine")
+            i18n::tr_f("Stop {service}", &[("service", service)])
         } else {
-            i18n::tr("Start engine")
+            i18n::tr_f("Start {service}", &[("service", service)])
         },
         true,
         Some(if active { "stop" } else { "start" }),
     );
     let _ = menu.append(&toggle);
 
-    let log = mk(
-        "log",
-        i18n::tr("View Logs"),
-        !wizard_open,
-        Some("logs"),
-    );
+    let log = mk("log", i18n::tr("View Logs"), !wizard_open, Some("logs"));
     let _ = menu.append(&log);
-    let monitor = mk(
-        "monitor",
-        i18n::tr("Monitoring"),
-        !wizard_open,
-        Some("monitor"),
-    );
+    let monitor = mk("monitor", i18n::tr("Monitoring"), !wizard_open, Some("monitor"));
     let _ = menu.append(&monitor);
-    let models = mk(
-        "models",
-        i18n::tr("Models Manager"),
-        !wizard_open,
-        Some("models"),
-    );
+    let models = mk("models", i18n::tr("Models Manager"), !wizard_open, Some("models"));
     let _ = menu.append(&models);
     let share = mk("share", i18n::tr("Torrent distribution…"), true, Some("torrent"));
     let _ = menu.append(&share);
     let tsearch = mk("torrent_search", i18n::tr("Torrent Search"), true, None);
     let _ = menu.append(&tsearch);
+    let update_enabled =
+        !wizard_open && shared.installs.load(Ordering::SeqCst) == 0;
     let update = mk(
         "update",
-        i18n::tr("Engine Version"),
-        !wizard_open,
+        super::engine_menu_text(shared),
+        update_enabled,
         Some("engine"),
     );
     let _ = menu.append(&update);
-    let settings = mk(
-        "settings",
-        i18n::tr("Settings"),
-        !wizard_open,
-        Some("settings"),
-    );
+    let settings = mk("settings", i18n::tr("Settings"), !wizard_open, Some("settings"));
     let _ = menu.append(&settings);
-    let about = mk(
-        "about",
-        i18n::tr("About"),
-        !wizard_open,
-        Some("about"),
-    );
+    let about = mk("about", i18n::tr("About"), !wizard_open, Some("about"));
     let _ = menu.append(&about);
 
     let sep2 = PredefinedMenuItem::separator();
@@ -501,15 +515,12 @@ fn menu_locked_by_wizard(id: &str) -> bool {
 
 /// Build the tray icon (icon + menu + tooltip). Err when no tray host is
 /// available (the caller then falls back to the visible control window).
-pub fn build_tray(active: bool, show_icons: bool, theme: &str) -> Result<TrayIcon, String> {
+pub fn build_tray(shared: &Shared, active: bool, show_icons: bool, theme: &str) -> Result<TrayIcon, String> {
     let rgba = icon::make_logo_icon(64, active, theme);
     let tray_icon = Icon::from_rgba(rgba, 64, 64).map_err(|e| format!("icon: {e}"))?;
-    let menu = build_menu(active, show_icons, theme, false);
-    let tooltip = if active {
-        i18n::tr("Status: running")
-    } else {
-        i18n::tr("Status: stopped")
-    };
+    let service = tray_service(shared);
+    let menu = build_menu(shared, active, show_icons, theme, false, &service);
+    let tooltip = super::tray_tooltip(shared, active);
     TrayIconBuilder::new()
         .with_icon(tray_icon)
         .with_menu(Box::new(menu))
@@ -517,6 +528,53 @@ pub fn build_tray(active: bool, show_icons: bool, theme: &str) -> Result<TrayIco
         .with_title(paths::APP_NAME)
         .build()
         .map_err(|e| format!("tray: {e}"))
+}
+
+fn tray_service(shared: &Shared) -> String {
+    let svc = shared.with_config(|c| c.service.trim().to_string());
+    if svc.is_empty() {
+        crate::paths::DEFAULT_SERVICE.to_string()
+    } else {
+        svc
+    }
+}
+
+/// Busy predicate for the tray animation: transfers, engine install, engine
+/// starting and model loading/unloading all spin the icon (original
+/// `_resync_spin`).
+fn tray_busy(shared: &Shared) -> bool {
+    shared.activity.load(Ordering::SeqCst) > 0
+        || shared.engine_starting.load(Ordering::SeqCst)
+        || shared.model_busy.lock().map(|b| !b.is_empty()).unwrap_or(false)
+}
+
+/// Toggle the live Logs dialog child for the tray middle-click action.
+#[cfg(unix)]
+fn daemon_toggle_logs(children: &mut Vec<DaemonChild>) {
+    children.retain_mut(|c| matches!(c.child.try_wait(), Ok(None)));
+    if let Some(pos) = children.iter().position(|c| c.key == "log") {
+        if crate::platform::process::signal_close(children[pos].child.id()) {
+            return;
+        }
+        let _ = children[pos].child.kill();
+        let _ = children[pos].child.wait();
+        children.remove(pos);
+    }
+    if let Some(c) = super::spawn_dialog(&DialogKind::Logs) {
+        children.push(DaemonChild { child: c, key: "log".to_string(), wizard: false });
+    }
+}
+
+/// Force-close an in-process Logs viewport for the toggle action.
+#[cfg(any(test, not(unix)))]
+#[allow(dead_code)]
+fn force_close_logs_entry(registry: &Arc<Mutex<Vec<DialogEntry>>>) -> bool {
+    let reg = registry.lock().unwrap();
+    if let Some(entry) = reg.iter().find(|e| e.kind.instance_key() == "log") {
+        entry.force_close.store(true, Ordering::SeqCst);
+        return true;
+    }
+    false
 }
 
 /// The single-event-loop host app: tray tick + dialog viewports + (window
@@ -549,6 +607,31 @@ pub struct HostApp {
     /// Last applied system theme (window visuals follow the system).
     system_theme: String,
     last_theme_check: std::time::Instant,
+    /// Global `/v1/models` poller (loading/unloading model spin + tooltip).
+    model_rx: Option<Receiver<(bool, std::collections::HashMap<String, String>)>>,
+    /// Last tooltip set on the tray (avoid redundant SNI property updates).
+    last_tooltip: String,
+    /// Last dynamic engine menu text / update-item enabled state (rebuild
+    /// menu when an install starts/progresses/finishes or the version is learned).
+    last_menu_engine: String,
+    last_menu_update_enabled: bool,
+    /// When the current engine-start spin window began (60 s timeout).
+    engine_spin_since: Option<Instant>,
+    /// Native Wayland toplevel icon (xdg-toplevel-icon-v1) for this process's
+    /// root window. winit ignores egui window icons on Wayland, so the app
+    /// attaches the generated logo directly to the xdg_toplevel.
+    #[cfg(target_os = "linux")]
+    window_icon: Option<crate::wayland_icon::WindowIcon>,
+    #[cfg(target_os = "linux")]
+    icon_attach_attempted: bool,
+    /// Root window uses the blue question-mark icon (password prompt) instead
+    /// of the app logo.
+    #[cfg(target_os = "linux")]
+    icon_is_question: bool,
+    /// Engine-active state of the currently applied logo icon (window-mode
+    /// root updates when the engine starts/stops).
+    #[cfg(target_os = "linux")]
+    icon_applied_active: Option<bool>,
 }
 
 impl HostApp {
@@ -564,6 +647,10 @@ impl HostApp {
         let last_active = Some(engine_is_active(&shared));
         let (last_show_icons, last_theme) =
             shared.with_config(|c| (c.show_menu_icons, c.icon_theme.clone()));
+        let model_rx = Some(super::spawn_global_model_poll(shared.clone()));
+        // Startup update-check scheduler (first check 4000 ms after start,
+        // warm local version 1200 ms; deferred while the setup wizard is open).
+        update_check::init(&shared, wizard_needed);
         Self {
             shared,
             tray,
@@ -585,6 +672,19 @@ impl HostApp {
             system_theme: String::new(),
             // Apply the system theme on the very first tick.
             last_theme_check: std::time::Instant::now() - Duration::from_secs(31),
+            model_rx,
+            last_tooltip: String::new(),
+            last_menu_engine: String::new(),
+            last_menu_update_enabled: true,
+            engine_spin_since: None,
+            #[cfg(target_os = "linux")]
+            window_icon: None,
+            #[cfg(target_os = "linux")]
+            icon_attach_attempted: false,
+            #[cfg(target_os = "linux")]
+            icon_is_question: false,
+            #[cfg(target_os = "linux")]
+            icon_applied_active: None,
         }
     }
 
@@ -617,10 +717,21 @@ impl HostApp {
             shared.with_config(|c| (c.show_menu_icons, c.icon_theme.clone()));
         // The password prompt in a dialog child has no in-process channel:
         // the success path reports via IPC (Msg::SudoSet) instead.
-        let state = if matches!(kind, DialogKind::Password(_)) {
-            DialogState::Password(password::PasswordApp::new(shared.clone(), None))
-        } else {
-            build_state(shared.clone(), kind.clone())
+        #[cfg(target_os = "linux")]
+        let is_question_icon = kind.uses_question_icon();
+        let state = match &kind {
+            DialogKind::Password(_) => {
+                DialogState::Password(password::PasswordApp::new(shared.clone(), None, None))
+            }
+            DialogKind::PasswordPrompt(id) => {
+                DialogState::Password(password::PasswordApp::new(shared.clone(), None, Some(*id)))
+            }
+            DialogKind::Prompt { id, spec, .. } => DialogState::Prompt(prompt::PromptApp::new(
+                spec.clone(),
+                None,
+                Some(*id),
+            )),
+            _ => build_state(shared.clone(), kind.clone()),
         };
         let last_active = Some(engine_is_active(&shared));
         Self {
@@ -643,6 +754,61 @@ impl HostApp {
             last_wizard_open: false,
             system_theme: String::new(),
             last_theme_check: std::time::Instant::now(),
+            model_rx: None,
+            last_tooltip: String::new(),
+            last_menu_engine: String::new(),
+            last_menu_update_enabled: true,
+            engine_spin_since: None,
+            #[cfg(target_os = "linux")]
+            window_icon: None,
+            #[cfg(target_os = "linux")]
+            icon_attach_attempted: false,
+            #[cfg(target_os = "linux")]
+            icon_is_question: is_question_icon,
+            #[cfg(target_os = "linux")]
+            icon_applied_active: None,
+        }
+    }
+
+    /// Attach the native Wayland toplevel icon on the first frame (see
+    /// `wayland_icon`). A missing compositor protocol simply leaves the window
+    /// without a custom icon; we do not retry every frame.
+    #[cfg(target_os = "linux")]
+    fn attach_root_icon(&mut self, frame: &eframe::Frame) {
+        if self.icon_attach_attempted {
+            return;
+        }
+        self.icon_attach_attempted = true;
+        let active = engine_is_active(&self.shared);
+        let theme = self.shared.with_config(|c| c.icon_theme.clone());
+        let kind = if self.icon_is_question {
+            crate::wayland_icon::IconKind::Question
+        } else {
+            crate::wayland_icon::IconKind::Logo { active, theme }
+        };
+        if self.icon_is_question {
+            self.icon_applied_active = None;
+        } else {
+            self.icon_applied_active = Some(active);
+        }
+        self.window_icon = crate::wayland_icon::WindowIcon::attach(frame, &kind);
+    }
+
+    /// Update the window-mode root icon when the engine starts/stops (the
+    /// dialog children receive their own icon at creation like the original
+    /// `_current_tray_icon` capture).
+    #[cfg(target_os = "linux")]
+    fn sync_root_icon_active(&mut self, active: bool) {
+        if self.icon_is_question || self.icon_applied_active == Some(active) {
+            return;
+        }
+        let Some(icon) = self.window_icon.as_mut() else {
+            self.icon_applied_active = Some(active);
+            return;
+        };
+        let theme = self.shared.with_config(|c| c.icon_theme.clone());
+        if icon.set_kind(&crate::wayland_icon::IconKind::Logo { active, theme }) {
+            self.icon_applied_active = Some(active);
         }
     }
 
@@ -662,12 +828,7 @@ impl HostApp {
         let (show_icons, theme) =
             self.shared.with_config(|c| (c.show_menu_icons, c.icon_theme.clone()));
         let active = self.last_active.unwrap_or(false);
-        tray.set_menu(Some(Box::new(build_menu(
-            active,
-            show_icons,
-            &theme,
-            wizard_open,
-        ))));
+        tray.set_menu(Some(Box::new(build_menu(&self.shared, active, show_icons, &theme, wizard_open, &tray_service(&self.shared)))));
     }
 
     /// True while a setup-wizard viewport is open.
@@ -704,9 +865,8 @@ impl HostApp {
     /// in ksni) actions — original `_run_tray_action`.
     fn dispatch_tray_action(&mut self, action: &str) {
         match action {
-            // Single-instance UX override: the log action focuses/reuses an
-            // open Logs window rather than toggling it closed.
-            "log" => self.shared.open_dialog(DialogKind::Logs),
+            // Middle-click/tray `log` action toggles Logs closed/open.
+            "log" => self.toggle_logs(),
             "toggle" => self.handle_toggle(),
             "models" => self.shared.open_dialog(DialogKind::Models),
             "settings" => self.shared.open_dialog(DialogKind::Settings),
@@ -716,6 +876,11 @@ impl HostApp {
     }
 
     fn handle_toggle(&mut self) {
+        // A password prompt for a previous toggle is still open (modal in the
+        // original): ignore further toggles.
+        if self.pending.is_some() {
+            return;
+        }
         let cfg = self.shared.config();
         let active = engine_is_active(&self.shared);
         let action = if active { PendingAction::Stop } else { PendingAction::Start };
@@ -756,18 +921,54 @@ impl HostApp {
         let Some(tray) = self.tray.as_ref() else { return };
         let (show_icons, theme) =
             self.shared.with_config(|c| (c.show_menu_icons, c.icon_theme.clone()));
-        let rgba = icon::make_logo_icon(64, active, &theme);
+        let rgba = if self.animating {
+            icon::make_logo_icon_busy(64, active, self.spin_step, &theme)
+        } else {
+            icon::make_logo_icon(64, active, &theme)
+        };
         if let Ok(new_icon) = Icon::from_rgba(rgba, 64, 64) {
             let _ = tray.set_icon(Some(new_icon));
         }
         let wiz = self.wizard_open();
-        tray.set_menu(Some(Box::new(build_menu(active, show_icons, &theme, wiz))));
-        let tooltip = if active {
-            i18n::tr("Status: running")
-        } else {
-            i18n::tr("Status: stopped")
-        };
+        tray.set_menu(Some(Box::new(build_menu(
+            &self.shared,
+            active,
+            show_icons,
+            &theme,
+            wiz,
+            &tray_service(&self.shared),
+        ))));
+        self.last_menu_engine = super::engine_menu_text(&self.shared);
+        self.last_menu_update_enabled = self.shared.installs.load(Ordering::SeqCst) == 0;
+        let tooltip = super::tray_tooltip(&self.shared, active);
+        self.last_tooltip = tooltip.clone();
         let _ = tray.set_tooltip(Some(tooltip));
+    }
+
+    /// Update only the tray tooltip when it changed (busy captions, install
+    /// %, loading/unloading and loaded model lines).
+    fn sync_tooltip(&mut self) {
+        let Some(tray) = self.tray.as_ref() else { return };
+        let active = self.last_active.unwrap_or(false);
+        let tip = super::tray_tooltip(&self.shared, active);
+        if tip != self.last_tooltip {
+            self.last_tooltip = tip.clone();
+            let _ = tray.set_tooltip(Some(tip));
+        }
+    }
+
+    /// Middle-click `log` action: close an already-open Logs window (toggle),
+    /// otherwise open it. Menu "View Logs" keeps the single-instance
+    /// reuse/focus behavior.
+    fn toggle_logs(&mut self) {
+        {
+            let reg = self.registry.lock().unwrap();
+            if let Some(entry) = reg.iter().find(|e| e.kind.instance_key() == "log") {
+                entry.force_close.store(true, Ordering::SeqCst);
+                return;
+            }
+        }
+        self.shared.open_dialog(DialogKind::Logs);
     }
 
     /// Registry maintenance: drop closed dialogs (persisting geometry) and
@@ -787,10 +988,16 @@ impl HostApp {
                             .map(|vi| vi.close_requested())
                             .unwrap_or(false)
                     });
-                if entry.state.lock().unwrap().should_close()
+                let should_close = entry.state.lock().unwrap().should_close();
+                let doomed = should_close
                     || entry.force_close.load(Ordering::Relaxed)
-                    || x_closed
-                {
+                    || x_closed;
+                if !should_close && doomed {
+                    // Window X / forced close: release channel/waiter prompts
+                    // with a cancel answer before the entry is dropped.
+                    entry.state.lock().unwrap().abort();
+                }
+                if doomed {
                     to_remove.push(i);
                 }
             }
@@ -828,6 +1035,7 @@ impl HostApp {
             Arc<AtomicBool>,
             Arc<AtomicBool>,
             Option<[f32; 2]>,
+            bool,
         )> = {
             let reg = self.registry.lock().unwrap();
             reg.iter()
@@ -842,6 +1050,7 @@ impl HostApp {
                     e.focus_requested.clone(),
                     e.size_applied.clone(),
                     e.kind.min_size(),
+                    e.kind.uses_question_icon(),
                 ))
                 .collect()
         };
@@ -856,6 +1065,7 @@ impl HostApp {
             focus_slot,
             size_applied,
             min_size,
+            is_question_icon,
         ) in snapshot {
             // Resizable dialogs restore the user's last manual geometry (the
             // tracked slot was initialised from `window_sizes` at open);
@@ -874,9 +1084,16 @@ impl HostApp {
                     initial = [g[0] as f32, g[1] as f32];
                 }
             }
+            let icon_theme = self.shared.with_config(|c| c.icon_theme.clone());
+            let icon_data = if is_question_icon {
+                super::window_icon_question()
+            } else {
+                super::window_icon_logo(self.last_active.unwrap_or(false), &icon_theme)
+            };
             let mut builder = ViewportBuilder::default()
                 .with_title(title)
                 .with_resizable(resizable)
+                .with_icon(icon_data)
                 // Same fractional-scale clamp trap as `run_dialog_child`
                 // (winit's rounded monitor scale would cap content-fit
                 // windows at 720 pt on a 1152-pt monitor).
@@ -948,10 +1165,29 @@ impl HostApp {
 }
 
 impl eframe::App for HostApp {
-    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+    fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        #[cfg(target_os = "linux")]
+        self.attach_root_icon(frame);
+        #[cfg(not(target_os = "linux"))]
+        let _ = frame;
         // Dialog child process: the root window is the dialog; only nested
         // viewports (file picker, …) need maintenance — no tray, no polling.
         if self.mode == HostMode::Dialog {
+            // Live window-icon sync with the tray (engine active/inactive):
+            // Models, Logs, Monitor, About and the other dialogs follow the
+            // current tray icon while open. Poll on the status tick cadence.
+            if self.last_poll.elapsed() >= Duration::from_millis(1000) {
+                self.last_poll = Instant::now();
+                let active = engine_is_active(&self.shared);
+                self.last_active = Some(active);
+                #[cfg(target_os = "linux")]
+                self.sync_root_icon_active(active);
+            }
+            // Tray middle-click "log" action signalled SIGUSR2 to close this
+            // live dialog (all other dialogs are focus-on-reuse only).
+            if crate::platform::process::take_close_request() {
+                ctx.send_viewport_cmd_to(ViewportId::ROOT, egui::ViewportCommand::Close);
+            }
             // Single-instance reuse: the tray daemon signalled SIGUSR1 when a
             // duplicate invocation hit this already-open dialog. Focus/activate
             // the existing window (Wayland xdg_activation via attention request).
@@ -970,6 +1206,24 @@ impl eframe::App for HostApp {
             self.maintain_dialogs(ctx);
             ctx.request_repaint_after(Duration::from_millis(50));
             return;
+        }
+        // 0a. Engine Version dialog accept (in-process): hand the request to
+        //     the shared controller thread (prompts, password, progress, done).
+        let pending_installs: Vec<_> = {
+            let mut q = self.shared.install_requests.lock().unwrap();
+            std::mem::take(&mut *q)
+        };
+        for req in pending_installs {
+            install::request_engine_version_install(&self.shared, req);
+        }
+        // 0b. Setup wizard accepted choice (in-process): apply settings +
+        //     fetch/install or skip flow in the shared controller.
+        let pending_wizards: Vec<_> = {
+            let mut q = self.shared.wizard_requests.lock().unwrap();
+            std::mem::take(&mut *q)
+        };
+        for choice in pending_wizards {
+            install::request_setup_choice(&self.shared, choice);
         }
         // 0. First-run wizard (the startup decision — force or auto-open when
         //    the engine is not set up — was made in main; open it here).
@@ -1050,6 +1304,16 @@ impl eframe::App for HostApp {
                 });
             }
         }
+        // 3b. Global /v1/models snapshot → loading/unloading + loaded model.
+        if let Some(rx) = self.model_rx.as_ref() {
+            let mut latest = None;
+            while let Ok(snap) = rx.try_recv() {
+                latest = Some(snap);
+            }
+            if let Some((_active, states)) = latest {
+                super::apply_server_model_states(&self.shared, &states);
+            }
+        }
         if self.last_poll.elapsed() >= Duration::from_millis(poll_ms) {
             self.last_poll = Instant::now();
             self.refresh_tray();
@@ -1066,7 +1330,7 @@ impl eframe::App for HostApp {
                 self.last_wizard_open = wiz_open;
                 if let Some(tray) = self.tray.as_ref() {
                     let active = self.last_active.unwrap_or(false);
-                    tray.set_menu(Some(Box::new(build_menu(active, show_icons, &theme, wiz_open))));
+                    tray.set_menu(Some(Box::new(build_menu(&self.shared, active, show_icons, &theme, wiz_open, &tray_service(&self.shared)))));
                     let rgba = if self.animating {
                         icon::make_logo_icon_busy(64, active, self.spin_step, &theme)
                     } else {
@@ -1078,39 +1342,103 @@ impl eframe::App for HostApp {
                 }
             }
         }
-        // 5. Icon animation while background work is in flight.
-        let busy = self.shared.activity.load(Ordering::Relaxed) > 0;
+        // Dynamic Engine menu item (original `_engine_menu_text` +
+        // `_set_engine_install_progress`): react on every frame so the text
+        // follows install percentage immediately, not only on the poll tick.
+        let engine_text = super::engine_menu_text(&self.shared);
+        let update_enabled = self.shared.installs.load(Ordering::SeqCst) == 0;
+        if engine_text != self.last_menu_engine
+            || update_enabled != self.last_menu_update_enabled
+        {
+            self.last_menu_engine = engine_text;
+            self.last_menu_update_enabled = update_enabled;
+            let (show_icons, theme) =
+                self.shared.with_config(|c| (c.show_menu_icons, c.icon_theme.clone()));
+            let wiz_open = self.wizard_open();
+            if let Some(tray) = self.tray.as_ref() {
+                let active = self.last_active.unwrap_or(false);
+                tray.set_menu(Some(Box::new(build_menu(
+                    &self.shared,
+                    active,
+                    show_icons,
+                    &theme,
+                    wiz_open,
+                    &tray_service(&self.shared),
+                ))));
+            }
+        }
+        // 5. Icon animation while background work is in flight. Triggers:
+        //    transfers/downloads, engine install, engine starting (60 s
+        //    timeout or active), model loading/unloading. Original timer:
+        //    120 ms ticks, `(spin_step + 1) % 6`.
+        let active_now = engine_is_active(&self.shared);
+        self.last_active = Some(active_now);
+        #[cfg(target_os = "linux")]
+        if self.mode == HostMode::Window {
+            self.sync_root_icon_active(active_now);
+        }
+        if self.shared.engine_starting.load(Ordering::SeqCst) {
+            if active_now {
+                self.shared.engine_starting.store(false, Ordering::SeqCst);
+                self.engine_spin_since = None;
+            } else if self.engine_spin_since.is_none() {
+                self.engine_spin_since = Some(Instant::now());
+            } else if self.engine_spin_since.map(|t| t.elapsed() >= Duration::from_secs(60)).unwrap_or(false) {
+                self.shared.engine_starting.store(false, Ordering::SeqCst);
+                self.engine_spin_since = None;
+            }
+        } else {
+            self.engine_spin_since = None;
+        }
+        let busy = tray_busy(&self.shared);
         let anim_enabled = self.shared.with_config(|c| c.icon_animation);
         if busy && anim_enabled {
-            if self.last_anim.elapsed() >= Duration::from_millis(150) {
+            if !self.animating {
+                self.animating = true;
                 self.last_anim = Instant::now();
-                self.spin_step = self.spin_step.wrapping_add(1);
-                let active = self.last_active.unwrap_or(false);
                 let theme = self.shared.with_config(|c| c.icon_theme.clone());
-                let rgba = icon::make_logo_icon_busy(64, active, self.spin_step, &theme);
+                let rgba = icon::make_logo_icon_busy(64, active_now, self.spin_step, &theme);
+                if let (Some(tray), Ok(new_icon)) = (self.tray.as_ref(), Icon::from_rgba(rgba, 64, 64)) {
+                    let _ = tray.set_icon(Some(new_icon));
+                }
+            } else if self.last_anim.elapsed() >= Duration::from_millis(120) {
+                self.last_anim = Instant::now();
+                self.spin_step = (self.spin_step + 1) % 6;
+                let theme = self.shared.with_config(|c| c.icon_theme.clone());
+                let rgba = icon::make_logo_icon_busy(64, active_now, self.spin_step, &theme);
                 if let (Some(tray), Ok(new_icon)) = (self.tray.as_ref(), Icon::from_rgba(rgba, 64, 64)) {
                     let _ = tray.set_icon(Some(new_icon));
                 }
             }
-            self.animating = true;
         } else if self.animating {
-            // Work finished → restore the static icon.
             self.animating = false;
             let theme = self.shared.with_config(|c| c.icon_theme.clone());
-            let rgba = icon::make_logo_icon(64, self.last_active.unwrap_or(false), &theme);
+            let rgba = icon::make_logo_icon(64, active_now, &theme);
             if let (Some(tray), Ok(new_icon)) = (self.tray.as_ref(), Icon::from_rgba(rgba, 64, 64)) {
                 let _ = tray.set_icon(Some(new_icon));
             }
         }
+        self.sync_tooltip();
         // 6. Dialog viewports.
         self.maintain_dialogs(ctx);
         // Wizard closed via its window X or its Close button: drop the menu
-        // lock immediately.
+        // lock immediately and apply the original wizard-close update hook.
         let wiz_open = self.wizard_open();
         if wiz_open != self.last_wizard_open {
+            let closed = self.last_wizard_open && !wiz_open;
             self.last_wizard_open = wiz_open;
             self.rebuild_menu_for_wizard(wiz_open);
+            if closed {
+                update_check::on_wizard_closed(&self.shared);
+            }
         }
+        // Startup engine-update scheduler (4000 ms first check, warm version,
+        // recurring timer, wizard/transfer deferral, dedup; settings timer).
+        update_check::tick(
+            &self.shared,
+            wiz_open,
+            self.shared.transfers.load(Ordering::SeqCst) > 0,
+        );
         // Efficient wakeup: ~20 ticks/s while idle.
         ctx.request_repaint_after(Duration::from_millis(50));
     }
@@ -1354,6 +1682,12 @@ pub fn run_tray_daemon(shared: Shared, tray: TrayIcon, wizard_needed: bool) -> !
     let mut last_wizard_open = children.iter().any(|c| c.wizard);
     // Force an immediate first poll.
     let mut force_poll = false;
+    let model_rx = Some(super::spawn_global_model_poll(shared.clone()));
+    let mut engine_spin_since: Option<Instant> = None;
+    let mut last_tooltip = String::new();
+    let mut last_menu_engine = String::new();
+    let mut last_menu_update_enabled = true;
+    update_check::init(&shared, wizard_needed);
 
     loop {
         std::thread::sleep(Duration::from_millis(50));
@@ -1440,7 +1774,8 @@ pub fn run_tray_daemon(shared: Shared, tray: TrayIcon, wizard_needed: bool) -> !
                         }
                         force_poll = true;
                         match action {
-                            "log" => daemon_spawn(&mut children, DialogKind::Logs),
+                            // Middle-click/tray `log` action toggles Logs.
+                            "log" => daemon_toggle_logs(&mut children),
                             "toggle" => {
                                 if pending.is_none() {
                                     let active = engine_is_active(&shared);
@@ -1502,11 +1837,50 @@ pub fn run_tray_daemon(shared: Shared, tray: TrayIcon, wizard_needed: bool) -> !
                 crate::ipc::Msg::EngineGroup(gid) => {
                     *shared.engine_group.lock().unwrap() = Some(gid);
                 }
+                crate::ipc::Msg::TransferActivity(d) => {
+                    adjust_counter(&shared.transfers, d);
+                }
+                crate::ipc::Msg::InstallActivity(d) => {
+                    adjust_counter(&shared.installs, d);
+                }
+                crate::ipc::Msg::InstallPct(pct) => {
+                    shared.install_pct.store(pct, Ordering::SeqCst);
+                }
+                crate::ipc::Msg::StopBusy => {
+                    shared.engine_starting.store(false, Ordering::SeqCst);
+                    if let Ok(mut b) = shared.model_busy.lock() {
+                        b.clear();
+                    }
+                }
+                crate::ipc::Msg::ModelState(busy, loaded) => {
+                    if let Ok(mut b) = shared.model_busy.lock() {
+                        *b = busy;
+                    }
+                    if let Ok(mut l) = shared.loaded_models.lock() {
+                        *l = loaded;
+                    }
+                }
+                crate::ipc::Msg::TransferDetails(jobs) => {
+                    if let Ok(mut j) = shared.transfer_details.lock() {
+                        *j = jobs;
+                    }
+                }
                 crate::ipc::Msg::ConfigChanged => super::reload_config(&shared),
                 crate::ipc::Msg::OpenDialog(spawn) => {
                     daemon_spawn(&mut children, spawn.to_dialog_kind())
                 }
                 crate::ipc::Msg::OpenWizard => daemon_spawn(&mut children, DialogKind::SetupWizard),
+                crate::ipc::Msg::EngineVersionInstall(req) => {
+                    install::request_engine_version_install(&shared, req);
+                }
+                crate::ipc::Msg::WizardChoice(choice) => {
+                    install::request_setup_choice(&shared, *choice);
+                }
+                crate::ipc::Msg::EngineVersionLocal(v) => {
+                    if let Ok(mut cur) = shared.engine_version.lock() {
+                        *cur = v;
+                    }
+                }
                 crate::ipc::Msg::SudoSet(pw) => {
                     shared.sudo.set_password(&pw);
                     if let Ok(mut slot) = sudo_slot.lock() {
@@ -1525,22 +1899,48 @@ pub fn run_tray_daemon(shared: Shared, tray: TrayIcon, wizard_needed: bool) -> !
                 | crate::ipc::Msg::StopEngineRequest
                 | crate::ipc::Msg::StopEngineDone(_)
                 | crate::ipc::Msg::StartEngineRequest
-                | crate::ipc::Msg::StartEngineDone(_) => {}
+                | crate::ipc::Msg::StartEngineDone(_)
+                | crate::ipc::Msg::PromptAnswer { .. } => {}
             }
         }
 
         // 4. Reap finished dialog children.
         children.retain_mut(|c| matches!(c.child.try_wait(), Ok(None)));
+        // Password prompt child closed/cancelled without SudoSet: release the
+        // pending toggle action so the tray menu is not stuck.
+        if pending.is_some()
+            && shared.sudo.password().is_empty()
+            && !children.iter().any(|c| c.key == "Authentication")
+        {
+            pending = None;
+        }
 
         // Wizard opened/closed -> enable/disable menu entries like the
         // original `_set_wizard_menu_lock`.
         let wizard_open = children.iter().any(|c| c.wizard);
         if wizard_open != last_wizard_open {
+            let closed = last_wizard_open && !wizard_open;
             last_wizard_open = wizard_open;
             let (si, th) = shared.with_config(|c| (c.show_menu_icons, c.icon_theme.clone()));
             let active = last_active.unwrap_or(false);
-            tray.set_menu(Some(Box::new(build_menu(active, si, &th, wizard_open))));
+            tray.set_menu(Some(Box::new(build_menu(
+                &shared,
+                active,
+                si,
+                &th,
+                wizard_open,
+                &tray_service(&shared),
+            ))));
+            last_menu_engine = super::engine_menu_text(&shared);
+            last_menu_update_enabled = shared.installs.load(Ordering::SeqCst) == 0;
+            if closed {
+                update_check::on_wizard_closed(&shared);
+            }
         }
+        // Update-check scheduler: startup first check / warm version /
+        // recurring timer; deferred while the wizard is open or transfers run.
+        let transfer_busy = shared.transfers.load(Ordering::SeqCst) > 0;
+        update_check::tick(&shared, wizard_open, transfer_busy);
 
         // 5. Status polling.
         let poll_ms = shared.with_config(|c| c.poll_ms).max(500);
@@ -1560,21 +1960,26 @@ pub fn run_tray_daemon(shared: Shared, tray: TrayIcon, wizard_needed: bool) -> !
             if Some(active) != last_active {
                 last_active = Some(active);
                 let (si, th) = shared.with_config(|c| (c.show_menu_icons, c.icon_theme.clone()));
-                let rgba = icon::make_logo_icon(64, active, &th);
+                let rgba = if animating {
+                    icon::make_logo_icon_busy(64, active, spin_step, &th)
+                } else {
+                    icon::make_logo_icon(64, active, &th)
+                };
                 if let Ok(new_icon) = Icon::from_rgba(rgba, 64, 64) {
                     let _ = tray.set_icon(Some(new_icon));
                 }
                 tray.set_menu(Some(Box::new(build_menu(
+                    &shared,
                     active,
                     si,
                     &th,
                     last_wizard_open,
+                    &tray_service(&shared),
                 ))));
-                let tooltip = if active {
-                    i18n::tr("Status: running")
-                } else {
-                    i18n::tr("Status: stopped")
-                };
+                last_menu_engine = super::engine_menu_text(&shared);
+                last_menu_update_enabled = shared.installs.load(Ordering::SeqCst) == 0;
+                let tooltip = super::tray_tooltip(&shared, active);
+                last_tooltip = tooltip.clone();
                 let _ = tray.set_tooltip(Some(tooltip));
                 last_show_icons = si;
                 last_theme = th;
@@ -1589,11 +1994,15 @@ pub fn run_tray_daemon(shared: Shared, tray: TrayIcon, wizard_needed: bool) -> !
                 last_theme = th.clone();
                 let active = last_active.unwrap_or(false);
                 tray.set_menu(Some(Box::new(build_menu(
+                    &shared,
                     active,
                     si,
                     &th,
                     last_wizard_open,
+                    &tray_service(&shared),
                 ))));
+                last_menu_engine = super::engine_menu_text(&shared);
+                last_menu_update_enabled = shared.installs.load(Ordering::SeqCst) == 0;
                 let rgba = if animating {
                     icon::make_logo_icon_busy(64, active, spin_step, &th)
                 } else {
@@ -1605,29 +2014,89 @@ pub fn run_tray_daemon(shared: Shared, tray: TrayIcon, wizard_needed: bool) -> !
             }
         }
 
-        // 6. Icon animation while background work is in flight.
-        let busy = shared.activity.load(Ordering::Relaxed) > 0;
+        // 5c. Dynamic Engine menu item (original `_engine_menu_text` +
+        //     `_set_engine_install_progress`): text follows install progress /
+        //     known version and is disabled while an install thread is active.
+        let engine_text = super::engine_menu_text(&shared);
+        let update_enabled = shared.installs.load(Ordering::SeqCst) == 0;
+        if engine_text != last_menu_engine || update_enabled != last_menu_update_enabled {
+            last_menu_engine = engine_text;
+            last_menu_update_enabled = update_enabled;
+            let (si, th) = shared.with_config(|c| (c.show_menu_icons, c.icon_theme.clone()));
+            let active = last_active.unwrap_or(false);
+            tray.set_menu(Some(Box::new(build_menu(
+                &shared,
+                active,
+                si,
+                &th,
+                last_wizard_open,
+                &tray_service(&shared),
+            ))));
+        }
+
+        // 5b. Global /v1/models snapshot → model loading/unloading animation
+        //     and tooltip (the original polls every 2 s while active).
+        if let Some(rx) = model_rx.as_ref() {
+            let mut latest = None;
+            while let Ok(snap) = rx.try_recv() {
+                latest = Some(snap);
+            }
+            if let Some((_active, states)) = latest {
+                super::apply_server_model_states(&shared, &states);
+            }
+        }
+
+        // 6. Icon animation while background work is in flight. Triggers:
+        //    transfers/downloads, engine install, engine starting (60 s
+        //    timeout or active), model loading/unloading. Original timer:
+        //    120 ms ticks, `(spin_step + 1) % 6`.
+        let active_now = engine_is_active(&shared);
+        last_active = Some(active_now);
+        if shared.engine_starting.load(Ordering::SeqCst) {
+            if active_now {
+                shared.engine_starting.store(false, Ordering::SeqCst);
+                engine_spin_since = None;
+            } else if engine_spin_since.is_none() {
+                engine_spin_since = Some(Instant::now());
+            } else if engine_spin_since.map(|t| t.elapsed() >= Duration::from_secs(60)).unwrap_or(false) {
+                shared.engine_starting.store(false, Ordering::SeqCst);
+                engine_spin_since = None;
+            }
+        } else {
+            engine_spin_since = None;
+        }
+        let busy = tray_busy(&shared);
         let anim_enabled = shared.with_config(|c| c.icon_animation);
         if busy && anim_enabled {
-            if last_anim.elapsed() >= Duration::from_millis(150) {
+            if !animating {
+                animating = true;
                 last_anim = Instant::now();
-                spin_step = spin_step.wrapping_add(1);
-                let active = last_active.unwrap_or(false);
                 let theme = shared.with_config(|c| c.icon_theme.clone());
-                let rgba = icon::make_logo_icon_busy(64, active, spin_step, &theme);
+                let rgba = icon::make_logo_icon_busy(64, active_now, spin_step, &theme);
+                if let Ok(new_icon) = Icon::from_rgba(rgba, 64, 64) {
+                    let _ = tray.set_icon(Some(new_icon));
+                }
+            } else if last_anim.elapsed() >= Duration::from_millis(120) {
+                last_anim = Instant::now();
+                spin_step = (spin_step + 1) % 6;
+                let theme = shared.with_config(|c| c.icon_theme.clone());
+                let rgba = icon::make_logo_icon_busy(64, active_now, spin_step, &theme);
                 if let Ok(new_icon) = Icon::from_rgba(rgba, 64, 64) {
                     let _ = tray.set_icon(Some(new_icon));
                 }
             }
-            animating = true;
         } else if animating {
-            // Work finished → restore the static icon.
             animating = false;
             let theme = shared.with_config(|c| c.icon_theme.clone());
-            let rgba = icon::make_logo_icon(64, last_active.unwrap_or(false), &theme);
+            let rgba = icon::make_logo_icon(64, active_now, &theme);
             if let Ok(new_icon) = Icon::from_rgba(rgba, 64, 64) {
                 let _ = tray.set_icon(Some(new_icon));
             }
+        }
+        let tip = super::tray_tooltip(&shared, active_now);
+        if tip != last_tooltip {
+            last_tooltip = tip.clone();
+            let _ = tray.set_tooltip(Some(tip));
         }
     }
 }

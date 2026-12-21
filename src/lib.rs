@@ -26,6 +26,8 @@ pub mod torrent;
 pub mod transfer;
 pub mod ui;
 pub mod util;
+#[cfg(target_os = "linux")]
+pub mod wayland_icon;
 
 // Windows-only helpers (UAC elevation + Service Control Manager control).
 #[cfg(windows)]

@@ -7,8 +7,11 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use regex::Regex;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
+use crate::config::Config;
+use crate::i18n;
 use crate::paths;
 use crate::sudo::Sudo;
 
@@ -554,6 +557,184 @@ pub struct InstallSpec {
     pub lazy: bool,
 }
 
+/// Request the Engine Version dialog (or the update-check worker) hands to the
+/// controller: which release to install and which local/latest versions it saw.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct InstallRequest {
+    pub tag: String,
+    pub url: String,
+    pub local: String,
+    pub latest: String,
+}
+
+/// Confirmation flavor for installing a release (original `_install_engine_version`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InstallConfirmKind {
+    Install,
+    Reinstall,
+    Downgrade,
+}
+
+/// Pick the confirmation wording from the installed (`local`) and target
+/// (`tag`) versions: lower target → downgrade, equal/older target → reinstall,
+/// otherwise a fresh install confirmation.
+pub fn install_confirm_kind(local: &str, tag: &str) -> InstallConfirmKind {
+    let l = local.trim();
+    if !l.is_empty() && is_newer_version(l, tag) {
+        InstallConfirmKind::Downgrade
+    } else if !l.is_empty() && !is_newer_version(tag, l) {
+        InstallConfirmKind::Reinstall
+    } else {
+        InstallConfirmKind::Install
+    }
+}
+
+/// Exact confirmation text of original `_install_engine_version`.
+pub fn install_confirm_text(tag: &str, local: &str, latest: &str) -> String {
+    match install_confirm_kind(local, tag) {
+        InstallConfirmKind::Downgrade => i18n::tr_f(
+            "Version {version} is lower than the installed {current}. After installing it, automatic engine update checks will be disabled (otherwise the app will immediately offer to update back to {latest}). Install anyway?",
+            &[
+                ("version", tag),
+                ("current", local.trim()),
+                ("latest", if latest.trim().is_empty() { tag } else { latest.trim() }),
+            ],
+        ),
+        InstallConfirmKind::Reinstall => {
+            i18n::tr_f("Version {version} is already installed. Reinstall anyway?", &[("version", tag)])
+        }
+        InstallConfirmKind::Install => i18n::tr_f(
+            "Install engine version {version}? The currently installed version is {current}.",
+            &[
+                ("version", tag),
+                ("current", if local.trim().is_empty() { "unknown" } else { local.trim() }),
+            ],
+        ),
+    }
+}
+
+/// Original `_engine_setup_plan`: an engine setup exists only when
+/// `engine_dir` names a real directory (not empty and not `/`).
+#[derive(Debug, Clone)]
+pub struct EngineSetupPlan {
+    pub install_dir: PathBuf,
+    pub config_path: PathBuf,
+    pub models_dir: Option<PathBuf>,
+    pub port: u16,
+    pub launch_mode: String,
+    pub mode: InstallMode,
+}
+
+pub fn engine_setup_plan(cfg: &Config, sudo: &Sudo) -> Option<EngineSetupPlan> {
+    let raw = cfg.engine_dir.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    let target = crate::util::expanduser(raw);
+    if target.as_os_str().is_empty() || target == Path::new("/") {
+        return None;
+    }
+    let launch_mode = if cfg.launch_mode_is_daemon() {
+        "daemon"
+    } else {
+        "command"
+    };
+    let config_raw = cfg.basalt_config.trim();
+    let config_path = if config_raw.is_empty() {
+        engine_config_path(&target)
+    } else {
+        crate::util::expanduser(config_raw)
+    };
+    let models_raw = cfg.models_dir.trim();
+    let models_dir = if models_raw.is_empty() {
+        None
+    } else {
+        Some(crate::util::expanduser(models_raw))
+    };
+    let port = crate::engine::resolve_monitor_port(cfg, sudo).unwrap_or(ENGINE_DEFAULT_PORT);
+    Some(EngineSetupPlan {
+        install_dir: target,
+        config_path,
+        models_dir,
+        port,
+        launch_mode: launch_mode.to_string(),
+        mode: if launch_mode == "command" {
+            InstallMode::FreshCommand
+        } else {
+            InstallMode::FreshUnit
+        },
+    })
+}
+
+/// Resolved install target before any interactive mode/port prompt. Mirrors the
+/// first half of original `_start_engine_install`.
+#[derive(Debug, Clone)]
+pub struct InstallBase {
+    pub mode: InstallMode,
+    pub target_dir: Option<PathBuf>,
+    pub exec_path: Option<PathBuf>,
+    pub config_path: Option<PathBuf>,
+    pub models_dir: Option<PathBuf>,
+    pub port: u16,
+    /// No setup plan and no resolved engine dir: ask mode + port, then use the
+    /// default engine directory.
+    pub needs_mode_prompt: bool,
+}
+
+pub fn plan_engine_install(cfg: &Config, sudo: &Sudo, setup: Option<EngineSetupPlan>) -> InstallBase {
+    if let Some(plan) = setup {
+        let mut mode = plan.mode;
+        let mut exec_path = None;
+        if engine_bin_path(&plan.install_dir).is_file() {
+            exec_path = Some(engine_bin_path(&plan.install_dir));
+            mode = InstallMode::Replace;
+        }
+        return InstallBase {
+            mode,
+            target_dir: Some(plan.install_dir),
+            exec_path,
+            config_path: Some(plan.config_path),
+            models_dir: plan.models_dir,
+            port: plan.port,
+            needs_mode_prompt: false,
+        };
+    }
+    let service = {
+        let s = cfg.service.trim();
+        if s.is_empty() {
+            paths::DEFAULT_SERVICE.to_string()
+        } else {
+            s.to_string()
+        }
+    };
+    let (exec_path, work_dir) = crate::service::resolve_engine_target(&service, sudo);
+    let target = work_dir.or_else(|| {
+        exec_path.as_ref().and_then(|ep| {
+            let parent = ep.parent();
+            if parent.and_then(|p| p.file_name()).map(|n| n == "bin").unwrap_or(false) {
+                parent.and_then(|p| p.parent()).map(|p| p.to_path_buf())
+            } else {
+                parent.map(|p| p.to_path_buf())
+            }
+        })
+    });
+    let missing = target
+        .as_ref()
+        .map(|t| t.as_os_str().is_empty() || t == Path::new("/"))
+        .unwrap_or(true);
+    let target_dir = if missing { None } else { target };
+    let config_path = crate::engine::resolve_basalt_config_path(cfg, sudo);
+    InstallBase {
+        mode: InstallMode::Replace,
+        target_dir,
+        exec_path,
+        config_path,
+        models_dir: None,
+        port: ENGINE_DEFAULT_PORT,
+        needs_mode_prompt: missing,
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct InstallProgress {
     pub pct: u32,
@@ -587,6 +768,34 @@ pub enum InstallResult {
     Err(String),
 }
 
+/// Run the required `uv sync` in the installed engine directory. Missing `uv`
+/// or a non-zero exit returns an error containing the captured output; the
+/// caller propagates it before any unit/service restart.
+fn run_required_uv_sync(sudo: &Sudo, target_dir: &Path) -> Result<(), String> {
+    let res = sudo.run_uv_sync(target_dir);
+    if res.success() {
+        return Ok(());
+    }
+    let output = res.combined_output();
+    let detail = if output.is_empty() {
+        format!("exit {}", res.code)
+    } else {
+        output
+    };
+    let missing = detail.to_ascii_lowercase().contains("uv")
+        && (detail.to_ascii_lowercase().contains("not found")
+            || detail.contains("No such file")
+            || res.code == 127);
+    Err(if missing {
+        format!(
+            "uv sync failed in {}: uv is not installed or not in PATH ({detail})",
+            target_dir.display()
+        )
+    } else {
+        format!("uv sync failed in {}: {detail}", target_dir.display())
+    })
+}
+
 /// Download + install the engine. Runs blocking subprocess/network work; call
 /// from a tokio task via `spawn_blocking` or directly (it awaits the download).
 pub async fn install_engine(
@@ -609,6 +818,9 @@ pub async fn install_engine(
         #[cfg(unix)]
         {
             apply_archive(&spec, sudo, &tmp_archive, &tmp_config, &tmp_config_file)?;
+            // Required dependency sync after archive/config restore and before
+            // seed/unit/service restart; failure aborts and does not restart.
+            run_required_uv_sync(sudo, &spec.target_dir)?;
             if let Some(md) = &spec.models_dir {
                 warning = ensure_models_dir(sudo, md);
             }
@@ -1227,6 +1439,7 @@ async fn windows_install_phase(
     } else {
         // Elevated manager or user-writable target: apply directly.
         apply_archive_native(spec, tmp_archive, tmp_config, tmp_config_file)?;
+        run_required_uv_sync(&crate::sudo::Sudo::new(""), &spec.target_dir)?;
         if let Some(md) = &spec.models_dir {
             if !md.is_dir() && std::fs::create_dir_all(md).is_err() {
                 warning = crate::i18n::tr_f(
@@ -1326,6 +1539,7 @@ pub fn uac_install_worker(manifest_path: &str) -> i32 {
             lazy: false,
         };
         apply_archive_native(&spec, &archive, &tmp_config, &tmp_config_file)?;
+        run_required_uv_sync(&crate::sudo::Sudo::new(""), &spec.target_dir)?;
         let mut warning = String::new();
         if let Some(md) = models_dir {
             if !md.is_dir() && std::fs::create_dir_all(&md).is_err() {

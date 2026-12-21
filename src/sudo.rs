@@ -27,6 +27,19 @@ impl CmdResult {
     pub fn success(&self) -> bool {
         self.code == 0
     }
+
+    /// stdout + stderr combined, preserving the installer's diagnostics.
+    pub fn combined_output(&self) -> String {
+        let mut out = self.stdout.trim().to_string();
+        let err = self.stderr.trim();
+        if !err.is_empty() {
+            if !out.is_empty() {
+                out.push('\n');
+            }
+            out.push_str(err);
+        }
+        out
+    }
 }
 
 /// sha256(salt + password) hex digest — the stored sudo password hash.
@@ -61,25 +74,35 @@ pub fn verify_password(password: &str) -> bool {
 }
 
 fn run_sudo_raw(args: &[&str], stdin_body: Option<&str>) -> CmdResult {
+    run_sudo_raw_in_dir(args, stdin_body, None)
+}
+
+fn run_sudo_raw_in_dir(args: &[&str], stdin_body: Option<&str>, cwd: Option<&Path>) -> CmdResult {
+    if args.is_empty() {
+        return CmdResult {
+            code: 127,
+            stdout: String::new(),
+            stderr: "empty command".into(),
+        };
+    }
     #[cfg(unix)]
     {
         let mut cmd = Command::new("sudo");
         cmd.arg("-S").args(args);
+        if let Some(dir) = cwd {
+            cmd.current_dir(dir);
+        }
         capture(cmd, stdin_body)
     }
     #[cfg(not(unix))]
     {
         // No sudo on Windows: run the command directly (best effort; operations
         // genuinely requiring elevation would need UAC, which is not implemented).
-        if args.is_empty() {
-            return CmdResult {
-                code: 127,
-                stdout: String::new(),
-                stderr: "empty command".into(),
-            };
-        }
         let mut cmd = Command::new(&args[0]);
         cmd.args(&args[1..]);
+        if let Some(dir) = cwd {
+            cmd.current_dir(dir);
+        }
         capture(cmd, stdin_body)
     }
 }
@@ -176,6 +199,51 @@ impl Sudo {
         let mut cmd = Command::new(&args[0]);
         cmd.args(&args[1..]);
         capture(cmd, None)
+    }
+
+    /// Run a command without sudo in a specific working directory.
+    pub fn run_plain_in_dir(&self, args: &[String], dir: &Path) -> CmdResult {
+        if args.is_empty() {
+            return CmdResult {
+                code: 1,
+                stdout: String::new(),
+                stderr: "empty command".into(),
+            };
+        }
+        let mut cmd = Command::new(&args[0]);
+        cmd.args(&args[1..]);
+        cmd.current_dir(dir);
+        capture(cmd, None)
+    }
+
+    /// Run `sudo args…` in a specific working directory (Unix), or plain on
+    /// Windows. Equivalent to `cd <dir> && sudo <args…>` for the Unix path.
+    pub fn run_sudo_in_dir(&self, args: &[String], dir: &Path) -> CmdResult {
+        #[cfg(unix)]
+        {
+            let arg_refs: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
+            let pw = self.password();
+            run_sudo_raw_in_dir(&arg_refs, Some(&format!("{pw}\n")), Some(dir))
+        }
+        #[cfg(not(unix))]
+        {
+            self.run_plain_in_dir(args, dir)
+        }
+    }
+
+    /// `cd <dir> && sudo uv sync` on Unix, plain `uv sync` in `<dir>` on
+    /// Windows. Engine install/update requires this project sync after archive
+    /// restore and before unit/service restart; failure/missing uv aborts.
+    pub fn run_uv_sync(&self, dir: &Path) -> CmdResult {
+        #[cfg(unix)]
+        {
+            let pw = self.password();
+            run_sudo_raw_in_dir(&["uv", "sync"], Some(&format!("{pw}\n")), Some(dir))
+        }
+        #[cfg(not(unix))]
+        {
+            self.run_plain_in_dir(&["uv".to_string(), "sync".to_string()], dir)
+        }
     }
 
     /// Read a possibly root-owned file. Returns (text, error).

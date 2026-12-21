@@ -12,15 +12,20 @@ pub mod host;
 pub mod logs;
 pub mod model_params;
 pub mod models;
+pub mod install;
 pub mod password;
+pub mod prompt;
 pub mod settings;
 pub mod setup_wizard;
 pub mod torrent_search;
 pub mod torrent_share;
+pub mod update_check;
 pub mod widgets;
 
+pub use prompt::{MessageLevel, PromptAnswer, PromptSpec};
+
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use std::collections::HashMap;
@@ -31,28 +36,84 @@ use crate::config::Config;
 use crate::sudo::Sudo;
 use crate::torrent::seeder::{Seeder, SeederSpec};
 
+/// Which background operation keeps the tray icon spinning (the original
+/// distinguishes downloads from engine installs for the tooltip caption).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ActivityKind {
+    Generic,
+    Transfer,
+    Install,
+}
+
 /// RAII guard for the global activity counter: increments on creation,
 /// decrements on drop. Held by a background operation (download / install) so
 /// the tray can animate its icon while work is in flight.
 pub struct ActivityGuard {
     activity: Arc<AtomicUsize>,
+    transfers: Option<Arc<AtomicUsize>>,
+    installs: Option<Arc<AtomicUsize>>,
+    kind: ActivityKind,
 }
 
 impl ActivityGuard {
+    /// Generic background op (legacy API): spins the icon only.
     pub fn new(activity: Arc<AtomicUsize>) -> Self {
         activity.fetch_add(1, Ordering::SeqCst);
         if crate::ipc::is_child() {
             crate::ipc::send(&crate::ipc::Msg::Activity(1));
         }
-        Self { activity }
+        Self { activity, transfers: None, installs: None, kind: ActivityKind::Generic }
+    }
+
+    /// Model download / transfer: spins the tray and names it in the tooltip.
+    pub fn transfer(shared: &Shared) -> Self {
+        shared.activity.fetch_add(1, Ordering::SeqCst);
+        shared.transfers.fetch_add(1, Ordering::SeqCst);
+        if crate::ipc::is_child() {
+            crate::ipc::send(&crate::ipc::Msg::Activity(1));
+            crate::ipc::send(&crate::ipc::Msg::TransferActivity(1));
+        }
+        Self {
+            activity: shared.activity.clone(),
+            transfers: Some(shared.transfers.clone()),
+            installs: None,
+            kind: ActivityKind::Transfer,
+        }
+    }
+
+    /// Engine install: spins the tray and shows the install percentage.
+    pub fn install(shared: &Shared) -> Self {
+        shared.activity.fetch_add(1, Ordering::SeqCst);
+        shared.installs.fetch_add(1, Ordering::SeqCst);
+        if crate::ipc::is_child() {
+            crate::ipc::send(&crate::ipc::Msg::Activity(1));
+            crate::ipc::send(&crate::ipc::Msg::InstallActivity(1));
+        }
+        Self {
+            activity: shared.activity.clone(),
+            transfers: None,
+            installs: Some(shared.installs.clone()),
+            kind: ActivityKind::Install,
+        }
     }
 }
 
 impl Drop for ActivityGuard {
     fn drop(&mut self) {
         self.activity.fetch_sub(1, Ordering::SeqCst);
+        if let Some(t) = &self.transfers {
+            t.fetch_sub(1, Ordering::SeqCst);
+        }
+        if let Some(i) = &self.installs {
+            i.fetch_sub(1, Ordering::SeqCst);
+        }
         if crate::ipc::is_child() {
             crate::ipc::send(&crate::ipc::Msg::Activity(-1));
+            match self.kind {
+                ActivityKind::Transfer => crate::ipc::send(&crate::ipc::Msg::TransferActivity(-1)),
+                ActivityKind::Install => crate::ipc::send(&crate::ipc::Msg::InstallActivity(-1)),
+                ActivityKind::Generic => {}
+            }
         }
     }
 }
@@ -74,6 +135,36 @@ pub struct Context {
     /// Number of in-flight background operations (downloads / installs); the
     /// tray animates its icon while this is positive.
     pub activity: Arc<AtomicUsize>,
+    /// Downloads/transfers in flight (tooltip caption).
+    pub transfers: Arc<AtomicUsize>,
+    /// Engine installs in flight and last install progress percentage.
+    pub installs: Arc<AtomicUsize>,
+    pub install_pct: Arc<AtomicU32>,
+    /// Engine start spin window (60 s timeout or cleared once active).
+    pub engine_starting: Arc<AtomicBool>,
+    /// Models currently loading/unloading (`(id, state)`) and loaded list.
+    pub model_busy: Arc<Mutex<Vec<(String, String)>>>,
+    pub loaded_models: Arc<Mutex<Vec<String>>>,
+    /// Active transfer jobs as `(name, detail)` for the tray tooltip.
+    pub transfer_details: Arc<Mutex<Vec<(String, String)>>>,
+    /// Current engine version for the dynamic menu item (original
+    /// `_engine_menu_text`): warm-read at startup and set after installs.
+    pub engine_version: Mutex<String>,
+    /// Engine Version dialog install requests queued by in-process dialogs
+    /// (the host drains them in its logic tick; tray-daemon children send IPC).
+    pub install_requests: Mutex<Vec<crate::engine_update::InstallRequest>>,
+    /// Setup wizard closed with a choice: applied + install flow run by the
+    /// controller (in-process hosts drain here; tray-daemon children use IPC).
+    pub wizard_requests: Mutex<Vec<crate::ui::setup_wizard::WizardChoice>>,
+    /// Whether an install orchestration thread is currently running
+    /// (original `_engine_install_thread is not None`).
+    pub install_thread_active: Arc<AtomicBool>,
+    /// Sudo password prompt cooldown after cancel/failure (original
+    /// `_pass_denied_until`, 60 s; `force` clears it).
+    pub pass_denied_until: Mutex<Option<std::time::Instant>>,
+    /// Startup update-check scheduler (first 4000 ms check, warm 1200 ms
+    /// local version, recurring timer, wizard/transfer deferral, dedup).
+    pub update: Mutex<crate::ui::update_check::UpdateScheduler>,
     /// Dialog opener installed by the UI host (single event loop); dialogs
     /// open siblings (models → engine config, …) via [`Context::open_dialog`].
     pub dialog_opener: Mutex<Option<DialogOpener>>,
@@ -90,8 +181,61 @@ pub fn new_context(cfg: Config, sudo: Sudo, rt: Handle) -> Shared {
         seeders: Mutex::new(HashMap::new()),
         engine_group: Mutex::new(None),
         activity: Arc::new(AtomicUsize::new(0)),
+        transfers: Arc::new(AtomicUsize::new(0)),
+        installs: Arc::new(AtomicUsize::new(0)),
+        install_pct: Arc::new(AtomicU32::new(0)),
+        engine_starting: Arc::new(AtomicBool::new(false)),
+        model_busy: Arc::new(Mutex::new(Vec::new())),
+        loaded_models: Arc::new(Mutex::new(Vec::new())),
+        transfer_details: Arc::new(Mutex::new(Vec::new())),
+        engine_version: Mutex::new(String::new()),
+        install_requests: Mutex::new(Vec::new()),
+        wizard_requests: Mutex::new(Vec::new()),
+        install_thread_active: Arc::new(AtomicBool::new(false)),
+        pass_denied_until: Mutex::new(None),
+        update: Mutex::new(crate::ui::update_check::UpdateScheduler::default()),
         dialog_opener: Mutex::new(None),
     })
+}
+
+/// Dynamic tray-menu engine label (original `_engine_menu_text`):
+/// installing → `Installing engine… {pct}%`, known version → `Engine ({version})…`,
+/// otherwise `Engine…`.
+pub fn engine_menu_text(shared: &Shared) -> String {
+    if shared.installs.load(Ordering::SeqCst) > 0 {
+        let pct = shared.install_pct.load(Ordering::SeqCst);
+        return crate::i18n::tr_f("Installing engine… {pct}%", &[("pct", &pct.to_string())]);
+    }
+    let ver = shared.engine_version.lock().map(|v| v.clone()).unwrap_or_default();
+    if !ver.trim().is_empty() {
+        return crate::i18n::tr_f("Engine ({version})…", &[("version", ver.trim())]);
+    }
+    crate::i18n::tr("Engine…")
+}
+
+impl Context {
+    /// True when an in-process host installed its dialog opener (then prompts
+    /// open as egui viewports; otherwise tray-daemon mode spawns child
+    /// processes and waits for an IPC answer).
+    pub fn has_inprocess_host(&self) -> bool {
+        self.dialog_opener.lock().map(|g| g.is_some()).unwrap_or(false)
+    }
+
+    /// Queue an engine install request for the host logic tick (in-process
+    /// dialogs); tray-daemon child dialogs send IPC instead.
+    pub fn push_install_request(&self, req: crate::engine_update::InstallRequest) {
+        if let Ok(mut q) = self.install_requests.lock() {
+            q.push(req);
+        }
+    }
+
+    /// Queue the setup wizard's accepted choice for the host logic tick
+    /// (in-process); tray-daemon child dialogs send `Msg::WizardChoice`.
+    pub fn push_wizard_request(&self, choice: crate::ui::setup_wizard::WizardChoice) {
+        if let Ok(mut q) = self.wizard_requests.lock() {
+            q.push(choice);
+        }
+    }
 }
 
 /// Start seeding a model in the background: build the `.torrent`, serve it via
@@ -240,6 +384,199 @@ impl Context {
     }
 }
 
+/// Update the tray tooltip's engine-install percentage, mirrored to the tray
+/// daemon from dialog children.
+pub fn set_install_pct(shared: &Shared, pct: u32) {
+    shared.install_pct.store(pct, Ordering::SeqCst);
+    if crate::ipc::is_child() {
+        crate::ipc::send(&crate::ipc::Msg::InstallPct(pct));
+    }
+}
+
+/// Apply a `/v1/models` state snapshot to the shared tray animation state:
+/// loading/unloading models spin the icon and produce `Loading/Unloading
+/// model` tooltip lines; the loaded list feeds `Loaded model`. Mirrors the
+/// original `_on_loaded_models`.
+pub fn apply_server_model_states(shared: &Shared, states: &HashMap<String, String>) {
+    let mut ids: Vec<&String> = states.keys().collect();
+    ids.sort();
+    let mut busy = Vec::new();
+    let mut loaded = Vec::new();
+    for id in ids {
+        let value = &states[id];
+        match crate::engine::normalize_server_state(value).as_str() {
+            "loading" | "unloading" => busy.push((id.clone(), crate::engine::normalize_server_state(value))),
+            s if crate::engine::is_loaded_server_state(s) => loaded.push(id.clone()),
+            _ => {}
+        }
+    }
+    if let Ok(mut b) = shared.model_busy.lock() {
+        *b = busy.clone();
+    }
+    if let Ok(mut l) = shared.loaded_models.lock() {
+        *l = loaded.clone();
+    }
+    if crate::ipc::is_child() {
+        crate::ipc::send(&crate::ipc::Msg::ModelState(busy, loaded));
+    }
+}
+
+/// Original `_transfer_progress_text`: up to five `name — detail` lines and
+/// `… +N` when more are active.
+fn format_transfer_lines(jobs: &[(String, String)]) -> String {
+    let mut lines: Vec<String> = jobs
+        .iter()
+        .take(5)
+        .map(|(name, detail)| {
+            let text = if detail.is_empty() { name.clone() } else { format!("{name} — {detail}") };
+            text
+        })
+        .collect();
+    if jobs.len() > 5 {
+        lines.push(format!("… +{}", jobs.len() - 5));
+    }
+    lines.join("\n")
+}
+
+/// Publish the active transfer jobs for the tray tooltip (dialog children
+/// forward this over IPC).
+pub fn set_transfer_details(shared: &Shared, jobs: Vec<(String, String)>) {
+    if let Ok(mut cur) = shared.transfer_details.lock() {
+        *cur = jobs.clone();
+    }
+    if crate::ipc::is_child() {
+        crate::ipc::send(&crate::ipc::Msg::TransferDetails(jobs));
+    }
+}
+
+fn transfer_progress_text(shared: &Shared) -> String {
+    let jobs = shared.transfer_details.lock().map(|g| g.clone()).unwrap_or_default();
+    format_transfer_lines(&jobs)
+}
+
+/// Tray tooltip parity with `_sync_tray_visuals`: busy captions first, then
+/// loading/unloading + loaded model lines. Empty job list prints `...`.
+pub fn tray_tooltip(shared: &Shared, active: bool) -> String {
+    let cfg = shared.config();
+    let svc = cfg.service.trim().to_string();
+    let svc = if svc.is_empty() { crate::paths::DEFAULT_SERVICE.to_string() } else { svc };
+    let transfers = shared.transfers.load(Ordering::SeqCst);
+    let installs = shared.installs.load(Ordering::SeqCst);
+    let starting = shared.engine_starting.load(Ordering::SeqCst);
+    let base = if transfers > 0 {
+        let detail = transfer_progress_text(shared);
+        crate::i18n::tr_f(
+            "{service}: downloading ({detail})",
+            &[("service", &svc), ("detail", if detail.is_empty() { "..." } else { &detail })],
+        )
+    } else if installs > 0 {
+        let pct = shared.install_pct.load(Ordering::SeqCst).to_string();
+        crate::i18n::tr_f(
+            "{service}: installing engine ({pct}%)",
+            &[("service", &svc), ("pct", &pct)],
+        )
+    } else if starting {
+        crate::i18n::tr_f("{service}: starting engine", &[("service", &svc)])
+    } else if active {
+        crate::i18n::tr_f("{service}: active", &[("service", &svc)])
+    } else {
+        crate::i18n::tr_f("{service}: inactive", &[("service", &svc)])
+    };
+    let mut lines: Vec<String> = Vec::new();
+    if let Ok(busy) = shared.model_busy.lock() {
+        for (id, state) in busy.iter() {
+            if state == "unloading" {
+                lines.push(crate::i18n::tr_f("Unloading model: {name}", &[("name", id)]));
+            } else {
+                lines.push(crate::i18n::tr_f("Loading model: {name}", &[("name", id)]));
+            }
+        }
+    }
+    if let Ok(loaded) = shared.loaded_models.lock() {
+        if let Some(first) = loaded.first() {
+            lines.push(crate::i18n::tr_f("Loaded model: {models}", &[("models", first)]));
+        }
+    }
+    let mut out = base;
+    if !lines.is_empty() {
+        out.push('\n');
+        out.push_str(&lines.join("\n"));
+    }
+    out
+}
+
+/// RGBA app logo for native window icons. `egui::ViewportBuilder::with_icon`
+/// feeds this to winit (implemented on Windows); on Wayland winit ignores it
+/// and [`crate::wayland_icon`] attaches the same logo through
+/// xdg-toplevel-icon-v1.
+pub fn window_icon_logo(active: bool, theme: &str) -> egui::IconData {
+    let rgba = crate::icon::make_logo_icon(64, active, theme);
+    egui::IconData { rgba, width: 64, height: 64 }
+}
+
+/// Blue question-mark icon for password prompts (original
+/// `make_question_icon`).
+pub fn window_icon_question() -> egui::IconData {
+    let rgba = crate::icon::make_question_icon(64);
+    egui::IconData { rgba, width: 64, height: 64 }
+}
+
+/// Global `/v1/models` poller for the tray host (original controller polls
+/// every 2 s while the engine is active, regardless of open dialogs). Mirrors
+/// the Models Manager poller; sends `(active, states)` snapshots.
+pub fn spawn_global_model_poll(shared: Shared) -> std::sync::mpsc::Receiver<(bool, HashMap<String, String>)> {
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    let rt = shared.rt.clone();
+    rt.spawn(async move {
+        let mut cached: Option<(std::time::Instant, String, String)> = None;
+        loop {
+            let active = if crate::ipc::is_child() {
+                crate::ipc::request_engine_active().unwrap_or(false)
+            } else {
+                engine_is_active(&shared)
+            };
+            let mut states: HashMap<String, String> = HashMap::new();
+            if active {
+                let stale = cached
+                    .as_ref()
+                    .map(|(t, _, _)| t.elapsed() >= std::time::Duration::from_secs(60))
+                    .unwrap_or(true);
+                if stale {
+                    let cfg = shared.config();
+                    let url = crate::engine::resolve_monitor_url(&cfg, &shared.sudo);
+                    let key = crate::engine::resolve_api_key(&cfg, &shared.sudo);
+                    cached = Some((std::time::Instant::now(), url, key));
+                }
+                if let Some((_, url, key)) = &cached {
+                    let client = reqwest::Client::builder()
+                        .timeout(std::time::Duration::from_millis(2500))
+                        .build()
+                        .ok();
+                    if let Some(client) = client {
+                        let mut req = client.get(format!("{}/v1/models", url.trim_end_matches('/')));
+                        if !key.is_empty() {
+                            req = req.bearer_auth(key);
+                        }
+                        if let Ok(resp) = req.send().await {
+                            if resp.status() == reqwest::StatusCode::OK {
+                                if let Ok(payload) = resp.json::<serde_json::Value>().await {
+                                    states = crate::engine::parse_server_model_states(&payload);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            match tx.try_send((active, states)) {
+                Ok(()) | Err(std::sync::mpsc::TrySendError::Full(_)) => {}
+                Err(std::sync::mpsc::TrySendError::Disconnected(_)) => break,
+            }
+            tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+        }
+    });
+    rx
+}
+
 /// Whether the engine is currently active. Daemon mode: the service state
 /// (systemd on Unix, SCM on Windows); command mode: the tracked command
 /// process. Mirrors the original's `is_active`.
@@ -300,6 +637,14 @@ pub fn stop_backend(shared: &Shared) {
 /// shows the error), mirroring the original's `_stop_backend` `(ok, err)`.
 pub fn stop_backend_result(shared: &Shared) -> Result<(), String> {
     let cfg = shared.config();
+    // Original `_stop_backend`: clears the engine-start spin and model spin.
+    shared.engine_starting.store(false, Ordering::SeqCst);
+    if let Ok(mut busy) = shared.model_busy.lock() {
+        busy.clear();
+    }
+    if crate::ipc::is_child() {
+        crate::ipc::send(&crate::ipc::Msg::StopBusy);
+    }
     if cfg.launch_mode_is_daemon() {
         let res = crate::service::stop_daemon(&shared.sudo, &cfg.service);
         if res.is_ok() {
@@ -324,7 +669,7 @@ pub fn stop_backend_result(shared: &Shared) -> Result<(), String> {
 /// whether the start was dispatched. Mirrors the original's `_start_backend`.
 pub fn start_backend(shared: &Shared) -> Result<(), String> {
     let cfg = shared.config();
-    if cfg.launch_mode_is_daemon() {
+    let result = if cfg.launch_mode_is_daemon() {
         if crate::service::daemon_requires_password() && shared.sudo.password().is_empty() {
             return Err("sudo password required".to_string());
         }
@@ -351,7 +696,13 @@ pub fn start_backend(shared: &Shared) -> Result<(), String> {
                 Err(e)
             }
         }
+    };
+    if result.is_ok() {
+        // Original `_begin_engine_spin`: rotate the tray icon for up to 60 s or
+        // until the engine becomes active.
+        shared.engine_starting.store(true, Ordering::SeqCst);
     }
+    result
 }
 
 // --- single-event-loop dialog registry --------------------------------------
@@ -374,6 +725,16 @@ pub enum DialogKind {
     ModelParams(PathBuf),
     /// Sudo password prompt; the result (ok/cancel) goes through the channel.
     Password(std::sync::mpsc::Sender<bool>),
+    /// Sudo password prompt opened by the tray-daemon controller (child
+    /// process): the answer travels over IPC with the prompt id.
+    PasswordPrompt(u64),
+    /// Generic question/message/choice/integer prompt dialog. In-process
+    /// dialogs deliver the answer over `tx`; child processes use `id` + IPC.
+    Prompt {
+        id: u64,
+        spec: PromptSpec,
+        tx: std::sync::mpsc::Sender<PromptAnswer>,
+    },
     /// File/folder picker (the original's QFileDialog rows): `dir` selects a
     /// folder, otherwise a file; the chosen path goes through the channel.
     FilePicker {
@@ -400,6 +761,8 @@ impl DialogKind {
             DialogKind::Bench(..) => "Benchmark",
             DialogKind::ModelParams(_) => "Launch parameters",
             DialogKind::Password(_) => "Authentication",
+            DialogKind::PasswordPrompt(_) => "Authentication",
+            DialogKind::Prompt { .. } => "Prompt",
             DialogKind::FilePicker { .. } => "File Picker",
             DialogKind::SetupWizard => "Basalt Manager Setup",
         }
@@ -412,15 +775,27 @@ impl DialogKind {
             DialogKind::Settings => [600.0, 660.0],
             DialogKind::Logs => [760.0, 460.0],
             DialogKind::Models => [940.0, 580.0],
-            DialogKind::EngineVersion => [560.0, 460.0],
+            DialogKind::EngineVersion => [560.0, 420.0],
             DialogKind::EngineConfig => [860.0, 620.0],
             DialogKind::TorrentSearch(_) => [900.0, 540.0],
             DialogKind::TorrentShare => [780.0, 460.0],
             DialogKind::Bench(..) => [760.0, 620.0],
             DialogKind::ModelParams(_) => [480.0, 580.0],
             DialogKind::Password(_) => [420.0, 190.0],
+            DialogKind::PasswordPrompt(_) => [420.0, 190.0],
+            DialogKind::Prompt { spec, .. } => spec.desired_size(),
             DialogKind::FilePicker { .. } => [560.0, 480.0],
             DialogKind::SetupWizard => [620.0, 640.0],
+        }
+    }
+
+    /// Window uses the blue question-mark icon (original `make_question_icon`
+    /// on question/choice/input and password dialogs).
+    pub fn uses_question_icon(&self) -> bool {
+        match self {
+            DialogKind::Password(_) | DialogKind::PasswordPrompt(_) => true,
+            DialogKind::Prompt { spec, .. } => spec.uses_question_icon(),
+            _ => false,
         }
     }
 
@@ -436,7 +811,10 @@ impl DialogKind {
     /// Whether the viewport may be resized (the original's Settings dialog is
     /// fixed-size via `setFixedSize`).
     pub fn resizable(&self) -> bool {
-        !matches!(self, DialogKind::Settings | DialogKind::SetupWizard)
+        !matches!(
+            self,
+            DialogKind::About | DialogKind::Settings | DialogKind::SetupWizard | DialogKind::Prompt { .. }
+        )
     }
 
     /// Window title with parity to the original's `_reg_title` strings
@@ -478,7 +856,8 @@ impl DialogKind {
                 "Launch parameters — {name}",
                 &[("name", &path.file_stem().map(|s| s.to_string_lossy()).unwrap_or_default().to_string())],
             ),
-            DialogKind::Password(_) => crate::i18n::tr("Authentication"),
+            DialogKind::Password(_) | DialogKind::PasswordPrompt(_) => crate::i18n::tr("Authentication"),
+            DialogKind::Prompt { spec, .. } => spec.title().to_string(),
             DialogKind::FilePicker { .. } => "File Picker".to_string(),
             DialogKind::SetupWizard => self.geo_key().to_string(),
         }
@@ -486,7 +865,8 @@ impl DialogKind {
 
     /// Unique viewport id (kind + arguments), so e.g. two parameter dialogs
     /// for different models coexist.
-    pub fn viewport_id(&self) -> egui::ViewportId {        let key = match self {
+    pub fn viewport_id(&self) -> egui::ViewportId {
+        let key = match self {
             DialogKind::Bench(name, path) => {
                 format!("Benchmark|{name}|{}", path.to_string_lossy())
             }
@@ -499,16 +879,22 @@ impl DialogKind {
             DialogKind::FilePicker { dir, initial, .. } => {
                 format!("File Picker|{dir}|{initial}")
             }
+            DialogKind::Prompt { id, .. } => format!("Prompt|{id}"),
+            DialogKind::PasswordPrompt(id) => format!("PasswordPrompt|{id}"),
             other => other.geo_key().to_string(),
         };
         egui::ViewportId::from_hash_of(key)
     }
 
     /// Stable single-instance key: one live window per dialog kind, ignoring
-    /// arguments (prefill, model path, picker title/initial). Any invocation
-    /// while a window with this key is open focuses/reuses that window.
-    pub fn instance_key(&self) -> &'static str {
-        self.geo_key()
+    /// arguments (prefill, model path, picker title/initial). Prompts are
+    /// per-id so consecutive modal prompts never collide.
+    pub fn instance_key(&self) -> String {
+        match self {
+            DialogKind::Prompt { id, .. } => format!("Prompt|{id}"),
+            DialogKind::PasswordPrompt(id) => format!("PasswordPrompt|{id}"),
+            other => other.geo_key().to_string(),
+        }
     }
 
     /// Serializable kind for a dialog child process (`None` for the picker,
@@ -527,6 +913,11 @@ impl DialogKind {
             DialogKind::ModelParams(p) => SpawnKind::ModelParams(p.clone()),
             DialogKind::SetupWizard => SpawnKind::SetupWizard,
             DialogKind::Password(_) => SpawnKind::Password,
+            DialogKind::PasswordPrompt(id) => SpawnKind::PasswordPrompt(*id),
+            DialogKind::Prompt { id, spec, .. } => SpawnKind::Prompt {
+                id: *id,
+                spec: spec.clone(),
+            },
             DialogKind::FilePicker { .. } => return None,
         })
     }
@@ -553,6 +944,11 @@ pub enum SpawnKind {
     ModelParams(PathBuf),
     SetupWizard,
     Password,
+    PasswordPrompt(u64),
+    Prompt {
+        id: u64,
+        spec: PromptSpec,
+    },
 }
 
 impl SpawnKind {
@@ -570,6 +966,12 @@ impl SpawnKind {
             SpawnKind::ModelParams(p) => DialogKind::ModelParams(p.clone()),
             SpawnKind::SetupWizard => DialogKind::SetupWizard,
             SpawnKind::Password => DialogKind::Password(std::sync::mpsc::channel().0),
+            SpawnKind::PasswordPrompt(id) => DialogKind::PasswordPrompt(*id),
+            SpawnKind::Prompt { id, spec } => DialogKind::Prompt {
+                id: *id,
+                spec: spec.clone(),
+                tx: std::sync::mpsc::channel().0,
+            },
         }
     }
 }
@@ -601,6 +1003,7 @@ pub fn spawn_dialog(kind: &DialogKind) -> Option<std::process::Child> {
         unsafe {
             cmd.pre_exec(|| {
                 libc::signal(libc::SIGUSR1, libc::SIG_IGN);
+                libc::signal(libc::SIGUSR2, libc::SIG_IGN);
                 Ok(())
             });
         }
@@ -694,6 +1097,41 @@ mod tests {
         assert!(!fixed_size_refit_needed(520.0, 804.0, 804.0, 519.9, 804.3));
         // Content height changed after language/state update.
         assert!(fixed_size_refit_needed(620.0, 539.0, 572.0, 620.0, 572.0));
+    }
+
+    #[test]
+    fn transfer_details_lines_and_engine_menu_text_follow_original() {
+        let jobs = vec![
+            ("a.basalt".to_string(), "42%".to_string()),
+            ("b.basalt".to_string(), String::new()),
+        ];
+        assert_eq!(format_transfer_lines(&jobs), "a.basalt — 42%\nb.basalt");
+        let many: Vec<(String, String)> = (0..7)
+            .map(|i| (format!("m{i}"), format!("{i}%")))
+            .collect();
+        let text = format_transfer_lines(&many);
+        assert_eq!(text.lines().count(), 6);
+        assert!(text.ends_with("… +2"));
+        assert_eq!(format_transfer_lines(&[]), "");
+
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let shared = new_context(Config::default(), Sudo::new(""), rt.handle().clone());
+        assert_eq!(engine_menu_text(&shared), crate::i18n::tr("Engine…"));
+        *shared.engine_version.lock().unwrap() = "1.4.0".into();
+        assert_eq!(engine_menu_text(&shared), "Engine (1.4.0)…");
+        shared.installs.store(1, Ordering::SeqCst);
+        shared.install_pct.store(35, Ordering::SeqCst);
+        assert_eq!(engine_menu_text(&shared), "Installing engine… 35%");
+        shared.transfers.store(1, Ordering::SeqCst);
+        set_transfer_details(&shared, jobs);
+        let tip = tray_tooltip(&shared, false);
+        assert!(tip.contains("downloading ("));
+        assert!(tip.contains("a.basalt — 42%"));
+        shared.transfers.store(0, Ordering::SeqCst);
+        shared.installs.store(0, Ordering::SeqCst);
+        // Disabled checks tooltip order: active vs starting.
+        shared.engine_starting.store(true, Ordering::SeqCst);
+        assert!(tray_tooltip(&shared, true).contains("starting engine"));
     }
 
     #[test]

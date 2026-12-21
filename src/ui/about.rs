@@ -1,27 +1,52 @@
 //! About dialog — parity with the Python original's `AboutDialog`:
-//! 48-px icon + bold app name + version line, three wrapped paragraphs with
-//! links (description / license + source / author — the same translated
-//! catalog strings as the original, with their `<b>`/`<a>`/`<br>` markup
-//! rendered as egui widgets), and the original's close behavior: window X,
-//! Escape, Ctrl+Q, or **losing focus** (a click outside closes it). No Close
-//! button — the original has none.
+//! 48-px colorful logo + bold app name + muted version, three rich paragraphs
+//! (description / license + source / author) with 12-px bottom margins and
+//! 1.45 line height, link color `#CBD5E1` dark / `#1E293B` light with
+//! underline only on hover, content-fit fixed window (width derived from the
+//! unwrapped ideal body width clamped `[240, half screen]`), and the original's
+//! close behavior: X, Escape, Ctrl+Q, or losing focus. No Close button.
 
-use egui::{RichText, Ui};
+use egui::text::{LayoutJob, TextFormat};
+use egui::{Color32, FontId, RichText, Ui};
 
 use crate::icon;
 use crate::i18n;
 use crate::paths;
 use crate::ui::Shared;
 
+/// Original `root_layout.setContentsMargins(24, 22, 24, 20)`.
+const MARGIN_LEFT: f32 = 24.0;
+const MARGIN_RIGHT: f32 = 24.0;
+const MARGIN_TOP: f32 = 22.0;
+const MARGIN_BOTTOM: f32 = 20.0;
+/// Original root QVBox spacing / header QHBox spacing.
+const ROOT_SPACING: f32 = 14.0;
+const HEADER_SPACING: f32 = 14.0;
+/// Original title_box.setSpacing(3).
+const TITLE_SPACING: f32 = 3.0;
+/// Body font and CSS line-height `1.45`; paragraph margin-bottom 12 px.
+const BODY_FONT_SIZE: f32 = 14.0;
+const BODY_LINE_HEIGHT: f32 = 20.3;
+const PARA_MARGIN_BOTTOM: f32 = 12.0;
+/// Original screen available width * 0.5 fallback 640 and lower clamp 240.
+const MAX_BODY_WIDTH: f32 = 960.0;
+const MIN_BODY_WIDTH: f32 = 240.0;
+const ICON_SIZE: f32 = 48.0;
+
 pub struct AboutApp {
-    shared: Shared,
     /// Set by Escape / Ctrl+Q / lost focus; the host closes the viewport.
     pub should_close: bool,
     /// Last observed `ViewportInfo::focused` (lost-focus close transitions).
     was_focused: bool,
+    /// Content-fit fixed window size (original `adjustSize` + `setFixedSize`).
+    desired_w: f32,
+    desired_h: f32,
+    /// Height already communicated to the viewport (refit throttle).
+    last_h: f32,
 }
 
 /// One rendered chunk of the original's rich-text body.
+#[derive(Debug, Clone)]
 struct Seg {
     text: String,
     strong: bool,
@@ -38,7 +63,6 @@ fn parse_segs(html: &str) -> Vec<Seg> {
     let mut strong = false;
     let mut link: Option<String> = None;
     let mut i = 0;
-    // Length of `pat` if the char stream continues with it at `i`.
     let starts = |i: usize, pat: &str| -> Option<usize> {
         let sc: Vec<char> = pat.chars().collect();
         if chars.len() >= i + sc.len() && chars[i..i + sc.len()] == sc[..] {
@@ -70,11 +94,7 @@ fn parse_segs(html: &str) -> Vec<Seg> {
                 i += n;
             } else if let Some(n) = starts(i, "<br>") {
                 flush!();
-                segs.push(Seg {
-                    text: "\n".into(),
-                    strong: false,
-                    link: None,
-                });
+                segs.push(Seg { text: "\n".into(), strong: false, link: None });
                 i += n;
             } else if let Some(n) = starts(i, "<a href=\"") {
                 flush!();
@@ -92,14 +112,12 @@ fn parse_segs(html: &str) -> Vec<Seg> {
                 link = None;
                 i += n;
             } else {
-                // Unknown tag: skip it.
                 match chars[i..].iter().position(|&c| c == '>') {
                     Some(p) => i += p + 1,
                     None => break,
                 }
             }
         } else if chars[i] == '&' {
-            // HTML entities that appear in the catalog strings.
             if let Some(n) = starts(i, "&amp;") {
                 text.push('&');
                 i += n;
@@ -125,40 +143,138 @@ fn parse_segs(html: &str) -> Vec<Seg> {
     segs
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
+fn about_paragraphs() -> Vec<Vec<Seg>> {
+    let texts = [
+        i18n::tr("System tray controller and model manager for the <b>basalt</b> engine."),
+        i18n::tr_f(
+            "Licensed under <a href=\"{license_url}\">{license_name}</a>. <br>Source code: <a href=\"{repo_url}\">{repo_url}</a>.",
+            &[
+                ("license_url", paths::LICENSE_URL),
+                ("license_name", paths::LICENSE_NAME),
+                ("repo_url", paths::REPO_URL),
+            ],
+        ),
+        i18n::tr_f(
+            "Author: {author} (<a href=\"mailto:{email}\">{email}</a>) · <a href=\"{docs_url}\">Documentation</a>",
+            &[
+                ("author", paths::AUTHOR_NAME),
+                ("email", paths::AUTHOR_EMAIL),
+                ("docs_url", paths::DOCS_URL),
+            ],
+        ),
+    ];
+    texts.into_iter().map(|t| parse_segs(&t)).collect()
+}
 
-    #[test]
-    fn parse_segs_handles_multibyte_text() {
-        // The translated About strings are multi-byte UTF-8; the parser must
-        // not slice inside a char (regression: byte-index panic).
-        let segs = parse_segs(
-            "Утилита системного трея для <b>basalt</b> движка. <br>Исходный код: <a href=\"https://x.ru\">репо</a>.",
-        );
-        let plain: String = segs.iter().map(|s| s.text.as_str()).collect();
-        assert!(plain.contains("Утилита"));
-        assert!(plain.contains("репо"));
-        assert!(segs.iter().any(|s| s.strong && s.text == "basalt"));
-        assert!(segs
-            .iter()
-            .any(|s| s.link.as_deref() == Some("https://x.ru")));
-        assert!(segs.iter().any(|s| s.text == "\n"));
+fn link_color(dark: bool) -> Color32 {
+    if dark {
+        Color32::from_rgb(0xCB, 0xD5, 0xE1)
+    } else {
+        Color32::from_rgb(0x1E, 0x29, 0x3B)
     }
 }
 
+/// Build one rich paragraph's layout job and its link char-index ranges.
+fn layout_para(
+    ctx: &egui::Context,
+    segs: &[Seg],
+    wrap_width: f32,
+    text_color: Color32,
+    strong_color: Color32,
+    link_color: Color32,
+    underline_url: Option<&str>,
+) -> (std::sync::Arc<egui::Galley>, Vec<(usize, usize, String)>) {
+    let body_font = FontId::proportional(BODY_FONT_SIZE);
+    let normal = TextFormat {
+        font_id: body_font.clone(),
+        color: text_color,
+        line_height: Some(BODY_LINE_HEIGHT),
+        ..Default::default()
+    };
+    let strong = TextFormat {
+        font_id: body_font.clone(),
+        color: strong_color,
+        line_height: Some(BODY_LINE_HEIGHT),
+        ..Default::default()
+    };
+    let mut job = LayoutJob::default();
+    job.wrap.max_width = wrap_width;
+    job.keep_trailing_whitespace = true;
+    let mut links = Vec::new();
+    let mut offset = 0usize;
+    for seg in segs {
+        let mut fmt = if seg.strong { strong.clone() } else { normal.clone() };
+        if let Some(url) = &seg.link {
+            fmt.color = link_color;
+            if underline_url == Some(url.as_str()) {
+                fmt.underline = egui::Stroke::new(1.0, link_color);
+            }
+        }
+        let len = seg.text.chars().count();
+        if let Some(url) = &seg.link {
+            links.push((offset, offset + len, url.clone()));
+        }
+        job.append(&seg.text, 0.0, fmt);
+        offset += len;
+    }
+    let galley = ctx.fonts_mut(|f| f.layout_job(job));
+    (galley, links)
+}
+
+fn hovered_link(
+    galley: &egui::Galley,
+    links: &[(usize, usize, String)],
+    pos: egui::Vec2,
+) -> Option<String> {
+    let cursor = galley.cursor_from_pos(pos);
+    let idx = cursor.index.0;
+    links
+        .iter()
+        .find(|(start, end, _)| idx >= *start && idx < *end)
+        .map(|(_, _, url)| url.clone())
+}
+
 impl AboutApp {
-    pub(crate) fn new(shared: Shared) -> Self {
-        Self {
-            shared,
+    pub(crate) fn new(_shared: Shared) -> Self {
+        let mut app = Self {
             should_close: false,
             was_focused: false,
-        }
+            desired_w: 0.0,
+            desired_h: 0.0,
+            last_h: 0.0,
+        };
+        // Headless measure pass: derive content-fit fixed window size like the
+        // original `adjustSize` + `setFixedSize`. The width is the unwrapped
+        // ideal body width clamped to `[240, half screen]` and the height is
+        // header + paragraphs + margins; no viewport command is emitted.
+        let ctx = egui::Context::default();
+        let _ = ctx.fonts_mut(|f| {
+            f.layout_no_wrap("warm".to_owned(), FontId::proportional(BODY_FONT_SIZE), Color32::WHITE)
+        });
+        let mut input = egui::RawInput::default();
+        input.viewports = std::iter::once((
+            egui::ViewportId::ROOT,
+            egui::ViewportInfo {
+                inner_rect: Some(egui::Rect::from_min_size(
+                    egui::pos2(0.0, 0.0),
+                    egui::vec2(4000.0, 3000.0),
+                )),
+                ..Default::default()
+            },
+        ))
+        .collect();
+        let mut out = ctx.run_ui(input, |ui| app.render(ui));
+        out.textures_delta.clear();
+        app
+    }
+
+    /// Fixed-size content-fit window (original `setFixedSize`).
+    pub fn auto_size(&self) -> [f32; 2] {
+        [self.desired_w.max(288.0), self.desired_h.max(150.0)]
     }
 
     /// Render the dialog into `ui` (host viewport).
     pub fn render(&mut self, ui: &mut Ui) {
-        // Close on Escape / Ctrl+Q (original's shortcuts).
         let keys = ui.input(|i| {
             (
                 i.key_pressed(egui::Key::Escape),
@@ -169,7 +285,7 @@ impl AboutApp {
             self.should_close = true;
             return;
         }
-        // Close on losing focus (original: WindowDeactivate after activation).
+        // Close on losing focus (original WindowDeactivate after activation).
         let focused = ui.input(|i| {
             i.raw
                 .viewports
@@ -184,91 +300,178 @@ impl AboutApp {
             self.was_focused = f;
         }
 
-        egui::CentralPanel::default().show(ui, |ui| {
-            ui.add_space(22.0);
-            ui.horizontal(|ui| {
-                // 48-px app icon (original's header).
-                let theme = self.shared.with_config(|c| c.icon_theme.clone());
-                let rgba = icon::make_logo_icon(48, false, &theme);
-                let img = egui::ColorImage::from_rgba_unmultiplied([48, 48], &rgba);
-                let tex = ui
-                    .ctx()
-                    .load_texture("about_icon", img, egui::TextureOptions::LINEAR);
-                ui.add(
-                    egui::Image::from_texture(&tex)
-                        .max_size(egui::Vec2::splat(48.0)),
-                );
-                ui.add_space(14.0);
-                ui.vertical(|ui| {
-                    ui.label(RichText::new(paths::APP_NAME).strong().size(24.0));
-                    ui.label(
-                        RichText::new(i18n::tr_f(
-                            "Version {version}",
-                            &[("version", paths::APP_VERSION)],
-                        ))
-                        .weak()
-                        .size(12.0),
-                    );
-                });
-            });
-            ui.add_space(14.0);
+        let paras = about_paragraphs();
+        let dark = ui.visuals().dark_mode;
+        let body_text = ui.visuals().text_color();
+        let lcolor = link_color(dark);
+        let strong_color = ui.visuals().strong_text_color();
 
-            // The original's three body paragraphs (translated catalog
-            // strings with `<b>`/`<a>`/`<br>` markup).
-            let paras = [
-                i18n::tr("System tray controller and model manager for the <b>basalt</b> engine."),
-                i18n::tr_f(
-                    "Licensed under <a href=\"{license_url}\">{license_name}</a>. <br>Source code: <a href=\"{repo_url}\">{repo_url}</a>.",
-                    &[
-                        ("license_url", paths::LICENSE_URL),
-                        ("license_name", paths::LICENSE_NAME),
-                        ("repo_url", paths::REPO_URL),
-                    ],
-                ),
-                i18n::tr_f(
-                    "Author: {author} (<a href=\"mailto:{email}\">{email}</a>) · <a href=\"{docs_url}\">Documentation</a>",
-                    &[
-                        ("author", paths::AUTHOR_NAME),
-                        ("email", paths::AUTHOR_EMAIL),
-                        ("docs_url", paths::DOCS_URL),
-                    ],
-                ),
-            ];
-            for (n, para) in paras.iter().enumerate() {
-                if n > 0 {
-                    ui.add_space(10.0);
-                }
-                // Split on `<br>` (rendered as "\n" segments): each part is
-                // its own wrapped row, like the original's line break.
-                let mut rows: Vec<Vec<Seg>> = vec![Vec::new()];
-                for seg in parse_segs(para) {
-                    if seg.text == "\n" {
-                        rows.push(Vec::new());
-                    } else {
-                        rows.last_mut().unwrap().push(seg);
-                    }
-                }
-                for row in rows {
-                    if row.is_empty() {
-                        continue;
-                    }
-                    ui.horizontal_wrapped(|ui| {
-                        for seg in row {
-                            match &seg.link {
-                                Some(url) => {
-                                    ui.hyperlink_to(&seg.text, url);
-                                }
-                                None if seg.strong => {
-                                    ui.label(RichText::new(&seg.text).strong());
-                                }
-                                None => {
-                                    ui.label(RichText::new(&seg.text));
-                                }
-                            }
-                        }
+        // Measure the natural unwrapped body width and the height wrapped at
+        // that constrained width, using the same fonts as the render below.
+        let mut natural_w = 0.0f32;
+        for segs in &paras {
+            let (g, _) = layout_para(ui.ctx(), segs, f32::INFINITY, body_text, strong_color, lcolor, None);
+            natural_w = natural_w.max(g.size().x);
+        }
+        let body_w = natural_w.clamp(MIN_BODY_WIDTH, MAX_BODY_WIDTH).ceil();
+        let mut body_h = 0.0f32;
+        for segs in &paras {
+            let (g, _) = layout_para(ui.ctx(), segs, body_w, body_text, strong_color, lcolor, None);
+            body_h += g.size().y + PARA_MARGIN_BOTTOM;
+        }
+        let desired_w = body_w + MARGIN_LEFT + MARGIN_RIGHT;
+        let desired_h = MARGIN_TOP + ICON_SIZE + ROOT_SPACING + body_h + MARGIN_BOTTOM;
+        self.desired_w = desired_w;
+        self.desired_h = desired_h;
+
+        let frame = egui::Frame::new().inner_margin(egui::Margin {
+            left: MARGIN_LEFT as i8,
+            right: MARGIN_RIGHT as i8,
+            top: MARGIN_TOP as i8,
+            bottom: MARGIN_BOTTOM as i8,
+        });
+        let mut link_clicked: Option<String> = None;
+        egui::CentralPanel::default().frame(frame).show(ui, |ui| {
+            ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
+            let header_h = ICON_SIZE;
+            ui.allocate_ui_with_layout(
+                egui::vec2(ui.available_width(), header_h),
+                egui::Layout::top_down(egui::Align::LEFT),
+                |ui| {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = HEADER_SPACING;
+                        let rgba = icon::make_logo_icon(ICON_SIZE as u32, false, "color");
+                        let img = egui::ColorImage::from_rgba_unmultiplied(
+                            [ICON_SIZE as usize, ICON_SIZE as usize],
+                            &rgba,
+                        );
+                        let tex = ui.ctx().load_texture(
+                            "about_icon_color",
+                            img,
+                            egui::TextureOptions::LINEAR,
+                        );
+                        ui.add(
+                            egui::Image::from_texture(&tex)
+                                .max_size(egui::Vec2::splat(ICON_SIZE))
+                                .fit_to_exact_size(egui::Vec2::splat(ICON_SIZE)),
+                        );
+                        ui.vertical(|ui| {
+                            ui.spacing_mut().item_spacing.y = TITLE_SPACING;
+                            ui.label(RichText::new(paths::APP_NAME).strong().size(20.0));
+                            ui.label(
+                                RichText::new(i18n::tr_f(
+                                    "Version {version}",
+                                    &[("version", paths::APP_VERSION)],
+                                ))
+                                .weak()
+                                .size(12.0),
+                            );
+                        });
                     });
+                },
+            );
+            ui.add_space(ROOT_SPACING);
+            for segs in &paras {
+                let (mut galley, links) =
+                    layout_para(ui.ctx(), segs, body_w, body_text, strong_color, lcolor, None);
+                let size = galley.size();
+                let (rect, resp) = ui.allocate_exact_size(size, egui::Sense::click());
+                let pointer = ui.ctx().input(|i| i.pointer.hover_pos());
+                let mut hovered = None;
+                if let Some(p) = pointer {
+                    if rect.contains(p) {
+                        hovered = hovered_link(&galley, &links, p - rect.min);
+                    }
                 }
+                if hovered.is_some() {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                    let (underlined, _) = layout_para(
+                        ui.ctx(),
+                        segs,
+                        body_w,
+                        body_text,
+                        strong_color,
+                        lcolor,
+                        hovered.as_deref(),
+                    );
+                    galley = underlined;
+                }
+                if resp.clicked() {
+                    if let Some(url) = hovered {
+                        link_clicked = Some(url);
+                    }
+                }
+                ui.painter().galley(rect.min, galley, body_text);
+                ui.add_space(PARA_MARGIN_BOTTOM);
             }
         });
+        if let Some(url) = link_clicked {
+            ui.ctx().open_url(egui::OpenUrl::new_tab(url));
+        }
+
+        // Fixed-size dialog: re-assert the content-fit size against stale
+        // sizes restored by the compositor (KWin remember-window-position).
+        let actual = ui.ctx().input(|i| i.viewport_rect().size());
+        if self.last_h == 0.0 {
+            self.last_h = self.desired_h;
+        } else if crate::ui::fixed_size_refit_needed(
+            self.desired_w,
+            self.desired_h,
+            self.last_h,
+            actual.x,
+            actual.y,
+        ) {
+            ui.ctx().send_viewport_cmd(egui::ViewportCommand::InnerSize(
+                egui::vec2(self.desired_w, self.desired_h),
+            ));
+            self.last_h = self.desired_h;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_segs_handles_multibyte_text() {
+        let segs = parse_segs(
+            "Утилита системного трея для <b>basalt</b> движка. <br>Исходный код: <a href=\"https://x.ru\">репо</a>.",
+        );
+        let plain: String = segs.iter().map(|s| s.text.as_str()).collect();
+        assert!(plain.contains("Утилита"));
+        assert!(plain.contains("репо"));
+        assert!(segs.iter().any(|s| s.strong && s.text == "basalt"));
+        assert!(segs
+            .iter()
+            .any(|s| s.link.as_deref() == Some("https://x.ru")));
+        assert!(segs.iter().any(|s| s.text == "\n"));
+    }
+
+    #[test]
+    fn original_link_colors_match_palette() {
+        assert_eq!(link_color(true), Color32::from_rgb(0xCB, 0xD5, 0xE1));
+        assert_eq!(link_color(false), Color32::from_rgb(0x1E, 0x29, 0x3B));
+    }
+
+    #[test]
+    fn link_ranges_and_hover_detection() {
+        let segs = parse_segs("Licensed <a href=\"https://a\">A</a> and <a href=\"https://b\">B</a>.");
+        let ctx = egui::Context::default();
+        let (galley, links) =
+            layout_para(&ctx, &segs, f32::INFINITY, Color32::WHITE, Color32::WHITE, Color32::WHITE, None);
+        assert_eq!(&segs[1].text, "A");
+        assert_eq!(links.len(), 2);
+        assert_eq!(links[0].2, "https://a");
+        assert_eq!(links[1].2, "https://b");
+        // char range of the first link starts after "Licensed " and spans "A".
+        assert_eq!(links[0].0, "Licensed ".len());
+        assert_eq!(links[0].1, "Licensed ".len() + 1);
+        // A cursor over the link character resolves to that link.
+        let pos = galley.pos_from_cursor(egui::text::CCursor::new(links[0].0)).center();
+        assert_eq!(
+            hovered_link(&galley, &links, pos.to_vec2()).as_deref(),
+            Some("https://a")
+        );
     }
 }

@@ -7,13 +7,13 @@
 //! offer).
 
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+
 
 use egui::Ui;
 use serde_json::{Map, Value};
 
 use crate::config::Config;
-use crate::engine_update::{self, InstallMode, InstallProgress, InstallSpec};
+use crate::engine_update;
 use crate::i18n;
 use crate::paths;
 use crate::sudo::Sudo;
@@ -117,8 +117,9 @@ pub fn setup_needed(cfg: &Config, sudo: &crate::sudo::Sudo) -> bool {
     false
 }
 
-/// The wizard's choice.
-#[derive(Debug, Clone)]
+/// The wizard's choice (serde so a tray-daemon dialog child can hand it to the
+/// controller over IPC).
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct WizardChoice {
     pub install_dir: String,
     pub config_path: String,
@@ -165,6 +166,7 @@ pub fn apply_wizard_choice(shared: &Shared, choice: &WizardChoice) -> Result<Vec
     };
     let lazy = shared.with_config(|c| c.autostart_on_launch);
     let launch_command = engine_update::engine_launch_command(&target, Some(&config_path), lazy);
+    let was_active = engine_is_active(shared);
 
     {
         let mut cfg = shared.cfg.lock().unwrap();
@@ -173,7 +175,11 @@ pub fn apply_wizard_choice(shared: &Shared, choice: &WizardChoice) -> Result<Vec
         cfg.launch_command = launch_command;
         cfg.basalt_config = config_path.to_string_lossy().into_owned();
         cfg.models_dir = choice.models_dir.clone();
-        cfg.engine_tuning = choice.engine_tuning.clone();
+        // Original `_apply_setup_settings`: only overwrite the stored tuning
+        // when the wizard produced a non-empty dict.
+        if !choice.engine_tuning.is_empty() {
+            cfg.engine_tuning = choice.engine_tuning.clone();
+        }
         cfg.setup_done = true;
     }
     shared.save_config();
@@ -186,7 +192,6 @@ pub fn apply_wizard_choice(shared: &Shared, choice: &WizardChoice) -> Result<Vec
         ));
     }
 
-    let was_active = engine_is_active(shared);
     let mut cfg_changed = false;
     // Seed or merge the engine config — failures warn and continue (parity
     // with the original's notify-and-continue).
@@ -321,6 +326,47 @@ fn check_leftover_service(service: &str) -> Option<LeftoverService> {
         is_enabled,
     })
 }
+
+/// Controller-side leftover-service offer after wizard apply
+/// (`_offer_disable_system_service`): question → ensure sudo password →
+/// stop+disable → notify. Unix-only (no-op elsewhere).
+#[cfg(unix)]
+pub(crate) fn offer_disable_leftover_service(shared: &Shared) {
+    let svc = service_name(shared);
+    let Some(info) = check_leftover_service(&svc) else {
+        return;
+    };
+    let text = i18n::tr_f(
+        "The systemd service «{service}» is still installed on this system. Stop and disable it so the app can run the engine with its own launch command?",
+        &[("service", &info.service)],
+    );
+    if !super::install::ask_question(shared, &i18n::tr("Engine Service"), &text, true) {
+        return;
+    }
+    if !super::install::ensure_sudo_password(shared, false) {
+        crate::notify::notify(
+            &svc,
+            &i18n::tr("The systemd service was left enabled: the administrator password was not provided."),
+        );
+        return;
+    }
+    match disable_leftover_service(&info, &shared.sudo) {
+        Ok(()) => crate::notify::notify(
+            &svc,
+            &i18n::tr_f(
+                "The systemd service «{service}» was stopped and disabled.",
+                &[("service", &info.service)],
+            ),
+        ),
+        Err(err) => crate::notify::notify(
+            &svc,
+            &i18n::tr_f("The systemd service could not be disabled: {err}", &[("err", &err)]),
+        ),
+    }
+}
+
+#[cfg(not(unix))]
+pub(crate) fn offer_disable_leftover_service(_shared: &Shared) {}
 
 /// Stop + disable the leftover service (needs sudo). Collects errors.
 #[cfg(unix)]
@@ -625,7 +671,9 @@ pub fn execute_auto_register(sudo: &Sudo, scan: &AutoRegisterScan) -> Result<(us
         let meta = gguf::read_basalt_pack_meta(&path);
         let summary = gguf::gguf_summary(&meta);
         let arch = summary.arch.clone();
-        if arch.is_empty() {
+        // Original `_auto_register_models`: skip bare entries without a
+        // recognised arch or without hardware data.
+        if arch.is_empty() || !hw_known {
             continue;
         }
         let pack_size = std::fs::metadata(&path).map(|m| m.len() as i64).unwrap_or(0);
@@ -688,23 +736,8 @@ pub struct SetupWizardApp {
     prompt_cache: i64,
     vram_reserve: i64,
     ram_reserve: i64,
-    // install state
-    installing: bool,
-    install_state: Option<Arc<Mutex<InstallProgress>>>,
-    /// Post-setup offer to register unregistered models (skip-download path).
-    auto_register: Option<AutoRegisterScan>,
-    /// Pending confirmation to stop+disable a leftover systemd service
-    /// (command mode; mirrors `_offer_disable_system_service`). Unix-only.
-    #[cfg(unix)]
-    leftover: Option<LeftoverService>,
-    /// The wizard choice held while the leftover-service confirmation is open.
-    #[cfg(unix)]
-    pending_choice: Option<WizardChoice>,
-    /// Notes from `apply_wizard_choice`, shown with the next status message.
-    side_notes: Vec<String>,
     status: String,
     status_ok: bool,
-    done: bool,
     /// Pending file/folder picker result channel + what it fills.
     picker: Option<(WizPicker, std::sync::mpsc::Receiver<String>)>,
     /// Last content-fit window size we requested (auto-size throttle).
@@ -758,17 +791,8 @@ impl SetupWizardApp {
             prompt_cache,
             vram_reserve,
             ram_reserve,
-            installing: false,
-            install_state: None,
-            auto_register: None,
-            #[cfg(unix)]
-            leftover: None,
-            #[cfg(unix)]
-            pending_choice: None,
-            side_notes: Vec::new(),
             status: String::new(),
             status_ok: true,
-            done: false,
             picker: None,
             desired_w: WIZARD_WIDTH,
             desired_h: 0.0,
@@ -895,219 +919,14 @@ impl SetupWizardApp {
             engine_tuning: self.current_tuning(),
             apply_tuning_existing: self.apply_tuning,
         };
-        match apply_wizard_choice(&self.shared, &choice) {
-            Err(e) => {
-                self.status = i18n::tr_f("Setup failed: {err}", &[("err", &e)]);
-                self.status_ok = false;
-                return;
-            }
-            Ok(notes) => {
-                self.side_notes = notes;
-                // Command mode: a leftover systemd service of the same name
-                // holds the port and misleads — offer to stop+disable it
-                // (mirrors `_offer_disable_system_service`). Unix-only.
-                #[cfg(unix)]
-                if choice.launch_mode == crate::config::LAUNCH_MODE_COMMAND {
-                    let svc = service_name(&self.shared);
-                    if let Some(info) = check_leftover_service(&svc) {
-                        self.pending_choice = Some(choice);
-                        self.leftover = Some(info);
-                        return; // the confirmation UI continues the flow
-                    }
-                }
-                self.proceed_after_apply(choice);
-            }
-        }
-    }
-
-    /// Continue after `apply_wizard_choice`: skip-download status + the model
-    /// registration offer, or start the engine install.
-    fn proceed_after_apply(&mut self, choice: WizardChoice) {
-        if choice.skip_download {
-            let base = i18n::tr("Setup settings saved. Download a model to start the engine.");
-            self.status = if self.side_notes.is_empty() {
-                base
-            } else {
-                format!("{} {base}", self.side_notes.join(" "))
-            };
-            self.status_ok = true;
-            // Offer to register models found but not yet in the engine config.
-            let scan_cfg = self.shared.config();
-            match scan_unregistered_models(&scan_cfg, &self.shared.sudo) {
-                Some(scan) if !scan.is_empty() => {
-                    self.auto_register = Some(scan);
-                }
-                _ => self.finalize_skip_setup(),
-            }
-            return;
-        }
-        // Install the engine: fetch the latest release, then install.
-        self.start_install(&choice);
-    }
-
-    /// Answer the leftover-service confirmation: optionally stop+disable the
-    /// service, then continue the setup flow. Unix-only.
-    #[cfg(unix)]
-    fn confirm_leftover(&mut self, stop_and_disable: bool) {
-        let info = self.leftover.take();
-        let choice = self.pending_choice.take();
-        let (Some(info), Some(choice)) = (info, choice) else {
-            return;
-        };
-        if stop_and_disable {
-            if self.shared.sudo.password().is_empty() {
-                crate::util::warn(
-                    "The systemd service was left enabled: the administrator password was not provided.",
-                );
-            } else {
-                match disable_leftover_service(&info, &self.shared.sudo) {
-                    Ok(()) => self.side_notes.push(i18n::tr_f(
-                        "The systemd service «{service}» was stopped and disabled.",
-                        &[("service", &info.service)],
-                    )),
-                    Err(e) => self.side_notes.push(i18n::tr_f(
-                        "The systemd service could not be disabled: {err}",
-                        &[("err", &e)],
-                    )),
-                }
-            }
-        }
-        self.proceed_after_apply(choice);
-    }
-
-    /// Whether the leftover-service confirmation is pending (Unix-only
-    /// concept; always false elsewhere).
-    fn leftover_pending(&self) -> bool {
-        #[cfg(unix)]
-        {
-            self.leftover.is_some()
-        }
-        #[cfg(not(unix))]
-        {
-            false
-        }
-    }
-
-    /// Finish the skip-download setup: mark done and open the Models Manager
-    /// (mirrors the original's post-setup `open_models_manager`).
-    fn finalize_skip_setup(&mut self) {
-        self.done = true;
-        self.shared.open_dialog(crate::ui::DialogKind::Models);
-    }
-
-    /// Confirm the auto-register offer: add/tune models, then finalize.
-    fn confirm_auto_register(&mut self, add: bool) {
-        if add {
-            if let Some(scan) = self.auto_register.take() {
-                match execute_auto_register(&self.shared.sudo, &scan) {
-                    Ok((added, tuned)) => {
-                        if added == 0 && tuned == 0 {
-                            self.status = i18n::tr("Setup settings saved.");
-                        } else {
-                            let mut msg = i18n::tr_f("Added {count} models to the engine config.", &[("count", &added.to_string())]);
-                            if tuned > 0 {
-                                msg.push(' ');
-                                msg.push_str(&i18n::tr_f("Configured {count} entries for this hardware.", &[("count", &tuned.to_string())]));
-                            }
-                            self.status = msg;
-                            self.status_ok = true;
-                        }
-                    }
-                    Err(e) => {
-                        self.status = i18n::tr_f("Models could not be added to the engine config: {err}", &[("err", &e)]);
-                        self.status_ok = false;
-                    }
-                }
-            }
-        }
-        self.finalize_skip_setup();
-    }
-
-    fn start_install(&mut self, choice: &WizardChoice) {
-        if self.installing {
-            return;
-        }
-        self.installing = true;
-        self.status = i18n::tr("Fetching the latest engine release…");
-        let state = Arc::new(Mutex::new(InstallProgress::default()));
-        self.install_state = Some(state.clone());
-        let rt = self.shared.rt.clone();
-        let service = self.shared.with_config(|c| {
-            if c.service.trim().is_empty() {
-                paths::DEFAULT_SERVICE.to_string()
-            } else {
-                c.service.trim().to_string()
-            }
-        });
-        let target = crate::util::expanduser(&choice.install_dir);
-        let config_path = crate::util::expanduser(&choice.config_path);
-        let tuning = choice.engine_tuning.clone();
-        let port = choice.port;
-        // Install mode follows the chosen launch mode (mirrors the original's
-        // `_engine_setup_plan`: command → fresh_command, else fresh_unit).
-        // On Windows systemd units do not exist, so installs are always
-        // command-mode.
-        let install_mode = {
-            #[cfg(windows)]
-            {
-                InstallMode::FreshCommand
-            }
-            #[cfg(unix)]
-            {
-                if choice.launch_mode == crate::config::LAUNCH_MODE_COMMAND {
-                    InstallMode::FreshCommand
-                } else {
-                    InstallMode::FreshUnit
-                }
-            }
-        };
-        let models_dir = if choice.models_dir.trim().is_empty() {
-            None
+        // Original `_on_accept`: the dialog only returns the choice and closes;
+        // the controller applies settings and runs the skip/install flow.
+        if crate::ipc::is_child() {
+            crate::ipc::send(&crate::ipc::Msg::WizardChoice(Box::new(choice)));
         } else {
-            Some(crate::util::expanduser(&choice.models_dir))
-        };
-        let shared = self.shared.clone();
-        let activity = self.shared.activity.clone();
-        rt.spawn(async move {
-            // Keep the tray icon animated while fetch + install run.
-            let _guard = crate::ui::ActivityGuard::new(activity);
-            // Fetch latest release.
-            let (version, url) = match engine_update::fetch_remote_engine_info(paths::ENGINE_REPO_URL).await {
-                Ok(v) => v,
-                Err(e) => {
-                    if let Ok(mut s) = state.lock() {
-                        s.done = true;
-                        s.ok = false;
-                        s.error = e;
-                    }
-                    return;
-                }
-            };
-            let Some(url) = url else {
-                if let Ok(mut s) = state.lock() {
-                    s.done = true;
-                    s.ok = false;
-                    s.error = "no engine build for this architecture".to_string();
-                }
-                return;
-            };
-            let spec = InstallSpec {
-                download_url: url,
-                version: version.clone(),
-                service: service.clone(),
-                mode: install_mode,
-                target_dir: target.clone(),
-                exec_path: None,
-                port,
-                unit_path: None,
-                restart_backend: false,
-                config_path: Some(config_path.clone()),
-                models_dir,
-                tuning: Some(tuning),
-                lazy: false,
-            };
-            let _ = engine_update::install_engine(spec, &shared.sudo, state).await;
-        });
+            self.shared.push_wizard_request(choice);
+        }
+        self.should_close = true;
     }
 }
 
@@ -1157,31 +976,6 @@ impl SetupWizardApp {
             return;
         }
         self.drain_picker();
-
-        if self.installing {
-            ui.ctx().request_repaint();
-            let install_done = self
-                .install_state
-                .as_ref()
-                .and_then(|state| state.lock().ok().map(|s| s.clone()))
-                .filter(|s| s.done);
-            if let Some(s) = install_done {
-                self.installing = false;
-                if s.ok {
-                    let base = i18n::tr("Engine installed.");
-                    self.status = if self.side_notes.is_empty() {
-                        base
-                    } else {
-                        format!("{} {base}", self.side_notes.join(" "))
-                    };
-                    self.status_ok = true;
-                    self.done = true;
-                } else {
-                    self.status = i18n::tr_f("Engine install failed: {err}", &[("err", &s.error)]);
-                    self.status_ok = false;
-                }
-            }
-        }
 
         // Sync parity (`_sync`): auto-check/disable the skip checkbox from the
         // engine-found state; keep user toggles otherwise.
@@ -1250,25 +1044,13 @@ impl SetupWizardApp {
 
         let mut close = false;
         let mut accept_clicked = false;
-        #[cfg(unix)]
-        let mut leftover_action: Option<bool> = None;
-        #[cfg(not(unix))]
-        let leftover_action: Option<bool> = None;
-        let mut auto_action: Option<bool> = None;
         let mut picker_req: Option<(WizPicker, bool, String, String)> = None;
 
         let detected = self.detected.clone();
-        let installed = self.installing;
-        let done = self.done;
-        let leftover_pending = self.leftover_pending();
         let skip_enabled = found;
         let skip_label = i18n::tr("Basalt already installed — don't download");
-        let cancel_label = if done {
-            i18n::tr("Close")
-        } else {
-            i18n::tr("Cancel")
-        };
-        let ok_enabled = !installed && !done && !leftover_pending;
+        let cancel_label = i18n::tr("Cancel");
+        let ok_enabled = true;
 
         // Bottom bar: skip checkbox left, OK/Cancel right (original `buttons`
         // row). `right_to_left` lays widgets out from the right edge, so add
@@ -1661,20 +1443,6 @@ impl SetupWizardApp {
                         }
                     }
 
-                    // Install progress.
-                    if installed {
-                        if let Some(state) = &self.install_state {
-                            if let Ok(s) = state.lock() {
-                                ui.add_space(4.0);
-                                ui.add(
-                                    egui::ProgressBar::new(s.pct as f32 / 100.0)
-                                        .text(format!("{}%", s.pct)),
-                                );
-                                ui.label(&s.phase);
-                            }
-                        }
-                    }
-
                     if !self.status.is_empty() {
                         let color = if self.status_ok {
                             egui::Color32::GREEN
@@ -1685,67 +1453,6 @@ impl SetupWizardApp {
                         ui.colored_label(color, &self.status);
                     }
 
-                    // Leftover systemd service confirmation (command mode;
-                    // mirrors the original's `_offer_disable_system_service`).
-                    #[cfg(unix)]
-                    if let Some(info) = self.leftover.clone() {
-                        ui.add_space(8.0);
-                        ui.label(egui::RichText::new(i18n::tr("Engine Service")).strong());
-                        let question = i18n::tr_f(
-                            "The systemd service «{service}» is still installed on this system. Stop and disable it so the app can run the engine with its own launch command?",
-                            &[("service", &info.service)],
-                        );
-                        ui.label(question);
-                        ui.horizontal(|ui| {
-                            if ui.button(i18n::tr("Stop and disable")).clicked() {
-                                leftover_action = Some(true);
-                            }
-                            if ui.button(i18n::tr("Leave enabled")).clicked() {
-                                leftover_action = Some(false);
-                            }
-                        });
-                    }
-
-                    // Post-setup offer to register unregistered models.
-                    if let Some(scan) = self.auto_register.clone().filter(|_| !done) {
-                        ui.add_space(8.0);
-                        ui.label(egui::RichText::new(i18n::tr("Missing Models")).strong());
-                        let missing = scan.missing.len();
-                        let bare = scan.bare_count;
-                        let dir_s = scan.models_dir.to_string_lossy().into_owned();
-                        let text = if missing > 0 && bare > 0 {
-                            i18n::tr_f(
-                                "Found {count} model files in {dir} that are not in the engine config, and {bare} entries without hardware-tuned parameters. Add and configure them?",
-                                &[
-                                    ("count", &missing.to_string()),
-                                    ("dir", &dir_s),
-                                    ("bare", &bare.to_string()),
-                                ],
-                            )
-                        } else if missing > 0 {
-                            i18n::tr_f(
-                                "Found {count} model files in {dir} that are not in the engine config. Add them to the config?",
-                                &[
-                                    ("count", &missing.to_string()),
-                                    ("dir", &dir_s),
-                                ],
-                            )
-                        } else {
-                            i18n::tr_f(
-                                "{bare} model entries in the engine config have no parameters tuned for this machine. Configure them for this hardware?",
-                                &[("bare", &bare.to_string())],
-                            )
-                        };
-                        ui.label(text);
-                        ui.horizontal(|ui| {
-                            if ui.button(i18n::tr("Add models")).clicked() {
-                                auto_action = Some(true);
-                            }
-                            if ui.button(i18n::tr("Skip")).clicked() {
-                                auto_action = Some(false);
-                            }
-                        });
-                    }
                 });
                 content_h = content_ir.response.rect.height();
             });
@@ -1775,16 +1482,6 @@ impl SetupWizardApp {
                 initial,
                 tx,
             });
-        }
-
-        #[cfg(unix)]
-        if let Some(stop) = leftover_action {
-            self.confirm_leftover(stop);
-        }
-        #[cfg(not(unix))]
-        let _ = leftover_action;
-        if let Some(add) = auto_action {
-            self.confirm_auto_register(add);
         }
 
         // Content-fit height refit (original `_refit` after `_sync`): height =

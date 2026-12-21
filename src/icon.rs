@@ -1,36 +1,108 @@
-//! Tray/window icon generation. The original builds an SVG hexagon-ring logo
-//! and simple status dots; here we rasterise equivalent icons straight into
-//! RGBA buffers for `tray_icon::Icon`.
+//! Tray/window icon generation, a faithful rasterisation of the Python
+//! original's `build_svg_icon` SVG logo: seven pointy hexagons (the 64×64
+//! viewBox coordinates copied verbatim from its `HEX_POLYGONS`), the exact
+//! color/dark/light palettes, the ember gradient center, and the spinning
+//! overlay (rotating ring palette + faint ring + bright 110° arc). Status
+//! dots and the blue question-mark icon mirror `make_dot_icon` /
+//! `make_question_icon`.
 
-/// A hexagon vertex ring (flat-top) around (cx, cy) with circumradius r.
-fn hexagon_vertices(cx: f64, cy: f64, r: f64) -> Vec<(f64, f64)> {
-    let mut pts = Vec::with_capacity(6);
-    for i in 0..6 {
-        // Flat-top hexagon: vertices at 0°, 60°, … (pointy left/right).
-        let angle = std::f64::consts::PI / 180.0 * (60.0 * i as f64);
-        pts.push((cx + r * angle.cos(), cy + r * angle.sin()));
-    }
-    pts
+/// The six outer + center hexagon polygons in 64×64 SVG coordinates.
+const LOGO_POLYGONS: [[(f64, f64); 6]; 7] = [
+    // h1 (top)
+    [(42.27, 3.70), (51.52, 9.04), (51.52, 19.72), (42.27, 25.06), (33.02, 19.72), (33.02, 9.04)],
+    // h2 (upper right)
+    [(52.55, 21.50), (61.80, 26.84), (61.80, 37.52), (52.55, 42.86), (43.30, 37.52), (43.30, 26.84)],
+    // h3 (lower right)
+    [(42.27, 39.30), (51.52, 44.64), (51.52, 55.32), (42.27, 60.66), (33.02, 55.32), (33.02, 44.64)],
+    // h4 (lower left)
+    [(21.73, 39.30), (30.98, 44.64), (30.98, 55.32), (21.73, 60.66), (12.48, 55.32), (12.48, 44.64)],
+    // h5 (upper left)
+    [(11.45, 21.50), (20.70, 26.84), (20.70, 37.52), (11.45, 42.86), (2.20, 37.52), (2.20, 26.84)],
+    // h6 (top left)
+    [(21.73, 3.70), (30.98, 9.04), (30.98, 19.72), (21.73, 25.06), (12.48, 19.72), (12.48, 9.04)],
+    // center
+    [(32.00, 21.50), (41.25, 26.84), (41.25, 37.52), (32.00, 42.86), (22.75, 37.52), (22.75, 26.84)],
+];
+
+/// Center fill: solid colour or the ember linear gradient (color theme idle).
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum CenterColor {
+    Solid(String),
+    Ember,
 }
 
-/// Convex-polygon inside test (all cross products share a sign).
-fn point_in_convex(x: f64, y: f64, poly: &[(f64, f64)]) -> bool {
-    let n = poly.len();
-    let mut sign = 0.0f64;
-    for i in 0..n {
-        let (x1, y1) = poly[i];
-        let (x2, y2) = poly[(i + 1) % n];
-        let cross = (x2 - x1) * (y - y1) - (y2 - y1) * (x - x1);
-        if cross != 0.0 {
-            let s = cross.signum();
-            if sign == 0.0 {
-                sign = s;
-            } else if s != sign {
-                return false;
-            }
-        }
+/// `_ring_colors`: (ring[6], idle_h2, center).
+pub(crate) fn ring_colors(theme: &str, active: bool) -> ([&'static str; 6], &'static str, CenterColor) {
+    match (theme.trim().to_lowercase().as_str(), active) {
+        ("dark", true) => (
+            ["#F8FAFC", "#CBD5E1", "#94A3B8", "#64748B", "#475569", "#94A3B8"],
+            "#94A3B8",
+            CenterColor::Solid("#22C55E".into()),
+        ),
+        ("dark", false) => (
+            ["#F8FAFC", "#CBD5E1", "#94A3B8", "#64748B", "#475569", "#94A3B8"],
+            "#94A3B8",
+            CenterColor::Solid("#F59E0B".into()),
+        ),
+        ("light", true) => (
+            ["#0F172A", "#334155", "#475569", "#64748B", "#94A3B8", "#334155"],
+            "#1E293B",
+            CenterColor::Solid("#22C55E".into()),
+        ),
+        ("light", false) => (
+            ["#0F172A", "#334155", "#475569", "#64748B", "#94A3B8", "#334155"],
+            "#1E293B",
+            CenterColor::Solid("#EA580C".into()),
+        ),
+        (_, true) => (
+            ["#FFC566", "#F59E0B", "#F2662B", "#C9461C", "#475569", "#2C353E"],
+            "#222A31",
+            CenterColor::Solid("#22C55E".into()),
+        ),
+        _ => (
+            ["#FFC566", "#F59E0B", "#F2662B", "#C9461C", "#475569", "#2C353E"],
+            "#222A31",
+            CenterColor::Ember,
+        ),
     }
-    true
+}
+
+/// Polygon fill colours h1..h6 + center (static/spinning palette rules from
+/// `build_svg_icon`). Exposed for unit tests.
+pub(crate) fn logo_palette(theme: &str, active: bool, spinning: bool, spin_step: u32) -> ([String; 6], CenterColor) {
+    let (ring, idle_h2, center) = ring_colors(theme, active);
+    let mode_color = matches!(
+        theme.trim().to_lowercase().as_str(),
+        "" | "color"
+    );
+    if spinning {
+        let shift = (spin_step % 6) as usize;
+        let mut rotated: [String; 6] = std::array::from_fn(|i| ring[(i + shift) % 6].to_string());
+        // rotated is ring[shift:] + ring[:shift] (already offset by shift).
+        if shift == 0 {
+            rotated = std::array::from_fn(|i| ring[i].to_string());
+        }
+        return (rotated, center);
+    }
+    let cols: [String; 6] = std::array::from_fn(|i| {
+        let c = match i {
+            // h1
+            0 => if mode_color { ring[4] } else { ring[1] },
+            // h2 = idle_h2
+            1 => idle_h2,
+            // h3
+            2 => if mode_color { ring[4] } else { ring[1] },
+            // h4
+            3 => if mode_color { ring[5] } else { ring[2] },
+            // h5
+            4 => if mode_color { ring[3] } else { ring[0] },
+            // h6
+            _ => if mode_color { ring[4] } else { ring[1] },
+        }
+        .to_string();
+        c
+    });
+    (cols, center)
 }
 
 fn parse_hex(color: &str) -> (u8, u8, u8) {
@@ -40,96 +112,333 @@ fn parse_hex(color: &str) -> (u8, u8, u8) {
         .unwrap_or((128, 128, 128))
 }
 
-/// A filled hexagon ("dot"-like status glyph) of the given CSS hex colour.
+fn point_in_poly(x: f64, y: f64, poly: &[(f64, f64)]) -> bool {
+    let n = poly.len();
+    let mut inside = false;
+    let mut j = n - 1;
+    for i in 0..n {
+        let (xi, yi) = poly[i];
+        let (xj, yj) = poly[j];
+        if (yi > y) != (yj > y) && x < (xj - xi) * (y - yi) / (yj - yi) + xi {
+            inside = !inside;
+        }
+        j = i;
+    }
+    inside
+}
+
+/// Straight-alpha source-over of an opaque/premultiplied colour with coverage
+/// and opacity into the straight-alpha RGBA buffer at (ix, iy).
+fn blend_over(buf: &mut [u8], size: u32, ix: u32, iy: u32, rgb: (f32, f32, f32), a: f32) {
+    if a <= 0.0 {
+        return;
+    }
+    let a = a.clamp(0.0, 1.0);
+    let idx = ((iy * size + ix) * 4) as usize;
+    let da = buf[idx + 3] as f32 / 255.0;
+    let out_a = a + da * (1.0 - a);
+    if out_a <= 1e-6 {
+        return;
+    }
+    let inv = 1.0 / out_a;
+    for (c, f) in [(0, rgb.0), (1, rgb.1), (2, rgb.2)] {
+        let dc = buf[idx + c] as f32 / 255.0;
+        let out = f * a + dc * da * (1.0 - a);
+        buf[idx + c] = (out * inv).clamp(0.0, 1.0).mul_add(255.0, 0.5) as u8;
+    }
+    buf[idx + 3] = (out_a * 255.0 + 0.5) as u8;
+}
+
+/// Ember gradient colour at pixel (px, py) in SVG viewBox coordinates.
+/// Mirrors `<linearGradient x1="0" y1="0" x2="1" y2="1">` in objectBoundingBox:
+/// the gradient vector runs from the bbox top-left to bottom-right with stops
+/// #FFC566 (0), #F2662B (0.55), #C9461C (1).
+fn ember_color(px: f64, py: f64) -> (f32, f32, f32) {
+    // Bounding box of the center polygon (22.75..41.25, 21.50..42.86).
+    let (minx, maxx, miny, maxy) = (22.75, 41.25, 21.50, 42.86);
+    let w = maxx - minx;
+    let h = maxy - miny;
+    let t = (((px - minx) * w + (py - miny) * h) / (w * w + h * h)).clamp(0.0, 1.0);
+    let stops: [f64; 3] = [0.0, 0.55, 1.0];
+    let cols = [
+        hex_to_f32("#FFC566"),
+        hex_to_f32("#F2662B"),
+        hex_to_f32("#C9461C"),
+    ];
+    let (lo, hi) = if t <= stops[1] { (0usize, 1usize) } else { (1usize, 2usize) };
+    let local = ((t - stops[lo]) / (stops[hi] - stops[lo])).clamp(0.0, 1.0) as f32;
+    let lerp = |a: f32, b: f32| a + (b - a) * local;
+    (
+        lerp(cols[lo].0, cols[hi].0),
+        lerp(cols[lo].1, cols[hi].1),
+        lerp(cols[lo].2, cols[hi].2),
+    )
+}
+
+fn hex_to_f32(hex: &str) -> (f32, f32, f32) {
+    let (r, g, b) = parse_hex(hex);
+    (r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0)
+}
+
+/// Rasterise the logo. `viewbox` coordinates are scaled by `size / 64`.
+pub(crate) fn render_logo(size: u32, active: bool, theme: &str, spinning: bool, spin_step: u32) -> Vec<u8> {
+    let mut buf = vec![0u8; (size * size * 4) as usize];
+    let scale = size as f64 / 64.0;
+    let (palette, center) = logo_palette(theme, active, spinning, spin_step);
+    let mode = theme.trim().to_lowercase();
+    for (poly_idx, poly) in LOGO_POLYGONS.iter().enumerate() {
+        let solid = if poly_idx == 6 {
+            match &center {
+                CenterColor::Solid(c) => hex_to_f32(c),
+                CenterColor::Ember => (0.0, 0.0, 0.0),
+            }
+        } else {
+            hex_to_f32(&palette[poly_idx])
+        };
+        let (minx, maxx, miny, maxy) = bounds(poly);
+        let x0 = (minx * scale).floor().max(0.0) as u32;
+        let x1 = ((maxx * scale).ceil().max(0.0) as u32).min(size);
+        let y0 = (miny * scale).floor().max(0.0) as u32;
+        let y1 = ((maxy * scale).ceil().max(0.0) as u32).min(size);
+        for iy in y0..y1 {
+            for ix in x0..x1 {
+                // 4×4 supersampling inside the pixel's viewBox footprint for
+                // smooth polygon edges (the SVG renderer antialiases them).
+                let mut hit = 0u32;
+                for sy in 0..4 {
+                    for sx in 0..4 {
+                        let vx = (ix as f64 + (sx as f64 + 0.5) / 4.0) / scale;
+                        let vy = (iy as f64 + (sy as f64 + 0.5) / 4.0) / scale;
+                        if point_in_poly(vx, vy, poly) {
+                            hit += 1;
+                        }
+                    }
+                }
+                let cov = hit as f32 / 16.0;
+                if cov > 0.0 {
+                    let rgb = if poly_idx == 6 && matches!(center, CenterColor::Ember) {
+                        ember_color((ix as f64 + 0.5) / scale, (iy as f64 + 0.5) / scale)
+                    } else {
+                        solid
+                    };
+                    blend_over(&mut buf, size, ix, iy, rgb, cov);
+                }
+            }
+        }
+    }
+
+    if spinning {
+        let ring_stroke = if active {
+            "#22C55E"
+        } else if mode == "dark" {
+            "#F8FAFC"
+        } else if mode == "light" {
+            "#0F172A"
+        } else {
+            "#F59E0B"
+        };
+        let stroke = hex_to_f32(ring_stroke);
+        let scale = size as f64 / 64.0;
+        // Overlay circle: cx=cy=32, r=14.5, stroke-width 2, opacity 0.28.
+        paint_circle_stroke(&mut buf, size, scale, 32.0, 32.0, 14.5, 2.0, 0.28, stroke);
+        // Arc: from step*60 - 55 sweeping 110°, r=14.5, stroke 2.6, round caps, opacity 0.95.
+        let a1 = ((spin_step % 6) as f64) * 60.0 - 55.0;
+        paint_arc_stroke(
+            &mut buf, size, scale, 32.0, 32.0, 14.5, a1, 110.0, 2.6, 0.95, stroke,
+        );
+    }
+    buf
+}
+
+fn bounds(poly: &[(f64, f64)]) -> (f64, f64, f64, f64) {
+    let mut b = (f64::MAX, f64::MIN, f64::MAX, f64::MIN);
+    for &(x, y) in poly {
+        b.0 = b.0.min(x);
+        b.1 = b.1.max(x);
+        b.2 = b.2.min(y);
+        b.3 = b.3.max(y);
+    }
+    b
+}
+
+fn paint_circle_stroke(
+    buf: &mut [u8], size: u32, scale: f64, cx: f64, cy: f64, r: f64, width: f64, opacity: f32, rgb: (f32, f32, f32),
+) {
+    let half = width / 2.0;
+    let cx_s = cx * scale;
+    let cy_s = cy * scale;
+    let r_s = r * scale;
+    let half_s = half * scale;
+    let pad = (r_s + half_s + 1.0).ceil() as u32;
+    let x0 = (cx_s as u32).saturating_sub(pad);
+    let x1 = ((cx_s as u32) + pad).min(size);
+    let y0 = (cy_s as u32).saturating_sub(pad);
+    let y1 = ((cy_s as u32) + pad).min(size);
+    for iy in y0..y1 {
+        for ix in x0..x1 {
+            let px = ix as f64 + 0.5 - cx_s;
+            let py = iy as f64 + 0.5 - cy_s;
+            let d = (px * px + py * py).sqrt();
+            let edge = (half_s + 0.5 - (d - r_s).abs()).clamp(0.0, 1.0) as f32;
+            blend_over(buf, size, ix, iy, rgb, edge * opacity);
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn paint_arc_stroke(
+    buf: &mut [u8], size: u32, scale: f64, cx: f64, cy: f64, r: f64, start_deg: f64, sweep_deg: f64,
+    width: f64, opacity: f32, rgb: (f32, f32, f32),
+) {
+    let half = width / 2.0;
+    let cx_s = cx * scale;
+    let cy_s = cy * scale;
+    let r_s = r * scale;
+    let half_s = half * scale;
+    let a1 = start_deg.to_radians();
+    let sweep = sweep_deg.to_radians();
+    let p1 = (cx_s + r_s * a1.cos(), cy_s + r_s * a1.sin());
+    let p2 = (cx_s + r_s * (a1 + sweep).cos(), cy_s + r_s * (a1 + sweep).sin());
+    let pad = (r_s + half_s + 2.0).ceil() as u32;
+    let x0 = (cx_s as u32).saturating_sub(pad);
+    let x1 = ((cx_s as u32) + pad).min(size);
+    let y0 = (cy_s as u32).saturating_sub(pad);
+    let y1 = ((cy_s as u32) + pad).min(size);
+    for iy in y0..y1 {
+        for ix in x0..x1 {
+            let px = ix as f64 + 0.5;
+            let py = iy as f64 + 0.5;
+            let vx = px - cx_s;
+            let vy = py - cy_s;
+            let mut ang = vy.atan2(vx) - a1;
+            // Normalize into [0, 2π).
+            while ang < 0.0 {
+                ang += std::f64::consts::TAU;
+            }
+            while ang >= std::f64::consts::TAU {
+                ang -= std::f64::consts::TAU;
+            }
+            let d: f64 = if ang <= sweep {
+                let dist = (vx * vx + vy * vy).sqrt();
+                (dist - r_s).abs()
+            } else {
+                let d1 = ((px - p1.0).powi(2) + (py - p1.1).powi(2)).sqrt();
+                let d2 = ((px - p2.0).powi(2) + (py - p2.1).powi(2)).sqrt();
+                d1.min(d2)
+            };
+            let edge = (half_s + 0.5 - d).clamp(0.0, 1.0) as f32;
+            blend_over(buf, size, ix, iy, rgb, edge * opacity);
+        }
+    }
+}
+
+/// `make_tray_badge_icon`: app/tray round badge. `spinning` rotates the ring
+/// palette (6 steps) and overlays the faint circle + bright arc.
+pub fn make_tray_badge_icon(active: bool, theme: &str, spinning: bool, spin_step: u32, size: u32) -> Vec<u8> {
+    render_logo(size, active, theme, spinning, spin_step)
+}
+
+/// Static app logo (48-px About icon, dialogs, tray idle state).
+pub fn make_logo_icon(size: u32, active: bool, theme: &str) -> Vec<u8> {
+    render_logo(size, active, theme, false, 0)
+}
+
+/// Spinning logo for the busy tray animation (120 ms ticks, step % 6).
+pub fn make_logo_icon_busy(size: u32, active: bool, spin_step: u32, theme: &str) -> Vec<u8> {
+    render_logo(size, active, theme, true, spin_step)
+}
+
+/// `make_dot_icon`: the menu status dot (circle radius 0.34×size).
+pub fn make_dot_icon(size: u32, color: &str) -> Vec<u8> {
+    let mut g = Glyph::with_color(size, parse_hex(color));
+    let c = size as f64 / 2.0;
+    g.fill_circle(c, c, size as f64 * 0.34);
+    g.rgba
+}
+
+/// `make_question_icon`: blue rounded square (#3B82F6) with a bold white `?`.
+/// Used for question dialogs (update prompt) so Wayland never shows a default
+/// application icon.
+pub fn make_question_icon(size: u32) -> Vec<u8> {
+    let mut buf = vec![0u8; (size * size * 4) as usize];
+    let s = size as f64;
+    let margin = s * 0.06;
+    let radius = s * 0.2;
+    let (br, bg, bb) = hex_to_f32("#3B82F6");
+    let rect = (margin, margin, s - 2.0 * margin, s - 2.0 * margin);
+    for iy in 0..size {
+        for ix in 0..size {
+            let px = ix as f64 + 0.5;
+            let py = iy as f64 + 0.5;
+            // Rounded-rect SDF coverage via 3×3 subsamples.
+            let mut hit = 0u32;
+            for sy in 0..3 {
+                for sx in 0..3 {
+                    let x = px + (sx as f64 - 1.0) / 3.0 * 0.5;
+                    let y = py + (sy as f64 - 1.0) / 3.0 * 0.5;
+                    let cx = rect.0 + rect.2 / 2.0;
+                    let cy = rect.1 + rect.3 / 2.0;
+                    let qx = (x - cx).abs() - (rect.2 / 2.0 - radius);
+                    let qy = (y - cy).abs() - (rect.3 / 2.0 - radius);
+                    let d = qx.max(0.0).hypot(qy.max(0.0)) + qx.min(0.0).max(qy.min(0.0)) - radius;
+                    if d <= 0.0 {
+                        hit += 1;
+                    }
+                }
+            }
+            if hit > 0 {
+                blend_over(&mut buf, size, ix, iy, (br, bg, bb), hit as f32 / 9.0);
+            }
+        }
+    }
+    // Bold white question mark: top arc -> stem -> dot.
+    let mut g = Glyph { size, rgba: buf, color: (255, 255, 255) };
+    let cx = s / 2.0;
+    let cy = s / 2.0;
+    let sw = s * 0.095;
+    // Top loop arc (center slightly above middle, radius ~0.19s).
+    let loop_cy = cy - s * 0.07;
+    let r = s * 0.185;
+    let mut pts = Vec::new();
+    for i in 0..=28 {
+        let t = i as f64 / 28.0;
+        // from 200° (left) clockwise over the top to ~52° (lower right).
+        let deg = 200.0 + (412.0 - 200.0) * t;
+        let rad = deg.to_radians();
+        pts.push((cx + r * rad.cos(), loop_cy + r * rad.sin()));
+    }
+    // Hook down to the stem.
+    let start = *pts.last().unwrap_or(&(cx, cy));
+    let stem_top = (cx, cy + s * 0.06);
+    let ctrl = (cx + s * 0.02, cy - s * 0.01);
+    for i in 1..=12 {
+        let t = i as f64 / 12.0;
+        let mt = 1.0 - t;
+        let x = mt * mt * start.0 + 2.0 * mt * t * ctrl.0 + t * t * stem_top.0;
+        let y = mt * mt * start.1 + 2.0 * mt * t * ctrl.1 + t * t * stem_top.1;
+        pts.push((x, y));
+    }
+    g.polyline(&pts, sw);
+    // Short stem.
+    g.line(cx, cy + s * 0.05, cx, cy + s * 0.17, sw);
+    // Dot.
+    g.fill_circle(cx, cy + s * 0.30, s * 0.062);
+    g.rgba
+}
+
+/// Compatibility helper: filled hexagon ("dot"-like glyph) used in early ports.
 pub fn make_hex_icon(size: u32, color: &str) -> Vec<u8> {
+    let mut g = Glyph::with_color(size, parse_hex(color));
+    let mut pts = Vec::new();
     let cx = size as f64 / 2.0;
     let cy = size as f64 / 2.0;
     let r = size as f64 / 2.0 - 1.0;
-    let outer = hexagon_vertices(cx, cy, r);
-    let (cr, cg, cb) = parse_hex(color);
-    let mut rgba = vec![0u8; (size * size * 4) as usize];
-    for y in 0..size {
-        for x in 0..size {
-            if point_in_convex(x as f64 + 0.5, y as f64 + 0.5, &outer) {
-                let idx = ((y * size + x) * 4) as usize;
-                rgba[idx] = cr;
-                rgba[idx + 1] = cg;
-                rgba[idx + 2] = cb;
-                rgba[idx + 3] = 255;
-            }
-        }
+    for i in 0..6 {
+        let angle = std::f64::consts::PI / 180.0 * (60.0 * i as f64);
+        pts.push((cx + r * angle.cos(), cy + r * angle.sin()));
     }
-    rgba
-}
-
-/// A hexagon ring (outline) — the app logo. `active` tints it green; `theme`
-/// selects the palette (mirrors the original's `icon_theme`: color/dark/light).
-pub fn make_logo_icon(size: u32, active: bool, theme: &str) -> Vec<u8> {
-    let cx = size as f64 / 2.0;
-    let cy = size as f64 / 2.0;
-    let r_out = size as f64 / 2.0 - 1.0;
-    let r_in = r_out * 0.62;
-    let outer = hexagon_vertices(cx, cy, r_out);
-    let inner = hexagon_vertices(cx, cy, r_in);
-    let (cr, cg, cb) = parse_hex(&ring_color(theme, active));
-    let mut rgba = vec![0u8; (size * size * 4) as usize];
-    for y in 0..size {
-        for x in 0..size {
-            let px = x as f64 + 0.5;
-            let py = y as f64 + 0.5;
-            if point_in_convex(px, py, &outer) && !point_in_convex(px, py, &inner) {
-                let idx = ((y * size + x) * 4) as usize;
-                rgba[idx] = cr;
-                rgba[idx + 1] = cg;
-                rgba[idx + 2] = cb;
-                rgba[idx + 3] = 255;
-            }
-        }
-    }
-    rgba
-}
-
-/// Ring colours for the logo by theme (mirrors `_ring_colors`).
-pub fn ring_color(theme: &str, active: bool) -> String {
-    match theme {
-        "light" => if active { "#16A34A" } else { "#52525B" }.to_string(),
-        "dark" => if active { "#22C55E" } else { "#A1A1AA" }.to_string(),
-        _ => if active { "#22C55E" } else { "#71717A" }.to_string(),
-    }
-}
-
-/// The logo with a busy indicator: a bright dot orbiting the ring, its angle
-/// driven by `spin_step` (one revolution per 12 steps). Used for the animated
-/// tray icon while transfers / engine installs are running.
-pub fn make_logo_icon_busy(size: u32, active: bool, spin_step: u32, theme: &str) -> Vec<u8> {
-    let mut rgba = make_logo_icon(size, active, theme);
-    let cx = size as f64 / 2.0;
-    let cy = size as f64 / 2.0;
-    let r_out = size as f64 / 2.0 - 1.0;
-    let r_in = r_out * 0.62;
-    let r_orbit = (r_out + r_in) / 2.0;
-    let angle = std::f64::consts::TAU * ((spin_step % 12) as f64 / 12.0);
-    let dx = cx + r_orbit * angle.cos();
-    let dy = cy + r_orbit * angle.sin();
-    // Fit the dot inside the ring band so it stays within the icon.
-    let dot_r = (r_out - r_in) / 2.5;
-    // Bright accent so the dot reads against the ring (green or grey).
-    let (cr, cg, cb) = if active { (0xBB, 0xF7, 0xD0) } else { (0xFA, 0xFA, 0xFA) };
-    for y in 0..size {
-        for x in 0..size {
-            let px = x as f64 + 0.5;
-            let py = y as f64 + 0.5;
-            let d = ((px - dx).powi(2) + (py - dy).powi(2)).sqrt();
-            if d <= dot_r {
-                let idx = ((y * size + x) * 4) as usize;
-                rgba[idx] = cr;
-                rgba[idx + 1] = cg;
-                rgba[idx + 2] = cb;
-                rgba[idx + 3] = 255;
-            }
-        }
-    }
-    rgba
+    g.fill_poly(&pts);
+    g.rgba
 }
 
 // --- monochrome menu glyphs (parity with `make_mono_menu_icon`) -------------
@@ -146,6 +455,10 @@ impl Glyph {
     fn new(size: u32, dark_bg: bool) -> Self {
         // Original: dark glyph on a light palette, light glyph on a dark one.
         let color = if dark_bg { (0xF1, 0xF5, 0xF9) } else { (0x0F, 0x17, 0x2A) };
+        Self { size, rgba: vec![0u8; (size * size * 4) as usize], color }
+    }
+
+    fn with_color(size: u32, color: (u8, u8, u8)) -> Self {
         Self { size, rgba: vec![0u8; (size * size * 4) as usize], color }
     }
 

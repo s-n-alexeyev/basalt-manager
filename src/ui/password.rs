@@ -13,6 +13,8 @@ use crate::ui::Shared;
 pub struct PasswordApp {
     shared: Shared,
     tx: Option<Sender<bool>>,
+    /// Child-process prompt id (controller-orchestrated password prompt).
+    prompt_id: Option<u64>,
     input: String,
     error: String,
     attempts: u32,
@@ -24,10 +26,11 @@ pub struct PasswordApp {
 }
 
 impl PasswordApp {
-    pub(crate) fn new(shared: Shared, tx: Option<Sender<bool>>) -> Self {
+    pub(crate) fn new(shared: Shared, tx: Option<Sender<bool>>, prompt_id: Option<u64>) -> Self {
         Self {
             shared,
             tx,
+            prompt_id,
             input: String::new(),
             error: String::new(),
             attempts: 0,
@@ -42,8 +45,24 @@ impl PasswordApp {
             if let Some(tx) = &self.tx {
                 let _ = tx.send(ok);
             }
+            if let Some(id) = self.prompt_id {
+                crate::ui::prompt::mark_prompt_answered();
+                crate::ipc::send(&crate::ipc::Msg::PromptAnswer {
+                    id,
+                    answer: crate::ui::PromptAnswer::Bool(ok),
+                });
+            }
         }
         self.should_close = true;
+    }
+
+    /// Window closed by X / host abort: report cancel once.
+    pub fn abort(&mut self) {
+        if !self.sent {
+            self.finish(false);
+        } else {
+            self.should_close = true;
+        }
     }
 
     fn submit(&mut self) {
@@ -123,9 +142,10 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
 impl PasswordApp {
     /// Render the dialog into `ui` (host viewport or legacy window).
     pub fn render(&mut self, ui: &mut Ui) {
-        // Escape closes the dialog (Qt QDialog reject parity).
+        // Escape rejects the dialog (Qt QDialog reject parity); report cancel
+        // so a waiting controller stops instead of blocking.
         if super::esc_pressed(ui) {
-            self.should_close = true;
+            self.finish(false);
             return;
         }
 

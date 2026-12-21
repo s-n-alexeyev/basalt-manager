@@ -70,20 +70,34 @@ pub mod process {
     /// child/window to focus itself (single-instance reuse on Wayland).
     #[cfg(unix)]
     static FOCUS_REQUESTED: AtomicBool = AtomicBool::new(false);
+    /// Set by `SIGUSR2` when the tray requests closing a live dialog (Logs
+    /// middle-click toggle; all other dialogs are focus-on-reuse).
+    #[cfg(unix)]
+    static CLOSE_REQUESTED: AtomicBool = AtomicBool::new(false);
 
     #[cfg(unix)]
     extern "C" fn focus_signal_handler(_: libc::c_int) {
         FOCUS_REQUESTED.store(true, Ordering::SeqCst);
     }
 
-    /// Install the `SIGUSR1` focus request handler (async-signal-safe work
-    /// happens in the handler; the event loop consumes the flag).
+    #[cfg(unix)]
+    extern "C" fn close_signal_handler(_: libc::c_int) {
+        CLOSE_REQUESTED.store(true, Ordering::SeqCst);
+    }
+
+    /// Install the `SIGUSR1` focus / `SIGUSR2` close request handlers
+    /// (async-signal-safe work happens in the handlers; the event loop
+    /// consumes the flags).
     pub fn install_focus_signal_handler() {
         #[cfg(unix)]
         unsafe {
             libc::signal(
                 libc::SIGUSR1,
                 focus_signal_handler as *const () as libc::sighandler_t,
+            );
+            libc::signal(
+                libc::SIGUSR2,
+                close_signal_handler as *const () as libc::sighandler_t,
             );
         }
     }
@@ -96,6 +110,31 @@ pub mod process {
         }
         #[cfg(not(unix))]
         {
+            false
+        }
+    }
+
+    /// Consume a pending close request (SIGUSR2).
+    pub fn take_close_request() -> bool {
+        #[cfg(unix)]
+        {
+            CLOSE_REQUESTED.swap(false, Ordering::SeqCst)
+        }
+        #[cfg(not(unix))]
+        {
+            false
+        }
+    }
+
+    /// Ask a running dialog child process to close itself (`SIGUSR2`).
+    pub fn signal_close(pid: u32) -> bool {
+        #[cfg(unix)]
+        {
+            unsafe { libc::kill(pid as libc::pid_t, libc::SIGUSR2) == 0 }
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = pid;
             false
         }
     }
@@ -181,5 +220,22 @@ mod focus_signal_tests {
         }
         assert!(seen, "SIGUSR1 handler must set the focus request flag");
         assert!(!process::take_focus_request());
+    }
+
+    #[test]
+    fn sigusr2_sets_and_consumes_close_flag() {
+        process::install_focus_signal_handler();
+        let _ = process::take_close_request();
+        assert!(process::signal_close(std::process::id()));
+        let mut seen = false;
+        for _ in 0..100 {
+            if process::take_close_request() {
+                seen = true;
+                break;
+            }
+            std::thread::yield_now();
+        }
+        assert!(seen, "SIGUSR2 handler must set the close request flag");
+        assert!(!process::take_close_request());
     }
 }

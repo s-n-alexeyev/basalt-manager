@@ -484,6 +484,8 @@ dependencies = [
  "sha2",
  "tokio",
  "tray-icon",
+ "wayland-client",
+ "wayland-protocols",
  "webkit2gtk",
  "windows 0.58.0",
  "winit",

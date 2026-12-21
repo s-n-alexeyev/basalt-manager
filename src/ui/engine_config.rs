@@ -10,7 +10,8 @@ use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use egui::{pos2, Align2, Color32, Pos2, Rect, RichText, Ui};
+use egui::text::{LayoutJob, TextFormat};
+use egui::{pos2, Align2, Color32, FontId, Pos2, Rect, RichText, Ui};
 use serde_json::{Map, Value};
 
 use crate::config_translate::{
@@ -20,6 +21,131 @@ use crate::config_translate::{
 use crate::gguf::Hardware;
 use crate::i18n;
 use crate::ui::Shared;
+
+fn json_token_regex() -> &'static regex::Regex {
+    static RE: OnceLock<regex::Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        regex::Regex::new(r#""(?:\\.|[^"\\])*"|[^\s{}\[\],:]+|[{}\[\],:]"#).unwrap()
+    })
+}
+
+fn json_number_regex() -> &'static regex::Regex {
+    static RE: OnceLock<regex::Regex> = OnceLock::new();
+    RE.get_or_init(|| regex::Regex::new(r#"^-?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?$"#).unwrap())
+}
+
+fn json_palette(dark: bool) -> [Color32; 5] {
+    if dark {
+        [
+            Color32::from_rgb(0x9C, 0xDC, 0xFE), // key
+            Color32::from_rgb(0xCE, 0x91, 0x78), // string
+            Color32::from_rgb(0xB5, 0xCE, 0xA8), // number
+            Color32::from_rgb(0x56, 0x9C, 0xD6), // literal
+            Color32::from_rgb(0x8B, 0x8B, 0x8B), // punctuation
+        ]
+    } else {
+        [
+            Color32::from_rgb(0x04, 0x51, 0xA5),
+            Color32::from_rgb(0xA3, 0x15, 0x15),
+            Color32::from_rgb(0x09, 0x86, 0x58),
+            Color32::from_rgb(0x00, 0x00, 0xFF),
+            Color32::from_rgb(0x7F, 0x7F, 0x7F),
+        ]
+    }
+}
+
+/// Original `_JsonHighlighter`: token regex per line, strings followed by `:`
+/// are keys, numbers/literals/punctuation use the VS Code dark/light palette.
+/// Returns `(text, color)` spans covering the whole input (newlines default).
+fn json_highlight_spans(text: &str, dark: bool) -> Vec<(String, Color32)> {
+    let default = if dark {
+        Color32::from_rgb(0xD4, 0xD4, 0xD4)
+    } else {
+        Color32::from_rgb(0x00, 0x00, 0x00)
+    };
+    let pal = json_palette(dark);
+    let mut spans: Vec<(String, Color32)> = Vec::new();
+    let lines: Vec<&str> = text.split('\n').collect();
+    for (li, line) in lines.iter().enumerate() {
+        let mut cursor = 0usize;
+        for m in json_token_regex().find_iter(line) {
+            if m.start() > cursor {
+                spans.push((line[cursor..m.start()].to_string(), default));
+            }
+            let tok = m.as_str();
+            let color = if tok.starts_with('"') {
+                let tail = &line[m.end()..];
+                let lead = tail.len() - tail.trim_start().len();
+                if tail[lead..].starts_with(':') {
+                    Some(pal[0])
+                } else {
+                    Some(pal[1])
+                }
+            } else if matches!(tok, "true" | "false" | "null") {
+                Some(pal[3])
+            } else if json_number_regex().is_match(tok) {
+                Some(pal[2])
+            } else if tok.len() == 1 && "{}[],:".contains(tok) {
+                Some(pal[4])
+            } else {
+                None
+            };
+            match color {
+                Some(c) => spans.push((tok.to_string(), c)),
+                None => spans.push((tok.to_string(), default)),
+            }
+            cursor = m.end();
+        }
+        if cursor < line.len() {
+            spans.push((line[cursor..].to_string(), default));
+        }
+        if li + 1 < lines.len() {
+            spans.push(("\n".to_string(), default));
+        }
+    }
+    spans
+}
+
+/// Layouter for the JsonCodeEditor: monospace, no wrapping (original
+/// QPlainTextEdit default NoWrap), and `_JsonHighlighter` token colors.
+fn build_json_layout_job(
+    text: &str,
+    font_id: FontId,
+    line_height: f32,
+    dark: bool,
+    fallback_color: Color32,
+) -> LayoutJob {
+    let mut job = LayoutJob::default();
+    job.wrap.max_width = f32::INFINITY;
+    job.keep_trailing_whitespace = true;
+    job.halign = egui::Align::LEFT;
+    for (span, color) in json_highlight_spans(text, dark) {
+        // Invalid/unclassified tokens use the editor's normal text color, not
+        // the highlighter's default literal.
+        let c = if color
+            == if dark {
+                Color32::from_rgb(0xD4, 0xD4, 0xD4)
+            } else {
+                Color32::from_rgb(0x00, 0x00, 0x00)
+            }
+        {
+            fallback_color
+        } else {
+            color
+        };
+        job.append(
+            &span,
+            0.0,
+            TextFormat {
+                font_id: font_id.clone(),
+                color: c,
+                line_height: Some(line_height),
+                ..Default::default()
+            },
+        );
+    }
+    job
+}
 
 #[derive(Debug, Clone)]
 struct EditorHover {
@@ -1185,41 +1311,107 @@ impl EngineConfigApp {
                 .id_salt("engine_config_editor")
                 .max_height(editor_max_h)
                 .show(ui, |ui| {
-                    let output = egui::TextEdit::multiline(&mut self.text)
-                        .font(egui::TextStyle::Monospace)
-                        .desired_width(f32::INFINITY)
-                        .show(ui);
-                    let pointer = ui.ctx().input(|i| i.pointer.hover_pos());
-                    if let Some(p) = pointer {
-                        if output.response.response.rect.contains(p) {
-                            let ccursor = output.galley.cursor_from_pos(p - output.galley_pos);
-                            let idx = ccursor.index.0;
-                            let (line_no, col_byte) = cursor_line_col(&self.text, idx);
-                            let lines: Vec<String> =
-                                self.text.split('\n').map(|s| s.to_string()).collect();
-                            if let Some(line) = lines.get(line_no) {
-                                if let Some((key, value)) = editor_hover_token(line, col_byte) {
-                                    if config_key_help(&key).is_some() {
-                                        let model_path = editor_entry_model(&lines, line_no);
-                                        let style = ui.style().clone();
-                                        let mono_font =
-                                            egui::TextStyle::Monospace.resolve(&style);
-                                        let row_h = ui.ctx().fonts_mut(|f| {
-                                            f.row_height(&mono_font)
-                                        });
-                                        editor_detected = Some(EditorDetect {
-                                            key,
-                                            value,
-                                            model_path,
-                                            // Original anchor: cursor viewport point
-                                            // mapped with fontMetrics().height() + 6.
-                                            anchor: pos2(p.x, p.y + row_h + 6.0),
-                                        });
+                    ui.horizontal_top(|ui| {
+                        ui.spacing_mut().item_spacing.x = 0.0;
+                        let style = ui.style().clone();
+                        let mono_font = egui::TextStyle::Monospace.resolve(&style);
+                        let text_color = ui.visuals().text_color();
+                        let row_h = ui.fonts_mut(|f| f.row_height(&mono_font));
+                        let line_h = row_h + ui.spacing().extra_text_line_spacing;
+                        let line_count = self.text.split('\n').count().max(1);
+                        let digits = line_count.to_string().len().max(1);
+                        let sample = ui.fonts_mut(|f| {
+                            f.layout_no_wrap(
+                                "9".to_owned(),
+                                mono_font.clone(),
+                                Color32::WHITE,
+                            )
+                        });
+                        let gutter_w = 14.0 + 4.0 + sample.size().x * digits as f32;
+                        let content_h = line_h * line_count as f32;
+                        let (gutter_rect, _) = ui.allocate_exact_size(
+                            egui::vec2(gutter_w, content_h),
+                            egui::Sense::hover(),
+                        );
+                        let mut editor_snapshot: Option<(
+                            std::sync::Arc<egui::Galley>,
+                            Pos2,
+                            Option<egui::text::CCursorRange>,
+                        )> = None;
+                        egui::ScrollArea::horizontal()
+                            .id_salt("engine_config_editor_h")
+                            .show(ui, |ui| {
+                                let mut layouter =
+                                    |ui: &Ui, buf: &dyn egui::TextBuffer, _wrap_width: f32| {
+                                        let style = ui.style();
+                                        let font_id = egui::TextStyle::Monospace.resolve(style);
+                                        let row_h = ui.fonts_mut(|f| f.row_height(&font_id));
+                                        let line_h = row_h + ui.spacing().extra_text_line_spacing;
+                                        let dark = ui.visuals().dark_mode;
+                                        let body_color = ui.visuals().text_color();
+                                        let job = build_json_layout_job(
+                                            buf.as_str(),
+                                            font_id,
+                                            line_h,
+                                            dark,
+                                            body_color,
+                                        );
+                                        ui.fonts_mut(|f| f.layout_job(job))
+                                    };
+                                let output = egui::TextEdit::multiline(&mut self.text)
+                                    .font(egui::TextStyle::Monospace)
+                                    .desired_width(f32::INFINITY)
+                                    .layouter(&mut layouter)
+                                    .show(ui);
+                                let pointer = ui.ctx().input(|i| i.pointer.hover_pos());
+                                if let Some(p) = pointer {
+                                    if output.response.response.rect.contains(p) {
+                                        let ccursor =
+                                            output.galley.cursor_from_pos(p - output.galley_pos);
+                                        let idx = ccursor.index.0;
+                                        let (line_no, col_byte) = cursor_line_col(&self.text, idx);
+                                        let lines: Vec<String> =
+                                            self.text.split('\n').map(|s| s.to_string()).collect();
+                                        if let Some(line) = lines.get(line_no) {
+                                            if let Some((key, value)) = editor_hover_token(line, col_byte) {
+                                                if config_key_help(&key).is_some() {
+                                                    let model_path = editor_entry_model(&lines, line_no);
+                                                    editor_detected = Some(EditorDetect {
+                                                        key,
+                                                        value,
+                                                        model_path,
+                                                        anchor: pos2(p.x, p.y + row_h + 6.0),
+                                                    });
+                                                }
+                                            }
+                                        }
                                     }
                                 }
+                                editor_snapshot = Some((
+                                    output.galley.clone(),
+                                    output.galley_pos,
+                                    output.cursor_range,
+                                ));
+                            });
+                        if let Some((galley, galley_pos, cursor_range)) = editor_snapshot {
+                            let active_line = cursor_range
+                                .map(|r| cursor_line_col(&self.text, r.primary.index.0).0)
+                                .unwrap_or(0);
+                            let muted = text_color.gamma_multiply(140.0 / 255.0);
+                            let painter = ui.painter().with_clip_rect(gutter_rect);
+                            for (i, row) in galley.rows.iter().enumerate() {
+                                let y = galley_pos.y + row.rect().center().y;
+                                let color = if i == active_line { text_color } else { muted };
+                                painter.text(
+                                    pos2(gutter_rect.right() - 8.0, y),
+                                    Align2::RIGHT_CENTER,
+                                    (i + 1).to_string(),
+                                    mono_font.clone(),
+                                    color,
+                                );
                             }
                         }
-                    }
+                    });
                 });
             if let Some((line, col, reason)) = &self.json_err {
                 ui.add(
@@ -1435,10 +1627,10 @@ impl EngineConfigApp {
 }
 
 /// Draw the translated/help bubble as a foreground popup with the original
-/// width/height limits: max width `min(480, max(160, dialog_width - 24))`,
-/// 260-px height with scrolling, horizontal clamping and flip-above when it
-/// would overflow the bottom. Editor flip uses `max(8, y - bh - 4)`; a command
-/// key item flips from its top edge (`item_top - bh - 4`).
+/// width limit `min(480, max(160, dialog_width - 24))`, full natural text
+/// height (no scrolling), horizontal clamping and flip-above when it would
+/// overflow the bottom. Editor flip uses `max(8, y - bh - 4)`; a command key
+/// item flips from its top edge (`item_top - bh - 4`).
 fn draw_tr_bubble(ui: &Ui, anchor: &BubbleAnchor, text: &str) -> Rect {
     let content = ui.ctx().content_rect();
     let max_w = (content.width() - 24.0).max(160.0).min(480.0);
@@ -1450,7 +1642,7 @@ fn draw_tr_bubble(ui: &Ui, anchor: &BubbleAnchor, text: &str) -> Rect {
         f.layout(text.to_owned(), font_id, text_color, wrap_w)
     });
     let bw = (galley.size().x + 16.0).min(max_w);
-    let bh = galley.size().y.min(244.0) + 16.0;
+    let bh = galley.size().y + 16.0;
     let min_x = content.left() + 8.0;
     let max_x = (content.right() - bw - 8.0).max(min_x);
     let x = anchor.x.clamp(min_x, max_x);
@@ -1470,12 +1662,7 @@ fn draw_tr_bubble(ui: &Ui, anchor: &BubbleAnchor, text: &str) -> Rect {
                 .inner_margin(8.0)
                 .show(ui, |ui| {
                     ui.set_max_width(wrap_w);
-                    egui::ScrollArea::vertical()
-                        .id_salt("engine_config_tr_bubble_scroll")
-                        .max_height(244.0)
-                        .show(ui, |ui| {
-                            ui.add(egui::Label::new(text).wrap());
-                        });
+                    ui.add(egui::Label::new(text).wrap());
                 });
         });
     resp.response.rect
@@ -1946,6 +2133,36 @@ mod tests {
         assert!(models.iter().any(|m| m["model"] == "rel.basalt"));
         let _ = listed;
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn json_highlighter_matches_vscode_palettes() {
+        let dark = json_highlight_spans(r#"{"key": "str", "n": -12.5e2, "b": true, "x": null}"#, true);
+        let by_text = |txt: &str| dark.iter().find(|(t, _)| t == txt).map(|(_, c)| *c);
+        assert_eq!(by_text("\"key\""), Some(json_palette(true)[0]));
+        assert_eq!(by_text("\"str\""), Some(json_palette(true)[1]));
+        assert_eq!(by_text("-12.5e2"), Some(json_palette(true)[2]));
+        assert_eq!(by_text("true"), Some(json_palette(true)[3]));
+        assert_eq!(by_text("{"), Some(json_palette(true)[4]));
+        let light = json_highlight_spans(r#"{"k": 1}"#, false);
+        assert!(light
+            .iter()
+            .any(|(t, c)| t == "\"k\"" && *c == json_palette(false)[0]));
+        assert!(light.iter().any(|(t, c)| t == "1" && *c == json_palette(false)[2]));
+    }
+
+    #[test]
+    fn json_layout_job_preserves_full_text_without_wrap() {
+        let input = "{\n  \"a\": [1, true, null]\n}\n";
+        let job = build_json_layout_job(
+            input,
+            FontId::monospace(13.0),
+            17.0,
+            true,
+            Color32::WHITE,
+        );
+        assert_eq!(job.text, input);
+        assert_eq!(job.wrap.max_width, f32::INFINITY);
     }
 
     #[test]

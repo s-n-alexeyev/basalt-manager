@@ -97,6 +97,12 @@ winit = { version = "0.30.13", default-features = false, features = [
     "wayland-dlopen",
     "wayland-csd-adwaita",
 ] }
+# Native Wayland window icons through the staging xdg-toplevel-icon-v1
+# protocol (winit's `set_window_icon` is a no-op on Wayland). `system` makes
+# wayland-client use libwayland and exposes ObjectId::from_ptr so we can wrap
+# winit's existing xdg_toplevel object without owning it.
+wayland-client = { version = "0.31", features = ["system"] }
+wayland-protocols = { version = "0.32", features = ["client", "staging"] }
 
 [profile.release]
 opt-level = 2
