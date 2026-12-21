@@ -514,6 +514,9 @@
     "Show all": "Tümünü göster",
     "No relevant matches for {query}.": "{query} için ilgili eşleşme yok.",
     "Seeding": "Dağıtılıyor",
-    "Show every returned row, including results that share no words with the query.": "Aramayla tek bir kelimesi bile örtüşmeyen satırlar dahil tüm satırları göster."
+    "Show every returned row, including results that share no words with the query.": "Aramayla tek bir kelimesi bile örtüşmeyen satırlar dahil tüm satırları göster.",
+    "Copy": "Kopyala",
+    "Paste": "Yapıştır",
+    "Select all": "Tümünü seç"
   }
 }

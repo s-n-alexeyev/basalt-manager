@@ -535,6 +535,9 @@
     "Show all": "Mostrar tudo",
     "No relevant matches for {query}.": "Nenhuma coincidência relevante para {query}.",
     "Seeding": "Semeando",
-    "Show every returned row, including results that share no words with the query.": "Mostrar todas as linhas, inclusive as que não compartilham nenhuma palavra com a consulta."
+    "Show every returned row, including results that share no words with the query.": "Mostrar todas as linhas, inclusive as que não compartilham nenhuma palavra com a consulta.",
+    "Copy": "Copiar",
+    "Paste": "Colar",
+    "Select all": "Selecionar tudo"
   }
 }

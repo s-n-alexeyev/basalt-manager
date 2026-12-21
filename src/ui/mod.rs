@@ -384,6 +384,20 @@ impl Context {
     }
 }
 
+/// Live seeder status for one model (share dialog status column); `seeding`
+/// is true when a seeder for `name` runs in this process.
+pub fn seeder_stats(shared: &Shared, name: &str) -> crate::ipc::SeederStats {
+    let mut out = crate::ipc::SeederStats::default();
+    if let Ok(map) = shared.seeders.lock() {
+        if let Some(seeder) = map.get(name) {
+            out.seeding = true;
+            out.peers = seeder.live.load(Ordering::Relaxed);
+            out.uploaded = seeder.uploaded.load(Ordering::Relaxed);
+        }
+    }
+    out
+}
+
 /// Update the tray tooltip's engine-install percentage, mirrored to the tray
 /// daemon from dialog children.
 pub fn set_install_pct(shared: &Shared, pct: u32) {
@@ -503,6 +517,35 @@ pub fn tray_tooltip(shared: &Shared, active: bool) -> String {
         out.push_str(&lines.join("\n"));
     }
     out
+}
+
+/// Theme visuals with Qt-palette text colors (Breeze dark/light). egui's
+/// defaults are dimmer than the original's palette, which made table rows,
+/// tab labels and the HF markdown look washed out; the overrides match the
+/// QPalette `Text` role the PyQt original inherits from the system theme.
+pub fn themed_visuals(light: bool) -> egui::Visuals {
+    let mut v = if light {
+        egui::Visuals::light()
+    } else {
+        egui::Visuals::dark()
+    };
+    if light {
+        v.override_text_color = Some(egui::Color32::from_rgb(0x23, 0x26, 0x29));
+        v.weak_text_color = Some(egui::Color32::from_rgb(0x6B, 0x72, 0x80));
+    } else {
+        v.override_text_color = Some(egui::Color32::from_rgb(0xEF, 0xF0, 0xF1));
+        v.weak_text_color = Some(egui::Color32::from_rgb(0x9A, 0xA0, 0xA8));
+    }
+    v
+}
+
+/// Accent color for the selected tab underline (reference screenshot).
+pub fn accent_color(light: bool) -> egui::Color32 {
+    if light {
+        egui::Color32::from_rgb(0x6D, 0x28, 0xD9)
+    } else {
+        egui::Color32::from_rgb(0x8B, 0x5C, 0xF6)
+    }
 }
 
 /// RGBA app logo for native window icons. `egui::ViewportBuilder::with_icon`

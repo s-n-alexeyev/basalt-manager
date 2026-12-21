@@ -514,6 +514,9 @@
     "Show all": "모두 표시",
     "No relevant matches for {query}.": "{query}에 대한 관련 결과가 없습니다.",
     "Seeding": "시딩 중",
-    "Show every returned row, including results that share no words with the query.": "검색어와 단어가 하나도 일치하지 않는 행도 모두 표시합니다."
+    "Show every returned row, including results that share no words with the query.": "검색어와 단어가 하나도 일치하지 않는 행도 모두 표시합니다.",
+    "Copy": "복사",
+    "Paste": "붙여넣기",
+    "Select all": "전체 선택"
   }
 }

@@ -53,6 +53,8 @@ pub struct SeedData {
     pub info_raw: Vec<u8>,
     /// 20-byte peer id announced to peers.
     pub peer_id: [u8; 20],
+    /// Total bytes served to inbound peers (seeder status caption).
+    pub uploaded: std::sync::Arc<std::sync::atomic::AtomicU64>,
 }
 
 impl SeedData {
@@ -255,6 +257,8 @@ pub async fn handle_peer(stream: TcpStream, data: Arc<SeedData>) {
                         if wr.write_all(&piece_message(index, begin, &chunk)).await.is_err() {
                             break;
                         }
+                        data.uploaded
+                            .fetch_add(chunk.len() as u64, std::sync::atomic::Ordering::Relaxed);
                     }
                     None => break,
                 }
@@ -448,6 +452,7 @@ mod tests {
             info_hash: [0; 20],
             info_raw: vec![],
             peer_id: [0; 20],
+            uploaded: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
         }
     }
 

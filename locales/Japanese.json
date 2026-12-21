@@ -514,6 +514,9 @@
     "Show all": "すべて表示",
     "No relevant matches for {query}.": "「{query}」に関連する結果はありません。",
     "Seeding": "シード中",
-    "Show every returned row, including results that share no words with the query.": "クエリと1つも単語が一致しない行もすべて表示します。"
+    "Show every returned row, including results that share no words with the query.": "クエリと1つも単語が一致しない行もすべて表示します。",
+    "Copy": "コピー",
+    "Paste": "貼り付け",
+    "Select all": "すべて選択"
   }
 }

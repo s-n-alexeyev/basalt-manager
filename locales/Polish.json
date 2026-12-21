@@ -542,6 +542,9 @@
     "Show all": "Pokaż wszystkie",
     "No relevant matches for {query}.": "Brak trafnych wyników dla {query}.",
     "Seeding": "Seeduję",
-    "Show every returned row, including results that share no words with the query.": "Pokaż wszystkie wiersze, także te bez ani jednego wspólnego słowa z zapytaniem."
+    "Show every returned row, including results that share no words with the query.": "Pokaż wszystkie wiersze, także te bez ani jednego wspólnego słowa z zapytaniem.",
+    "Copy": "Kopiuj",
+    "Paste": "Wklej",
+    "Select all": "Zaznacz wszystko"
   }
 }

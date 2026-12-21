@@ -514,6 +514,9 @@
     "Show all": "Барлығын көрсету",
     "No relevant matches for {query}.": "{query} бойынша ұқсас нәтиже жоқ.",
     "Seeding": "Таратылуда",
-    "Show every returned row, including results that share no words with the query.": "Сұраумен ешқандай сөзі сәйкес келмейтін жолдарды қоса көрсету."
+    "Show every returned row, including results that share no words with the query.": "Сұраумен ешқандай сөзі сәйкес келмейтін жолдарды қоса көрсету.",
+    "Copy": "Көшіру",
+    "Paste": "Қою",
+    "Select all": "Барлығын таңдау"
   }
 }

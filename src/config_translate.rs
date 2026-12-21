@@ -227,6 +227,32 @@ pub fn editor_entry_model(lines: &[String], block_no: usize) -> String {
         }
         i -= 1;
     }
+    // Fallback: configs written with alphabetically sorted keys put `model`
+    // BELOW keys like `kv`/`max-context`; scan down to the entry close brace
+    // so the hover facts still resolve for such entries.
+    let mut j = (block_no + 1).min(lines.len());
+    while j < lines.len() {
+        let s = lines[j].trim();
+        if s.is_empty() {
+            j += 1;
+            continue;
+        }
+        if let Some(first) = s.chars().next() {
+            if matches!(first, '{' | '}' | '[' | ']') {
+                break;
+            }
+        }
+        if let Some(c) = model_re.captures(&lines[j]) {
+            if let Some(g) = c.get(1) {
+                let raw_value = format!("\"{}\"", g.as_str());
+                if let Ok(Value::String(parsed)) = serde_json::from_str::<Value>(&raw_value) {
+                    return parsed;
+                }
+                return g.as_str().to_string();
+            }
+        }
+        j += 1;
+    }
     String::new()
 }
 
@@ -443,6 +469,26 @@ mod tests {
         ];
         let idx = lines.iter().position(|l| l.contains("\"model\":")).unwrap();
         assert_eq!(editor_entry_model(&lines, idx), r#"C:\models\x.basalt"#);
+    }
+
+    #[test]
+    fn editor_entry_model_finds_model_below_sorted_keys() {
+        // Alphabetically sorted configs put `model` after `kv`/`max-context`:
+        // the upward scan stops at the entry brace, the downward fallback
+        // still resolves the pack path for hover facts.
+        let lines = vec![
+            "{".to_string(),
+            r#"  "alias": "a","#.to_string(),
+            r#"  "kv": "fp8","#.to_string(),
+            r#"  "max-context": 1048576,#.to_string(),
+            r#"  "model": "/m/x.basalt","#.to_string(),
+            "  },".to_string(),
+        ];
+        let kv = lines.iter().position(|l| l.contains("\"kv\":")).unwrap();
+        assert_eq!(editor_entry_model(&lines, kv), "/m/x.basalt");
+        // The downward scan stops at the entry close brace.
+        let after = lines.iter().position(|l| l.trim() == "},").unwrap();
+        assert_eq!(editor_entry_model(&lines, after), "");
     }
 
     #[test]

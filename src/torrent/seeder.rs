@@ -8,7 +8,7 @@
 //! peers and announces the torrent (see [`super::peer`] / [`super::dht`]).
 
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, UNIX_EPOCH};
 
@@ -59,6 +59,10 @@ pub struct Seeder {
     pub webseed_port: u16,
     /// Actual peer wire listen port (after any fallback).
     pub seeding_port: u16,
+    /// Live inbound+outbound peer connections (status caption).
+    pub live: Arc<AtomicUsize>,
+    /// Total bytes served to peers (status caption).
+    pub uploaded: Arc<AtomicU64>,
     webseed: Option<WebSeed>,
     announce_handle: Option<tokio::task::JoinHandle<()>>,
     /// Peer listener / connector / DHT task handles.
@@ -223,6 +227,7 @@ pub async fn start_seeder(spec: SeederSpec) -> Result<Seeder, String> {
         acc += sz;
         sizes.push(sz);
     }
+    let uploaded = Arc::new(AtomicU64::new(0));
     let data = Arc::new(SeedData {
         entries: spec.entries.clone(),
         sizes,
@@ -232,6 +237,7 @@ pub async fn start_seeder(spec: SeederSpec) -> Result<Seeder, String> {
         info_hash: info_hash_bytes,
         info_raw,
         peer_id: make_peer_id(),
+        uploaded: uploaded.clone(),
     });
 
     let mut peer_handles: Vec<tokio::task::JoinHandle<()>> = Vec::new();
@@ -285,6 +291,8 @@ pub async fn start_seeder(spec: SeederSpec) -> Result<Seeder, String> {
         torrent_path,
         webseed_port: actual_port,
         seeding_port: actual_seeding_port,
+        live: live.clone(),
+        uploaded,
         webseed: Some(webseed),
         announce_handle: Some(handle),
         peer_handles,

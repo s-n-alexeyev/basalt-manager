@@ -159,6 +159,14 @@ struct EditorHover {
     identity: u64,
 }
 
+/// Open editor context menu: anchor position + the TextEdit widget id whose
+/// persisted state (selection/cursor) the menu actions operate on.
+#[derive(Clone, Copy)]
+struct CtxMenu {
+    pos: Pos2,
+    id: egui::Id,
+}
+
 #[derive(Debug, Clone)]
 struct KeyPending {
     key: String,
@@ -283,6 +291,9 @@ pub struct EngineConfigApp {
     next_target_id: u64,
     /// Editor hover target (`_tr_hov`): key/value under the cursor.
     editor_hover: Option<EditorHover>,
+    /// Open right-click context menu over the editor (Copy/Paste/Select all,
+    /// matching the Qt editor's native menu): position + editor widget id.
+    ctx_menu: Option<CtxMenu>,
     /// Key-description hover currently under the pointer (for Enter/Leave).
     key_pointer_source: Option<(String, String)>,
     /// Key description timer (1000 ms in `_CliKeyItem`).
@@ -469,6 +480,7 @@ impl EngineConfigApp {
             source_epoch: 0,
             next_target_id: 1,
             editor_hover: None,
+            ctx_menu: None,
             key_pointer_source: None,
             key_pending: None,
             key_target: None,
@@ -652,6 +664,106 @@ impl EngineConfigApp {
     fn show_tr_bubble(&mut self, translated: String) {
         self.tr_base_text = translated;
         self.render_tr_bubble();
+    }
+
+    /// Draw the open editor context menu; a click outside closes it.
+    fn render_ctx_menu(&mut self, ui: &mut Ui) {
+        let Some(menu) = self.ctx_menu else { return };
+        let mut action: Option<&'static str> = None;
+        let rect = egui::Area::new(egui::Id::unique("engine_config_ctx_menu"))
+            .fixed_pos(menu.pos)
+            .order(egui::Order::Foreground)
+            .show(ui.ctx(), |ui| {
+                egui::Frame::new()
+                    .fill(ui.visuals().window_fill)
+                    .stroke(egui::Stroke::new(1.0, super::widgets::border_color(ui)))
+                    .corner_radius(4.0)
+                    .inner_margin(egui::Margin::same(4))
+                    .show(ui, |ui| {
+                        ui.set_min_width(150.0);
+                        if ui.button(i18n::tr("Copy")).clicked() {
+                            action = Some("copy");
+                        }
+                        if ui.button(i18n::tr("Paste")).clicked() {
+                            action = Some("paste");
+                        }
+                        if ui.button(i18n::tr("Select all")).clicked() {
+                            action = Some("select_all");
+                        }
+                    })
+                    .response
+                    .rect
+            });
+        let primary = ui.ctx().input(|i| i.pointer.primary_clicked());
+        let hover = ui.ctx().input(|i| i.pointer.hover_pos());
+        if primary && hover.map(|p| !rect.inner.contains(p)).unwrap_or(true) {
+            self.ctx_menu = None;
+            return;
+        }
+        if let Some(a) = action {
+            self.ctx_menu = None;
+            self.apply_ctx_action(ui.ctx(), a, menu.id);
+        }
+    }
+
+    /// Context menu actions on the editor TextEdit state (Qt parity: copy the
+    /// selection or the whole buffer, paste at the selection/cursor, select
+    /// all). The persisted `TextEditState` carries selection + cursor.
+    fn apply_ctx_action(&mut self, ctx: &egui::Context, action: &'static str, id: egui::Id) {
+        use egui::text::{CCursor, CCursorRange};
+        use egui::widgets::text_edit::TextEditState;
+
+        let range = TextEditState::load(ctx, id)
+            .and_then(|s| s.cursor.char_range())
+            .filter(|r| !r.is_empty());
+        match action {
+            "copy" => {
+                let text = match range {
+                    Some(r) => r.slice_str(&self.text).to_string(),
+                    None => self.text.clone(),
+                };
+                if !text.is_empty() {
+                    ctx.copy_text(text);
+                }
+            }
+            "paste" => {
+                let clip = arboard::Clipboard::new()
+                    .and_then(|mut c| c.get_text())
+                    .ok();
+                let Some(clip) = clip else { return };
+                let (start, end) = match range {
+                    Some(r) => {
+                        let sorted = r.as_sorted_char_range();
+                        (sorted.start.0, sorted.end.0)
+                    }
+                    None => {
+                        let n = self.text.chars().count();
+                        (n, n)
+                    }
+                };
+                let byte_start = char_index_to_byte(&self.text, start);
+                let byte_end = char_index_to_byte(&self.text, end);
+                self.text.replace_range(byte_start..byte_end, &clip);
+                if let Some(mut state) = TextEditState::load(ctx, id) {
+                    let new_pos = start + clip.chars().count();
+                    state
+                        .cursor
+                        .set_char_range(Some(CCursorRange::one(CCursor::new(new_pos))));
+                    state.store(ctx, id);
+                }
+            }
+            "select_all" => {
+                let n = self.text.chars().count();
+                if let Some(mut state) = TextEditState::load(ctx, id) {
+                    state.cursor.set_char_range(Some(CCursorRange::two(
+                        CCursor::new(0),
+                        CCursor::new(n),
+                    )));
+                    state.store(ctx, id);
+                }
+            }
+            _ => {}
+        }
     }
 
     /// `_start_tr_for`.
@@ -1363,6 +1475,17 @@ impl EngineConfigApp {
                                     .desired_width(f32::INFINITY)
                                     .layouter(&mut layouter)
                                     .show(ui);
+                                // Right-click opens the editing context menu
+                                // (Copy / Paste / Select all), like the Qt
+                                // editor's native menu.
+                                if output.response.response.secondary_clicked() {
+                                    if let Some(p) = ui.ctx().input(|i| i.pointer.hover_pos()) {
+                                        self.ctx_menu = Some(CtxMenu {
+                                            pos: p,
+                                            id: output.response.response.id,
+                                        });
+                                    }
+                                }
                                 let pointer = ui.ctx().input(|i| i.pointer.hover_pos());
                                 if let Some(p) = pointer {
                                     if output.response.response.rect.contains(p) {
@@ -1557,6 +1680,9 @@ impl EngineConfigApp {
             self.bubble_rect = None;
         }
 
+        // Editor context menu (Copy / Paste / Select all) above everything.
+        self.render_ctx_menu(ui);
+
         // Modal message/question overlay (last, above everything else).
         let mut modal_choice: Option<bool> = None; // Some(true)=Yes/OK, Some(false)=No, None=no click
         let mut modal_closed_by_esc = false;
@@ -1744,6 +1870,15 @@ fn parse_config_model_info(text: &str) -> Option<ConfigModelInfo> {
 }
 
 /// `_missing_model_files`: models-directory `.basalt` part-1 files not listed.
+/// Byte offset of the `idx`-th char (clamped to the end); egui cursor
+/// positions are char indexes while `String` edits are byte-based.
+fn char_index_to_byte(text: &str, idx: usize) -> usize {
+    if idx >= text.chars().count() {
+        return text.len();
+    }
+    text.char_indices().nth(idx).map(|(b, _)| b).unwrap_or(text.len())
+}
+
 fn missing_model_files(models_dir: &Path, listed: &HashSet<String>) -> Vec<PathBuf> {
     if !models_dir.is_dir() {
         return Vec::new();

@@ -23,6 +23,9 @@ tray-ksni = ["tray-icon/ksni"]
 tray-ayatana = ["tray-icon/libappindicator"]
 
 [dependencies]
+# Clipboard read for the config editor context menu (Copy/Paste/Select all);
+# egui itself only writes the clipboard. Already in the tree via egui-winit.
+arboard = "3.7"
 # desktop notifications (parity with QSystemTrayIcon.showMessage)
 zbus = "5"
 # UI — Linux/Wayland only: keep eframe's default feature set minus `x11` and

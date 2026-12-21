@@ -8,7 +8,7 @@ use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
-use egui::{Color32, RichText, Ui};
+use egui::{Color32, Rect, RichText, Ui};
 use regex::Regex;
 
 use crate::engine;
@@ -2505,7 +2505,10 @@ struct MdListItem {
 fn render_markdown(ui: &mut Ui, text: &str) {
     let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
     let lines: Vec<&str> = normalized.lines().collect();
-    render_markdown_lines(ui, &lines);
+    // Clip for the copy-badge overlay: the badge must never paint (or take
+    // clicks) over the bottom action row when the text is scrolled.
+    let clip = ui.clip_rect();
+    render_markdown_lines(ui, &lines, clip);
 }
 
 #[derive(Clone)]
@@ -2626,7 +2629,7 @@ fn shared_transfer_details_changed(shared: &Shared, jobs: &[(String, String)]) -
 /// never runs under it.
 const CODE_COPY_RIGHT_PAD: f32 = 26.0;
 
-fn render_code_block(ui: &mut Ui, code_lines: &[&str]) {
+fn render_code_block(ui: &mut Ui, code_lines: &[&str], clip: Rect) {
     let code_text = code_lines.join("\n");
     let outer_w = ui.available_width().max(96.0);
     let margin = 6.0f32;
@@ -2679,12 +2682,17 @@ fn render_code_block(ui: &mut Ui, code_lines: &[&str]) {
         frame_rect.right() - margin - 22.0,
         frame_rect.top() + margin,
     );
+    // The badge is clipped to the enclosing scroll viewport: when the block
+    // scrolls out it must not paint (or take clicks) over the bottom buttons.
+    let badge_rect = Rect::from_min_size(badge_pos, egui::vec2(22.0, 20.0));
     let mut just_clicked = false;
-    egui::Area::new(badge_id)
-        .order(egui::Order::Foreground)
-        .fixed_pos(badge_pos)
-        .show(ui.ctx(), |ui| {
-            let dark_bg = ui.visuals().dark_mode;
+    if clip.intersects(badge_rect) {
+        egui::Area::new(badge_id)
+            .order(egui::Order::Foreground)
+            .fixed_pos(badge_pos)
+            .show(ui.ctx(), |ui| {
+                ui.set_clip_rect(clip);
+                let dark_bg = ui.visuals().dark_mode;
             let rgba = crate::icon::make_mono_menu_icon("copy", 16, dark_bg);
             let img = egui::ColorImage::from_rgba_unmultiplied([16, 16], &rgba);
             let tex = ui.ctx().load_texture(
@@ -2702,13 +2710,19 @@ fn render_code_block(ui: &mut Ui, code_lines: &[&str]) {
                     .min_size(egui::vec2(22.0, 20.0)),
                 )
                 .on_hover_text(i18n::tr("Copy"));
-            if btn.clicked() {
-                ui.ctx().copy_text(code_text.clone());
-                ui.ctx().data_mut(|d| d.insert_temp(fb_id, now + 1.5));
-                just_clicked = true;
-            }
-        });
-    if just_clicked || copied_until > now {
+                // Clicks outside the scroll viewport never reach the badge.
+                let inside = ui
+                    .input(|i| i.pointer.hover_pos())
+                    .map(|p| clip.contains(p))
+                    .unwrap_or(false);
+                if btn.clicked() && inside {
+                    ui.ctx().copy_text(code_text.clone());
+                    ui.ctx().data_mut(|d| d.insert_temp(fb_id, now + 1.5));
+                    just_clicked = true;
+                }
+            });
+    }
+    if (just_clicked || copied_until > now) && clip.intersects(badge_rect) {
         // Overlay feedback pill to the left of the badge (no layout jump).
         let fb_pos = egui::pos2(
             frame_rect.right() - margin - 22.0 - 52.0,
@@ -2718,8 +2732,10 @@ fn render_code_block(ui: &mut Ui, code_lines: &[&str]) {
             .order(egui::Order::Foreground)
             .fixed_pos(fb_pos)
             .show(ui.ctx(), |ui| {
+                ui.set_clip_rect(clip);
                 egui::Frame::new()
                     .fill(ui.visuals().window_fill)
+                    .stroke(egui::Stroke::new(1.0, super::widgets::border_color(ui)))
                     .corner_radius(4)
                     .inner_margin(egui::Margin::symmetric(3, 1))
                     .show(ui, |ui| {
@@ -2735,7 +2751,7 @@ fn render_code_block(ui: &mut Ui, code_lines: &[&str]) {
     }
 }
 
-fn render_markdown_lines(ui: &mut Ui, lines: &[&str]) {
+fn render_markdown_lines(ui: &mut Ui, lines: &[&str], clip: Rect) {
     let mut i = 0usize;
     let mut table_no = 0usize;
     while i < lines.len() {
@@ -2757,7 +2773,7 @@ fn render_markdown_lines(ui: &mut Ui, lines: &[&str]) {
                 code_lines.push(lines[i]);
                 i += 1;
             }
-            render_code_block(ui, &code_lines);
+            render_code_block(ui, &code_lines, clip);
             ui.add_space(6.0);
             continue;
         }
@@ -2795,7 +2811,7 @@ fn render_markdown_lines(ui: &mut Ui, lines: &[&str]) {
             let qlines: Vec<&str> = quote.lines().collect();
             ui.horizontal(|ui| {
                 ui.add_space(14.0);
-                ui.vertical(|ui| render_markdown_lines(ui, &qlines));
+                ui.vertical(|ui| render_markdown_lines(ui, &qlines, clip));
             });
             ui.add_space(4.0);
             continue;

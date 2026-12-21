@@ -542,6 +542,9 @@
     "Show all": "Паказваць усе",
     "No relevant matches for {query}.": "Рэлеквантных супадзенняў для «{query}» няма.",
     "Seeding": "Раздаецца",
-    "Show every returned row, including results that share no words with the query.": "Паказваць усе радкі, у тым ліку тыя, што не супадаюць ні адным словам з запытам."
+    "Show every returned row, including results that share no words with the query.": "Паказваць усе радкі, у тым ліку тыя, што не супадаюць ні адным словам з запытам.",
+    "Copy": "Капіяваць",
+    "Paste": "Уставіць",
+    "Select all": "Вылучыць усё"
   }
 }

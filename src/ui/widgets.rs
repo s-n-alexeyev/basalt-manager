@@ -14,7 +14,7 @@ use crate::i18n;
 /// Uniform height of labelled/icon buttons and single-line fields in bars.
 pub const CTRL_H: f32 = 28.0;
 /// Height of a tab in the shared framed tab bar.
-pub const TAB_H: f32 = 30.0;
+pub const TAB_H: f32 = 26.0;
 
 /// One horizontal bar row: all controls centred vertically on a uniform
 /// `CTRL_H` line (no mixed top-aligned groups).
@@ -136,8 +136,11 @@ pub fn tab_bar(
     } else {
         Color32::from_rgb(217, 222, 233)
     };
-    let idle_text = visuals.weak_text_color();
+    // Inactive labels use the regular text color: the weak gray made the tab
+    // bar look washed out next to the (bright) Qt table content.
+    let idle_text = visuals.text_color();
     let selected_text = visuals.strong_text_color();
+    let accent = crate::ui::accent_color(!visuals.dark_mode);
     let disabled_text = visuals.widgets.noninteractive.fg_stroke.color;
 
     let widths: Vec<f32> = tabs
@@ -200,9 +203,11 @@ pub fn tab_bar(
                 } else {
                     inactive_fill
                 };
-                // Selected tab reaches the bottom edge to merge with the pane;
-                // inactive tabs sit 2 px lower.
-                let top_off = if is_sel { 1.0 } else { 3.0 };
+                // All tabs sit flush at the allocated top so the tab row
+                // occupies the same 26 px band as the table header row
+                // (table and tabs on one level); the selected tab merges
+                // with the pane below via the open bottom border.
+                let top_off = 0.0;
                 let tab_rect = Rect::from_min_max(
                     pos2(rect.left() + 0.5, rect.top() + top_off),
                     pos2(rect.right() - 0.5, rect.max.y),
@@ -232,6 +237,12 @@ pub fn tab_bar(
                         pos2(tab_rect.right() - 1.0, tab_rect.bottom() + 1.0),
                     );
                     painter.rect_filled(open, 0, base_fill);
+                    // Accent underline on the selected tab (reference shot).
+                    let line = Rect::from_min_max(
+                        pos2(tab_rect.left() + 1.0, tab_rect.bottom() - 2.0),
+                        pos2(tab_rect.right() - 1.0, tab_rect.bottom()),
+                    );
+                    painter.rect_filled(line, 0, accent);
                 }
                 let color = if !enabled {
                     disabled_text
@@ -368,6 +379,9 @@ pub struct UiCell {
     pub tip: Option<String>,
     pub indent: f32,
     pub link: Option<String>,
+    /// Qt `ItemIsUserCheckable` cell (Torrent distribution Seed column):
+    /// renders a centered checkbox; clicks report through the table outcome.
+    pub check: Option<bool>,
 }
 
 impl UiCell {
@@ -383,7 +397,12 @@ impl UiCell {
             tip: None,
             indent: 0.0,
             link: None,
+            check: None,
         }
+    }
+    pub fn check(mut self, v: bool) -> Self {
+        self.check = Some(v);
+        self
     }
     pub fn mono(mut self) -> Self {
         self.mono = true;
@@ -532,6 +551,8 @@ pub struct TableOutcome {
     pub sort_click: Option<usize>,
     pub clicked_row: Option<usize>,
     pub context_action: Option<(usize, String)>,
+    /// `(row, col)` of a checkbox cell the user clicked (Seed toggles).
+    pub check_toggle: Option<(usize, usize)>,
 }
 
 const CELL_PAD_X: f32 = 7.0;
@@ -880,6 +901,38 @@ pub fn table(ui: &mut Ui, state: &mut TableState, cfg: TableConfig<'_>) -> Table
                     vec2(w, row_h),
                 );
                 if let Some(cell) = row.cells.get(col) {
+                    if let Some(checked) = cell.check {
+                        // Qt checkable item: centered checkbox; the click on
+                        // the box reports through the outcome (row selection
+                        // still fires from the row interact rect).
+                        let box_rect =
+                            Rect::from_center_size(cell_rect.center(), vec2(14.0, 14.0));
+                        let hit = ui.interact(
+                            Rect::from_center_size(cell_rect.center(), vec2(22.0, row_h)),
+                            egui::Id::unique((cfg.id, "tblchk", ri, col)),
+                            Sense::click(),
+                        );
+                        if hit.clicked() {
+                            out.check_toggle = Some((ri, col));
+                        }
+                        painter.rect_filled(box_rect, 2.0, base_fill);
+                        painter.rect_stroke(box_rect, 2.0, line_stroke, StrokeKind::Inside);
+                        if checked {
+                            let mark = Rect::from_center_size(
+                                box_rect.center(),
+                                vec2(10.0, 10.0),
+                            );
+                            let color = visuals.text_color();
+                            let galley = ui.ctx().fonts_mut(|f| {
+                                f.layout_no_wrap("✓".to_owned(), TextStyle::Body.resolve(ui.style()), color)
+                            });
+                            painter.galley(
+                                mark.center() - galley.size() * 0.5,
+                                galley,
+                                color,
+                            );
+                        }
+                    } else {
                     let font = cell_font(ui, cell);
                     let color = text_color(ui, cell);
                     let avail = (w - 2.0 * CELL_PAD_X - cell.indent).max(0.0);
@@ -893,6 +946,7 @@ pub fn table(ui: &mut Ui, state: &mut TableState, cfg: TableConfig<'_>) -> Table
                     painter
                         .with_clip_rect(cell_rect)
                         .galley(pos2(tx, ty), galley, color);
+                    }
                 }
                 // Internal vertical grid line (outer border is painted later).
                 if col + 1 < ncols {

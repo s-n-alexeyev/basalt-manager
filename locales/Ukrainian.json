@@ -542,6 +542,9 @@
     "Show all": "Показувати всі",
     "No relevant matches for {query}.": "Релевантних збігів для «{query}» немає.",
     "Seeding": "Роздається",
-    "Show every returned row, including results that share no words with the query.": "Показувати всі рядки, включно з тими, що не збігаються жодним словом із запитом."
+    "Show every returned row, including results that share no words with the query.": "Показувати всі рядки, включно з тими, що не збігаються жодним словом із запитом.",
+    "Copy": "Копіювати",
+    "Paste": "Вставити",
+    "Select all": "Вибрати все"
   }
 }

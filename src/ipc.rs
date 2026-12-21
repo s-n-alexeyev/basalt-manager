@@ -85,6 +85,11 @@ pub enum Msg {
         id: u64,
         answer: crate::ui::PromptAnswer,
     },
+    /// Child asks the daemon for a seeder's live status (Torrent distribution
+    /// status column, original `_seeder_status_text`).
+    SeederQuery(String),
+    /// Answer to [`Msg::SeederQuery`].
+    SeederStats(SeederStats),
 }
 
 pub fn socket_path() -> PathBuf {
@@ -238,6 +243,32 @@ pub fn request_sudo_password() -> String {
     }
 }
 
+/// Live seeder status snapshot (share dialog status column).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct SeederStats {
+    /// A seeder for this model is running in the daemon.
+    pub seeding: bool,
+    /// Live peer connections (inbound + outbound).
+    pub peers: usize,
+    /// Total bytes served to peers.
+    pub uploaded: u64,
+}
+
+/// Child side: ask the daemon for a seeder's live status.
+#[cfg(unix)]
+pub fn request_seeder_stats(name: &str) -> Option<SeederStats> {
+    match request_response(&Msg::SeederQuery(name.to_string()), std::time::Duration::from_secs(2)) {
+        Some(Msg::SeederStats(s)) => Some(s),
+        _ => None,
+    }
+}
+
+/// Non-Unix: single-process host, no daemon to ask.
+#[cfg(not(unix))]
+pub fn request_seeder_stats(_name: &str) -> Option<SeederStats> {
+    None
+}
+
 /// Child side: query the daemon's engine-active state (None outside child
 /// mode or when the daemon does not answer).
 #[cfg(unix)]
@@ -364,6 +395,17 @@ pub fn listen_loop(tx: mpsc::Sender<Msg>, shared: Shared) {
                         let Ok(out) =
                             serde_json::to_string(&Msg::StartEngineDone(res))
                         else {
+                            break;
+                        };
+                        if writer.write_all(out.as_bytes()).is_err()
+                            || writer.write_all(b"\n").is_err()
+                        {
+                            break;
+                        }
+                    }
+                    Ok(Msg::SeederQuery(name)) => {
+                        let stats = crate::ui::seeder_stats(&shared, &name);
+                        let Ok(out) = serde_json::to_string(&Msg::SeederStats(stats)) else {
                             break;
                         };
                         if writer.write_all(out.as_bytes()).is_err()

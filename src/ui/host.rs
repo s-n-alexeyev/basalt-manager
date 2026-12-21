@@ -753,7 +753,7 @@ impl HostApp {
             last_theme,
             last_wizard_open: false,
             system_theme: String::new(),
-            last_theme_check: std::time::Instant::now(),
+            last_theme_check: std::time::Instant::now() - Duration::from_secs(31),
             model_rx: None,
             last_tooltip: String::new(),
             last_menu_engine: String::new(),
@@ -1297,11 +1297,7 @@ impl eframe::App for HostApp {
             let theme = crate::config::detect_system_theme();
             if theme != self.system_theme {
                 self.system_theme = theme.clone();
-                ctx.set_visuals(if theme == "light" {
-                    egui::Visuals::light()
-                } else {
-                    egui::Visuals::dark()
-                });
+                ctx.set_visuals(super::themed_visuals(theme == "light"));
             }
         }
         // 3b. Global /v1/models snapshot → loading/unloading + loaded model.
@@ -1900,7 +1896,11 @@ pub fn run_tray_daemon(shared: Shared, tray: TrayIcon, wizard_needed: bool) -> !
                 | crate::ipc::Msg::StopEngineDone(_)
                 | crate::ipc::Msg::StartEngineRequest
                 | crate::ipc::Msg::StartEngineDone(_)
-                | crate::ipc::Msg::PromptAnswer { .. } => {}
+                | crate::ipc::Msg::PromptAnswer { .. }
+                // Seeder status queries are answered inline by the IPC
+                // listener thread (live stats live in the daemon).
+                | crate::ipc::Msg::SeederQuery(_)
+                | crate::ipc::Msg::SeederStats(_) => {}
             }
         }
 

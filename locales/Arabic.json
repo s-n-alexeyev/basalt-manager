@@ -556,6 +556,9 @@
     "Show all": "إظهار الكل",
     "No relevant matches for {query}.": "لا توجد نتائج ذات صلة لـ {query}.",
     "Seeding": "جارٍ التوزيع",
-    "Show every returned row, including results that share no words with the query.": "إظهار كل الصفوف، بما في ذلك الصفوف التي لا تشترك بأي كلمة مع الاستعلام."
+    "Show every returned row, including results that share no words with the query.": "إظهار كل الصفوف، بما في ذلك الصفوف التي لا تشترك بأي كلمة مع الاستعلام.",
+    "Copy": "نسخ",
+    "Paste": "لصق",
+    "Select all": "تحديد الكل"
   }
 }

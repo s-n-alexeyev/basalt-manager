@@ -535,6 +535,9 @@
     "Show all": "Alle zeigen",
     "No relevant matches for {query}.": "Keine passenden Treffer für {query}.",
     "Seeding": "Seed",
-    "Show every returned row, including results that share no words with the query.": "Alle Zeilen zeigen, auch Treffer ohne ein einziges gemeinsames Wort mit der Suchanfrage."
+    "Show every returned row, including results that share no words with the query.": "Alle Zeilen zeigen, auch Treffer ohne ein einziges gemeinsames Wort mit der Suchanfrage.",
+    "Copy": "Kopieren",
+    "Paste": "Einfügen",
+    "Select all": "Alles auswählen"
   }
 }
