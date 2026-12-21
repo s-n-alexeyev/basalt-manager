@@ -519,6 +519,7 @@
     "Paste": "粘贴",
     "Select all": "全选",
     "Starting…": "启动中…",
-    "Stopping…": "停止中…"
+    "Stopping…": "停止中…",
+    "Build: {commit} {date}": "构建: {commit} {date}"
   }
 }

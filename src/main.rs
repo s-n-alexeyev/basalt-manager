@@ -616,6 +616,11 @@ impl eframe::App for TestApp {
 
 fn self_test() {
     println!("app={}/{}", paths::APP_NAME, paths::APP_VERSION);
+    println!(
+        "build={}/{}",
+        basalt_manager::buildinfo::BUILD_COMMIT,
+        basalt_manager::buildinfo::BUILD_DATE
+    );
     println!("program={}", lock::own_program_path());
     println!("config={}", paths::config_path().display());
     println!("partial_registry={}", paths::partial_sources_path().display());

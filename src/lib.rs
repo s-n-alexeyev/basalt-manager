@@ -6,6 +6,7 @@
 //! engine / model / transfer / torrent subsystems and the egui UI shell.
 
 pub mod bench;
+pub mod buildinfo;
 pub mod config;
 pub mod config_translate;
 pub mod engine;

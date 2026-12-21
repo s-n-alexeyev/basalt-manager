@@ -540,6 +540,7 @@
     "Paste": "Pegar",
     "Select all": "Seleccionar todo",
     "Starting…": "Iniciando…",
-    "Stopping…": "Deteniendo…"
+    "Stopping…": "Deteniendo…",
+    "Build: {commit} {date}": "Compilación: {commit} {date}"
   }
 }

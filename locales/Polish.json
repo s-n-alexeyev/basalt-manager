@@ -547,6 +547,7 @@
     "Paste": "Wklej",
     "Select all": "Zaznacz wszystko",
     "Starting…": "Uruchamianie…",
-    "Stopping…": "Zatrzymywanie…"
+    "Stopping…": "Zatrzymywanie…",
+    "Build: {commit} {date}": "Kompilacja: {commit} {date}"
   }
 }

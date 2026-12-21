@@ -366,6 +366,20 @@ impl AboutApp {
                                 .weak()
                                 .size(12.0),
                             );
+                            // Build stamp (commit + date): a stale running
+                            // instance self-identifies here (user report:
+                            // repeated confusion between old and new binaries).
+                            ui.label(
+                                RichText::new(i18n::tr_f(
+                                    "Build: {commit} {date}",
+                                    &[
+                                        ("commit", crate::buildinfo::BUILD_COMMIT),
+                                        ("date", crate::buildinfo::BUILD_DATE),
+                                    ],
+                                ))
+                                .weak()
+                                .size(11.0),
+                            );
                         });
                     });
                 },

@@ -540,6 +540,7 @@
     "Paste": "Colar",
     "Select all": "Selecionar tudo",
     "Starting…": "Iniciando…",
-    "Stopping…": "Parando…"
+    "Stopping…": "Parando…",
+    "Build: {commit} {date}": "Build: {commit} {date}"
   }
 }

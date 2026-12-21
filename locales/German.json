@@ -540,6 +540,7 @@
     "Paste": "Einfügen",
     "Select all": "Alles auswählen",
     "Starting…": "Starten…",
-    "Stopping…": "Stoppen…"
+    "Stopping…": "Stoppen…",
+    "Build: {commit} {date}": "Build: {commit} {date}"
   }
 }

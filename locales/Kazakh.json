@@ -519,6 +519,7 @@
     "Paste": "Қою",
     "Select all": "Барлығын таңдау",
     "Starting…": "Іске қосу…",
-    "Stopping…": "Тоқтату…"
+    "Stopping…": "Тоқтату…",
+    "Build: {commit} {date}": "Жинау: {commit} {date}"
   }
 }

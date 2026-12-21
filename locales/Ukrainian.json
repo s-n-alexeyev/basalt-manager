@@ -547,6 +547,7 @@
     "Paste": "Вставити",
     "Select all": "Вибрати все",
     "Starting…": "Запуск…",
-    "Stopping…": "Зупинка…"
+    "Stopping…": "Зупинка…",
+    "Build: {commit} {date}": "Збірка: {commit} {date}"
   }
 }

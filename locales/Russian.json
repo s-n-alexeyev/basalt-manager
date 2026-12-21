@@ -555,6 +555,7 @@
     "Paste": "Вставить",
     "Select all": "Выделить всё",
     "Starting…": "Запуск…",
-    "Stopping…": "Остановка…"
+    "Stopping…": "Остановка…",
+    "Build: {commit} {date}": "Сборка: {commit} {date}"
   }
 }

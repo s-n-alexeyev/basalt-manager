@@ -519,6 +519,7 @@
     "Paste": "Yapıştır",
     "Select all": "Tümünü seç",
     "Starting…": "Başlatılıyor…",
-    "Stopping…": "Durduruluyor…"
+    "Stopping…": "Durduruluyor…",
+    "Build: {commit} {date}": "Derleme: {commit} {date}"
   }
 }

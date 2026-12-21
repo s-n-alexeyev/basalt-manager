@@ -6,6 +6,48 @@
 // binaries (`x86_64-w64-mingw32-windres`/`-ar`) instead of a plain `windres`,
 // so probe the PATH and point winres at whichever exists.
 
+/// Writes `OUT_DIR/build_info.rs` with `BUILD_COMMIT` / `BUILD_DATE`.
+fn write_build_info() {
+    let out_dir = std::env::var("OUT_DIR").expect("OUT_DIR");
+    let commit = std::process::Command::new("git")
+        .args(["rev-parse", "--short", "HEAD"])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .unwrap_or_else(|| "unknown".to_string());
+    // UTC date from the system time (no chrono dependency in build.rs).
+    let date = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| {
+            let days = (d.as_secs() / 86400) as i64;
+            let (y, m, dd) = civil_from_days(days);
+            format!("{y:04}-{m:02}-{dd:02}")
+        })
+        .unwrap_or_else(|_| "unknown".to_string());
+    let path = std::path::Path::new(&out_dir).join("build_info.rs");
+    let _ = std::fs::write(
+        path,
+        format!(
+            "pub const BUILD_COMMIT: &str = {commit:?};\npub const BUILD_DATE: &str = {date:?};\n"
+        ),
+    );
+}
+
+/// Howard Hinnant's `civil_from_days` (days since 1970-01-01 -> y/m/d).
+fn civil_from_days(z: i64) -> (i64, u64, u64) {
+    let z = z + 719468;
+    let era = if z >= 0 { z } else { z - 146096 } / 146097;
+    let doe = (z - era * 146097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    (if m <= 2 { y + 1 } else { y }, m, d)
+}
+
 fn on_path(tool: &str) -> bool {
     // Both separators: ':' on unix hosts, ';' on windows hosts.
     std::env::var("PATH")
@@ -17,6 +59,11 @@ fn on_path(tool: &str) -> bool {
 }
 
 fn main() {
+    // Build stamp (commit + UTC date) so every binary self-identifies in the
+    // About dialog / --self-test (user keeps hitting stale-binary confusion).
+    write_build_info();
+    println!("cargo:rerun-if-changed=.git/HEAD");
+
     let target_os = std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
     if target_os != "windows" {
         return;

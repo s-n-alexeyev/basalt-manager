@@ -561,6 +561,7 @@
     "Paste": "لصق",
     "Select all": "تحديد الكل",
     "Starting…": "بدء…",
-    "Stopping…": "إيقاف…"
+    "Stopping…": "إيقاف…",
+    "Build: {commit} {date}": "بناء: {commit} {date}"
   }
 }

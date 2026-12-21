@@ -519,6 +519,7 @@
     "Paste": "붙여넣기",
     "Select all": "전체 선택",
     "Starting…": "시작 중…",
-    "Stopping…": "중지 중…"
+    "Stopping…": "중지 중…",
+    "Build: {commit} {date}": "빌드: {commit} {date}"
   }
 }
