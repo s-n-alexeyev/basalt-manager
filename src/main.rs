@@ -306,7 +306,10 @@ fn run_dialog_child(kind: ui::DialogKind) -> ! {
     let app = ui::host::HostApp::new_dialog(shared.clone(), kind.clone());
     let geo_slot = app.geo_slot();
     let shared_persist = shared.clone();
-    let _ = eframe::run_native(&title, options, Box::new(move |_| Ok(Box::new(app))));
+    if let Err(e) = eframe::run_native(&title, options, Box::new(move |_| Ok(Box::new(app)))) {
+        // Surface window-creation failures instead of exiting silently.
+        util::warn(&format!("dialog child run_native failed: {e}"));
+    }
     // Window X close on a prompt/password child (not a button answer): report
     // Cancel over IPC so a waiting controller thread never hangs.
     #[cfg(unix)]

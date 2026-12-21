@@ -33,11 +33,57 @@ const MAX_BODY_WIDTH: f32 = 960.0;
 const MIN_BODY_WIDTH: f32 = 240.0;
 const ICON_SIZE: f32 = 48.0;
 
+/// Focus-loss debounce transition (see `AboutApp::focus_lost_at`): returns
+/// true when the window HELD focus for at least `hold_min` (a map flicker or
+/// a dialog opened behind another one never reaches that) and then lost it
+/// for at least `grace`. A real deactivation (alt-tab) closes after the
+/// grace; a window that never held focus never closes.
+fn focus_lost_close(
+    focused_since: &mut Option<std::time::Instant>,
+    lost_at: &mut Option<std::time::Instant>,
+    focused: Option<bool>,
+    hold_min: std::time::Duration,
+    grace: std::time::Duration,
+) -> bool {
+    match focused {
+        Some(true) => {
+            focused_since.get_or_insert_with(std::time::Instant::now);
+            *lost_at = None;
+        }
+        Some(false) => {
+            let held = match focused_since {
+                Some(s) => s.elapsed(),
+                // Never held focus (or a flicker already ignored): no close.
+                None => return false,
+            };
+            if held < hold_min {
+                // Map flicker: the "hold" was a single frame — forget it.
+                *focused_since = None;
+                *lost_at = None;
+                return false;
+            }
+            let lost = lost_at.get_or_insert_with(std::time::Instant::now);
+            if lost.elapsed() >= grace {
+                return true;
+            }
+        }
+        _ => {}
+    }
+    false
+}
+
 pub struct AboutApp {
     /// Set by Escape / Ctrl+Q / lost focus; the host closes the viewport.
     pub should_close: bool,
     /// Last observed `ViewportInfo::focused` (lost-focus close transitions).
     was_focused: bool,
+    /// When the focus was last lost while held (debounce: the Wayland
+    /// `focused` flag flickers on map and a dialog opened behind another
+    /// window never gains focus at all — closing immediately would kill
+    /// About the moment it opens).
+    focus_lost_at: Option<std::time::Instant>,
+    /// When the window first held focus (hold-min guard against map flicker).
+    focus_since: Option<std::time::Instant>,
     /// Content-fit fixed window size (original `adjustSize` + `setFixedSize`).
     desired_w: f32,
     desired_h: f32,
@@ -239,6 +285,8 @@ impl AboutApp {
         let mut app = Self {
             should_close: false,
             was_focused: false,
+            focus_lost_at: None,
+            focus_since: None,
             desired_w: 0.0,
             desired_h: 0.0,
             last_h: 0.0,
@@ -286,18 +334,24 @@ impl AboutApp {
             return;
         }
         // Close on losing focus (original WindowDeactivate after activation).
+        // Debounced: only a focus that was actually HELD and then lost for
+        // >= 400 ms counts as a deactivation; a window that never gained
+        // focus (opened behind another one) or a map flicker stays open.
         let focused = ui.input(|i| {
             i.raw
                 .viewports
                 .get(&i.raw.viewport_id)
                 .and_then(|vi| vi.focused)
         });
-        if let Some(f) = focused {
-            if self.was_focused && !f {
-                self.should_close = true;
-                return;
-            }
-            self.was_focused = f;
+        if focus_lost_close(
+            &mut self.focus_since,
+            &mut self.focus_lost_at,
+            focused,
+            std::time::Duration::from_millis(250),
+            std::time::Duration::from_millis(400),
+        ) {
+            self.should_close = true;
+            return;
         }
 
         let paras = about_paragraphs();
@@ -446,6 +500,40 @@ impl AboutApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn focus_close_debounce_never_closes_unfocused_and_flickering_windows() {
+        let hold_min = std::time::Duration::from_millis(60);
+        let grace = std::time::Duration::from_millis(60);
+        let mut since: Option<std::time::Instant> = None;
+        let mut lost: Option<std::time::Instant> = None;
+        // Never focused (opened behind another dialog): stays open.
+        for _ in 0..5 {
+            assert!(!focus_lost_close(
+                &mut since,
+                &mut lost,
+                Some(false),
+                hold_min,
+                grace
+            ));
+        }
+        assert!(since.is_none());
+        // Map flicker: focused for one frame then lost — the hold is
+        // forgotten (below hold-min) and later frames never close.
+        assert!(!focus_lost_close(&mut since, &mut lost, Some(true), hold_min, grace));
+        assert!(!focus_lost_close(&mut since, &mut lost, Some(false), hold_min, grace));
+        assert!(lost.is_none());
+        assert!(since.is_none());
+        for _ in 0..5 {
+            assert!(!focus_lost_close(&mut since, &mut lost, Some(false), hold_min, grace));
+        }
+        // Real deactivation: held past the hold-min, lost past the grace.
+        assert!(!focus_lost_close(&mut since, &mut lost, Some(true), hold_min, grace));
+        std::thread::sleep(hold_min + std::time::Duration::from_millis(20));
+        assert!(!focus_lost_close(&mut since, &mut lost, Some(false), hold_min, grace));
+        std::thread::sleep(grace + std::time::Duration::from_millis(20));
+        assert!(focus_lost_close(&mut since, &mut lost, Some(false), hold_min, grace));
+    }
 
     #[test]
     fn parse_segs_handles_multibyte_text() {
