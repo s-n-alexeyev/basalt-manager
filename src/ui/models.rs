@@ -250,6 +250,10 @@ fn hf_payload_markdown(repo: &str, info: &HfRepoInfo) -> String {
 struct PartInfo {
     name: String,
     oid: String,
+    /// Catalog download url for the part (original starts one transfer per
+    /// part name with the part's url/oid/size).
+    url: String,
+    size: Option<i64>,
 }
 
 /// One row of the models table: a local pack (parts merged) or a catalog file
@@ -766,6 +770,8 @@ impl ModelsApp {
                 .map(|m| PartInfo {
                     name: m.name.clone(),
                     oid: m.oid.clone(),
+                    url: m.download_url.clone(),
+                    size: m.remote_size,
                 })
                 .collect();
             rows.push(ViewRow {
@@ -832,6 +838,8 @@ impl ModelsApp {
                 parts: vec![PartInfo {
                     name: p.name.clone(),
                     oid: p.oid.clone(),
+                    url: p.url.clone(),
+                    size: None,
                 }],
                 local_size: None,
                 remote_size: None,
@@ -1042,7 +1050,10 @@ impl ModelsApp {
                     refresh_clicked = true;
                 }
                 let sel_downloading = sel
-                    .map(|r| self.downloads.contains_key(&r.name))
+                    .map(|r| {
+                        self.downloads.contains_key(&r.name)
+                            || r.parts.iter().any(|p| self.downloads.contains_key(&p.name))
+                    })
                     .unwrap_or(false);
                 if sel_downloading {
                     // Python parity: while the selected row downloads, the
@@ -1107,13 +1118,28 @@ impl ModelsApp {
         }
         if update_clicked {
             if let Some(r) = sel {
-                self.start_download(&r.name, &r.url, &r.oid, r.remote_size.or(r.local_size));
+                // Original: one transfer per part name of the pack (the row
+                // percentage is the average of the active parts).
+                if r.parts.is_empty() {
+                    self.start_download(&r.name, &r.url, &r.oid, r.remote_size.or(r.local_size));
+                } else {
+                    for p in &r.parts {
+                        self.start_download(&p.name, &p.url, &p.oid, p.size);
+                    }
+                }
             }
         }
         if stop_clicked {
             if let Some(r) = sel {
-                if let Some(c) = self.cancel_flags.get(&r.name) {
-                    c.store(true, Ordering::Relaxed);
+                let names: Vec<String> = if r.parts.is_empty() {
+                    vec![r.name.clone()]
+                } else {
+                    r.parts.iter().map(|p| p.name.clone()).collect()
+                };
+                for n in &names {
+                    if let Some(c) = self.cancel_flags.get(n) {
+                        c.store(true, Ordering::Relaxed);
+                    }
                 }
             }
             // The `.part` stays on disk for resume: refresh the partial status.
@@ -1358,11 +1384,14 @@ impl ModelsApp {
                     0.0
                 };
                 // Bar and sweep start at the first data column: the row-number
-                // header is never painted (original delegate).
+                // header is never painted (original delegate), and the
+                // percentage denominator is the data-area width (Qt viewport
+                // excludes the vertical header), not the whole panel.
                 let start_x = rect.left() + ROW_NUM_W;
+                let data_w = (view_w - ROW_NUM_W).max(1.0);
                 if pct > 0.0 {
-                    let filled = progress_bar_fill(view_w as f64, pct) as f32;
-                    let w = filled.min(rect.right() + 1.0) - start_x;
+                    let filled = progress_bar_fill(data_w as f64, pct) as f32;
+                    let w = filled.min(rect.right() + 1.0 - start_x);
                     if w > 0.0 {
                         p.rect_filled(
                             egui::Rect::from_min_size(
@@ -1372,7 +1401,7 @@ impl ModelsApp {
                             0,
                             egui::Color32::from_rgba_unmultiplied(56, 189, 248, 60),
                         );
-                        let edge_x = filled - 1.5;
+                        let edge_x = start_x + filled - 1.5;
                         if start_x <= edge_x && edge_x <= rect.right() + 1.0 {
                             p.rect_filled(
                                 egui::Rect::from_min_size(
@@ -1385,20 +1414,23 @@ impl ModelsApp {
                         }
                     }
                 } else if dl_active.iter().any(|n| row_names.contains(n)) || sha_here {
-                    let (left, band) = sweep_band(view_w as f64, ph);
-                    let (left, band) = (left as f32, band as f32);
-                    let w = ((left + band).min(rect.right() + 1.0)) - start_x;
+                    let (left, band) = sweep_band(data_w as f64, ph);
+                    let left_abs = start_x + left as f32;
+                    let band = band as f32;
+                    let from = start_x.max(left_abs);
+                    let to = (left_abs + band).min(rect.right() + 1.0);
+                    let w = to - from;
                     if w > 0.0 {
                         p.rect_filled(
                             egui::Rect::from_min_size(
-                                egui::pos2(start_x, rect.top()),
+                                egui::pos2(from, rect.top()),
                                 egui::vec2(w, rect.height()),
                             ),
                             0,
                             egui::Color32::from_rgba_unmultiplied(56, 189, 248, 55),
                         );
-                        let edge_x = left + band - 1.5;
-                        if start_x <= edge_x && edge_x <= rect.right() + 1.0 {
+                        let edge_x = left_abs + band - 1.5;
+                        if from <= edge_x && edge_x <= rect.right() + 1.0 {
                             p.rect_filled(
                                 egui::Rect::from_min_size(
                                     egui::pos2(edge_x, rect.top()),
@@ -4226,8 +4258,18 @@ mod tests {
             url: String::new(),
             oid: String::new(),
             parts: vec![
-                PartInfo { name: "Qwen-01.basalt".to_string(), oid: String::new() },
-                PartInfo { name: "Qwen-02.basalt".to_string(), oid: String::new() },
+                PartInfo {
+                    name: "Qwen-01.basalt".to_string(),
+                    oid: String::new(),
+                    url: String::new(),
+                    size: None,
+                },
+                PartInfo {
+                    name: "Qwen-02.basalt".to_string(),
+                    oid: String::new(),
+                    url: String::new(),
+                    size: None,
+                },
             ],
             local_size: Some(2),
             remote_size: Some(2),
