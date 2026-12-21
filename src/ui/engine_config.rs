@@ -752,6 +752,10 @@ impl EngineConfigApp {
             }
             _ => {}
         }
+        // The popup click may have cleared focus; egui collapses the
+        // selection at the START of `show` without focus, so re-focus the
+        // editor right after writing the new range/selection.
+        ctx.memory_mut(|mem| mem.request_focus(id));
     }
 
     /// `_start_tr_for`.
@@ -1480,6 +1484,10 @@ impl EngineConfigApp {
                                 // the snapshot on both.
                                 let secondary_active = secondary
                                     || ui.ctx().input(|i| i.pointer.secondary_released());
+                                let force_window = self
+                                    .right_click_at
+                                    .map(|t| t.elapsed() < std::time::Duration::from_millis(600))
+                                    .unwrap_or(false);
                                 let cur_range =
                                     egui::widgets::text_edit::TextEditState::load(ui.ctx(), ed_id)
                                         .and_then(|s| s.cursor.char_range());
@@ -1487,11 +1495,19 @@ impl EngineConfigApp {
                                     &mut self.sel_snapshot,
                                     cur_range,
                                     secondary_active,
-                                    self.right_click_at
-                                        .map(|t| t.elapsed() < std::time::Duration::from_millis(600))
-                                        .unwrap_or(false),
+                                    force_window,
                                     ui.ctx().input(|i| !i.pointer.any_pressed()),
                                 );
+                                // egui ALSO collapses the selection at the START
+                                // of `show` when the widget lacks focus
+                                // (`owns_ime_events == has_focus`), which is what
+                                // actually ate the selection on right click (and
+                                // killed select-all). Keep the focus on the
+                                // editor through the right click and the whole
+                                // restore window so the selection survives.
+                                if secondary || force_window {
+                                    ui.memory_mut(|mem| mem.request_focus(ed_id));
+                                }
                                 if let Some(range) = restore {
                                     if let Some(mut state) =
                                         egui::widgets::text_edit::TextEditState::load(
