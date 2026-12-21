@@ -336,7 +336,10 @@ fn run_dialog_child(kind: ui::DialogKind) -> ! {
         );
     }
     // Remember the window geometry (a manual resize must survive restarts).
-    if resizable {
+    // Only for daemon-spawned children (BASALT_MANAGER_CHILD): manual
+    // `--dialog` test launches must never overwrite the saved geometry of
+    // the user's config (user report: settings reset after my builds).
+    if resizable && std::env::var_os("BASALT_MANAGER_CHILD").is_some() {
         if let Ok(g) = geo_slot.lock() {
             if g.len() >= 2 && g[0] >= ui::MIN_GEO_W && g[1] >= ui::MIN_GEO_H {
                 let mut cfg = shared_persist.cfg.lock().unwrap();
