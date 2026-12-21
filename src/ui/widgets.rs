@@ -79,6 +79,9 @@ pub struct TabBarOutcome {
     /// Rect of the selected tab (in screen coords), used to mask the pane top
     /// border under it so the selected tab visually merges with the content.
     pub selected_rect: Rect,
+    /// Bottom edge of the tab row: the pane frame's top border is raised to
+    /// exactly here (tabs touch the border from above, no floating gap).
+    pub bottom: f32,
     pub pane_fill: Color32,
     pub stroke: Stroke,
 }
@@ -174,6 +177,7 @@ pub fn tab_bar(
 
     let mut clicked = None;
     let mut selected_rect = Rect::ZERO;
+    let bar_top = ui.cursor().min.y;
     ui.push_id(id_salt, |ui| {
         ui.horizontal(|ui| {
             // Visible gap between tabs: flush tabs merged into one block.
@@ -272,6 +276,7 @@ pub fn tab_bar(
     TabBarOutcome {
         clicked,
         selected_rect,
+        bottom: bar_top + TAB_H,
         pane_fill: base_fill,
         stroke,
     }
@@ -283,37 +288,49 @@ pub fn tab_pane<R>(
     bar: &TabBarOutcome,
     add: impl FnOnce(&mut Ui) -> R,
 ) -> R {
-    // No layout gap between the tab row and the pane: the selected tab and
-    // the pane must read as a single outlined shape.
-    ui.spacing_mut().item_spacing.y = 0.0;
+    // The pane frame is drawn here with its TOP border raised exactly to the
+    // tab row's bottom edge (tabs touch the border, no floating gap), the
+    // border masked under the selected tab so tab + content read as one
+    // outline. Allocating through `Frame::show` would insert the layout item
+    // spacing between the tab row and the frame and the tabs would float.
     let fill = bar.pane_fill;
     let stroke = bar.stroke;
-    let inner = egui::Frame::new()
-        .fill(fill)
-        .stroke(stroke)
-        .corner_radius(CornerRadius {
-            nw: 0,
-            ne: 0,
-            sw: 4,
-            se: 4,
-        })
-        .inner_margin(egui::Margin::same(6))
-        .show(ui, |ui| add(ui));
-    // Mask the pane's top border under the selected tab (drawn after the
-    // frame so it cannot be hidden by a fill).
-    let fr = inner.response.rect;
+    let cursor = ui.cursor().min;
+    let view_bottom = cursor.y + ui.available_height();
+    let h = (view_bottom - bar.bottom).max(24.0);
+    let frame_rect =
+        Rect::from_min_size(pos2(cursor.x, bar.bottom), vec2(ui.available_width(), h));
+    let cr = CornerRadius {
+        nw: 0,
+        ne: 0,
+        sw: 4,
+        se: 4,
+    };
+    ui.painter().rect_filled(frame_rect, cr, fill);
+    ui.painter().rect(
+        frame_rect,
+        cr,
+        Color32::TRANSPARENT,
+        stroke,
+        StrokeKind::Inside,
+    );
     let sel = bar.selected_rect;
-    if fr.is_positive() && sel.width() > 4.0 {
-        // Mask the pane's top border over the FULL selected-tab width so the
-        // tab + pane outline is continuous (no broken stubs at the edges).
+    if sel.width() > 4.0 {
         let mask = Rect::from_min_max(
-            pos2(sel.left() - 0.5, fr.top() - 0.5),
-            pos2(sel.right() + 0.5, fr.top() + 1.5),
+            pos2(sel.left() - 0.5, frame_rect.top() - 0.5),
+            pos2(sel.right() + 0.5, frame_rect.top() + 1.5),
         );
         let painter = ui.painter().with_clip_rect(mask);
         painter.rect_filled(mask, 0, fill);
     }
-    inner.inner
+    let inner = frame_rect.shrink(6.0);
+    let out = ui.scope_builder(
+        egui::UiBuilder::new()
+            .max_rect(inner)
+            .layout(egui::Layout::top_down(egui::Align::Min)),
+        |ui| add(ui),
+    );
+    out.inner
 }
 
 // ---------------------------------------------------------------------------

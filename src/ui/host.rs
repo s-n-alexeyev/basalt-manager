@@ -1170,6 +1170,19 @@ impl eframe::App for HostApp {
         self.attach_root_icon(frame);
         #[cfg(not(target_os = "linux"))]
         let _ = frame;
+        // System theme follow-up FIRST: dialog children early-return below,
+        // so the Breeze palette must be applied before that branch or every
+        // tray dialog would keep egui's default (dim) visuals.
+        // System theme follow-up (cached; gsettings/file reads are cheap but
+        // not per-frame).
+        if self.last_theme_check.elapsed() >= Duration::from_secs(30) {
+            self.last_theme_check = std::time::Instant::now();
+            let theme = crate::config::detect_system_theme();
+            if theme != self.system_theme {
+                self.system_theme = theme.clone();
+                ctx.set_visuals(super::themed_visuals(theme == "light"));
+            }
+        }
         // Dialog child process: the root window is the dialog; only nested
         // viewports (file picker, …) need maintenance — no tray, no polling.
         if self.mode == HostMode::Dialog {
@@ -1290,16 +1303,6 @@ impl eframe::App for HostApp {
         }
         // 4. Status polling.
         let poll_ms = self.shared.with_config(|c| c.poll_ms).max(500);
-        // System theme follow-up (cached; gsettings/file reads are cheap but
-        // not per-frame).
-        if self.last_theme_check.elapsed() >= Duration::from_secs(30) {
-            self.last_theme_check = std::time::Instant::now();
-            let theme = crate::config::detect_system_theme();
-            if theme != self.system_theme {
-                self.system_theme = theme.clone();
-                ctx.set_visuals(super::themed_visuals(theme == "light"));
-            }
-        }
         // 3b. Global /v1/models snapshot → loading/unloading + loaded model.
         if let Some(rx) = self.model_rx.as_ref() {
             let mut latest = None;
