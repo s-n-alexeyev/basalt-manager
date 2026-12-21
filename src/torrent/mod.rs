@@ -61,6 +61,10 @@ pub fn load_torrent_registry() -> Map<String, Value> {
 
 /// Save the torrent registry (pretty, UTF-8, non-ASCII preserved).
 pub fn save_torrent_registry(reg: &Map<String, Value>) {
+    // The test binary must never touch the user's registry (see save_config).
+    if cfg!(test) {
+        return;
+    }
     let path = paths::torrent_registry_path();
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);

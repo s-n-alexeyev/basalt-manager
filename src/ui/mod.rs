@@ -351,6 +351,13 @@ impl Context {
         self.cfg.lock().unwrap().clone()
     }
     pub fn save_config(&self) {
+        // NEVER write the real config from the test binary: a single test
+        // saving a `Config::default()` context overwrote the user's settings
+        // with defaults (observed: `cargo test` wiped paths, setup_done and
+        // window sizes, so the setup wizard opened on the next launch).
+        if cfg!(test) {
+            return;
+        }
         let cfg = self.cfg.lock().unwrap().clone();
         let _ = cfg.save();
     }
