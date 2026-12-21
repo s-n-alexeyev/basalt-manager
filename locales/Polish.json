@@ -545,6 +545,8 @@
     "Show every returned row, including results that share no words with the query.": "Pokaż wszystkie wiersze, także te bez ani jednego wspólnego słowa z zapytaniem.",
     "Copy": "Kopiuj",
     "Paste": "Wklej",
-    "Select all": "Zaznacz wszystko"
+    "Select all": "Zaznacz wszystko",
+    "Starting…": "Uruchamianie…",
+    "Stopping…": "Zatrzymywanie…"
   }
 }

@@ -341,7 +341,9 @@ fn run_dialog_child(kind: ui::DialogKind) -> ! {
             if g.len() >= 2 && g[0] >= ui::MIN_GEO_W && g[1] >= ui::MIN_GEO_H {
                 let mut cfg = shared_persist.cfg.lock().unwrap();
                 // Wayland-only persistence: size only, never X11 position.
-                cfg.window_sizes.insert(kind.geo_key().to_string(), vec![g[0], g[1]]);
+                if kind.persists_geometry() {
+                    cfg.window_sizes.insert(kind.geo_key().to_string(), vec![g[0], g[1]]);
+                }
                 drop(cfg);
                 shared_persist.save_config();
             }

@@ -538,6 +538,8 @@
     "Show every returned row, including results that share no words with the query.": "Mostra tutte le righe, comprese quelle senza alcuna parola in comune con la ricerca.",
     "Copy": "Copia",
     "Paste": "Incolla",
-    "Select all": "Seleziona tutto"
+    "Select all": "Seleziona tutto",
+    "Starting…": "Avvio…",
+    "Stopping…": "Arresto…"
   }
 }

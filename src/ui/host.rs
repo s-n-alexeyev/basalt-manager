@@ -304,9 +304,9 @@ fn build_state(shared: Shared, kind: DialogKind) -> DialogState {
 /// dialogs that have one (Settings / wizard), default size otherwise. Called
 /// before the window is created (Wayland cannot resize a mapped toplevel).
 pub fn dialog_root_size(shared: &Shared, kind: &DialogKind) -> [f32; 2] {
-    // Resizable dialogs remember the user's manual resize; non-resizable ones
-    // are content-computed (headless measurement).
-    if kind.resizable() {
+    // Resizable dialogs in the original's persisted set remember the user's
+    // manual resize; everything else is content-computed (headless measurement).
+    if kind.resizable() && kind.persists_geometry() {
         let key = kind.geo_key();
         if let Some(g) = shared.with_config(|c| c.window_sizes.get(key).cloned()) {
             if g.len() >= 2 && g[0] >= MIN_GEO_W && g[1] >= MIN_GEO_H {
@@ -1009,7 +1009,7 @@ impl HostApp {
                 // Persist the last size (Wayland has no client-readable
                 // position; legacy [w, h, x, y] entries are trimmed at open).
                 let geo = entry.current_geo.lock().unwrap().clone();
-                if entry.kind.resizable()
+                if entry.kind.persists_geometry()
                     && geo.len() >= 2
                     && geo[0] >= MIN_GEO_W
                     && geo[1] >= MIN_GEO_H

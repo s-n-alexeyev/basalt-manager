@@ -1,18 +1,18 @@
-//! Torrent distribution dialog — parity with `TorrentShareDialog`: a table
-//! (Model / Size / Status / Seed checkbox) with row selection, live seeder
-//! status captions, and the bottom action row (Save .torrent with web seed /
-//! Copy magnet link / stretch / Close).
+//! Torrent distribution dialog — parity with `TorrentShareDialog` plus the
+//! user-requested seeding UX rework: a table (Model / Size / Status) with a
+//! per-row seeding toggle button (optimistic pending states), row selection,
+//! a row context menu, and the bottom action row (Save .torrent with web
+//! seed / Copy magnet link / Close).
 
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use egui::Ui;
+use egui::{Rect, Ui};
 
 use crate::i18n;
 use crate::torrent::create::{magnet_link, torrent_with_url_list};
 use crate::torrent::{load_torrent_registry, DEFAULT_TORRENT_TRACKERS};
-use crate::ui::widgets::{TableConfig, TableState, UiCell, UiRow};
 use crate::ui::Shared;
 
 /// A registry entry for the dialog.
@@ -67,16 +67,24 @@ fn load_entries() -> Vec<Entry> {
     out
 }
 
+/// Optimistic seeding toggle state: the requested direction until the live
+/// status confirms it (or 20 s pass).
+#[derive(Clone)]
+pub(crate) struct PendingSeed {
+    desired: bool,
+    since: Instant,
+}
+
 pub struct TorrentShareApp {
     shared: Shared,
     entries: Vec<Entry>,
-    table_state: TableState,
     selected: Option<usize>,
     /// Live seeder status per model (original `_seeder_status_text` inputs).
     stats: HashMap<String, crate::ipc::SeederStats>,
     /// `(uploaded, at)` per model for the kB/s rate caption.
     rate_prev: HashMap<String, (u64, Instant)>,
     rate: HashMap<String, f64>,
+    pending: HashMap<String, PendingSeed>,
     last_refresh: Instant,
     pending_clipboard: Option<String>,
     /// Set by the Close button; the host closes the viewport (the legacy
@@ -105,22 +113,22 @@ impl TorrentShareApp {
         Self {
             shared,
             entries: load_entries(),
-            table_state: TableState::default(),
             selected: None,
             stats: HashMap::new(),
             rate_prev: HashMap::new(),
             rate: HashMap::new(),
+            pending: HashMap::new(),
             last_refresh: Instant::now(),
             pending_clipboard: None,
             should_close: false,
         }
     }
 
-    /// Refresh live seeder status (~1 s cadence): in-process reads the
-    /// shared seeder map, a dialog child asks the tray daemon over IPC.
-    fn refresh_stats(&mut self) {
+    /// Refresh live seeder status (`force` skips the ~1 s cadence, used right
+    /// after a toggle so the UI reacts immediately).
+    fn refresh_stats(&mut self, force: bool) {
         let now = Instant::now();
-        if now.duration_since(self.last_refresh) < Duration::from_secs(1) {
+        if !force && now.duration_since(self.last_refresh) < Duration::from_secs(1) {
             return;
         }
         self.last_refresh = now;
@@ -144,24 +152,32 @@ impl TorrentShareApp {
                 self.rate_prev.remove(&entry.name);
                 self.rate.remove(&entry.name);
             }
+            // Resolve optimistic toggles once the live status confirms them.
+            if let Some(p) = self.pending.get(&entry.name) {
+                let confirmed = stats.seeding == p.desired;
+                let timed_out = now.duration_since(p.since) >= Duration::from_secs(20);
+                if confirmed || timed_out {
+                    self.pending.remove(&entry.name);
+                }
+            }
             self.stats.insert(entry.name.clone(), stats);
         }
     }
 
-    /// Seed checkbox toggled: start or stop the seeder (original
-    /// `_on_item_changed` on the Seed column).
-    fn toggle_seeding(&mut self, name: &str) {
-        let stats = self.stats.get(name).cloned().unwrap_or_default();
-        if stats.seeding || self.entry_seeding(name) {
+    /// Seeding toggle button / context menu action (user-requested rework:
+    /// explicit per-row control instead of a tiny table checkbox).
+    fn request_seed(&mut self, name: &str, desired: bool) {
+        self.pending
+            .insert(name.to_string(), PendingSeed { desired, since: Instant::now() });
+        if desired {
+            if let Some(spec) = self.seeder_spec(name) {
+                super::start_seeding(self.shared.clone(), spec);
+            }
+        } else {
             super::stop_seeding(&self.shared, name);
-            self.entries = load_entries();
-            return;
         }
-        let Some(spec) = self.seeder_spec(name) else {
-            return;
-        };
-        super::start_seeding(self.shared.clone(), spec);
         self.entries = load_entries();
+        self.refresh_stats(true);
     }
 
     fn entry_seeding(&self, name: &str) -> bool {
@@ -170,6 +186,10 @@ impl TorrentShareApp {
             .find(|e| e.name == name)
             .map(|e| e.seeding)
             .unwrap_or(false)
+    }
+
+    fn seeding_state(&self, name: &str) -> bool {
+        self.stats.get(name).map(|s| s.seeding).unwrap_or(false) || self.entry_seeding(name)
     }
 
     /// Rebuild the seeding spec from the registry entry (same construction
@@ -292,6 +312,22 @@ impl TorrentShareApp {
     }
 }
 
+/// Button label for a row's seeding control (optimistic pending states).
+pub(crate) fn seed_button_label(pending: Option<&PendingSeed>, seeding: bool) -> String {
+    if let Some(p) = pending {
+        return if p.desired {
+            i18n::tr("Starting…")
+        } else {
+            i18n::tr("Stopping…")
+        };
+    }
+    if seeding {
+        i18n::tr("Stop")
+    } else {
+        i18n::tr("Seed")
+    }
+}
+
 impl TorrentShareApp {
     /// Render the dialog into `ui` (host viewport or legacy window).
     pub fn render(&mut self, ui: &mut Ui) {
@@ -306,15 +342,14 @@ impl TorrentShareApp {
             ui.ctx().copy_text(text);
         }
 
-        self.refresh_stats();
+        self.refresh_stats(false);
         ui.ctx().request_repaint_after(Duration::from_millis(500));
 
         let mut close = false;
-        let mut toggle_name: Option<String> = None;
-        let mut action: Option<(usize, &'static str)> = None;
+        let mut toggle: Option<(String, bool)> = None;
+        let mut row_action: Option<(usize, &'static str)> = None;
 
-        // Bottom action row (original `btns`): web seed save + magnet copy on
-        // the left, Close on the right; both actions need a selected row.
+        // Bottom action row (original `btns`).
         egui::Panel::bottom("share_bar").show(ui, |ui| {
             ui.horizontal(|ui| {
                 let has_row = self.selected.is_some();
@@ -325,13 +360,13 @@ impl TorrentShareApp {
                     )
                     .clicked()
                 {
-                    action = self.selected.map(|i| (i, "webseed"));
+                    row_action = self.selected.map(|i| (i, "webseed"));
                 }
                 if ui
                     .add_enabled(has_row, egui::Button::new(i18n::tr("Copy magnet link")))
                     .clicked()
                 {
-                    action = self.selected.map(|i| (i, "copy"));
+                    row_action = self.selected.map(|i| (i, "copy"));
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui.button(i18n::tr("Close")).clicked() {
@@ -342,56 +377,215 @@ impl TorrentShareApp {
         });
 
         egui::CentralPanel::default().show(ui, |ui| {
-            let rows: Vec<UiRow> = self
-                .entries
-                .iter()
-                .map(|entry| {
-                    let stats = self.stats.get(&entry.name).cloned().unwrap_or_default();
-                    let rate = self.rate.get(&entry.name).copied().unwrap_or(0.0);
-                    let name_cell = UiCell::new(entry.name.clone()).mono().tip_text(entry.name.clone());
-                    let size_cell = UiCell::new(i18n::format_bytes(Some(entry.size))).right();
-                    let status_cell = UiCell::new(seeder_status_text(&stats, rate));
-                    let seed_cell = UiCell::new("").check(stats.seeding || entry.seeding);
-                    UiRow::new(vec![name_cell, size_cell, status_cell, seed_cell])
-                })
-                .collect();
-            let headers = [
-                i18n::tr("Model"),
-                i18n::tr("Size"),
-                i18n::tr("Status"),
-                i18n::tr("Seed"),
-            ];
-            let outcome = crate::ui::widgets::table(
-                ui,
-                &mut self.table_state,
-                TableConfig::new("torrent_share", &headers, &rows)
-                    .selectable(true)
-                    .selected(self.selected)
-                    .stretch(Some(0))
-                    .stretch_min_content(true)
-                    .row_height(24.0)
-                    .header_height(26.0),
+            let avail = ui.available_width().max(320.0);
+            let action_w = 110.0;
+            let size_w = 90.0;
+            let head_h = 26.0;
+            let row_h = 24.0;
+            let model_w = (avail - size_w - 160.0 - action_w).max(120.0);
+            let status_w = (avail - model_w - size_w - action_w).max(80.0);
+
+            // Stationary header band (same 26 px as table headers elsewhere).
+            let head_rect = ui
+                .allocate_rect(egui::Rect::from_min_size(ui.cursor().min, egui::vec2(avail, head_h)), egui::Sense::hover())
+                .rect;
+            let hpainter = ui.painter();
+            let head_bg = crate::ui::widgets::header_fill(ui);
+            let line = crate::ui::widgets::border_color(ui);
+            let stroke = egui::Stroke::new(1.0, line);
+            hpainter.rect_filled(head_rect, 0.0, head_bg);
+            hpainter.line_segment(
+                [
+                    head_rect.left_bottom() + egui::vec2(0.0, -1.0),
+                    head_rect.right_bottom() + egui::vec2(0.0, -1.0),
+                ],
+                stroke,
             );
-            if let Some(ri) = outcome.clicked_row {
-                self.selected = Some(ri);
-            }
-            if let Some((ri, col)) = outcome.check_toggle {
-                if col == 3 {
-                    if let Some(entry) = self.entries.get(ri) {
-                        toggle_name = Some(entry.name.clone());
-                    }
+            let hfont = egui::TextStyle::Body.resolve(ui.style());
+            let hcolor = ui.visuals().strong_text_color();
+            let mut hx = head_rect.left();
+            for (w, label, align_right) in [
+                (model_w, i18n::tr("Model"), false),
+                (size_w, i18n::tr("Size"), true),
+                (status_w, i18n::tr("Status"), false),
+                (action_w, i18n::tr("Seed"), false),
+            ] {
+                let galley = ui.ctx().fonts_mut(|f| {
+                    f.layout_no_wrap(label.clone(), hfont.clone(), hcolor)
+                });
+                let pos = if align_right {
+                    egui::pos2(hx + w - 8.0 - galley.size().x, head_rect.center().y - galley.size().y * 0.5)
+                } else {
+                    egui::pos2(hx + 8.0, head_rect.center().y - galley.size().y * 0.5)
+                };
+                hpainter.galley(pos, galley, hcolor);
+                hx += w;
+                if w != action_w {
+                    hpainter.vline(hx, head_rect.y_range(), stroke);
                 }
             }
+
+            egui::ScrollArea::vertical()
+                .id_salt("torrent_share_rows")
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    let entries = self.entries.clone();
+                    let mut ctx_menu: Option<(usize, &'static str)> = None;
+                    for (ri, entry) in entries.iter().enumerate() {
+                        let name = entry.name.clone();
+                        let stats = self.stats.get(&name).cloned().unwrap_or_default();
+                        let rate = self.rate.get(&name).copied().unwrap_or(0.0);
+                        let pending = self.pending.get(&name).cloned();
+                        let seeding = self.seeding_state(&name);
+                        let row_rect = ui
+                            .allocate_rect(
+                                egui::Rect::from_min_size(
+                                    ui.cursor().min,
+                                    egui::vec2(avail, row_h),
+                                ),
+                                egui::Sense::hover(),
+                            )
+                            .rect;
+                        let selected = self.selected == Some(ri);
+                        let painter = ui.painter().with_clip_rect(row_rect);
+                        if selected {
+                            painter.rect_filled(row_rect, 0.0, ui.visuals().selection.bg_fill);
+                        }
+                        let text_color = ui.visuals().text_color();
+                        let mono = egui::TextStyle::Monospace.resolve(ui.style());
+                        let body = egui::TextStyle::Body.resolve(ui.style());
+                        // Model
+                        let galley = ui.ctx().fonts_mut(|f| {
+                            f.layout_no_wrap(
+                                name.clone(),
+                                mono.clone(),
+                                if selected { ui.visuals().strong_text_color() } else { text_color },
+                            )
+                        });
+                        painter.galley(
+                            egui::pos2(
+                                row_rect.left() + 8.0,
+                                row_rect.center().y - galley.size().y * 0.5,
+                            ),
+                            galley,
+                            if selected { ui.visuals().strong_text_color() } else { text_color },
+                        );
+                        // Size (right aligned)
+                        let size_text = i18n::format_bytes(Some(entry.size));
+                        let galley = ui.ctx().fonts_mut(|f| {
+                            f.layout_no_wrap(size_text, body.clone(), text_color)
+                        });
+                        painter.galley(
+                            egui::pos2(
+                                row_rect.left() + model_w + size_w - 8.0 - galley.size().x,
+                                row_rect.center().y - galley.size().y * 0.5,
+                            ),
+                            galley,
+                            text_color,
+                        );
+                        // Status
+                        let status_text = seeder_status_text(&stats, rate);
+                        let galley = ui.ctx().fonts_mut(|f| {
+                            f.layout_no_wrap(status_text, body.clone(), text_color)
+                        });
+                        painter.galley(
+                            egui::pos2(
+                                row_rect.left() + model_w + size_w + 8.0,
+                                row_rect.center().y - galley.size().y * 0.5,
+                            ),
+                            galley,
+                            text_color,
+                        );
+                        // Row grid lines
+                        painter.vline(row_rect.left() + model_w, row_rect.y_range(), stroke);
+                        painter.vline(row_rect.left() + model_w + size_w, row_rect.y_range(), stroke);
+                        painter.hline(row_rect.x_range(), row_rect.bottom() - 0.5, stroke);
+
+                        // Selection area excludes the action column.
+                        let select_rect = Rect::from_min_size(
+                            row_rect.left_bottom(),
+                            egui::vec2(avail - action_w, row_h),
+                        );
+                        let resp = ui.interact(
+                            select_rect,
+                            egui::Id::unique(("share_row", ri)),
+                            egui::Sense::click(),
+                        );
+                        if resp.clicked() {
+                            self.selected = Some(ri);
+                        }
+                        let menu_resp = resp.context_menu(|ui| {
+                            if ui.button(i18n::tr("Seed")).clicked() {
+                                ctx_menu = Some((ri, "seed"));
+                                ui.close();
+                            }
+                            if ui.button(i18n::tr("Stop")).clicked() {
+                                ctx_menu = Some((ri, "stop"));
+                                ui.close();
+                            }
+                            if ui.button(i18n::tr("Save .torrent with web seed")).clicked() {
+                                ctx_menu = Some((ri, "webseed"));
+                                ui.close();
+                            }
+                            if ui.button(i18n::tr("Copy magnet link")).clicked() {
+                                ctx_menu = Some((ri, "copy"));
+                                ui.close();
+                            }
+                        });
+                        let _ = menu_resp;
+
+                        // Per-row seeding toggle button (action column).
+                        let btn_rect = Rect::from_min_size(
+                            row_rect.left_bottom() + egui::vec2(avail - action_w + 6.0, 3.0),
+                            egui::vec2(action_w - 12.0, row_h - 6.0),
+                        );
+                        let btn_resp = ui.interact(btn_rect, egui::Id::unique(("share_btn", ri)), egui::Sense::click());
+                        let label = seed_button_label(pending.as_ref(), seeding);
+                        let galley = ui.ctx().fonts_mut(|f| {
+                            f.layout_no_wrap(label.clone(), body.clone(), ui.visuals().strong_text_color())
+                        });
+                        let bg = ui.visuals().widgets.inactive.bg_fill;
+                        ui.painter().rect_filled(btn_rect, 3.0, bg);
+                        ui.painter().rect_stroke(
+                            btn_rect,
+                            3.0,
+                            egui::Stroke::new(1.0, ui.visuals().widgets.noninteractive.bg_stroke.color),
+                            egui::StrokeKind::Inside,
+                        );
+                        ui.painter().galley(
+                            btn_rect.center() - galley.size() * 0.5,
+                            galley,
+                            ui.visuals().strong_text_color(),
+                        );
+                        if btn_resp.clicked() {
+                            toggle = Some((name.clone(), !seeding));
+                        }
+                        let hover = btn_resp.hovered();
+                        if hover {
+                            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                        }
+                    }
+                    if let Some((ri, action)) = ctx_menu {
+                        row_action = Some((ri, match action {
+                            "seed" => "seed_on",
+                            "stop" => "seed_off",
+                            "webseed" => "webseed",
+                            _ => "copy",
+                        }));
+                    }
+                });
         });
 
-        if let Some(name) = toggle_name {
-            self.toggle_seeding(&name);
+        if let Some((name, desired)) = toggle {
+            self.request_seed(&name, desired);
         }
-        if let Some((idx, kind)) = action {
+        if let Some((idx, action)) = row_action {
             if let Some(entry) = self.entries.get(idx).cloned() {
-                match kind {
+                match action {
                     "webseed" => self.save_webseed(&entry),
-                    _ => self.copy_magnet(&entry),
+                    "copy" => self.copy_magnet(&entry),
+                    "seed_on" => self.request_seed(&entry.name, true),
+                    _ => self.request_seed(&entry.name, false),
                 }
             }
         }
@@ -418,5 +612,15 @@ mod tests {
         assert!(text.contains("2 peers"));
         assert!(text.contains("340.5 kB/s"));
         assert!(text.contains(&i18n::format_bytes(Some(2048))));
+    }
+
+    #[test]
+    fn seed_button_labels_show_pending_states() {
+        let pending_on = PendingSeed { desired: true, since: Instant::now() };
+        let pending_off = PendingSeed { desired: false, since: Instant::now() };
+        assert_eq!(seed_button_label(Some(&pending_on), false), i18n::tr("Starting…"));
+        assert_eq!(seed_button_label(Some(&pending_off), true), i18n::tr("Stopping…"));
+        assert_eq!(seed_button_label(None, true), i18n::tr("Stop"));
+        assert_eq!(seed_button_label(None, false), i18n::tr("Seed"));
     }
 }

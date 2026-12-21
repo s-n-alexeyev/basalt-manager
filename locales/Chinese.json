@@ -517,6 +517,8 @@
     "Show every returned row, including results that share no words with the query.": "显示所有行，包括与查询没有一个共同词的行。",
     "Copy": "复制",
     "Paste": "粘贴",
-    "Select all": "全选"
+    "Select all": "全选",
+    "Starting…": "启动中…",
+    "Stopping…": "停止中…"
   }
 }

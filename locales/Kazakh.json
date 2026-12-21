@@ -517,6 +517,8 @@
     "Show every returned row, including results that share no words with the query.": "Сұраумен ешқандай сөзі сәйкес келмейтін жолдарды қоса көрсету.",
     "Copy": "Көшіру",
     "Paste": "Қою",
-    "Select all": "Барлығын таңдау"
+    "Select all": "Барлығын таңдау",
+    "Starting…": "Іске қосу…",
+    "Stopping…": "Тоқтату…"
   }
 }

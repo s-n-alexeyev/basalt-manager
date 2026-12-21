@@ -517,6 +517,8 @@
     "Show every returned row, including results that share no words with the query.": "クエリと1つも単語が一致しない行もすべて表示します。",
     "Copy": "コピー",
     "Paste": "貼り付け",
-    "Select all": "すべて選択"
+    "Select all": "すべて選択",
+    "Starting…": "起動中…",
+    "Stopping…": "停止中…"
   }
 }

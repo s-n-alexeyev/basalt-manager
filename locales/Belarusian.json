@@ -545,6 +545,8 @@
     "Show every returned row, including results that share no words with the query.": "Паказваць усе радкі, у тым ліку тыя, што не супадаюць ні адным словам з запытам.",
     "Copy": "Капіяваць",
     "Paste": "Уставіць",
-    "Select all": "Вылучыць усё"
+    "Select all": "Вылучыць усё",
+    "Starting…": "Запуск…",
+    "Stopping…": "Спыненне…"
   }
 }

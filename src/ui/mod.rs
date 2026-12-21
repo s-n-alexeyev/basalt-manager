@@ -536,6 +536,19 @@ pub fn themed_visuals(light: bool) -> egui::Visuals {
         v.override_text_color = Some(egui::Color32::from_rgb(0xEF, 0xF0, 0xF1));
         v.weak_text_color = Some(egui::Color32::from_rgb(0x9A, 0xA0, 0xA8));
     }
+    // Widget chrome (buttons, checkboxes, combos, tabs…) takes its text from
+    // `widgets.*.fg_stroke`, NOT from `override_text_color` — without this the
+    // whole UI stays dim grey next to the Qt palette.
+    let chrome = if light {
+        egui::Color32::from_rgb(0x23, 0x26, 0x29)
+    } else {
+        egui::Color32::from_rgb(0xEF, 0xF0, 0xF1)
+    };
+    v.widgets.inactive.fg_stroke.color = chrome;
+    v.widgets.hovered.fg_stroke.color = chrome;
+    v.widgets.active.fg_stroke.color = chrome;
+    // KDE/Breeze highlight for selected rows and list items (both themes).
+    v.selection.bg_fill = egui::Color32::from_rgb(0x3D, 0xAE, 0xE9);
     v
 }
 
@@ -797,9 +810,11 @@ impl DialogKind {
             DialogKind::Settings => "Settings",
             DialogKind::Logs => "log",
             DialogKind::Models => "models",
-            DialogKind::EngineVersion => "Engine Version",
-            DialogKind::EngineConfig => "Engine config",
-            DialogKind::TorrentSearch(_) => "Torrent Search",
+            // Geometry keys match the Python original's `window_sizes` keys so
+            // both copies share one remembered geometry.
+            DialogKind::EngineVersion => "engine_version",
+            DialogKind::EngineConfig => "engine_config",
+            DialogKind::TorrentSearch(_) => "torrent_search",
             DialogKind::TorrentShare => "Torrent distribution",
             DialogKind::Bench(..) => "Benchmark",
             DialogKind::ModelParams(_) => "Launch parameters",
@@ -821,7 +836,7 @@ impl DialogKind {
             DialogKind::EngineVersion => [560.0, 420.0],
             DialogKind::EngineConfig => [860.0, 620.0],
             DialogKind::TorrentSearch(_) => [900.0, 540.0],
-            DialogKind::TorrentShare => [780.0, 460.0],
+            DialogKind::TorrentShare => [780.0, 400.0],
             DialogKind::Bench(..) => [760.0, 620.0],
             DialogKind::ModelParams(_) => [480.0, 580.0],
             DialogKind::Password(_) => [420.0, 190.0],
@@ -857,6 +872,20 @@ impl DialogKind {
         !matches!(
             self,
             DialogKind::About | DialogKind::Settings | DialogKind::SetupWizard | DialogKind::Prompt { .. }
+        )
+    }
+
+    /// Whether the window size is remembered in `window_sizes` on close — the
+    /// original's `_save_window_size`/`_save_window_geometry` set: models, log,
+    /// engine_version, engine_config, torrent_search (plus the monitor window).
+    pub fn persists_geometry(&self) -> bool {
+        matches!(
+            self,
+            DialogKind::Logs
+                | DialogKind::Models
+                | DialogKind::EngineVersion
+                | DialogKind::EngineConfig
+                | DialogKind::TorrentSearch(_)
         )
     }
 
@@ -1188,7 +1217,7 @@ mod tests {
 
         let ts_a = DialogKind::TorrentSearch(None);
         let ts_b = DialogKind::TorrentSearch(Some("qwen".into()));
-        assert_eq!(ts_a.instance_key(), "Torrent Search");
+        assert_eq!(ts_a.instance_key(), "torrent_search");
         assert_eq!(ts_a.instance_key(), ts_b.instance_key());
 
         let mp_a = DialogKind::ModelParams(PathBuf::from("/a"));

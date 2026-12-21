@@ -34,6 +34,9 @@ pub struct EngineVersionApp {
     selected: Option<usize>,
     sort_col: Option<usize>,
     sort_desc: bool,
+    /// User-dragged Version column width; `None` = content-sized (click on
+    /// the separator snaps back to the content width, Qt `HeaderAutosize`).
+    col0_override: Option<f32>,
     pub should_close: bool,
 }
 
@@ -132,6 +135,7 @@ impl EngineVersionApp {
             selected: None,
             sort_col: None,
             sort_desc: false,
+            col0_override: None,
             should_close: false,
         };
         app.load();
@@ -357,17 +361,25 @@ impl EngineVersionApp {
                 .unwrap_or(0);
             let hdr_version = i18n::tr("Version");
             let hdr_date = i18n::tr("Date");
-            let col0 = ((max_tag_chars.max(hdr_version.chars().count() + 2) as f32) * 8.4 + 26.0)
-                .clamp(120.0, 240.0)
-                .min(full_w - 60.0);
+            let col0 = self
+                .col0_override
+                .unwrap_or_else(|| {
+                    ((max_tag_chars.max(hdr_version.chars().count() + 2) as f32) * 8.4 + 26.0)
+                        .clamp(120.0, 240.0)
+                        .min(full_w - 60.0)
+                });
             let col1 = (full_w - col0).max(60.0);
 
             // Header (clickable columns for sorting; arrow indicator shown).
+            let mut hdr0_rect = egui::Rect::ZERO;
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 0.0;
                 let mut paint_header = |ui: &mut Ui, col: usize, w: f32, label: &str| {
                     let (rect, resp) =
                         ui.allocate_exact_size(egui::vec2(w, row_h + 2.0), Sense::click());
+                    if col == 0 {
+                        hdr0_rect = rect;
+                    }
                     let painter = ui.painter();
                     let arrow = if self.sort_col == Some(col) {
                         if self.sort_desc { "▼" } else { "▲" }
@@ -402,6 +414,23 @@ impl EngineVersionApp {
                 paint_header(ui, 0, col0, &hdr_version);
                 paint_header(ui, 1, col1, &hdr_date);
             });
+
+            // Column separator between Version and Date: a click snaps the
+            // column back to its content width, a drag resizes it (Qt
+            // `HeaderAutosize` parity — auto-size works like sorting).
+            let sep = egui::Rect::from_center_size(
+                egui::pos2(hdr0_rect.right(), hdr0_rect.center().y),
+                egui::vec2(7.0, row_h + 2.0),
+            );
+            let sep_resp =
+                ui.interact(sep, egui::Id::unique("ev_hdr_sep"), Sense::click_and_drag());
+            if sep_resp.clicked() {
+                self.col0_override = None;
+            } else if sep_resp.dragged() {
+                if let Some(p) = ui.ctx().input(|i| i.pointer.interact_pos()) {
+                    self.col0_override = Some((p.x - hdr0_rect.left()).clamp(80.0, full_w - 60.0));
+                }
+            }
 
             egui::ScrollArea::vertical()
                 .auto_shrink([false, false])

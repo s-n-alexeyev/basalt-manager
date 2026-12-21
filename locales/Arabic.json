@@ -559,6 +559,8 @@
     "Show every returned row, including results that share no words with the query.": "إظهار كل الصفوف، بما في ذلك الصفوف التي لا تشترك بأي كلمة مع الاستعلام.",
     "Copy": "نسخ",
     "Paste": "لصق",
-    "Select all": "تحديد الكل"
+    "Select all": "تحديد الكل",
+    "Starting…": "بدء…",
+    "Stopping…": "إيقاف…"
   }
 }

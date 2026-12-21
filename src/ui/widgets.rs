@@ -83,28 +83,29 @@ pub struct TabBarOutcome {
     pub stroke: Stroke,
 }
 
-/// Palette helper: crisp QFrame / grid line color for the current theme.
+/// Palette helpers: Breeze (KDE Qt) roles — `Mid` for grid lines / frames,
+/// `Base` for table & pane backgrounds, `Button`/`Window` for the header band.
 pub fn border_color(ui: &Ui) -> Color32 {
     if ui.visuals().dark_mode {
-        Color32::from_rgb(98, 102, 112)
+        Color32::from_rgb(0x31, 0x36, 0x3B)
     } else {
-        Color32::from_rgb(190, 195, 204)
+        Color32::from_rgb(0xB8, 0xBA, 0xBC)
     }
 }
 
 pub fn pane_fill(ui: &Ui) -> Color32 {
     if ui.visuals().dark_mode {
-        Color32::from_rgb(32, 34, 38)
+        Color32::from_rgb(0x1B, 0x1E, 0x20)
     } else {
-        Color32::from_rgb(255, 255, 255)
+        Color32::from_rgb(0xFC, 0xFC, 0xFC)
     }
 }
 
 pub fn header_fill(ui: &Ui) -> Color32 {
     if ui.visuals().dark_mode {
-        Color32::from_rgb(54, 57, 64)
+        Color32::from_rgb(0x31, 0x36, 0x3B)
     } else {
-        Color32::from_rgb(235, 238, 244)
+        Color32::from_rgb(0xEF, 0xF0, 0xF1)
     }
 }
 
@@ -175,7 +176,8 @@ pub fn tab_bar(
     let mut selected_rect = Rect::ZERO;
     ui.push_id(id_salt, |ui| {
         ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 0.0;
+            // Visible gap between tabs: flush tabs merged into one block.
+            ui.spacing_mut().item_spacing.x = 6.0;
             for (idx, tab) in tabs.iter().enumerate() {
                 let w = widths.get(idx).copied().unwrap_or(58.0);
                 let sense = if tab.enabled {
@@ -231,16 +233,20 @@ pub fn tab_bar(
                 painter.rect_filled(tab_rect, cr, fill);
                 painter.rect_stroke(tab_rect, cr, stroke, StrokeKind::Inside);
                 if is_sel {
-                    // Open the bottom border so the tab joins the content pane.
+                    // The selected tab merges with the content pane into ONE
+                    // outline: erase its bottom border over the full width so
+                    // no stubs remain (the pane masks its top border under the
+                    // tab in `tab_pane`).
                     let open = Rect::from_min_max(
-                        pos2(tab_rect.left() + 1.0, tab_rect.bottom() - 2.0),
-                        pos2(tab_rect.right() - 1.0, tab_rect.bottom() + 1.0),
+                        pos2(tab_rect.left() - 0.5, tab_rect.bottom() - 1.5),
+                        pos2(tab_rect.right() + 0.5, tab_rect.bottom() + 1.5),
                     );
                     painter.rect_filled(open, 0, base_fill);
-                    // Accent underline on the selected tab (reference shot).
+                    // Accent highlight on the TOP edge of the selected tab
+                    // (user request); the inset clears the rounded corners.
                     let line = Rect::from_min_max(
-                        pos2(tab_rect.left() + 1.0, tab_rect.bottom() - 2.0),
-                        pos2(tab_rect.right() - 1.0, tab_rect.bottom()),
+                        pos2(tab_rect.left() + 3.0, tab_rect.top()),
+                        pos2(tab_rect.right() - 3.0, tab_rect.top() + 2.0),
                     );
                     painter.rect_filled(line, 0, accent);
                 }
@@ -277,6 +283,9 @@ pub fn tab_pane<R>(
     bar: &TabBarOutcome,
     add: impl FnOnce(&mut Ui) -> R,
 ) -> R {
+    // No layout gap between the tab row and the pane: the selected tab and
+    // the pane must read as a single outlined shape.
+    ui.spacing_mut().item_spacing.y = 0.0;
     let fill = bar.pane_fill;
     let stroke = bar.stroke;
     let inner = egui::Frame::new()
@@ -295,9 +304,11 @@ pub fn tab_pane<R>(
     let fr = inner.response.rect;
     let sel = bar.selected_rect;
     if fr.is_positive() && sel.width() > 4.0 {
+        // Mask the pane's top border over the FULL selected-tab width so the
+        // tab + pane outline is continuous (no broken stubs at the edges).
         let mask = Rect::from_min_max(
-            pos2(sel.left() + 2.0, fr.top() - 0.5),
-            pos2(sel.right() - 2.0, fr.top() + 1.5),
+            pos2(sel.left() - 0.5, fr.top() - 0.5),
+            pos2(sel.right() + 0.5, fr.top() + 1.5),
         );
         let painter = ui.painter().with_clip_rect(mask);
         painter.rect_filled(mask, 0, fill);
@@ -713,7 +724,21 @@ pub fn table(ui: &mut Ui, state: &mut TableState, cfg: TableConfig<'_>) -> Table
     let mut out = TableOutcome::default();
     let row_h = cfg.row_h;
     let head_h = cfg.header_h;
-    let total_h = head_h + row_h * cfg.rows.len() as f32;
+    // View rect: the table fills the available area; the header band is
+    // drawn as a fixed overlay AFTER the body so it never scrolls away
+    // (Qt: the viewport scrolls under a stationary header).
+    let top_left = ui.cursor().min;
+    let avail_h = ui.available_height();
+    let view_h = match cfg.max_height {
+        Some(mh) => avail_h.min(mh),
+        None => avail_h,
+    };
+    let view_rect = Rect::from_min_size(top_left, vec2(view_w, view_h));
+    ui.painter().rect_filled(view_rect, 0, base_fill);
+    let pointer_pos = ui.ctx().input(|i| i.pointer.hover_pos());
+    let content_w = row_hw + effective.iter().sum::<f32>();
+
+    let mut out_origin_x = top_left.x;
     let mut scroll = egui::ScrollArea::both()
         .id_salt(format!("tbl_scroll_{}", cfg.id))
         .auto_shrink([false, false]);
@@ -721,135 +746,14 @@ pub fn table(ui: &mut Ui, state: &mut TableState, cfg: TableConfig<'_>) -> Table
         scroll = scroll.max_height(mh);
     }
     scroll.show(ui, |ui| {
-        let content_w = row_hw + effective.iter().sum::<f32>();
         let (full_rect, _) = ui.allocate_exact_size(
-            vec2(content_w.max(1.0), total_h.max(head_h)),
+            vec2(content_w.max(1.0), (head_h + row_h * cfg.rows.len() as f32).max(head_h)),
             Sense::hover(),
         );
         let origin = full_rect.min;
+        out_origin_x = origin.x;
         let painter = ui.painter().with_clip_rect(full_rect);
-
-        // Base background.
         painter.rect_filled(full_rect, 0, base_fill);
-
-        // Header.
-        let head_rect = Rect::from_min_size(origin, vec2(content_w, head_h));
-        painter.rect_filled(head_rect, 0, head_bg);
-        let pointer_pos = ui.ctx().input(|i| i.pointer.hover_pos());
-        let mut x = origin.x;
-        if cfg.row_header {
-            let rr = Rect::from_min_size(pos2(x, origin.y), vec2(row_hw, head_h));
-            painter.rect_filled(rr, 0, head_bg);
-            x += row_hw;
-        }
-        let hfont = header_font(ui);
-        let hcolor = header_color(ui);
-        for col in 0..ncols {
-            let w = effective[col];
-            let cell_rect = Rect::from_min_size(pos2(x, origin.y), vec2(w, head_h));
-            let arrow = match cfg.sort {
-                Some((sc, desc)) if sc == col => {
-                    if desc {
-                        " ▼"
-                    } else {
-                        " ▲"
-                    }
-                }
-                _ => "",
-            };
-            let label = format!(
-                "{}{}",
-                cfg.headers.get(col).map(|s| s.as_str()).unwrap_or(""),
-                arrow
-            );
-            let galley = elide_galley(
-                ui,
-                &label,
-                &hfont,
-                hcolor,
-                (w - 2.0 * CELL_PAD_X).max(0.0),
-            );
-            let text_pos = pos2(
-                cell_rect.left() + CELL_PAD_X,
-                cell_rect.center().y - galley.size().y * 0.5,
-            );
-            painter
-                .with_clip_rect(cell_rect)
-                .galley(text_pos, galley, hcolor);
-
-            if cfg.sortable {
-                let sort_rect = Rect::from_min_max(
-                    cell_rect.left_top(),
-                    pos2(cell_rect.right() - 5.0, cell_rect.bottom()),
-                );
-                let resp = ui.interact(
-                    sort_rect,
-                    egui::Id::unique((cfg.id, "hdr_sort", col)),
-                    Sense::click(),
-                );
-                if resp.clicked() {
-                    out.sort_click = Some(col);
-                }
-                let hovered = resp.hovered();
-                if hovered {
-                    painter.rect_filled(
-                        sort_rect,
-                        0,
-                        Color32::from_white_alpha(if dark { 10 } else { 6 }),
-                    );
-                }
-            }
-
-            // Resize handle on the right edge (stretch column is fixed by
-            // definition, QHeaderView stretch mode).
-            if Some(col) != fitted_col {
-                let sep_rect = Rect::from_center_size(
-                    pos2(cell_rect.right(), cell_rect.center().y),
-                    vec2(7.0, head_h),
-                );
-                let resp = ui.interact(
-                    sep_rect,
-                    egui::Id::unique((cfg.id, "hdr_resize", col)),
-                    Sense::click_and_drag(),
-                );
-                if resp.double_clicked() {
-                    let nat = natural_col_width(ui, &cfg, col);
-                    state.widths[col] = nat;
-                    effective[col] = nat;
-                    recompute_stretch(&mut effective);
-                } else if resp.dragged() {
-                    if let Some(p) = ui.ctx().input(|i| i.pointer.interact_pos()) {
-                        let left = origin.x + row_hw
-                            + effective[..col].iter().sum::<f32>();
-                        let new_w = (p.x - left).clamp(cfg.min_col_w, 1200.0);
-                        state.widths[col] = new_w;
-                        effective[col] = new_w;
-                        state.fitted = true;
-                        recompute_stretch(&mut effective);
-                    }
-                }
-                if resp.hovered() || resp.dragged() {
-                    ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
-                    painter.vline(
-                        cell_rect.right(),
-                        cell_rect.y_range().shrink(3.0),
-                        resize_highlight,
-                    );
-                }
-            } else if let Some(p) = pointer_pos {
-                // Hover feedback for the fixed stretch column border too.
-                if (p.x - cell_rect.right()).abs() <= 3.0 && cell_rect.contains(p) {
-                    ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
-                }
-            }
-            // Grid line at the right boundary (outer border drawn later).
-            if col + 1 < ncols {
-                painter.vline(cell_rect.right(), cell_rect.y_range(), line_stroke);
-            }
-            x += w;
-        }
-        painter.hline(head_rect.x_range(), head_rect.bottom() - 0.5, line_stroke);
-
         // Body rows.
         for (ri, row) in cfg.rows.iter().enumerate() {
             let row_rect = Rect::from_min_size(
@@ -934,7 +838,14 @@ pub fn table(ui: &mut Ui, state: &mut TableState, cfg: TableConfig<'_>) -> Table
                         }
                     } else {
                     let font = cell_font(ui, cell);
-                    let color = text_color(ui, cell);
+                    // Selected rows use the bright text color (Qt
+                    // HighlightedText): dim cell colors on the highlight
+                    // blue are unreadable.
+                    let color = if selected {
+                        visuals.strong_text_color()
+                    } else {
+                        text_color(ui, cell)
+                    };
                     let avail = (w - 2.0 * CELL_PAD_X - cell.indent).max(0.0);
                     let galley = elide_galley(ui, &cell.text, &font, color, avail);
                     let tx = if cell.align_right {
@@ -1012,9 +923,129 @@ pub fn table(ui: &mut Ui, state: &mut TableState, cfg: TableConfig<'_>) -> Table
             }
         }
 
-        // Outer border on top of all fills/lines.
-        painter.rect_stroke(full_rect, 0, line_stroke, StrokeKind::Inside);
     });
+
+    // ---- Stationary header overlay (drawn after the body) ----
+    let ox = out_origin_x;
+    let head_y = top_left.y;
+    let head_clip = Rect::from_min_size(pos2(view_rect.left(), head_y), vec2(view_w, head_h));
+    let head_rect = Rect::from_min_size(pos2(ox, head_y), vec2(content_w, head_h));
+    let mut x = ox;
+    if cfg.row_header {
+        let rr = Rect::from_min_size(pos2(x, head_y), vec2(row_hw, head_h));
+        ui.painter().with_clip_rect(head_clip).rect_filled(rr, 0, head_bg);
+        x += row_hw;
+    }
+    let painter = ui.painter().with_clip_rect(head_clip);
+        // Header.
+        let hfont = header_font(ui);
+        let hcolor = header_color(ui);
+        for col in 0..ncols {
+            let w = effective[col];
+            let cell_rect = Rect::from_min_size(pos2(x, head_y), vec2(w, head_h));
+            let arrow = match cfg.sort {
+                Some((sc, desc)) if sc == col => {
+                    if desc {
+                        " ▼"
+                    } else {
+                        " ▲"
+                    }
+                }
+                _ => "",
+            };
+            let label = format!(
+                "{}{}",
+                cfg.headers.get(col).map(|s| s.as_str()).unwrap_or(""),
+                arrow
+            );
+            let galley = elide_galley(
+                ui,
+                &label,
+                &hfont,
+                hcolor,
+                (w - 2.0 * CELL_PAD_X).max(0.0),
+            );
+            let text_pos = pos2(
+                cell_rect.left() + CELL_PAD_X,
+                cell_rect.center().y - galley.size().y * 0.5,
+            );
+            painter
+                .with_clip_rect(cell_rect)
+                .galley(text_pos, galley, hcolor);
+
+            if cfg.sortable {
+                let sort_rect = Rect::from_min_max(
+                    cell_rect.left_top(),
+                    pos2(cell_rect.right() - 5.0, cell_rect.bottom()),
+                );
+                let resp = ui.interact(
+                    sort_rect,
+                    egui::Id::unique((cfg.id, "hdr_sort", col)),
+                    Sense::click(),
+                );
+                if resp.clicked() {
+                    out.sort_click = Some(col);
+                }
+                let hovered = resp.hovered();
+                if hovered {
+                    painter.rect_filled(
+                        sort_rect,
+                        0,
+                        Color32::from_white_alpha(if dark { 10 } else { 6 }),
+                    );
+                }
+            }
+
+            // Resize handle on the right edge (stretch column is fixed by
+            // definition, QHeaderView stretch mode).
+            if Some(col) != fitted_col {
+                let sep_rect = Rect::from_center_size(
+                    pos2(cell_rect.right(), cell_rect.center().y),
+                    vec2(7.0, head_h),
+                );
+                let resp = ui.interact(
+                    sep_rect,
+                    egui::Id::unique((cfg.id, "hdr_resize", col)),
+                    Sense::click_and_drag(),
+                );
+                if resp.double_clicked() || resp.clicked() {
+                    let nat = natural_col_width(ui, &cfg, col);
+                    state.widths[col] = nat;
+                    effective[col] = nat;
+                    recompute_stretch(&mut effective);
+                } else if resp.dragged() {
+                    if let Some(p) = ui.ctx().input(|i| i.pointer.interact_pos()) {
+                        let left = ox + row_hw
+                            + effective[..col].iter().sum::<f32>();
+                        let new_w = (p.x - left).clamp(cfg.min_col_w, 1200.0);
+                        state.widths[col] = new_w;
+                        effective[col] = new_w;
+                        state.fitted = true;
+                        recompute_stretch(&mut effective);
+                    }
+                }
+                if resp.hovered() || resp.dragged() {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+                    painter.vline(
+                        cell_rect.right(),
+                        cell_rect.y_range().shrink(3.0),
+                        resize_highlight,
+                    );
+                }
+            } else if let Some(p) = pointer_pos {
+                // Hover feedback for the fixed stretch column border too.
+                if (p.x - cell_rect.right()).abs() <= 3.0 && cell_rect.contains(p) {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+                }
+            }
+            // Grid line at the right boundary (outer border drawn later).
+            if col + 1 < ncols {
+                painter.vline(cell_rect.right(), cell_rect.y_range(), line_stroke);
+            }
+            x += w;
+        }
+        painter.hline(head_rect.x_range(), head_rect.bottom() - 0.5, line_stroke);
+    ui.painter().rect_stroke(view_rect, 0, line_stroke, StrokeKind::Inside);
     out
 }
 
