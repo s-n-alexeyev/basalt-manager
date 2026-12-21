@@ -362,17 +362,19 @@ fn saved_translate_source(cfg: &crate::config::Config) -> String {
 }
 
 /// Selection snapshot transition for the editor context menu. egui's TextEdit
-/// collapses the selection on ANY button press (its cursor interaction reacts
-/// to `any_pressed`), so on the right-click frame that opens the menu the
-/// pre-press snapshot is returned for restore; button-free frames refresh the
-/// snapshot instead. Returns `None` when there is nothing to restore.
+/// collapses the selection twice per right click: on the press (cursor
+/// interaction reacts to `any_pressed`) AND on the release (the click
+/// completes there and places the cursor). So the pre-press snapshot is
+/// restored on both frames (`secondary_active` = press or release); frames
+/// without buttons refresh the snapshot instead. Returns `None` when there is
+/// nothing to restore.
 fn ctx_menu_selection_transition(
     snapshot: &mut Option<egui::text::CCursorRange>,
     current: Option<egui::text::CCursorRange>,
-    secondary_clicked: bool,
+    secondary_active: bool,
     no_buttons_pressed: bool,
 ) -> Option<egui::text::CCursorRange> {
-    if secondary_clicked {
+    if secondary_active {
         return snapshot.clone();
     }
     if no_buttons_pressed {
@@ -1511,13 +1513,18 @@ impl EngineConfigApp {
                                 // snapshot; button-free frames refresh it.
                                 let ed_id = output.response.response.id;
                                 let secondary = output.response.response.secondary_clicked();
+                                // egui collapses the selection on the press AND
+                                // on the release frame of a right click; restore
+                                // the snapshot on both.
+                                let secondary_active = secondary
+                                    || ui.ctx().input(|i| i.pointer.secondary_released());
                                 let cur_range =
                                     egui::widgets::text_edit::TextEditState::load(ui.ctx(), ed_id)
                                         .and_then(|s| s.cursor.char_range());
                                 let restore = ctx_menu_selection_transition(
                                     &mut self.sel_snapshot,
                                     cur_range,
-                                    secondary,
+                                    secondary_active,
                                     ui.ctx().input(|i| !i.pointer.any_pressed()),
                                 );
                                 if let Some(range) = restore {
@@ -2235,8 +2242,15 @@ mod tests {
         // Button-free frame: the snapshot picks up the live selection.
         assert_eq!(ctx_menu_selection_transition(&mut snap, Some(range), false, true), None);
         assert_eq!(ids(&snap), expected);
-        // Right-click: egui already collapsed the selection — restore the
-        // snapshot so Copy/Paste still see it.
+        // Right-click press: egui already collapsed the selection — restore
+        // the snapshot so Copy/Paste still see it.
+        assert_eq!(
+            ctx_menu_selection_transition(&mut snap, Some(mk(5, 5)), true, true),
+            Some(range)
+        );
+        // Right-click RELEASE frame (egui collapses again here; the button is
+        // already up so `no_buttons_pressed` is true) — the snapshot must
+        // still win over the collapsed range.
         assert_eq!(
             ctx_menu_selection_transition(&mut snap, Some(mk(5, 5)), true, true),
             Some(range)
@@ -2244,6 +2258,13 @@ mod tests {
         // While a button is held the snapshot is not refreshed over the
         // collapsed range.
         assert_eq!(ctx_menu_selection_transition(&mut snap, None, false, false), None);
+        assert_eq!(ids(&snap), expected);
+        // A later button-free frame refreshes the snapshot with the live
+        // (restored) selection.
+        assert_eq!(
+            ctx_menu_selection_transition(&mut snap, Some(range), false, true),
+            None
+        );
         assert_eq!(ids(&snap), expected);
         // Empty snapshot: nothing to restore.
         let mut empty: Option<egui::text::CCursorRange> = None;
