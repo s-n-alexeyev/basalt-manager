@@ -556,6 +556,9 @@
     "Select all": "Выделить всё",
     "Starting…": "Запуск…",
     "Stopping…": "Остановка…",
-    "Build: {commit} {date}": "Сборка: {commit} {date}"
+    "Build: {commit} {date}": "Сборка: {commit} {date}",
+    "Verification cancelled": "Проверка отменена",
+    "Computing SHA-256: {pct}%": "Вычисление SHA-256: {pct}%",
+    "Computing SHA-256…": "Вычисление SHA-256…"
   }
 }

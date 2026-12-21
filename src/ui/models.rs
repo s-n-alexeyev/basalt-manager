@@ -4,7 +4,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
@@ -77,7 +77,13 @@ pub struct ModelsApp {
     params_for: Option<PathBuf>,
     params_cache: Option<ParamsCache>,
     /// SHA-256 worker results: (model name, hex or error).
-    sha_rx: Option<mpsc::Receiver<(String, Vec<(String, String)>)>>,
+    sha_rx: Option<mpsc::Receiver<(String, Vec<(String, String)>, bool, u64, u64)>>,
+    sha_prog_rx: Option<mpsc::Receiver<(u64, u64, f64)>>,
+    sha_cancel: Option<Arc<AtomicBool>>,
+    sha_pct: Option<f64>,
+    sha_done_bytes: u64,
+    sha_total_bytes: u64,
+    sha_base: String,
     sha_busy: bool,
     /// Engine-load worker results: (model name, ok).
     load_rx: Option<mpsc::Receiver<(String, bool)>>,
@@ -397,6 +403,12 @@ impl ModelsApp {
             params_for: None,
             params_cache: None,
             sha_rx: None,
+            sha_prog_rx: None,
+            sha_cancel: None,
+            sha_pct: None,
+            sha_done_bytes: 0,
+            sha_total_bytes: 0,
+            sha_base: String::new(),
             sha_busy: false,
             load_rx: None,
             hf_cache: HashMap::new(),
@@ -555,11 +567,44 @@ impl ModelsApp {
                 self.hf_rx = None;
             }
         }
+        if let Some(rx) = &self.sha_prog_rx {
+            if let Ok((done, total, pct)) = rx.try_recv() {
+                self.sha_done_bytes = done;
+                self.sha_total_bytes = total;
+                self.sha_pct = Some(pct);
+            }
+        }
         if let Some(rx) = &self.sha_rx {
-            if let Ok(pair) = rx.try_recv() {
+            if let Ok((base, out, cancelled, _done, _total)) = rx.try_recv() {
                 self.sha_busy = false;
-                self.sha_done = Some(pair);
+                self.sha_pct = None;
+                self.sha_cancel = None;
+                if cancelled {
+                    self.status = i18n::tr("Verification cancelled");
+                } else {
+                    self.sha_done = Some((base, out));
+                }
                 self.sha_rx = None;
+            }
+        }
+        // Finished transfers leave the bookkeeping maps (original pops the
+        // job in `_on_transfer_finished`).
+        if !self.download_order.is_empty() {
+            let mut finished: Vec<String> = Vec::new();
+            for name in &self.download_order {
+                let Some(state) = self.downloads.get(name) else { continue };
+                let Ok(s) = state.lock() else { continue };
+                if matches!(
+                    s.phase,
+                    TransferPhase::Done | TransferPhase::Failed | TransferPhase::Cancelled
+                ) {
+                    finished.push(name.clone());
+                }
+            }
+            for name in finished {
+                self.download_order.retain(|n| *n != name);
+                self.downloads.remove(&name);
+                self.cancel_flags.remove(&name);
             }
         }
         if let Some(rx) = &self.load_rx {
@@ -933,6 +978,7 @@ impl ModelsApp {
         let mut refresh_clicked = false;
         let mut update_clicked = false;
         let mut delete_clicked = false;
+        let mut stop_clicked = false;
         let mut search_clicked = false;
         let mut search_enter = false;
         egui::Panel::bottom("models_left_bar").show(ui, |ui| {
@@ -942,9 +988,29 @@ impl ModelsApp {
                 {
                     refresh_clicked = true;
                 }
-                let can_update = sel.is_some() && !self.downloads.contains_key(&sel.unwrap().name);
-                if super::glyph_button(&self.shared, ui, "download", i18n::tr("Update Selected"), can_update)
-                    .clicked()
+                let sel_downloading = sel
+                    .map(|r| self.downloads.contains_key(&r.name))
+                    .unwrap_or(false);
+                if sel_downloading {
+                    // Python parity: while the selected row downloads, the
+                    // same button stops the download ("Stop Download").
+                    if super::glyph_button(&self.shared, ui, "cancel", i18n::tr("Stop Download"), true)
+                        .clicked()
+                    {
+                        stop_clicked = true;
+                    }
+                } else if super::glyph_button(
+                    &self.shared,
+                    ui,
+                    "download",
+                    i18n::tr(if sel.map(|r| r.local).unwrap_or(false) {
+                        "Update Selected"
+                    } else {
+                        "Download Model"
+                    }),
+                    sel.is_some(),
+                )
+                .clicked()
                 {
                     update_clicked = true;
                 }
@@ -953,7 +1019,7 @@ impl ModelsApp {
                     ui,
                     "trash",
                     i18n::tr("Delete Selected"),
-                    sel.map(|r| r.local).unwrap_or(false),
+                    sel.map(|r| r.local).unwrap_or(false) && !sel_downloading,
                 )
                 .clicked()
                 {
@@ -991,6 +1057,13 @@ impl ModelsApp {
                 self.start_download(&r.name, &r.url, &r.oid, r.remote_size.or(r.local_size));
             }
         }
+        if stop_clicked {
+            if let Some(r) = sel {
+                if let Some(c) = self.cancel_flags.get(&r.name) {
+                    c.store(true, Ordering::Relaxed);
+                }
+            }
+        }
         if delete_clicked {
             if let Some(r) = sel {
                 self.delete_local(&r.name);
@@ -1000,45 +1073,6 @@ impl ModelsApp {
             self.start_search();
         }
 
-        // Active downloads (transfer progress) sit above the action row.
-        if !self.download_order.is_empty() {
-            egui::Panel::bottom("models_downloads_bar").show(ui, |ui| {
-                ui.group(|ui| {
-                    ui.label(egui::RichText::new(i18n::tr("Downloads")).strong());
-                    let mut finished: Vec<String> = Vec::new();
-                    for name in &self.download_order {
-                        let Some(state) = self.downloads.get(name) else { continue };
-                        let Ok(s) = state.lock() else { continue };
-                        ui.horizontal(|ui| {
-                            ui.label(name.clone());
-                            match s.phase {
-                                TransferPhase::Done => {
-                                    ui.colored_label(egui::Color32::GREEN, i18n::tr("done"));
-                                }
-                                TransferPhase::Failed => {
-                                    ui.colored_label(egui::Color32::RED, &s.error_detail);
-                                }
-                                TransferPhase::Cancelled => {
-                                    ui.label(i18n::tr("cancelled"));
-                                }
-                                _ => {
-                                    ui.add(egui::ProgressBar::new((s.pct / 100.0) as f32).desired_width(160.0));
-                                    ui.label(&s.status);
-                                }
-                            }
-                        });
-                        if matches!(s.phase, TransferPhase::Done | TransferPhase::Failed | TransferPhase::Cancelled) {
-                            finished.push(name.clone());
-                        }
-                    }
-                    for name in finished {
-                        self.download_order.retain(|n| *n != name);
-                        self.downloads.remove(&name);
-                        self.cancel_flags.remove(&name);
-                    }
-                });
-            });
-        }
 
         egui::CentralPanel::default().show(ui, |ui| {
             // The old directory heading ("/run/media/...") is intentionally
@@ -1075,6 +1109,25 @@ impl ModelsApp {
             let text = visuals.text_color();
             let dim_color = Color32::from_rgba_unmultiplied(text.r(), text.g(), text.b(), 140);
             let loaded_flags: Vec<bool> = rows.iter().map(|r| self.row_is_loaded(r)).collect();
+            // Live download percentages for the status column (original
+            // `_dl_active` → `_refresh_row_status` override).
+            let dl_snapshot: HashMap<String, (f64, String)> = self
+                .downloads
+                .iter()
+                .filter_map(|(n, st)| {
+                    st.lock().ok().map(|s| (n.clone(), (s.pct, s.status.clone())))
+                })
+                .collect();
+            // Original `_row_override`: an active SHA job overrides the row
+            // status with its percentage too.
+            let sha_active = self.sha_busy.then(|| {
+                (
+                    self.sha_base.clone(),
+                    self.sha_done_bytes,
+                    self.sha_total_bytes,
+                    self.sha_pct.unwrap_or(0.0),
+                )
+            });
             let ui_rows: Vec<UiRow> = rows
                 .iter()
                 .enumerate()
@@ -1109,8 +1162,8 @@ impl ModelsApp {
                     if let Some(c) = base_color {
                         repo_cell = repo_cell.color(c);
                     }
-                    let status_text = r.status.clone().unwrap_or_default();
-                    let status_color = if loaded {
+                    let mut status_text = r.status.clone().unwrap_or_default();
+                    let mut status_color = if loaded {
                         loaded_color
                     } else if status_text == up_to_date {
                         theme_row_color("up_to_date", dark).unwrap_or(loaded_color)
@@ -1119,7 +1172,57 @@ impl ModelsApp {
                     } else {
                         dim_color
                     };
-                    let status_cell = UiCell::new(status_text).color(status_color);
+                    // Original `_row_override` / `_override_tooltip`: active
+                    // transfers override the status cell with the averaged
+                    // percentage ("{pct:.2f}%"), the details live in the row
+                    // tooltip; the SHA job overrides the same way.
+                    let mut names: Vec<String> = vec![r.name.clone()];
+                    names.extend(r.parts.iter().map(|p| p.name.clone()));
+                    let entries: Vec<(String, f64, String)> = names
+                        .iter()
+                        .filter_map(|n| {
+                            dl_snapshot.get(n).map(|(p, d)| (n.clone(), *p, d.clone()))
+                        })
+                        .collect();
+                    let mut status_tip: Option<String> = None;
+                    if !entries.is_empty() {
+                        let pct =
+                            entries.iter().map(|(_, p, _)| p).sum::<f64>() / entries.len() as f64;
+                        status_text = format!("{pct:.2}%");
+                        status_color = theme_row_color("models_state_downloading", dark)
+                            .unwrap_or(status_color);
+                        status_tip = Some(if entries.len() == 1 {
+                            entries[0].2.clone()
+                        } else {
+                            entries
+                                .iter()
+                                .map(|(n, p, d)| {
+                                    let mut line = format!("{n} — {p:.2}%");
+                                    if !d.is_empty() {
+                                        line.push(' ');
+                                        line.push_str(d);
+                                    }
+                                    line
+                                })
+                                .collect::<Vec<_>>()
+                                .join("\n")
+                        });
+                    } else if let Some((base, done, total, pct)) = &sha_active {
+                        if *base == r.base {
+                            status_text = format!("{pct:.2}%");
+                            status_color = theme_row_color("models_state_downloading", dark)
+                                .unwrap_or(status_color);
+                            status_tip = Some(format!(
+                                "{} / {} ({pct:.2}%)",
+                                i18n::format_bytes(Some(*done as i64)),
+                                i18n::format_bytes(Some(*total as i64))
+                            ));
+                        }
+                    }
+                    let mut status_cell = UiCell::new(status_text).color(status_color);
+                    if let Some(t) = status_tip {
+                        status_cell = status_cell.tip_text(t);
+                    }
                     UiRow::new(vec![name_cell, size_cell, repo_cell, status_cell])
                 })
                 .collect();
@@ -1175,10 +1278,19 @@ impl ModelsApp {
         let mut load_clicked = false;
         let mut edit_config_clicked = false;
         let mut sha_clicked = false;
+        let mut sha_cancel_clicked = false;
         let mut bench_clicked = false;
         let mut torrents_clicked = false;
         let local_sel = sel.map(|r| r.local).unwrap_or(false);
-        let status = self.status.clone();
+        // Live SHA-256 progress caption (original `_on_sha_progress`).
+        let status = if self.sha_busy {
+            match self.sha_pct {
+                Some(p) => i18n::tr_f("Computing SHA-256: {pct}%", &[("pct", &format!("{p:.0}"))]),
+                None => i18n::tr("Computing SHA-256…"),
+            }
+        } else {
+            self.status.clone()
+        };
         egui::Panel::bottom("models_right_bar").show(ui, |ui| {
             widgets::control_row(ui, |ui| {
                 if super::glyph_button(&self.shared, ui, "start", i18n::tr("Load into Engine"), local_sel)
@@ -1191,12 +1303,31 @@ impl ModelsApp {
                 {
                     edit_config_clicked = true;
                 }
-                if super::glyph_button(
+                if self.sha_busy {
+                    // Python parity: the compute button becomes Stop while the
+                    // verification runs.
+                    let can_cancel = self
+                        .sha_cancel
+                        .as_ref()
+                        .map(|c| !c.load(Ordering::Relaxed))
+                        .unwrap_or(true);
+                    if super::glyph_button(
+                        &self.shared,
+                        ui,
+                        "cancel",
+                        i18n::tr("Cancel verification"),
+                        can_cancel,
+                    )
+                    .clicked()
+                    {
+                        sha_cancel_clicked = true;
+                    }
+                } else if super::glyph_button(
                     &self.shared,
                     ui,
                     "calculator",
                     i18n::tr("Compute SHA-256"),
-                    self.sha_busy || local_sel,
+                    local_sel,
                 )
                 .clicked()
                 {
@@ -1228,6 +1359,11 @@ impl ModelsApp {
                     r.parts.iter().map(|p| p.name.clone()).collect()
                 };
                 self.compute_sha(r.base.clone(), names);
+            }
+            if sha_cancel_clicked {
+                if let Some(c) = &self.sha_cancel {
+                    c.store(true, Ordering::Relaxed);
+                }
             }
             if bench_clicked {
                 let path = self.models_dir.join(&r.name);
@@ -1358,13 +1494,29 @@ impl ModelsApp {
         }
         self.sha_busy = true;
         self.sha_done = None;
+        self.sha_base = base.clone();
+        self.sha_done_bytes = 0;
+        self.sha_pct = None;
         let dir = self.models_dir.clone();
         let (tx, rx) = mpsc::channel();
         self.sha_rx = Some(rx);
+        // Cancellation + live progress (original `_on_sha_progress`).
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.sha_cancel = Some(cancel.clone());
+        let (ptx, prx) = mpsc::channel();
+        self.sha_prog_rx = Some(prx);
+        let total: u64 = part_names
+            .iter()
+            .map(|n| std::fs::metadata(dir.join(n)).map(|m| m.len()).unwrap_or(0))
+            .sum();
         std::thread::spawn(move || {
             use sha2::{Digest, Sha256};
             let mut out: Vec<(String, String)> = Vec::new();
-            for name in &part_names {
+            let mut done_bytes: u64 = 0;
+            'parts: for name in &part_names {
+                if cancel.load(Ordering::Relaxed) {
+                    break;
+                }
                 let path = dir.join(name);
                 let hex = match std::fs::File::open(&path) {
                     Ok(mut f) => {
@@ -1372,9 +1524,22 @@ impl ModelsApp {
                         let mut buf = vec![0u8; 1 << 20];
                         let mut failed = false;
                         loop {
+                            if cancel.load(Ordering::Relaxed) {
+                                break 'parts;
+                            }
                             match std::io::Read::read(&mut f, &mut buf) {
                                 Ok(0) => break,
-                                Ok(n) => h.update(&buf[..n]),
+                                Ok(n) => {
+                                    h.update(&buf[..n]);
+                                    done_bytes += n as u64;
+                                    if total > 0 {
+                                        let _ = ptx.send((
+                                            done_bytes,
+                                            total,
+                                            done_bytes as f64 / total as f64 * 100.0,
+                                        ));
+                                    }
+                                }
                                 Err(_) => {
                                     failed = true;
                                     break;
@@ -1391,7 +1556,8 @@ impl ModelsApp {
                 };
                 out.push((name.clone(), hex));
             }
-            let _ = tx.send((base, out));
+            let cancelled = cancel.load(Ordering::Relaxed);
+            let _ = tx.send((base, out, cancelled, done_bytes, total));
         });
     }
 
@@ -2716,17 +2882,22 @@ fn render_code_block(ui: &mut Ui, code_lines: &[&str], clip: Rect) {
                 .inner_margin(egui::Margin::same(2));
             let mut btn_resp = None;
             chip.show(ui, |ui| {
-                btn_resp = Some(
-                    ui.add(
-                        egui::Button::image(
-                            egui::Image::from_texture(&tex).max_size(egui::vec2(14.0, 14.0)),
-                        )
-                        .frame(false)
-                        .small()
-                        .min_size(egui::vec2(22.0, 20.0)),
-                    )
-                    .on_hover_text(i18n::tr("Copy")),
+                // Explicit centring: the glyph rect is derived from the
+                // allocated inner rect's centre, so the icon sits exactly
+                // mid-chip on both axes (Button::image layout left it
+                // crooked — user report).
+                let (rect, resp) =
+                    ui.allocate_exact_size(egui::vec2(22.0, 20.0), egui::Sense::click());
+                ui.painter().image(
+                    tex.id(),
+                    egui::Rect::from_center_size(rect.center(), egui::vec2(14.0, 14.0)),
+                    // uv = the full texture; Rect::EVERYTHING here sampled
+                    // outside the texture (transparent edge) and painted an
+                    // empty chip.
+                    egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+                    egui::Color32::WHITE,
                 );
+                btn_resp = Some(resp.on_hover_text(i18n::tr("Copy")));
             });
             let btn = btn_resp.unwrap();
                 // Clicks outside the scroll viewport never reach the badge.

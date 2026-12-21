@@ -849,8 +849,11 @@ pub fn make_mono_menu_icon_with_color(kind: &str, size: u32, color: (u8, u8, u8)
         }
         "copy" => {
             // Two overlapping rounded rectangles (copy / duplicate icon).
-            g.round_rect(s * 0.34, s * 0.14, s * 0.42, s * 0.48, 1.5, lw);
-            g.round_rect(s * 0.22, s * 0.38, s * 0.42, s * 0.48, 1.5, lw);
+            // The +0.01·s x-shift centres the bbox (0.176…0.804 → 0.186…0.814
+            // before/after stroke) on the canvas centre; user report: the HF
+            // badge glyph looked crooked.
+            g.round_rect(s * 0.35, s * 0.14, s * 0.42, s * 0.48, 1.5, lw);
+            g.round_rect(s * 0.23, s * 0.38, s * 0.42, s * 0.48, 1.5, lw);
         }
         _ => {}
     }
@@ -869,6 +872,32 @@ mod tests {
         // Covered pixels must carry the requested colour (the old composite
         // math clamped them to white — the light-theme invisibility bug).
         assert!(opaque.iter().any(|p| p[0] == 35 && p[1] == 38 && p[2] == 41));
+    }
+
+    #[test]
+    fn mono_glyph_copy_is_centered_in_canvas() {
+        for size in [16u32, 32] {
+            let rgba = make_mono_menu_icon_with_color("copy", size, (35, 38, 41));
+            let mut minx = i32::MAX;
+            let mut maxx = i32::MIN;
+            let mut miny = i32::MAX;
+            let mut maxy = i32::MIN;
+            for (i, p) in rgba.chunks(4).enumerate() {
+                if p[3] > 8 {
+                    let x = (i as u32 / size) as i32;
+                    let y = (i as u32 % size) as i32;
+                    minx = minx.min(x);
+                    maxx = maxx.max(x);
+                    miny = miny.min(y);
+                    maxy = maxy.max(y);
+                }
+            }
+            let c = (size as f64 - 1.0) / 2.0;
+            let cx = (minx + maxx) as f64 / 2.0;
+            let cy = (miny + maxy) as f64 / 2.0;
+            assert!((cx - c).abs() <= 1.0, "copy glyph off-centre x: {cx} vs {c} (size {size})");
+            assert!((cy - c).abs() <= 1.0, "copy glyph off-centre y: {cy} vs {c} (size {size})");
+        }
     }
 
     #[test]

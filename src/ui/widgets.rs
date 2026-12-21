@@ -976,6 +976,12 @@ pub fn table(ui: &mut Ui, state: &mut TableState, cfg: TableConfig<'_>) -> Table
     let head_y = top_left.y;
     let head_clip = Rect::from_min_size(pos2(view_rect.left(), head_y), vec2(view_w, head_h));
     let head_rect = Rect::from_min_size(pos2(ox, head_y), vec2(content_w, head_h));
+    // Opaque band background FIRST: without it scrolled rows show through
+    // behind the stationary header (content "jumping onto" the header while
+    // scrolling); labels/lines are painted on top of this fill.
+    ui.painter()
+        .with_clip_rect(head_clip)
+        .rect_filled(head_clip, 0, head_bg);
     let mut x = ox;
     if cfg.row_header {
         let rr = Rect::from_min_size(pos2(x, head_y), vec2(row_hw, head_h));

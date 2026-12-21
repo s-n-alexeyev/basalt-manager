@@ -122,6 +122,10 @@ impl Drop for ActivityGuard {
 pub struct Context {
     /// Current application config (save on mutation).
     pub cfg: Mutex<Config>,
+    /// Config as loaded by THIS process: the merge baseline for
+    /// [`Context::save_config`] (a dialog child must not clobber fields
+    /// another process changed since this process started).
+    pub cfg_at_load: Config,
     /// Privileged-command runner with the cached sudo password.
     pub sudo: Sudo,
     /// Tokio handle for background tasks (downloads, HF search, …).
@@ -173,8 +177,10 @@ pub struct Context {
 pub type Shared = Arc<Context>;
 
 pub fn new_context(cfg: Config, sudo: Sudo, rt: Handle) -> Shared {
+    let cfg_at_load = cfg.clone();
     Arc::new(Context {
         cfg: Mutex::new(cfg),
+        cfg_at_load,
         sudo,
         rt,
         cmd_group: Mutex::new(None),
@@ -358,8 +364,18 @@ impl Context {
         if cfg!(test) {
             return;
         }
-        let cfg = self.cfg.lock().unwrap().clone();
-        let _ = cfg.save();
+        let mem = self.cfg.lock().unwrap().clone();
+        // Lost-update-safe write: per top-level key, fields this process
+        // changed since load win; unchanged fields take the file's (fresher)
+        // value — a dialog child must not clobber e.g. `icon_theme` another
+        // process set while this one was open (user report: light icon theme
+        // resetting to dark on its own).
+        let merged = crate::config::merge_config_values(
+            &serde_json::to_value(&mem).unwrap_or_default(),
+            &serde_json::to_value(&self.cfg_at_load).unwrap_or_default(),
+            &crate::config::read_config_value(),
+        );
+        let _ = crate::config::write_config_value(&merged);
     }
     pub fn with_config<R>(&self, f: impl FnOnce(&Config) -> R) -> R {
         let cfg = self.cfg.lock().unwrap();

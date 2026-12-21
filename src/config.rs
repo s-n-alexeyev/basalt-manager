@@ -169,6 +169,8 @@ impl Config {
         std::fs::write(path, text)
     }
 
+
+
     /// True when a sudo password hash is stored.
     pub fn sudo_password_stored(&self) -> bool {
         !self.sudo_pass_hash.is_empty() && !self.sudo_pass_salt.is_empty()
@@ -278,6 +280,62 @@ pub fn under_config_dir(p: &Path) -> bool {
     p.starts_with(paths::config_dir())
 }
 
+/// Raw JSON object of the config file on disk (`{}` when missing/corrupt).
+pub fn read_config_value() -> serde_json::Value {
+    std::fs::read_to_string(paths::config_path())
+        .ok()
+        .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+        .filter(|v| v.is_object())
+        .unwrap_or_else(|| serde_json::json!({}))
+}
+
+/// Write a merged config object (see [`merge_config_values`]).
+pub fn write_config_value(value: &serde_json::Value) -> std::io::Result<()> {
+    let path = paths::config_path();
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let text = serde_json::to_string_pretty(value)?;
+    std::fs::write(path, text)
+}
+
+/// Lost-update-safe merge for [`crate::ui::Context::save_config`].
+///
+/// Every dialog runs as its own process with its own in-memory copy of the
+/// config; a naive whole-struct write lets a stale copy clobber fields
+/// another process changed in the meantime (observed: `icon_theme` resetting
+/// to dark when a dialog persisted its window geometry). Rule per top-level
+/// key: a field this process CHANGED since load wins over the file; a field
+/// this process did NOT change takes the file's value (the file is fresher —
+/// it was written by whoever changed it). Keys absent from the file keep the
+/// local value (first-launch / new keys).
+pub fn merge_config_values(
+    mem: &serde_json::Value,
+    at_load: &serde_json::Value,
+    file: &serde_json::Value,
+) -> serde_json::Value {
+    let mem_obj = mem.as_object();
+    let file_obj = file.as_object();
+    let at_obj = at_load.as_object();
+    let (Some(mem_obj), Some(file_obj), Some(at_obj)) = (mem_obj, file_obj, at_obj) else {
+        return mem.clone();
+    };
+    let mut out = file_obj.clone();
+    for (key, mv) in mem_obj {
+        let av = at_obj.get(key);
+        let changed = av != Some(mv);
+        if !changed {
+            // Unchanged locally: the file wins when it knows the key.
+            if let Some(fv) = file_obj.get(key) {
+                out.insert(key.clone(), fv.clone());
+            }
+            continue;
+        }
+        out.insert(key.clone(), mv.clone());
+    }
+    serde_json::Value::Object(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -355,5 +413,24 @@ mod tests {
         assert!(!cfg.launch_mode_is_daemon());
         cfg.launch_mode = LAUNCH_MODE_DAEMON.to_string();
         assert!(cfg.launch_mode_is_daemon());
+    }
+
+    #[test]
+    fn merge_config_values_stale_writer_keeps_foreign_changes() {
+        // Process A loaded the file, then set icon_theme=light and saved.
+        let at_load = serde_json::json!({"icon_theme": "dark", "lang": "ru"});
+        let a_mem = serde_json::json!({"icon_theme": "light", "lang": "ru"});
+        let file = merge_config_values(&a_mem, &at_load, &at_load);
+        assert_eq!(file["icon_theme"], serde_json::json!("light"));
+        // Process B (still holding the stale copy, icon_theme=dark) changes
+        // only lang: its save must keep A's icon_theme.
+        let b_mem = serde_json::json!({"icon_theme": "dark", "lang": "en"});
+        let merged = merge_config_values(&b_mem, &at_load, &file);
+        assert_eq!(merged["icon_theme"], serde_json::json!("light"));
+        assert_eq!(merged["lang"], serde_json::json!("en"));
+        // A key absent from the file keeps the local value.
+        let mem_new = serde_json::json!({"icon_theme": "light", "lang": "en", "fresh": 1});
+        let merged2 = merge_config_values(&mem_new, &at_load, &file);
+        assert_eq!(merged2["fresh"], serde_json::json!(1));
     }
 }
