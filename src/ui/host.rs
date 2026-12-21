@@ -391,7 +391,9 @@ fn build_menu(shared: &Shared, active: bool, show_icons: bool, _theme: &str, wiz
         "update",
         super::engine_menu_text(shared),
         update_enabled,
-        Some("engine"),
+        // Original: ic_engine = make_mono_menu_icon("bolt", 20) — the
+        // lightning glyph, not the console glyph.
+        Some("bolt"),
     );
     let _ = menu.append(&update);
     let settings = mk("settings", i18n::tr("Settings"), !wizard_open, Some("settings"));

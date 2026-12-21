@@ -212,12 +212,13 @@ pub fn tab_bar(
                 // All tabs sit flush at the allocated top so the tab row
                 // occupies the same 26 px band as the table header row
                 // (table and tabs on one level); the selected tab merges
-                // with the pane below via the open bottom border.
-                let top_off = 0.0;
-                let tab_rect = Rect::from_min_max(
-                    pos2(rect.left() + 0.5, rect.top() + top_off),
-                    pos2(rect.right() - 0.5, rect.max.y),
-                );
+                // with the pane below via the open bottom border. The rect
+                // is used as-is (no ±0.5 px inset): the side borders must
+                // land EXACTLY on the allocated edges so a selected first /
+                // last tab aligns with the pane frame's side borders (the
+                // old half-pixel inset offset them into a smudge where the
+                // tab merges into the pane).
+                let tab_rect = rect;
                 let cr = if is_sel {
                     CornerRadius {
                         nw: 5,
@@ -238,12 +239,13 @@ pub fn tab_bar(
                 painter.rect_stroke(tab_rect, cr, stroke, StrokeKind::Inside);
                 if is_sel {
                     // The selected tab merges with the content pane into ONE
-                    // outline: erase its bottom border over the full width so
-                    // no stubs remain (the pane masks its top border under the
-                    // tab in `tab_pane`).
+                    // outline: erase its bottom border BETWEEN the side
+                    // columns only — the side strokes must survive down to
+                    // the pane's top-border row, otherwise the vertical
+                    // outline fades for a pixel at both merge corners.
                     let open = Rect::from_min_max(
-                        pos2(tab_rect.left() - 0.5, tab_rect.bottom() - 1.5),
-                        pos2(tab_rect.right() + 0.5, tab_rect.bottom() + 1.5),
+                        pos2(tab_rect.left() + 1.0, tab_rect.bottom() - 1.5),
+                        pos2(tab_rect.right() - 1.0, tab_rect.bottom() + 1.5),
                     );
                     painter.rect_filled(open, 0, base_fill);
                     // Accent highlight on the TOP edge of the selected tab
@@ -282,6 +284,19 @@ pub fn tab_bar(
     }
 }
 
+/// x-range cut out of the pane's top border under the selected tab: the cut
+/// starts/ends exactly at the tab's side-border columns (the border stroke
+/// sits strictly inside the allocated rect edge), so the outline sides stay
+/// continuous while nothing — line, AA tail, stubs — paints under the active
+/// tab. `None` when the tab is too narrow to have side borders (full-width
+/// border then).
+fn top_border_cut(sel: Rect) -> Option<(f32, f32)> {
+    if sel.width() <= 4.0 {
+        return None;
+    }
+    Some((sel.left() + 1.0, sel.right() - 1.0))
+}
+
 /// Framed content pane visually connected to the selected tab above it.
 pub fn tab_pane<R>(
     ui: &mut Ui,
@@ -318,15 +333,22 @@ pub fn tab_pane<R>(
         stroke,
         StrokeKind::Inside,
     );
-    // Under the selected tab the shared border row must NOT show (the tab
-    // opens into the pane). The band stays strictly inside the tab's side
-    // columns, so the outline sides stay continuous and only the 1 px line
-    // under the active tab disappears (painted with the tab's own fill color).
+    // Under the selected tab the shared top border must NOT show — not the
+    // 1 px line, not its antialiased tail (the border stroke's AA row sits
+    // ~1 physical px below the border itself; the old 1-px-tall mask left
+    // that faint row painting across the whole tab width), and not stubs at
+    // the tab edges. The cut starts/ends exactly at the tab's side-border
+    // columns (so the outline sides stay continuous) and is tall enough to
+    // cover the stroke row plus its AA tail. All edges are pixel-snapped so
+    // the cut itself stays crisp.
     let sel = bar.selected_rect;
-    if sel.width() > 4.0 {
+    if let Some((x0, x1)) = top_border_cut(sel) {
+        let ppp = ui.ctx().pixels_per_point();
+        let snap = |v: f32| (v * ppp).round() / ppp;
+        let top = snap(frame_rect.top());
         let band = Rect::from_min_max(
-            pos2(sel.left() + 1.0, frame_rect.top()),
-            pos2(sel.right() - 1.0, frame_rect.top() + 1.0),
+            pos2(snap(x0), top - 1.0 / ppp),
+            pos2(snap(x1), top + 2.5 / ppp),
         );
         ui.painter().rect_filled(band, 0, fill);
     }
@@ -1386,4 +1408,30 @@ pub fn label_value_rows(rows: &[(String, UiCell)]) -> Vec<UiRow> {
             ])
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn top_border_cut_keeps_side_borders_and_clears_the_tab_span() {
+        let sel = Rect::from_min_size(pos2(100.0, 0.0), vec2(120.0, 26.0));
+        let (x0, x1) = top_border_cut(sel).unwrap();
+        // The cut starts/ends at the side-border columns: the outline sides
+        // (and everything outside the tab) keep painting.
+        assert!((x0 - 101.0).abs() < 1e-6);
+        assert!((x1 - 219.0).abs() < 1e-6);
+        // Nothing of the shared top border may paint strictly under the tab.
+        assert!(x0 > sel.left() && x1 < sel.right());
+        // The two border segments (frame edges → cut) never reach into the
+        // tab span interior.
+        let frame = Rect::from_min_size(pos2(0.0, 25.0), vec2(400.0, 100.0));
+        assert!(frame.left() < x0 && x0 <= sel.left() + 1.0 + 1e-6);
+        assert!(x1 >= sel.right() - 1.0 - 1e-6 && x1 < frame.right());
+        // Narrow tab: no cut → full-width border.
+        assert!(
+            top_border_cut(Rect::from_min_size(pos2(0.0, 0.0), vec2(4.0, 26.0))).is_none()
+        );
+    }
 }
