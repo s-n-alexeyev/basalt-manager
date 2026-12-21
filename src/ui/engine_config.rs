@@ -159,14 +159,6 @@ struct EditorHover {
     identity: u64,
 }
 
-/// Open editor context menu: anchor position + the TextEdit widget id whose
-/// persisted state (selection/cursor) the menu actions operate on.
-#[derive(Clone, Copy)]
-struct CtxMenu {
-    pos: Pos2,
-    id: egui::Id,
-}
-
 #[derive(Debug, Clone)]
 struct KeyPending {
     key: String,
@@ -291,9 +283,10 @@ pub struct EngineConfigApp {
     next_target_id: u64,
     /// Editor hover target (`_tr_hov`): key/value under the cursor.
     editor_hover: Option<EditorHover>,
-    /// Open right-click context menu over the editor (Copy/Paste/Select all,
-    /// matching the Qt editor's native menu): position + editor widget id.
-    ctx_menu: Option<CtxMenu>,
+    /// Last right-click on the editor: the selection snapshot is restored
+    /// while this window is hot (egui collapses the selection around the
+    /// click); expires so later user selections are never reverted.
+    right_click_at: Option<std::time::Instant>,
     /// Editor selection snapshot from the last button-free frame: egui
     /// collapses the selection on ANY button press (its text-cursor
     /// interaction reacts to `any_pressed`), so the right-click that opens
@@ -372,9 +365,14 @@ fn ctx_menu_selection_transition(
     snapshot: &mut Option<egui::text::CCursorRange>,
     current: Option<egui::text::CCursorRange>,
     secondary_active: bool,
+    force_window: bool,
     no_buttons_pressed: bool,
 ) -> Option<egui::text::CCursorRange> {
-    if secondary_active {
+    // Right after a right click (and on its press/release frames) the
+    // snapshot is authoritative: any egui collapse around the click is
+    // overwritten, so the selection stays visible while the context menu
+    // lives. The window expires so later user selections are never reverted.
+    if secondary_active || (force_window && no_buttons_pressed) {
         return snapshot.clone();
     }
     if no_buttons_pressed {
@@ -507,7 +505,7 @@ impl EngineConfigApp {
             source_epoch: 0,
             next_target_id: 1,
             editor_hover: None,
-            ctx_menu: None,
+            right_click_at: None,
             sel_snapshot: None,
             key_pointer_source: None,
             key_pending: None,
@@ -695,44 +693,6 @@ impl EngineConfigApp {
     }
 
     /// Draw the open editor context menu; a click outside closes it.
-    fn render_ctx_menu(&mut self, ui: &mut Ui) {
-        let Some(menu) = self.ctx_menu else { return };
-        let mut action: Option<&'static str> = None;
-        let rect = egui::Area::new(egui::Id::unique("engine_config_ctx_menu"))
-            .fixed_pos(menu.pos)
-            .order(egui::Order::Foreground)
-            .show(ui.ctx(), |ui| {
-                egui::Frame::new()
-                    .fill(ui.visuals().window_fill)
-                    .stroke(egui::Stroke::new(1.0, super::widgets::border_color(ui)))
-                    .corner_radius(4.0)
-                    .inner_margin(egui::Margin::same(4))
-                    .show(ui, |ui| {
-                        ui.set_min_width(150.0);
-                        if super::widgets::menu_item(ui, &i18n::tr("Copy"), true) {
-                            action = Some("copy");
-                        }
-                        if super::widgets::menu_item(ui, &i18n::tr("Paste"), true) {
-                            action = Some("paste");
-                        }
-                        if super::widgets::menu_item(ui, &i18n::tr("Select all"), true) {
-                            action = Some("select_all");
-                        }
-                    })
-                    .response
-                    .rect
-            });
-        let primary = ui.ctx().input(|i| i.pointer.primary_clicked());
-        let hover = ui.ctx().input(|i| i.pointer.hover_pos());
-        if primary && hover.map(|p| !rect.inner.contains(p)).unwrap_or(true) {
-            self.ctx_menu = None;
-            return;
-        }
-        if let Some(a) = action {
-            self.ctx_menu = None;
-            self.apply_ctx_action(ui.ctx(), a, menu.id);
-        }
-    }
 
     /// Context menu actions on the editor TextEdit state (Qt parity: copy the
     /// selection or the whole buffer, paste at the selection/cursor, select
@@ -1478,6 +1438,8 @@ impl EngineConfigApp {
                             Pos2,
                             Option<egui::text::CCursorRange>,
                         )> = None;
+                        let mut cfg_menu_action: Option<&'static str> = None;
+                        let mut ed_id_out: Option<egui::Id> = None;
                         egui::ScrollArea::horizontal()
                             .id_salt("engine_config_editor_h")
                             .show(ui, |ui| {
@@ -1525,6 +1487,9 @@ impl EngineConfigApp {
                                     &mut self.sel_snapshot,
                                     cur_range,
                                     secondary_active,
+                                    self.right_click_at
+                                        .map(|t| t.elapsed() < std::time::Duration::from_millis(600))
+                                        .unwrap_or(false),
                                     ui.ctx().input(|i| !i.pointer.any_pressed()),
                                 );
                                 if let Some(range) = restore {
@@ -1539,10 +1504,35 @@ impl EngineConfigApp {
                                     }
                                 }
                                 if secondary {
-                                    if let Some(p) = ui.ctx().input(|i| i.pointer.hover_pos()) {
-                                        self.ctx_menu = Some(CtxMenu { pos: p, id: ed_id });
-                                    }
+                                    self.right_click_at = Some(std::time::Instant::now());
                                 }
+                                ed_id_out = Some(ed_id);
+                                // Same context-menu mechanism and chrome as
+                                // the models table menu: egui context_menu
+                                // with flat items (user: "меню сделай такое
+                                // же, как в выборе модели, не делай разнобой").
+                                output.response.response.context_menu(|ui| {
+                                    if super::widgets::menu_item(ui, &i18n::tr("Copy"), true) {
+                                        cfg_menu_action = Some("copy");
+                                        ui.close();
+                                    }
+                                    if super::widgets::menu_item(
+                                        ui,
+                                        &i18n::tr("Paste"),
+                                        true,
+                                    ) {
+                                        cfg_menu_action = Some("paste");
+                                        ui.close();
+                                    }
+                                    if super::widgets::menu_item(
+                                        ui,
+                                        &i18n::tr("Select all"),
+                                        true,
+                                    ) {
+                                        cfg_menu_action = Some("select_all");
+                                        ui.close();
+                                    }
+                                });
                                 let pointer = ui.ctx().input(|i| i.pointer.hover_pos());
                                 if let Some(p) = pointer {
                                     if output.response.response.rect.contains(p) {
@@ -1573,6 +1563,11 @@ impl EngineConfigApp {
                                     output.cursor_range,
                                 ));
                             });
+                        if let Some(a) = cfg_menu_action.take() {
+                            if let Some(id) = ed_id_out {
+                                self.apply_ctx_action(ui.ctx(), a, id);
+                            }
+                        }
                         if let Some((galley, galley_pos, cursor_range)) = editor_snapshot {
                             let active_line = cursor_range
                                 .map(|r| cursor_line_col(&self.text, r.primary.index.0).0)
@@ -1738,7 +1733,6 @@ impl EngineConfigApp {
         }
 
         // Editor context menu (Copy / Paste / Select all) above everything.
-        self.render_ctx_menu(ui);
 
         // Modal message/question overlay (last, above everything else).
         let mut modal_choice: Option<bool> = None; // Some(true)=Yes/OK, Some(false)=No, None=no click
@@ -2239,36 +2233,51 @@ mod tests {
         let range = mk(3, 9);
         let expected = ids(&Some(range));
         let mut snap: Option<egui::text::CCursorRange> = None;
-        // Button-free frame: the snapshot picks up the live selection.
-        assert_eq!(ctx_menu_selection_transition(&mut snap, Some(range), false, true), None);
+        // Button-free frame (menu closed): the snapshot picks up the live
+        // selection.
+        assert_eq!(
+            ctx_menu_selection_transition(&mut snap, Some(range), false, false, true),
+            None
+        );
         assert_eq!(ids(&snap), expected);
         // Right-click press: egui already collapsed the selection — restore
         // the snapshot so Copy/Paste still see it.
         assert_eq!(
-            ctx_menu_selection_transition(&mut snap, Some(mk(5, 5)), true, true),
+            ctx_menu_selection_transition(&mut snap, Some(mk(5, 5)), true, false, true),
             Some(range)
         );
-        // Right-click RELEASE frame (egui collapses again here; the button is
-        // already up so `no_buttons_pressed` is true) — the snapshot must
-        // still win over the collapsed range.
+        // Right-click RELEASE frame (egui collapses again here) — restore too.
         assert_eq!(
-            ctx_menu_selection_transition(&mut snap, Some(mk(5, 5)), true, true),
+            ctx_menu_selection_transition(&mut snap, Some(mk(5, 5)), true, false, true),
             Some(range)
         );
         // While a button is held the snapshot is not refreshed over the
         // collapsed range.
-        assert_eq!(ctx_menu_selection_transition(&mut snap, None, false, false), None);
-        assert_eq!(ids(&snap), expected);
-        // A later button-free frame refreshes the snapshot with the live
-        // (restored) selection.
         assert_eq!(
-            ctx_menu_selection_transition(&mut snap, Some(range), false, true),
+            ctx_menu_selection_transition(&mut snap, None, false, false, false),
+            None
+        );
+        assert_eq!(ids(&snap), expected);
+        // Menu open, button-free frame, egui collapsed anyway: the snapshot
+        // is authoritative and wins (the selection stays visible).
+        assert_eq!(
+            ctx_menu_selection_transition(&mut snap, Some(mk(5, 5)), false, true, true),
+            Some(range)
+        );
+        assert_eq!(ids(&snap), expected);
+        // Menu closed again: button-free frames refresh the snapshot with
+        // the live (restored) selection.
+        assert_eq!(
+            ctx_menu_selection_transition(&mut snap, Some(range), false, false, true),
             None
         );
         assert_eq!(ids(&snap), expected);
         // Empty snapshot: nothing to restore.
         let mut empty: Option<egui::text::CCursorRange> = None;
-        assert_eq!(ctx_menu_selection_transition(&mut empty, None, true, true), None);
+        assert_eq!(
+            ctx_menu_selection_transition(&mut empty, None, true, false, true),
+            None
+        );
     }
 
     #[test]
