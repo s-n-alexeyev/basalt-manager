@@ -1517,6 +1517,13 @@ impl EngineConfigApp {
                                     {
                                         state.cursor.set_char_range(Some(range));
                                         state.store(ui.ctx(), ed_id);
+                                        // The restore happens AFTER the frame's
+                                        // paint: without a repaint request the
+                                        // screen keeps showing the collapsed
+                                        // selection until some other event
+                                        // triggers a frame (egui repaints only
+                                        // on input). Request one immediately.
+                                        ui.ctx().request_repaint();
                                     }
                                 }
                                 if secondary {
@@ -2294,6 +2301,113 @@ mod tests {
             ctx_menu_selection_transition(&mut empty, None, true, false, true),
             None
         );
+    }
+
+    /// Headless reproduction of the user's sequence: select text, then
+    /// right-click; the selection must survive (egui collapses it on the
+    /// press/release frames and at the start of every `show` without focus).
+    /// Replicates the app's restore + focus logic frame by frame.
+    #[test]
+    fn right_click_keeps_selection_headless() {
+        let ctx = egui::Context::default();
+        let mut text = "alpha beta\ngamma delta\nepsilon zeta".to_string();
+        let rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(400.0, 200.0));
+        let ed_id = egui::Id::new("repro_ed");
+        let mut snapshot: Option<egui::text::CCursorRange> = None;
+        let mut right_click_at: Option<std::time::Instant> = None;
+        let range_of = |ctx: &egui::Context| -> Option<(usize, usize)> {
+            egui::widgets::text_edit::TextEditState::load(ctx, ed_id)
+                .and_then(|s| s.cursor.char_range())
+                .map(|r| (r.primary.index.0, r.secondary.index.0))
+        };
+        let mut frame = |events: Vec<egui::Event>| {
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(rect),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        let resp = egui::TextEdit::multiline(&mut text)
+                            .id(ed_id)
+                            .show(ui);
+                        // Real app attaches a context menu to the response.
+                        resp.response.context_menu(|ui| {
+                            let _ = super::super::widgets::menu_item(ui, "Copy", true);
+                        });
+                    });
+                },
+            );
+            // Headless: no GPU applies the deltas — drop them explicitly.
+            out.textures_delta.clear();
+            // App logic replica (same as the editor block).
+            let secondary_pressed = ctx.input(|i| i.pointer.secondary_pressed());
+            let secondary_released = ctx.input(|i| i.pointer.secondary_released());
+            let secondary_active = secondary_pressed || secondary_released;
+            let force_window = right_click_at
+                .map(|t| t.elapsed() < std::time::Duration::from_millis(600))
+                .unwrap_or(false);
+            if secondary_pressed {
+                right_click_at = Some(std::time::Instant::now());
+            }
+            let no_buttons = !ctx.input(|i| i.pointer.any_pressed());
+            let cur = egui::widgets::text_edit::TextEditState::load(&ctx, ed_id)
+                .and_then(|s| s.cursor.char_range());
+            let restore =
+                ctx_menu_selection_transition(&mut snapshot, cur, secondary_active, force_window, no_buttons);
+            if let Some(range) = restore {
+                if let Some(mut state) = egui::widgets::text_edit::TextEditState::load(&ctx, ed_id) {
+                    state.cursor.set_char_range(Some(range));
+                    state.store(&ctx, ed_id);
+                }
+            }
+            if secondary_active || force_window {
+                ctx.memory_mut(|mem| mem.request_focus(ed_id));
+            }
+            let r = range_of(&ctx);
+            eprintln!("frame range={r:?} snap={:?}", snapshot.map(|r| (r.primary.index.0, r.secondary.index.0)));
+            r
+        };
+        let p1 = egui::pos2(10.0, 12.0);
+        let p2 = egui::pos2(10.0, 40.0);
+        frame(Vec::new());
+        frame(vec![egui::Event::PointerMoved(p1)]);
+        frame(vec![egui::Event::PointerButton {
+            pos: p1,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::default(),
+        }]);
+        frame(vec![egui::Event::PointerMoved(p2)]);
+        frame(vec![egui::Event::PointerButton {
+            pos: p2,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::default(),
+        }]);
+        let selected = frame(Vec::new());
+        assert!(selected.map(|(a, b)| a != b).unwrap_or(false), "drag selection expected: {selected:?}");
+        // Right press / release over the selection.
+        frame(vec![egui::Event::PointerButton {
+            pos: p2,
+            button: egui::PointerButton::Secondary,
+            pressed: true,
+            modifiers: egui::Modifiers::default(),
+        }]);
+        frame(vec![egui::Event::PointerButton {
+            pos: p2,
+            button: egui::PointerButton::Secondary,
+            pressed: false,
+            modifiers: egui::Modifiers::default(),
+        }]);
+        let after = frame(Vec::new());
+        let after2 = frame(Vec::new());
+        assert!(
+            after.map(|(a, b)| a != b).unwrap_or(false),
+            "selection lost on right press/release: {after:?} / {after2:?}"
+        );
+        assert_eq!(after, after2);
     }
 
     #[test]
