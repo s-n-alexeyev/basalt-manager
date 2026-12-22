@@ -710,6 +710,7 @@ impl EngineConfigApp {
 
     /// `_show_tr_bubble`.
     fn show_tr_bubble(&mut self, translated: String) {
+        tr_debug("show_tr_bubble");
         self.tr_base_text = translated;
         self.render_tr_bubble();
     }
@@ -801,9 +802,14 @@ impl EngineConfigApp {
             raw_source
         };
         if let Some(cached) = cached_translation(text, lang, &source) {
+            tr_debug(&format!("start_tr_for: cache hit source={source}"));
             self.show_tr_bubble(cached);
             return;
         }
+        tr_debug(&format!(
+            "start_tr_for: fetch source={source} lang={lang} text={:?}",
+            &text.chars().take(40).collect::<String>()
+        ));
         self.start_tr_fetch(text, lang, &source);
     }
 
@@ -814,8 +820,10 @@ impl EngineConfigApp {
     fn start_tr_fetch(&mut self, text: &str, lang: &str, source: &str) {
         let triple = (text.to_string(), lang.to_string(), source.to_string());
         if self.tr_inflight.contains(&triple) {
+            tr_debug("start_tr_fetch: already inflight, skip");
             return;
         }
+        tr_debug("start_tr_fetch: spawn");
         self.tr_inflight.insert(triple.clone());
         let target_id = self.current_target_identity();
         let epoch = self.source_epoch;
@@ -871,6 +879,14 @@ impl EngineConfigApp {
         );
         self.tr_inflight.remove(&triple);
         let translated = msg.translated.unwrap_or_default();
+        tr_debug(&format!(
+            "on_tr_complete: source={} translated={} epoch_ok={} target_ok={} lang_ok={}",
+            msg.source,
+            !translated.is_empty(),
+            msg.epoch == self.source_epoch,
+            msg.target_id == self.current_target_identity(),
+            i18n::current_lang() == msg.lang
+        ));
         if translated.is_empty() {
             // Model provider failed: retry Google only while the source epoch
             // and the target identity are unchanged.
@@ -937,8 +953,10 @@ impl EngineConfigApp {
         }
         let lang = i18n::current_lang();
         if lang == "en" {
+            tr_debug("fire_key_hover: lang=en, no bubble");
             return;
         }
+        tr_debug("fire_key_hover: 1000 ms elapsed, starting translation");
         // Stop hide timer, clear editor target, install the key item target.
         // The widget object identity is stable per key item (even after a
         // leave/re-enter), unlike editor hover tuple objects.
@@ -1961,6 +1979,27 @@ impl EngineConfigApp {
         if !self.tr_inflight.is_empty() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::Progress);
         }
+
+        // Hover timers, the in-flight fetch drain and the bubble draw all
+        // need frames; the idle heartbeat is 1 Hz, so keep a fast tick while
+        // any of them is live (otherwise the bubble lags seconds behind the
+        // hover and can read as "never appears").
+        if self.key_pending.is_some()
+            || self.bubble.is_some()
+            || self.editor_hover.is_some()
+            || !self.tr_inflight.is_empty()
+        {
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_millis(50));
+        }
+    }
+}
+
+/// Debug trace for the translation-bubble pipeline (enable with
+/// `BM_TR_DEBUG=1`); silent in normal runs.
+fn tr_debug(msg: &str) {
+    if std::env::var_os("BM_TR_DEBUG").is_some() {
+        eprintln!("[tr] {msg}");
     }
 }
 
