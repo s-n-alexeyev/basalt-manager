@@ -40,7 +40,7 @@ struct Entry {
 
 pub struct PlasmaKeepAbove {
     // Kept alive for as long as the guest connection (and its proxies) live.
-    conn: Connection,
+    _conn: Connection,
     _manager: OrgKdePlasmaWindowManagement,
     qh: QueueHandle<PlasmaKeepAbove>,
     /// Event queue; taken out during `tick` so the dispatch target (`self`)
@@ -69,7 +69,7 @@ impl PlasmaKeepAbove {
         let qh = queue.handle();
         let manager: OrgKdePlasmaWindowManagement = globals.bind(&qh, 1..=18, ()).ok()?;
         Some(Self {
-            conn,
+            _conn: conn,
             _manager: manager,
             qh,
             queue: Some(queue),

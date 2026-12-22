@@ -159,7 +159,15 @@ impl Config {
         if cfg.launch_mode != LAUNCH_MODE_DAEMON && cfg.launch_mode != LAUNCH_MODE_COMMAND {
             cfg.launch_mode = LAUNCH_MODE_COMMAND.to_string();
         }
+        Self::strip_stale_window_sizes(&mut cfg);
         cfg
+    }
+
+    /// One-shot cleanup (user request 22.12.2026): `engine_version` left the
+    /// `window_sizes` memory — drop its stale entry so the dead key never
+    /// restores a squashed dialog and stops confusing config-file readers.
+    fn strip_stale_window_sizes(cfg: &mut Config) {
+        cfg.window_sizes.remove("engine_version");
     }
 
     /// Write `config.json` (pretty, UTF-8, non-ASCII preserved), creating the
@@ -503,6 +511,16 @@ mod tests {
             loaded.window_sizes.get("Settings"),
             Some(&vec![560u32, 620, 100, 50])
         );
+    }
+
+    #[test]
+    fn stale_engine_version_size_is_stripped_on_load() {
+        let mut cfg = Config::default();
+        cfg.window_sizes.insert("engine_version".to_string(), vec![248, 458]);
+        cfg.window_sizes.insert("models".to_string(), vec![940, 580]);
+        Config::strip_stale_window_sizes(&mut cfg);
+        assert!(cfg.window_sizes.get("engine_version").is_none());
+        assert_eq!(cfg.window_sizes.get("models"), Some(&vec![940u32, 580]));
     }
 
     #[test]

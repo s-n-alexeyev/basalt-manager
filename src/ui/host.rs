@@ -2447,6 +2447,23 @@ mod tests {
     }
 
     #[test]
+    fn engine_version_stays_out_of_geometry_memory() {
+        // User request 22.12.2026: the engine version dialog never
+        // participates in `window_sizes` — a stale saved size once opened it
+        // squashed instead of at its designed size.
+        let (_rt, shared) = test_shared();
+        {
+            let mut cfg = shared.cfg.lock().unwrap();
+            cfg.window_sizes.insert("engine_version".into(), vec![248, 458]);
+        }
+        assert!(!DialogKind::EngineVersion.persists_geometry());
+        assert_eq!(
+            dialog_root_size(&shared, &DialogKind::EngineVersion),
+            DialogKind::EngineVersion.default_size()
+        );
+    }
+
+    #[test]
     fn open_dialog_keeps_prompt_answer_channel_reachable() {
         // The registry state must hold the prompt's sender: an abort (window
         // X) delivers the cancel answer through it instead of orphaning it.

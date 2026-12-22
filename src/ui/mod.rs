@@ -1075,13 +1075,16 @@ impl DialogKind {
 
     /// Whether the window size is remembered in `window_sizes` on close — the
     /// original's `_save_window_size`/`_save_window_geometry` set: models, log,
-    /// engine_version, engine_config, torrent_search (plus the monitor window).
+    /// engine_config, torrent_search (plus the monitor window). Deliberate
+    /// deviation (user request 22.12.2026): `engine_version` stays out of the
+    /// memory — a stale saved size once opened the dialog squashed instead of
+    /// at its designed size, and the user asked for no geometry/position
+    /// memory for it.
     pub fn persists_geometry(&self) -> bool {
         matches!(
             self,
             DialogKind::Logs
                 | DialogKind::Models
-                | DialogKind::EngineVersion
                 | DialogKind::EngineConfig
                 | DialogKind::TorrentSearch(_)
         )
