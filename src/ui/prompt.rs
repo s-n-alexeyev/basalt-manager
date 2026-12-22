@@ -121,26 +121,56 @@ impl PromptSpec {
     /// tokens); height fits the REAL content — icon/text row, buttons — with
     /// no dead strip under the buttons (user complaint 22.12.2026).
     pub fn desired_size(&self) -> [f32; 2] {
-        // ~66 characters fit a 496 px text column at the 14 px body font.
-        let lines = estimate_lines(self.body_text(), 66);
+        // ~54 characters fit the 416 px text column at the 14 px body font;
+        // sentences are separate paragraphs (split_sentences).
+        let lines = estimate_lines(&split_sentences(self.body_text()), 54);
         let text_h = (lines as f32 * 20.0).max(40.0);
         // Mirrors the render: CentralPanel margin 8 top + 12 spacing + text
-        // row + 8 (or 6+24+6) before the buttons + buttons + 8 bottom margin.
+        // row + 8 (or 6+24+6) before the buttons + buttons + 8 bottom margin
+        // + 12 extra bottom breathing room (user request 22.12.2026).
         let h = match self {
             PromptSpec::Question { .. } | PromptSpec::Message { .. } => {
-                8.0 + 12.0 + text_h + 8.0 + 28.0 + 8.0
+                8.0 + 12.0 + text_h + 8.0 + 28.0 + 8.0 + 12.0
             }
             PromptSpec::Choice { options, cancel_label, .. } => {
                 let buttons = options.len() as f32 * 34.0
                     + if cancel_label.is_some() { 34.0 } else { 0.0 };
-                8.0 + 12.0 + text_h + 8.0 + buttons + 8.0
+                8.0 + 12.0 + text_h + 8.0 + buttons + 8.0 + 12.0
             }
             PromptSpec::InputInt { .. } | PromptSpec::Text { .. } => {
-                8.0 + 12.0 + text_h + 6.0 + 24.0 + 6.0 + 28.0 + 8.0
+                8.0 + 12.0 + text_h + 6.0 + 24.0 + 6.0 + 28.0 + 8.0 + 12.0
             }
         };
-        [560.0, h]
+        [480.0, h]
     }
+}
+
+/// Split a body text into sentence paragraphs: a new line after every
+/// sentence-end punctuation (`? ! .` followed by whitespace). User request
+/// 22.12.2026: the question sentence stays on its own lines and the
+/// following sentence starts on a new line; explicit newlines are kept as
+/// paragraph separators by `split_whitespace`.
+fn split_sentences(text: &str) -> String {
+    let mut out = String::new();
+    let mut need_break = false;
+    for token in text.split_whitespace() {
+        if need_break {
+            out.push('\n');
+            need_break = false;
+        } else if !out.is_empty() {
+            out.push(' ');
+        }
+        out.push_str(token);
+        if token
+            .chars()
+            .last()
+            .map(|c| matches!(c, '?' | '!' | '.'))
+            .unwrap_or(false)
+        {
+            need_break = true;
+        }
+    }
+    out
 }
 
 fn estimate_lines(text: &str, width_chars: usize) -> usize {
@@ -181,9 +211,9 @@ pub fn next_prompt_id() -> u64 {
     NEXT.fetch_add(1, Ordering::SeqCst) ^ t.wrapping_add(pid)
 }
 
-/// Width of the body/choice/input column (window 560 minus margins, the
+/// Width of the body/choice/input column (window 480 minus margins, the
 /// 40 px icon and the item spacing) — the reference text column.
-const BODY_TEXT_WIDTH: f32 = 496.0;
+const BODY_TEXT_WIDTH: f32 = 416.0;
 
 pub struct PromptApp {
     spec: PromptSpec,
@@ -405,6 +435,9 @@ fn paint_body_text(ui: &mut Ui, body: &str) {
     // Available width of the row after the icon: the galley wraps at it, so
     // the text can never overflow a narrow window.
     let width = ui.available_width().max(240.0);
+    // Sentence paragraphs: the question sentence stays on its own lines and
+    // the following sentence starts on a new line (user request).
+    let body = split_sentences(body);
     let mut job = egui::text::LayoutJob::default();
     job.text = body.to_string();
     job.sections.push(egui::text::LayoutSection {
@@ -453,6 +486,23 @@ mod tests {
     use super::*;
 
     #[test]
+    fn sentences_split_into_paragraphs() {
+        // The question sentence stays on its own lines; the next sentence
+        // starts on a new line (user request 22.12.2026).
+        let split = split_sentences(
+            "Удалить недокачанный файл «X.basalt» (4.76 ГБ)? Закачку придётся начать заново.",
+        );
+        let paras: Vec<&str> = split.split('\n').collect();
+        assert_eq!(paras.len(), 2);
+        assert!(paras[0].ends_with('?'));
+        assert!(paras[1].starts_with("Закачку"));
+        // Decimals and dots inside tokens do not split.
+        assert_eq!(split_sentences("Value 4.76 ok."), "Value 4.76 ok.");
+        // Explicit newlines survive as paragraph separators.
+        assert_eq!(split_sentences("A.\nB."), "A.\nB.");
+    }
+
+    #[test]
     fn prompt_specs_describe_sizes_titles_and_icons() {
         let q = PromptSpec::Question {
             title: "Update Engine".into(),
@@ -462,8 +512,9 @@ mod tests {
         assert_eq!(q.title(), "Update Engine");
         assert!(q.uses_question_icon());
         assert_eq!(q.cancel_answer(), PromptAnswer::Bool(false));
-        // One line of text: 8 + 12 + 40 + 8 + 28 + 8 = 104, width 560.
-        assert_eq!(q.desired_size(), [560.0, 104.0]);
+        // Two sentence paragraphs (one line each at 54 chars): 8+12+40+8+28
+        // +8+12 = 116, width 480.
+        assert_eq!(q.desired_size(), [480.0, 116.0]);
 
         let msg = PromptSpec::Message {
             title: "Error".into(),
