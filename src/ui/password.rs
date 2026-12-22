@@ -278,6 +278,7 @@ impl PasswordApp {
                     };
                     const COL_W: f32 = 470.0; // 576 - 2*14 margins - 64 badge - 14 gap
                     let ed = egui::TextEdit::singleline(&mut self.input)
+                        .align(egui::Align2::new(egui::Align::Min, egui::Align::Center))
                         .id(egui::Id::unique(FIELD_ID))
                         .password(!self.show_password)
                         .hint_text(i18n::tr("Enter password…"))

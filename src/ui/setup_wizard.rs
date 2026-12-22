@@ -1612,7 +1612,7 @@ fn wiz_path_row(
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = WIZ_PATH_BTN_GAP;
         let edit_w = (field_w - WIZ_PATH_BTN_W - WIZ_PATH_BTN_GAP).max(60.0);
-        ui.add(egui::TextEdit::singleline(value).desired_width(edit_w));
+        ui.add(egui::TextEdit::singleline(value).desired_width(edit_w).align(egui::Align2::new(egui::Align::Min, egui::Align::Center)));
         if ui
             .add(
                 egui::Button::new("…")

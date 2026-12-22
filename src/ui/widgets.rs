@@ -144,7 +144,11 @@ pub fn text_button(ui: &mut Ui, text: impl Into<RichText>, enabled: bool) -> Res
 
 /// Single-line text field with the uniform bar height.
 pub fn text_field<'t>(text: &'t mut String) -> egui::TextEdit<'t> {
-    egui::TextEdit::singleline(text).min_size(vec2(0.0, CTRL_H))
+    // Vertically centred text in the uniform bar height (user request
+    // 22.12.2026: "равняй текст по вертикали" in every input field).
+    egui::TextEdit::singleline(text)
+        .min_size(vec2(0.0, CTRL_H))
+        .align(egui::Align2::new(egui::Align::Min, egui::Align::Center))
 }
 
 // ---------------------------------------------------------------------------

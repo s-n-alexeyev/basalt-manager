@@ -302,6 +302,7 @@ impl SettingsApp {
                         |ui| {
                             ui.add(
                                 egui::TextEdit::singleline(&mut draft.service)
+                                    .align(egui::Align2::new(egui::Align::Min, egui::Align::Center))
                                     .desired_width(field_w),
                             );
                         },
@@ -393,6 +394,7 @@ impl SettingsApp {
                             ui.add_enabled_ui(draft.launch_mode == LAUNCH_MODE_COMMAND, |ui| {
                                 ui.add(
                                     egui::TextEdit::singleline(&mut draft.launch_command)
+                                        .align(egui::Align2::new(egui::Align::Min, egui::Align::Center))
                                         .desired_width(field_w),
                                 );
                             });
@@ -1045,7 +1047,7 @@ fn path_row(
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = PATH_BTN_GAP;
         let edit_w = (w - PATH_BTN_W - PATH_BTN_GAP).max(40.0);
-        ui.add(egui::TextEdit::singleline(value).desired_width(edit_w));
+        ui.add(egui::TextEdit::singleline(value).desired_width(edit_w).align(egui::Align2::new(egui::Align::Min, egui::Align::Center)));
         if ui
             .add(egui::Button::new("…").min_size(egui::vec2(PATH_BTN_W, ROW_HEIGHT)))
             .clicked()
@@ -1082,7 +1084,7 @@ fn path_row_hint(
         ui.spacing_mut().item_spacing.x = PATH_BTN_GAP;
         let edit_w = (w - PATH_BTN_W - PATH_BTN_GAP).max(40.0);
         let resp = ui.add(
-            egui::TextEdit::singleline(value)
+            egui::TextEdit::singleline(value).align(egui::Align2::new(egui::Align::Min, egui::Align::Center))
                 .hint_text(hint)
                 .desired_width(edit_w),
         );

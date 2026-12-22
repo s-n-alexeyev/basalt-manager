@@ -442,7 +442,8 @@ impl PromptApp {
                     ui.add_space(6.0);
                     let resp = ui.add_sized(
                         [BODY_TEXT_WIDTH, 0.0],
-                        egui::TextEdit::singleline(&mut self.input_text),
+                        egui::TextEdit::singleline(&mut self.input_text)
+                            .align(egui::Align2::new(egui::Align::Min, egui::Align::Center)),
                     );
                     let _ = resp;
                     ui.add_space(6.0);
