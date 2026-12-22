@@ -784,6 +784,33 @@ mod tests {
     }
 
     #[test]
+    fn inprocess_prompt_answer_flows_through_opener_channel() {
+        // The delete worker (and every background controller prompt) waits on
+        // the opener's channel: an in-process host must deliver the answer
+        // through it, not drop it.
+        let (_rt, shared) = shared();
+        shared.install_dialog_opener(std::sync::Arc::new(|k| {
+            if let DialogKind::Prompt { tx, .. } = k {
+                let _ = tx.send(PromptAnswer::Bool(true));
+            }
+        }));
+        assert!(ask_question(&shared, "Delete Selected", "Delete the file?", false));
+    }
+
+    #[test]
+    fn dropped_prompt_channel_cancels_instead_of_hanging() {
+        // Regression guard for the orphaned-channel bug: when the opener
+        // drops the kind without answering (the old IPC route did exactly
+        // that), the waiting thread must get the cancel answer immediately
+        // instead of blocking for the 300 s timeout.
+        let (_rt, shared) = shared();
+        shared.install_dialog_opener(std::sync::Arc::new(|_k| {}));
+        let started = std::time::Instant::now();
+        assert!(!ask_question(&shared, "Delete Selected", "Delete the file?", false));
+        assert!(started.elapsed() < std::time::Duration::from_secs(5));
+    }
+
+    #[test]
     fn update_offer_prompt_has_remote_and_current() {
         let p = update_offer_prompt("v1.4.0", "v1.3.0");
         assert_eq!(

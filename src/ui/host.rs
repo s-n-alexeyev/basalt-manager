@@ -44,6 +44,11 @@ use super::{
     settings, setup_wizard, torrent_search, torrent_share,
 };
 
+/// Minimum interval between prompt keep-on-top raises (Wayland has no
+/// modality protocol; the raise rides winit's xdg_activation path, which the
+/// compositor already throttles — this only keeps our command queue quiet).
+const PROMPT_RAISE_THROTTLE: Duration = Duration::from_millis(600);
+
 #[cfg(unix)]
 fn adjust_counter(counter: &std::sync::atomic::AtomicUsize, delta: i64) {
     if delta >= 0 {
@@ -201,6 +206,11 @@ struct DialogEntry {
     /// The initial size was applied to the viewport (first pass only — later
     /// passes must NOT re-send it, or a manual user resize would be reverted).
     size_applied: Arc<AtomicBool>,
+    /// Last prompt keep-on-top raise (throttle): prompt dialogs re-request
+    /// attention while unfocused (Wayland has no modality protocol; winit maps
+    /// `RequestUserAttention` to xdg_activation, which raises + focuses the
+    /// window on compositors that support it).
+    prompt_raise_at: Arc<Mutex<Option<Instant>>>,
 }
 
 /// Create the dialog state and push a registry entry. If a singleton dialog
@@ -245,6 +255,7 @@ fn open_dialog(shared: Shared, registry: Arc<Mutex<Vec<DialogEntry>>>, kind: Dia
         force_close: Arc::new(AtomicBool::new(false)),
         focus_requested: Arc::new(AtomicBool::new(false)),
         size_applied: Arc::new(AtomicBool::new(false)),
+        prompt_raise_at: Arc::new(Mutex::new(None)),
     });
 }
 
@@ -674,6 +685,9 @@ pub struct HostApp {
     /// in-flight guard and the last offered service (see `maybe_offer_service_switch`).
     mismatch_busy: Arc<AtomicBool>,
     mismatch_offered: Option<String>,
+    /// Last keep-on-top raise for a prompt that IS the dialog child's root
+    /// window (daemon-spawned confirmation); throttle like `PROMPT_RAISE_THROTTLE`.
+    root_prompt_raise: Option<Instant>,
 }
 
 impl HostApp {
@@ -730,6 +744,7 @@ impl HostApp {
             icon_applied_active: None,
             mismatch_busy: Arc::new(AtomicBool::new(false)),
             mismatch_offered: None,
+            root_prompt_raise: None,
         }
     }
 
@@ -743,14 +758,13 @@ impl HostApp {
             // Top-level dialogs requested by a dialog child go through the
             // tray daemon so its process registry enforces single-instance
             // (focus an already-open window, otherwise spawn one). Only
-            // channel-backed local dialogs (file picker / password prompt) are
-            // opened as nested viewports of this child process.
-            if crate::ipc::is_child()
-                && !matches!(
-                    k,
-                    DialogKind::Password(_) | DialogKind::FilePicker { .. }
-                )
-            {
+            // channel-backed local dialogs (file picker / password prompt /
+            // prompt) are opened as nested viewports of this child process:
+            // their answer travels through the opener's in-process channel,
+            // which an IPC-routed daemon-spawned window could never fill
+            // (the delete worker waited on a channel whose sender was
+            // dropped here, so confirmations silently cancelled).
+            if crate::ipc::is_child() && !k.is_channel_backed_dialog() {
                 if let Some(spawn) = k.to_spawn_kind() {
                     crate::ipc::send(&crate::ipc::Msg::OpenDialog(spawn));
                     return;
@@ -815,6 +829,7 @@ impl HostApp {
             icon_applied_active: None,
             mismatch_busy: Arc::new(AtomicBool::new(false)),
             mismatch_offered: None,
+            root_prompt_raise: None,
         }
     }
 
@@ -1022,6 +1037,56 @@ impl HostApp {
     /// Registry maintenance: drop closed dialogs (persisting geometry) and
     /// re-register every open dialog as a viewport (egui drops child
     /// viewports that are not re-registered in a pass).
+    /// Keep prompt dialogs on top until they are answered (user request
+    /// 22.12.2026: «модальным, чтобы не перекрывался другими окнами»).
+    ///
+    /// Wayland has no modality/transient protocol and winit's `focus_window`
+    /// is a no-op there, but winit maps `RequestUserAttention` to
+    /// xdg_activation (`get_activation_token` → `activate`), which raises +
+    /// focuses the window on compositors that support it (KDE/KWin does).
+    /// Runs from the root tick (`logic`), which keeps ticking even when the
+    /// prompt viewport itself has no damage — a static child viewport would
+    /// otherwise never re-check its focus. Unknown focus (first frames
+    /// before the window maps) counts as "needs raising": that is the
+    /// raise-on-open; the throttle bounds the retry rate while the user
+    /// clicks other windows.
+    fn raise_open_prompts(&mut self, ctx: &egui::Context) {
+        let now = Instant::now();
+        let targets: Vec<(ViewportId, Arc<Mutex<Option<Instant>>>)> = {
+            let reg = self.registry.lock().unwrap();
+            reg.iter()
+                .filter(|e| matches!(e.kind, DialogKind::Prompt { .. }))
+                .map(|e| (e.id, e.prompt_raise_at.clone()))
+                .collect()
+        };
+        for (vid, raise_slot) in targets {
+            let focused = ctx
+                .input(|i| i.raw.viewports.get(&vid).map(|vi| vi.focused));
+            if focused == Some(Some(true)) {
+                continue;
+            }
+            let due = raise_slot
+                .lock()
+                .ok()
+                .and_then(|mut last| match *last {
+                    Some(prev) if now.duration_since(prev) < PROMPT_RAISE_THROTTLE => None,
+                    _ => {
+                        *last = Some(now);
+                        Some(())
+                    }
+                })
+                .is_some();
+            if due {
+                ctx.send_viewport_cmd_to(
+                    vid,
+                    egui::ViewportCommand::RequestUserAttention(
+                        egui::UserAttentionType::Critical,
+                    ),
+                );
+            }
+        }
+    }
+
     fn maintain_dialogs(&mut self, ctx: &egui::Context) {
         // 1. Close handling: internal `should_close` or the window X button.
         let mut to_remove: Vec<usize> = Vec::new();
@@ -1114,7 +1179,8 @@ impl HostApp {
             size_applied,
             min_size,
             is_question_icon,
-        ) in snapshot {
+        ) in snapshot
+        {
             // Resizable dialogs restore the user's last manual geometry (the
             // tracked slot was initialised from `window_sizes` at open);
             // non-resizable ones keep their content-computed size.
@@ -1277,7 +1343,36 @@ impl eframe::App for HostApp {
                     ),
                 );
             }
+            // A prompt that IS the root window (daemon-spawned confirmation):
+            // keep it on top until answered — same xdg_activation raise as the
+            // nested prompt viewports in `raise_open_prompts`.
+            if matches!(self.dialog_main, Some(DialogState::Prompt(_))) {
+                let focused = ctx
+                    .input(|i| {
+                        i.raw
+                            .viewports
+                            .get(&ViewportId::ROOT)
+                            .and_then(|vi| vi.focused)
+                            .unwrap_or(i.focused)
+                    });
+                if !focused {
+                    let now = Instant::now();
+                    let due = self
+                        .root_prompt_raise
+                        .map_or(true, |prev| now.duration_since(prev) >= PROMPT_RAISE_THROTTLE);
+                    if due {
+                        self.root_prompt_raise = Some(now);
+                        ctx.send_viewport_cmd_to(
+                            ViewportId::ROOT,
+                            egui::ViewportCommand::RequestUserAttention(
+                                egui::UserAttentionType::Critical,
+                            ),
+                        );
+                    }
+                }
+            }
             self.maintain_dialogs(ctx);
+            self.raise_open_prompts(ctx);
             ctx.request_repaint_after(Duration::from_millis(50));
             return;
         }
@@ -1492,6 +1587,7 @@ impl eframe::App for HostApp {
         self.sync_tooltip();
         // 6. Dialog viewports.
         self.maintain_dialogs(ctx);
+        self.raise_open_prompts(ctx);
         // Wizard closed via its window X or its Close button: drop the menu
         // lock immediately and apply the original wizard-close update hook.
         let wiz_open = self.wizard_open();
@@ -2220,5 +2316,68 @@ mod tests {
         assert_eq!(reg[0].id, first_id);
         assert!(reg[0].focus_requested.load(Ordering::SeqCst));
         assert!(!reg[0].force_close.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn channel_backed_dialogs_cover_prompt_password_and_picker() {
+        // These kinds carry their answer through the opener's in-process
+        // channel, so a dialog child must open them as nested viewports: an
+        // IPC route to the daemon would drop the sender and the waiting
+        // controller thread would never see the answer (the delete worker's
+        // confirmation silently cancelled).
+        let (ptx, _prx) = std::sync::mpsc::channel::<prompt::PromptAnswer>();
+        let (ftx, _frx) = std::sync::mpsc::channel::<String>();
+        let (btx, _brx) = std::sync::mpsc::channel::<bool>();
+        let prompt = DialogKind::Prompt {
+            id: 1,
+            spec: prompt::PromptSpec::Question {
+                title: "T".into(),
+                text: "Q?".into(),
+                default_yes: false,
+            },
+            tx: ptx,
+        };
+        assert!(prompt.is_channel_backed_dialog());
+        assert!(DialogKind::Password(btx).is_channel_backed_dialog());
+        assert!(DialogKind::FilePicker {
+            dir: false,
+            title: String::new(),
+            initial: String::new(),
+            tx: ftx,
+        }
+        .is_channel_backed_dialog());
+        // Daemon-answered / plain dialogs go through the normal routes.
+        assert!(!DialogKind::PasswordPrompt(1).is_channel_backed_dialog());
+        assert!(!DialogKind::Models.is_channel_backed_dialog());
+        assert!(!DialogKind::Settings.is_channel_backed_dialog());
+        assert!(!DialogKind::About.is_channel_backed_dialog());
+    }
+
+    #[test]
+    fn open_dialog_keeps_prompt_answer_channel_reachable() {
+        // The registry state must hold the prompt's sender: an abort (window
+        // X) delivers the cancel answer through it instead of orphaning it.
+        let (_rt, shared) = test_shared();
+        let registry = Arc::new(Mutex::new(Vec::new()));
+        let (tx, rx) = std::sync::mpsc::channel::<prompt::PromptAnswer>();
+        open_dialog(
+            shared,
+            registry.clone(),
+            DialogKind::Prompt {
+                id: 7,
+                spec: prompt::PromptSpec::Question {
+                    title: "T".into(),
+                    text: "Q?".into(),
+                    default_yes: false,
+                },
+                tx,
+            },
+        );
+        registry.lock().unwrap()[0]
+            .state
+            .lock()
+            .unwrap()
+            .abort();
+        assert!(matches!(rx.recv(), Ok(prompt::PromptAnswer::Bool(false))));
     }
 }

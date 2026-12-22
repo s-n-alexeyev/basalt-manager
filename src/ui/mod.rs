@@ -1155,6 +1155,20 @@ impl DialogKind {
         }
     }
 
+    /// Dialogs whose answer travels back through an in-process channel (the
+    /// opener's `tx`). A dialog child must open these as nested viewports of
+    /// its own process: routing them to the tray daemon would orphan the
+    /// channel (the answer arrives over IPC, which the daemon has no waiter
+    /// for — the waiting thread would never be woken).
+    pub fn is_channel_backed_dialog(&self) -> bool {
+        matches!(
+            self,
+            DialogKind::Password(_)
+                | DialogKind::FilePicker { .. }
+                | DialogKind::Prompt { .. }
+        )
+    }
+
     /// Serializable kind for a dialog child process (`None` for the picker,
     /// which returns through an in-process channel only).
     pub fn to_spawn_kind(&self) -> Option<SpawnKind> {
