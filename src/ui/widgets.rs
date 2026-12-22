@@ -58,6 +58,54 @@ pub fn menu_item(ui: &mut Ui, label: &str, enabled: bool) -> bool {
     resp.clicked() && enabled
 }
 
+/// Context menu with desktop-editor close behavior. egui's stock
+/// `Response::context_menu` closes only on a completed quick click, so
+/// starting a drag selection (press → move → release) leaves the menu
+/// hanging open. Here a primary PRESS (or release) outside the menu closes
+/// it at once — as a native Qt menu does — while a press on a menu item
+/// keeps it open so the item's click fires. `menu_rect` holds the shown
+/// menu's rect from the previous frame (only one popup can be open per
+/// viewport at a time). Right-click still opens/repositions the menu and a
+/// quick click on the anchor still closes it.
+pub fn context_menu_close_away(
+    resp: &Response,
+    menu_rect: &mut Option<Rect>,
+    add_contents: impl FnOnce(&mut Ui),
+) {
+    let ctx = resp.ctx.clone();
+    let secondary_clicked = resp.secondary_clicked();
+    let clicked = resp.clicked();
+    let (primary_pressed, press_pos, primary_released, release_pos) = ctx.input(|i| {
+        (
+            i.pointer.primary_pressed(),
+            i.pointer
+                .press_origin()
+                .or_else(|| i.pointer.interact_pos()),
+            i.pointer.primary_released(),
+            i.pointer.interact_pos(),
+        )
+    });
+    let inside_menu = |pos: Option<egui::Pos2>| match (pos, *menu_rect) {
+        (Some(p), Some(rect)) => rect.contains(p),
+        _ => false,
+    };
+    let close_away = (primary_pressed && !inside_menu(press_pos))
+        || (primary_released && !inside_menu(release_pos));
+    let cmd = if secondary_clicked {
+        Some(egui::SetOpenCommand::Bool(true))
+    } else if clicked || close_away {
+        Some(egui::SetOpenCommand::Bool(false))
+    } else {
+        None
+    };
+    let out = egui::Popup::context_menu(resp)
+        .open_memory(cmd)
+        .show(|ui| add_contents(ui));
+    if let Some(inner) = out {
+        *menu_rect = Some(inner.response.rect);
+    }
+}
+
 /// Right-aligned slice of a [`control_row`], still centred vertically.
 pub fn right_in_row<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
     ui.allocate_ui_with_layout(
@@ -401,6 +449,9 @@ pub fn tab_pane<R>(
 pub struct TableState {
     widths: Vec<f32>,
     fitted: bool,
+    /// Rect of the context menu shown last frame (see
+    /// [`context_menu_close_away`]).
+    menu_rect: Option<Rect>,
 }
 
 impl TableState {
@@ -847,6 +898,7 @@ pub fn table(ui: &mut Ui, state: &mut TableState, cfg: TableConfig<'_>) -> Table
     let content_w = row_hw + effective.iter().sum::<f32>();
 
     let mut out_origin_x = top_left.x;
+    let mut menu_rect = state.menu_rect;
     let mut scroll = egui::ScrollArea::both()
         .id_salt(format!("tbl_scroll_{}", cfg.id))
         .auto_shrink([false, false]);
@@ -1026,7 +1078,7 @@ pub fn table(ui: &mut Ui, state: &mut TableState, cfg: TableConfig<'_>) -> Table
                 let mut chosen: Option<String> = None;
                 let row_ctx = cfg.row_context;
                 let actions = cfg.context_actions;
-                resp.context_menu(|ui| {
+                context_menu_close_away(&resp, &mut menu_rect, |ui| {
                     let mut items: Vec<(String, String, bool)> = Vec::new();
                     if let Some(f) = row_ctx {
                         f(ri, &mut items);
@@ -1053,6 +1105,7 @@ pub fn table(ui: &mut Ui, state: &mut TableState, cfg: TableConfig<'_>) -> Table
         }
 
     });
+    state.menu_rect = menu_rect;
 
     // ---- Stationary header overlay (drawn after the body) ----
     let ox = out_origin_x;

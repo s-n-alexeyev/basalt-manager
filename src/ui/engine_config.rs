@@ -293,6 +293,9 @@ pub struct EngineConfigApp {
     editor_rect: Option<egui::Rect>,
     /// Editor context menu state at the end of the last frame.
     ctx_menu_open: bool,
+    /// Rect of the editor context menu shown last frame
+    /// (see `widgets::context_menu_close_away`).
+    menu_rect: Option<egui::Rect>,
     /// Editor selection snapshot from the last button-free frame: egui
     /// collapses the selection on ANY button press (its text-cursor
     /// interaction reacts to `any_pressed`), so the right-click that opens
@@ -520,6 +523,7 @@ impl EngineConfigApp {
             right_click_at: None,
             editor_rect: None,
             ctx_menu_open: false,
+            menu_rect: None,
             sel_snapshot: None,
             key_pointer_source: None,
             key_pending: None,
@@ -1647,28 +1651,39 @@ impl EngineConfigApp {
                                 // the models table menu: egui context_menu
                                 // with flat items (user: "меню сделай такое
                                 // же, как в выборе модели, не делай разнобой").
-                                output.response.response.context_menu(|ui| {
-                                    if super::widgets::menu_item(ui, &i18n::tr("Copy"), true) {
-                                        cfg_menu_action = Some("copy");
-                                        ui.close();
-                                    }
-                                    if super::widgets::menu_item(
-                                        ui,
-                                        &i18n::tr("Paste"),
-                                        true,
-                                    ) {
-                                        cfg_menu_action = Some("paste");
-                                        ui.close();
-                                    }
-                                    if super::widgets::menu_item(
-                                        ui,
-                                        &i18n::tr("Select all"),
-                                        true,
-                                    ) {
-                                        cfg_menu_action = Some("select_all");
-                                        ui.close();
-                                    }
-                                });
+                                // A primary press outside the menu (starting
+                                // a drag selection or clicking elsewhere)
+                                // closes it at once, like a native editor menu.
+                                super::widgets::context_menu_close_away(
+                                    &output.response.response,
+                                    &mut self.menu_rect,
+                                    |ui| {
+                                        if super::widgets::menu_item(
+                                            ui,
+                                            &i18n::tr("Copy"),
+                                            true,
+                                        ) {
+                                            cfg_menu_action = Some("copy");
+                                            ui.close();
+                                        }
+                                        if super::widgets::menu_item(
+                                            ui,
+                                            &i18n::tr("Paste"),
+                                            true,
+                                        ) {
+                                            cfg_menu_action = Some("paste");
+                                            ui.close();
+                                        }
+                                        if super::widgets::menu_item(
+                                            ui,
+                                            &i18n::tr("Select all"),
+                                            true,
+                                        ) {
+                                            cfg_menu_action = Some("select_all");
+                                            ui.close();
+                                        }
+                                    },
+                                );
                                 self.ctx_menu_open = output
                                     .response
                                     .response
@@ -2602,7 +2617,9 @@ mod tests {
         let mut snapshot: Option<egui::text::CCursorRange> = None;
         let mut right_click_at: Option<std::time::Instant> = None;
         let mut editor_rect: Option<egui::Rect> = None;
-        let mut ctx_menu_open = false;
+        let ctx_menu_open = std::cell::Cell::new(false);
+        let menu_rect = std::cell::RefCell::new(None::<egui::Rect>);
+        let clicked_item = std::cell::Cell::new(None::<&'static str>);
         let map = |r: Option<egui::text::CCursorRange>| {
             r.map(|r| (r.primary.index.0, r.secondary.index.0))
         };
@@ -2621,7 +2638,7 @@ mod tests {
                 }
             }
             let protect_before = right_click_at
-                .map(|t| t.elapsed() < std::time::Duration::from_millis(600) || ctx_menu_open)
+                .map(|t| t.elapsed() < std::time::Duration::from_millis(600) || ctx_menu_open.get())
                 .unwrap_or(false);
             if protect_before {
                 if let Some(mut state) =
@@ -2732,7 +2749,7 @@ mod tests {
                                                 .map(|t| {
                                                     t.elapsed()
                                                         < std::time::Duration::from_millis(600)
-                                                        || ctx_menu_open
+                                                        || ctx_menu_open.get()
                                                 })
                                                 .unwrap_or(false);
                                             let cur_range =
@@ -2764,24 +2781,33 @@ mod tests {
                                                     ui.ctx().request_repaint();
                                                 }
                                             }
-                                            output.response.response.context_menu(|ui| {
-                                                let _ = super::super::widgets::menu_item(
-                                                    ui, "Copy", true,
-                                                );
-                                                let _ = super::super::widgets::menu_item(
-                                                    ui, "Paste", true,
-                                                );
-                                                let _ = super::super::widgets::menu_item(
-                                                    ui, "Select all", true,
-                                                );
-                                            });
-                                            ctx_menu_open = output
-                                                .response
-                                                .response
-                                                .context_menu_opened();
+                                            super::super::widgets::context_menu_close_away(
+                                                &output.response.response,
+                                                &mut menu_rect.borrow_mut(),
+                                                |ui| {
+                                                    if super::super::widgets::menu_item(
+                                                        ui, "Copy", true,
+                                                    ) {
+                                                        clicked_item.set(Some("copy"));
+                                                        ui.close();
+                                                    }
+                                                    let _ = super::super::widgets::menu_item(
+                                                        ui, "Paste", true,
+                                                    );
+                                                    let _ = super::super::widgets::menu_item(
+                                                        ui, "Select all", true,
+                                                    );
+                                                },
+                                            );
+                                            ctx_menu_open.set(
+                                                output
+                                                    .response
+                                                    .response
+                                                    .context_menu_opened(),
+                                            );
                                             editor_rect =
                                                 Some(output.response.response.rect);
-                                            if !ctx_menu_open
+                                            if !ctx_menu_open.get()
                                                 && !secondary_down
                                                 && !secondary_active
                                             {
@@ -2836,6 +2862,48 @@ mod tests {
         assert!(is_sel(post1_paint), "selection lost with the menu: {post1_paint:?}");
         assert!(is_sel(post2_paint), "post frame 2: {post2_paint:?}");
         assert!(is_sel(post2_state), "state after menu open: {post2_state:?}");
-        assert!(ctx_menu_open, "context menu expected after release");
+        assert!(ctx_menu_open.get(), "context menu expected after release");
+
+        // Typical editor behavior: with the menu open, starting a new drag
+        // selection (primary press outside the menu) closes it IMMEDIATELY
+        // on the press frame (egui's stock context_menu stayed open because
+        // a drag registers no click).
+        let mrect = menu_rect.borrow().expect("menu rect saved while open");
+        assert!(
+            !mrect.contains(p1),
+            "test expects p1 outside the menu: p1={p1:?} menu={mrect:?}"
+        );
+        let _ = frame(vec![pb(p1, egui::PointerButton::Primary, true)]);
+        assert!(
+            !ctx_menu_open.get(),
+            "context menu must close on primary press outside the menu"
+        );
+        let _ = frame(vec![egui::Event::PointerMoved(p2)]);
+        let (new_sel_paint, _) = frame(vec![pb(p2, egui::PointerButton::Primary, false)]);
+        assert!(
+            new_sel_paint.map(|(a, b)| a != b).unwrap_or(false),
+            "drag selection after menu close expected: {new_sel_paint:?}"
+        );
+        assert!(!ctx_menu_open.get(), "menu must stay closed after selection");
+
+        // Right-click opens the menu again; a primary press on the first
+        // item must NOT close the menu before the release, and the item's
+        // click fires on release.
+        frame(vec![pb(p2, egui::PointerButton::Secondary, true)]);
+        frame(vec![pb(p2, egui::PointerButton::Secondary, false)]);
+        // The popup's first frame is egui's invisible sizing pass (its rect is
+        // still at the origin); one more pass settles it at the pointer.
+        let _ = frame(Vec::new());
+        assert!(ctx_menu_open.get(), "menu reopened on right click");
+        let mrect = menu_rect.borrow().expect("menu rect saved");
+        let item_pt = egui::pos2(mrect.center().x, mrect.top() + 12.0);
+        frame(vec![pb(item_pt, egui::PointerButton::Primary, true)]);
+        assert!(
+            ctx_menu_open.get(),
+            "press on a menu item must keep the menu open until release"
+        );
+        frame(vec![pb(item_pt, egui::PointerButton::Primary, false)]);
+        assert_eq!(clicked_item.get(), Some("copy"), "menu item click must fire");
+        assert!(!ctx_menu_open.get(), "menu closes after item click");
     }
 }
