@@ -905,6 +905,25 @@ impl HostApp {
         titles
     }
 
+    /// Adaptive wakeup interval: 50 ms while anything is in flight (tray
+    /// animation, engine start, transfers/installs/model loading — the
+    /// `tray_busy` predicate plus the animation flag), a cheap 500 ms
+    /// heartbeat while idle. A heavy dialog UI repainted at 20 full passes
+    /// per second burned about half a core doing nothing (user report
+    /// 22.12.2026: `top` showed 54% CPU on an idle Models dialog child);
+    /// every idle-driven interval in the app is ≥ 500 ms, so the heartbeat
+    /// costs nothing functionally.
+    fn idle_tick_delay(&self) -> Duration {
+        let hot = tray_busy(&self.shared)
+            || self.shared.engine_starting.load(Ordering::SeqCst)
+            || self.animating;
+        if hot {
+            Duration::from_millis(50)
+        } else {
+            Duration::from_millis(1000)
+        }
+    }
+
     /// Update the window-mode root icon when the engine starts/stops (the
     /// dialog children receive their own icon at creation like the original
     /// `_current_tray_icon` capture).
@@ -1433,7 +1452,7 @@ impl eframe::App for HostApp {
             }
             self.maintain_dialogs(ctx);
             self.raise_open_prompts(ctx);
-            ctx.request_repaint_after(Duration::from_millis(50));
+            ctx.request_repaint_after(self.idle_tick_delay());
             return;
         }
         // 0a. Engine Version dialog accept (in-process): hand the request to
@@ -1666,8 +1685,9 @@ impl eframe::App for HostApp {
             wiz_open,
             self.shared.transfers.load(Ordering::SeqCst) > 0,
         );
-        // Efficient wakeup: ~20 ticks/s while idle.
-        ctx.request_repaint_after(Duration::from_millis(50));
+        // Efficient wakeup: fast ticks only while something is in flight,
+        // cheap heartbeat otherwise (see `idle_tick_delay`).
+        ctx.request_repaint_after(self.idle_tick_delay());
     }
 
     fn clear_color(&self, visuals: &egui::Visuals) -> [f32; 4] {

@@ -1349,8 +1349,10 @@ impl ModelsApp {
             self.cfg_gen = cfg_gen_now;
             self.on_config_changed();
         }
-        // Wake periodically to drain `/v1/models` states changed while idle.
-        ui.ctx().request_repaint_after(Duration::from_millis(500));
+        // Wake periodically to drain `/v1/models` states changed while idle
+        // (1 s heartbeat: a full Models pass at 2 fps kept ~54% CPU in idle,
+        // user report 22.12.2026; row-state freshness of ≤1 s is fine).
+        ui.ctx().request_repaint_after(Duration::from_millis(1000));
         // Repaint while any download is active; also publish the active jobs
         // for the tray tooltip (`_transfer_progress_text`).
         let mut any_active = false;
@@ -1391,7 +1393,10 @@ impl ModelsApp {
             ui.ctx().request_repaint_after(Duration::from_millis(60));
         }
         if any_active || self.searching || self.scanning || self.sha_busy || any_loading_row || self.hf_loading.is_some() {
-            ui.ctx().request_repaint();
+            // Bounded tick, not a bare `request_repaint()`: a stuck flag must
+            // never turn the window into a max-FPS repaint loop (the 60 ms
+            // sweep tick above keeps animations smooth either way).
+            ui.ctx().request_repaint_after(Duration::from_millis(60));
         }
 
         let rows = self.view_rows();
