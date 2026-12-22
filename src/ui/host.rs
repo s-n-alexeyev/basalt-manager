@@ -341,9 +341,22 @@ fn build_menu(shared: &Shared, active: bool, show_icons: bool, _theme: &str, wiz
             .build()
     };
 
-    // Status row: toggle-switch icon (green/right when active, gray/left
-    // when inactive) and `Service status: active/inactive` text.
-    let status_ic = MenuIcon::from_rgba(icon::make_toggle_icon(24, active), 24, 24).ok();
+    // Status row: toggle-switch icon whose track follows the system theme
+    // and whose ON knob is the system accent (no hardcoded status palette);
+    // the row stays ENABLED like the original's no-op QAction, so KDE draws
+    // it bright like the other items (a disabled row dimmed text AND icon).
+    let (track, knob) = super::status_toggle_colors_live(active);
+    let status_ic = MenuIcon::from_rgba(
+        icon::make_toggle_icon(
+            24,
+            active,
+            (track[0], track[1], track[2]),
+            (knob[0], knob[1], knob[2]),
+        ),
+        24,
+        24,
+    )
+    .ok();
     let status = IconMenuItemBuilder::new()
         .id(MenuId::new("status"))
         .text(if active {
@@ -351,7 +364,7 @@ fn build_menu(shared: &Shared, active: bool, show_icons: bool, _theme: &str, wiz
         } else {
             i18n::tr("Service status: inactive")
         })
-        .enabled(false)
+        .enabled(true)
         .icon(status_ic)
         .build();
     let _ = menu.append(&status);

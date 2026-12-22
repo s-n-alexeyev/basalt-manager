@@ -654,6 +654,38 @@ pub fn resolve_accent(system: Option<[u8; 3]>, light: bool) -> egui::Color32 {
     }
 }
 
+/// Colours of the tray-menu status toggle icon (user request 22.12.2026):
+/// the track follows the system theme (the menu palette's strong text colour
+/// when ON — the switch reads as "highlighted" — and gray when OFF), the ON
+/// knob is the system accent colour, the OFF knob a neutral white. Returns
+/// `(track, knob)` as RGB triplets for [`crate::icon::make_toggle_icon`].
+pub fn status_toggle_colors(active: bool, light: bool, accent: Option<[u8; 3]>) -> ([u8; 3], [u8; 3]) {
+    let track = if active {
+        if light {
+            [0x23, 0x26, 0x29]
+        } else {
+            [0xEF, 0xF0, 0xF1]
+        }
+    } else {
+        [0x71, 0x71, 0x7A]
+    };
+    let knob = if active {
+        let c = resolve_accent(accent, light);
+        [c.r(), c.g(), c.b()]
+    } else {
+        [255, 255, 255]
+    };
+    (track, knob)
+}
+
+/// [`status_toggle_colors`] with the cached system theme and accent colour
+/// (read live like the rest of the visuals, never hardcoded).
+pub fn status_toggle_colors_live(active: bool) -> ([u8; 3], [u8; 3]) {
+    let light = crate::config::detect_system_theme_cached() == "light";
+    let accent = crate::config::detect_accent_color_cached();
+    status_toggle_colors(active, light, accent)
+}
+
 /// Accent color for the selected tab underline and selection fills.
 pub fn accent_color(light: bool) -> egui::Color32 {
     resolve_accent(crate::config::detect_accent_color_cached(), light)
@@ -1435,6 +1467,29 @@ mod tests {
         assert!(engine_is_active(&shared), "external launch not detected");
         let _ = child.kill();
         let _ = child.wait();
+    }
+
+    #[test]
+    fn status_toggle_colors_follow_theme_and_accent() {
+        // ON: the track follows the theme palette, the knob is the accent.
+        let (track, knob) = status_toggle_colors(true, false, Some([76, 80, 137]));
+        assert_eq!(track, [0xEF, 0xF0, 0xF1]);
+        assert_eq!(knob, [76, 80, 137]);
+        let (track, knob) = status_toggle_colors(true, true, Some([76, 80, 137]));
+        assert_eq!(track, [0x23, 0x26, 0x29]);
+        assert_eq!(knob, [76, 80, 137]);
+        // No system accent: the theme violet fallback (like `resolve_accent`).
+        let (_, knob) = status_toggle_colors(true, false, None);
+        assert_eq!(knob, [0x8B, 0x5C, 0xF6]);
+        let (_, knob) = status_toggle_colors(true, true, None);
+        assert_eq!(knob, [0x6D, 0x28, 0xD9]);
+        // OFF: gray track and neutral white knob, regardless of the accent.
+        let (track, knob) = status_toggle_colors(false, false, Some([76, 80, 137]));
+        assert_eq!(track, [0x71, 0x71, 0x7A]);
+        assert_eq!(knob, [255, 255, 255]);
+        let (track, knob) = status_toggle_colors(false, true, None);
+        assert_eq!(track, [0x71, 0x71, 0x7A]);
+        assert_eq!(knob, [255, 255, 255]);
     }
 
     #[test]

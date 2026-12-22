@@ -356,14 +356,22 @@ pub fn make_dot_icon(size: u32, color: &str) -> Vec<u8> {
     g.rgba
 }
 
-/// Tray-menu status toggle switch: rounded pill track (green `#22C55E` when
-/// active, gray `#71717A` when inactive) with a white knob on the right when
-/// active and on the left when inactive.
-pub fn make_toggle_icon(size: u32, active: bool) -> Vec<u8> {
+/// Tray-menu status toggle switch: rounded pill track with a knob on the
+/// right when active and on the left when inactive. The colours come from
+/// the caller (theme palette / system accent — no hardcoded status palette
+/// inside): `track` paints the pill, `knob` the dot.
+pub fn make_toggle_icon(size: u32, active: bool, track: (u8, u8, u8), knob: (u8, u8, u8)) -> Vec<u8> {
     let mut buf = vec![0u8; (size * size * 4) as usize];
     let s = size as f64;
-    let (tr, tg, tb) = hex_to_f32(if active { "#22C55E" } else { "#71717A" });
-    let (wr, wg, wb) = hex_to_f32("#FFFFFF");
+    let norm = |c: (u8, u8, u8)| {
+        (
+            c.0 as f32 / 255.0,
+            c.1 as f32 / 255.0,
+            c.2 as f32 / 255.0,
+        )
+    };
+    let (tr, tg, tb) = norm(track);
+    let (wr, wg, wb) = norm(knob);
     // Track: horizontally centered pill, 0.84×width, height 0.46×width.
     let tw = s * 0.84;
     let th = s * 0.46;
@@ -928,14 +936,18 @@ mod tests {
             let i = ((y * 24 + x) * 4) as usize;
             (rgba[i], rgba[i + 1], rgba[i + 2], rgba[i + 3])
         };
-        let on = make_toggle_icon(24, true);
-        let off = make_toggle_icon(24, false);
-        // Active: green track exposed on the left, white knob on the right.
+        // Colours come from the caller (theme track + accent knob).
+        let on = make_toggle_icon(24, true, (34, 197, 94), (76, 80, 137));
+        let off = make_toggle_icon(24, false, (113, 113, 122), (255, 255, 255));
+        // Active: track exposed on the left, knob on the right.
         let l = px(&on, 5, 12);
-        assert!(l.1 > 150 && l.0 < 90, "active track should be green: {l:?}");
+        assert!(l.1 > 150 && l.0 < 90, "active track colour: {l:?}");
         let r = px(&on, 18, 12);
-        assert!(r.0 > 240 && r.1 > 240 && r.2 > 240, "active knob right: {r:?}");
-        // Inactive: white knob on the left, gray track on the right.
+        assert!(
+            (r.0 as i32 - 76).abs() <= 12 && (r.2 as i32 - 137).abs() <= 12,
+            "active knob right with the accent colour: {r:?}"
+        );
+        // Inactive: knob on the left, track on the right.
         let l = px(&off, 5, 12);
         assert!(l.0 > 240 && l.1 > 240 && l.2 > 240, "inactive knob left: {l:?}");
         let r = px(&off, 18, 12);
