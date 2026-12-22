@@ -522,6 +522,24 @@ fn append_text(text: &mut String, chunk: &str) {
         text.push('\n');
     }
     text.push_str(&filtered.join("\n"));
+    trim_log_text(text);
+}
+
+/// Keep the followed log bounded (user request 22.12.2026: memory): a long
+/// session used to grow the buffer without limit. Retain the tail up to
+/// `LOG_MAX_BYTES`, cutting at a line boundary so no partial line shows.
+const LOG_MAX_BYTES: usize = 2_000_000;
+
+fn trim_log_text(text: &mut String) {
+    if text.len() <= LOG_MAX_BYTES {
+        return;
+    }
+    let from = text.len() - LOG_MAX_BYTES / 2;
+    let cut = match text[from..].find('\n') {
+        Some(p) => from + p + 1,
+        None => text.len(),
+    };
+    text.drain(..cut);
 }
 
 /// Normalise the monitor URL to `scheme://authority/api/logs`

@@ -99,8 +99,16 @@ pub struct ModelsApp {
     sha_busy: bool,
     /// Engine-load worker results: (model name, ok).
     load_rx: Option<mpsc::Receiver<(String, bool)>>,
-    /// HF repository info cache (original's `_HF_REPO_CACHE`).
+    /// HF repository info cache (original's `_HF_REPO_CACHE`), metadata only.
+    /// Insertion order for the LRU cap (`hf_cache_order`).
     hf_cache: HashMap<String, HfRepoInfo>,
+    hf_cache_order: Vec<String>,
+    /// The model card of the SELECTED repo only (user request 22.12.2026:
+    /// keep only what is on screen in memory). A readme from another repo is
+    /// dropped on selection change; `norm` is the normalised text (CR stripped)
+    /// with a trailing ellipsis baked in when truncated, so rendering never
+    /// copies or re-normalises the (up to 256 Ki char) card per frame.
+    hf_readme: Option<HfReadme>,
     /// Table sort (column + ascending).
     sort: Option<(SortCol, bool)>,
     /// Computed SHA-256 per part: (base, [(part name, hex)]).
@@ -175,6 +183,23 @@ struct HfRepoInfo {
 /// Original `_HF_README_MAX_CHARS`.
 const HF_README_MAX_CHARS: usize = 262_144;
 
+/// Hard byte cap while downloading a model card: the worst-case UTF-8 size of
+/// the char limit (4 bytes/char). The original loaded the WHOLE README into
+/// memory before truncating; a pathological multi-MB card spiked RAM.
+const HF_README_MAX_BYTES: usize = HF_README_MAX_CHARS * 4;
+
+/// Metadata cache cap (original `_HF_REPO_CACHE` was unbounded; user request
+/// 22.12.2026: keep only what is needed).
+const HF_CACHE_MAX: usize = 64;
+
+/// The model card of the currently selected repo (see `hf_readme`).
+struct HfReadme {
+    repo: String,
+    /// Normalised text (CR stripped) with the trailing ellipsis baked in when
+    /// truncated, ready to render without per-frame copies.
+    norm: String,
+}
+
 /// Python's `urllib.parse.quote(repo, safe="/")`: keep unreserved URL chars
 /// and `/`, percent-encode everything else.
 fn quote_repo(repo: &str) -> String {
@@ -198,6 +223,38 @@ fn truncate_chars(text: &str, max: usize) -> (String, bool) {
         Some((idx, _)) => (text[..idx].to_string(), true),
         None => (text.to_string(), false),
     }
+}
+
+/// Download a model card with a hard byte cap (`HF_README_MAX_BYTES`) instead
+/// of buffering the whole response: a pathological multi-MB README used to
+/// spike RAM before the char truncation. Stops reading at the cap.
+async fn fetch_readme_stream(client: &reqwest::Client, repo: &str) -> (String, bool) {
+    let resp = match client
+        .get(format!("https://huggingface.co/{repo}/raw/main/README.md"))
+        .header("User-Agent", "basalt-manager")
+        .timeout(std::time::Duration::from_secs(15))
+        .send()
+        .await
+    {
+        Ok(r) => match r.error_for_status() {
+            Ok(r) => r,
+            Err(_) => return (String::new(), false),
+        },
+        Err(_) => return (String::new(), false),
+    };
+    let mut buf: Vec<u8> = Vec::new();
+    let mut truncated = false;
+    let mut stream = resp;
+    while let Ok(Some(chunk)) = stream.chunk().await {
+        buf.extend_from_slice(&chunk);
+        if buf.len() >= HF_README_MAX_BYTES {
+            truncated = true;
+            break;
+        }
+    }
+    let text = String::from_utf8_lossy(&buf);
+    let (cut, char_trunc) = truncate_chars(&text, HF_README_MAX_CHARS);
+    (cut, truncated || char_trunc)
 }
 
 /// Assemble the HF model-card markdown exactly like `_render_hf_payload`:
@@ -587,6 +644,8 @@ impl ModelsApp {
             sha_busy: false,
             load_rx: None,
             hf_cache: HashMap::new(),
+            hf_cache_order: Vec::new(),
+            hf_readme: None,
             sort: None,
             sha_done: None,
             meta_filter: String::new(),
@@ -651,6 +710,8 @@ impl ModelsApp {
             sha_busy: false,
             load_rx: None,
             hf_cache: HashMap::new(),
+            hf_cache_order: Vec::new(),
+            hf_readme: None,
             sort: None,
             sha_done: None,
             meta_filter: String::new(),
@@ -1000,8 +1061,28 @@ impl ModelsApp {
             }
         }
         if let Some(rx) = &self.hf_rx {
-            if let Ok((repo, info)) = rx.try_recv() {
+            if let Ok((repo, mut info)) = rx.try_recv() {
+                // Metadata stays in the (LRU-capped) cache; the model card
+                // goes to the single selected-repo slot, normalised once
+                // (CR stripped, ellipsis baked in) so rendering never copies
+                // or re-normalises it per frame.
+                let readme = std::mem::take(&mut info.readme);
+                let truncated = info.readme_truncated;
+                info.readme = String::new();
+                info.readme_truncated = false;
                 self.hf_cache.insert(repo.clone(), info);
+                self.hf_cache_order.push(repo.clone());
+                while self.hf_cache_order.len() > HF_CACHE_MAX {
+                    if let Some(old) = self.hf_cache_order.first().cloned() {
+                        self.hf_cache_order.remove(0);
+                        self.hf_cache.remove(&old);
+                    }
+                }
+                let mut norm = readme.replace("\r\n", "\n").replace('\r', "\n");
+                if truncated && !norm.is_empty() {
+                    norm.push('…');
+                }
+                self.hf_readme = Some(HfReadme { repo, norm });
                 self.hf_loading = None;
                 self.hf_rx = None;
             }
@@ -2290,8 +2371,16 @@ impl ModelsApp {
     }
 
     /// Fetch HF repository meta + model card for the parameters pane.
+    /// Refetches when either the metadata cache or the single-slot readme
+    /// (selected repo only) is missing for `repo`.
     fn start_hf_info(&mut self, repo: &str) {
-        if self.hf_cache.contains_key(repo) || self.hf_loading.is_some() {
+        let meta_cached = self.hf_cache.contains_key(repo);
+        let readme_cached = self
+            .hf_readme
+            .as_ref()
+            .map(|r| r.repo == repo)
+            .unwrap_or(false);
+        if (meta_cached && readme_cached) || self.hf_loading.is_some() {
             return;
         }
         self.hf_loading = Some(repo.to_string());
@@ -2324,20 +2413,7 @@ impl ModelsApp {
                 }
             };
             let meta_ok = meta.as_object().map(|o| !o.is_empty()).unwrap_or(false);
-            let readme = match client
-                .get(format!("https://huggingface.co/{repo}/raw/main/README.md"))
-                .header("User-Agent", "basalt-manager")
-                .timeout(std::time::Duration::from_secs(15))
-                .send()
-                .await
-            {
-                Ok(resp) => match resp.error_for_status() {
-                    Ok(r) => r.text().await.unwrap_or_default(),
-                    Err(_) => String::new(),
-                },
-                Err(_) => String::new(),
-            };
-            let (readme, readme_truncated) = truncate_chars(&readme, HF_README_MAX_CHARS);
+            let (readme, readme_truncated) = fetch_readme_stream(&client, &repo).await;
             let card_data = meta.get("cardData").filter(|v| v.is_object());
             // Original: `str(card_data.get("license") or meta.get("license") or "")`
             // — empty values fall through to the top-level license.
@@ -3025,8 +3101,27 @@ impl ModelsApp {
         if row.repo.is_empty() {
             return;
         }
+        // Keep only the selected repo's model card in memory (user request
+        // 22.12.2026): drop a readme belonging to another repo on selection
+        // change; it is refetched on return.
+        if self
+            .hf_readme
+            .as_ref()
+            .map(|r| r.repo != row.repo)
+            .unwrap_or(false)
+        {
+            self.hf_readme = None;
+        }
         self.start_hf_info(&row.repo);
-        match self.hf_cache.get(&row.repo).cloned() {
+        // Borrowed, never cloned: the card text renders straight from the
+        // single-slot normalised string (no per-frame copy / re-normalise).
+        let info = self.hf_cache.get(&row.repo);
+        let readme: Option<&str> = self
+            .hf_readme
+            .as_ref()
+            .filter(|r| r.repo == row.repo)
+            .map(|r| r.norm.as_str());
+        match info {
             Some(info) => {
                 // Facts as a bordered auto-width two-column grid table,
                 // followed by a separator and the wrapped README Markdown
@@ -3074,22 +3169,23 @@ impl ModelsApp {
                         ui.ctx().open_url(egui::OpenUrl::same_tab(url));
                     }
                 }
-                if !info.readme.is_empty() {
-                    ui.add_space(4.0);
-                    ui.separator();
-                    ui.add_space(4.0);
-                    let readme = if info.readme_truncated {
-                        format!("{}…", info.readme)
-                    } else {
-                        info.readme.clone()
-                    };
-                    render_markdown(ui, &readme);
-                } else if !info.meta_ok {
-                    let mut line = i18n::tr("Model card unavailable");
-                    if !info.meta_err.is_empty() {
-                        line.push_str(&format!(": {}", info.meta_err));
+                match readme {
+                    Some(text) if !text.is_empty() => {
+                        ui.add_space(4.0);
+                        ui.separator();
+                        ui.add_space(4.0);
+                        // Already normalised at fetch time: no per-frame copy.
+                        render_markdown_normalized(ui, text);
                     }
-                    render_markdown(ui, &line);
+                    _ => {
+                        if !info.meta_ok {
+                            let mut line = i18n::tr("Model card unavailable");
+                            if !info.meta_err.is_empty() {
+                                line.push_str(&format!(": {}", info.meta_err));
+                            }
+                            render_markdown_normalized(ui, &line);
+                        }
+                    }
                 }
             }
             None => {
@@ -3744,8 +3840,10 @@ struct MdListItem {
     content: String,
 }
 
-fn render_markdown(ui: &mut Ui, text: &str) {
-    let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
+/// Render an already-normalised markdown document. The HF card is normalised
+/// once at fetch time, so the per-frame `replace` copies (two full-document
+/// buffers) never happen for it (user request 22.12.2026: memory).
+fn render_markdown_normalized(ui: &mut Ui, normalized: &str) {
     let lines: Vec<&str> = normalized.lines().collect();
     // Clip for the copy-badge overlay: the badge must never paint (or take
     // clicks) over the bottom action row when the text is scrolled.

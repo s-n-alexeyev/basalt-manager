@@ -254,7 +254,11 @@ fn run_dialog_child(kind: ui::DialogKind) -> ! {
     i18n::load_languages(Some(&cfg));
     i18n::set_language(&cfg.lang, Some(&cfg));
 
+    // Dialog children only make a handful of network calls (HF card, server
+    // state, settings); the default CPU-count worker pool meant ~17 idle
+    // threads per window (user request 22.12.2026: memory). Two suffice.
     let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
         .enable_all()
         .build()
         .expect("tokio runtime");

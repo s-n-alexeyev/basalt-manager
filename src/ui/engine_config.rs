@@ -325,8 +325,15 @@ fn onnx_tr_cache() -> &'static Mutex<HashMap<(String, String, String), String>> 
     CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+/// Cap for the hover-translation cache (user request 22.12.2026: memory):
+/// the static map used to grow for the whole session; reset when full.
+const TR_CACHE_MAX: usize = 512;
+
 fn cache_translation(text: &str, lang: &str, source: &str, translated: &str) {
     if let Ok(mut c) = onnx_tr_cache().lock() {
+        if c.len() >= TR_CACHE_MAX {
+            c.clear();
+        }
         c.insert((text.to_string(), lang.to_string(), source.to_string()), translated.to_string());
     }
 }

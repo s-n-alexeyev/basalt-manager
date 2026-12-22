@@ -701,6 +701,8 @@ pub struct HostApp {
     /// Last keep-on-top raise for a prompt that IS the dialog child's root
     /// window (daemon-spawned confirmation); throttle like `PROMPT_RAISE_THROTTLE`.
     root_prompt_raise: Option<Instant>,
+    /// Last `malloc_trim` tick (glibc heap return; user request 22.12.2026).
+    last_trim: Instant,
 }
 
 impl HostApp {
@@ -758,6 +760,7 @@ impl HostApp {
             mismatch_busy: Arc::new(AtomicBool::new(false)),
             mismatch_offered: None,
             root_prompt_raise: None,
+            last_trim: Instant::now(),
         }
     }
 
@@ -842,6 +845,7 @@ impl HostApp {
             mismatch_busy: Arc::new(AtomicBool::new(false)),
             mismatch_offered: None,
             root_prompt_raise: None,
+            last_trim: Instant::now(),
         }
     }
 
@@ -924,6 +928,17 @@ impl HostApp {
             Duration::from_millis(50)
         } else {
             Duration::from_millis(1000)
+        }
+    }
+
+    /// Every ~5 s return freed heap pages to the OS (glibc): heavy UI passes
+    /// (markdown layout, scans, HF cards) peak well above the steady state and
+    /// glibc keeps the arenas, so RSS used to sit at the historical peak
+    /// (user report: 524 MB after browsing). No-op off glibc Linux.
+    fn maybe_release_heap(&mut self) {
+        if self.last_trim.elapsed() >= Duration::from_secs(5) {
+            crate::platform::release_heap_pages();
+            self.last_trim = Instant::now();
         }
     }
 
@@ -1455,6 +1470,7 @@ impl eframe::App for HostApp {
             }
             self.maintain_dialogs(ctx);
             self.raise_open_prompts(ctx);
+            self.maybe_release_heap();
             ctx.request_repaint_after(self.idle_tick_delay());
             return;
         }
@@ -1690,6 +1706,7 @@ impl eframe::App for HostApp {
         );
         // Efficient wakeup: fast ticks only while something is in flight,
         // cheap heartbeat otherwise (see `idle_tick_delay`).
+        self.maybe_release_heap();
         ctx.request_repaint_after(self.idle_tick_delay());
     }
 

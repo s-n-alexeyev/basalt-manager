@@ -31,6 +31,23 @@ pub fn user_token() -> String {
     }
 }
 
+/// Return freed heap pages to the OS (glibc Linux only; no-op elsewhere).
+/// Heavy UI passes (markdown layout, directory scans) peak well above the
+/// steady state and glibc keeps the freed arenas; trimming on the idle tick
+/// keeps RSS near the baseline instead of the historical peak
+/// (user request 22.12.2026: memory).
+pub fn release_heap_pages() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    {
+        unsafe extern "C" {
+            fn malloc_trim(pad: usize) -> libc::c_int;
+        }
+        unsafe {
+            malloc_trim(0);
+        }
+    }
+}
+
 /// Login name of the current user (the sudo password dialog shows an
 /// "Authentication of user …" line like the system authentication dialog);
 /// empty when it cannot be determined, and the line is then omitted.
