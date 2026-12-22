@@ -4,8 +4,8 @@
 //! winit implements `Window::set_window_icon` as a no-op on Wayland, so
 //! `egui::ViewportBuilder::with_icon` (and the title-bar/icon data it carries)
 //! is ignored by the compositor. This module attaches the app's generated logo
-//! (or the blue question-mark icon for password prompts) directly to the
-//! window's existing `xdg_toplevel` using `wl_shm` ARGB8888 buffers.
+//! directly to the window's existing `xdg_toplevel` using `wl_shm` ARGB8888
+//! buffers.
 //!
 //! The protocol objects belong to winit's Wayland connection. We therefore
 //! create a guest [`Connection`] from the same `wl_display` pointer

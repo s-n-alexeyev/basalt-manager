@@ -544,6 +544,92 @@ pub fn make_key_circle_icon(size: u32, color: (u8, u8, u8)) -> Vec<u8> {
     g.rgba
 }
 
+/// Bold padlock (shackle arc + filled body) centred at `s/2` — the KDE
+/// polkit-style authentication mark (user request 22.12.2026: the password
+/// dialog mirrors the system authentication dialog).
+fn lock_mark(g: &mut Glyph, s: f64) {
+    let lw = s * 0.085;
+    // Shackle: half arc from the body's left shoulder over the top to the
+    // right shoulder (points sampled like the question-mark loop).
+    let cx = s * 0.5;
+    let sh_cy = s * 0.42;
+    let r = s * 0.16;
+    let mut pts = Vec::new();
+    for i in 0..=20 {
+        let t = i as f64 / 20.0;
+        let deg = 180.0 - 180.0 * t; // left (180°) over the top to right (0°)
+        let rad = deg.to_radians();
+        pts.push((cx + r * rad.cos(), sh_cy - r * rad.sin()));
+    }
+    g.polyline(&pts, lw);
+    // Body: solid rounded rectangle under the shackle (outline stroke rounds
+    // the corners, the inset fill keeps the interior solid).
+    let bw = s * 0.44;
+    let bh = s * 0.32;
+    g.round_rect(cx - bw / 2.0, sh_cy, bw, bh, s * 0.07, lw);
+    g.fill_rect(cx - bw / 2.0 + lw, sh_cy + lw, bw - 2.0 * lw, bh - 2.0 * lw);
+}
+
+/// Eye outline (almond: two shallow arcs) + filled pupil; `slashed` adds a
+/// diagonal strike-through (the password-visible state of the toggle).
+fn eye_mark(g: &mut Glyph, s: f64, lw: f64, slashed: bool) {
+    let cx = s / 2.0;
+    let cy = s / 2.0;
+    let rx = s * 0.30;
+    let ry = s * 0.18;
+    let mut upper = Vec::new();
+    let mut lower = Vec::new();
+    for i in 0..=16 {
+        let t = i as f64 / 16.0;
+        let x = cx - rx + 2.0 * rx * t;
+        let bulge = (t * std::f64::consts::PI).sin();
+        upper.push((x, cy - ry * bulge));
+        lower.push((x, cy + ry * bulge));
+    }
+    g.polyline(&upper, lw);
+    g.polyline(&lower, lw);
+    g.fill_circle(cx, cy, s * 0.085);
+    if slashed {
+        let d = s * 0.05;
+        g.line(cx - rx - d, cy + ry + d, cx + rx + d, cy - ry - d, lw);
+    }
+}
+
+/// Neutral circle with a bold white padlock — password dialog body badge
+/// (colours come from the caller: theme grey disc + white mark).
+pub fn make_lock_circle_icon(size: u32, fill: (u8, u8, u8), glyph: (u8, u8, u8)) -> Vec<u8> {
+    let mut buf = vec![0u8; (size * size * 4) as usize];
+    let s = size as f64;
+    let (cr, cg, cb) = (
+        fill.0 as f32 / 255.0,
+        fill.1 as f32 / 255.0,
+        fill.2 as f32 / 255.0,
+    );
+    let r = s * 0.5;
+    let cx = s / 2.0;
+    let cy = s / 2.0;
+    for iy in 0..size {
+        for ix in 0..size {
+            let mut hit = 0u32;
+            for sy in 0..3 {
+                for sx in 0..3 {
+                    let x = ix as f64 + (sx as f64 + 0.5) / 3.0;
+                    let y = iy as f64 + (sy as f64 + 0.5) / 3.0;
+                    if (x - cx).powi(2) + (y - cy).powi(2) <= r * r {
+                        hit += 1;
+                    }
+                }
+            }
+            if hit > 0 {
+                blend_over(&mut buf, size, ix, iy, (cr, cg, cb), hit as f32 / 9.0);
+            }
+        }
+    }
+    let mut g = Glyph { size, rgba: buf, color: glyph };
+    lock_mark(&mut g, s);
+    g.rgba
+}
+
 /// Bold white question mark (top arc -> hook -> stem -> dot) centred at `s/2`.
 fn question_mark(g: &mut Glyph, s: f64) {
     let cx = s / 2.0;
@@ -1040,6 +1126,18 @@ pub fn make_mono_menu_icon_with_color(kind: &str, size: u32, color: (u8, u8, u8)
             g.line(s * 0.62, cy, s * 0.62, cy + s * 0.12, lw);
             g.line(s * 0.72, cy, s * 0.72, cy + s * 0.10, lw);
         }
+        "lock" => {
+            // Padlock silhouette (title-bar / body badge mark).
+            lock_mark(&mut g, s);
+        }
+        "eye" => {
+            // Eye outline + pupil (password visibility toggle).
+            eye_mark(&mut g, s, lw, false);
+        }
+        "eye_off" => {
+            // Eye with a slash (password visible state).
+            eye_mark(&mut g, s, lw, true);
+        }
         _ => {}
     }
     g.rgba
@@ -1080,8 +1178,9 @@ mod tests {
 
     #[test]
     fn dialog_glyphs_and_circle_icon() {
-        // check / prohibit / key rasterise opaque pixels in the requested colour.
-        for kind in ["check", "prohibit", "key"] {
+        // check / prohibit / key / lock / eye / eye_off rasterise opaque pixels
+        // in the requested colour.
+        for kind in ["check", "prohibit", "key", "lock", "eye", "eye_off"] {
             let rgba = make_mono_menu_icon_with_color(kind, 24, (35, 38, 41));
             let opaque: Vec<&[u8]> = rgba.chunks(4).filter(|p| p[3] > 128).collect();
             assert!(opaque.len() > 10, "{kind} too faint: {}", opaque.len());
@@ -1090,12 +1189,28 @@ mod tests {
                 "{kind} missing the requested colour"
             );
         }
+        // The slash state must draw more ink than the plain eye.
+        let plain = make_mono_menu_icon_with_color("eye", 24, (255, 255, 255));
+        let slashed = make_mono_menu_icon_with_color("eye_off", 24, (255, 255, 255));
+        let ink = |v: &[u8]| v.chunks(4).filter(|p| p[3] > 128).count();
+        assert!(ink(&slashed) > ink(&plain), "eye_off carries the slash");
         // Accent question circle: the disc carries the colour, corners stay clear.
         let rgba = make_question_circle_icon(40, (111, 68, 126));
         let i = ((20 * 40 + 8) * 4) as usize;
         assert_eq!((rgba[i], rgba[i + 1], rgba[i + 2], rgba[i + 3]), (111, 68, 126, 255));
         let c = ((2 * 40 + 2) * 4) as usize;
         assert_eq!(rgba[c], 0);
+        // Lock badge: grey disc + white mark, corners clear.
+        let rgba = make_lock_circle_icon(64, (82, 84, 90), (255, 255, 255));
+        let disc = ((32 * 64 + 10) * 4) as usize;
+        assert_eq!(rgba[disc], 82, "disc fill colour");
+        let corner = ((2 * 64 + 2) * 4) as usize;
+        assert_eq!(rgba[corner], 0);
+        let white: Vec<&[u8]> = rgba
+            .chunks(4)
+            .filter(|p| p[3] > 128 && p[0] == 255 && p[1] == 255 && p[2] == 255)
+            .collect();
+        assert!(white.len() > 20, "white lock mark present: {}", white.len());
     }
 
     #[test]

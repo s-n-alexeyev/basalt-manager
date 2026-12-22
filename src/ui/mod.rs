@@ -1019,8 +1019,12 @@ impl DialogKind {
             DialogKind::TorrentShare => [780.0, 400.0],
             DialogKind::Bench(..) => [760.0, 620.0],
             DialogKind::ModelParams(_) => [480.0, 580.0],
-            DialogKind::Password(_) => [480.0, 140.0],
-            DialogKind::PasswordPrompt { .. } => [480.0, 140.0],
+            // KDE polkit-style layout (user request 22.12.2026): badge + bold
+            // heading + user line + password field + reserved error row +
+            // button bar; content-fit height (14 margins + 130 content row),
+            // ~576 logical wide like the 720-px reference shot at 1.25 scale.
+            DialogKind::Password(_) => [576.0, 160.0],
+            DialogKind::PasswordPrompt { .. } => [576.0, 160.0],
             DialogKind::Prompt { spec, .. } => spec.desired_size(),
             DialogKind::FilePicker { .. } => [560.0, 480.0],
             DialogKind::SetupWizard => [620.0, 640.0],
@@ -1129,7 +1133,9 @@ impl DialogKind {
                 "Launch parameters — {name}",
                 &[("name", &path.file_stem().map(|s| s.to_string_lossy()).unwrap_or_default().to_string())],
             ),
-            DialogKind::Password(_) | DialogKind::PasswordPrompt { .. } => crate::i18n::tr("Authentication"),
+            DialogKind::Password(_) | DialogKind::PasswordPrompt { .. } => {
+                crate::i18n::tr("Authentication required")
+            }
             DialogKind::Prompt { spec, .. } => spec.title().to_string(),
             DialogKind::FilePicker { .. } => "File Picker".to_string(),
             DialogKind::SetupWizard => self.geo_key().to_string(),

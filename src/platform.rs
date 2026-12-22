@@ -31,6 +31,24 @@ pub fn user_token() -> String {
     }
 }
 
+/// Login name of the current user (the sudo password dialog shows an
+/// "Authentication of user …" line like the system authentication dialog);
+/// empty when it cannot be determined, and the line is then omitted.
+pub fn user_login() -> String {
+    #[cfg(unix)]
+    {
+        std::env::var("USER")
+            .or_else(|_| std::env::var("LOGNAME"))
+            .unwrap_or_default()
+    }
+    #[cfg(not(unix))]
+    {
+        std::env::var("USERNAME")
+            .or_else(|_| std::env::var("USER"))
+            .unwrap_or_default()
+    }
+}
+
 /// Single-instance lock file path for `app` (e.g. `basalt-manager`).
 pub fn lock_path(app: &str) -> PathBuf {
     temp_dir().join(format!("{app}-{}.lock", user_token()))

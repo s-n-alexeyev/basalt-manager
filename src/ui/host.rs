@@ -23,6 +23,7 @@
 //!    window X (`ViewportInfo::close_requested`) — the host drops the entry,
 //!    stops registering it (the window goes away) and persists the geometry.
 
+#[cfg(target_os = "linux")]
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, channel};
@@ -654,6 +655,7 @@ pub struct HostApp {
     wizard_requested: bool,
     /// Dialog-mode child process: the root window IS this dialog.
     dialog_main: Option<DialogState>,
+
     /// Last tracked geometry of the dialog-mode root window.
     root_geo: Arc<Mutex<Vec<u32>>>,
     /// Last tray-menu/icon config values we built with (rebuild on change).
@@ -854,9 +856,10 @@ impl HostApp {
         self.icon_attach_attempted = true;
         let active = engine_is_active(&self.shared);
         let theme = self.shared.with_config(|c| c.icon_theme.clone());
-        // Every window (including modal prompts — user request 22.12.2026:
-        // the title bar carries the app logo; the round question/key icon
-        // lives in the dialog body only) gets the app logo.
+        // Every window (including modal prompts and the sudo password dialog
+        // — user requests 22.12.2026: the title bar carries the app logo; the
+        // padlock / question icons live in the dialog body only) gets the
+        // app logo.
         let kind = crate::wayland_icon::IconKind::Logo { active, theme };
         self.icon_applied_active = Some(active);
         self.window_icon = crate::wayland_icon::WindowIcon::attach(frame, &kind);
@@ -897,7 +900,7 @@ impl HostApp {
                     titles.insert(a.title().to_string());
                 }
                 Some(DialogState::Password(_)) => {
-                    titles.insert(i18n::tr("Authentication"));
+                    titles.insert(i18n::tr("Authentication required"));
                 }
                 _ => {}
             }

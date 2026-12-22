@@ -279,7 +279,7 @@ fn run_dialog_child(kind: ui::DialogKind) -> ! {
     let resizable = kind.resizable();
     let icon_theme = shared.with_config(|c| c.icon_theme.clone());
     // Every window carries the app logo in the title bar (modal dialogs
-    // included — user request 22.12.2026; the round question/key icon lives
+    // included — user requests 22.12.2026; the padlock / question icons live
     // in the dialog body only).
     let icon = ui::window_icon_logo(ui::engine_is_active(&shared), &icon_theme);
     let mut viewport = egui::ViewportBuilder::default()
