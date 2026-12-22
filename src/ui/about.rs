@@ -89,6 +89,12 @@ pub struct AboutApp {
     desired_h: f32,
     /// Height already communicated to the viewport (refit throttle).
     last_h: f32,
+    /// Body wrap width from the last measurement pass.
+    body_w: f32,
+    /// Language the size was measured for: the measurement (and the paragraph
+    /// parse) re-runs only when the interface language changes, not every
+    /// frame (user request 22.12.2026: memory/CPU efficiency).
+    measured_lang: String,
 }
 
 /// One rendered chunk of the original's rich-text body.
@@ -189,7 +195,8 @@ fn parse_segs(html: &str) -> Vec<Seg> {
     segs
 }
 
-fn about_paragraphs() -> Vec<Vec<Seg>> {
+/// Build the three rich paragraphs for the current interface language.
+fn build_about_paragraphs() -> Vec<Vec<Seg>> {
     let texts = [
         i18n::tr("System tray controller and model manager for the <b>basalt</b> engine."),
         i18n::tr_f(
@@ -210,6 +217,25 @@ fn about_paragraphs() -> Vec<Vec<Seg>> {
         ),
     ];
     texts.into_iter().map(|t| parse_segs(&t)).collect()
+}
+
+/// [`build_about_paragraphs`] memoised per interface language: the HTML parse
+/// and the String allocations ran on EVERY frame before; the paragraphs only
+/// change when the language does (user request 22.12.2026: efficiency).
+fn about_paragraphs() -> std::sync::Arc<Vec<Vec<Seg>>> {
+    static CACHE: std::sync::OnceLock<
+        std::sync::Mutex<(Option<String>, std::sync::Arc<Vec<Vec<Seg>>>)>,
+    > = std::sync::OnceLock::new();
+    let cache = CACHE.get_or_init(|| {
+        std::sync::Mutex::new((None, std::sync::Arc::new(Vec::new())))
+    });
+    let lang = i18n::current_lang();
+    let mut guard = cache.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    if guard.0.as_deref() != Some(lang.as_str()) {
+        guard.0 = Some(lang);
+        guard.1 = std::sync::Arc::new(build_about_paragraphs());
+    }
+    guard.1.clone()
 }
 
 fn link_color(dark: bool) -> Color32 {
@@ -290,15 +316,15 @@ impl AboutApp {
             desired_w: 0.0,
             desired_h: 0.0,
             last_h: 0.0,
+            body_w: 0.0,
+            measured_lang: String::new(),
         };
         // Headless measure pass: derive content-fit fixed window size like the
         // original `adjustSize` + `setFixedSize`. The width is the unwrapped
         // ideal body width clamped to `[240, half screen]` and the height is
-        // header + paragraphs + margins; no viewport command is emitted.
-        let ctx = egui::Context::default();
-        let _ = ctx.fonts_mut(|f| {
-            f.layout_no_wrap("warm".to_owned(), FontId::proportional(BODY_FONT_SIZE), Color32::WHITE)
-        });
+        // header + paragraphs + margins; no viewport command is emitted. The
+        // shared measure context builds the font atlas once per process.
+        let ctx = super::measure_context();
         let mut input = egui::RawInput::default();
         input.viewports = std::iter::once((
             egui::ViewportId::ROOT,
@@ -361,22 +387,28 @@ impl AboutApp {
         let strong_color = ui.visuals().strong_text_color();
 
         // Measure the natural unwrapped body width and the height wrapped at
-        // that constrained width, using the same fonts as the render below.
-        let mut natural_w = 0.0f32;
-        for segs in &paras {
-            let (g, _) = layout_para(ui.ctx(), segs, f32::INFINITY, body_text, strong_color, lcolor, None);
-            natural_w = natural_w.max(g.size().x);
+        // that constrained width — only when the interface language changes
+        // (the window is fixed at registration; per-frame re-measurement was
+        // wasted work, user request 22.12.2026: efficiency).
+        let lang = i18n::current_lang();
+        if self.measured_lang != lang {
+            let mut natural_w = 0.0f32;
+            for segs in paras.iter() {
+                let (g, _) = layout_para(ui.ctx(), segs, f32::INFINITY, body_text, strong_color, lcolor, None);
+                natural_w = natural_w.max(g.size().x);
+            }
+            let body_w = natural_w.clamp(MIN_BODY_WIDTH, MAX_BODY_WIDTH).ceil();
+            let mut body_h = 0.0f32;
+            for segs in paras.iter() {
+                let (g, _) = layout_para(ui.ctx(), segs, body_w, body_text, strong_color, lcolor, None);
+                body_h += g.size().y + PARA_MARGIN_BOTTOM;
+            }
+            self.desired_w = body_w + MARGIN_LEFT + MARGIN_RIGHT;
+            self.desired_h = MARGIN_TOP + ICON_SIZE + ROOT_SPACING + body_h + MARGIN_BOTTOM;
+            self.body_w = body_w;
+            self.measured_lang = lang;
         }
-        let body_w = natural_w.clamp(MIN_BODY_WIDTH, MAX_BODY_WIDTH).ceil();
-        let mut body_h = 0.0f32;
-        for segs in &paras {
-            let (g, _) = layout_para(ui.ctx(), segs, body_w, body_text, strong_color, lcolor, None);
-            body_h += g.size().y + PARA_MARGIN_BOTTOM;
-        }
-        let desired_w = body_w + MARGIN_LEFT + MARGIN_RIGHT;
-        let desired_h = MARGIN_TOP + ICON_SIZE + ROOT_SPACING + body_h + MARGIN_BOTTOM;
-        self.desired_w = desired_w;
-        self.desired_h = desired_h;
+        let body_w = self.body_w;
 
         let frame = egui::Frame::new().inner_margin(egui::Margin {
             left: MARGIN_LEFT as i8,
@@ -394,13 +426,16 @@ impl AboutApp {
                 |ui| {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = HEADER_SPACING;
-                        let rgba = icon::make_logo_icon(ICON_SIZE as u32, false, "color");
+                        // Cached rasterisation + cached GPU texture: the logo
+                        // image never changes while the dialog is open.
+                        let rgba = icon::cached_logo_icon(ICON_SIZE as u32, false, "color");
                         let img = egui::ColorImage::from_rgba_unmultiplied(
                             [ICON_SIZE as usize, ICON_SIZE as usize],
                             &rgba,
                         );
-                        let tex = ui.ctx().load_texture(
+                        let tex = ui.ctx().load_texture_cached(
                             "about_icon_color",
+                            egui::Id::unique("about_icon_color"),
                             img,
                             egui::TextureOptions::LINEAR,
                         );
@@ -439,7 +474,7 @@ impl AboutApp {
                 },
             );
             ui.add_space(ROOT_SPACING);
-            for segs in &paras {
+            for segs in paras.iter() {
                 let (mut galley, links) =
                     layout_para(ui.ctx(), segs, body_w, body_text, strong_color, lcolor, None);
                 let size = galley.size();
@@ -575,5 +610,17 @@ mod tests {
             hovered_link(&galley, &links, pos.to_vec2()).as_deref(),
             Some("https://a")
         );
+    }
+
+    #[test]
+    fn about_paragraphs_cache_is_stable_per_language() {
+        // The paragraphs are memoised per interface language: repeated calls
+        // in the same language hit the cache (same Arc), so the per-frame
+        // HTML parse is gone (user request 22.12.2026: efficiency).
+        let a = about_paragraphs();
+        let b = about_paragraphs();
+        assert!(std::sync::Arc::ptr_eq(&a, &b), "cache miss on same language");
+        assert_eq!(a.len(), 3, "three rich paragraphs");
+        assert!(a.iter().all(|p| !p.is_empty()));
     }
 }

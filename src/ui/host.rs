@@ -38,7 +38,7 @@ use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, 
 
 use super::{
     DialogKind, MIN_GEO_H, MIN_GEO_W, Shared, about, bench, engine_config, engine_is_active,
-    engine_version, file_picker, install, logs, model_params, models, password, prompt, settings,
+    engine_version, file_picker, install, logs, model_params, models, prompt, settings,
     setup_wizard, start_backend, stop_backend, torrent_search, torrent_share, update_check,
 };
 use crate::config::Config;
@@ -124,7 +124,6 @@ enum DialogState {
     TorrentShare(torrent_share::TorrentShareApp),
     Bench(bench::BenchApp),
     ModelParams(model_params::ModelParamsApp),
-    Password(password::PasswordApp),
     Prompt(prompt::PromptApp),
     FilePicker(file_picker::FilePickerApp),
     SetupWizard(setup_wizard::SetupWizardApp),
@@ -143,7 +142,6 @@ impl DialogState {
             DialogState::TorrentShare(a) => a.render(ui),
             DialogState::Bench(a) => a.render(ui),
             DialogState::ModelParams(a) => a.render(ui),
-            DialogState::Password(a) => a.render(ui),
             DialogState::Prompt(a) => a.render(ui),
             DialogState::FilePicker(a) => a.render(ui),
             DialogState::SetupWizard(a) => a.render(ui),
@@ -171,7 +169,6 @@ impl DialogState {
             DialogState::TorrentShare(a) => a.should_close,
             DialogState::Bench(a) => a.should_close,
             DialogState::ModelParams(a) => a.should_close,
-            DialogState::Password(a) => a.should_close,
             DialogState::Prompt(a) => a.should_close,
             DialogState::FilePicker(a) => a.should_close,
             DialogState::SetupWizard(a) => a.should_close,
@@ -182,7 +179,6 @@ impl DialogState {
     /// thread never hangs waiting for an answer.
     fn abort(&mut self) {
         match self {
-            DialogState::Password(a) => a.abort(),
             DialogState::Prompt(a) => a.abort(),
             _ => {}
         }
@@ -291,21 +287,18 @@ fn build_state(shared: Shared, kind: DialogKind) -> DialogState {
         DialogKind::ModelParams(path) => {
             DialogState::ModelParams(model_params::ModelParamsApp::new(shared.clone(), path))
         }
-        DialogKind::Password(tx) => DialogState::Password(password::PasswordApp::new(
-            shared.clone(),
-            Some(tx),
-            None,
-            None,
-        )),
-        DialogKind::PasswordPrompt { id, reply } => DialogState::Password(
-            password::PasswordApp::new(shared.clone(), None, Some(id), reply),
-        ),
         DialogKind::Prompt {
             id,
             spec,
             tx,
             reply,
-        } => DialogState::Prompt(prompt::PromptApp::new(spec, Some(tx), Some(id), reply)),
+        } => DialogState::Prompt(prompt::PromptApp::new(
+            shared.clone(),
+            spec.clone(),
+            Some(tx),
+            Some(id),
+            reply.clone(),
+        )),
         DialogKind::FilePicker {
             dir,
             title,
@@ -698,7 +691,7 @@ pub struct HostApp {
     animating: bool,
     last_active: Option<bool>,
     pending: Option<PendingAction>,
-    pwd_rx: Option<Receiver<bool>>,
+    pwd_rx: Option<Receiver<prompt::PromptAnswer>>,
     /// Open the setup wizard on the first tick (first run / `--wizard`).
     wizard_requested: bool,
     /// Dialog-mode child process: the root window IS this dialog.
@@ -845,15 +838,10 @@ impl HostApp {
         let (last_show_icons, last_theme) =
             shared.with_config(|c| (c.show_menu_icons, c.icon_theme.clone()));
         let state = match &kind {
-            DialogKind::Password(_) => {
-                DialogState::Password(password::PasswordApp::new(shared.clone(), None, None, None))
-            }
-            DialogKind::PasswordPrompt { id, reply } => DialogState::Password(
-                password::PasswordApp::new(shared.clone(), None, Some(*id), reply.clone()),
-            ),
             DialogKind::Prompt {
                 id, spec, reply, ..
             } => DialogState::Prompt(prompt::PromptApp::new(
+                shared.clone(),
                 spec.clone(),
                 None,
                 Some(*id),
@@ -956,9 +944,6 @@ impl HostApp {
             match &self.dialog_main {
                 Some(DialogState::Prompt(a)) => {
                     titles.insert(a.title().to_string());
-                }
-                Some(DialogState::Password(_)) => {
-                    titles.insert(i18n::tr("Authentication required"));
                 }
                 _ => {}
             }
@@ -1108,9 +1093,18 @@ impl HostApp {
             && self.shared.sudo.password().is_empty()
         {
             self.pending = Some(action);
-            let (tx, rx) = channel::<bool>();
+            // Unified modal family: the sudo password is a `Password` prompt
+            // spec; the answer (Bool) arrives over the channel.
+            let (tx, rx) = channel::<prompt::PromptAnswer>();
             self.pwd_rx = Some(rx);
-            self.shared.open_dialog(DialogKind::Password(tx));
+            self.shared.open_dialog(DialogKind::Prompt {
+                id: prompt::next_prompt_id(),
+                spec: prompt::PromptSpec::Password {
+                    title: i18n::tr("Authentication required"),
+                },
+                tx,
+                reply: None,
+            });
             return;
         }
         self.execute(action);
@@ -1287,6 +1281,14 @@ impl HostApp {
                     }
                     self.shared.save_config();
                 }
+            }
+            // Last in-process dialog closed: hand the heap back to the OS
+            // immediately. Heavy UI passes (markdown, HF cards, scans) peak
+            // well above the steady state and glibc keeps the arenas until
+            // the next 5 s tick or process exit (user request 22.12.2026:
+            // free memory when a window closes).
+            if reg.is_empty() {
+                crate::platform::release_heap_pages();
             }
         }
         // 2. Re-register every open dialog (EVERY pass — see module docs).
@@ -1499,13 +1501,11 @@ impl eframe::App for HostApp {
                     egui::ViewportCommand::RequestUserAttention(egui::UserAttentionType::Critical),
                 );
             }
-            // A prompt that IS the root window (daemon-spawned confirmation):
-            // keep it on top until answered — same xdg_activation raise as the
-            // nested prompt viewports in `raise_open_prompts`.
-            if matches!(
-                self.dialog_main,
-                Some(DialogState::Prompt(_)) | Some(DialogState::Password(_))
-            ) {
+            // A prompt that IS the root window (daemon-spawned confirmation
+            // or password): keep it on top until answered — same
+            // xdg_activation raise as the nested prompt viewports in
+            // `raise_open_prompts`.
+            if matches!(self.dialog_main, Some(DialogState::Prompt(_))) {
                 let focused = ctx.input(|i| {
                     i.raw
                         .viewports
@@ -1606,7 +1606,7 @@ impl eframe::App for HostApp {
         if let Some(rx) = self.pwd_rx.as_ref() {
             if let Ok(ok) = rx.try_recv() {
                 self.pwd_rx = None;
-                if ok {
+                if matches!(ok, prompt::PromptAnswer::Bool(true)) {
                     if let Some(action) = self.pending.take() {
                         self.execute(action);
                         self.refresh_tray();
@@ -2093,8 +2093,18 @@ pub fn run_tray_daemon(shared: Shared, tray: TrayIcon, wizard_needed: bool) -> !
                                 && shared.sudo.password().is_empty()
                             {
                                 pending = Some(action);
-                                let (tx_pw, _rx_pw) = channel::<bool>();
-                                daemon_spawn(&mut children, DialogKind::Password(tx_pw));
+                                let (tx_pw, _rx_pw) = channel::<prompt::PromptAnswer>();
+                                daemon_spawn(
+                                    &mut children,
+                                    DialogKind::Prompt {
+                                        id: prompt::next_prompt_id(),
+                                        spec: prompt::PromptSpec::Password {
+                                            title: i18n::tr("Authentication required"),
+                                        },
+                                        tx: tx_pw,
+                                        reply: None,
+                                    },
+                                );
                             } else {
                                 daemon_execute(&shared, action);
                                 force_poll = true;
@@ -2140,8 +2150,18 @@ pub fn run_tray_daemon(shared: Shared, tray: TrayIcon, wizard_needed: bool) -> !
                                         && shared.sudo.password().is_empty()
                                     {
                                         pending = Some(wanted);
-                                        let (tx_pw, _rx_pw) = channel::<bool>();
-                                        daemon_spawn(&mut children, DialogKind::Password(tx_pw));
+                                        let (tx_pw, _rx_pw) = channel::<prompt::PromptAnswer>();
+                                        daemon_spawn(
+                                            &mut children,
+                                            DialogKind::Prompt {
+                                                id: prompt::next_prompt_id(),
+                                                spec: prompt::PromptSpec::Password {
+                                                    title: i18n::tr("Authentication required"),
+                                                },
+                                                tx: tx_pw,
+                                                reply: None,
+                                            },
+                                        );
                                     } else {
                                         daemon_execute(&shared, wanted);
                                     }
@@ -2509,15 +2529,15 @@ mod tests {
     }
 
     #[test]
-    fn channel_backed_dialogs_cover_prompt_password_and_picker() {
+    fn channel_backed_dialogs_cover_prompt_and_picker() {
         // These kinds carry their answer through the opener's in-process
         // channel, so a dialog child must open them as nested viewports: an
         // IPC route to the daemon would drop the sender and the waiting
         // controller thread would never see the answer (the delete worker's
-        // confirmation silently cancelled).
+        // confirmation silently cancelled). The unified modal family covers
+        // the sudo password prompt too (a `Password` spec inside `Prompt`).
         let (ptx, _prx) = std::sync::mpsc::channel::<prompt::PromptAnswer>();
         let (ftx, _frx) = std::sync::mpsc::channel::<String>();
-        let (btx, _brx) = std::sync::mpsc::channel::<bool>();
         let prompt = DialogKind::Prompt {
             id: 1,
             spec: prompt::PromptSpec::Question {
@@ -2529,7 +2549,15 @@ mod tests {
             reply: None,
         };
         assert!(prompt.is_channel_backed_dialog());
-        assert!(DialogKind::Password(btx).is_channel_backed_dialog());
+        let pwd = DialogKind::Prompt {
+            id: 2,
+            spec: prompt::PromptSpec::Password {
+                title: "Authentication required".into(),
+            },
+            tx: std::sync::mpsc::channel().0,
+            reply: None,
+        };
+        assert!(pwd.is_channel_backed_dialog());
         assert!(
             DialogKind::FilePicker {
                 dir: false,
@@ -2539,8 +2567,7 @@ mod tests {
             }
             .is_channel_backed_dialog()
         );
-        // Daemon-answered / plain dialogs go through the normal routes.
-        assert!(!DialogKind::PasswordPrompt { id: 1, reply: None }.is_channel_backed_dialog());
+        // Plain dialogs go through the normal routes.
         assert!(!DialogKind::Models.is_channel_backed_dialog());
         assert!(!DialogKind::Settings.is_channel_backed_dialog());
         assert!(!DialogKind::About.is_channel_backed_dialog());
@@ -2568,7 +2595,14 @@ mod tests {
             tx: std::sync::mpsc::channel().0,
             reply: None,
         };
-        let pwd = DialogKind::PasswordPrompt { id: 4, reply: None };
+        let pwd = DialogKind::Prompt {
+            id: 4,
+            spec: prompt::PromptSpec::Password {
+                title: "Authentication required".into(),
+            },
+            tx: std::sync::mpsc::channel().0,
+            reply: None,
+        };
         for kind in [&prompt, &pwd] {
             assert!(kind.is_modal_dialog());
             assert!(!kind.persists_geometry());

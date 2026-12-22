@@ -267,8 +267,12 @@ fn run_dialog_child(kind: ui::DialogKind) -> ! {
     // Dialog children only make a handful of network calls (HF card, server
     // state, settings); the default CPU-count worker pool meant ~17 idle
     // threads per window (user request 22.12.2026: memory). Two suffice.
+    // Light dialogs (About, the unified prompt family incl. the sudo
+    // password) make no network calls at all: one worker saves a thread
+    // stack and scheduler overhead per window.
+    let light_dialog = matches!(kind, ui::DialogKind::About | ui::DialogKind::Prompt { .. });
     let rt = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(2)
+        .worker_threads(if light_dialog { 1 } else { 2 })
         .enable_all()
         .build()
         .expect("tokio runtime");
@@ -334,42 +338,28 @@ fn run_dialog_child(kind: ui::DialogKind) -> ! {
         // Surface window-creation failures instead of exiting silently.
         util::warn(&format!("dialog child run_native failed: {e}"));
     }
-    // Window X close on a prompt/password child (not a button answer): report
-    // Cancel over IPC so a waiting controller thread never hangs.
+    // Window X close on a prompt child (not a button answer): report
+    // Cancel over IPC/reply file so a waiting controller thread never
+    // hangs. The unified modal family covers the sudo password prompt
+    // (`PromptSpec::Password`), whose cancel answer is `Bool(false)`.
     #[cfg(unix)]
     if !ui::prompt::prompt_was_answered() {
-        match &kind {
-            ui::DialogKind::Prompt {
-                id, spec, reply, ..
-            } => {
-                let cancel = spec.cancel_answer();
-                match reply {
-                    Some(path) => {
-                        let _ = ui::prompt::write_reply_file(path, &cancel);
-                    }
-                    None => {
-                        basalt_manager::ipc::send(&basalt_manager::ipc::Msg::PromptAnswer {
-                            id: *id,
-                            answer: cancel,
-                        });
-                    }
+        if let ui::DialogKind::Prompt {
+            id, spec, reply, ..
+        } = &kind
+        {
+            let cancel = spec.cancel_answer();
+            match reply {
+                Some(path) => {
+                    let _ = ui::prompt::write_reply_file(path, &cancel);
+                }
+                None => {
+                    basalt_manager::ipc::send(&basalt_manager::ipc::Msg::PromptAnswer {
+                        id: *id,
+                        answer: cancel,
+                    });
                 }
             }
-            ui::DialogKind::PasswordPrompt { id, reply } => {
-                let cancel = ui::PromptAnswer::Bool(false);
-                match reply {
-                    Some(path) => {
-                        let _ = ui::prompt::write_reply_file(path, &cancel);
-                    }
-                    None => {
-                        basalt_manager::ipc::send(&basalt_manager::ipc::Msg::PromptAnswer {
-                            id: *id,
-                            answer: cancel,
-                        });
-                    }
-                }
-            }
-            _ => {}
         }
     }
     // Closing the Benchmark window mid-run must not orphan the benchmark

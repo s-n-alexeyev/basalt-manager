@@ -884,6 +884,72 @@ impl Glyph {
     }
 }
 
+// --- rasterisation cache -----------------------------------------------------
+//
+// Dialog renderers rasterise glyphs/badges/logos EVERY frame (button paints,
+// prompt icons, the About logo). The rasterisers are pure functions of a small
+// key (kind/size/colour/theme), so a process-wide memo turns the per-frame
+// per-pixel loops into a hash lookup — less CPU and less heap churn (user
+// request 22.12.2026: memory efficiency). Keys stay bounded: a few dozen
+// glyphs × a couple of themes/sizes; entries are 1–16 KB each.
+
+static RGBA_CACHE: std::sync::OnceLock<
+    std::sync::Mutex<std::collections::HashMap<String, Vec<u8>>>,
+> = std::sync::OnceLock::new();
+
+fn rgba_cache() -> &'static std::sync::Mutex<std::collections::HashMap<String, Vec<u8>>> {
+    RGBA_CACHE.get_or_init(|| {
+        std::sync::Mutex::new(std::collections::HashMap::new())
+    })
+}
+
+fn cached(key: String, make: impl FnOnce() -> Vec<u8>) -> Vec<u8> {
+    let mut map = rgba_cache()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some(hit) = map.get(&key) {
+        return hit.clone();
+    }
+    let made = make();
+    map.insert(key, made.clone());
+    made
+}
+
+/// Cached [`make_mono_menu_icon`].
+pub fn cached_mono_menu_icon(kind: &str, size: u32, dark_bg: bool) -> Vec<u8> {
+    cached(
+        format!("mono|{kind}|{size}|{dark_bg}"),
+        || make_mono_menu_icon(kind, size, dark_bg),
+    )
+}
+
+/// Cached [`make_mono_menu_icon_with_color`].
+pub fn cached_mono_icon_with_color(kind: &str, size: u32, color: (u8, u8, u8)) -> Vec<u8> {
+    cached(
+        format!("monoc|{kind}|{size}|{}.{}.{})", color.0, color.1, color.2),
+        || make_mono_menu_icon_with_color(kind, size, color),
+    )
+}
+
+/// Cached [`make_lock_circle_icon`].
+pub fn cached_lock_circle_icon(size: u32, fill: (u8, u8, u8), glyph: (u8, u8, u8)) -> Vec<u8> {
+    cached(
+        format!(
+            "lock|{size}|{}.{}.{}`{}.{}.{})",
+            fill.0, fill.1, fill.2, glyph.0, glyph.1, glyph.2
+        ),
+        || make_lock_circle_icon(size, fill, glyph),
+    )
+}
+
+/// Cached [`make_logo_icon`].
+pub fn cached_logo_icon(size: u32, active: bool, theme: &str) -> Vec<u8> {
+    cached(
+        format!("logo|{size}|{active}|{theme}"),
+        || make_logo_icon(size, active, theme),
+    )
+}
+
 /// Monochrome tray-menu glyph (parity with the original's `make_mono_menu_icon`):
 /// `kind` ∈ start/stop/logs/monitor/models/engine/settings/about/bolt/torrent/quit.
 pub fn make_mono_menu_icon(kind: &str, size: u32, dark_bg: bool) -> Vec<u8> {
@@ -1311,5 +1377,31 @@ mod tests {
             let painted = rgba.chunks(4).any(|p| p[3] > 0);
             assert!(painted, "glyph {kind} should paint something");
         }
+    }
+
+    #[test]
+    fn rgba_cache_matches_fresh_rasterisation() {
+        // The cache must return identical pixels for identical keys (a wrong
+        // cache key would mix palettes/glyphs between dialogs).
+        assert_eq!(
+            cached_mono_menu_icon("check", 16, true),
+            make_mono_menu_icon("check", 16, true)
+        );
+        assert_eq!(
+            cached_mono_menu_icon("check", 16, true),
+            cached_mono_menu_icon("check", 16, true)
+        );
+        assert_ne!(
+            cached_mono_icon_with_color("eye", 18, (10, 20, 30)),
+            cached_mono_icon_with_color("eye_off", 18, (10, 20, 30))
+        );
+        assert_eq!(
+            cached_lock_circle_icon(64, (82, 84, 90), (255, 255, 255)),
+            make_lock_circle_icon(64, (82, 84, 90), (255, 255, 255))
+        );
+        assert_eq!(
+            cached_logo_icon(48, false, "color"),
+            make_logo_icon(48, false, "color")
+        );
     }
 }

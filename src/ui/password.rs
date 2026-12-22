@@ -1,8 +1,17 @@
-//! Sudo password prompt. Mirrors `prompt_sudo_password`: compare against the
-//! stored hash, verify via `sudo -S true`, then cache the password (and store a
-//! fresh salt+hash if none exists). Reports success/failure over a channel.
-
-use std::sync::mpsc::Sender;
+//! Sudo password prompt state + renderer, hosted by the unified prompt
+//! dialog (`PromptSpec::Password`). Mirrors `prompt_sudo_password`: compare
+//! against the stored hash, verify via `sudo -S true`, then cache the
+//! password (and store a fresh salt+hash if none exists). The answer travels
+//! through the prompt's single transport (channel / IPC / reply file); the
+//! `SudoSet` handoff to the daemon happens in `PromptApp` when no in-process
+//! channel exists.
+//!
+//! Layout mirrors the system (KDE polkit) authentication dialog the user
+//! pointed at (request 22.12.2026): grey padlock badge on the left, bold
+//! heading + weak "Authentication of user …" line + a rounded password field
+//! with an in-field eye toggle and a reserved error row, then the OK / Cancel
+//! bar at the bottom right. Colours come from the theme visuals + the system
+//! accent (no hardcoded palettes).
 
 use egui::Ui;
 
@@ -10,86 +19,45 @@ use crate::i18n;
 use crate::sudo::{self};
 use crate::ui::Shared;
 
-pub struct PasswordApp {
+pub struct PasswordState {
     shared: Shared,
-    tx: Option<Sender<bool>>,
-    /// Child-process prompt id (controller-orchestrated password prompt).
-    prompt_id: Option<u64>,
-    /// Reply file for prompts spawned by a dialog child (IPC cannot reach it).
-    reply: Option<std::path::PathBuf>,
     input: String,
     error: String,
     attempts: u32,
-    sent: bool,
     /// Password visibility toggle (the eye button inside the field).
     show_password: bool,
     /// The field grabs keyboard focus on the first frame (like the system
     /// authentication dialog, which opens with the caret in the input).
     focus_done: bool,
-    /// Set when the prompt finishes (result sent); the host closes the
-    /// viewport (the legacy `eframe::App` wrapper translates it into a close
-    /// command).
-    pub should_close: bool,
 }
 
-impl PasswordApp {
-    pub(crate) fn new(
-        shared: Shared,
-        tx: Option<Sender<bool>>,
-        prompt_id: Option<u64>,
-        reply: Option<std::path::PathBuf>,
-    ) -> Self {
+/// Result of one password render pass.
+pub enum PasswordOutcome {
+    /// Still typing.
+    Continue,
+    /// Cancelled (Esc / Cancel button / third failed attempt).
+    Cancel,
+    /// Verified: the raw password (the caller decides the `SudoSet` handoff).
+    Success(String),
+}
+
+impl PasswordState {
+    pub fn new(shared: Shared) -> Self {
         Self {
             shared,
-            tx,
-            prompt_id,
-            reply,
             input: String::new(),
             error: String::new(),
             attempts: 0,
-            sent: false,
             show_password: false,
             focus_done: false,
-            should_close: false,
         }
     }
 
-    fn finish(&mut self, ok: bool) {
-        if !self.sent {
-            self.sent = true;
-            if let Some(path) = &self.reply {
-                crate::ui::prompt::mark_prompt_answered();
-                let _ = crate::ui::prompt::write_reply_file(
-                    path,
-                    &crate::ui::PromptAnswer::Bool(ok),
-                );
-            } else if let Some(tx) = &self.tx {
-                let _ = tx.send(ok);
-            } else if let Some(id) = self.prompt_id {
-                crate::ui::prompt::mark_prompt_answered();
-                crate::ipc::send(&crate::ipc::Msg::PromptAnswer {
-                    id,
-                    answer: crate::ui::PromptAnswer::Bool(ok),
-                });
-            }
-        }
-        self.should_close = true;
-    }
-
-    /// Window closed by X / host abort: report cancel once.
-    pub fn abort(&mut self) {
-        if !self.sent {
-            self.finish(false);
-        } else {
-            self.should_close = true;
-        }
-    }
-
-    fn submit(&mut self) {
+    fn submit(&mut self) -> PasswordOutcome {
         let password = self.input.trim().to_string();
         if password.is_empty() {
             self.error = i18n::tr("Please enter the password.");
-            return;
+            return PasswordOutcome::Continue;
         }
         let (stored_hash, stored_salt) = self.shared.with_config(|c| {
             (c.sudo_pass_hash.clone(), c.sudo_pass_salt.clone())
@@ -102,9 +70,9 @@ impl PasswordApp {
                 self.error = i18n::tr("Incorrect password! Exiting.");
                 self.attempts += 1;
                 if self.attempts >= 3 {
-                    self.finish(false);
+                    return PasswordOutcome::Cancel;
                 }
-                return;
+                return PasswordOutcome::Continue;
             }
         }
 
@@ -123,9 +91,9 @@ impl PasswordApp {
             }
             self.attempts += 1;
             if self.attempts >= 3 {
-                self.finish(false);
+                return PasswordOutcome::Cancel;
             }
-            return;
+            return PasswordOutcome::Continue;
         }
 
         // Success: cache the password and store it encrypted (the next
@@ -142,44 +110,12 @@ impl PasswordApp {
             cfg.sudo_pass_enc = enc;
         }
         self.shared.save_config();
-        // Dialog child (no in-process channel): hand the password to the
-        // parent daemon so it can retry its pending engine action. The hash
-        // is one-way, so the password itself travels (socket is 0600).
-        if self.tx.is_none() {
-            crate::ipc::send(&crate::ipc::Msg::SudoSet(password));
-        }
-        self.finish(true);
+        PasswordOutcome::Success(password)
     }
-}
 
-fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
-    if a.len() != b.len() {
-        return false;
-    }
-    let mut diff = 0u8;
-    for (x, y) in a.iter().zip(b.iter()) {
-        diff |= x ^ y;
-    }
-    diff == 0
-}
-
-impl PasswordApp {
-    /// Render the dialog into `ui` (host viewport or legacy window).
-    ///
-    /// Layout mirrors the system (KDE polkit) authentication dialog the user
-    /// pointed at (request 22.12.2026): grey padlock badge on the left, bold
-    /// heading + weak "Authentication of user …" line + a rounded password
-    /// field with an in-field eye toggle and a reserved error row, then the
-    /// OK / Cancel bar at the bottom right. Colours come from the theme
-    /// visuals + the system accent (no hardcoded palettes).
-    pub fn render(&mut self, ui: &mut Ui) {
-        // Escape rejects the dialog (Qt QDialog reject parity); report cancel
-        // so a waiting controller stops instead of blocking.
-        if super::esc_pressed(ui) {
-            self.finish(false);
-            return;
-        }
-
+    /// Render the dialog body into `ui`; returns the outcome once the user
+    /// finishes (the caller answers the prompt).
+    pub fn render(&mut self, ui: &mut Ui) -> PasswordOutcome {
         let stored = self.shared.with_config(|c| c.sudo_password_stored());
         let prompt = if stored {
             i18n::tr("Enter the sudo password (the saved one):")
@@ -216,6 +152,7 @@ impl PasswordApp {
         const ERR_H: f32 = 16.0;
         const FIELD_ID: &str = "pwd_field";
 
+        let mut outcome = PasswordOutcome::Continue;
         egui::CentralPanel::default()
             .frame(
                 egui::Frame::new()
@@ -228,7 +165,7 @@ impl PasswordApp {
                 // remaining width and the right margin equals the left one.
                 ui.spacing_mut().item_spacing.x = 0.0;
                 // Grey padlock badge (the system dialog's lock mark).
-                let rgba = crate::icon::make_lock_circle_icon(
+                let rgba = crate::icon::cached_lock_circle_icon(
                     BADGE as u32,
                     badge_fill,
                     (255, 255, 255),
@@ -237,8 +174,9 @@ impl PasswordApp {
                     [BADGE as usize, BADGE as usize],
                     &rgba,
                 );
-                let tex = ui.ctx().load_texture(
+                let tex = ui.ctx().load_texture_cached(
                     "dlg_lock_icon",
+                    egui::Id::unique(("dlg_lock", light)),
                     img,
                     egui::TextureOptions::LINEAR,
                 );
@@ -296,14 +234,19 @@ impl PasswordApp {
                             bottom: 0,
                         });
                     let ed_resp = ui.add_sized(egui::vec2(COL_W, FIELD_H), ed);
-                    let eye_rgba = crate::icon::make_mono_menu_icon_with_color(
+                    let eye_rgba = crate::icon::cached_mono_icon_with_color(
                         if self.show_password { "eye_off" } else { "eye" },
                         18,
                         (strong.r(), strong.g(), strong.b()),
                     );
                     let eye_img = egui::ColorImage::from_rgba_unmultiplied([18, 18], &eye_rgba);
-                    let eye_tex = ui.ctx().load_texture(
+                    let eye_tex = ui.ctx().load_texture_cached(
                         format!("dlg_eye_{}", self.show_password as u8),
+                        egui::Id::unique((
+                            "dlg_eye",
+                            self.show_password,
+                            (strong.r(), strong.g(), strong.b()),
+                        )),
                         eye_img,
                         egui::TextureOptions::LINEAR,
                     );
@@ -361,15 +304,27 @@ impl PasswordApp {
                         let ok = super::prompt::dialog_button(ui, "check", i18n::tr("OK"), true)
                             .clicked();
                         if ok || ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                            self.submit();
+                            outcome = self.submit();
                         } else if cancel {
-                            self.finish(false);
+                            outcome = PasswordOutcome::Cancel;
                         }
                     });
                 });
             });
         });
+        outcome
     }
+}
+
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (x, y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
 }
 
 #[cfg(test)]
@@ -379,7 +334,8 @@ mod tests {
     /// Headless render pass at the dialog's fixed size (same pattern as the
     /// Settings/About measurement passes): warms the font atlas, runs one UI
     /// pass and drops the texture delta so the epaint output can be freed.
-    fn render_headless(app: &mut PasswordApp, w: f32, h: f32) {
+    /// Tests never click, so the pass only exercises rendering/state.
+    fn render_headless(app: &mut PasswordState, w: f32, h: f32) {
         let ctx = egui::Context::default();
         let _ = ctx.fonts_mut(|f| {
             f.layout_no_wrap(
@@ -404,29 +360,29 @@ mod tests {
             },
         ))
         .collect();
-        let mut out = ctx.run_ui(input, |ui| app.render(ui));
+        let mut out = ctx.run_ui(input, |ui| {
+            let _ = app.render(ui);
+        });
         out.textures_delta.clear();
     }
 
     #[test]
-    fn password_dialog_renders_at_fixed_size_and_toggles_visibility() {
+    fn password_state_renders_at_fixed_size_and_toggles_visibility() {
         let rt = tokio::runtime::Runtime::new().unwrap();
         let shared = crate::ui::new_context(
             crate::config::Config::default(),
             sudo::Sudo::new(""),
             rt.handle().clone(),
         );
-        let mut app = PasswordApp::new(shared, None, None, None);
-        // Fits the fixed 576×190 window (badge + heading + user line + field +
-        // reserved error row + button bar) without closing itself.
-        render_headless(&mut app, 576.0, 160.0);
-        assert!(!app.should_close);
-        assert!(app.focus_done, "field grabs focus on the first frame");
-        // The eye toggle flips the mask state and keeps the dialog alive.
-        app.show_password = true;
-        render_headless(&mut app, 576.0, 160.0);
-        assert!(!app.should_close);
-        assert!(app.show_password);
+        let mut state = PasswordState::new(shared);
+        // Fits the fixed 576×160 window (badge + heading + user line + field +
+        // reserved error row + button bar) without finishing itself.
+        render_headless(&mut state, 576.0, 160.0);
+        assert!(state.focus_done, "field grabs focus on the first frame");
+        assert!(!state.show_password);
+        // The eye toggle flips the mask state.
+        state.show_password = true;
+        render_headless(&mut state, 576.0, 160.0);
+        assert!(state.show_password);
     }
 }
-

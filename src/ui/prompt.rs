@@ -21,6 +21,7 @@ use egui::{Color32, FontId, Stroke, Ui};
 use serde::{Deserialize, Serialize};
 
 use crate::i18n;
+use crate::ui::{password, Shared};
 
 /// Answer produced by a prompt dialog.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -78,6 +79,13 @@ pub enum PromptSpec {
         text: String,
         default: String,
     },
+    /// Sudo password prompt (unified modal family, user request 22.12.2026):
+    /// the answer is `Bool(true)` on success. Rendered by
+    /// [`crate::ui::password::PasswordState`]; the window keeps the fixed
+    /// polkit-style geometry.
+    Password {
+        title: String,
+    },
 }
 
 impl PromptSpec {
@@ -87,7 +95,8 @@ impl PromptSpec {
             | PromptSpec::Message { title, .. }
             | PromptSpec::Choice { title, .. }
             | PromptSpec::InputInt { title, .. }
-            | PromptSpec::Text { title, .. } => title,
+            | PromptSpec::Text { title, .. }
+            | PromptSpec::Password { title } => title,
         }
     }
 
@@ -98,12 +107,16 @@ impl PromptSpec {
             | PromptSpec::Choice { text, .. }
             | PromptSpec::InputInt { text, .. }
             | PromptSpec::Text { text, .. } => text,
+            // The password dialog renders its own heading/field layout.
+            PromptSpec::Password { .. } => "",
         }
     }
 
     pub fn cancel_answer(&self) -> PromptAnswer {
         match self {
-            PromptSpec::Question { .. } | PromptSpec::Message { .. } => PromptAnswer::Bool(false),
+            PromptSpec::Question { .. }
+            | PromptSpec::Message { .. }
+            | PromptSpec::Password { .. } => PromptAnswer::Bool(false),
             PromptSpec::Choice { .. } => PromptAnswer::Choice(None),
             PromptSpec::InputInt { .. } => PromptAnswer::Int(None),
             PromptSpec::Text { .. } => PromptAnswer::Text(None),
@@ -134,8 +147,16 @@ impl PromptSpec {
                 row + buttons + 44.0
             }
             PromptSpec::InputInt { .. } | PromptSpec::Text { .. } => row + 100.0,
+            // Polkit-style fixed geometry (user request 22.12.2026): badge +
+            // heading + user line + field + reserved error row + button bar.
+            PromptSpec::Password { .. } => 160.0,
         };
-        [560.0, h]
+        let w = if matches!(self, PromptSpec::Password { .. }) {
+            576.0
+        } else {
+            560.0
+        };
+        [w, h]
     }
 }
 
@@ -264,14 +285,20 @@ pub struct PromptApp {
     /// written here instead of IPC (the daemon's waiter map is per-process
     /// and a dialog child never receives it).
     reply: Option<PathBuf>,
+    /// Password-dialog state (only `Some` for [`PromptSpec::Password`]).
+    pwd: Option<password::PasswordState>,
     input_value: i32,
     input_text: String,
+    /// Content-fit size computed once (the spec never changes within a
+    /// dialog; recomputing per frame re-split the body text needlessly).
+    want: [f32; 2],
     answered: bool,
     pub should_close: bool,
 }
 
 impl PromptApp {
     pub fn new(
+        shared: Shared,
         spec: PromptSpec,
         tx: Option<Sender<PromptAnswer>>,
         prompt_id: Option<u64>,
@@ -285,13 +312,18 @@ impl PromptApp {
             PromptSpec::Text { default, .. } => default.clone(),
             _ => String::new(),
         };
+        let pwd = matches!(spec, PromptSpec::Password { .. })
+            .then(|| password::PasswordState::new(shared.clone()));
+        let want = spec.desired_size();
         Self {
             spec,
             tx,
             prompt_id,
             reply,
+            pwd,
             input_value,
             input_text,
+            want,
             answered: false,
             should_close: false,
         }
@@ -335,8 +367,9 @@ impl PromptApp {
     pub fn render(&mut self, ui: &mut Ui) {
         // Refit guard: the compositor/winit may resize the window right after
         // mapping (observed: 560x112 → 420x150); re-send the content-fit size
-        // until it matches (same trick as the Settings/Wizard guard).
-        let want = self.spec.desired_size();
+        // until it matches (same trick as the Settings/Wizard guard). The
+        // size is computed once in `new` (the spec never changes).
+        let want = self.want;
         let got = ui.max_rect().size();
         if (got.x - want[0]).abs() > 1.0 || (got.y - want[1]).abs() > 1.0 {
             ui.ctx()
@@ -346,8 +379,8 @@ impl PromptApp {
             self.abort();
             return;
         }
-        let spec = self.spec.clone();
         let mut finish: Option<PromptAnswer> = None;
+        let mut pwd_success: Option<String> = None;
         egui::CentralPanel::default().show(ui, |ui| {
             ui.add_space(12.0);
             let content = |ui: &mut Ui, show_icon: Option<MessageLevel>, question: bool, body: &str| {
@@ -359,9 +392,25 @@ impl PromptApp {
                     paint_body_text(ui, body);
                 });
             };
-            match spec.clone() {
+            // Matched by reference: the spec is fixed for the dialog's
+            // lifetime, and cloning its Strings every frame was pure churn.
+            match &self.spec {
+                PromptSpec::Password { .. } => {
+                    if let Some(st) = self.pwd.as_mut() {
+                        match st.render(ui) {
+                            password::PasswordOutcome::Continue => {}
+                            password::PasswordOutcome::Cancel => {
+                                finish = Some(PromptAnswer::Bool(false));
+                            }
+                            password::PasswordOutcome::Success(pw) => {
+                                pwd_success = Some(pw);
+                                finish = Some(PromptAnswer::Bool(true));
+                            }
+                        }
+                    }
+                }
                 PromptSpec::Message { text, level, .. } => {
-                    content(ui, Some(level), false, &text);
+                    content(ui, Some(*level), false, text);
                     ui.add_space(8.0);
                     let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
                     super::widgets::right_in_row(ui, |ui| {
@@ -371,23 +420,23 @@ impl PromptApp {
                     });
                 }
                 PromptSpec::Question { text, default_yes, .. } => {
-                    content(ui, None, true, &text);
+                    content(ui, None, true, text);
                     ui.add_space(8.0);
                     let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
                     // Reference order: affirmative left, negative right; the
                     // default button carries the focus ring.
                     super::widgets::right_in_row(ui, |ui| {
                         let no = dialog_button(ui, "prohibit", i18n::tr("No"), !default_yes).clicked();
-                        let yes = dialog_button(ui, "check", i18n::tr("Yes"), default_yes).clicked();
-                        if yes || (enter && default_yes) {
+                        let yes = dialog_button(ui, "check", i18n::tr("Yes"), *default_yes).clicked();
+                        if yes || (enter && *default_yes) {
                             finish = Some(PromptAnswer::Bool(true));
-                        } else if no || (enter && !default_yes) {
+                        } else if no || (enter && !*default_yes) {
                             finish = Some(PromptAnswer::Bool(false));
                         }
                     });
                 }
                 PromptSpec::Choice { text, options, cancel_label, .. } => {
-                    content(ui, None, true, &text);
+                    content(ui, None, true, text);
                     ui.add_space(8.0);
                     let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
                     ui.vertical(|ui| {
@@ -416,12 +465,12 @@ impl PromptApp {
                     });
                 }
                 PromptSpec::InputInt { text, min, max, .. } => {
-                    content(ui, None, false, &text);
+                    content(ui, None, false, text);
                     ui.add_space(6.0);
                     ui.horizontal(|ui| {
                         ui.add(
                             egui::DragValue::new(&mut self.input_value)
-                                .range(min..=max)
+                                .range(*min..=*max)
                                 .speed(1),
                         );
                     });
@@ -438,7 +487,7 @@ impl PromptApp {
                     });
                 }
                 PromptSpec::Text { text, .. } => {
-                    content(ui, None, false, &text);
+                    content(ui, None, false, text);
                     ui.add_space(6.0);
                     let resp = ui.add_sized(
                         [BODY_TEXT_WIDTH, 0.0],
@@ -460,6 +509,14 @@ impl PromptApp {
                 }
             }
         });
+        if let Some(pw) = pwd_success {
+            // Dialog child (no in-process channel): hand the password to the
+            // parent daemon so it can retry its pending engine action. The
+            // hash is one-way, so the password itself travels (socket 0600).
+            if self.tx.is_none() {
+                crate::ipc::send(&crate::ipc::Msg::SudoSet(pw));
+            }
+        }
         if let Some(answer) = finish {
             self.answer(answer);
         }
@@ -524,11 +581,16 @@ fn paint_body_text(ui: &mut Ui, body: &str) {
 /// and the password dialog (reference standard, user request 22.12.2026).
 pub(crate) fn dialog_button(ui: &mut Ui, glyph: &str, text: impl Into<String>, focused: bool) -> egui::Response {
     let dark = ui.visuals().dark_mode;
-    let rgba = crate::icon::make_mono_menu_icon(glyph, 16, dark);
+    // Cached rasterisation + cached GPU texture (see `glyph_button`): the
+    // glyph image depends only on (glyph, theme lightness).
+    let rgba = crate::icon::cached_mono_menu_icon(glyph, 16, dark);
     let img = egui::ColorImage::from_rgba_unmultiplied([16, 16], &rgba);
-    let tex = ui
-        .ctx()
-        .load_texture(format!("dlg_glyph_{glyph}"), img, egui::TextureOptions::LINEAR);
+    let tex = ui.ctx().load_texture_cached(
+        format!("dlg_glyph_{glyph}"),
+        egui::Id::unique(("dlg_glyph", glyph, dark)),
+        img,
+        egui::TextureOptions::LINEAR,
+    );
     let mut btn = egui::Button::image_and_text(
         egui::Image::from_texture(&tex).max_size(egui::vec2(16.0, 16.0)),
         text.into(),
@@ -545,6 +607,16 @@ pub(crate) fn dialog_button(ui: &mut Ui, glyph: &str, text: impl Into<String>, f
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Test `Shared` (the password state and the unified transport need one).
+    fn test_shared() -> Shared {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        crate::ui::new_context(
+            crate::config::Config::default(),
+            crate::sudo::Sudo::new(""),
+            rt.handle().clone(),
+        )
+    }
 
     #[test]
     fn sentences_split_into_paragraphs() {
@@ -644,7 +716,58 @@ mod tests {
         assert_eq!(txt.title(), "Export");
         assert_eq!(txt.body_text(), "Path:");
         assert_eq!(txt.cancel_answer(), PromptAnswer::Text(None));
-        assert_eq!(PromptApp::new(txt, None, None, None).input_text, "/tmp/x.txt");
+        assert_eq!(
+            PromptApp::new(test_shared(), txt, None, None, None).input_text,
+            "/tmp/x.txt"
+        );
+        // The password spec is part of the unified modal family: fixed
+        // polkit-style geometry, Bool answer, cancel = false.
+        let pwd = PromptSpec::Password {
+            title: "Authentication required".into(),
+        };
+        assert_eq!(pwd.title(), "Authentication required");
+        assert_eq!(pwd.body_text(), "");
+        assert_eq!(pwd.cancel_answer(), PromptAnswer::Bool(false));
+        assert_eq!(pwd.desired_size(), [576.0, 160.0]);
+        let app = PromptApp::new(test_shared(), pwd, None, None, None);
+        assert!(app.pwd.is_some(), "password spec builds the password state");
+    }
+
+    #[test]
+    fn password_prompt_renders_headless_and_answers_via_channel() {
+        // The unified modal family: the sudo password is a Prompt spec. A
+        // headless pass must render the polkit-style body without finishing,
+        // and the window-X abort must deliver `Bool(false)` over the single
+        // prompt transport (channel here).
+        let ctx = egui::Context::default();
+        let mut input = egui::RawInput::default();
+        let size = egui::vec2(576.0, 160.0);
+        input.screen_rect = Some(egui::Rect::from_min_size(egui::pos2(0.0, 0.0), size));
+        input.viewports = std::iter::once((
+            egui::ViewportId::ROOT,
+            egui::ViewportInfo {
+                inner_rect: Some(egui::Rect::from_min_size(egui::pos2(0.0, 0.0), size)),
+                ..Default::default()
+            },
+        ))
+        .collect();
+        let (tx, rx) = std::sync::mpsc::channel();
+        reset_prompt_answered();
+        let mut app = PromptApp::new(
+            test_shared(),
+            PromptSpec::Password {
+                title: "Authentication required".into(),
+            },
+            Some(tx),
+            None,
+            None,
+        );
+        let mut out = ctx.run_ui(input, |ui| app.render(ui));
+        out.textures_delta.clear();
+        assert!(!app.should_close, "rendering alone must not finish");
+        app.abort();
+        assert!(app.should_close);
+        assert_eq!(rx.recv().unwrap(), PromptAnswer::Bool(false));
     }
 
     #[test]
@@ -656,7 +779,7 @@ mod tests {
         };
         let (tx, rx) = std::sync::mpsc::channel();
         reset_prompt_answered();
-        let mut app = PromptApp::new(spec.clone(), Some(tx), None, None);
+        let mut app = PromptApp::new(test_shared(), spec.clone(), Some(tx), None, None);
         app.answer(PromptAnswer::Bool(true));
         assert!(app.should_close);
         assert_eq!(rx.recv().unwrap(), PromptAnswer::Bool(true));
@@ -666,7 +789,13 @@ mod tests {
         assert!(prompt_was_answered());
 
         reset_prompt_answered();
-        let mut aborted = PromptApp::new(spec, Some(std::sync::mpsc::channel().0), None, None);
+        let mut aborted = PromptApp::new(
+            test_shared(),
+            spec,
+            Some(std::sync::mpsc::channel().0),
+            None,
+            None,
+        );
         aborted.abort();
         assert!(aborted.should_close);
         assert!(prompt_was_answered());

@@ -1056,19 +1056,11 @@ pub enum DialogKind {
     TorrentShare,
     Bench(String, PathBuf),
     ModelParams(PathBuf),
-    /// Sudo password prompt; the result (ok/cancel) goes through the channel.
-    Password(std::sync::mpsc::Sender<bool>),
-    /// Sudo password prompt opened by a controller as its own process: the
-    /// answer travels over IPC with the prompt id, or through the reply file
-    /// (`reply`) when the requester is a dialog child (the daemon's waiter
-    /// map is per-process and cannot reach it).
-    PasswordPrompt {
-        id: u64,
-        reply: Option<PathBuf>,
-    },
-    /// Generic question/message/choice/integer prompt dialog. In-process
-    /// dialogs deliver the answer over `tx`; controller-spawned processes use
-    /// `id` + IPC, or the reply file (`reply`) for dialog children.
+    /// Unified modal dialog family (user request 22.12.2026): questions,
+    /// message boxes, choices, integer/text input and the sudo password
+    /// prompt all live here. In-process dialogs deliver the answer over
+    /// `tx`; controller-spawned processes use `id` + IPC, or the reply file
+    /// (`reply`) for dialog children.
     Prompt {
         id: u64,
         spec: PromptSpec,
@@ -1102,8 +1094,6 @@ impl DialogKind {
             DialogKind::TorrentShare => "Torrent distribution",
             DialogKind::Bench(..) => "Benchmark",
             DialogKind::ModelParams(_) => "Launch parameters",
-            DialogKind::Password(_) => "Authentication",
-            DialogKind::PasswordPrompt { .. } => "Authentication",
             DialogKind::Prompt { .. } => "Prompt",
             DialogKind::FilePicker { .. } => "File Picker",
             DialogKind::SetupWizard => "Basalt Manager Setup",
@@ -1123,12 +1113,8 @@ impl DialogKind {
             DialogKind::TorrentShare => [780.0, 400.0],
             DialogKind::Bench(..) => [760.0, 620.0],
             DialogKind::ModelParams(_) => [480.0, 580.0],
-            // KDE polkit-style layout (user request 22.12.2026): badge + bold
-            // heading + user line + password field + reserved error row +
-            // button bar; content-fit height (14 margins + 130 content row),
-            // ~576 logical wide like the 720-px reference shot at 1.25 scale.
-            DialogKind::Password(_) => [576.0, 160.0],
-            DialogKind::PasswordPrompt { .. } => [576.0, 160.0],
+            // Password prompts are a `PromptSpec::Password` variant with the
+            // fixed polkit-style geometry (576×160).
             DialogKind::Prompt { spec, .. } => spec.desired_size(),
             DialogKind::FilePicker { .. } => [560.0, 480.0],
             DialogKind::SetupWizard => [620.0, 640.0],
@@ -1139,10 +1125,7 @@ impl DialogKind {
     /// `window_sizes` geometry memory, fixed content-fit size, app logo in the
     /// title bar (the round question/key icon lives in the dialog BODY only).
     pub fn is_modal_dialog(&self) -> bool {
-        matches!(
-            self,
-            DialogKind::Prompt { .. } | DialogKind::Password(_) | DialogKind::PasswordPrompt { .. }
-        )
+        matches!(self, DialogKind::Prompt { .. })
     }
 
     /// Fixed inner size for modal dialogs: sent as BOTH min and max at window
@@ -1176,8 +1159,6 @@ impl DialogKind {
                 | DialogKind::Settings
                 | DialogKind::SetupWizard
                 | DialogKind::Prompt { .. }
-                | DialogKind::Password(_)
-                | DialogKind::PasswordPrompt { .. }
         )
     }
 
@@ -1249,9 +1230,6 @@ impl DialogKind {
                         .to_string(),
                 )],
             ),
-            DialogKind::Password(_) | DialogKind::PasswordPrompt { .. } => {
-                crate::i18n::tr("Authentication required")
-            }
             DialogKind::Prompt { spec, .. } => spec.title().to_string(),
             DialogKind::FilePicker { .. } => "File Picker".to_string(),
             DialogKind::SetupWizard => self.geo_key().to_string(),
@@ -1275,7 +1253,6 @@ impl DialogKind {
                 format!("File Picker|{dir}|{initial}")
             }
             DialogKind::Prompt { id, .. } => format!("Prompt|{id}"),
-            DialogKind::PasswordPrompt { id, .. } => format!("PasswordPrompt|{id}"),
             other => other.geo_key().to_string(),
         };
         egui::ViewportId::from_hash_of(key)
@@ -1287,7 +1264,6 @@ impl DialogKind {
     pub fn instance_key(&self) -> String {
         match self {
             DialogKind::Prompt { id, .. } => format!("Prompt|{id}"),
-            DialogKind::PasswordPrompt { id, .. } => format!("PasswordPrompt|{id}"),
             other => other.geo_key().to_string(),
         }
     }
@@ -1298,10 +1274,7 @@ impl DialogKind {
     /// channel (the answer arrives over IPC, which the daemon has no waiter
     /// for — the waiting thread would never be woken).
     pub fn is_channel_backed_dialog(&self) -> bool {
-        matches!(
-            self,
-            DialogKind::Password(_) | DialogKind::FilePicker { .. } | DialogKind::Prompt { .. }
-        )
+        matches!(self, DialogKind::FilePicker { .. } | DialogKind::Prompt { .. })
     }
 
     /// Serializable kind for a dialog child process (`None` for the picker,
@@ -1319,11 +1292,6 @@ impl DialogKind {
             DialogKind::Bench(n, p) => SpawnKind::Bench(n.clone(), p.clone()),
             DialogKind::ModelParams(p) => SpawnKind::ModelParams(p.clone()),
             DialogKind::SetupWizard => SpawnKind::SetupWizard,
-            DialogKind::Password(_) => SpawnKind::Password,
-            DialogKind::PasswordPrompt { id, reply } => SpawnKind::PasswordPrompt {
-                id: *id,
-                reply: reply.clone(),
-            },
             DialogKind::Prompt {
                 id, spec, reply, ..
             } => SpawnKind::Prompt {
@@ -1356,11 +1324,6 @@ pub enum SpawnKind {
     Bench(String, PathBuf),
     ModelParams(PathBuf),
     SetupWizard,
-    Password,
-    PasswordPrompt {
-        id: u64,
-        reply: Option<PathBuf>,
-    },
     Prompt {
         id: u64,
         spec: PromptSpec,
@@ -1382,11 +1345,6 @@ impl SpawnKind {
             SpawnKind::Bench(n, p) => DialogKind::Bench(n.clone(), p.clone()),
             SpawnKind::ModelParams(p) => DialogKind::ModelParams(p.clone()),
             SpawnKind::SetupWizard => DialogKind::SetupWizard,
-            SpawnKind::Password => DialogKind::Password(std::sync::mpsc::channel().0),
-            SpawnKind::PasswordPrompt { id, reply } => DialogKind::PasswordPrompt {
-                id: *id,
-                reply: reply.clone(),
-            },
             SpawnKind::Prompt { id, spec, reply } => DialogKind::Prompt {
                 id: *id,
                 spec: spec.clone(),
@@ -1448,6 +1406,29 @@ pub fn decode_dialog_kind(arg: &str) -> Option<SpawnKind> {
     serde_json::from_slice::<SpawnKind>(&bytes).ok()
 }
 
+/// Process-wide headless measurement context (user request 22.12.2026:
+/// memory efficiency). About/Settings/Wizard measure their content-fit size
+/// before the real window exists; creating a fresh `egui::Context` per dialog
+/// rebuilt the whole font system (atlas rasterisation + galley cache) every
+/// time. One shared context builds the atlas once per process and is reused
+/// by every measuring dialog.
+pub fn measure_context() -> &'static egui::Context {
+    static MEASURE_CTX: std::sync::OnceLock<egui::Context> = std::sync::OnceLock::new();
+    MEASURE_CTX.get_or_init(|| {
+        let ctx = egui::Context::default();
+        // Warm the proportional atlas once so every measuring dialog starts
+        // from the same font state.
+        let _ = ctx.fonts_mut(|f| {
+            f.layout_no_wrap(
+                "warm".to_owned(),
+                egui::FontId::proportional(14.0),
+                egui::Color32::WHITE,
+            )
+        });
+        ctx
+    })
+}
+
 /// Button with a rasterised monochrome glyph before the text (the original's
 /// buttons carry icons). `text` may be empty for an icon-only button.
 pub fn glyph_button(
@@ -1460,11 +1441,16 @@ pub fn glyph_button(
     // Original `_mono_menu_color`: system palette lightness (our visuals are
     // system-theme driven), not the icon_theme setting.
     let dark_bg = ui.visuals().dark_mode;
-    let rgba = crate::icon::make_mono_menu_icon(kind, 16, dark_bg);
+    // Cached rasterisation + cached GPU texture: the glyph image depends only
+    // on (kind, theme lightness), so neither is rebuilt per frame.
+    let rgba = crate::icon::cached_mono_menu_icon(kind, 16, dark_bg);
     let img = egui::ColorImage::from_rgba_unmultiplied([16, 16], &rgba);
-    let tex = ui
-        .ctx()
-        .load_texture(format!("glyph_{kind}"), img, egui::TextureOptions::LINEAR);
+    let tex = ui.ctx().load_texture_cached(
+        format!("glyph_{kind}"),
+        egui::Id::unique(("glyph", kind, dark_bg)),
+        img,
+        egui::TextureOptions::LINEAR,
+    );
     ui.add_enabled(
         enabled,
         egui::Button::image_and_text(
@@ -1594,6 +1580,16 @@ mod tests {
     }
 
     #[test]
+    fn measure_context_is_shared_process_wide() {
+        // About/Settings/Wizard all measure through one shared context: the
+        // font atlas is built once per process instead of per dialog (user
+        // request 22.12.2026: memory efficiency).
+        let a = measure_context() as *const egui::Context;
+        let b = measure_context() as *const egui::Context;
+        assert_eq!(a, b, "measure contexts differ");
+    }
+
+    #[test]
     fn accent_comes_from_system_palette_with_violet_fallback() {
         // The accent is read from the system palette (Qt Highlight parity),
         // not hardcoded; themed visuals must use it for the selection fill.
@@ -1650,9 +1646,19 @@ mod tests {
         };
         assert_eq!(fp_a.instance_key(), fp_b.instance_key());
         assert!(fp_a.to_spawn_kind().is_none());
+        // The unified modal family (incl. the password spec) spawns as a
+        // Prompt child.
         assert!(matches!(
-            DialogKind::Password(std::sync::mpsc::channel().0).to_spawn_kind(),
-            Some(SpawnKind::Password)
+            DialogKind::Prompt {
+                id: 7,
+                spec: prompt::PromptSpec::Password {
+                    title: "Authentication required".into(),
+                },
+                tx: std::sync::mpsc::channel().0,
+                reply: None,
+            }
+            .to_spawn_kind(),
+            Some(SpawnKind::Prompt { .. })
         ));
         assert!(matches!(
             bench_a.to_spawn_kind(),

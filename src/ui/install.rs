@@ -192,39 +192,20 @@ pub fn ensure_sudo_password(shared: &Shared, force: bool) -> bool {
 }
 
 fn ask_password(shared: &Shared) -> bool {
-    if crate::ipc::is_child() {
-        // Dialog child: own password process (native app icon on its root
-        // window) + reply file — IPC cannot reach a dialog child.
-        let id = prompt::next_prompt_id();
-        let path = prompt::reply_file_path(id);
-        let _ = std::fs::remove_file(&path);
-        let child = super::spawn_dialog(&DialogKind::PasswordPrompt {
-            id,
-            reply: Some(path.clone()),
-        });
-        let Some(mut c) = child else {
-            return false;
-        };
-        let ans = prompt::wait_reply_file(&path, Duration::from_secs(300));
-        let _ = c.wait();
-        return matches!(ans, Some(PromptAnswer::Bool(true)));
-    }
-    if shared.has_inprocess_host() {
-        let (tx, rx) = std::sync::mpsc::channel();
-        shared.open_dialog(DialogKind::Password(tx));
-        rx.recv_timeout(Duration::from_secs(300)).unwrap_or(false)
-    } else {
-        let id = prompt::next_prompt_id();
-        let rx = ipc::register_prompt_waiter(id);
-        let child = super::spawn_dialog(&DialogKind::PasswordPrompt { id, reply: None });
-        let Some(mut c) = child else {
-            ipc::cancel_prompt_waiter(id);
-            return false;
-        };
-        let ans = ipc::wait_prompt(id, rx, Duration::from_secs(300));
-        let _ = c.wait();
-        matches!(ans, Some(PromptAnswer::Bool(true)))
-    }
+    // Unified modal family (user request 22.12.2026): the sudo password is
+    // a `Password` prompt spec riding the single `ask_prompt` transport
+    // (in-process channel / daemon IPC / dialog-child reply file). The
+    // daemon handoff (`SudoSet`) happens inside `PromptApp` when no
+    // in-process channel exists.
+    matches!(
+        ask_prompt(
+            shared,
+            PromptSpec::Password {
+                title: i18n::tr("Authentication required"),
+            },
+        ),
+        PromptAnswer::Bool(true)
+    )
 }
 
 fn service_name(shared: &Shared) -> String {

@@ -4181,13 +4181,19 @@ fn render_code_block(ui: &mut Ui, code_lines: &[&str], clip: Rect) {
                 // can never reuse a stale palette.
                 let tc = ui.visuals().strong_text_color();
                 let glyph_color = (tc.r(), tc.g(), tc.b());
-                let rgba = crate::icon::make_mono_menu_icon_with_color("copy", 16, glyph_color);
+                let rgba = crate::icon::cached_mono_icon_with_color("copy", 16, glyph_color);
                 let img = egui::ColorImage::from_rgba_unmultiplied([16, 16], &rgba);
-                let tex = ui.ctx().load_texture(
+                let tex = ui.ctx().load_texture_cached(
                     format!(
                         "glyph_copy_{}_{}_{}",
                         glyph_color.0, glyph_color.1, glyph_color.2
                     ),
+                    egui::Id::unique((
+                        "glyph_copy",
+                        glyph_color.0,
+                        glyph_color.1,
+                        glyph_color.2,
+                    )),
                     img,
                     egui::TextureOptions::LINEAR,
                 );

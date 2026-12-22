@@ -45,7 +45,7 @@ pub struct SettingsApp {
     model_aliases: Vec<String>,
     /// Pending password-prompt result channel (kept alive while the prompt is
     /// open; the Password dialog updates the shared cache/store on success).
-    pwd_rx: Option<std::sync::mpsc::Receiver<bool>>,
+    pwd_rx: Option<std::sync::mpsc::Receiver<super::prompt::PromptAnswer>>,
     /// Set after Save accepts the dialog (prevents Cancel's language rollback).
     committed: bool,
     /// The wizard button both accepts the settings and opens the wizard.
@@ -87,13 +87,10 @@ impl SettingsApp {
         };
         // Headless measure pass at the exact fixed window width (520): the
         // content height (= original's sizeHint().height()) defines the
-        // initial window height; the width is always SETTINGS_WIDTH.
-        let ctx = egui::Context::default();
-        // Warm the font atlas: the first layout pass on a fresh context can
-        // report degenerate widths before the font files are loaded.
-        let _ = ctx.fonts_mut(|f| {
-            f.layout_no_wrap("warm".to_owned(), egui::FontId::proportional(14.0), egui::Color32::WHITE)
-        });
+        // initial window height; the width is always SETTINGS_WIDTH. The
+        // shared measure context builds the font atlas once per process
+        // (user request 22.12.2026: memory efficiency).
+        let ctx = super::measure_context();
         let mut input = egui::RawInput::default();
         input.viewports = std::iter::once((
             egui::ViewportId::ROOT,
@@ -267,7 +264,7 @@ impl SettingsApp {
         let mut content_h = 0.0;
         let mut forget_sudo = false;
         let mut set_sudo = false;
-        let mut new_pwd_rx: Option<std::sync::mpsc::Receiver<bool>> = None;
+        let mut new_pwd_rx: Option<std::sync::mpsc::Receiver<super::prompt::PromptAnswer>> = None;
         let sudo_status = self.sudo_status();
         egui::CentralPanel::default()
             .frame(egui::Frame::new().inner_margin(FORM_MARGIN))
@@ -821,9 +818,19 @@ impl SettingsApp {
             self.shared.save_config();
         }
         if set_sudo {
+            // Unified modal family: the sudo password is a `Password` prompt
+            // spec; the channel only signals completion (the password itself
+            // is cached in `Shared::sudo` by the dialog).
             let (tx, rx) = std::sync::mpsc::channel();
             new_pwd_rx = Some(rx);
-            self.shared.open_dialog(DialogKind::Password(tx));
+            self.shared.open_dialog(DialogKind::Prompt {
+                id: super::prompt::next_prompt_id(),
+                spec: super::prompt::PromptSpec::Password {
+                    title: i18n::tr("Authentication required"),
+                },
+                tx,
+                reply: None,
+            });
         }
         if let Some(rx) = new_pwd_rx {
             self.pwd_rx = Some(rx);

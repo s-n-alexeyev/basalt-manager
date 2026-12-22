@@ -803,14 +803,8 @@ impl SetupWizardApp {
         // Headless measure pass at the exact fixed wizard width: the live
         // window is created at this content height (runtime resizing is not
         // reliable on Wayland) and `render` refits dynamically elsewhere.
-        let ctx = egui::Context::default();
-        let _ = ctx.fonts_mut(|f| {
-            f.layout_no_wrap(
-                "warm".to_owned(),
-                egui::FontId::proportional(14.0),
-                egui::Color32::WHITE,
-            )
-        });
+        // The shared measure context builds the font atlas once per process.
+        let ctx = super::measure_context();
         let mut input = egui::RawInput::default();
         input.viewports = std::iter::once((
             egui::ViewportId::ROOT,

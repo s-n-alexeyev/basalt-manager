@@ -26,12 +26,18 @@ fn write_build_info() {
         })
         .unwrap_or_else(|_| "unknown".to_string());
     let path = std::path::Path::new(&out_dir).join("build_info.rs");
-    let _ = std::fs::write(
-        path,
-        format!(
-            "pub const BUILD_COMMIT: &str = {commit:?};\npub const BUILD_DATE: &str = {date:?};\n"
-        ),
+    let new = format!(
+        "pub const BUILD_COMMIT: &str = {commit:?};\npub const BUILD_DATE: &str = {date:?};\n"
     );
+    // Only rewrite when the content changed: cargo treats a rewritten
+    // (mtime-bumped) build-script output as dirty and would otherwise
+    // recompile the whole crate on every build-script rerun.
+    let unchanged = std::fs::read_to_string(&path)
+        .map(|old| old == new)
+        .unwrap_or(false);
+    if !unchanged {
+        let _ = std::fs::write(&path, new);
+    }
 }
 
 /// Howard Hinnant's `civil_from_days` (days since 1970-01-01 -> y/m/d).
@@ -62,7 +68,17 @@ fn main() {
     // Build stamp (commit + UTC date) so every binary self-identifies in the
     // About dialog / --self-test (user keeps hitting stale-binary confusion).
     write_build_info();
+    // Rerun on every commit: a commit to the current branch rewrites the
+    // branch ref, NOT `.git/HEAD` (its content stays `ref: refs/heads/…`),
+    // so watching `.git/HEAD` alone never fired and the stamp stayed stale
+    // (observed: About showed the previous commit after a release build).
+    // Watch the ref `.git/HEAD` points at, plus HEAD itself for checkouts.
     println!("cargo:rerun-if-changed=.git/HEAD");
+    if let Ok(head) = std::fs::read_to_string(".git/HEAD") {
+        if let Some(ref_path) = head.strip_prefix("ref: ").map(|s| s.trim().to_string()) {
+            println!("cargo:rerun-if-changed={ref_path}");
+        }
+    }
 
     let target_os = std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
     if target_os != "windows" {
