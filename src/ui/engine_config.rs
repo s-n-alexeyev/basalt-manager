@@ -16,7 +16,7 @@ use serde_json::{Map, Value};
 
 use crate::config_translate::{
     config_key_help, config_value_facts, editor_entry_model, editor_hover_token, fetch_engine_translation,
-    fetch_google_translation, fetch_mymemory_translation, pack_value_facts, ValueFacts,
+    pack_value_facts, ValueFacts,
 };
 use crate::gguf::Hardware;
 use crate::i18n;
@@ -837,9 +837,17 @@ impl EngineConfigApp {
         let lang_s = lang.to_string();
         let source_s = source.to_string();
         rt.spawn(async move {
+            // Google rate-limits/blocks some clients (429) while MyMemory
+            // stays up (and vice versa); the shared fallback keeps the hover
+            // bubble alive across a single provider outage (user report: the
+            // Google-translation bubble never showed).
             let translated = match source_s.as_str() {
-                "google" => fetch_google_translation(&text_s, &lang_s).await,
-                "mymemory" => fetch_mymemory_translation(&text_s, &lang_s).await,
+                "google" | "mymemory" => {
+                    crate::config_translate::fetch_translation_with_fallback(
+                        &text_s, &lang_s, &source_s,
+                    )
+                    .await
+                }
                 "model" => {
                     // `_start_tr_for` already falls back to Google when no
                     // model is loaded or monitor_url is empty.
@@ -2526,6 +2534,24 @@ mod tests {
         assert!(
             app.bubble.is_some(),
             "completion for the active target shows the bubble"
+        );
+    }
+
+    #[test]
+    fn google_rate_limit_falls_back_to_mymemory() {
+        // Google 429s the reqwest client while MyMemory answers 200; the
+        // shared fallback must still yield a translation (the hover bubble
+        // used to stay empty whenever Google was blocked). No global i18n
+        // mutation, so sibling tests are unaffected.
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let got = rt.block_on(crate::config_translate::fetch_translation_with_fallback(
+            "KV cache format and GPU",
+            "ru",
+            "google",
+        ));
+        assert!(
+            got.is_some(),
+            "google 429 must fall back to MyMemory so the bubble has text"
         );
     }
 

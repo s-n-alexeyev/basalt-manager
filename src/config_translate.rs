@@ -353,6 +353,28 @@ pub async fn fetch_google_translation(text: &str, lang: &str) -> Option<String> 
 }
 
 /// Fetch MyMemory (`fetch_mymemory_translation`), 6 s timeout.
+/// Google-then-MyMemory (or the reverse) fallback: Google rate-limits/blocks
+/// some clients (429) while MyMemory stays up, and vice versa, so a single
+/// provider outage used to leave the hover bubble empty. Returns the first
+/// non-empty translation of the requested primary provider or the other one.
+pub async fn fetch_translation_with_fallback(
+    text: &str,
+    lang: &str,
+    primary: &str,
+) -> Option<String> {
+    if primary == "mymemory" {
+        match fetch_mymemory_translation(text, lang).await {
+            Some(t) => Some(t),
+            None => fetch_google_translation(text, lang).await,
+        }
+    } else {
+        match fetch_google_translation(text, lang).await {
+            Some(t) => Some(t),
+            None => fetch_mymemory_translation(text, lang).await,
+        }
+    }
+}
+
 pub async fn fetch_mymemory_translation(text: &str, lang: &str) -> Option<String> {
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(6))
