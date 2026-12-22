@@ -147,9 +147,11 @@ impl PromptSpec {
                 row + buttons + 44.0
             }
             PromptSpec::InputInt { .. } | PromptSpec::Text { .. } => row + 100.0,
-            // Polkit-style fixed geometry (user request 22.12.2026): badge +
-            // heading + user line + field + reserved error row + button bar.
-            PromptSpec::Password { .. } => 160.0,
+            // Polkit-style geometry, content-fit height measured headlessly
+            // (user report 23.12.2026: the button bar was clipped at 160).
+            PromptSpec::Password { .. } => {
+                return password::password_content_size();
+            }
         };
         let w = if matches!(self, PromptSpec::Password { .. }) {
             576.0
@@ -692,6 +694,9 @@ mod tests {
             text: "Failed".into(),
             level: MessageLevel::Critical,
         };
+        assert_eq!(msg.title(), "Error");
+        assert_eq!(msg.cancel_answer(), PromptAnswer::Bool(false));
+        assert!(msg.desired_size()[1] > 0.0);
         let ch = PromptSpec::Choice {
             title: "Install Engine".into(),
             text: "The engine is not installed.".into(),
@@ -728,7 +733,11 @@ mod tests {
         assert_eq!(pwd.title(), "Authentication required");
         assert_eq!(pwd.body_text(), "");
         assert_eq!(pwd.cancel_answer(), PromptAnswer::Bool(false));
-        assert_eq!(pwd.desired_size(), [576.0, 160.0]);
+        // Content-fit: width fixed, height measured (buttons must fit).
+        let size = pwd.desired_size();
+        assert_eq!(size[0], 576.0);
+        assert_eq!(size[1], password::password_content_size()[1]);
+        assert!(size[1] > 160.0, "password height must fit the button bar");
         let app = PromptApp::new(test_shared(), pwd, None, None, None);
         assert!(app.pwd.is_some(), "password spec builds the password state");
     }
@@ -741,7 +750,10 @@ mod tests {
         // prompt transport (channel here).
         let ctx = egui::Context::default();
         let mut input = egui::RawInput::default();
-        let size = egui::vec2(576.0, 160.0);
+        let size = egui::vec2(
+            password::password_content_size()[0],
+            password::password_content_size()[1],
+        );
         input.screen_rect = Some(egui::Rect::from_min_size(egui::pos2(0.0, 0.0), size));
         input.viewports = std::iter::once((
             egui::ViewportId::ROOT,

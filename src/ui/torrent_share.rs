@@ -140,9 +140,33 @@ pub struct TorrentShareApp {
     /// Rect of the row context menu shown last frame
     /// (see `widgets::context_menu_close_away`).
     ctx_menu_rect: Option<egui::Rect>,
+    /// Header sort (user request 23.12.2026: every table sorts by clicking
+    /// its header): 0 = Model, 1 = Size, 2 = Status; `None` = registry order.
+    sort_col: Option<usize>,
+    sort_desc: bool,
     /// Set by the Close button; the host closes the viewport (the legacy
     /// `eframe::App` wrapper translates it into a close command).
     pub should_close: bool,
+}
+
+/// Pure ordering of the three sortable columns of the seeding table
+/// (0 = Model name, 1 = Size bytes, 2 = Status caption), with direction.
+pub fn share_triple_cmp(
+    col: usize,
+    desc: bool,
+    a: &(String, i64, String),
+    b: &(String, i64, String),
+) -> std::cmp::Ordering {
+    let ord = match col {
+        1 => a.1.cmp(&b.1),
+        2 => a.2.to_lowercase().cmp(&b.2.to_lowercase()),
+        _ => a.0.to_lowercase().cmp(&b.0.to_lowercase()),
+    };
+    if desc {
+        ord.reverse()
+    } else {
+        ord
+    }
 }
 
 /// Original `_seeder_status_text`: `Stopped`, or the seeding caption with
@@ -174,6 +198,8 @@ impl TorrentShareApp {
             last_refresh: Instant::now(),
             pending_clipboard: None,
             ctx_menu_rect: None,
+            sort_col: None,
+            sort_desc: false,
             should_close: false,
         }
     }
@@ -416,17 +442,63 @@ impl TorrentShareApp {
             let hfont = egui::TextStyle::Body.resolve(ui.style());
             let hcolor = ui.visuals().strong_text_color();
             let mut hx = head_rect.left();
-            for (w, label, align_right) in [
+            // Sortable header cells (user request 23.12.2026: sorting only by
+            // a click on the header); the Seed action column is not sortable.
+            for (col, (w, label, align_right)) in [
                 (model_w, i18n::tr("Model"), false),
                 (size_w, i18n::tr("Size"), true),
                 (status_w, i18n::tr("Status"), false),
                 (action_w, i18n::tr("Seed"), false),
-            ] {
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let cell_rect = egui::Rect::from_min_size(
+                    egui::pos2(hx, head_rect.top()),
+                    egui::vec2(w, head_h),
+                );
+                if col < 3 {
+                    let resp = ui.interact(
+                        cell_rect,
+                        egui::Id::unique(("share_hdr_sort", col)),
+                        egui::Sense::click(),
+                    );
+                    if resp.clicked() {
+                        if self.sort_col == Some(col) {
+                            self.sort_desc = !self.sort_desc;
+                        } else {
+                            self.sort_col = Some(col);
+                            self.sort_desc = false;
+                        }
+                        self.selected = None;
+                    }
+                    if resp.hovered() {
+                        hpainter.rect_filled(
+                            cell_rect,
+                            0,
+                            egui::Color32::from_white_alpha(
+                                if ui.visuals().dark_mode { 10 } else { 6 },
+                            ),
+                        );
+                    }
+                }
+                let arrow = if self.sort_col == Some(col) {
+                    if self.sort_desc {
+                        " ▼"
+                    } else {
+                        " ▲"
+                    }
+                } else {
+                    ""
+                };
                 let galley = ui.ctx().fonts_mut(|f| {
-                    f.layout_no_wrap(label.clone(), hfont.clone(), hcolor)
+                    f.layout_no_wrap(format!("{label}{arrow}"), hfont.clone(), hcolor)
                 });
                 let pos = if align_right {
-                    egui::pos2(hx + w - 8.0 - galley.size().x, head_rect.center().y - galley.size().y * 0.5)
+                    egui::pos2(
+                        hx + w - 8.0 - galley.size().x,
+                        head_rect.center().y - galley.size().y * 0.5,
+                    )
                 } else {
                     egui::pos2(hx + 8.0, head_rect.center().y - galley.size().y * 0.5)
                 };
@@ -441,9 +513,29 @@ impl TorrentShareApp {
                 .id_salt("torrent_share_rows")
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
-                    let entries = self.entries.clone();
+                    // Row order follows the header sort (user request
+                    // 23.12.2026); the triples drive the pure comparator.
+                    let mut ordered: Vec<(Entry, (String, i64, String))> = self
+                        .entries
+                        .iter()
+                        .cloned()
+                        .map(|e| {
+                            let st = self.stats.get(&e.name).cloned().unwrap_or_default();
+                            let rate = self.rate.get(&e.name).copied().unwrap_or(0.0);
+                            let triple = (
+                                e.name.clone(),
+                                e.size,
+                                seeder_status_text(&st, rate),
+                            );
+                            (e, triple)
+                        })
+                        .collect();
+                    if let Some(col) = self.sort_col {
+                        let desc = self.sort_desc;
+                        ordered.sort_by(|a, b| share_triple_cmp(col, desc, &a.1, &b.1));
+                    }
                     let mut ctx_menu: Option<(usize, &'static str)> = None;
-                    for (ri, entry) in entries.iter().enumerate() {
+                    for (ri, (entry, _)) in ordered.iter().enumerate() {
                         let name = entry.name.clone();
                         let stats = self.stats.get(&name).cloned().unwrap_or_default();
                         let rate = self.rate.get(&name).copied().unwrap_or(0.0);
@@ -648,5 +740,25 @@ mod tests {
         assert_eq!(seed_button_label(Some(&pending_off), true), i18n::tr("Stopping…"));
         assert_eq!(seed_button_label(None, true), i18n::tr("Stop"));
         assert_eq!(seed_button_label(None, false), i18n::tr("Seed"));
+    }
+
+    #[test]
+    fn share_header_sort_orders_each_column_with_direction() {
+        let a = ("beta.basalt".to_string(), 100, "Stopped".to_string());
+        let b = ("alpha.basalt".to_string(), 300, "Seeding: 2 peers".to_string());
+        // Model: case-insensitive name.
+        assert_eq!(share_triple_cmp(0, false, &a, &b), std::cmp::Ordering::Greater);
+        assert_eq!(share_triple_cmp(0, true, &a, &b), std::cmp::Ordering::Less);
+        // Size: numeric.
+        assert_eq!(share_triple_cmp(1, false, &a, &b), std::cmp::Ordering::Less);
+        assert_eq!(share_triple_cmp(1, true, &a, &b), std::cmp::Ordering::Greater);
+        // Status: case-insensitive caption.
+        assert_eq!(
+            share_triple_cmp(2, false, &a, &b),
+            std::cmp::Ordering::Greater
+        );
+        // Equal keys keep a stable direction (no panic, no swap surprise).
+        let c = a.clone();
+        assert_eq!(share_triple_cmp(2, true, &a, &c), std::cmp::Ordering::Equal);
     }
 }

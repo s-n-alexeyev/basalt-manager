@@ -1218,7 +1218,10 @@ pub fn table(ui: &mut Ui, state: &mut TableState, cfg: TableConfig<'_>) -> Table
                     egui::Id::unique((cfg.id, "hdr_resize", col)),
                     Sense::click_and_drag(),
                 );
-                if resp.double_clicked() || resp.clicked() {
+                // Auto-size on DOUBLE click only (user request 23.12.2026:
+                // «авторазмер столбца по двойному клику на границе шапки»);
+                // a single click on the separator does nothing, drag resizes.
+                if resp.double_clicked() {
                     let nat = natural_col_width(ui, &cfg, col);
                     state.widths[col] = nat;
                     effective[col] = nat;

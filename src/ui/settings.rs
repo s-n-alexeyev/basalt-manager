@@ -91,6 +91,7 @@ impl SettingsApp {
         // shared measure context builds the font atlas once per process
         // (user request 22.12.2026: memory efficiency).
         let ctx = super::measure_context();
+        let _guard = super::measure_guard();
         let mut input = egui::RawInput::default();
         input.viewports = std::iter::once((
             egui::ViewportId::ROOT,
@@ -318,32 +319,73 @@ impl SettingsApp {
                             let stored = shared.with_config(|c| c.sudo_password_stored());
                             let entered = !shared.sudo.password().is_empty();
                             let row_h = ROW_HEIGHT;
-                            ui.with_layout(
-                                egui::Layout::right_to_left(egui::Align::Center),
-                                |ui| {
-                                    ui.spacing_mut().item_spacing.x = 4.0;
-                                    if ui
-                                        .add_enabled(
-                                            stored || entered,
-                                            egui::Button::new(i18n::tr("Forget"))
-                                                .min_size(egui::vec2(0.0, row_h)),
-                                        )
-                                        .clicked()
-                                    {
-                                        forget_sudo = true;
-                                    }
-                                    if ui
-                                        .add(
-                                            egui::Button::new(i18n::tr("Set…"))
-                                                .min_size(egui::vec2(0.0, row_h)),
-                                        )
-                                        .clicked()
-                                    {
-                                        set_sudo = true;
-                                    }
-                                    ui.add(egui::Label::new(sudo_status.as_str()).truncate());
-                                },
+                            // Original layout (`sudo_row` QHBoxLayout): the
+                            // status label stretches from the LEFT edge of the
+                            // field column (like every other field value),
+                            // Set…/Forget buttons at the right end (original
+                            // `addWidget(sudo_status_lbl, 1)` + buttons; user
+                            // request 23.12.2026).
+                            let set_text = i18n::tr("Set…");
+                            let forget_text = i18n::tr("Forget");
+                            ui.spacing_mut().item_spacing.x = 4.0;
+                            let label_w = sudo_row_label_width(ui, &set_text, &forget_text);
+                            // Painted galley (not `Label` in `add_sized`): the
+                            // label widget centres its galley inside the
+                            // allocated rect; the status must start at the
+                            // field column's left edge like every other value
+                            // (user screenshot 23.12.2026).
+                            let (rect, _) = ui.allocate_exact_size(
+                                egui::vec2(label_w, row_h),
+                                egui::Sense::hover(),
                             );
+                            let galley = ui.ctx().fonts_mut(|f| {
+                                let mut job = egui::text::LayoutJob::default();
+                                job.text = sudo_status.clone();
+                                job.wrap = egui::text::TextWrapping {
+                                    max_width: label_w,
+                                    max_rows: 1, // truncate with ellipsis
+                                    ..Default::default()
+                                };
+                                job.sections.push(egui::text::LayoutSection {
+                                    leading_space: 0.0,
+                                    wrap_indent: 0.0,
+                                    byte_range: egui::text::ByteIndex::from(0)
+                                        ..egui::text::ByteIndex::from(job.text.len()),
+                                    format: egui::TextFormat {
+                                        font_id: egui::TextStyle::Body.resolve(ui.style()),
+                                        color: ui.visuals().text_color(),
+                                        ..Default::default()
+                                    },
+                                });
+                                f.layout_job(job)
+                            });
+                            ui.painter().galley(
+                                egui::pos2(
+                                    rect.left(),
+                                    rect.center().y - galley.size().y * 0.5,
+                                ),
+                                galley,
+                                ui.visuals().text_color(),
+                            );
+                            if ui
+                                .add(
+                                    egui::Button::new(set_text)
+                                        .min_size(egui::vec2(0.0, row_h)),
+                                )
+                                .clicked()
+                            {
+                                set_sudo = true;
+                            }
+                            if ui
+                                .add_enabled(
+                                    stored || entered,
+                                    egui::Button::new(forget_text)
+                                        .min_size(egui::vec2(0.0, row_h)),
+                                )
+                                .clicked()
+                            {
+                                forget_sudo = true;
+                            }
                         },
                     );
 
@@ -1179,9 +1221,112 @@ fn daemon_label() -> &'static str {
         "systemd service"
     }
 }
+
+/// Width of the sudo-row status label: the remaining column width minus the
+/// measured Set…/Forget button widths and the two inter-widget spacings,
+/// clamped to zero (the label truncates; buttons always keep their width).
+/// Mirrors the original `sudo_row` QHBoxLayout: label with stretch = 1 from
+/// the left edge, buttons at the right end.
+fn sudo_row_label_width(ui: &egui::Ui, set_text: &str, forget_text: &str) -> f32 {
+    let pad = ui.spacing().button_padding.x * 2.0 + 2.0; // frame stroke
+    let galley_w = |s: &str| {
+        ui.fonts_mut(|f| {
+            f.layout_no_wrap(
+                s.to_owned(),
+                egui::TextStyle::Body.resolve(ui.style()),
+                egui::Color32::WHITE,
+            )
+            .size()
+            .x
+        })
+    };
+    // The 8 px of inter-widget spacing is subtracted inside sudo_label_width.
+    sudo_label_width(
+        ui.available_width(),
+        galley_w(set_text) + pad,
+        galley_w(forget_text) + pad,
+    )
+}
+
+/// Pure half of [`sudo_row_label_width`]: remaining width minus both buttons
+/// and the gaps, clamped to zero (testable without a UI).
+fn sudo_label_width(avail: f32, set_w: f32, forget_w: f32) -> f32 {
+    (avail - set_w - forget_w - 8.0).max(0.0)
+}
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sudo_row_label_width_reserves_buttons_and_clamps() {
+        // Buttons keep their measured widths; the label takes the rest from
+        // the left edge (original QHBoxLayout stretch), clamped at zero.
+        assert!((sudo_label_width(400.0, 60.0, 70.0) - 262.0).abs() < 1e-6);
+        assert_eq!(sudo_label_width(50.0, 60.0, 70.0), 0.0);
+        assert_eq!(sudo_label_width(100.0, 0.0, 0.0), 92.0);
+    }
+
+    /// The sudo status text must start at the field column's LEFT edge like
+    /// every other field value (original `sudo_row` QHBoxLayout with the
+    /// status label stretched), not hug the buttons at the right (user
+    /// screenshot 23.12.2026).
+    #[test]
+    fn sudo_row_status_aligns_with_other_field_values() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let shared = crate::ui::new_context(
+            Config::default(),
+            crate::sudo::Sudo::new(""),
+            rt.handle().clone(),
+        );
+        let mut app = SettingsApp::new(shared);
+        let ctx = egui::Context::default();
+        let mut input = egui::RawInput::default();
+        let size = egui::vec2(SETTINGS_WIDTH, 1200.0);
+        input.screen_rect = Some(egui::Rect::from_min_size(egui::pos2(0.0, 0.0), size));
+        input.viewports = std::iter::once((
+            egui::ViewportId::ROOT,
+            egui::ViewportInfo {
+                inner_rect: Some(egui::Rect::from_min_size(egui::pos2(0.0, 0.0), size)),
+                ..Default::default()
+            },
+        ))
+        .collect();
+        let mut out = ctx.run_ui(input, |ui| app.render(ui));
+        out.textures_delta.clear();
+        let not_saved = i18n::tr("Not saved");
+        let set_text = i18n::tr("Set…");
+        // Anchor for the field column's left edge: the service field's text
+        // (TextEdit left margin is 8 px).
+        let svc = app.shared.with_config(|c| c.service.trim().to_string());
+        let mut status_x: Option<f32> = None;
+        let mut set_x: Option<f32> = None;
+        let mut svc_x: Option<f32> = None;
+        for sh in out.shapes.iter() {
+            if let egui::Shape::Text(t) = &sh.shape {
+                let text = t.galley.text();
+                if status_x.is_none() && text.contains(&not_saved) {
+                    status_x = Some(t.pos.x);
+                }
+                if set_x.is_none() && text.contains(&set_text) {
+                    set_x = Some(t.pos.x);
+                }
+                if svc_x.is_none() && !svc.is_empty() && text == svc {
+                    svc_x = Some(t.pos.x);
+                }
+            }
+        }
+        let status_x = status_x.expect("sudo status text painted");
+        let set_x = set_x.expect("Set… button painted");
+        let svc_x = svc_x.expect("service field text painted");
+        // Status starts at the field column's left edge (service text sits
+        // 8 px inside its TextEdit margin), buttons to its right.
+        assert!(
+            (status_x - (svc_x - 8.0)).abs() < 2.0,
+            "status x {status_x} vs field column left ~{}",
+            svc_x - 8.0
+        );
+        assert!(set_x > status_x + 50.0, "buttons must sit right of status");
+    }
 
     /// QGridLayout parity: label column + gap + field column always equals
     /// the CentralPanel's inner width (520 - 2*margin), so fields are one

@@ -805,6 +805,7 @@ impl SetupWizardApp {
         // reliable on Wayland) and `render` refits dynamically elsewhere.
         // The shared measure context builds the font atlas once per process.
         let ctx = super::measure_context();
+        let _guard = super::measure_guard();
         let mut input = egui::RawInput::default();
         input.viewports = std::iter::once((
             egui::ViewportId::ROOT,

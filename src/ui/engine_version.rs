@@ -415,16 +415,17 @@ impl EngineVersionApp {
                 paint_header(ui, 1, col1, &hdr_date);
             });
 
-            // Column separator between Version and Date: a click snaps the
-            // column back to its content width, a drag resizes it (Qt
-            // `HeaderAutosize` parity — auto-size works like sorting).
+            // Column separator between Version and Date: a DOUBLE click snaps
+            // the column back to its content width (Qt `HeaderAutosize`), a
+            // drag resizes it; a single click does nothing (user request
+            // 23.12.2026).
             let sep = egui::Rect::from_center_size(
                 egui::pos2(hdr0_rect.right(), hdr0_rect.center().y),
                 egui::vec2(7.0, row_h + 2.0),
             );
             let sep_resp =
                 ui.interact(sep, egui::Id::unique("ev_hdr_sep"), Sense::click_and_drag());
-            if sep_resp.clicked() {
+            if sep_resp.double_clicked() {
                 self.col0_override = None;
             } else if sep_resp.dragged() {
                 if let Some(p) = ui.ctx().input(|i| i.pointer.interact_pos()) {

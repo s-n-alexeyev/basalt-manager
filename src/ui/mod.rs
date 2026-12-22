@@ -1429,6 +1429,16 @@ pub fn measure_context() -> &'static egui::Context {
     })
 }
 
+/// Serialises headless measurement passes: the shared [`measure_context`]
+/// egui `Context` is not safe for concurrent `run_ui` borrows (parallel
+/// threads measuring two dialogs at once panicked with "root Ui already
+/// borrowed"). The real app measures on the UI thread only; this guard keeps
+/// the test suite and any future multi-threaded caller correct.
+pub fn measure_guard() -> std::sync::MutexGuard<'static, ()> {
+    static MEASURE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    MEASURE_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
 /// Button with a rasterised monochrome glyph before the text (the original's
 /// buttons carry icons). `text` may be empty for an icon-only button.
 pub fn glyph_button(
