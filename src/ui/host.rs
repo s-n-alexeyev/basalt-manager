@@ -23,6 +23,7 @@
 //!    window X (`ViewportInfo::close_requested`) — the host drops the entry,
 //!    stops registering it (the window goes away) and persists the geometry.
 
+use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, channel};
 use std::sync::{Arc, Mutex};
@@ -687,6 +688,10 @@ pub struct HostApp {
     /// root updates when the engine starts/stops).
     #[cfg(target_os = "linux")]
     icon_applied_active: Option<bool>,
+    /// KWin keep-above for modal dialogs (`org_kde_plasma_window_management`);
+    /// attached on the first tick with a window, no-op off KWin.
+    #[cfg(target_os = "linux")]
+    plasma_keep: Option<crate::plasma_keep_above::PlasmaKeepAbove>,
     /// Launch-mode mismatch offer (settings=command, service active): prompt
     /// in-flight guard and the last offered service (see `maybe_offer_service_switch`).
     mismatch_busy: Arc<AtomicBool>,
@@ -746,6 +751,8 @@ impl HostApp {
             icon_attach_attempted: false,
             #[cfg(target_os = "linux")]
             icon_applied_active: None,
+            #[cfg(target_os = "linux")]
+            plasma_keep: None,
             mismatch_busy: Arc::new(AtomicBool::new(false)),
             mismatch_offered: None,
             root_prompt_raise: None,
@@ -828,6 +835,8 @@ impl HostApp {
             icon_attach_attempted: false,
             #[cfg(target_os = "linux")]
             icon_applied_active: None,
+            #[cfg(target_os = "linux")]
+            plasma_keep: None,
             mismatch_busy: Arc::new(AtomicBool::new(false)),
             mismatch_offered: None,
             root_prompt_raise: None,
@@ -851,6 +860,49 @@ impl HostApp {
         let kind = crate::wayland_icon::IconKind::Logo { active, theme };
         self.icon_applied_active = Some(active);
         self.window_icon = crate::wayland_icon::WindowIcon::attach(frame, &kind);
+    }
+
+    /// KWin keep-above for modal dialogs (user request 22.12.2026: modal
+    /// windows must not be covered by other windows). Attaches the Plasma
+    /// window management guest connection on the first tick with a window
+    /// and drains its events every tick, holding `keep_above` on every open
+    /// modal window (matched by title). Silent no-op off KWin.
+    #[cfg(target_os = "linux")]
+    fn plasma_keep_tick(&mut self, frame: &eframe::Frame) {
+        if self.plasma_keep.is_none() {
+            self.plasma_keep = crate::plasma_keep_above::PlasmaKeepAbove::attach(frame);
+        }
+        let titles = self.modal_titles();
+        if let Some(keep) = self.plasma_keep.as_mut() {
+            keep.tick(&titles);
+        }
+    }
+
+    /// Titles of the currently open modal dialogs — the matching key for
+    /// keep-above (KWin reports window titles through the protocol).
+    #[cfg(target_os = "linux")]
+    fn modal_titles(&self) -> HashSet<String> {
+        let cfg = self.shared.config();
+        let mut titles = HashSet::new();
+        let reg = self.registry.lock().unwrap();
+        for e in reg.iter() {
+            if e.kind.is_modal_dialog() {
+                titles.insert(e.kind.title(&cfg));
+            }
+        }
+        drop(reg);
+        if self.mode == HostMode::Dialog {
+            match &self.dialog_main {
+                Some(DialogState::Prompt(a)) => {
+                    titles.insert(a.title().to_string());
+                }
+                Some(DialogState::Password(_)) => {
+                    titles.insert(i18n::tr("Authentication"));
+                }
+                _ => {}
+            }
+        }
+        titles
     }
 
     /// Update the window-mode root icon when the engine starts/stops (the
@@ -1285,6 +1337,8 @@ impl eframe::App for HostApp {
     fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         #[cfg(target_os = "linux")]
         self.attach_root_icon(frame);
+        #[cfg(target_os = "linux")]
+        self.plasma_keep_tick(frame);
         #[cfg(not(target_os = "linux"))]
         let _ = frame;
         // Config file changed in another process (a dialog child or the

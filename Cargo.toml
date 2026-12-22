@@ -112,6 +112,11 @@ winit = { version = "0.30.13", default-features = false, features = [
 # winit's existing xdg_toplevel object without owning it.
 wayland-client = { version = "0.31", features = ["system"] }
 wayland-protocols = { version = "0.32", features = ["client", "staging"] }
+# KDE Plasma window management (`org_kde_plasma_window_management`): the
+# `keep_above` window state for modal dialogs on KWin (user request
+# 22.12.2026: modal windows must not be covered). DE-implementation-detail
+# protocol; bound only when the global is announced, graceful no-op elsewhere.
+wayland-protocols-plasma = { version = "0.3", features = ["client"] }
 
 [profile.release]
 opt-level = 2

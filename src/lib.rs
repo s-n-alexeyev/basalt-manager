@@ -28,6 +28,8 @@ pub mod transfer;
 pub mod ui;
 pub mod util;
 #[cfg(target_os = "linux")]
+pub mod plasma_keep_above;
+#[cfg(target_os = "linux")]
 pub mod wayland_icon;
 
 // Windows-only helpers (UAC elevation + Service Control Manager control).

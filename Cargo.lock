@@ -488,6 +488,7 @@ dependencies = [
  "tray-icon",
  "wayland-client",
  "wayland-protocols",
+ "wayland-protocols-plasma",
  "webkit2gtk",
  "windows 0.58.0",
  "winit",
