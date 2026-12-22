@@ -273,6 +273,115 @@ fn detect_system_icon_theme() -> String {
     "dark".to_string()
 }
 
+/// System accent color (RGB) as the Qt original sees it through its palette:
+/// `QPalette.Highlight`/`Accent`. On KDE `[Colors:Selection]/BackgroundNormal`
+/// in `~/.config/kdeglobals` is exactly that value (verified live against the
+/// PyQt6 original); `[General]/AccentColor` is the fallback.
+pub fn parse_accent_kdeglobals(text: &str) -> Option<[u8; 3]> {
+    let parse_rgb = |v: &str| -> Option<[u8; 3]> {
+        let mut it = v.split(',').map(|p| p.trim().parse::<u16>().ok());
+        let r = it.next()??;
+        let g = it.next()??;
+        let b = it.next()??;
+        if r > 255 || g > 255 || b > 255 {
+            return None;
+        }
+        Some([r as u8, g as u8, b as u8])
+    };
+    let mut section = String::new();
+    let mut selection: Option<[u8; 3]> = None;
+    let mut accent: Option<[u8; 3]> = None;
+    for raw in text.lines() {
+        let line = raw.trim();
+        if line.is_empty() || line.starts_with('#') || line.starts_with(';') {
+            continue;
+        }
+        if let Some(sec) = line.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+            section = sec.to_lowercase();
+            continue;
+        }
+        let Some((k, v)) = line.split_once('=') else {
+            continue;
+        };
+        let key = k.trim().to_lowercase();
+        if section == "colors:selection" && key == "backgroundnormal" {
+            selection = parse_rgb(v);
+        } else if section == "general" && key == "accentcolor" {
+            accent = parse_rgb(v);
+        }
+    }
+    selection.or(accent)
+}
+
+/// Read the system accent color from `~/.config/kdeglobals` (KDE) or the
+/// Windows colorization registry value. `None` when nothing readable is found
+/// (the UI keeps a fallback color in that case).
+pub fn detect_accent_color() -> Option<[u8; 3]> {
+    let kdeglobals = paths::home_dir().join(".config").join("kdeglobals");
+    if let Ok(text) = std::fs::read_to_string(&kdeglobals) {
+        if let Some(rgb) = parse_accent_kdeglobals(&text) {
+            return Some(rgb);
+        }
+    }
+    #[cfg(windows)]
+    {
+        if let Some(rgb) = detect_accent_windows() {
+            return Some(rgb);
+        }
+    }
+    None
+}
+
+/// Windows: `ColorizationColor` (DWORD `0xAARRGGBB`) from the DWM registry key.
+#[cfg(windows)]
+fn detect_accent_windows() -> Option<[u8; 3]> {
+    for key in [
+        r"HKCU\Software\Microsoft\Windows\DWM",
+        r"HKCU\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize",
+    ] {
+        let Ok(out) = std::process::Command::new("reg")
+            .args(["query", key, "/v", "ColorizationColor"])
+            .output()
+        else {
+            continue;
+        };
+        let text = String::from_utf8_lossy(&out.stdout);
+        let Some(value) = text.split_whitespace().find_map(|tok| {
+            tok.strip_prefix("0x")
+                .and_then(|h| u32::from_str_radix(h, 16).ok())
+        }) else {
+            continue;
+        };
+        return Some([
+            ((value >> 16) & 0xFF) as u8,
+            ((value >> 8) & 0xFF) as u8,
+            (value & 0xFF) as u8,
+        ]);
+    }
+    None
+}
+
+/// Cached system accent color (25 s TTL — just under the 30 s host theme
+/// re-check so the re-check always sees a fresh value, without reading
+/// kdeglobals every frame).
+pub fn detect_accent_color_cached() -> Option<[u8; 3]> {
+    static CACHE: std::sync::Mutex<Option<(std::time::Instant, Option<[u8; 3]>)>> =
+        std::sync::Mutex::new(None);
+    let now = std::time::Instant::now();
+    if let Ok(g) = CACHE.lock() {
+        if let Some((at, v)) = &*g {
+            if now.duration_since(*at).as_secs() < 25 {
+                return *v;
+            }
+        }
+    }
+    let v = detect_accent_color();
+    if let Ok(mut g) = CACHE.lock() {
+        *g = Some((now, v));
+    }
+    v
+}
+
 /// Convenience: does the given path point inside the config dir? (unused helper
 /// kept for parity with Python geometry helpers.)
 #[allow(dead_code)]
@@ -413,6 +522,31 @@ mod tests {
         assert!(!cfg.launch_mode_is_daemon());
         cfg.launch_mode = LAUNCH_MODE_DAEMON.to_string();
         assert!(cfg.launch_mode_is_daemon());
+    }
+
+    #[test]
+    fn kdeglobals_accent_prefers_selection_background() {
+        let text = "[Colors:Selection]\nBackgroundNormal=76,80,137\nDecorationFocus=1,2,3\n\n[General]\nAccentColor=101,106,186\n";
+        assert_eq!(parse_accent_kdeglobals(text), Some([76, 80, 137]));
+    }
+
+    #[test]
+    fn kdeglobals_accent_falls_back_to_general_accent_color() {
+        let text = "[General]\nAccentColor=101,106,186\n[Colors:Window]\nBackgroundNormal=32,35,38\n";
+        assert_eq!(parse_accent_kdeglobals(text), Some([101, 106, 186]));
+    }
+
+    #[test]
+    fn kdeglobals_accent_missing_or_malformed_is_none() {
+        assert_eq!(parse_accent_kdeglobals(""), None);
+        assert_eq!(
+            parse_accent_kdeglobals("[Colors:Selection]\nBackgroundNormal=300,0,0\n"),
+            None
+        );
+        assert_eq!(
+            parse_accent_kdeglobals("[Colors:Selection]\nBackgroundNormal=nope\n"),
+            None
+        );
     }
 
     #[test]

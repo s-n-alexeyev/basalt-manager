@@ -610,6 +610,9 @@ pub struct HostApp {
     last_wizard_open: bool,
     /// Last applied system theme (window visuals follow the system).
     system_theme: String,
+    /// Last applied system accent color (re-read with the theme check so an
+    /// accent change in the system settings is picked up without a theme flip).
+    system_accent: Option<[u8; 3]>,
     last_theme_check: std::time::Instant,
     /// Global `/v1/models` poller (loading/unloading model spin + tooltip).
     model_rx: Option<Receiver<(bool, std::collections::HashMap<String, String>)>>,
@@ -674,6 +677,7 @@ impl HostApp {
             last_theme,
             last_wizard_open: false,
             system_theme: String::new(),
+            system_accent: None,
             // Apply the system theme on the very first tick.
             last_theme_check: std::time::Instant::now() - Duration::from_secs(31),
             model_rx,
@@ -757,6 +761,7 @@ impl HostApp {
             last_theme,
             last_wizard_open: false,
             system_theme: String::new(),
+            system_accent: None,
             last_theme_check: std::time::Instant::now() - Duration::from_secs(31),
             model_rx: None,
             last_tooltip: String::new(),
@@ -1182,9 +1187,16 @@ impl eframe::App for HostApp {
         if self.last_theme_check.elapsed() >= Duration::from_secs(30) {
             self.last_theme_check = std::time::Instant::now();
             let theme = crate::config::detect_system_theme();
-            if theme != self.system_theme {
+            // Accent color is read from the system every check (original Qt
+            // reads QPalette.Highlight live): a changed accent alone must
+            // rebuild the visuals too, not only a light/dark flip.
+            let accent = crate::config::detect_accent_color();
+            if theme != self.system_theme || accent != self.system_accent {
                 self.system_theme = theme.clone();
-                ctx.set_visuals(super::themed_visuals(theme == "light"));
+                self.system_accent = accent;
+                let light = theme == "light";
+                let accent = super::resolve_accent(accent, light);
+                ctx.set_visuals(super::themed_visuals_with_accent(light, accent));
             }
         }
         // Dialog child process: the root window is the dialog; only nested

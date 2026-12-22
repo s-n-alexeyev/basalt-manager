@@ -547,6 +547,13 @@ pub fn tray_tooltip(shared: &Shared, active: bool) -> String {
 /// tab labels and the HF markdown look washed out; the overrides match the
 /// QPalette `Text` role the PyQt original inherits from the system theme.
 pub fn themed_visuals(light: bool) -> egui::Visuals {
+    themed_visuals_with_accent(light, accent_color(light))
+}
+
+/// [`themed_visuals`] with an explicit accent (used by the host tick that
+/// already read the fresh system accent, so the selection fill and the tab
+/// underline never disagree through the cache).
+pub fn themed_visuals_with_accent(light: bool, accent: egui::Color32) -> egui::Visuals {
     let mut v = if light {
         egui::Visuals::light()
     } else {
@@ -570,19 +577,28 @@ pub fn themed_visuals(light: bool) -> egui::Visuals {
     v.widgets.inactive.fg_stroke.color = chrome;
     v.widgets.hovered.fg_stroke.color = chrome;
     v.widgets.active.fg_stroke.color = chrome;
-    // Selected rows / buttons use the APP accent (same violet as the selected
-    // tab underline), not egui/KDE sky blue (user report).
-    v.selection.bg_fill = accent_color(light);
+    // Selected rows / buttons use the system accent (original Qt
+    // QPalette.Highlight; fallback violet only when the system gives none),
+    // same color as the selected tab underline.
+    v.selection.bg_fill = accent;
     v
 }
 
-/// Accent color for the selected tab underline (reference screenshot).
-pub fn accent_color(light: bool) -> egui::Color32 {
-    if light {
-        egui::Color32::from_rgb(0x6D, 0x28, 0xD9)
-    } else {
-        egui::Color32::from_rgb(0x8B, 0x5C, 0xF6)
+/// System accent color (what the original Qt app sees as `QPalette.Highlight`;
+/// KDE `[Colors:Selection]/BackgroundNormal`), re-read on the same 30 s
+/// cadence as the theme. The old violet is only a fallback for systems that
+/// expose no accent color at all.
+pub fn resolve_accent(system: Option<[u8; 3]>, light: bool) -> egui::Color32 {
+    match system {
+        Some([r, g, b]) => egui::Color32::from_rgb(r, g, b),
+        None if light => egui::Color32::from_rgb(0x6D, 0x28, 0xD9),
+        None => egui::Color32::from_rgb(0x8B, 0x5C, 0xF6),
     }
+}
+
+/// Accent color for the selected tab underline and selection fills.
+pub fn accent_color(light: bool) -> egui::Color32 {
+    resolve_accent(crate::config::detect_accent_color_cached(), light)
 }
 
 /// RGBA app logo for native window icons. `egui::ViewportBuilder::with_icon`
@@ -1233,12 +1249,28 @@ mod tests {
     }
 
     #[test]
-    fn selection_highlight_uses_app_accent_not_sky_blue() {
-        // User report: selected rows/buttons must use the app accent (the
-        // violet tab underline), not the sky-blue KDE highlight.
+    fn accent_comes_from_system_palette_with_violet_fallback() {
+        // The accent is read from the system palette (Qt Highlight parity),
+        // not hardcoded; themed visuals must use it for the selection fill.
+        let sys = [0x4C, 0x50, 0x89];
+        assert_eq!(
+            resolve_accent(Some(sys), false),
+            egui::Color32::from_rgb(0x4C, 0x50, 0x89)
+        );
+        assert_eq!(
+            resolve_accent(Some(sys), true),
+            egui::Color32::from_rgb(0x4C, 0x50, 0x89)
+        );
+        assert_eq!(
+            resolve_accent(None, false),
+            egui::Color32::from_rgb(0x8B, 0x5C, 0xF6)
+        );
+        assert_eq!(
+            resolve_accent(None, true),
+            egui::Color32::from_rgb(0x6D, 0x28, 0xD9)
+        );
         assert_eq!(themed_visuals(false).selection.bg_fill, accent_color(false));
         assert_eq!(themed_visuals(true).selection.bg_fill, accent_color(true));
-        assert_ne!(accent_color(false), egui::Color32::from_rgb(0x3D, 0xAE, 0xE9));
     }
 
     #[test]
