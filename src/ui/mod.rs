@@ -1049,12 +1049,15 @@ impl DialogKind {
         }
     }
 
-    /// Whether the viewport may be resized (the original's Settings dialog is
-    /// fixed-size via `setFixedSize`).
+    /// Whether the viewport may be resized. Prompt dialogs stay resizable:
+    /// winit ignores `InnerSize` configure requests for fixed-size Wayland
+    /// windows, and the compositor resized them away from the content-fit
+    /// size right after mapping (observed 560x112 → 420x150); resizability
+    /// lets the refit guard keep the computed geometry.
     pub fn resizable(&self) -> bool {
         !matches!(
             self,
-            DialogKind::About | DialogKind::Settings | DialogKind::SetupWizard | DialogKind::Prompt { .. }
+            DialogKind::About | DialogKind::Settings | DialogKind::SetupWizard
         )
     }
 

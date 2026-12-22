@@ -121,27 +121,26 @@ impl PromptSpec {
     /// tokens); height fits the REAL content — icon/text row, buttons — with
     /// no dead strip under the buttons (user complaint 22.12.2026).
     pub fn desired_size(&self) -> [f32; 2] {
-        // ~54 characters fit the 416 px text column at the 14 px body font;
+        // ~64 characters fit the 496 px text column (window 560 minus margins,
+        // the 40 px icon and the item spacing) at the 14 px body font;
         // sentences are separate paragraphs (split_sentences).
-        let lines = estimate_lines(&split_sentences(self.body_text()), 54);
-        let text_h = (lines as f32 * 20.0).max(40.0);
-        // Mirrors the render: CentralPanel margin 8 top + 12 spacing + text
-        // row + 8 (or 6+24+6) before the buttons + buttons + 8 bottom margin
-        // + 12 extra bottom breathing room (user request 22.12.2026).
+        let lines = estimate_lines(&split_sentences(self.body_text()), 64);
+        // The icon and the body text share one horizontal row: its height is
+        // the max of the 40 px icon and the wrapped text.
+        let row = (lines as f32 * 20.0).max(40.0);
+        // Mirrors the render: CentralPanel margin 8+8, 12 top, the row, 8
+        // (or 6+24+6) before the buttons, buttons, plus 8 extra bottom air
+        // (user: «снизу всё же мало пространства, добавь чуть-чуть»).
         let h = match self {
-            PromptSpec::Question { .. } | PromptSpec::Message { .. } => {
-                8.0 + 12.0 + text_h + 8.0 + 28.0 + 8.0 + 12.0
-            }
+            PromptSpec::Question { .. } | PromptSpec::Message { .. } => row + 72.0,
             PromptSpec::Choice { options, cancel_label, .. } => {
                 let buttons = options.len() as f32 * 34.0
                     + if cancel_label.is_some() { 34.0 } else { 0.0 };
-                8.0 + 12.0 + text_h + 8.0 + buttons + 8.0 + 12.0
+                row + buttons + 44.0
             }
-            PromptSpec::InputInt { .. } | PromptSpec::Text { .. } => {
-                8.0 + 12.0 + text_h + 6.0 + 24.0 + 6.0 + 28.0 + 8.0 + 12.0
-            }
+            PromptSpec::InputInt { .. } | PromptSpec::Text { .. } => row + 100.0,
         };
-        [480.0, h]
+        [560.0, h]
     }
 }
 
@@ -211,9 +210,8 @@ pub fn next_prompt_id() -> u64 {
     NEXT.fetch_add(1, Ordering::SeqCst) ^ t.wrapping_add(pid)
 }
 
-/// Width of the body/choice/input column (window 480 minus margins, the
-/// 40 px icon and the item spacing) — the reference text column.
-const BODY_TEXT_WIDTH: f32 = 416.0;
+/// Width of the choice/input controls (window 560 minus the panel margins).
+const BODY_TEXT_WIDTH: f32 = 544.0;
 
 pub struct PromptApp {
     spec: PromptSpec,
@@ -285,6 +283,15 @@ impl PromptApp {
     }
 
     pub fn render(&mut self, ui: &mut Ui) {
+        // Refit guard: the compositor/winit may resize the window right after
+        // mapping (observed: 560x112 → 420x150); re-send the content-fit size
+        // until it matches (same trick as the Settings/Wizard guard).
+        let want = self.spec.desired_size();
+        let got = ui.max_rect().size();
+        if (got.x - want[0]).abs() > 1.0 || (got.y - want[1]).abs() > 1.0 {
+            ui.ctx()
+                .send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(want[0], want[1])));
+        }
         if super::esc_pressed(ui) {
             self.abort();
             return;
@@ -294,6 +301,9 @@ impl PromptApp {
         egui::CentralPanel::default().show(ui, |ui| {
             ui.add_space(12.0);
             let content = |ui: &mut Ui, show_icon: Option<MessageLevel>, question: bool, body: &str| {
+                // Icon left, body text right on the full remaining width
+                // (user request 22.12.2026: text spans the width, each new
+                // sentence on a new line; icon stays inline).
                 ui.horizontal_top(|ui| {
                     paint_dialog_icon(ui, show_icon, question);
                     paint_body_text(ui, body);
@@ -512,9 +522,9 @@ mod tests {
         assert_eq!(q.title(), "Update Engine");
         assert!(q.uses_question_icon());
         assert_eq!(q.cancel_answer(), PromptAnswer::Bool(false));
-        // Two sentence paragraphs (one line each at 54 chars): 8+12+40+8+28
-        // +8+12 = 116, width 480.
-        assert_eq!(q.desired_size(), [480.0, 116.0]);
+        // Two sentence paragraphs (one line each at 64 chars): row 40 + 72 =
+        // 112, width 560.
+        assert_eq!(q.desired_size(), [560.0, 112.0]);
 
         let msg = PromptSpec::Message {
             title: "Error".into(),
