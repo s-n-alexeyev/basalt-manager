@@ -341,14 +341,9 @@ fn build_menu(shared: &Shared, active: bool, show_icons: bool, _theme: &str, wiz
             .build()
     };
 
-    // Original status row: a colored dot (green active / gray inactive) and
-    // `Service status: active/inactive` text.
-    let status_ic = MenuIcon::from_rgba(
-        icon::make_dot_icon(24, if active { "#22C55E" } else { "#71717A" }),
-        24,
-        24,
-    )
-    .ok();
+    // Status row: toggle-switch icon (green/right when active, gray/left
+    // when inactive) and `Service status: active/inactive` text.
+    let status_ic = MenuIcon::from_rgba(icon::make_toggle_icon(24, active), 24, 24).ok();
     let status = IconMenuItemBuilder::new()
         .id(MenuId::new("status"))
         .text(if active {
@@ -552,6 +547,39 @@ fn tray_busy(shared: &Shared) -> bool {
         || shared.model_busy.lock().map(|b| !b.is_empty()).unwrap_or(false)
 }
 
+/// Offer to switch the launch mode when the settings say `command` but the
+/// service is really active (user request 22.12.2026). Non-blocking: the
+/// question runs on a background thread; `busy` prevents a second prompt,
+/// `offered` remembers the offered service so the offer is not repeated
+/// while the mismatch persists (reset when the mode/service state changes).
+fn maybe_offer_service_switch(
+    shared: &Shared,
+    busy: &Arc<AtomicBool>,
+    offered: &mut Option<String>,
+) {
+    let Some(svc) = super::launch_mode_service_mismatch(shared) else {
+        *offered = None;
+        return;
+    };
+    if busy.load(Ordering::SeqCst) || offered.as_deref() == Some(svc.as_str()) {
+        return;
+    }
+    *offered = Some(svc);
+    busy.store(true, Ordering::SeqCst);
+    let sh = shared.clone();
+    let busy = busy.clone();
+    std::thread::spawn(move || {
+        let text = i18n::tr(
+            "The engine is running as a service, but the settings use command-line launch. Switch to service launch mode?",
+        );
+        let yes = install::ask_question(&sh, &i18n::tr("Launch mode"), &text, true);
+        if yes {
+            super::apply_switch_to_service_mode(&sh);
+        }
+        busy.store(false, Ordering::SeqCst);
+    });
+}
+
 /// Toggle the live Logs dialog child for the tray middle-click action.
 #[cfg(unix)]
 fn daemon_toggle_logs(children: &mut Vec<DaemonChild>) {
@@ -639,6 +667,10 @@ pub struct HostApp {
     /// root updates when the engine starts/stops).
     #[cfg(target_os = "linux")]
     icon_applied_active: Option<bool>,
+    /// Launch-mode mismatch offer (settings=command, service active): prompt
+    /// in-flight guard and the last offered service (see `maybe_offer_service_switch`).
+    mismatch_busy: Arc<AtomicBool>,
+    mismatch_offered: Option<String>,
 }
 
 impl HostApp {
@@ -693,6 +725,8 @@ impl HostApp {
             icon_is_question: false,
             #[cfg(target_os = "linux")]
             icon_applied_active: None,
+            mismatch_busy: Arc::new(AtomicBool::new(false)),
+            mismatch_offered: None,
         }
     }
 
@@ -776,6 +810,8 @@ impl HostApp {
             icon_is_question: is_question_icon,
             #[cfg(target_os = "linux")]
             icon_applied_active: None,
+            mismatch_busy: Arc::new(AtomicBool::new(false)),
+            mismatch_offered: None,
         }
     }
 
@@ -1179,6 +1215,12 @@ impl eframe::App for HostApp {
         self.attach_root_icon(frame);
         #[cfg(not(target_os = "linux"))]
         let _ = frame;
+        // Config file changed in another process (a dialog child or the
+        // Python copy saved it): reload config + language and bump the
+        // generation — windows with cached config-derived state refresh on
+        // their next frame (user request 22.12.2026: saved settings take
+        // effect immediately in ALL open windows).
+        super::poll_config_change(&self.shared);
         // System theme follow-up FIRST: dialog children early-return below,
         // so the Breeze palette must be applied before that branch or every
         // tray dialog would keep egui's default (dim) visuals.
@@ -1332,6 +1374,13 @@ impl eframe::App for HostApp {
         if self.last_poll.elapsed() >= Duration::from_millis(poll_ms) {
             self.last_poll = Instant::now();
             self.refresh_tray();
+            // Launch-mode mismatch: settings=command but the service is
+            // active → offer to switch to service launch (non-blocking).
+            maybe_offer_service_switch(
+                &self.shared,
+                &self.mismatch_busy,
+                &mut self.mismatch_offered,
+            );
             // Rebuild menu/icon when the tray-appearance config changed.
             let (show_icons, theme) =
                 self.shared.with_config(|c| (c.show_menu_icons, c.icon_theme.clone()));
@@ -1387,7 +1436,11 @@ impl eframe::App for HostApp {
         //    timeout or active), model loading/unloading. Original timer:
         //    120 ms ticks, `(spin_step + 1) % 6`.
         let active_now = engine_is_active(&self.shared);
-        self.last_active = Some(active_now);
+        // Status change → rebuild tray icon/menu/tooltip (refresh_tray
+        // compares against `last_active` and early-returns when unchanged;
+        // assigning `last_active` here used to swallow the change before
+        // the poll tick saw it — the menu stayed stale).
+        self.refresh_tray();
         #[cfg(target_os = "linux")]
         if self.mode == HostMode::Window {
             self.sync_root_icon_active(active_now);
@@ -1694,6 +1747,9 @@ pub fn run_tray_daemon(shared: Shared, tray: TrayIcon, wizard_needed: bool) -> !
     let (mut last_show_icons, mut last_theme, mut last_lang) =
         shared.with_config(|c| (c.show_menu_icons, c.icon_theme.clone(), c.lang.clone()));
     let mut last_cfg_mtime = cfg_mtime();
+    // Launch-mode mismatch offer state (settings=command, service active).
+    let mismatch_busy = Arc::new(AtomicBool::new(false));
+    let mut mismatch_offered: Option<String> = None;
     let mut last_wizard_open = children.iter().any(|c| c.wizard);
     // Force an immediate first poll.
     let mut force_poll = false;
@@ -1966,6 +2022,9 @@ pub fn run_tray_daemon(shared: Shared, tray: TrayIcon, wizard_needed: bool) -> !
         if force_poll || last_poll.elapsed() >= Duration::from_millis(poll_ms) {
             force_poll = false;
             last_poll = Instant::now();
+            // Launch-mode mismatch: settings=command but the service is
+            // active → offer to switch to service launch (non-blocking).
+            maybe_offer_service_switch(&shared, &mismatch_busy, &mut mismatch_offered);
             // Config file changed on disk (a child saved it; also covers a
             // child that died before sending ConfigChanged).
             if let Some(m) = cfg_mtime() {
@@ -2070,7 +2129,13 @@ pub fn run_tray_daemon(shared: Shared, tray: TrayIcon, wizard_needed: bool) -> !
         //    timeout or active), model loading/unloading. Original timer:
         //    120 ms ticks, `(spin_step + 1) % 6`.
         let active_now = engine_is_active(&shared);
-        last_active = Some(active_now);
+        // Status change → let the next poll tick rebuild icon/menu/tooltip.
+        // (Assigning `last_active` here used to swallow the change before
+        // the poll block compared it: the menu stayed stale — observed
+        // live as "Статус сервиса: неактивен" while the engine was active.)
+        if Some(active_now) != last_active {
+            force_poll = true;
+        }
         if shared.engine_starting.load(Ordering::SeqCst) {
             if active_now {
                 shared.engine_starting.store(false, Ordering::SeqCst);

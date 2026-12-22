@@ -162,6 +162,10 @@ pub struct BenchApp {
 
     modal: Option<MessageModal>,
     export_modal: Option<ExportModal>,
+    /// Config generation this app last reacted to (bench tools/presets are
+    /// re-resolved from the new config when it changes — user request
+    /// 22.12.2026: saved settings take effect immediately).
+    cfg_gen: u64,
     pub should_close: bool,
 }
 
@@ -171,6 +175,7 @@ impl BenchApp {
         let tools = bench::resolve_bench_tools(&cfg, &shared.sudo);
         let presets = bench::bench_presets(&tools);
         let preset_lang = i18n::current_lang();
+        let cfg_gen = shared.cfg_generation.load(Ordering::SeqCst);
         let mut app = Self {
             shared,
             model_name,
@@ -196,6 +201,7 @@ impl BenchApp {
             selected_history_key: None,
             modal: None,
             export_modal: None,
+            cfg_gen,
             should_close: false,
         };
         if let Some(idx) = app.presets.iter().position(|p| p.available) {
@@ -227,6 +233,20 @@ impl BenchApp {
         let old_id = self.current_preset().map(|p| p.id.clone());
         self.presets = bench::bench_presets(&self.tools);
         self.preset_lang = lang;
+        if let Some(id) = old_id {
+            self.selected = self.presets.iter().position(|p| p.id == id);
+        }
+    }
+
+    /// React to a config change made elsewhere (user request 22.12.2026):
+    /// bench tools/presets depend on the engine config — re-resolve them,
+    /// keeping the selected preset by id.
+    fn on_config_changed(&mut self) {
+        let cfg = self.shared.config();
+        let tools = bench::resolve_bench_tools(&cfg, &self.shared.sudo);
+        let old_id = self.current_preset().map(|p| p.id.clone());
+        self.tools = tools;
+        self.presets = bench::bench_presets(&self.tools);
         if let Some(id) = old_id {
             self.selected = self.presets.iter().position(|p| p.id == id);
         }
@@ -771,6 +791,14 @@ impl BenchApp {
 
     /// Render the dialog into `ui` (host viewport or legacy window).
     pub fn render(&mut self, ui: &mut Ui) {
+        // Config generation hook (user request 22.12.2026): bench tools and
+        // presets depend on the engine config — re-resolve them when the
+        // config changed elsewhere.
+        let cfg_gen_now = self.shared.cfg_generation.load(Ordering::SeqCst);
+        if cfg_gen_now != self.cfg_gen {
+            self.cfg_gen = cfg_gen_now;
+            self.on_config_changed();
+        }
         self.refresh_presets_if_needed();
         self.poll();
         if self.running {
@@ -1565,6 +1593,7 @@ mod tests {
             selected_history_key: None,
             modal: None,
             export_modal: None,
+            cfg_gen: 0,
             should_close: false,
         };
         app.execute_run(false);

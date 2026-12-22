@@ -124,6 +124,23 @@ pub fn text_button(ui: &mut Ui, text: impl Into<RichText>, enabled: bool) -> Res
     )
 }
 
+/// Dimmed backdrop behind a modal message/confirm window (QMessageBox
+/// analog): click-blocking area over the whole dialog content.
+pub fn modal_backdrop(ui: &Ui) {
+    let screen = ui.ctx().content_rect();
+    egui::Area::new(egui::Id::unique("modal_backdrop"))
+        .order(egui::Order::Middle)
+        .fixed_pos(screen.min)
+        .show(ui.ctx(), |ui| {
+            let (rect, _) = ui.allocate_exact_size(screen.size(), egui::Sense::click());
+            ui.painter().rect_filled(
+                rect,
+                0.0,
+                Color32::from_black_alpha(70),
+            );
+        });
+}
+
 /// Single-line text field with the uniform bar height.
 pub fn text_field<'t>(text: &'t mut String) -> egui::TextEdit<'t> {
     egui::TextEdit::singleline(text).min_size(vec2(0.0, CTRL_H))

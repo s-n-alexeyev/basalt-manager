@@ -25,7 +25,7 @@ pub mod widgets;
 pub use prompt::{MessageLevel, PromptAnswer, PromptSpec};
 
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use std::collections::HashMap;
@@ -172,6 +172,15 @@ pub struct Context {
     /// Dialog opener installed by the UI host (single event loop); dialogs
     /// open siblings (models → engine config, …) via [`Context::open_dialog`].
     pub dialog_opener: Mutex<Option<DialogOpener>>,
+    /// Config-file mtime last seen by this process. Own writes update it in
+    /// [`Context::save_config`], so they never trigger a self-reload; the
+    /// dialog/child watcher ([`poll_config_change`]) compares against it.
+    pub cfg_mtime_seen: Mutex<Option<std::time::SystemTime>>,
+    /// Bumped on every config change this process observes (own save or an
+    /// external file change). Windows with cached config-derived state
+    /// (Models rescan, Logs follow source, Bench tools) refresh when it
+    /// changes; language and theme apply globally by themselves.
+    pub cfg_generation: Arc<AtomicU64>,
 }
 
 pub type Shared = Arc<Context>;
@@ -201,6 +210,12 @@ pub fn new_context(cfg: Config, sudo: Sudo, rt: Handle) -> Shared {
         pass_denied_until: Mutex::new(None),
         update: Mutex::new(crate::ui::update_check::UpdateScheduler::default()),
         dialog_opener: Mutex::new(None),
+        cfg_mtime_seen: Mutex::new(
+            std::fs::metadata(crate::paths::config_path())
+                .and_then(|m| m.modified())
+                .ok(),
+        ),
+        cfg_generation: Arc::new(AtomicU64::new(0)),
     })
 }
 
@@ -284,6 +299,36 @@ pub fn reload_config(shared: &Shared) {
     *shared.cfg.lock().unwrap() = new;
     let cfg = shared.config();
     crate::i18n::set_language(&lang, Some(&cfg));
+}
+
+/// Config-file watcher for processes other than the tray daemon (dialog
+/// children and the in-process host): when ANOTHER process changed the
+/// config file, reload config + language and bump the generation so windows
+/// with cached config-derived state refresh. Own writes update the mtime
+/// tracker inside [`Context::save_config`], so they never trigger this.
+/// Returns true when the config changed.
+pub fn poll_config_change(shared: &Shared) -> bool {
+    if !config_file_changed(shared) {
+        return false;
+    }
+    reload_config(shared);
+    shared.cfg_generation.fetch_add(1, Ordering::SeqCst);
+    true
+}
+
+/// True when the config file changed on disk since this process last saw it
+/// (the mtime tracker; own writes update it in [`Context::save_config`]).
+/// Pure comparison — the caller decides what to reload.
+pub fn config_file_changed(shared: &Shared) -> bool {
+    let Ok(m) = std::fs::metadata(crate::paths::config_path()).and_then(|m| m.modified()) else {
+        return false;
+    };
+    let mut seen = shared.cfg_mtime_seen.lock().unwrap();
+    if *seen == Some(m) {
+        return false;
+    }
+    *seen = Some(m);
+    true
 }
 
 /// Resume seeders that were active when the app last exited (registry
@@ -376,6 +421,19 @@ impl Context {
             &crate::config::read_config_value(),
         );
         let _ = crate::config::write_config_value(&merged);
+        // Own write: refresh the mtime tracker (the dialog watcher must not
+        // reload it as an external change), bump the generation so windows
+        // with cached config-derived state refresh, and notify the tray
+        // daemon immediately (dialog children save through IPC otherwise).
+        if let Ok(m) = std::fs::metadata(crate::paths::config_path()).and_then(|m| m.modified()) {
+            if let Ok(mut seen) = self.cfg_mtime_seen.lock() {
+                *seen = Some(m);
+            }
+        }
+        self.cfg_generation.fetch_add(1, Ordering::SeqCst);
+        if crate::ipc::is_child() {
+            crate::ipc::send(&crate::ipc::Msg::ConfigChanged);
+        }
     }
     pub fn with_config<R>(&self, f: impl FnOnce(&Config) -> R) -> R {
         let cfg = self.cfg.lock().unwrap();
@@ -679,12 +737,30 @@ pub fn spawn_global_model_poll(shared: Shared) -> std::sync::mpsc::Receiver<(boo
 pub fn engine_is_active(shared: &Shared) -> bool {
     let cfg = shared.config();
     if !cfg.launch_mode_is_daemon() {
-        let gid = *shared.cmd_group.lock().unwrap();
-        let gid = gid.or(*shared.engine_group.lock().unwrap());
-        return match gid {
-            Some(g) => crate::service::pid_alive(g),
-            None => false,
-        };
+        // Command mode (original `is_active`): the tracked process group
+        // first (cheap), then the /proc scan for the configured launch
+        // command (engine launched externally or surviving a manager
+        // restart; cached briefly — the loops poll engine state per frame).
+        let mut gid_guard = shared.cmd_group.lock().unwrap();
+        let gid = gid_guard.or(*shared.engine_group.lock().unwrap());
+        if let Some(g) = gid {
+            if !crate::service::process_group_pids(g).is_empty()
+                || (cfg!(windows) && crate::service::pid_alive(g))
+            {
+                return true;
+            }
+            if gid_guard.is_some() {
+                *gid_guard = None;
+            }
+        }
+        let cmd = cfg.launch_command.trim();
+        if !cmd.is_empty()
+            && !crate::service::command_process_pids_cached(cmd, std::time::Duration::from_secs(1))
+                .is_empty()
+        {
+            return true;
+        }
+        return false;
     }
     crate::service::service_is_active(&shared.sudo, &cfg.service)
 }
@@ -698,6 +774,38 @@ pub fn engine_is_active_current(shared: &Shared) -> bool {
         }
     }
     engine_is_active(shared)
+}
+
+/// Launch-mode mismatch (user request 22.12.2026): settings say the engine
+/// launches via command line, but the service is really active. Returns the
+/// service name while the mismatch holds (None when the mode is `daemon` or
+/// the service is inactive) — the caller offers to switch the launch mode.
+pub fn launch_mode_service_mismatch(shared: &Shared) -> Option<String> {
+    let cfg = shared.config();
+    if cfg.launch_mode_is_daemon() {
+        return None;
+    }
+    let svc = if cfg.service.trim().is_empty() {
+        crate::paths::DEFAULT_SERVICE.to_string()
+    } else {
+        cfg.service.trim().to_string()
+    };
+    if crate::service::service_is_active(&shared.sudo, &svc) {
+        Some(svc)
+    } else {
+        None
+    }
+}
+
+/// Persist the offered switch: `launch_mode=daemon` + save + reload in this
+/// process, so the status/menu update on the next poll tick.
+pub fn apply_switch_to_service_mode(shared: &Shared) {
+    {
+        let mut cfg = shared.cfg.lock().unwrap();
+        cfg.launch_mode = crate::config::LAUNCH_MODE_DAEMON.to_string();
+    }
+    shared.save_config();
+    reload_config(shared);
 }
 
 /// Stop the engine, delegating to the daemon when called from a dialog child
@@ -748,15 +856,13 @@ pub fn stop_backend_result(shared: &Shared) -> Result<(), String> {
         }
         res
     } else {
-        let gid = *shared.cmd_group.lock().unwrap();
-        let gid = gid.or(*shared.engine_group.lock().unwrap());
-        let res = match gid {
-            Some(g) => crate::service::stop_command_group(g),
-            None => Ok(()),
-        };
-        *shared.cmd_group.lock().unwrap() = None;
-        *shared.engine_group.lock().unwrap() = None;
-        res
+        let gid = shared
+            .cmd_group
+            .lock()
+            .unwrap()
+            .take()
+            .or(shared.engine_group.lock().unwrap().take());
+        crate::service::stop_command(&cfg, gid)
     }
 }
 
@@ -1313,5 +1419,53 @@ mod tests {
             bench_a.to_spawn_kind(),
             Some(SpawnKind::Bench(_, _))
         ));
+    }
+
+    #[test]
+    fn engine_is_active_command_mode_finds_external_process() {
+        // Command mode must detect an engine process started outside the
+        // manager (original `is_active` → `_command_process_pids`).
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let mut cfg = Config::default();
+        cfg.launch_mode = crate::config::LAUNCH_MODE_COMMAND.to_string();
+        cfg.launch_command = "sleep 31.83".to_string();
+        let shared = new_context(cfg, Sudo::new(""), rt.handle().clone());
+        let mut child = std::process::Command::new("sleep").arg("31.83").spawn().unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(150));
+        assert!(engine_is_active(&shared), "external launch not detected");
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+
+    #[test]
+    fn config_file_change_detection_tracks_mtime() {
+        // Pure mtime comparison (no reload side effects): unchanged file →
+        // false; rewound tracker (simulating another process's write) →
+        // true once, then stable again.
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let shared = new_context(Config::default(), Sudo::new(""), rt.handle().clone());
+        assert!(!config_file_changed(&shared), "fresh tracker must not fire");
+        *shared.cfg_mtime_seen.lock().unwrap() = None;
+        if crate::paths::config_path().is_file() {
+            assert!(config_file_changed(&shared), "changed file must fire");
+            assert!(!config_file_changed(&shared), "second check must be stable");
+        }
+    }
+
+    #[test]
+    fn launch_mode_mismatch_none_for_daemon_or_inactive_service() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        // Daemon mode never mismatches.
+        let mut cfg = Config::default();
+        cfg.launch_mode = crate::config::LAUNCH_MODE_DAEMON.to_string();
+        cfg.service = "basalt-manager-test-no-such-service".to_string();
+        let shared = new_context(cfg, Sudo::new(""), rt.handle().clone());
+        assert_eq!(launch_mode_service_mismatch(&shared), None);
+        // Command mode + inactive service: no offer.
+        let mut cfg2 = Config::default();
+        cfg2.launch_mode = crate::config::LAUNCH_MODE_COMMAND.to_string();
+        cfg2.service = "basalt-manager-test-no-such-service".to_string();
+        let shared2 = new_context(cfg2, Sudo::new(""), rt.handle().clone());
+        assert_eq!(launch_mode_service_mismatch(&shared2), None);
     }
 }

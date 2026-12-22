@@ -356,6 +356,64 @@ pub fn make_dot_icon(size: u32, color: &str) -> Vec<u8> {
     g.rgba
 }
 
+/// Tray-menu status toggle switch: rounded pill track (green `#22C55E` when
+/// active, gray `#71717A` when inactive) with a white knob on the right when
+/// active and on the left when inactive.
+pub fn make_toggle_icon(size: u32, active: bool) -> Vec<u8> {
+    let mut buf = vec![0u8; (size * size * 4) as usize];
+    let s = size as f64;
+    let (tr, tg, tb) = hex_to_f32(if active { "#22C55E" } else { "#71717A" });
+    let (wr, wg, wb) = hex_to_f32("#FFFFFF");
+    // Track: horizontally centered pill, 0.84×width, height 0.46×width.
+    let tw = s * 0.84;
+    let th = s * 0.46;
+    let tx = (s - tw) / 2.0;
+    let track_r = th / 2.0;
+    let tcx = s / 2.0;
+    let tcy = s / 2.0;
+    // Knob: 0.36×track height, centred vertically; right side when active.
+    let kr = th * 0.36;
+    let kcy = tcy;
+    let kcx = if active {
+        tx + tw - track_r
+    } else {
+        tx + track_r
+    };
+    for iy in 0..size {
+        for ix in 0..size {
+            let px = ix as f64;
+            let py = iy as f64;
+            // Track coverage (rounded-rect SDF, 3×3 subsamples).
+            let mut track_hit = 0u32;
+            let mut knob_hit = 0u32;
+            for sy in 0..3 {
+                for sx in 0..3 {
+                    let x = px + (sx as f64 + 0.5) / 3.0;
+                    let y = py + (sy as f64 + 0.5) / 3.0;
+                    let qx = (x - tcx).abs() - (tw / 2.0 - track_r);
+                    let qy = (y - tcy).abs() - (th / 2.0 - track_r);
+                    let d = qx.max(0.0).hypot(qy.max(0.0))
+                        + qx.min(0.0).max(qy.min(0.0))
+                        - track_r;
+                    if d <= 0.0 {
+                        track_hit += 1;
+                    }
+                    if (x - kcx).powi(2) + (y - kcy).powi(2) <= kr * kr {
+                        knob_hit += 1;
+                    }
+                }
+            }
+            if track_hit > 0 {
+                blend_over(&mut buf, size, ix, iy, (tr, tg, tb), track_hit as f32 / 9.0);
+            }
+            if knob_hit > 0 {
+                blend_over(&mut buf, size, ix, iy, (wr, wg, wb), knob_hit as f32 / 9.0);
+            }
+        }
+    }
+    buf
+}
+
 /// `make_question_icon`: blue rounded square (#3B82F6) with a bold white `?`.
 /// Used for question dialogs (update prompt) so Wayland never shows a default
 /// application icon.
@@ -863,6 +921,31 @@ pub fn make_mono_menu_icon_with_color(kind: &str, size: u32, color: (u8, u8, u8)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn toggle_icon_switch_colour_and_knob_side() {
+        let px = |rgba: &[u8], x: u32, y: u32| {
+            let i = ((y * 24 + x) * 4) as usize;
+            (rgba[i], rgba[i + 1], rgba[i + 2], rgba[i + 3])
+        };
+        let on = make_toggle_icon(24, true);
+        let off = make_toggle_icon(24, false);
+        // Active: green track exposed on the left, white knob on the right.
+        let l = px(&on, 5, 12);
+        assert!(l.1 > 150 && l.0 < 90, "active track should be green: {l:?}");
+        let r = px(&on, 18, 12);
+        assert!(r.0 > 240 && r.1 > 240 && r.2 > 240, "active knob right: {r:?}");
+        // Inactive: white knob on the left, gray track on the right.
+        let l = px(&off, 5, 12);
+        assert!(l.0 > 240 && l.1 > 240 && l.2 > 240, "inactive knob left: {l:?}");
+        let r = px(&off, 18, 12);
+        assert!(
+            (r.0 as i32 - 0x71).abs() <= 12 && (r.2 as i32 - 0x7A).abs() <= 12,
+            "inactive track gray: {r:?}"
+        );
+        // Corners stay transparent.
+        assert_eq!(px(&on, 0, 0).3, 0);
+    }
 
     #[test]
     fn mono_glyph_with_color_rasterizes_opaque_dark_pixels() {

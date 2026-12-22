@@ -291,7 +291,7 @@ pub fn config_value_facts(key: &str, facts: Option<&ValueFacts>) -> Vec<String> 
     let arch = facts.arch.as_str();
     if key == "max-context" && facts.context > 0 {
         out.push(crate::i18n::tr_f(
-            "Model context: {n} tokens",
+            "Model max context: {n} tokens",
             &[("n", &facts.context.to_string())],
         ));
     }
@@ -425,6 +425,43 @@ mod tests {
         assert_eq!(CONFIG_KEY_HELP_KEYS.len(), 17);
         for k in CONFIG_KEY_HELP_KEYS {
             assert!(config_key_help(k).is_some(), "missing help for {k}");
+        }
+    }
+
+    #[test]
+    fn max_context_fact_uses_max_wording() {
+        // User request 22.12.2026: the value is the model's MAXIMUM context.
+        let facts = ValueFacts {
+            arch: "qwen".to_string(),
+            context: 8192,
+        };
+        let out = config_value_facts("max-context", Some(&facts));
+        assert_eq!(out.len(), 1);
+        assert!(out[0].contains("8192"));
+        // The embedded catalogs must carry the renamed key and no longer the
+        // old one (language-independent check on the raw JSON).
+        for lang in ["Russian", "Ukrainian", "Belarusian", "Kazakh", "Polish", "German", "French", "Italian", "Spanish", "Portuguese", "Turkish", "Japanese", "Chinese", "Korean", "Arabic"] {
+            let raw = match lang {
+                "Russian" => include_str!("../locales/Russian.json"),
+                "Ukrainian" => include_str!("../locales/Ukrainian.json"),
+                "Belarusian" => include_str!("../locales/Belarusian.json"),
+                "Kazakh" => include_str!("../locales/Kazakh.json"),
+                "Polish" => include_str!("../locales/Polish.json"),
+                "German" => include_str!("../locales/German.json"),
+                "French" => include_str!("../locales/French.json"),
+                "Italian" => include_str!("../locales/Italian.json"),
+                "Spanish" => include_str!("../locales/Spanish.json"),
+                "Portuguese" => include_str!("../locales/Portuguese.json"),
+                "Turkish" => include_str!("../locales/Turkish.json"),
+                "Japanese" => include_str!("../locales/Japanese.json"),
+                "Chinese" => include_str!("../locales/Chinese.json"),
+                "Korean" => include_str!("../locales/Korean.json"),
+                _ => include_str!("../locales/Arabic.json"),
+            };
+            assert!(raw.contains("Model max context: {n} tokens"), "{lang} missing renamed key");
+            assert!(raw.contains("Model max context: {ctx} tokens"), "{lang} missing renamed ctx key");
+            assert!(!raw.contains("\"Model context: {n} tokens\""), "{lang} still has old key");
+            assert!(!raw.contains("\"Model context: {ctx} tokens\""), "{lang} still has old ctx key");
         }
     }
 

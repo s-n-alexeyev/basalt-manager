@@ -9,6 +9,7 @@
 use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::Ordering;
 use std::sync::mpsc::{channel, Receiver, TryRecvError};
 use std::time::{Duration, Instant};
 
@@ -43,6 +44,10 @@ pub struct LogsApp {
     /// Streaming `tail -F` fallback or `journalctl -f` child.
     follow_child: Option<Child>,
     follow_rx: Option<Receiver<String>>,
+    /// Config generation this app last reacted to (the follow source is
+    /// rebuilt from the new config when it changes — user request
+    /// 22.12.2026: saved settings take effect immediately).
+    cfg_gen: u64,
     /// Set by the Close button / Esc; the host closes the viewport.
     pub should_close: bool,
 }
@@ -70,6 +75,7 @@ impl LogsApp {
         let api_url = logs_api_url(&base);
         let service_name = cfg.service.clone();
         let lines = cfg.log_lines;
+        let cfg_gen = shared.cfg_generation.load(Ordering::SeqCst);
         let mut app = Self {
             shared,
             service: service_name,
@@ -89,6 +95,7 @@ impl LogsApp {
             log_path,
             follow_child: None,
             follow_rx: None,
+            cfg_gen,
             should_close: false,
         };
         if command_mode {
@@ -316,6 +323,61 @@ impl LogsApp {
         self.follow_rx = None;
     }
 
+    /// React to a config change made elsewhere (user request 22.12.2026):
+    /// service / log lines / launch mode / monitor URL may have changed —
+    /// tear the old follow source down and start from the new config.
+    fn on_config_changed(&mut self) {
+        let cfg = self.shared.config();
+        let command_mode =
+            !cfg.launch_mode_is_daemon() && !cfg.launch_command.trim().is_empty();
+        let log_path = if command_mode {
+            Some(service::command_log_path(&cfg))
+        } else {
+            None
+        };
+        let base = crate::engine::resolve_monitor_url(&cfg, &self.shared.sudo);
+        let api_key = crate::engine::resolve_api_key(&cfg, &self.shared.sudo);
+        let api_url = logs_api_url(&base);
+        let changed = self.command_mode != command_mode
+            || self.log_path != log_path
+            || self.api_url != api_url
+            || self.api_key != api_key
+            || self.service != cfg.service
+            || self.lines != cfg.log_lines;
+        if !changed {
+            return;
+        }
+        self.kill_follow();
+        self.fallback_started = false;
+        self.api_stopped = false;
+        self.api_failures = 0;
+        self.api_last_id = 0;
+        self.api_initial = true;
+        self.command_mode = command_mode;
+        self.log_path = log_path;
+        self.api_url = api_url;
+        self.api_key = api_key;
+        self.service = cfg.service.clone();
+        self.lines = cfg.log_lines;
+        self.text.clear();
+        self.placeholder = if command_mode {
+            i18n::tr_f(
+                "Waiting for Basalt logs at {url}…",
+                &[("url", &self.api_url)],
+            )
+        } else {
+            i18n::tr_f(
+                "{service} Service Log",
+                &[("service", &self.service)],
+            )
+        };
+        if command_mode {
+            self.poll_api();
+        } else {
+            self.start_journal_follow();
+        }
+    }
+
     /// Drain API replies and streaming process output.
     fn drain_async(&mut self) {
         if let Some(rx) = self.api_rx.take() {
@@ -360,6 +422,15 @@ impl LogsApp {
             self.cleanup();
             self.should_close = true;
             return;
+        }
+
+        // Config generation hook (user request 22.12.2026): rebuild the
+        // follow source when the service/log lines/launch mode/monitor URL
+        // changed in another window or process.
+        let cfg_gen_now = self.shared.cfg_generation.load(Ordering::SeqCst);
+        if cfg_gen_now != self.cfg_gen {
+            self.cfg_gen = cfg_gen_now;
+            self.on_config_changed();
         }
 
         self.drain_async();

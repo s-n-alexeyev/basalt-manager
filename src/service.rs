@@ -432,16 +432,603 @@ fn windows_terminate_pid(pid: u32) -> Result<(), String> {
 
 /// Whether the command-mode engine process is still running. `pid` is the
 /// process-group id on Unix (the child is its own group leader) and the pid on
-/// Windows.
+/// Windows. A zombie process counts as dead (original `_pid_is_alive`).
 pub fn pid_alive(pid: i32) -> bool {
+    if pid <= 0 {
+        return false;
+    }
     #[cfg(unix)]
     {
+        if let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) {
+            if let Some((_, rest)) = stat.rsplit_once(") ") {
+                if rest.split_whitespace().next() == Some("Z") {
+                    return false;
+                }
+            }
+        }
         // kill(pid, 0) probes existence without signalling.
-        unsafe { libc::kill(pid as libc::pid_t, 0) == 0 }
+        let rc = unsafe { libc::kill(pid as libc::pid_t, 0) };
+        if rc == 0 {
+            true
+        } else {
+            std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+        }
     }
     #[cfg(windows)]
     {
-        pid > 0 && windows_process_alive(pid as u32)
+        windows_process_alive(pid as u32)
+    }
+}
+
+/// PIDs of all processes in process group `pgid` (Unix `/proc` scan, skipping
+/// self). Mirrors `_process_group_pids`; Windows has no process groups.
+#[cfg(unix)]
+pub fn process_group_pids(pgid: i32) -> Vec<i32> {
+    if pgid <= 0 {
+        return Vec::new();
+    }
+    let my_pid = std::process::id() as i32;
+    let mut pids: Vec<i32> = Vec::new();
+    let Ok(entries) = std::fs::read_dir("/proc") else {
+        return Vec::new();
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if !name.chars().all(|c| c.is_ascii_digit()) {
+            continue;
+        }
+        let Ok(pid) = name.parse::<i32>() else { continue };
+        if pid == my_pid {
+            continue;
+        }
+        let g = unsafe { libc::getpgid(pid as libc::pid_t) };
+        if g == pgid {
+            pids.push(pid);
+        }
+    }
+    pids.sort_unstable();
+    pids
+}
+
+#[cfg(not(unix))]
+pub fn process_group_pids(_pgid: i32) -> Vec<i32> {
+    Vec::new()
+}
+
+/// Descendant PIDs of `root_pids` (Unix `/proc/<pid>/stat` ppid scan).
+/// Mirrors `_process_tree_pids`.
+#[cfg(unix)]
+pub fn process_tree_pids(root_pids: &std::collections::HashSet<i32>) -> Vec<i32> {
+    if root_pids.is_empty() {
+        return Vec::new();
+    }
+    let my_pid = std::process::id() as i32;
+    let mut parents: std::collections::HashMap<i32, i32> = std::collections::HashMap::new();
+    if let Ok(entries) = std::fs::read_dir("/proc") {
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            if !name.chars().all(|c| c.is_ascii_digit()) {
+                continue;
+            }
+            let Ok(pid) = name.parse::<i32>() else { continue };
+            let Ok(stat) = std::fs::read_to_string(entry.path().join("stat")) else {
+                continue;
+            };
+            let Some((_, rest)) = stat.rsplit_once(") ") else {
+                continue;
+            };
+            let mut parts = rest.split_whitespace();
+            let _state = parts.next();
+            let Some(ppid) = parts.next().and_then(|s| s.parse::<i32>().ok()) else {
+                continue;
+            };
+            parents.insert(pid, ppid);
+        }
+    }
+    let mut result: std::collections::HashSet<i32> =
+        root_pids.iter().copied().filter(|p| *p != my_pid).collect();
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for (pid, ppid) in &parents {
+            if result.contains(ppid) && !result.contains(pid) && *pid != my_pid {
+                result.insert(*pid);
+                changed = true;
+            }
+        }
+    }
+    let mut out: Vec<i32> = result.into_iter().collect();
+    out.sort_unstable();
+    out
+}
+
+#[cfg(not(unix))]
+pub fn process_tree_pids(_root_pids: &std::collections::HashSet<i32>) -> Vec<i32> {
+    Vec::new()
+}
+
+/// Argument flags/values of a command (original `_command_argument_tokens`):
+/// flags are `--name` (also `--name=value` split into `--name`) and `-x`;
+/// values are basenames of non-flag tokens and of `--name=value` values.
+#[cfg(unix)]
+fn command_argument_tokens(argv: &[String]) -> (std::collections::HashSet<String>, std::collections::HashSet<String>) {
+    let mut flags = std::collections::HashSet::new();
+    let mut values = std::collections::HashSet::new();
+    for arg in argv.iter().skip(1) {
+        if arg.starts_with("--") {
+            if let Some((flag, value)) = arg.split_once('=') {
+                flags.insert(flag.to_string());
+                if !value.is_empty() {
+                    values.insert(path_basename(value.trim_end_matches('/')));
+                }
+                continue;
+            }
+        }
+        if arg.starts_with('-') && arg.len() > 1 {
+            flags.insert(arg.clone());
+        } else {
+            values.insert(path_basename(arg.trim_end_matches('/')));
+        }
+    }
+    (flags, values)
+}
+
+#[cfg(unix)]
+fn path_basename(value: &str) -> String {
+    Path::new(value)
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default()
+}
+
+#[cfg(unix)]
+fn command_args_compatible(target_argv: &[String], proc_argv: &[String]) -> bool {
+    if target_argv.len() <= 1 {
+        return true;
+    }
+    let (target_flags, target_values) = command_argument_tokens(target_argv);
+    let (proc_flags, proc_values) = command_argument_tokens(proc_argv);
+    target_flags.is_subset(&proc_flags) && target_values.is_subset(&proc_values)
+}
+
+#[cfg(unix)]
+const GENERIC_EXE_NAMES: &[&str] = &[
+    "bash", "dash", "env", "fish", "nohup", "pkexec", "python", "python3", "setsid", "sh",
+    "sudo", "zsh",
+];
+
+/// Path-like argument values of an argv (original `_command_path_values`):
+/// values containing `/` plus every `/<non-space-quote>` substring when
+/// `embedded` is set; URLs and flags are skipped.
+#[cfg(unix)]
+fn command_path_values(argv: &[String], embedded: bool) -> std::collections::HashSet<String> {
+    let mut values = std::collections::HashSet::new();
+    for arg in argv {
+        let raw: &str = if arg.starts_with('-') {
+            arg.split_once('=').map(|(_, v)| v).unwrap_or(arg.as_str())
+        } else {
+            arg.as_str()
+        };
+        if raw.is_empty() || raw.starts_with('-') {
+            continue;
+        }
+        if raw.contains("://") {
+            continue;
+        }
+        if raw.contains('/') {
+            values.insert(raw.to_string());
+        }
+        if embedded {
+            let bytes = raw.as_bytes();
+            let mut i = 0;
+            while i < bytes.len() {
+                if bytes[i] == b'/' {
+                    let start = i;
+                    i += 1;
+                    while i < bytes.len() {
+                        let b = bytes[i];
+                        if b.is_ascii_whitespace() || b == b'\'' || b == b'"' || b == b'`' {
+                            break;
+                        }
+                        i += 1;
+                    }
+                    let found = raw[start..i].trim_end_matches(|c| c == ',' || c == ';' || c == ':');
+                    if !found.is_empty() {
+                        values.insert(found.to_string());
+                    }
+                } else {
+                    i += 1;
+                }
+            }
+        }
+    }
+    values.retain(|v| !v.is_empty());
+    values
+}
+
+#[cfg(unix)]
+fn identity_path(value: &str, base: &str) -> String {
+    let value = value.trim().trim_end_matches(|c| c == ',' || c == ';' || c == ':');
+    if value.is_empty() {
+        return String::new();
+    }
+    let joined = if Path::new(value).is_absolute() {
+        PathBuf::from(value)
+    } else {
+        Path::new(base).join(value)
+    };
+    std::fs::canonicalize(&joined)
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_else(|_| {
+            std::path::absolute(&joined)
+                .map(|p| p.to_string_lossy().into_owned())
+                .unwrap_or_else(|_| joined.to_string_lossy().into_owned())
+        })
+}
+
+#[cfg(unix)]
+fn is_server_command(argv: &[String]) -> bool {
+    let joined = argv.join(" ").to_lowercase();
+    if joined.contains("serve.server") || joined.contains("--serve") {
+        return true;
+    }
+    if joined
+        .match_indices("serve")
+        .any(|(idx, _)| {
+            let before_ok = idx == 0
+                || joined[..idx]
+                    .chars()
+                    .next_back()
+                    .map(|c| c.is_whitespace() || c == '/')
+                    .unwrap_or(true);
+            let after = &joined[idx + "serve".len()..];
+            let after_ok = after.chars().next().map(|c| c.is_whitespace()).unwrap_or(true);
+            before_ok && after_ok
+        })
+    {
+        return true;
+    }
+    (joined.contains("--config") || joined.contains("--model")) && joined.contains("basalt")
+}
+
+#[cfg(unix)]
+fn find_in_path(exe: &str) -> Option<PathBuf> {
+    use std::os::unix::fs::PermissionsExt;
+    let path_var = std::env::var_os("PATH")?;
+    for dir in std::env::split_paths(&path_var) {
+        let cand = dir.join(exe);
+        if let Ok(meta) = std::fs::metadata(&cand) {
+            if meta.is_file() && meta.permissions().mode() & 0o111 != 0 {
+                return Some(cand);
+            }
+        }
+    }
+    None
+}
+
+/// Normalised identity of the configured launch command (original
+/// `_command_identity`): executable path, path arguments, relative names,
+/// install root and the server-like/allow-root flags for process matching.
+#[cfg(unix)]
+struct CommandIdentity {
+    command: String,
+    argv: Vec<String>,
+    exe_path: String,
+    base: String,
+    paths: std::collections::HashSet<String>,
+    relative_names: std::collections::HashSet<String>,
+    has_distinctive_paths: bool,
+    install_root: String,
+    server_like: bool,
+    allow_root: bool,
+}
+
+#[cfg(unix)]
+fn command_identity(command: &str) -> Option<CommandIdentity> {
+    let command = command.trim();
+    if command.is_empty() {
+        return None;
+    }
+    let target_argv = shlex_split(command);
+    if target_argv.is_empty() {
+        return None;
+    }
+    let cwd = std::env::current_dir()
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_else(|_| ".".to_string());
+    let exe = &target_argv[0];
+    let exe_path = if Path::new(exe).is_absolute() || exe.contains('/') {
+        identity_path(exe, &cwd)
+    } else {
+        find_in_path(exe)
+            .map(|p| identity_path(&p.to_string_lossy(), &cwd))
+            .unwrap_or_else(|| exe.clone())
+    };
+    let mut resolved_paths = std::collections::HashSet::new();
+    let mut relative_names = std::collections::HashSet::new();
+    for value in command_path_values(&target_argv, true) {
+        let resolved = identity_path(&value, &cwd);
+        if !resolved.is_empty() {
+            resolved_paths.insert(resolved);
+        }
+        if !value.is_empty() && !Path::new(&value).is_absolute() {
+            let name = path_basename(value.trim_end_matches('/'));
+            if !name.is_empty() && !GENERIC_EXE_NAMES.contains(&name.as_str()) {
+                relative_names.insert(name);
+            }
+        }
+    }
+    if !exe_path.is_empty() && Path::new(&exe_path).is_absolute() {
+        resolved_paths.insert(exe_path.clone());
+    }
+    let mut key_paths = resolved_paths.clone();
+    if key_paths.contains(&exe_path) && key_paths.len() > 1 {
+        key_paths.remove(&exe_path);
+    }
+    let has_distinctive_paths = if exe_path.is_empty() {
+        !resolved_paths.is_empty()
+    } else {
+        resolved_paths.iter().any(|p| p != &exe_path)
+    };
+    let mut install_root = String::new();
+    if !exe_path.is_empty() && Path::new(&exe_path).is_absolute() {
+        if let Some(bin_dir) = Path::new(&exe_path).parent() {
+            if bin_dir.file_name().map(|n| n == "bin").unwrap_or(false) {
+                if let Some(candidate) = bin_dir.parent() {
+                    if candidate.is_dir() {
+                        install_root = std::fs::canonicalize(candidate)
+                            .map(|p| p.to_string_lossy().into_owned())
+                            .unwrap_or_else(|_| candidate.to_string_lossy().into_owned());
+                    }
+                }
+            }
+        }
+    }
+    let base = path_basename(exe_path.trim_end_matches('/'));
+    let allow_root = target_argv
+        .iter()
+        .take(2)
+        .any(|tok| matches!(path_basename(tok).as_str(), "sudo" | "doas" | "pkexec"));
+    Some(CommandIdentity {
+        command: command.to_string(),
+        server_like: is_server_command(&target_argv),
+        argv: target_argv,
+        exe_path,
+        base,
+        paths: key_paths,
+        relative_names,
+        has_distinctive_paths,
+        install_root,
+        allow_root,
+    })
+}
+
+#[cfg(unix)]
+fn pid_uid(entry: &Path) -> Option<u32> {
+    let status = std::fs::read_to_string(entry.join("status")).ok()?;
+    for line in status.lines() {
+        if let Some(rest) = line.strip_prefix("Uid:") {
+            return rest.split_whitespace().next().and_then(|v| v.parse().ok());
+        }
+    }
+    None
+}
+
+#[cfg(unix)]
+fn process_paths(
+    entry: &Path,
+    argv: &[String],
+) -> (std::collections::HashSet<String>, String, String) {
+    let cwd = std::fs::read_link(entry.join("cwd"))
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let base = if cwd.is_empty() {
+        std::env::current_dir()
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_else(|_| ".".to_string())
+    } else {
+        cwd.clone()
+    };
+    let mut paths = std::collections::HashSet::new();
+    for value in command_path_values(argv, false) {
+        let resolved = identity_path(&value, &base);
+        if !resolved.is_empty() {
+            paths.insert(resolved);
+        }
+    }
+    let exe_path = std::fs::read_link(entry.join("exe"))
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    if !exe_path.is_empty() {
+        paths.insert(exe_path.clone());
+    }
+    (paths, exe_path, cwd)
+}
+
+/// PIDs whose process matches the configured launch command (original
+/// `_command_process_pids`): exact argv/command match, or server/executable
+/// path/name/install-root matching with the same skip rules. Unix `/proc`
+/// scan; Windows returns an empty list.
+#[cfg(unix)]
+pub fn command_process_pids(command: &str) -> Vec<i32> {
+    let Some(identity) = command_identity(command) else {
+        return Vec::new();
+    };
+    let my_pid = std::process::id() as i32;
+    let my_uid = unsafe { libc::geteuid() };
+    let mut pids = std::collections::HashSet::new();
+    let Ok(entries) = std::fs::read_dir("/proc") else {
+        return Vec::new();
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if !name.chars().all(|c| c.is_ascii_digit()) {
+            continue;
+        }
+        let Ok(pid) = name.parse::<i32>() else { continue };
+        if pid == my_pid {
+            continue;
+        }
+        let path = entry.path();
+        let uid = pid_uid(&path);
+        if my_uid != 0 && !identity.allow_root {
+            if let Some(uid) = uid {
+                if uid != my_uid {
+                    continue;
+                }
+            }
+        }
+        let Ok(raw_cmdline) = std::fs::read(path.join("cmdline")) else {
+            continue;
+        };
+        let argv: Vec<String> = raw_cmdline
+            .split(|b| *b == 0)
+            .filter(|chunk| !chunk.is_empty())
+            .map(|chunk| String::from_utf8_lossy(chunk).into_owned())
+            .collect();
+        if argv.is_empty() {
+            continue;
+        }
+        let proc_raw = argv.join(" ");
+        if argv == identity.argv || identity.command == proc_raw {
+            pids.insert(pid);
+            continue;
+        }
+        let proc_server = is_server_command(&argv);
+        let (proc_paths, exe_path, cwd) = process_paths(&path, &argv);
+        let proc_names: std::collections::HashSet<String> = proc_paths
+            .iter()
+            .map(|p| path_basename(p.trim_end_matches('/')))
+            .filter(|n| !n.is_empty() && !GENERIC_EXE_NAMES.contains(&n.as_str()))
+            .collect();
+        let path_match = identity.paths.intersection(&proc_paths).next().is_some();
+        let name_match = identity.relative_names.intersection(&proc_names).next().is_some();
+        let root_match = !identity.install_root.is_empty()
+            && !cwd.is_empty()
+            && std::fs::canonicalize(&cwd)
+                .map(|p| p.to_string_lossy().into_owned() == identity.install_root)
+                .unwrap_or(false);
+        if identity.server_like && proc_server {
+            if path_match || name_match {
+                pids.insert(pid);
+                continue;
+            }
+            if root_match && !identity.has_distinctive_paths {
+                pids.insert(pid);
+                continue;
+            }
+            if identity.paths.is_empty() && !identity.base.is_empty() {
+                let exe_base = path_basename(&exe_path);
+                if proc_names.contains(&identity.base) || identity.base == exe_base {
+                    pids.insert(pid);
+                    continue;
+                }
+            }
+        }
+        if !identity.exe_path.is_empty() && !exe_path.is_empty() && exe_path == identity.exe_path {
+            if identity.server_like {
+                if proc_server && (identity.paths.is_empty() || path_match) {
+                    pids.insert(pid);
+                    continue;
+                }
+            } else if command_args_compatible(&identity.argv, &argv) {
+                pids.insert(pid);
+                continue;
+            }
+        }
+    }
+    pids.remove(&my_pid);
+    let mut out: Vec<i32> = pids.into_iter().collect();
+    out.sort_unstable();
+    out
+}
+
+#[cfg(not(unix))]
+pub fn command_process_pids(_command: &str) -> Vec<i32> {
+    Vec::new()
+}
+
+#[cfg(not(unix))]
+pub fn command_process_pids_cached(_command: &str, _ttl: std::time::Duration) -> Vec<i32> {
+    Vec::new()
+}
+
+/// `command_process_pids` with a short-lived cache: the tray loops evaluate
+/// engine state dozens of times per second, while the full `/proc` scan costs
+/// a few milliseconds. Keyed by the command string; `ttl` bounds staleness
+/// (the status poll is ≥ 500 ms anyway).
+#[cfg(unix)]
+pub fn command_process_pids_cached(command: &str, ttl: std::time::Duration) -> Vec<i32> {
+    static CACHE: std::sync::Mutex<(Option<std::time::Instant>, String, Vec<i32>)> =
+        std::sync::Mutex::new((None, String::new(), Vec::new()));
+    let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    let now = std::time::Instant::now();
+    if cache.1 == command && cache.0.map(|t| now.duration_since(t) < ttl).unwrap_or(false) {
+        return cache.2.clone();
+    }
+    let pids = command_process_pids(command);
+    *cache = (Some(now), command.to_string(), pids.clone());
+    pids
+}
+
+/// Stop the command-mode engine: matching processes by launch command, the
+/// tracked process group and their process trees get SIGTERM, then SIGKILL
+/// after a bounded wait. Mirrors `_stop_command_backend`.
+pub fn stop_command(cfg: &Config, tracked_group: Option<i32>) -> Result<(), String> {
+    #[cfg(unix)]
+    {
+        let command = cfg.launch_command.trim();
+        let mut matching: std::collections::HashSet<i32> =
+            command_process_pids(command).into_iter().collect();
+        if let Some(gid) = tracked_group {
+            if gid > 0 {
+                matching.insert(gid);
+                matching.extend(process_group_pids(gid));
+            }
+        }
+        if !matching.is_empty() {
+            matching.extend(process_tree_pids(&matching));
+        }
+        if matching.is_empty() {
+            return Ok(());
+        }
+        let mut pids: Vec<i32> = matching.into_iter().collect();
+        pids.sort_unstable();
+        for pid in &pids {
+            if pid_alive(*pid) {
+                let _ = unsafe { libc::kill(*pid, libc::SIGTERM) };
+            }
+        }
+        for _ in 0..10 {
+            if pids.iter().all(|p| !pid_alive(*p)) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(200));
+        }
+        for pid in &pids {
+            if pid_alive(*pid) {
+                let _ = unsafe { libc::kill(*pid, libc::SIGKILL) };
+            }
+        }
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        let remaining: Vec<i32> = pids.iter().copied().filter(|p| pid_alive(*p)).collect();
+        if remaining.is_empty() {
+            Ok(())
+        } else {
+            let details: Vec<String> = remaining.iter().map(|p| format!("pid {p}")).collect();
+            Err(details.join(", "))
+        }
+    }
+    #[cfg(windows)]
+    {
+        let _ = cfg;
+        match tracked_group {
+            Some(g) => stop_command_group(g),
+            None => Ok(()),
+        }
     }
 }
 
@@ -573,5 +1160,133 @@ pub fn restart_daemon(sudo: &Sudo, service: &str) -> Result<(), String> {
         } else {
             Err(res.stderr.trim().to_string())
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn argv(parts: &[&str]) -> Vec<String> {
+        parts.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn command_argument_tokens_split_flags_and_values() {
+        let a = argv(&["basalt", "--config", "/opt/x/cfg.json", "--port=8080", "-v", "/opt/bin/basalt"]);
+        let (flags, values) = command_argument_tokens(&a);
+        assert!(flags.contains("--config"));
+        assert!(flags.contains("--port"));
+        assert!(flags.contains("-v"));
+        assert!(values.contains("cfg.json"));
+        assert!(values.contains("8080"));
+        assert!(values.contains("basalt"));
+    }
+
+    #[test]
+    fn command_args_compatible_requires_target_subset() {
+        let target = argv(&["basalt", "--config", "/x/cfg.json"]);
+        let proc_ok = argv(&["basalt", "--config", "/x/cfg.json", "--lazy"]);
+        let proc_bad = argv(&["basalt", "--port=1"]);
+        assert!(command_args_compatible(&target, &proc_ok));
+        assert!(!command_args_compatible(&target, &proc_bad));
+        // A command without arguments matches anything.
+        assert!(command_args_compatible(&argv(&["basalt"]), &proc_bad));
+    }
+
+    #[test]
+    fn is_server_command_detects_serve_variants() {
+        assert!(is_server_command(&argv(&["basalt", "serve", "--config", "/x"])));
+        assert!(is_server_command(&argv(&["serve.server"])));
+        assert!(is_server_command(&argv(&["basalt", "--model", "m"])));
+        assert!(!is_server_command(&argv(&["basalt", "--lazy"])));
+        assert!(!is_server_command(&argv(&["sleep", "30"])));
+    }
+
+    #[test]
+    fn command_identity_resolves_paths_and_flags() {
+        let id = command_identity("/bin/sleep 30 --config /etc/hostname").unwrap();
+        assert!(Path::new(&id.exe_path).is_absolute());
+        assert_eq!(id.base, "sleep");
+        assert!(id.paths.contains("/etc/hostname"));
+        assert!(!id.server_like);
+        assert!(!id.allow_root);
+        // A sudo wrapper allows root processes.
+        let id2 = command_identity("sudo /bin/sleep 30").unwrap();
+        assert!(id2.allow_root);
+    }
+
+    #[test]
+    fn command_process_pids_finds_spawned_command() {
+        let mut child = Command::new("sleep").arg("31.41").spawn().unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(150));
+        let pids = command_process_pids("sleep 31.41");
+        assert!(
+            pids.contains(&(child.id() as i32)),
+            "spawned process not found: {pids:?}"
+        );
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+
+    #[test]
+    fn process_tree_pids_includes_descendants() {
+        let mut sh = Command::new("sh")
+            .args(["-c", "sleep 31.53 & wait"])
+            .spawn()
+            .unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(250));
+        // Find the sleep child by its cmdline.
+        let mut sleep_pid = 0;
+        if let Ok(entries) = std::fs::read_dir("/proc") {
+            for entry in entries.flatten() {
+                let name = entry.file_name().to_string_lossy().into_owned();
+                if !name.chars().all(|c| c.is_ascii_digit()) {
+                    continue;
+                }
+                let Ok(cmdline) = std::fs::read(entry.path().join("cmdline")) else {
+                    continue;
+                };
+                let a: Vec<String> = cmdline
+                    .split(|b| *b == 0)
+                    .filter(|c| !c.is_empty())
+                    .map(|c| String::from_utf8_lossy(c).into_owned())
+                    .collect();
+                if a == argv(&["sleep", "31.53"]) {
+                    sleep_pid = name.parse().unwrap();
+                    break;
+                }
+            }
+        }
+        assert!(sleep_pid > 0, "sleep child not found");
+        let roots: std::collections::HashSet<i32> = [sh.id() as i32].into_iter().collect();
+        let tree = process_tree_pids(&roots);
+        assert!(tree.contains(&sleep_pid), "tree missing child: {tree:?}");
+        let _ = Command::new("kill").args(["-TERM", &sh.id().to_string()]).status();
+        let _ = Command::new("kill")
+            .args(["-TERM", &sleep_pid.to_string()])
+            .status();
+        let _ = sh.wait();
+    }
+
+    #[test]
+    fn stop_command_terminates_matching_processes() {
+        let mut child = Command::new("sleep").arg("31.61").spawn().unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(150));
+        let mut cfg = Config::default();
+        cfg.launch_command = "sleep 31.61".to_string();
+        let res = stop_command(&cfg, None);
+        assert!(res.is_ok(), "{res:?}");
+        assert!(!pid_alive(child.id() as i32));
+        let _ = child.wait();
+    }
+
+    #[test]
+    fn command_process_pids_cached_is_stable_within_ttl() {
+        let a = command_process_pids_cached("sleep 31.71", std::time::Duration::from_secs(60));
+        let b = command_process_pids_cached("sleep 31.71", std::time::Duration::from_secs(60));
+        assert_eq!(a, b);
+        let c = command_process_pids_cached("sleep 31.72", std::time::Duration::from_secs(60));
+        assert!(c.is_empty());
     }
 }

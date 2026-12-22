@@ -65,6 +65,11 @@ pub struct ModelsApp {
     /// Partial (`.part` / sha-bad) files on disk (original `_partials`,
     /// `_partials_bad`, `_partial_paths` via `_refresh_partials`).
     partials: Vec<crate::transfer::PartialInfo>,
+    /// Delete confirmation / error modal (original `delete_selected_model`).
+    delete_modal: Option<DeleteModal>,
+    /// Config generation this app last reacted to (cached config-derived
+    /// state refreshes when it changes — user request 22.12.2026).
+    cfg_gen: u64,
     cancel_flags: HashMap<String, Arc<AtomicBool>>,
     download_order: Vec<String>,
 
@@ -289,6 +294,45 @@ impl ViewRow {
     }
 }
 
+/// Delete-confirmation modal kinds (original `delete_selected_model` asks
+/// questions through QMessageBox; bench's modal is the same pattern).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DeleteModalKind {
+    Confirm,
+    Error,
+    Warn,
+}
+
+/// The file operations queued by a delete confirmation (executed on Yes).
+#[derive(Clone)]
+enum PendingDelete {
+    /// Not-installed row: unlink the `.part`/sha-bad file and drop its
+    /// registry entry.
+    Partial { part_path: PathBuf },
+    /// Installed row: model files + metadata sidecars + `.part` files +
+    /// hidden previous versions; optionally unregister from the engine
+    /// config afterwards.
+    Files {
+        file_paths: Vec<PathBuf>,
+        meta_paths: Vec<PathBuf>,
+        part_paths: Vec<PathBuf>,
+        prev_files: Vec<PathBuf>,
+        unregister: Option<PathBuf>,
+    },
+}
+
+/// Models-dialog message/confirm modal state.
+#[derive(Clone)]
+struct DeleteModal {
+    title: String,
+    body: String,
+    kind: DeleteModalKind,
+    /// Two-step confirm stage (0 = main question, 1 = previous versions).
+    stage: u8,
+    /// Queued deletion for the Confirm kind.
+    pending: Option<PendingDelete>,
+}
+
 /// Server model-state poll interval (the original controller refreshes its
 /// poll timer every 2 s while a window is open) and monitor-access cache TTL.
 const SERVER_POLL_INTERVAL: Duration = Duration::from_secs(2);
@@ -387,6 +431,7 @@ impl ModelsApp {
         };
         let model_ids = engine::basalt_config_model_ids(&cfg, &shared.sudo);
         let server_rx = spawn_server_state_poll(shared.clone());
+        let cfg_gen = shared.cfg_generation.load(Ordering::SeqCst);
         let mut app = Self {
             shared,
             models_dir,
@@ -402,6 +447,8 @@ impl ModelsApp {
             search_results: Vec::new(),
             downloads: HashMap::new(),
             partials: Vec::new(),
+            delete_modal: None,
+            cfg_gen,
             cancel_flags: HashMap::new(),
             download_order: Vec::new(),
             status: String::new(),
@@ -441,6 +488,92 @@ impl ModelsApp {
         };
         app.refresh_scan();
         app
+    }
+
+    /// Test-only constructor: a bare app for the delete-flow tests (no
+    /// scanning, no network, no server poll).
+    #[cfg(test)]
+    fn test_new(shared: Shared, models_dir: PathBuf) -> Self {
+        let cfg_gen = shared.cfg_generation.load(Ordering::SeqCst);
+        Self {
+            shared,
+            models_dir,
+            owner: "test".to_string(),
+            scanning: false,
+            scan_rx: None,
+            local: Vec::new(),
+            remote_only: Vec::new(),
+            hf_error: String::new(),
+            search_query: String::new(),
+            searching: false,
+            search_rx: None,
+            search_results: Vec::new(),
+            downloads: HashMap::new(),
+            partials: Vec::new(),
+            delete_modal: None,
+            cfg_gen,
+            cancel_flags: HashMap::new(),
+            download_order: Vec::new(),
+            status: String::new(),
+            selected: None,
+            view_search: false,
+            params_tab: PTab::Overview,
+            params_for: None,
+            params_cache: None,
+            sha_rx: None,
+            sha_prog_rx: None,
+            sha_cancel: None,
+            sha_pct: None,
+            sha_done_bytes: 0,
+            sha_total_bytes: 0,
+            sha_base: String::new(),
+            sha_busy: false,
+            load_rx: None,
+            hf_cache: HashMap::new(),
+            sort: None,
+            sha_done: None,
+            meta_filter: String::new(),
+            sections_sort: (1, true),
+            engine_reg: None,
+            hf_loading: None,
+            hf_rx: None,
+            split_frac: SPLIT_DEFAULT.0 / (SPLIT_DEFAULT.0 + SPLIT_DEFAULT.1),
+            split_dirty: false,
+            last_split_px: [0, 0],
+            main_table: TableState::default(),
+            sections_table: TableState::default(),
+            meta_expanded: HashSet::new(),
+            meta_filter_applied: String::new(),
+            model_ids: HashMap::new(),
+            server_model_states: HashMap::new(),
+            server_rx: None,
+            should_close: false,
+        }
+    }
+
+    /// React to a config change made elsewhere (Settings save, another
+    /// process): the models dir or HF owner may have moved — refresh the
+    /// cached paths and rescan when they did.
+    fn on_config_changed(&mut self) {
+        let cfg = self.shared.config();
+        let models_dir = {
+            let d = cfg.models_dir.trim();
+            if d.is_empty() {
+                crate::paths::default_models_dir()
+            } else {
+                crate::util::expanduser(d)
+            }
+        };
+        let owner = if cfg.hf_owner.trim().is_empty() {
+            crate::paths::DEFAULT_HF_OWNER.to_string()
+        } else {
+            cfg.hf_owner.trim().to_string()
+        };
+        if models_dir != self.models_dir || owner != self.owner {
+            self.models_dir = models_dir;
+            self.owner = owner;
+            self.refresh_scan();
+        }
     }
 
     fn refresh_scan(&mut self) {
@@ -516,20 +649,277 @@ impl ModelsApp {
         });
     }
 
-    fn delete_local(&mut self, name: &str) {
-        let path = self.models_dir.join(name);
-        if path.is_file() {
-            let _ = std::fs::remove_file(&path);
-            // Also remove the metadata sidecar.
-            let meta = self
-                .models_dir
-                .join(".cache")
-                .join("huggingface")
-                .join("download")
-                .join(format!("{name}.metadata"));
-            let _ = std::fs::remove_file(meta);
-            self.status = i18n::tr_f("Deleted {name}", &[("name", name)]);
+    /// `.part` file path of a download (original `.{name}.part` in models dir).
+    fn part_path_for(&self, name: &str) -> PathBuf {
+        self.models_dir.join(format!(".{name}.part"))
+    }
+
+    /// HF metadata sidecar of a model file (original
+    /// `.cache/huggingface/download/{name}.metadata`).
+    fn meta_path_for(&self, name: &str) -> PathBuf {
+        self.models_dir
+            .join(".cache")
+            .join("huggingface")
+            .join("download")
+            .join(format!("{name}.metadata"))
+    }
+
+    /// Partial/corrupt bytes on disk for a transfer name (original
+    /// `_partials.get(n) or _partials_bad.get(n)` — truthy when nonzero).
+    fn partial_bytes_for(&self, name: &str) -> u64 {
+        self.partials
+            .iter()
+            .filter(|p| p.name == name)
+            .map(|p| p.size)
+            .sum()
+    }
+
+    /// Delete button/menu enable condition (original
+    /// `(installed or partial_del or has_files) and not sel_downloading`):
+    /// a row with partial bytes and no active download is deletable even
+    /// when the model is not installed.
+    fn delete_enabled_for(&self, r: &ViewRow, sel_downloading: bool) -> bool {
+        let names: Vec<String> = if r.parts.is_empty() {
+            vec![r.name.clone()]
+        } else {
+            r.parts.iter().map(|p| p.name.clone()).collect()
+        };
+        let partial_del = names.iter().any(|n| self.partial_bytes_for(n) > 0);
+        (r.local || partial_del) && !sel_downloading
+    }
+
+    /// Queue the delete confirmation for a row (original
+    /// `delete_selected_model`): not-installed rows ask about the `.part`
+    /// file only; installed rows ask about the model, then (when hidden
+    /// previous versions exist) about those too.
+    fn request_delete(&mut self, r: &ViewRow) {
+        let title = i18n::tr("Delete Selected");
+        // Names the row's partials are keyed by (original `_row_transfer_names`).
+        let names: Vec<String> = if r.parts.is_empty() {
+            vec![r.name.clone()]
+        } else {
+            r.parts.iter().map(|p| p.name.clone()).collect()
+        };
+        if !r.local {
+            // Not installed: only a `.part`/sha-bad file with bytes can be
+            // deleted (original early return otherwise).
+            let name = r.name.clone();
+            let part_path = self.part_path_for(&name);
+            let bytes = self.partial_bytes_for(&name);
+            if bytes == 0 || !part_path.is_file() {
+                return;
+            }
+            let bad = self.partials.iter().any(|p| p.name == name && p.bad);
+            let size = i18n::format_bytes(Some(bytes as i64));
+            let body = if bad {
+                i18n::tr_f(
+                    "Delete the corrupt part \"{name}\" ({size})? The downloaded bytes will be lost.",
+                    &[("name", &name), ("size", &size)],
+                )
+            } else {
+                i18n::tr_f(
+                    "Delete the partial download file \"{name}\" ({size})? The download will have to start over.",
+                    &[("name", &name), ("size", &size)],
+                )
+            };
+            self.delete_modal = Some(DeleteModal {
+                title,
+                body,
+                kind: DeleteModalKind::Confirm,
+                stage: 0,
+                pending: Some(PendingDelete::Partial { part_path }),
+            });
+            return;
         }
+        // Installed row: every part file + its metadata sidecar + partials +
+        // hidden previous versions (original single-file and `_delete_pack_row`
+        // branches behave identically for the file operations).
+        let mut file_paths: Vec<PathBuf> = Vec::new();
+        let mut meta_paths: Vec<PathBuf> = Vec::new();
+        for p in &r.parts {
+            file_paths.push(self.models_dir.join(&p.name));
+            meta_paths.push(self.meta_path_for(&p.name));
+        }
+        let mut leftover: u64 = 0;
+        let mut part_paths: Vec<PathBuf> = Vec::new();
+        for n in &names {
+            leftover += self.partial_bytes_for(n);
+            let pp = self.part_path_for(n);
+            if pp.is_file() {
+                part_paths.push(pp);
+            }
+        }
+        // Hidden previous versions `.{name}.prev-*` (original glob).
+        let mut prev_files: Vec<PathBuf> = Vec::new();
+        for p in &file_paths {
+            let Some(stem) = p.file_name().map(|s| s.to_string_lossy().into_owned()) else {
+                continue;
+            };
+            let prefix = format!(".{stem}.prev-");
+            let Some(parent) = p.parent() else { continue };
+            if let Ok(rd) = std::fs::read_dir(parent) {
+                for e in rd.flatten() {
+                    let fname = e.file_name().to_string_lossy().into_owned();
+                    if fname.starts_with(&prefix) {
+                        prev_files.push(e.path());
+                    }
+                }
+            }
+        }
+        prev_files.sort();
+        let body = if r.parts.len() > 1 {
+            // Pack confirm (original `_delete_pack_row`).
+            let total: i64 = file_paths
+                .iter()
+                .filter_map(|p| std::fs::metadata(p).ok())
+                .map(|m| m.len() as i64)
+                .sum();
+            let size_note = if total > 0 {
+                format!(", {}", i18n::format_bytes(Some(total)))
+            } else {
+                String::new()
+            };
+            let count = r.parts.len();
+            let mut body = i18n::tr_n(
+                "Delete local model '{name}' ({count} parts{size_note})?",
+                count as i64,
+                &[("name", &r.base), ("size_note", &size_note)],
+            );
+            if leftover > 0 {
+                body.push_str("\n\n");
+                body.push_str(&i18n::tr_f(
+                    "The unfinished part ({size}) will be deleted together with the model.",
+                    &[("size", &i18n::format_bytes(Some(leftover as i64)))],
+                ));
+            }
+            body
+        } else {
+            let mut body = i18n::tr_f(
+                "Delete local model '{name}'?\n{path}",
+                &[
+                    ("name", &r.name),
+                    ("path", &r.path.to_string_lossy()),
+                ],
+            );
+            if leftover > 0 {
+                body.push_str("\n\n");
+                body.push_str(&i18n::tr_f(
+                    "The unfinished part ({size}) will be deleted together with the model.",
+                    &[("size", &i18n::format_bytes(Some(leftover as i64)))],
+                ));
+            }
+            body
+        };
+        let unregister = if r.parts.len() > 1 {
+            // Packs unregister under the part-1 name (original
+            // `{base}-01.basalt`).
+            Some(self.models_dir.join(format!("{}-01.basalt", r.base)))
+        } else {
+            Some(r.path.clone())
+        };
+        self.delete_modal = Some(DeleteModal {
+            title,
+            body,
+            kind: DeleteModalKind::Confirm,
+            stage: 0,
+            pending: Some(PendingDelete::Files {
+                file_paths,
+                meta_paths,
+                part_paths,
+                prev_files,
+                unregister,
+            }),
+        });
+    }
+
+    /// Execute a confirmed deletion (original `delete_selected_model` body):
+    /// unlink files, drop registry entries, unregister from the engine
+    /// config, then rescan. Failures surface as error/warn modals.
+    fn execute_delete(&mut self, pending: PendingDelete) {
+        match pending {
+            PendingDelete::Partial { part_path } => {
+                if let Err(e) = std::fs::remove_file(&part_path) {
+                    self.delete_modal = Some(DeleteModal {
+                        title: i18n::tr("Error"),
+                        body: e.to_string(),
+                        kind: DeleteModalKind::Error,
+                        stage: 0,
+                        pending: None,
+                    });
+                    return;
+                }
+                transfer::remove_partial_source(&part_path);
+            }
+            PendingDelete::Files {
+                file_paths,
+                meta_paths,
+                part_paths,
+                prev_files,
+                unregister,
+            } => {
+                let mut err: Option<String> = None;
+                for p in file_paths.iter().chain(prev_files.iter()) {
+                    if p.is_file() {
+                        if let Err(e) = std::fs::remove_file(p) {
+                            err = Some(e.to_string());
+                            break;
+                        }
+                    }
+                }
+                if err.is_none() {
+                    for m in &meta_paths {
+                        if m.is_file() {
+                            let _ = std::fs::remove_file(m);
+                        }
+                    }
+                    for pp in &part_paths {
+                        if pp.is_file() {
+                            let _ = std::fs::remove_file(pp);
+                            transfer::remove_partial_source(pp);
+                        }
+                    }
+                }
+                if let Some(e) = err {
+                    self.delete_modal = Some(DeleteModal {
+                        title: i18n::tr("Error"),
+                        body: e,
+                        kind: DeleteModalKind::Error,
+                        stage: 0,
+                        pending: None,
+                    });
+                    return;
+                }
+                // Unregister from the engine config (original
+                // `unregister_model_in_config`; failures warn but do not
+                // block the rescan).
+                if let Some(model_path) = unregister {
+                    let cfg = self.shared.config();
+                    if let Some(cfg_file) = engine::resolve_basalt_config_path(&cfg, &self.shared.sudo) {
+                        if cfg_file.is_file() {
+                            if let Err(e) =
+                                crate::model_config::remove_model_from_config(
+                                    &cfg_file,
+                                    &model_path,
+                                    &self.shared.sudo,
+                                )
+                            {
+                                self.delete_modal = Some(DeleteModal {
+                                    title: i18n::tr("Models Manager"),
+                                    body: i18n::tr_f(
+                                        "Model deleted, but its entry could not be removed from the engine config: {err}",
+                                        &[("err", &e)],
+                                    ),
+                                    kind: DeleteModalKind::Warn,
+                                    stage: 0,
+                                    pending: None,
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        self.delete_modal = None;
         self.refresh_scan();
     }
 
@@ -883,13 +1273,25 @@ impl ModelsApp {
 
     /// Render the dialog into `ui` (host viewport).
     pub fn render(&mut self, ui: &mut Ui) {
-        // Escape closes the dialog (Qt QDialog reject parity).
+        // Escape closes the dialog (Qt QDialog reject parity); with the
+        // delete modal open it closes the modal first (QMessageBox).
         if super::esc_pressed(ui) {
+            if self.delete_modal.take().is_some() {
+                return;
+            }
             self.should_close = true;
             return;
         }
 
         self.poll_results();
+        // Config generation hook (user request 22.12.2026): settings saved
+        // in another window/process take effect immediately — rescan when
+        // the models dir or HF owner changed.
+        let cfg_gen_now = self.shared.cfg_generation.load(Ordering::SeqCst);
+        if cfg_gen_now != self.cfg_gen {
+            self.cfg_gen = cfg_gen_now;
+            self.on_config_changed();
+        }
         // Wake periodically to drain `/v1/models` states changed while idle.
         ui.ctx().request_repaint_after(Duration::from_millis(500));
         // Repaint while any download is active; also publish the active jobs
@@ -1023,6 +1425,85 @@ impl ModelsApp {
                 },
             );
         });
+
+        // Delete confirmation / error modal (QMessageBox analog), rendered
+        // last and on top — bench's modal pattern.
+        let mut modal_answer: Option<bool> = None;
+        if let Some(m) = self.delete_modal.clone() {
+            widgets::modal_backdrop(ui);
+            let mut clicked_yes = false;
+            let mut clicked_no = false;
+            egui::Window::new("models_delete_modal")
+                .title_bar(false)
+                .collapsible(false)
+                .resizable(false)
+                .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+                .order(egui::Order::Foreground)
+                .show(ui.ctx(), |ui| {
+                    ui.set_max_width(430.0);
+                    let title_color = if m.kind == DeleteModalKind::Error {
+                        Color32::from_rgb(0xB3, 0x26, 0x1E)
+                    } else {
+                        ui.visuals().text_color()
+                    };
+                    ui.label(RichText::new(&m.title).strong().color(title_color));
+                    ui.add_space(4.0);
+                    ui.add(egui::Label::new(&m.body).wrap());
+                    ui.add_space(8.0);
+                    ui.separator();
+                    ui.horizontal(|ui| {
+                        if m.kind == DeleteModalKind::Confirm {
+                            if ui.button(i18n::tr("No")).clicked() {
+                                clicked_no = true;
+                            }
+                            if ui.button(i18n::tr("Yes")).clicked() {
+                                clicked_yes = true;
+                            }
+                        } else if ui.button("OK").clicked() {
+                            clicked_yes = true;
+                        }
+                    });
+                });
+            if clicked_no {
+                modal_answer = Some(false);
+            } else if clicked_yes {
+                modal_answer = Some(true);
+            }
+        }
+        if let Some(answer) = modal_answer {
+            self.handle_delete_modal_answer(answer);
+        }
+    }
+
+    /// Answer to the delete modal: Yes advances the two-step confirm
+    /// (previous versions) or executes the deletion; No / the window X
+    /// cancels it.
+    fn handle_delete_modal_answer(&mut self, answer: bool) {
+        if !answer {
+            self.delete_modal = None;
+            return;
+        }
+        let Some(mut m) = self.delete_modal.take() else {
+            return;
+        };
+        // Two-step confirm (original): after the main question, ask again
+        // about hidden previous versions when there are any.
+        let prev_count = match &m.pending {
+            Some(PendingDelete::Files { prev_files, .. }) if m.stage == 0 => prev_files.len(),
+            _ => 0,
+        };
+        if prev_count > 0 {
+            m.body.push_str("\n\n");
+            m.body.push_str(&i18n::tr_n(
+                "{count} hidden previous version(s) of this file will be deleted too.",
+                prev_count as i64,
+                &[("count", &prev_count.to_string())],
+            ));
+            m.stage = 1;
+            self.delete_modal = Some(m);
+        } else if let Some(pending) = m.pending {
+            self.execute_delete(pending);
+        }
     }
 
     /// Persist the current splitter widths (`split_sizes["models_main"]`),
@@ -1086,12 +1567,19 @@ impl ModelsApp {
                 {
                     update_clicked = true;
                 }
+                // Original delete enable: `(installed or partial_del or
+                // has_files) and not sel_downloading` — a row with a
+                // `.part`/sha-bad file (and no active download) is
+                // deletable even when the model is not installed.
+                let delete_enabled = sel
+                    .map(|r| self.delete_enabled_for(r, sel_downloading))
+                    .unwrap_or(false);
                 if super::glyph_button(
                     &self.shared,
                     ui,
                     "trash",
                     i18n::tr("Delete Selected"),
-                    sel.map(|r| r.local).unwrap_or(false) && !sel_downloading,
+                    delete_enabled,
                 )
                 .clicked()
                 {
@@ -1155,7 +1643,7 @@ impl ModelsApp {
         }
         if delete_clicked {
             if let Some(r) = sel {
-                self.delete_local(&r.name);
+                self.request_delete(r);
             }
         }
         if search_clicked || search_enter {
@@ -1543,7 +2031,7 @@ impl ModelsApp {
                                 }
                             }
                         }
-                        "delete" => self.delete_local(&r.name),
+                        "delete" => self.request_delete(r),
                         "sha" => self.compute_sha(r.base.clone(), names),
                         "sha_cancel" => {
                             if let Some(c) = &self.sha_cancel {
@@ -2165,7 +2653,7 @@ impl ModelsApp {
             } else if s.context > 0 {
                 ui.label(
                     egui::RichText::new(i18n::tr_f(
-                        "Model context: {ctx} tokens",
+                        "Model max context: {ctx} tokens",
                         &[("ctx", &fmt_num(s.context as i64))],
                     ))
                     .small(),
@@ -4479,6 +4967,133 @@ mod tests {
             split_table_row("| a | b \\| c |"),
             vec!["a".to_string(), "b | c".to_string()]
         );
+    }
+
+    #[test]
+    fn delete_partial_and_installed_rows_follow_reference() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let dir = std::env::temp_dir().join(format!("bm-models-del-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut cfg = crate::config::Config::default();
+        cfg.models_dir = dir.to_string_lossy().into_owned();
+        cfg.basalt_config = dir.join("engine.json").to_string_lossy().into_owned();
+        let shared = crate::ui::new_context(cfg, crate::sudo::Sudo::new(""), rt.handle().clone());
+        let mut app = ModelsApp::test_new(shared, dir.clone());
+        // Keep `refresh_scan` from spawning the network HF check in tests.
+        app.scanning = true;
+
+        let row = |name: &str, local: bool, parts: Vec<PartInfo>| ViewRow {
+            name: name.to_string(),
+            base: base_pack_name(name),
+            repo: String::new(),
+            local,
+            url: String::new(),
+            oid: String::new(),
+            parts,
+            local_size: None,
+            remote_size: None,
+            mtime: String::new(),
+            status: None,
+            path: dir.join(name),
+            official: false,
+        };
+
+        // 1. Partial row: deletable without being installed (user report),
+        //    the confirmation names the `.part` file, Yes removes it.
+        std::fs::write(dir.join(".ModelX.basalt.part"), vec![0u8; 1234]).unwrap();
+        app.partials = transfer::find_partial_downloads(&dir);
+        let x = row("ModelX.basalt", false, vec![]);
+        assert!(app.delete_enabled_for(&x, false));
+        assert!(!app.delete_enabled_for(&x, true), "downloading rows are not deletable");
+        app.request_delete(&x);
+        let m = app.delete_modal.as_ref().expect("confirm modal");
+        assert_eq!(m.kind, DeleteModalKind::Confirm);
+        assert!(m.body.contains("ModelX.basalt"));
+        app.handle_delete_modal_answer(true);
+        assert!(!dir.join(".ModelX.basalt.part").exists(), "partial file deleted");
+        assert!(app.delete_modal.is_none());
+
+        // 2. Row without partial bytes: nothing to delete, no modal.
+        let z = row("ModelZ.basalt", false, vec![]);
+        app.request_delete(&z);
+        assert!(app.delete_modal.is_none());
+
+        // 3. Installed row with a hidden previous version: two-step
+        //    confirmation, then file + prev deleted.
+        std::fs::write(dir.join("ModelY.basalt"), vec![0u8; 10]).unwrap();
+        std::fs::write(dir.join(".ModelY.basalt.prev-1"), vec![0u8; 5]).unwrap();
+        let y = row(
+            "ModelY.basalt",
+            true,
+            vec![PartInfo {
+                name: "ModelY.basalt".to_string(),
+                oid: String::new(),
+                url: String::new(),
+                size: None,
+            }],
+        );
+        assert!(app.delete_enabled_for(&y, false));
+        app.request_delete(&y);
+        app.handle_delete_modal_answer(true);
+        let m = app.delete_modal.as_ref().expect("second confirm");
+        assert_eq!(m.stage, 1);
+        app.handle_delete_modal_answer(true);
+        assert!(!dir.join("ModelY.basalt").exists());
+        assert!(!dir.join(".ModelY.basalt.prev-1").exists());
+
+        // 4. Cancel keeps the files.
+        std::fs::write(dir.join("ModelW.basalt"), vec![0u8; 10]).unwrap();
+        let w = row(
+            "ModelW.basalt",
+            true,
+            vec![PartInfo {
+                name: "ModelW.basalt".to_string(),
+                oid: String::new(),
+                url: String::new(),
+                size: None,
+            }],
+        );
+        app.request_delete(&w);
+        app.handle_delete_modal_answer(false);
+        assert!(dir.join("ModelW.basalt").exists());
+        assert!(app.delete_modal.is_none());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn config_generation_refreshes_models_dir() {
+        // User request 22.12.2026: settings saved elsewhere take effect in
+        // open windows — the Models dialog rescans when models_dir moves.
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let dir_a = std::env::temp_dir().join(format!("bm-cfg-a-{}", std::process::id()));
+        let dir_b = std::env::temp_dir().join(format!("bm-cfg-b-{}", std::process::id()));
+        for d in [&dir_a, &dir_b] {
+            let _ = std::fs::remove_dir_all(d);
+            std::fs::create_dir_all(d).unwrap();
+        }
+        let mut cfg = crate::config::Config::default();
+        cfg.models_dir = dir_a.to_string_lossy().into_owned();
+        cfg.basalt_config = dir_a.join("engine.json").to_string_lossy().into_owned();
+        let shared = crate::ui::new_context(cfg, crate::sudo::Sudo::new(""), rt.handle().clone());
+        let mut app = ModelsApp::test_new(shared.clone(), dir_a.clone());
+        // Keep `refresh_scan` from spawning the network HF check in tests.
+        app.scanning = true;
+        // Unchanged config: nothing happens.
+        app.on_config_changed();
+        assert_eq!(app.models_dir, dir_a);
+        // Another process moved the models dir; the generation bump makes
+        // the open window adopt it.
+        {
+            let mut c = shared.cfg.lock().unwrap();
+            c.models_dir = dir_b.to_string_lossy().into_owned();
+        }
+        shared.cfg_generation.fetch_add(1, Ordering::SeqCst);
+        app.on_config_changed();
+        assert_eq!(app.models_dir, dir_b);
+        let _ = std::fs::remove_dir_all(&dir_a);
+        let _ = std::fs::remove_dir_all(&dir_b);
     }
 
     #[test]
