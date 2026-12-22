@@ -162,6 +162,7 @@
     "Run": "运行",
     "Stop": "停止",
     "Export": "导出",
+    "Export path:": "导出路径：",
     "Elapsed: {dur}": "已用时：{dur}",
     "Results": "结果",
     "History": "历史",

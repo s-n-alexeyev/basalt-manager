@@ -703,7 +703,12 @@ pub fn window_icon_logo(active: bool, theme: &str) -> egui::IconData {
 /// Blue question-mark icon for password prompts (original
 /// `make_question_icon`).
 pub fn window_icon_question() -> egui::IconData {
-    let rgba = crate::icon::make_question_icon(64);
+    // Accent-coloured question circle — the dialog reference standard
+    // (user request 22.12.2026), read from the system accent like the rest
+    // of the visuals.
+    let light = crate::config::detect_system_theme_cached() == "light";
+    let accent = resolve_accent(crate::config::detect_accent_color_cached(), light);
+    let rgba = crate::icon::make_question_circle_icon(64, (accent.r(), accent.g(), accent.b()));
     egui::IconData { rgba, width: 64, height: 64 }
 }
 
@@ -1017,8 +1022,8 @@ impl DialogKind {
             DialogKind::TorrentShare => [780.0, 400.0],
             DialogKind::Bench(..) => [760.0, 620.0],
             DialogKind::ModelParams(_) => [480.0, 580.0],
-            DialogKind::Password(_) => [420.0, 190.0],
-            DialogKind::PasswordPrompt(_) => [420.0, 190.0],
+            DialogKind::Password(_) => [480.0, 200.0],
+            DialogKind::PasswordPrompt(_) => [480.0, 200.0],
             DialogKind::Prompt { spec, .. } => spec.desired_size(),
             DialogKind::FilePicker { .. } => [560.0, 480.0],
             DialogKind::SetupWizard => [620.0, 640.0],

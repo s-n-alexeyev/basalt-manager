@@ -5,11 +5,17 @@
 //! child processes spawned by the tray-daemon controller; in the child case
 //! the answer travels back over IPC (`Msg::PromptAnswer`) to the waiting
 //! controller thread.
+//!
+//! Visual standard (user request 22.12.2026, reference screenshot): a big
+//! accent-coloured question circle (level-coloured for message boxes), the
+//! body text laid out without justification, and the buttons right-aligned
+//! with Breeze-style glyphs (`✓` affirmative, `⊘` negative) — the focused /
+//! default button carries an accent stroke ring.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
 
-use egui::{Color32, FontId, Rect, Stroke, Ui};
+use egui::{Color32, FontId, Stroke, Ui};
 use serde::{Deserialize, Serialize};
 
 use crate::i18n;
@@ -20,6 +26,7 @@ pub enum PromptAnswer {
     Bool(bool),
     Choice(Option<usize>),
     Int(Option<i32>),
+    Text(Option<String>),
 }
 
 impl PromptAnswer {
@@ -63,6 +70,12 @@ pub enum PromptSpec {
         min: i32,
         max: i32,
     },
+    /// Free-text input dialog (export path etc.): `None` = cancelled.
+    Text {
+        title: String,
+        text: String,
+        default: String,
+    },
 }
 
 impl PromptSpec {
@@ -71,7 +84,8 @@ impl PromptSpec {
             PromptSpec::Question { title, .. }
             | PromptSpec::Message { title, .. }
             | PromptSpec::Choice { title, .. }
-            | PromptSpec::InputInt { title, .. } => title,
+            | PromptSpec::InputInt { title, .. }
+            | PromptSpec::Text { title, .. } => title,
         }
     }
 
@@ -80,13 +94,14 @@ impl PromptSpec {
             PromptSpec::Question { text, .. }
             | PromptSpec::Message { text, .. }
             | PromptSpec::Choice { text, .. }
-            | PromptSpec::InputInt { text, .. } => text,
+            | PromptSpec::InputInt { text, .. }
+            | PromptSpec::Text { text, .. } => text,
         }
     }
 
-    /// Window uses the blue question-mark icon (original `ask_question` and
+    /// Window uses the question-mark icon (original `ask_question` and
     /// `_ask_engine_install_mode` set `make_question_icon()`; message boxes
-    /// and `QInputDialog.getInt` keep the standard app icon).
+    /// and input dialogs keep the standard app icon).
     pub fn uses_question_icon(&self) -> bool {
         matches!(self, PromptSpec::Question { .. } | PromptSpec::Choice { .. })
     }
@@ -96,14 +111,15 @@ impl PromptSpec {
             PromptSpec::Question { .. } | PromptSpec::Message { .. } => PromptAnswer::Bool(false),
             PromptSpec::Choice { .. } => PromptAnswer::Choice(None),
             PromptSpec::InputInt { .. } => PromptAnswer::Int(None),
+            PromptSpec::Text { .. } => PromptAnswer::Text(None),
         }
     }
 
     /// Content-fit window size [w, h] (original QMessageBox/QInputDialog auto
-    /// sizing). Width is fixed at 420 logical px; height grows with the number
-    /// of wrapped text lines and buttons.
+    /// sizing). Width is fixed at 480 logical px (reference standard); height
+    /// grows with the number of wrapped text lines and buttons.
     pub fn desired_size(&self) -> [f32; 2] {
-        let lines = estimate_lines(self.body_text(), 38);
+        let lines = estimate_lines(self.body_text(), 46);
         let base = 40.0 + lines as f32 * 20.0;
         let extra = match self {
             PromptSpec::Question { .. } | PromptSpec::Message { .. } => 44.0,
@@ -111,9 +127,9 @@ impl PromptSpec {
                 20.0 + options.len() as f32 * 34.0
                     + if cancel_label.is_some() { 34.0 } else { 0.0 }
             }
-            PromptSpec::InputInt { .. } => 74.0,
+            PromptSpec::InputInt { .. } | PromptSpec::Text { .. } => 74.0,
         };
-        [420.0, (base + extra).max(150.0)]
+        [480.0, (base + extra).max(150.0)]
     }
 }
 
@@ -155,12 +171,17 @@ pub fn next_prompt_id() -> u64 {
     NEXT.fetch_add(1, Ordering::SeqCst) ^ t.wrapping_add(pid)
 }
 
+/// Body text width of the reference layout (window 480 minus margins, the
+/// 40 px icon and the item spacing).
+const BODY_TEXT_WIDTH: f32 = 406.0;
+
 pub struct PromptApp {
     spec: PromptSpec,
     tx: Option<Sender<PromptAnswer>>,
     /// Child-process prompt id (None for in-process dialogs).
     prompt_id: Option<u64>,
     input_value: i32,
+    input_text: String,
     answered: bool,
     pub should_close: bool,
 }
@@ -171,11 +192,16 @@ impl PromptApp {
             PromptSpec::InputInt { default, .. } => *default,
             _ => 0,
         };
+        let input_text = match &spec {
+            PromptSpec::Text { default, .. } => default.clone(),
+            _ => String::new(),
+        };
         Self {
             spec,
             tx,
             prompt_id,
             input_value,
+            input_text,
             answered: false,
             should_close: false,
         }
@@ -229,27 +255,17 @@ impl PromptApp {
             ui.add_space(12.0);
             let content = |ui: &mut Ui, show_icon: Option<MessageLevel>, question: bool, body: &str| {
                 ui.horizontal_top(|ui| {
-                    if question {
-                        paint_question_glyph(ui);
-                    } else if let Some(level) = show_icon {
-                        paint_icon(ui, level);
-                    }
-                    ui.add_sized(
-                        [330.0, 0.0],
-                        egui::Label::new(body.to_string()).wrap(),
-                    );
+                    paint_dialog_icon(ui, show_icon, question);
+                    paint_body_text(ui, body);
                 });
             };
             match spec.clone() {
                 PromptSpec::Message { text, level, .. } => {
                     content(ui, Some(level), false, &text);
                     ui.add_space(8.0);
+                    let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
                     super::widgets::right_in_row(ui, |ui| {
-                        if ui
-                            .add(egui::Button::new(i18n::tr("OK")).min_size(egui::vec2(80.0, 28.0)))
-                            .clicked()
-                            || ui.input(|i| i.key_pressed(egui::Key::Enter))
-                        {
+                        if dialog_button(ui, "check", i18n::tr("OK"), true).clicked() || enter {
                             finish = Some(PromptAnswer::Bool(true));
                         }
                     });
@@ -258,13 +274,11 @@ impl PromptApp {
                     content(ui, None, true, &text);
                     ui.add_space(8.0);
                     let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
+                    // Reference order: affirmative left, negative right; the
+                    // default button carries the focus ring.
                     super::widgets::right_in_row(ui, |ui| {
-                        let yes = ui
-                            .add(egui::Button::new(i18n::tr("Yes")).min_size(egui::vec2(76.0, 28.0)))
-                            .clicked();
-                        let no = ui
-                            .add(egui::Button::new(i18n::tr("No")).min_size(egui::vec2(76.0, 28.0)))
-                            .clicked();
+                        let no = dialog_button(ui, "prohibit", i18n::tr("No"), !default_yes).clicked();
+                        let yes = dialog_button(ui, "check", i18n::tr("Yes"), default_yes).clicked();
                         if yes || (enter && default_yes) {
                             finish = Some(PromptAnswer::Bool(true));
                         } else if no || (enter && !default_yes) {
@@ -281,7 +295,7 @@ impl PromptApp {
                             let resp = ui
                                 .add_enabled(
                                     finish.is_none(),
-                                    egui::Button::new(opt.as_str()).min_size(egui::vec2(340.0, 28.0)),
+                                    egui::Button::new(opt.as_str()).min_size(egui::vec2(406.0, 28.0)),
                                 )
                                 .clicked();
                             if resp || (enter && idx == 0 && finish.is_none()) {
@@ -292,7 +306,7 @@ impl PromptApp {
                             if ui
                                 .add_enabled(
                                     finish.is_none(),
-                                    egui::Button::new(label.as_str()).min_size(egui::vec2(340.0, 28.0)),
+                                    egui::Button::new(label.as_str()).min_size(egui::vec2(406.0, 28.0)),
                                 )
                                 .clicked()
                             {
@@ -314,16 +328,32 @@ impl PromptApp {
                     ui.add_space(6.0);
                     let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
                     super::widgets::right_in_row(ui, |ui| {
-                        let ok = ui
-                            .add(egui::Button::new(i18n::tr("OK")).min_size(egui::vec2(80.0, 28.0)))
-                            .clicked();
-                        let cancel = ui
-                            .add(egui::Button::new(i18n::tr("Cancel")).min_size(egui::vec2(80.0, 28.0)))
-                            .clicked();
+                        let cancel = dialog_button(ui, "prohibit", i18n::tr("Cancel"), false).clicked();
+                        let ok = dialog_button(ui, "check", i18n::tr("OK"), true).clicked();
                         if ok || enter {
                             finish = Some(PromptAnswer::Int(Some(self.input_value)));
                         } else if cancel {
                             finish = Some(PromptAnswer::Int(None));
+                        }
+                    });
+                }
+                PromptSpec::Text { text, .. } => {
+                    content(ui, None, false, &text);
+                    ui.add_space(6.0);
+                    let resp = ui.add_sized(
+                        [406.0, 0.0],
+                        egui::TextEdit::singleline(&mut self.input_text),
+                    );
+                    let _ = resp;
+                    ui.add_space(6.0);
+                    let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
+                    super::widgets::right_in_row(ui, |ui| {
+                        let cancel = dialog_button(ui, "prohibit", i18n::tr("Cancel"), false).clicked();
+                        let ok = dialog_button(ui, "check", i18n::tr("OK"), true).clicked();
+                        if ok || enter {
+                            finish = Some(PromptAnswer::Text(Some(self.input_text.trim().to_string())));
+                        } else if cancel {
+                            finish = Some(PromptAnswer::Text(None));
                         }
                     });
                 }
@@ -335,41 +365,74 @@ impl PromptApp {
     }
 }
 
-/// Standard question-mark icon drawn next to question/choice bodies.
-fn paint_question_glyph(ui: &mut Ui) {
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(32.0, 32.0), egui::Sense::hover());
+/// Big reference-standard dialog icon: an accent-coloured question circle for
+/// questions/choices, the level colour for message boxes.
+fn paint_dialog_icon(ui: &mut Ui, show_icon: Option<MessageLevel>, question: bool) {
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(40.0, 40.0), egui::Sense::hover());
     let painter = ui.painter();
-    let circle = rect.center();
-    painter.circle_filled(circle, 15.0, Color32::from_rgb(0x3B, 0x82, 0xF6));
-    painter.circle_stroke(circle, 15.0, Stroke::new(1.0, Color32::from_black_alpha(40)));
-    painter.text(
-        circle,
-        egui::Align2::CENTER_CENTER,
-        "?",
-        FontId::proportional(22.0),
-        Color32::WHITE,
-    );
+    let center = rect.center();
+    let (fill, glyph, size) = if question {
+        let light = crate::config::detect_system_theme_cached() == "light";
+        let accent = super::resolve_accent(crate::config::detect_accent_color_cached(), light);
+        (accent, "?", 24.0)
+    } else {
+        let (color, glyph) = match show_icon.unwrap_or(MessageLevel::Info) {
+            MessageLevel::Info => (Color32::from_rgb(0x3B, 0x82, 0xF6), "i"),
+            MessageLevel::Warning => (Color32::from_rgb(0xF5, 0x9E, 0x0B), "!"),
+            MessageLevel::Critical => (Color32::from_rgb(0xEF, 0x44, 0x44), "✕"),
+        };
+        (color, glyph, 20.0)
+    };
+    painter.circle_filled(center, 20.0, fill);
+    painter.circle_stroke(center, 20.0, Stroke::new(1.0, Color32::from_black_alpha(40)));
+    painter.text(center, egui::Align2::CENTER_CENTER, glyph, FontId::proportional(size), Color32::WHITE);
 }
 
-fn paint_icon(ui: &mut Ui, level: MessageLevel) {
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(32.0, 32.0), egui::Sense::hover());
-    let painter = ui.painter();
-    let (color, glyph) = match level {
-        MessageLevel::Info => (Color32::from_rgb(0x3B, 0x82, 0xF6), "i"),
-        MessageLevel::Warning => (Color32::from_rgb(0xF5, 0x9E, 0x0B), "!"),
-        MessageLevel::Critical => (Color32::from_rgb(0xEF, 0x44, 0x44), "✕"),
+/// Body text laid out through an explicit `LayoutJob`: no justification,
+/// left aligned, wrapped at the reference width (the plain `Label::wrap`
+/// path rendered stretched/spacey for the user).
+fn paint_body_text(ui: &mut Ui, body: &str) {
+    let mut job = egui::text::LayoutJob::default();
+    job.text = body.to_string();
+    job.sections.push(egui::text::LayoutSection {
+        leading_space: 0.0,
+        wrap_indent: 0.0,
+        byte_range: egui::text::ByteIndex::from(0)..egui::text::ByteIndex::from(job.text.len()),
+        format: egui::TextFormat::default(),
+    });
+    job.wrap = egui::text::TextWrapping {
+        max_width: BODY_TEXT_WIDTH,
+        ..Default::default()
     };
-    let circle = rect.center();
-    painter.circle_filled(circle, 15.0, color);
-    painter.circle_stroke(circle, 15.0, Stroke::new(1.0, Color32::from_black_alpha(40)));
-    painter.text(
-        circle,
-        egui::Align2::CENTER_CENTER,
-        glyph,
-        FontId::proportional(20.0),
-        Color32::WHITE,
+    job.justify = false;
+    job.halign = egui::Align::Min;
+    let galley = ui.fonts_mut(|f| f.layout_job(job));
+    let (rect, _) = ui.allocate_exact_size(galley.size(), egui::Sense::hover());
+    ui.painter()
+        .galley(rect.min, galley, ui.visuals().text_color());
+}
+
+/// Right-aligned dialog button with a Breeze-style glyph; `focused` paints
+/// the accent focus ring of the default button. Shared by the prompt family
+/// and the password dialog (reference standard, user request 22.12.2026).
+pub(crate) fn dialog_button(ui: &mut Ui, glyph: &str, text: impl Into<String>, focused: bool) -> egui::Response {
+    let dark = ui.visuals().dark_mode;
+    let rgba = crate::icon::make_mono_menu_icon(glyph, 16, dark);
+    let img = egui::ColorImage::from_rgba_unmultiplied([16, 16], &rgba);
+    let tex = ui
+        .ctx()
+        .load_texture(format!("dlg_glyph_{glyph}"), img, egui::TextureOptions::LINEAR);
+    let mut btn = egui::Button::image_and_text(
+        egui::Image::from_texture(&tex).max_size(egui::vec2(16.0, 16.0)),
+        text.into(),
     );
-    let _: Rect = rect;
+    btn = btn.min_size(egui::vec2(76.0, 28.0));
+    if focused {
+        let light = crate::config::detect_system_theme_cached() == "light";
+        let accent = super::resolve_accent(crate::config::detect_accent_color_cached(), light);
+        btn = btn.stroke(Stroke::new(1.5, accent));
+    }
+    ui.add(btn)
 }
 
 #[cfg(test)]
@@ -387,7 +450,7 @@ mod tests {
         assert!(q.uses_question_icon());
         assert_eq!(q.cancel_answer(), PromptAnswer::Bool(false));
         let sz = q.desired_size();
-        assert!(sz[0] >= 420.0 && sz[1] >= 150.0);
+        assert!(sz[0] >= 480.0 && sz[1] >= 150.0);
 
         let msg = PromptSpec::Message {
             title: "Error".into(),
@@ -412,6 +475,15 @@ mod tests {
             max: 65535,
         };
         assert_eq!(int.cancel_answer(), PromptAnswer::Int(None));
+        let txt = PromptSpec::Text {
+            title: "Export".into(),
+            text: "Path:".into(),
+            default: "/tmp/x.txt".into(),
+        };
+        assert_eq!(txt.title(), "Export");
+        assert_eq!(txt.body_text(), "Path:");
+        assert_eq!(txt.cancel_answer(), PromptAnswer::Text(None));
+        assert_eq!(PromptApp::new(txt, None, None).input_text, "/tmp/x.txt");
     }
 
     #[test]

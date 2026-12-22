@@ -1117,6 +1117,14 @@ fn row_loaded_flag(installed: bool, state: &str) -> bool {
     installed && engine::is_loaded_server_state(state)
 }
 
+/// Whether a raw server state means the engine is loading/unloading the
+/// model (original `_sync_row_animation`: those rows get the walking sweep —
+/// same animation as the download rows, user request 22.12.2026).
+fn row_animating_flag(raw_state: &str) -> bool {
+    let norm = engine::normalize_server_state(raw_state);
+    matches!(norm.as_str(), "loading" | "unloading")
+}
+
 impl ModelsApp {
     /// Raw server state for one row (original `_row_server_state`).
     fn row_server_state(&self, row: &ViewRow) -> String {
@@ -1371,11 +1379,18 @@ impl ModelsApp {
         if changed {
             super::set_transfer_details(&self.shared, jobs);
         }
-        if any_active || self.sha_busy {
+        // Engine loading/unloading rows animate with the walking sweep like
+        // the download rows (original `_sync_row_animation`, user request
+        // 22.12.2026) — keep the 60 ms ticks alive while any row animates.
+        let any_loading_row = self
+            .server_model_states
+            .values()
+            .any(|v| row_animating_flag(v));
+        if any_active || self.sha_busy || any_loading_row {
             // Row sweep animation (original `_on_anim_tick`: 60 ms ticks).
             ui.ctx().request_repaint_after(Duration::from_millis(60));
         }
-        if any_active || self.searching || self.scanning || self.sha_busy || self.hf_loading.is_some() {
+        if any_active || self.searching || self.scanning || self.sha_busy || any_loading_row || self.hf_loading.is_some() {
             ui.ctx().request_repaint();
         }
 
@@ -1820,6 +1835,12 @@ impl ModelsApp {
             // Base names parallel to the rows: the SHA job is keyed by the
             // pack base (original `_sha_active` / `_sha_job_for_row`).
             let bases_per_row: Vec<String> = rows.iter().map(|r| r.base.clone()).collect();
+            // Engine loading/unloading rows get the walking sweep like the
+            // download rows (original `_sync_row_animation`).
+            let animating_per_row: Vec<bool> = rows
+                .iter()
+                .map(|r| row_animating_flag(&self.row_server_state(r)))
+                .collect();
             // The row-number column (original vertical header) is never
             // painted by `RowProgressDelegate`: the bar starts at the first
             // data column.
@@ -1879,7 +1900,10 @@ impl ModelsApp {
                             );
                         }
                     }
-                } else if dl_active.iter().any(|n| row_names.contains(n)) || sha_here {
+                } else if dl_active.iter().any(|n| row_names.contains(n))
+                    || sha_here
+                    || animating_per_row.get(ri).copied().unwrap_or(false)
+                {
                     let (left, band) = sweep_band(data_w as f64, ph);
                     let left_abs = start_x + left as f32;
                     let band = band as f32;
@@ -5097,6 +5121,18 @@ mod tests {
         assert_eq!(app.models_dir, dir_b);
         let _ = std::fs::remove_dir_all(&dir_a);
         let _ = std::fs::remove_dir_all(&dir_b);
+    }
+
+    #[test]
+    fn loading_rows_animate_like_downloads() {
+        // Original `_sync_row_animation`: loading/unloading rows get the
+        // walking sweep (user request 22.12.2026).
+        assert!(row_animating_flag("loading"));
+        assert!(row_animating_flag("unloading"));
+        assert!(row_animating_flag(" Loading "));
+        assert!(!row_animating_flag("loaded"));
+        assert!(!row_animating_flag("ready"));
+        assert!(!row_animating_flag(""));
     }
 
     #[test]

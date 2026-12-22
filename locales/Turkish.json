@@ -162,6 +162,7 @@
     "Run": "Çalıştır",
     "Stop": "Durdur",
     "Export": "Dışa aktar",
+    "Export path:": "Dışa aktarma yolu:",
     "Elapsed: {dur}": "Geçen: {dur}",
     "Results": "Sonuçlar",
     "History": "Geçmiş",

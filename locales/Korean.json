@@ -162,6 +162,7 @@
     "Run": "실행",
     "Stop": "중지",
     "Export": "내보내기",
+    "Export path:": "내보내기 경로:",
     "Elapsed: {dur}": "경과: {dur}",
     "Results": "결과",
     "History": "기록",

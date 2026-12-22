@@ -160,29 +160,57 @@ impl PasswordApp {
             i18n::tr("Enter root password:")
         };
         egui::CentralPanel::default().show(ui, |ui| {
-            ui.add_space(8.0);
-            ui.label(i18n::tr("Authentication"));
-            ui.label(prompt);
-            ui.add_space(4.0);
-            let resp = ui.add(
-                egui::TextEdit::singleline(&mut self.input)
-                    .password(true)
-                    .desired_width(f32::INFINITY),
-            );
-            if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                self.submit();
-            }
-            if !self.error.is_empty() {
-                ui.colored_label(egui::Color32::RED, &self.error);
-            }
-            ui.add_space(6.0);
-            ui.horizontal(|ui| {
-                if ui.button(i18n::tr("OK")).clicked() {
-                    self.submit();
-                }
-                if ui.button(i18n::tr("Cancel")).clicked() {
-                    self.finish(false);
-                }
+            ui.add_space(12.0);
+            ui.horizontal_top(|ui| {
+                // Big accent key circle — the reference dialog standard
+                // (user request 22.12.2026), accent read from the system.
+                let light = crate::config::detect_system_theme_cached() == "light";
+                let accent = super::resolve_accent(
+                    crate::config::detect_accent_color_cached(),
+                    light,
+                );
+                let rgba = crate::icon::make_key_circle_icon(
+                    40,
+                    (accent.r(), accent.g(), accent.b()),
+                );
+                let img = egui::ColorImage::from_rgba_unmultiplied([40, 40], &rgba);
+                let tex = ui.ctx().load_texture(
+                    "dlg_key_icon",
+                    img,
+                    egui::TextureOptions::LINEAR,
+                );
+                ui.add(egui::Image::from_texture(&tex).max_size(egui::vec2(40.0, 40.0)));
+                ui.add_space(10.0);
+                ui.vertical(|ui| {
+                    ui.label(i18n::tr("Authentication"));
+                    ui.label(prompt);
+                    ui.add_space(4.0);
+                    let resp = ui.add_sized(
+                        [406.0, 0.0],
+                        egui::TextEdit::singleline(&mut self.input).password(true),
+                    );
+                    if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                        self.submit();
+                    }
+                    if !self.error.is_empty() {
+                        ui.colored_label(egui::Color32::RED, &self.error);
+                    }
+                    ui.add_space(6.0);
+                    // Reference order: affirmative left, negative right; the
+                    // focused (default) button carries the accent ring.
+                    super::widgets::right_in_row(ui, |ui| {
+                        let cancel =
+                            super::prompt::dialog_button(ui, "prohibit", i18n::tr("Cancel"), false)
+                                .clicked();
+                        let ok = super::prompt::dialog_button(ui, "check", i18n::tr("OK"), true)
+                            .clicked();
+                        if ok || ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                            self.submit();
+                        } else if cancel {
+                            self.finish(false);
+                        }
+                    });
+                });
             });
         });
     }

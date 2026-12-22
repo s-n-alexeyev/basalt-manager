@@ -119,6 +119,21 @@ pub fn ask_int(shared: &Shared, title: &str, text: &str, default: i32, min: i32,
     }
 }
 
+/// Free-text input dialog (export path etc.); `None` on cancel.
+pub fn ask_text(shared: &Shared, title: &str, text: &str, default: &str) -> Option<String> {
+    match ask_prompt(
+        shared,
+        PromptSpec::Text {
+            title: title.to_string(),
+            text: text.to_string(),
+            default: default.to_string(),
+        },
+    ) {
+        PromptAnswer::Text(v) => v,
+        _ => None,
+    }
+}
+
 /// Original `ensure_sudo_password(interactive=True, force=...)`: cached
 /// password wins; otherwise prompt with the 60 s cooldown after a cancel
 /// (`force` clears it). Windows has no sudo and needs no password.

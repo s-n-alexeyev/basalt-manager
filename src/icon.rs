@@ -459,6 +459,93 @@ pub fn make_question_icon(size: u32) -> Vec<u8> {
     }
     // Bold white question mark: top arc -> stem -> dot.
     let mut g = Glyph { size, rgba: buf, color: (255, 255, 255) };
+    question_mark(&mut g, s);
+    g.rgba
+}
+
+/// Filled circle in `color` with a bold white question mark on top — the
+/// dialog reference icon (user request 22.12.2026: a big accent question
+/// circle instead of the small blue square).
+pub fn make_question_circle_icon(size: u32, color: (u8, u8, u8)) -> Vec<u8> {
+    let mut buf = vec![0u8; (size * size * 4) as usize];
+    let s = size as f64;
+    let (cr, cg, cb) = (
+        color.0 as f32 / 255.0,
+        color.1 as f32 / 255.0,
+        color.2 as f32 / 255.0,
+    );
+    let r = s * 0.5;
+    let cx = s / 2.0;
+    let cy = s / 2.0;
+    for iy in 0..size {
+        for ix in 0..size {
+            let mut hit = 0u32;
+            for sy in 0..3 {
+                for sx in 0..3 {
+                    let x = ix as f64 + (sx as f64 + 0.5) / 3.0;
+                    let y = iy as f64 + (sy as f64 + 0.5) / 3.0;
+                    if (x - cx).powi(2) + (y - cy).powi(2) <= r * r {
+                        hit += 1;
+                    }
+                }
+            }
+            if hit > 0 {
+                blend_over(&mut buf, size, ix, iy, (cr, cg, cb), hit as f32 / 9.0);
+            }
+        }
+    }
+    let mut g = Glyph { size, rgba: buf, color: (255, 255, 255) };
+    question_mark(&mut g, s);
+    g.rgba
+}
+
+/// Bold white key (bow + shaft + teeth) centred at `s/2` — password dialog.
+fn key_mark(g: &mut Glyph, s: f64) {
+    let cy = s * 0.5;
+    let lw = s * 0.09;
+    g.circle(s * 0.36, cy, s * 0.15, lw);
+    g.line(s * 0.51, cy, s * 0.76, cy, lw);
+    g.line(s * 0.62, cy, s * 0.62, cy + s * 0.12, lw);
+    g.line(s * 0.72, cy, s * 0.72, cy + s * 0.10, lw);
+}
+
+/// Accent-coloured circle with a white key — password dialog icon (the
+/// reference dialog standard, user request 22.12.2026).
+pub fn make_key_circle_icon(size: u32, color: (u8, u8, u8)) -> Vec<u8> {
+    let mut buf = vec![0u8; (size * size * 4) as usize];
+    let s = size as f64;
+    let (cr, cg, cb) = (
+        color.0 as f32 / 255.0,
+        color.1 as f32 / 255.0,
+        color.2 as f32 / 255.0,
+    );
+    let r = s * 0.5;
+    let cx = s / 2.0;
+    let cy = s / 2.0;
+    for iy in 0..size {
+        for ix in 0..size {
+            let mut hit = 0u32;
+            for sy in 0..3 {
+                for sx in 0..3 {
+                    let x = ix as f64 + (sx as f64 + 0.5) / 3.0;
+                    let y = iy as f64 + (sy as f64 + 0.5) / 3.0;
+                    if (x - cx).powi(2) + (y - cy).powi(2) <= r * r {
+                        hit += 1;
+                    }
+                }
+            }
+            if hit > 0 {
+                blend_over(&mut buf, size, ix, iy, (cr, cg, cb), hit as f32 / 9.0);
+            }
+        }
+    }
+    let mut g = Glyph { size, rgba: buf, color: (255, 255, 255) };
+    key_mark(&mut g, s);
+    g.rgba
+}
+
+/// Bold white question mark (top arc -> hook -> stem -> dot) centred at `s/2`.
+fn question_mark(g: &mut Glyph, s: f64) {
     let cx = s / 2.0;
     let cy = s / 2.0;
     let sw = s * 0.095;
@@ -489,7 +576,6 @@ pub fn make_question_icon(size: u32) -> Vec<u8> {
     g.line(cx, cy + s * 0.05, cx, cy + s * 0.17, sw);
     // Dot.
     g.fill_circle(cx, cy + s * 0.30, s * 0.062);
-    g.rgba
 }
 
 /// Compatibility helper: filled hexagon ("dot"-like glyph) used in early ports.
@@ -921,6 +1007,28 @@ pub fn make_mono_menu_icon_with_color(kind: &str, size: u32, color: (u8, u8, u8)
             g.round_rect(s * 0.35, s * 0.14, s * 0.42, s * 0.48, 1.5, lw);
             g.round_rect(s * 0.23, s * 0.38, s * 0.42, s * 0.48, 1.5, lw);
         }
+        "check" => {
+            // Dialog button checkmark (Breeze-style affirmative icon).
+            g.polyline(
+                &[(s * 0.28, s * 0.54), (s * 0.44, s * 0.70), (s * 0.74, s * 0.32)],
+                lw,
+            );
+        }
+        "prohibit" => {
+            // Circle with a diagonal slash — negative/cancel dialog button.
+            let c = s / 2.0;
+            g.circle(c, c, s * 0.30, lw);
+            let d = s * 0.21;
+            g.line(c - d, c - d, c + d, c + d, lw);
+        }
+        "key" => {
+            // Password dialog icon: bow + shaft + teeth.
+            let cy = s * 0.5;
+            g.circle(s * 0.34, cy, s * 0.16, lw);
+            g.line(s * 0.50, cy, s * 0.78, cy, lw);
+            g.line(s * 0.62, cy, s * 0.62, cy + s * 0.12, lw);
+            g.line(s * 0.72, cy, s * 0.72, cy + s * 0.10, lw);
+        }
         _ => {}
     }
     g.rgba
@@ -957,6 +1065,26 @@ mod tests {
         );
         // Corners stay transparent.
         assert_eq!(px(&on, 0, 0).3, 0);
+    }
+
+    #[test]
+    fn dialog_glyphs_and_circle_icon() {
+        // check / prohibit / key rasterise opaque pixels in the requested colour.
+        for kind in ["check", "prohibit", "key"] {
+            let rgba = make_mono_menu_icon_with_color(kind, 24, (35, 38, 41));
+            let opaque: Vec<&[u8]> = rgba.chunks(4).filter(|p| p[3] > 128).collect();
+            assert!(opaque.len() > 10, "{kind} too faint: {}", opaque.len());
+            assert!(
+                opaque.iter().any(|p| p[0] == 35 && p[1] == 38 && p[2] == 41),
+                "{kind} missing the requested colour"
+            );
+        }
+        // Accent question circle: the disc carries the colour, corners stay clear.
+        let rgba = make_question_circle_icon(40, (111, 68, 126));
+        let i = ((20 * 40 + 8) * 4) as usize;
+        assert_eq!((rgba[i], rgba[i + 1], rgba[i + 2], rgba[i + 3]), (111, 68, 126, 255));
+        let c = ((2 * 40 + 2) * 4) as usize;
+        assert_eq!(rgba[c], 0);
     }
 
     #[test]

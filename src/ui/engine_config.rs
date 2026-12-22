@@ -243,14 +243,6 @@ enum ModalAction {
     ApplyModels { missing: Vec<PathBuf>, stale: Vec<Value> },
 }
 
-#[derive(Debug, Clone)]
-struct ModalState {
-    title: String,
-    body: String,
-    kind: ModalKind,
-    action: ModalAction,
-}
-
 pub struct EngineConfigApp {
     shared: Shared,
     cfg_path: Option<PathBuf>,
@@ -317,7 +309,11 @@ pub struct EngineConfigApp {
     keys_scroll_prev: egui::Vec2,
     fact_cache: HashMap<String, Option<ValueFacts>>,
     /// Modal message/question (QMessageBox analog; rendered as an overlay).
-    modal: Option<ModalState>,
+    /// Prompt-dialog continuations (proper dialog windows, reference
+    /// standard): worker threads ask and report the answers back, drained in
+    /// `render`.
+    modal_rx: Option<Receiver<bool>>,
+    pending_modal: Option<(ModalAction, bool)>,
     models_dir: Option<PathBuf>,
     auto_checked: bool,
     /// Set by the Close button; the host closes the viewport.
@@ -535,7 +531,8 @@ impl EngineConfigApp {
             bubble_pointer_inside: false,
             keys_scroll_prev: egui::Vec2::ZERO,
             fact_cache: HashMap::new(),
-            modal: None,
+            modal_rx: None,
+            pending_modal: None,
             models_dir,
             auto_checked: false,
             should_close: false,
@@ -963,12 +960,12 @@ impl EngineConfigApp {
             Some(i) => i,
             None => {
                 if interactive {
-                    self.modal = Some(ModalState {
-                        title: i18n::tr("Error"),
-                        body: i18n::tr("Invalid JSON in the editor — fix it first."),
-                        kind: ModalKind::Error,
-                        action: ModalAction::Dismiss,
-                    });
+                    self.request_modal(
+                        i18n::tr("Error"),
+                        i18n::tr("Invalid JSON in the editor — fix it first."),
+                        ModalKind::Error,
+                        ModalAction::Dismiss,
+                    );
                 }
                 return;
             }
@@ -977,12 +974,12 @@ impl EngineConfigApp {
         let stale = stale_config_entries_from(&self.text);
         if missing.is_empty() && stale.is_empty() {
             if interactive {
-                self.modal = Some(ModalState {
-                    title: i18n::tr("Check Models"),
-                    body: i18n::tr("The config already matches the models directory."),
-                    kind: ModalKind::Info,
-                    action: ModalAction::Dismiss,
-                });
+                self.request_modal(
+                    i18n::tr("Check Models"),
+                    i18n::tr("The config already matches the models directory."),
+                    ModalKind::Info,
+                    ModalAction::Dismiss,
+                );
             }
             return;
         }
@@ -993,12 +990,65 @@ impl EngineConfigApp {
                 ("stale", &stale.len().to_string()),
             ],
         );
-        self.modal = Some(ModalState {
-            title: i18n::tr("Check Models"),
+        self.request_modal(
+            i18n::tr("Check Models"),
             body,
-            kind: ModalKind::Confirm,
-            action: ModalAction::ApplyModels { missing, stale },
-        });
+            ModalKind::Confirm,
+            ModalAction::ApplyModels { missing, stale },
+        );
+    }
+
+    /// Open a confirm/info/error dialog through the prompt mechanism (proper
+    /// dialog windows, reference standard): a worker thread asks and reports
+    /// the answer back over a channel drained in `render`.
+    fn request_modal(&mut self, title: String, body: String, kind: ModalKind, action: ModalAction) {
+        let sh = self.shared.clone();
+        let (tx, rx) = mpsc::channel();
+        self.modal_rx = Some(rx);
+        self.pending_modal = Some((action, kind == ModalKind::Confirm));
+        match kind {
+            ModalKind::Confirm => {
+                std::thread::spawn(move || {
+                    let yes = super::install::ask_question(&sh, &title, &body, false);
+                    let _ = tx.send(yes);
+                });
+            }
+            other => {
+                std::thread::spawn(move || {
+                    let level = if other == ModalKind::Error {
+                        super::MessageLevel::Critical
+                    } else {
+                        super::MessageLevel::Info
+                    };
+                    super::install::message_box(&sh, level, &title, &body);
+                    let _ = tx.send(false);
+                });
+            }
+        };
+    }
+
+    /// Drain prompt-dialog answers reported by the worker threads.
+    fn drain_modal_rx(&mut self) {
+        if let Some(rx) = &self.modal_rx {
+            let mut yes = None;
+            while let Ok(v) = rx.try_recv() {
+                yes = Some(v);
+            }
+            if let Some(yes) = yes {
+                self.modal_rx = None;
+                if yes {
+                    if let Some((action, true)) = self.pending_modal.take() {
+                        match action {
+                            ModalAction::Dismiss => {}
+                            ModalAction::SaveAnyway => self.write_save(),
+                            ModalAction::ApplyModels { missing, stale } => {
+                                self.apply_models_check_action(missing, stale);
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 
     fn apply_models_check_action(&mut self, missing: Vec<PathBuf>, stale: Vec<Value>) {
@@ -1014,25 +1064,25 @@ impl EngineConfigApp {
         if let Ok(pretty) = serde_json::to_string_pretty(&data) {
             self.text = format!("{pretty}\n");
         }
-        self.modal = Some(ModalState {
-            title: i18n::tr("Check Models"),
-            body: i18n::tr_f(
+        self.request_modal(
+            i18n::tr("Check Models"),
+            i18n::tr_f(
                 "Added {added} and removed {removed} entries. Review the text and save the file.",
                 &[("added", &added.to_string()), ("removed", &removed.to_string())],
             ),
-            kind: ModalKind::Info,
-            action: ModalAction::Dismiss,
-        });
+            ModalKind::Info,
+            ModalAction::Dismiss,
+        );
     }
 
     fn save(&mut self) {
         let Some(path) = self.cfg_path.clone() else {
-            self.modal = Some(ModalState {
-                title: i18n::tr("Error"),
-                body: i18n::tr("Engine config file was not found."),
-                kind: ModalKind::Error,
-                action: ModalAction::Dismiss,
-            });
+            self.request_modal(
+                i18n::tr("Error"),
+                i18n::tr("Engine config file was not found."),
+                ModalKind::Error,
+                ModalAction::Dismiss,
+            );
             return;
         };
         if self.text == self.orig_text {
@@ -1042,15 +1092,15 @@ impl EngineConfigApp {
         if is_json_path(&path) {
             if let Err(e) = serde_json::from_str::<Value>(&self.text) {
                 let err = e.to_string();
-                self.modal = Some(ModalState {
-                    title: i18n::tr("Error"),
-                    body: i18n::tr_f(
+                self.request_modal(
+                    i18n::tr("Error"),
+                    i18n::tr_f(
                         "The text is not valid JSON:\n{err}\n\nSave anyway?",
                         &[("err", &err)],
                     ),
-                    kind: ModalKind::Confirm,
-                    action: ModalAction::SaveAnyway,
-                });
+                    ModalKind::Confirm,
+                    ModalAction::SaveAnyway,
+                );
                 return;
             }
         }
@@ -1065,20 +1115,22 @@ impl EngineConfigApp {
         if err.is_empty() {
             self.should_close = true;
         } else {
-            self.modal = Some(ModalState {
-                title: i18n::tr("Error"),
-                body: i18n::tr_f(
+            self.request_modal(
+                i18n::tr("Error"),
+                i18n::tr_f(
                     "Cannot save {path}: {err}",
                     &[("path", &path.to_string_lossy()), ("err", &err)],
                 ),
-                kind: ModalKind::Error,
-                action: ModalAction::Dismiss,
-            });
+                ModalKind::Error,
+                ModalAction::Dismiss,
+            );
         }
     }
 
     /// Render the dialog into `ui` (host viewport or legacy window).
     pub fn render(&mut self, ui: &mut Ui) {
+        // Prompt-dialog continuations first (proper dialog windows).
+        self.drain_modal_rx();
         // Drain worker channels first.
         if let Some(rx) = &self.keys_rx {
             match rx.try_recv() {
@@ -1136,16 +1188,15 @@ impl EngineConfigApp {
             self.check_models(false);
         }
 
-        let esc = super::esc_pressed(ui);
-        if esc {
-            if self.modal.is_some() {
-                self.modal = None;
-            } else {
-                self.should_close = true;
-                return;
-            }
+        // Escape closes the dialog (Qt QDialog reject); prompt dialogs are
+        // separate windows and close themselves.
+        if super::esc_pressed(ui) {
+            self.should_close = true;
+            return;
         }
-        if ui.input(|i| i.key_pressed(egui::Key::S) && i.modifiers.ctrl) && self.modal.is_none() {
+        if ui.input(|i| i.key_pressed(egui::Key::S) && i.modifiers.ctrl)
+            && self.modal_rx.is_none()
+        {
             self.save();
         }
 
@@ -1273,7 +1324,7 @@ impl EngineConfigApp {
         if check_clicked {
             self.check_models(true);
         }
-        if save_clicked && self.modal.is_none() {
+        if save_clicked && self.modal_rx.is_none() {
             self.save();
         }
         if close_clicked {
@@ -1886,7 +1937,7 @@ impl EngineConfigApp {
             self.on_tr_complete(msg);
         }
 
-        if self.modal.is_none() {
+        if self.modal_rx.is_none() {
             if let Some(bubble) = self.bubble.clone() {
                 let rect = draw_tr_bubble(ui, &bubble.anchor, &bubble.text);
                 self.bubble_rect = Some(rect);
@@ -1898,68 +1949,6 @@ impl EngineConfigApp {
         }
 
         // Editor context menu (Copy / Paste / Select all) above everything.
-
-        // Modal message/question overlay (last, above everything else).
-        let mut modal_choice: Option<bool> = None; // Some(true)=Yes/OK, Some(false)=No, None=no click
-        let mut modal_closed_by_esc = false;
-        if let Some(m) = self.modal.clone() {
-            let mut clicked_yes = false;
-            let mut clicked_no = false;
-            egui::Window::new("engine_config_modal")
-                .title_bar(false)
-                .collapsible(false)
-                .resizable(false)
-                .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
-                .order(egui::Order::Foreground)
-                .show(ui.ctx(), |ui| {
-                    ui.set_max_width(420.0);
-                    ui.label(RichText::new(&m.title).strong());
-                    ui.add_space(4.0);
-                    ui.add(egui::Label::new(&m.body).wrap());
-                    ui.add_space(8.0);
-                    ui.separator();
-                    ui.horizontal(|ui| {
-                        match m.kind {
-                            ModalKind::Confirm => {
-                                if ui.button(i18n::tr("Yes")).clicked() {
-                                    clicked_yes = true;
-                                }
-                                if ui.button(i18n::tr("No")).clicked() {
-                                    clicked_no = true;
-                                }
-                            }
-                            _ => {
-                                if ui.button(i18n::tr("OK")).clicked() {
-                                    clicked_yes = true;
-                                }
-                            }
-                        }
-                    });
-                });
-            if super::esc_pressed(ui) {
-                modal_closed_by_esc = true;
-            }
-            if clicked_yes {
-                modal_choice = Some(true);
-            } else if clicked_no {
-                modal_choice = Some(false);
-            }
-            if modal_closed_by_esc {
-                self.modal = None;
-            } else if let Some(yes) = modal_choice {
-                let action = m.action.clone();
-                self.modal = None;
-                if yes {
-                    match action {
-                        ModalAction::Dismiss => {}
-                        ModalAction::SaveAnyway => self.write_save(),
-                        ModalAction::ApplyModels { missing, stale } => {
-                            self.apply_models_check_action(missing, stale);
-                        }
-                    }
-                }
-            }
-        }
 
         // Application-level busy cursor while any translation is in flight.
         if !self.tr_inflight.is_empty() {

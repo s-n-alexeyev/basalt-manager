@@ -162,6 +162,7 @@
     "Run": "تشغيل",
     "Stop": "إيقاف",
     "Export": "تصدير",
+    "Export path:": "مسار التصدير:",
     "Elapsed: {dur}": "المنقضي: {dur}",
     "Results": "النتائج",
     "History": "السجل",

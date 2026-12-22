@@ -162,6 +162,7 @@
     "Run": "実行",
     "Stop": "停止",
     "Export": "エクスポート",
+    "Export path:": "エクスポートパス：",
     "Elapsed: {dur}": "経過: {dur}",
     "Results": "結果",
     "History": "履歴",

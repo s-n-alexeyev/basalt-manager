@@ -162,6 +162,7 @@
     "Run": "Ausführen",
     "Stop": "Stopp",
     "Export": "Export",
+    "Export path:": "Exportpfad:",
     "Elapsed: {dur}": "Laufzeit: {dur}",
     "Results": "Ergebnisse",
     "History": "Verlauf",

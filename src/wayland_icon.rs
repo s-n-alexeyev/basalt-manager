@@ -53,7 +53,20 @@ impl IconKind {
     fn rgba(&self, size: u32) -> Vec<u8> {
         match self {
             IconKind::Logo { active, theme } => crate::icon::make_logo_icon(size, *active, theme),
-            IconKind::Question => crate::icon::make_question_icon(size),
+            IconKind::Question => {
+                // Accent-coloured question circle — the dialog reference
+                // standard (user request 22.12.2026), accent read from the
+                // system like the rest of the visuals.
+                let light = crate::config::detect_system_theme_cached() == "light";
+                let accent = crate::ui::resolve_accent(
+                    crate::config::detect_accent_color_cached(),
+                    light,
+                );
+                crate::icon::make_question_circle_icon(
+                    size,
+                    (accent.r(), accent.g(), accent.b()),
+                )
+            }
         }
     }
 }

@@ -9,10 +9,11 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use egui::{Align2, Color32, RichText, Ui};
+use egui::{Color32, RichText, Ui};
 
 use crate::bench::{self, BenchPreset, BenchRecord, BenchRunResult, BenchTools};
 use crate::i18n;
@@ -107,20 +108,6 @@ enum ModalAction {
     DeleteHistory { run_dir: String },
 }
 
-#[derive(Debug, Clone)]
-struct MessageModal {
-    title: String,
-    body: String,
-    kind: ModalKind,
-    yes_action: ModalAction,
-}
-
-#[derive(Debug, Clone)]
-struct ExportModal {
-    text: String,
-    path: String,
-}
-
 #[derive(Default)]
 struct UiActions {
     run_stop: bool,
@@ -160,8 +147,13 @@ pub struct BenchApp {
     hist_sort_desc: bool,
     selected_history_key: Option<String>,
 
-    modal: Option<MessageModal>,
-    export_modal: Option<ExportModal>,
+    /// Prompt-dialog continuations (proper dialog windows, reference
+    /// standard): worker threads ask and report the answers back, drained in
+    /// `poll`.
+    modal_rx: Option<mpsc::Receiver<bool>>,
+    pending_modal_action: Option<(ModalAction, bool)>,
+    export_rx: Option<mpsc::Receiver<Option<String>>>,
+    export_text: Option<String>,
     /// Config generation this app last reacted to (bench tools/presets are
     /// re-resolved from the new config when it changes — user request
     /// 22.12.2026: saved settings take effect immediately).
@@ -199,8 +191,10 @@ impl BenchApp {
             hist_sort_col: None,
             hist_sort_desc: false,
             selected_history_key: None,
-            modal: None,
-            export_modal: None,
+            modal_rx: None,
+            pending_modal_action: None,
+            export_rx: None,
+            export_text: None,
             cfg_gen,
             should_close: false,
         };
@@ -436,7 +430,52 @@ impl BenchApp {
     }
 
     fn open_export_text(&mut self, text: String, path: String) {
-        self.export_modal = Some(ExportModal { text, path });
+        // Export path through the Text prompt dialog (proper window); the
+        // worker thread reports the entered path back over a channel.
+        let sh = self.shared.clone();
+        let (tx, rx) = mpsc::channel();
+        self.export_rx = Some(rx);
+        self.export_text = Some(text);
+        std::thread::spawn(move || {
+            let v = super::install::ask_text(
+                &sh,
+                &i18n::tr("Export"),
+                &i18n::tr("Export path:"),
+                &path,
+            );
+            let _ = tx.send(v);
+        });
+    }
+
+    /// Open a confirm/info/error dialog through the prompt mechanism (proper
+    /// dialog windows, reference standard): a worker thread asks and reports
+    /// the answer back over a channel drained in `poll`.
+    fn request_modal(
+        &mut self,
+        title: String,
+        body: String,
+        kind: ModalKind,
+        yes_action: ModalAction,
+    ) {
+        let sh = self.shared.clone();
+        let (tx, rx) = mpsc::channel();
+        self.modal_rx = Some(rx);
+        self.pending_modal_action = Some((yes_action, kind == ModalKind::Confirm));
+        match kind {
+            ModalKind::Confirm => std::thread::spawn(move || {
+                let yes = super::install::ask_question(&sh, &title, &body, false);
+                let _ = tx.send(yes);
+            }),
+            other => std::thread::spawn(move || {
+                let level = if other == ModalKind::Error {
+                    super::MessageLevel::Critical
+                } else {
+                    super::MessageLevel::Info
+                };
+                super::install::message_box(&sh, level, &title, &body);
+                let _ = tx.send(false);
+            }),
+        };
     }
 
     fn open_export_last(&mut self) {
@@ -477,14 +516,14 @@ impl BenchApp {
             "Delete the {preset} run from {when} together with its result folder?",
             &[("preset", &label), ("when", &rec.when)],
         );
-        self.modal = Some(MessageModal {
-            title: i18n::tr("Delete"),
+        self.request_modal(
+            i18n::tr("Delete"),
             body,
-            kind: ModalKind::Confirm,
-            yes_action: ModalAction::DeleteHistory {
+            ModalKind::Confirm,
+            ModalAction::DeleteHistory {
                 run_dir: rec.run_dir.clone().unwrap_or_default(),
             },
-        });
+        );
     }
 
     fn save_export(&mut self, path: &str, text: String) {
@@ -494,20 +533,20 @@ impl BenchApp {
         }
         match std::fs::write(p, text.as_bytes()) {
             Ok(()) => {
-                self.modal = Some(MessageModal {
-                    title: i18n::tr("Export"),
-                    body: i18n::tr_f("Saved to {path}", &[("path", &p.to_string_lossy())]),
-                    kind: ModalKind::Info,
-                    yes_action: ModalAction::Dismiss,
-                });
+                self.request_modal(
+                    i18n::tr("Export"),
+                    i18n::tr_f("Saved to {path}", &[("path", &p.to_string_lossy())]),
+                    ModalKind::Info,
+                    ModalAction::Dismiss,
+                );
             }
             Err(e) => {
-                self.modal = Some(MessageModal {
-                    title: i18n::tr("Error"),
-                    body: e.to_string(),
-                    kind: ModalKind::Error,
-                    yes_action: ModalAction::Dismiss,
-                });
+                self.request_modal(
+                    i18n::tr("Error"),
+                    e.to_string(),
+                    ModalKind::Error,
+                    ModalAction::Dismiss,
+                );
             }
         }
     }
@@ -531,6 +570,38 @@ impl BenchApp {
     }
 
     fn poll(&mut self) {
+        // Prompt-dialog continuations (proper dialog windows): worker
+        // threads report their answers here.
+        if let Some(rx) = &self.modal_rx {
+            let mut yes = None;
+            while let Ok(v) = rx.try_recv() {
+                yes = Some(v);
+            }
+            if let Some(yes) = yes {
+                self.modal_rx = None;
+                if yes {
+                    if let Some((action, true)) = self.pending_modal_action.take() {
+                        self.run_modal_action(action);
+                    } else {
+                        self.pending_modal_action = None;
+                    }
+                }
+            }
+        }
+        if let Some(rx) = &self.export_rx {
+            let mut done = None;
+            while let Ok(v) = rx.try_recv() {
+                done = Some(v);
+            }
+            if let Some(v) = done {
+                self.export_rx = None;
+                if let Some(text) = self.export_text.take() {
+                    if let Some(path) = v {
+                        self.save_export(&path, text);
+                    }
+                }
+            }
+        }
         let Some(job) = self.job.clone() else { return };
         if !self.running {
             return;
@@ -574,12 +645,12 @@ impl BenchApp {
             self.log_prefix = None;
             self.reload_history();
             if job.stopped_engine && !job.restart_requested.swap(true, Ordering::SeqCst) {
-                self.modal = Some(MessageModal {
-                    title: i18n::tr("Benchmark"),
-                    body: i18n::tr("The benchmark finished. Start the engine again?"),
-                    kind: ModalKind::Confirm,
-                    yes_action: ModalAction::RestartEngine,
-                });
+                self.request_modal(
+                    i18n::tr("Benchmark"),
+                    i18n::tr("The benchmark finished. Start the engine again?"),
+                    ModalKind::Confirm,
+                    ModalAction::RestartEngine,
+                );
             }
         }
     }
@@ -591,12 +662,7 @@ impl BenchApp {
     }
 
     fn show_message(&mut self, title: &str, body: String, kind: ModalKind) {
-        self.modal = Some(MessageModal {
-            title: title.to_string(),
-            body,
-            kind,
-            yes_action: ModalAction::Dismiss,
-        });
+        self.request_modal(title.to_string(), body, kind, ModalAction::Dismiss);
     }
 
     fn on_run_button(&mut self) {
@@ -641,16 +707,16 @@ impl BenchApp {
             return;
         }
         if preset.needs_engine && super::engine_is_active_current(&self.shared) {
-            self.modal = Some(MessageModal {
-                title: i18n::tr("Benchmark"),
-                body: i18n::tr(
+            self.request_modal(
+                i18n::tr("Benchmark"),
+                i18n::tr(
                     "The benchmark needs the GPU to itself, but the engine is running. Stop the engine?",
                 ),
-                kind: ModalKind::Confirm,
-                yes_action: ModalAction::RunBench {
+                ModalKind::Confirm,
+                ModalAction::RunBench {
                     stopped_engine: true,
                 },
-            });
+            );
             return;
         }
         self.execute_run(false);
@@ -805,16 +871,11 @@ impl BenchApp {
             ui.ctx().request_repaint_after(Duration::from_millis(250));
         }
 
-        // Escape closes a modal first, then the dialog (Qt QDialog reject).
+        // Escape closes the dialog (Qt QDialog reject); prompt dialogs are
+        // separate windows and close themselves.
         if super::esc_pressed(ui) {
-            if self.modal.is_some() {
-                self.modal = None;
-            } else if self.export_modal.is_some() {
-                self.export_modal = None;
-            } else {
-                self.should_close = true;
-                return;
-            }
+            self.should_close = true;
+            return;
         }
 
         let shared = self.shared.clone();
@@ -848,7 +909,6 @@ impl BenchApp {
             self.model_name.as_str()
         };
         let head_text = i18n::tr_f("Model: {model}", &[("model", model_label)]);
-        let has_modal_before = self.modal.is_some() || self.export_modal.is_some();
 
         let mut actions = UiActions::default();
         let mut args_buf = self.args_text.clone();
@@ -1012,8 +1072,8 @@ impl BenchApp {
             actions.tab = Some(tab);
         }
 
-        // Apply base-UI actions only when no modal was open this pass.
-        if !has_modal_before {
+        // Base-UI actions.
+        {
             if let Some(tab) = actions.tab {
                 self.tab = tab;
             }
@@ -1046,117 +1106,6 @@ impl BenchApp {
             }
             if actions.run_stop {
                 self.on_run_button();
-            }
-        }
-
-        // Modal overlay (QMessageBox analog), rendered last and on top.
-        let modal_now = self.modal.clone();
-        if let Some(m) = modal_now {
-            draw_backdrop(ui);
-            let mut clicked_yes = false;
-            let mut clicked_no = false;
-            egui::Window::new("bench_message_modal")
-                .title_bar(false)
-                .collapsible(false)
-                .resizable(false)
-                .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
-                .order(egui::Order::Foreground)
-                .show(ui.ctx(), |ui| {
-                    ui.set_max_width(430.0);
-                    let title_color = if m.kind == ModalKind::Error {
-                        Color32::from_rgb(0xB3, 0x26, 0x1E)
-                    } else {
-                        ui.visuals().text_color()
-                    };
-                    ui.label(
-                        RichText::new(&m.title)
-                            .strong()
-                            .color(title_color),
-                    );
-                    ui.add_space(4.0);
-                    ui.add(egui::Label::new(&m.body).wrap());
-                    ui.add_space(8.0);
-                    ui.separator();
-                    ui.horizontal(|ui| {
-                        if m.kind == ModalKind::Confirm {
-                            if ui.button(i18n::tr("No")).clicked() {
-                                clicked_no = true;
-                            }
-                            if ui.button(i18n::tr("Yes")).clicked() {
-                                clicked_yes = true;
-                            }
-                        } else if ui.button("OK").clicked() {
-                            clicked_yes = true;
-                        }
-                    });
-                });
-            if clicked_yes || clicked_no {
-                let action = if clicked_yes {
-                    m.yes_action.clone()
-                } else {
-                    ModalAction::Dismiss
-                };
-                self.modal = None;
-                self.run_modal_action(action);
-            }
-        }
-
-        // Export path dialog (QFileDialog.getSaveFileName analog).
-        if let Some(em) = self.export_modal.clone() {
-            draw_backdrop(ui);
-            let mut path_buf = em.path.clone();
-            let mut save = false;
-            let mut cancel = false;
-            egui::Window::new("bench_export_modal")
-                .title_bar(false)
-                .collapsible(false)
-                .resizable(false)
-                .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
-                .order(egui::Order::Foreground)
-                .show(ui.ctx(), |ui| {
-                    ui.set_width(420.0);
-                    ui.label(RichText::new(i18n::tr("Export")).strong());
-                    ui.add_space(4.0);
-                    ui.add(
-                        egui::Label::new(
-                            RichText::new(&em.path).weak().small(),
-                        )
-                        .wrap(),
-                    );
-                    ui.add_space(2.0);
-                    ui.add(
-                        widgets::text_field(&mut path_buf)
-                            .desired_width(f32::INFINITY),
-                    );
-                    ui.add_space(8.0);
-                    ui.separator();
-                    ui.horizontal(|ui| {
-                        if ui.button(i18n::tr("Cancel")).clicked() {
-                            cancel = true;
-                        }
-                        if ui
-                            .add_enabled(
-                                !path_buf.trim().is_empty(),
-                                egui::Button::new(i18n::tr("Save")),
-                            )
-                            .clicked()
-                        {
-                            save = true;
-                        }
-                    });
-                    if ui.input(|i| i.key_pressed(egui::Key::Enter))
-                        && !path_buf.trim().is_empty()
-                    {
-                        save = true;
-                    }
-                });
-            if cancel {
-                self.export_modal = None;
-            } else if save {
-                self.export_modal = None;
-                self.save_export(&path_buf, em.text.clone());
-            } else if let Some(em_mut) = &mut self.export_modal {
-                em_mut.path = path_buf;
             }
         }
     }
@@ -1484,21 +1433,6 @@ fn tail_chars(text: &str, max_chars: usize) -> String {
     chars[start..].iter().collect()
 }
 
-fn draw_backdrop(ui: &Ui) {
-    let screen = ui.ctx().content_rect();
-    egui::Area::new(egui::Id::unique("bench_modal_backdrop"))
-        .order(egui::Order::Middle)
-        .fixed_pos(screen.min)
-        .show(ui.ctx(), |ui| {
-            let (rect, _) = ui.allocate_exact_size(screen.size(), egui::Sense::click());
-            ui.painter().rect_filled(
-                rect,
-                0.0,
-                Color32::from_black_alpha(70),
-            );
-        });
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1591,8 +1525,10 @@ mod tests {
             hist_sort_col: None,
             hist_sort_desc: false,
             selected_history_key: None,
-            modal: None,
-            export_modal: None,
+            modal_rx: None,
+            pending_modal_action: None,
+            export_rx: None,
+            export_text: None,
             cfg_gen: 0,
             should_close: false,
         };
