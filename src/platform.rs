@@ -48,6 +48,73 @@ pub fn release_heap_pages() {
     }
 }
 
+/// Local non-loopback IPv4 addresses (Unix: `getifaddrs`). Used to build
+/// reachable web-seed URLs and to filter self-connections in the peer
+/// connector. Windows returns an empty list (best effort).
+#[cfg(unix)]
+pub fn local_ipv4_set() -> Vec<std::net::Ipv4Addr> {
+    let mut out = Vec::new();
+    unsafe {
+        let mut head: *mut libc::ifaddrs = std::ptr::null_mut();
+        if libc::getifaddrs(&mut head) != 0 {
+            return out;
+        }
+        let mut cur = head;
+        while !cur.is_null() {
+            let ifa = &*cur;
+            let addr = ifa.ifa_addr;
+            if !addr.is_null()
+                && (*addr).sa_family as libc::c_int == libc::AF_INET
+            {
+                let sin = addr as *const libc::sockaddr_in;
+                let octets = (*sin).sin_addr.s_addr.to_be_bytes();
+                let ip = std::net::Ipv4Addr::from(octets);
+                if !ip.is_loopback() && !ip.is_unspecified() {
+                    out.push(ip);
+                }
+            }
+            cur = ifa.ifa_next;
+        }
+        libc::freeifaddrs(head);
+    }
+    out.sort();
+    out.dedup();
+    out
+}
+
+/// Local non-loopback IPv4 addresses. Stub for non-Unix targets.
+#[cfg(not(unix))]
+pub fn local_ipv4_set() -> Vec<std::net::Ipv4Addr> {
+    Vec::new()
+}
+
+/// Primary LAN IPv4, mirroring the Python original's `_primary_lan_ip`:
+/// prefer `192.168.*` (except the libvirt bridge), then `10.*`, then any
+/// non-link-local address; falls back to `127.0.0.1`.
+pub fn primary_lan_ip() -> String {
+    let mut cands: Vec<String> = local_ipv4_set().into_iter().map(|ip| ip.to_string()).collect();
+    cands.sort();
+    for ip in &cands {
+        if ip.starts_with("192.168.") && ip != "192.168.122.1" {
+            return ip.clone();
+        }
+    }
+    for ip in &cands {
+        if ip.starts_with("10.") {
+            return ip.clone();
+        }
+    }
+    for ip in &cands {
+        if !ip.starts_with("169.254.") && ip != "192.168.122.1" {
+            return ip.clone();
+        }
+    }
+    cands
+        .into_iter()
+        .next()
+        .unwrap_or_else(|| "127.0.0.1".to_string())
+}
+
 /// Login name of the current user (the sudo password dialog shows an
 /// "Authentication of user …" line like the system authentication dialog);
 /// empty when it cannot be determined, and the line is then omitted.

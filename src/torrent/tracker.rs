@@ -8,8 +8,10 @@ use std::net::Ipv4Addr;
 use super::bencode::{decode as bdecode, Bencode};
 use super::dht::compact_peers;
 
-/// UDP tracker connect magic (BE constant).
-const UDP_TRACKER_MAGIC: u64 = 0x041727198AA3BA98;
+/// UDP tracker connect magic (BEP 15, BE constant). The Python original
+/// carried a corrupted value (`0x041727198AA3BA98`) that no real tracker
+/// accepts; this is the protocol constant used by libtorrent/qBittorrent.
+const UDP_TRACKER_MAGIC: u64 = 0x41727101980;
 
 /// Parsed announce response.
 #[derive(Debug, Clone, Default)]
@@ -125,40 +127,59 @@ pub fn pct_encode(raw: &[u8]) -> String {
     out
 }
 
-/// Split a URL into (scheme, netloc, path). Minimal parser for tracker URLs.
-fn split_url(base: &str) -> Option<(String, String, String)> {
+/// Split a URL into (scheme, netloc, path, query). Minimal parser for tracker
+/// URLs; the query is preserved so passkeys and other pre-existing parameters
+/// survive (`http://host/announce.php?passkey=…`).
+fn split_url(base: &str) -> Option<(String, String, String, String)> {
     let (scheme, rest) = base.split_once("://")?;
-    let (netloc, path) = match rest.find('/') {
+    let (netloc, path_query) = match rest.find('/') {
         Some(i) => (&rest[..i], &rest[i..]),
         None => (rest, ""),
     };
-    Some((scheme.to_string(), netloc.to_string(), path.to_string()))
+    let (path, query) = match path_query.find('?') {
+        Some(i) => (&path_query[..i], &path_query[i + 1..]),
+        None => (path_query, ""),
+    };
+    Some((
+        scheme.to_string(),
+        netloc.to_string(),
+        path.to_string(),
+        query.to_string(),
+    ))
 }
 
 /// Build an HTTP tracker announce URL. Returns "" when the base has no host.
+/// `key` is the stable per-seeder tracker key (BEP 3); an existing query in
+/// `base` is preserved and joined with `&`.
 pub fn http_announce_url(
     base: &str,
     info_hash: &[u8; 20],
     peer_id: &[u8; 20],
     port: u16,
     uploaded: u64,
+    key: i32,
     event: &str,
 ) -> String {
-    let Some((scheme, netloc, path)) = split_url(base) else {
+    let Some((scheme, netloc, path, query)) = split_url(base) else {
         return String::new();
     };
     if netloc.is_empty() {
         return String::new();
     }
     let path = if path.is_empty() { "/announce" } else { path.as_str() };
-    let query = format!(
-        "info_hash={}&peer_id={}&port={}&uploaded={}&downloaded=0&left=0&compact=1&event={}",
+    let existing = query;
+    let mut query = format!(
+        "info_hash={}&peer_id={}&port={}&uploaded={}&downloaded=0&left=0&compact=1&key={}&event={}",
         pct_encode(info_hash),
         pct_encode(peer_id),
         port,
         uploaded,
+        key,
         event
     );
+    if !existing.is_empty() {
+        query = format!("{existing}&{query}");
+    }
     format!("{scheme}://{netloc}{path}?{query}")
 }
 
@@ -171,10 +192,11 @@ pub async fn http_announce(
     peer_id: &[u8; 20],
     port: u16,
     uploaded: u64,
+    key: i32,
     event: &str,
     timeout_secs: u64,
 ) -> Result<AnnounceResponse, String> {
-    let url = http_announce_url(tracker_url, info_hash, peer_id, port, uploaded, event);
+    let url = http_announce_url(tracker_url, info_hash, peer_id, port, uploaded, key, event);
     if url.is_empty() {
         return Err("invalid HTTP tracker URL".to_string());
     }
@@ -252,21 +274,62 @@ fn random_transaction() -> u32 {
     rand::thread_rng().gen_range(0..u32::MAX)
 }
 
-/// Parse a `udp://host:port` (or `host:port`) tracker URL into (host, port).
-/// Hostname resolution (DNS) is left to the caller (`lookup_host`).
+/// Parse a `udp://host:port/announce` (or bare `host:port`) tracker URL into
+/// (host, port). The path/query is ignored, and bracketed IPv6 literals are
+/// supported. Hostname resolution (DNS) is left to the caller.
 pub fn parse_tracker_url(url: &str) -> Option<(String, u16)> {
-    let stripped = url.strip_prefix("udp://").unwrap_or(url);
-    let (host, port) = stripped.split_once(':')?;
+    let stripped = url
+        .strip_prefix("udp://")
+        .or_else(|| url.strip_prefix("udp4://"))
+        .unwrap_or(url);
+    // Authority = everything before the first '/' or '?'.
+    let authority = stripped.split(['/', '?']).next().unwrap_or(stripped);
+    if let Some(rest) = authority.strip_prefix('[') {
+        let (host, tail) = rest.split_once(']')?;
+        let port: u16 = tail.strip_prefix(':')?.parse().ok()?;
+        if host.is_empty() || port == 0 {
+            return None;
+        }
+        return Some((format!("[{host}]"), port));
+    }
+    let (host, port) = authority.rsplit_once(':')?;
     let host = host.trim().to_string();
     let port: u16 = port.trim().parse().ok()?;
-    if host.is_empty() {
+    if host.is_empty() || port == 0 {
         return None;
     }
     Some((host, port))
 }
 
+/// Parse a UDP announce datagram, including the BEP 15 error response
+/// (action 3 + failure string).
+pub fn udp_announce_result(data: &[u8], transaction: u32) -> Result<AnnounceResponse, String> {
+    if data.len() < 8 {
+        return Err("bad announce response".to_string());
+    }
+    let action = rd_u32(data, 0).ok_or_else(|| "bad announce response".to_string())?;
+    let txn = rd_u32(data, 4).ok_or_else(|| "bad announce response".to_string())?;
+    if txn != transaction {
+        return Err("bad announce transaction".to_string());
+    }
+    if action == 3 {
+        let msg = data
+            .get(8..)
+            .map(|b| String::from_utf8_lossy(b).into_owned())
+            .unwrap_or_default();
+        return Err(if msg.is_empty() {
+            "tracker error".to_string()
+        } else {
+            msg
+        });
+    }
+    udp_announce_response(data, transaction).ok_or_else(|| "bad announce response".to_string())
+}
+
 /// Run a full UDP tracker connect + announce, returning the response.
-/// `event`: 0=none, 1=completed, 2=started, 3=stopped.
+/// `event`: 0=none, 1=completed, 2=started, 3=stopped. `key` is the stable
+/// per-seeder tracker key. Requests are re-sent every 5 s until `timeout_secs`
+/// elapses (BEP 15 retransmission).
 pub async fn udp_announce(
     tracker_url: &str,
     info_hash: &[u8; 20],
@@ -276,9 +339,11 @@ pub async fn udp_announce(
     left: u64,
     uploaded: u64,
     event: u32,
+    key: i32,
     timeout_secs: u64,
 ) -> Result<AnnounceResponse, String> {
-    let (host, tracker_port) = parse_tracker_url(tracker_url).ok_or_else(|| "invalid tracker URL".to_string())?;
+    let (host, tracker_port) =
+        parse_tracker_url(tracker_url).ok_or_else(|| "invalid tracker URL".to_string())?;
     let mut addrs = tokio::net::lookup_host((host.as_str(), tracker_port))
         .await
         .map_err(|e| e.to_string())?;
@@ -288,44 +353,84 @@ pub async fn udp_announce(
     let socket = tokio::net::UdpSocket::bind("0.0.0.0:0")
         .await
         .map_err(|e| e.to_string())?;
-    let timeout = std::time::Duration::from_secs(timeout_secs);
+    let total = std::time::Duration::from_secs(timeout_secs.max(1));
+    let resend = std::time::Duration::from_secs(5).min(total);
 
-    // Connect.
+    // Connect (retransmit until the connection id arrives).
     let txn = random_transaction();
-    socket
-        .send_to(&udp_connect_request(txn), addr)
-        .await
-        .map_err(|e| e.to_string())?;
-    let mut buf = [0u8; 64];
-    let conn_id = loop {
-        let recv = tokio::time::timeout(timeout, socket.recv(&mut buf)).await;
-        match recv {
-            Ok(Ok(n)) => {
-                if let Some(cid) = udp_connect_response(&buf[..n], txn) {
-                    break cid;
+    let start = std::time::Instant::now();
+    let conn_id = 'connect: loop {
+        socket
+            .send_to(&udp_connect_request(txn), addr)
+            .await
+            .map_err(|e| e.to_string())?;
+        let mut buf = [0u8; 64];
+        loop {
+            let remaining = total.saturating_sub(start.elapsed());
+            if remaining.is_zero() {
+                return Err("tracker connect timeout".to_string());
+            }
+            match tokio::time::timeout(remaining.min(resend), socket.recv(&mut buf)).await {
+                Ok(Ok(n)) => {
+                    if let Some(cid) = udp_connect_response(&buf[..n], txn) {
+                        break 'connect cid;
+                    }
+                }
+                Ok(Err(e)) => return Err(e.to_string()),
+                Err(_) => {
+                    if start.elapsed() >= total {
+                        return Err("tracker connect timeout".to_string());
+                    }
+                    continue 'connect;
                 }
             }
-            Ok(Err(e)) => return Err(e.to_string()),
-            Err(_) => return Err("tracker connect timeout".to_string()),
         }
     };
 
-    // Announce.
+    // Announce (retransmit until a matching response arrives).
     let txn2 = random_transaction();
-    let key = random_transaction() as i32;
     let req = udp_announce_request(
-        conn_id, txn2, info_hash, peer_id, downloaded, left, uploaded, event, port, key,
+        conn_id,
+        txn2,
+        info_hash,
+        peer_id,
+        downloaded,
+        left,
+        uploaded,
+        event,
+        port,
+        key,
     );
-    socket
-        .send_to(&req, addr)
-        .await
-        .map_err(|e| e.to_string())?;
-    let mut buf = [0u8; 1500];
-    let recv = tokio::time::timeout(timeout, socket.recv(&mut buf)).await;
-    match recv {
-        Ok(Ok(n)) => udp_announce_response(&buf[..n], txn2).ok_or_else(|| "bad announce response".to_string()),
-        Ok(Err(e)) => Err(e.to_string()),
-        Err(_) => Err("tracker announce timeout".to_string()),
+    let start = std::time::Instant::now();
+    'announce: loop {
+        socket
+            .send_to(&req, addr)
+            .await
+            .map_err(|e| e.to_string())?;
+        let mut buf = [0u8; 1500];
+        loop {
+            let remaining = total.saturating_sub(start.elapsed());
+            if remaining.is_zero() {
+                return Err("tracker announce timeout".to_string());
+            }
+            match tokio::time::timeout(remaining.min(resend), socket.recv(&mut buf)).await {
+                Ok(Ok(n)) => {
+                    let parsed = udp_announce_result(&buf[..n], txn2);
+                    // A non-matching transaction is another tracker packet;
+                    // keep waiting until the deadline.
+                    if !matches!(&parsed, Err(e) if e == "bad announce transaction") {
+                        return parsed;
+                    }
+                }
+                Ok(Err(e)) => return Err(e.to_string()),
+                Err(_) => {
+                    if start.elapsed() >= total {
+                        return Err("tracker announce timeout".to_string());
+                    }
+                    continue 'announce;
+                }
+            }
+        }
     }
 }
 
@@ -338,6 +443,8 @@ mod tests {
         let req = udp_connect_request(0x1234);
         assert_eq!(req.len(), 16);
         assert_eq!(&req[0..8], &UDP_TRACKER_MAGIC.to_be_bytes());
+        // BEP 15 protocol id, big-endian: 00 00 04 17 27 10 19 80.
+        assert_eq!(&req[0..8], &[0x00, 0x00, 0x04, 0x17, 0x27, 0x10, 0x19, 0x80]);
         assert_eq!(&req[8..12], &[0, 0, 0, 0]); // action 0
         assert_eq!(&req[12..16], &0x1234u32.to_be_bytes());
     }
@@ -389,16 +496,32 @@ mod tests {
             &[0xBB; 20],
             6881,
             0,
+            42,
             "started",
         );
         assert!(url.starts_with("http://tracker.example:80/announce?info_hash=%AA"));
-        assert!(url.contains("&port=6881&uploaded=0&downloaded=0&left=0&compact=1&event=started"));
+        assert!(url.contains("&port=6881&uploaded=0&downloaded=0&left=0&compact=1&key=42&event=started"));
     }
 
     #[test]
     fn http_announce_default_path() {
-        let url = http_announce_url("http://tracker.example", &[0u8; 20], &[0u8; 20], 1, 0, "none");
+        let url = http_announce_url("http://tracker.example", &[0u8; 20], &[0u8; 20], 1, 0, 7, "none");
         assert!(url.contains("://tracker.example/announce?"));
+    }
+
+    #[test]
+    fn http_announce_preserves_existing_query() {
+        let url = http_announce_url(
+            "http://tracker.example/announce.php?passkey=secret",
+            &[0xAA; 20],
+            &[0xBB; 20],
+            6881,
+            10,
+            42,
+            "none",
+        );
+        assert!(url.starts_with("http://tracker.example/announce.php?passkey=secret&info_hash=%AA"));
+        assert!(url.contains("&key=42&event=none"));
     }
 
     #[test]
@@ -454,7 +577,17 @@ mod tests {
             parse_tracker_url("udp://1.2.3.4:1337"),
             Some(("1.2.3.4".to_string(), 1337))
         );
+        // The default tracker list carries the `/announce` path.
+        assert_eq!(
+            parse_tracker_url("udp://tracker.opentrackr.org:1337/announce"),
+            Some(("tracker.opentrackr.org".to_string(), 1337))
+        );
+        assert_eq!(
+            parse_tracker_url("udp://[::1]:1337/announce"),
+            Some(("[::1]".to_string(), 1337))
+        );
         assert_eq!(parse_tracker_url("not a url"), None);
         assert_eq!(parse_tracker_url("udp://host:notaport"), None);
+        assert_eq!(parse_tracker_url("udp://host:0"), None);
     }
 }

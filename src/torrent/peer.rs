@@ -4,11 +4,12 @@
 //! `TorrentSeeder` (`_handshake`, `_peer_*`, `_ext_handshake_msg`,
 //! `_bitfield_msg`, `_peer_extended`, `_read_span`).
 
+use std::collections::{HashMap, HashSet};
 use std::net::{SocketAddr, SocketAddrV4};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::Arc;
-use std::time::Duration;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -24,14 +25,21 @@ const MSG_PIECE: u8 = 7;
 const MSG_EXTENDED: u8 = 20;
 /// Extension protocol id used for the ut_metadata handshake.
 const EXT_HANDSHAKE: u8 = 0;
+/// Our ut_metadata extension id. PEER wire extension messages addressed to us
+/// use *our* id (the mapping in our extended handshake), while replies to a
+/// peer use the id *it* announced. Confusing the two breaks ut_metadata with
+/// clients whose id differs from 1 (qBittorrent/libtorrent).
+const OUR_UT_METADATA_ID: u8 = 1;
 /// ut_metadata message types.
 const META_REQUEST: u8 = 0;
 const META_DATA: u8 = 1;
 const META_REJECT: u8 = 2;
 /// ut_metadata piece size.
 const META_PIECE_SIZE: usize = 16384;
+/// Timeout for the initial handshake exchange.
+const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 /// Idle timeout for a peer connection.
-const IDLE_TIMEOUT: Duration = Duration::from_secs(60);
+const IDLE_TIMEOUT: Duration = Duration::from_secs(300);
 /// Largest accepted message body (1 MiB).
 const MAX_MSG_LEN: usize = 1 << 20;
 
@@ -113,12 +121,16 @@ pub fn frame(body: &[u8]) -> Vec<u8> {
     out
 }
 
-/// The 68-byte handshake (not length-prefixed).
+/// The 68-byte handshake (not length-prefixed). BEP 10: `reserved[5] |= 0x10`
+/// announces support for the extension protocol; without it clients such as
+/// qBittorrent/libtorrent ignore our extended handshake (no ut_metadata).
 pub fn handshake(info_hash: &[u8; 20], peer_id: &[u8; 20]) -> Vec<u8> {
     let mut out = Vec::with_capacity(68);
     out.push(19);
     out.extend_from_slice(b"BitTorrent protocol");
-    out.extend_from_slice(&[0u8; 8]); // reserved
+    let mut reserved = [0u8; 8];
+    reserved[5] |= 0x10; // extension protocol (BEP 10)
+    out.extend_from_slice(&reserved);
     out.extend_from_slice(info_hash);
     out.extend_from_slice(peer_id);
     out
@@ -128,7 +140,7 @@ pub fn handshake(info_hash: &[u8; 20], peer_id: &[u8; 20]) -> Vec<u8> {
 pub fn ext_handshake(metadata_size: usize) -> Vec<u8> {
     let mut m = std::collections::BTreeMap::new();
     let mut ut = std::collections::BTreeMap::new();
-    ut.insert("ut_metadata".to_string(), Bencode::int(1));
+    ut.insert("ut_metadata".to_string(), Bencode::int(OUR_UT_METADATA_ID as i64));
     m.insert("m".to_string(), Bencode::Dict(ut));
     m.insert("metadata_size".to_string(), Bencode::int(metadata_size as i64));
     let mut body = vec![MSG_EXTENDED, EXT_HANDSHAKE];
@@ -188,15 +200,30 @@ fn metadata_response(rid: u8, piece: u32, info_raw: &[u8]) -> Vec<u8> {
     frame(&body)
 }
 
-/// Handle one inbound peer connection: verify the handshake, announce
-/// completeness, then serve piece requests and ut_metadata until the peer
-/// disconnects or goes idle.
-pub async fn handle_peer(stream: TcpStream, data: Arc<SeedData>) {
+/// Handle one peer connection. `outbound` tells whether *we* initiated the TCP
+/// connection: the connecting side must send its handshake first (BEP 3), so
+/// an outbound handler writes before reading, while an inbound handler reads
+/// first. After the exchange both serve piece requests and ut_metadata.
+pub async fn handle_peer(stream: TcpStream, data: Arc<SeedData>, outbound: bool) {
     let (mut rd, mut wr) = stream.into_split();
 
     // --- handshake ---
+    let hs_bytes = handshake(&data.info_hash, &data.peer_id);
+    if outbound {
+        if tokio::time::timeout(HANDSHAKE_TIMEOUT, wr.write_all(&hs_bytes))
+            .await
+            .is_err()
+        {
+            return;
+        }
+    }
     let mut hs = [0u8; 68];
-    if rd.read_exact(&mut hs).await.is_err() {
+    // Inbound: wait for the peer's handshake. Outbound: we already sent ours;
+    // wait for the peer's answer (both sides exchange handshakes).
+    if tokio::time::timeout(HANDSHAKE_TIMEOUT, rd.read_exact(&mut hs))
+        .await
+        .is_err()
+    {
         return;
     }
     if hs[0] != 19 || &hs[1..20] != b"BitTorrent protocol" {
@@ -205,7 +232,7 @@ pub async fn handle_peer(stream: TcpStream, data: Arc<SeedData>) {
     if hs[28..48] != data.info_hash {
         return;
     }
-    let mut out = handshake(&data.info_hash, &data.peer_id);
+    let mut out = hs_bytes;
     out.extend_from_slice(&ext_handshake(data.info_raw.len()));
     out.extend_from_slice(&bitfield(data.piece_count()));
     if wr.write_all(&out).await.is_err() {
@@ -213,8 +240,9 @@ pub async fn handle_peer(stream: TcpStream, data: Arc<SeedData>) {
     }
 
     // --- message loop ---
-    // The peer's announced ut_metadata extension id (default 1).
-    let mut peer_ut_id: u8 = 1;
+    // The peer's announced ut_metadata extension id (default 1). Replies to
+    // the peer use this id; requests FROM the peer arrive on OUR id.
+    let mut peer_ut_id: u8 = OUR_UT_METADATA_ID;
     loop {
         let mut len_buf = [0u8; 4];
         match tokio::time::timeout(IDLE_TIMEOUT, rd.read_exact(&mut len_buf)).await {
@@ -251,6 +279,14 @@ pub async fn handle_peer(stream: TcpStream, data: Arc<SeedData>) {
                 if blk_len == 0 || blk_len > 32768 {
                     continue;
                 }
+                // BEP 3: a request must stay inside one piece; ignore malformed
+                // requests instead of serving data across a piece boundary.
+                if index as u64 >= data.piece_count() as u64 {
+                    continue;
+                }
+                if (begin as u64) + (blk_len as u64) > data.piece_length {
+                    continue;
+                }
                 let gstart = index as u64 * data.piece_length + begin as u64;
                 match data.read_span(gstart, blk_len) {
                     Some(chunk) => {
@@ -270,7 +306,9 @@ pub async fn handle_peer(stream: TcpStream, data: Arc<SeedData>) {
                 let ext_id = payload[0];
                 let rest = &payload[1..];
                 if ext_id == EXT_HANDSHAKE {
-                    // Peer's extension handshake: learn its ut_metadata id.
+                    // Peer's extension handshake: learn its ut_metadata id
+                    // (used when WE send it a ut_metadata message; we never do,
+                    // but the default keeps replies well-formed).
                     if let Ok(Bencode::Dict(map)) = super::bencode::decode(rest) {
                         if let Some(m) = map.get("m").and_then(|v| v.as_dict()) {
                             if let Some(uid) = m.get("ut_metadata").and_then(|v| v.as_int()) {
@@ -280,8 +318,9 @@ pub async fn handle_peer(stream: TcpStream, data: Arc<SeedData>) {
                             }
                         }
                     }
-                } else if ext_id == peer_ut_id {
-                    // ut_metadata request: {msg_type, piece}
+                } else if ext_id == OUR_UT_METADATA_ID {
+                    // A ut_metadata request addressed to OUR extension id:
+                    // {msg_type, piece}. Reply using the peer's id.
                     if let Ok(Bencode::Dict(map)) = super::bencode::decode(rest) {
                         let msg_type = map.get("msg_type").and_then(|v| v.as_int()).unwrap_or(-1);
                         if msg_type == META_REQUEST as i64 {
@@ -336,7 +375,7 @@ pub async fn spawn_peer_listener(
             let data = data.clone();
             let live2 = live.clone();
             tokio::spawn(async move {
-                handle_peer(stream, data).await;
+                handle_peer(stream, data, false).await;
                 live2.fetch_sub(1, Ordering::Relaxed);
             });
         }
@@ -346,6 +385,9 @@ pub async fn spawn_peer_listener(
 
 /// Spawn an outbound peer connector: dial peers received on `peer_rx` (DHT /
 /// tracker discovery) and serve them, capped by the shared `live` counter.
+/// Duplicate addresses, addresses currently being dialed, and `skip_addrs`
+/// (our own listen endpoints) are filtered; failed or short-lived connections
+/// get a 30 s backoff so a churning peer cannot fill the connection slots.
 /// Runs until `running` is cleared or the discovery channel closes.
 pub fn spawn_peer_connector(
     running: Arc<AtomicBool>,
@@ -353,7 +395,11 @@ pub fn spawn_peer_connector(
     mut peer_rx: tokio::sync::mpsc::UnboundedReceiver<Addr>,
     max_peers: usize,
     live: Arc<AtomicUsize>,
+    skip_addrs: Vec<SocketAddr>,
 ) -> tokio::task::JoinHandle<()> {
+    let skip: HashSet<SocketAddr> = skip_addrs.into_iter().collect();
+    let inflight: Arc<Mutex<HashSet<Addr>>> = Arc::new(Mutex::new(HashSet::new()));
+    let backoff: Arc<Mutex<HashMap<Addr, Instant>>> = Arc::new(Mutex::new(HashMap::new()));
     tokio::spawn(async move {
         loop {
             if !running.load(Ordering::Relaxed) {
@@ -363,22 +409,48 @@ pub fn spawn_peer_connector(
                 maybe_peer = peer_rx.recv() => {
                     let Some(addr) = maybe_peer else { break }; // discovery closed
                     let sa = SocketAddr::V4(SocketAddrV4::new(addr.0, addr.1));
-                    let stream = match tokio::time::timeout(
-                        Duration::from_secs(10),
-                        TcpStream::connect(sa),
-                    ).await {
-                        Ok(Ok(s)) => s,
-                        _ => continue,
-                    };
-                    if live.fetch_add(1, Ordering::Relaxed) >= max_peers {
-                        live.fetch_sub(1, Ordering::Relaxed);
+                    let now = Instant::now();
+                    {
+                        let mut bo = backoff.lock().unwrap();
+                        bo.retain(|_, t| *t > now);
+                        if bo.contains_key(&addr) {
+                            continue;
+                        }
+                    }
+                    if skip.contains(&sa) {
                         continue;
+                    }
+                    {
+                        let mut infl = inflight.lock().unwrap();
+                        if infl.contains(&addr) {
+                            continue;
+                        }
+                        infl.insert(addr);
                     }
                     let data = data.clone();
                     let live2 = live.clone();
+                    let inflight2 = inflight.clone();
+                    let backoff2 = backoff.clone();
                     tokio::spawn(async move {
-                        handle_peer(stream, data).await;
-                        live2.fetch_sub(1, Ordering::Relaxed);
+                        let started = Instant::now();
+                        let mut ok = false;
+                        if let Ok(Ok(stream)) = tokio::time::timeout(
+                            Duration::from_secs(10),
+                            TcpStream::connect(sa),
+                        ).await {
+                            ok = true; // connected; the peer is not "bad"
+                            let cur = live2.fetch_add(1, Ordering::Relaxed);
+                            if cur < max_peers {
+                                handle_peer(stream, data, true).await;
+                            }
+                            live2.fetch_sub(1, Ordering::Relaxed);
+                        }
+                        inflight2.lock().unwrap().remove(&addr);
+                        // A connection that failed or died immediately is
+                        // suspicious: back it off before trying again.
+                        if !ok || started.elapsed() < Duration::from_secs(5) {
+                            backoff2.lock().unwrap().insert(addr, Instant::now() + Duration::from_secs(30));
+                        }
                     });
                 }
                 _ = tokio::time::sleep(Duration::from_millis(200)) => {
@@ -404,6 +476,10 @@ mod tests {
         assert_eq!(hs.len(), 68);
         assert_eq!(hs[0], 19);
         assert_eq!(&hs[1..20], b"BitTorrent protocol");
+        // BEP 10 extension bit: reserved[5] (byte index 25) = 0x10.
+        assert_eq!(hs[25], 0x10);
+        assert_eq!(&hs[20..25], &[0, 0, 0, 0, 0]);
+        assert_eq!(&hs[26..28], &[0, 0]);
         assert_eq!(&hs[28..48], &ih);
         assert_eq!(&hs[48..68], &pid);
     }
@@ -513,6 +589,8 @@ mod tests {
         body
     }
 
+
+
     #[tokio::test]
     async fn peer_serves_piece_end_to_end() {
         let dir = std::env::temp_dir().join("bm_peer_e2e");
@@ -564,6 +642,47 @@ mod tests {
 
         running.store(false, Ordering::Relaxed);
         handle.abort();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// An outbound connection must send its handshake FIRST (BEP 3): the mock
+    /// server here reads it before replying, which is what libtorrent/qBittorrent
+    /// expect from a connecting seeder.
+    #[tokio::test]
+    async fn outbound_peer_sends_handshake_first() {
+        let dir = std::env::temp_dir().join("bm_peer_outbound");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let data = Arc::new(seed_with_files(&dir, &[("a", b"abcdefghij")]));
+        let data_for_handler = data.clone();
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            let (mut stream, _addr) = listener.accept().await.unwrap();
+            // 1) Our handshake must arrive before anything else.
+            let mut hs = [0u8; 68];
+            stream.read_exact(&mut hs).await.unwrap();
+            assert_eq!(&hs[1..20], b"BitTorrent protocol");
+            assert_eq!(&hs[28..48], &data.info_hash);
+            assert_eq!(hs[25], 0x10);
+            // 2) Reply with our own handshake.
+            stream
+                .write_all(&handshake(&data.info_hash, &data.peer_id))
+                .await
+                .unwrap();
+            // 3) Then the seeder announces ext handshake + bitfield.
+            let _ext = read_message(&mut stream).await;
+            let _bf = read_message(&mut stream).await;
+        });
+        let stream = tokio::time::timeout(Duration::from_secs(5), TcpStream::connect(("127.0.0.1", port)))
+            .await
+            .unwrap()
+            .unwrap();
+        let handler = tokio::spawn(handle_peer(stream, data_for_handler, true));
+        // Give the mock server time to finish its assertions, then drop the
+        // handler (its message loop would otherwise wait for the idle timeout).
+        let _ = tokio::time::timeout(Duration::from_secs(5), server).await;
+        handler.abort();
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

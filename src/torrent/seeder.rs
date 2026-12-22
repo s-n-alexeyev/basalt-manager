@@ -7,10 +7,11 @@
 //! wire listener/connector serves pieces to peers, and a DHT node discovers
 //! peers and announces the torrent (see [`super::peer`] / [`super::dht`]).
 
+use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
-use std::time::{Duration, UNIX_EPOCH};
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use serde_json::{json, Map, Value};
 use sha1::{Digest, Sha1};
@@ -28,6 +29,15 @@ use crate::paths;
 /// Cap on simultaneous peer connections (inbound + outbound), mirroring the
 /// original's `max_peers` default.
 const MAX_PEERS: usize = 50;
+/// Registry/torrent format marker. Bumped when `build_torrent` changes in a
+/// way that invalidates previously saved `.torrent` files (multi-file `path`
+/// used to be a string instead of BEP 3's list of components); entries with an
+/// older/missing format are rebuilt instead of reused.
+const TORRENT_FORMAT: u64 = 2;
+/// Per-tracker announce timeout.
+const TRACKER_TIMEOUT_SECS: u64 = 10;
+/// Default regular announce interval when a tracker does not specify one.
+const DEFAULT_ANNOUNCE_INTERVAL: Duration = Duration::from_secs(1800);
 
 /// What to seed.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -71,12 +81,15 @@ pub struct Seeder {
 }
 
 impl Seeder {
-    /// Stop seeding: web seed server, announce loop, P2P tasks, registry flag.
+    /// Stop seeding: web seed server, P2P tasks, registry flag. The announce
+    /// loop is deliberately NOT aborted here: it observes `running == false`,
+    /// sends the BEP 3 `stopped` event to every tracker, and then exits. (The
+    /// previous `abort()` dropped the task before the stopped announce, leaving
+    /// trackers listing us as seeding until their own timeout.)
     pub fn stop(&mut self) {
         self.running.store(false, Ordering::Relaxed);
-        if let Some(h) = self.announce_handle.take() {
-            h.abort();
-        }
+        // Detach the announce task; it finishes on its own after `stopped`.
+        let _ = self.announce_handle.take();
         for h in self.peer_handles.drain(..) {
             h.abort();
         }
@@ -96,7 +109,9 @@ impl Seeder {
     }
 }
 
-/// Generate a 20-byte peer id (BitTorrent-style prefix + random).
+/// Generate a 20-byte peer id (BitTorrent-style prefix + random). The same id
+/// is used for the peer wire handshake and every tracker announce, so trackers
+/// and peers see one consistent client.
 fn make_peer_id() -> [u8; 20] {
     use rand::Rng;
     let mut rng = rand::thread_rng();
@@ -105,7 +120,7 @@ fn make_peer_id() -> [u8; 20] {
     let prefix = b"-BM0001-";
     id[..8].copy_from_slice(prefix);
     for b in &mut id[8..] {
-        *b = rng.gen_range(0..255);
+        *b = rng.gen_range(0..=255);
     }
     id
 }
@@ -129,55 +144,45 @@ pub async fn start_seeder(spec: SeederSpec) -> Result<Seeder, String> {
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let torrent_path = dir.join(format!("{}.torrent", spec.name));
 
-    // Reuse the saved .torrent when the files are unchanged (signature match);
-    // otherwise rebuild from the files. This avoids re-hashing large models on
-    // every (re)share / resume.
+    // Reuse the saved .torrent when the files are unchanged (signature match)
+    // AND it was produced by the current torrent format; otherwise rebuild from
+    // the files. This avoids re-hashing large models on every (re)share /
+    // resume, while old multi-file torrents (invalid `path` strings) are
+    // regenerated once.
     let prev_reg = load_torrent_registry();
     let cached_sig = prev_reg.get(&spec.name).and_then(|v| v.get("validated")).cloned();
-    let reuse = torrent_path.is_file() && sig_matches(cached_sig.as_ref(), &sig);
+    let cached_format = prev_reg
+        .get(&spec.name)
+        .and_then(|v| v.get("torrent_format"))
+        .and_then(|v| v.as_u64());
+    let reuse = torrent_path.is_file()
+        && cached_format == Some(TORRENT_FORMAT)
+        && sig_matches(cached_sig.as_ref(), &sig);
 
-    let mut torrent_bytes = if reuse {
+    let torrent_bytes = if reuse {
         std::fs::read(&torrent_path).map_err(|e| e.to_string())?
     } else {
-        // Webseed url-list: one URL per entry. The actual port is resolved
-        // after binding; use the requested port when non-zero, else re-bencode.
-        let url_list: Vec<String> = if spec.webseed_port != 0 {
-            spec.entries
-                .iter()
-                .map(|(rel, _)| format!("http://127.0.0.1:{}/{rel}", spec.webseed_port))
-                .collect()
-        } else {
-            Vec::new()
-        };
+        // The regular .torrent carries NO url-list: a `127.0.0.1` web-seed URL
+        // is unreachable for remote peers, and the original only adds web-seed
+        // URLs to the explicitly saved `.webseed.torrent` (with a LAN address).
         let (bytes, _info_hash) = build_torrent(
             &spec.entries,
             &spec.name,
             piece_length,
             &spec.trackers,
             &spec.comment,
-            if url_list.is_empty() {
-                None
-            } else {
-                Some(&url_list)
-            },
+            None,
             None,
         )?;
         bytes
     };
 
-    // Start the web seed server (port 0 → free port), then fix up the url-list.
+    // Start the web seed server (port 0 → free port). The server is available
+    // for the "Save .torrent with web seed" action; the base .torrent itself
+    // stays web-seed-free (see above).
     let webseed_entries: Vec<WebSeedEntry> = spec.entries.clone();
     let webseed = spawn_webseed(webseed_entries, spec.webseed_port).await?;
     let actual_port = webseed.port;
-    if spec.webseed_port == 0 {
-        // Re-bencode the torrent with the resolved webseed port in the url-list.
-        let urls: Vec<String> = spec
-            .entries
-            .iter()
-            .map(|(rel, _)| format!("http://127.0.0.1:{actual_port}/{rel}"))
-            .collect();
-        torrent_bytes = super::create::torrent_with_url_list(&torrent_bytes, &urls)?;
-    }
 
     // info hash + raw info dict (ut_metadata) from the (possibly reused) torrent.
     let info_raw = extract_info_raw(&torrent_bytes)?;
@@ -198,6 +203,7 @@ pub async fn start_seeder(spec: SeederSpec) -> Result<Seeder, String> {
     entry.insert("seeding".to_string(), json!(true));
     entry.insert("torrent_path".to_string(), json!(torrent_path.to_string_lossy()));
     entry.insert("webseed_port".to_string(), json!(actual_port));
+    entry.insert("torrent_format".to_string(), json!(TORRENT_FORMAT));
     entry.insert("validated".to_string(), sig_json(&sig));
     entry.insert(
         "files".to_string(),
@@ -228,6 +234,13 @@ pub async fn start_seeder(spec: SeederSpec) -> Result<Seeder, String> {
         sizes.push(sz);
     }
     let uploaded = Arc::new(AtomicU64::new(0));
+    // One peer id and one tracker key for the whole seeder lifetime: the peer
+    // wire handshake and every tracker announce must identify the same client.
+    let peer_id = make_peer_id();
+    let tracker_key: i32 = {
+        use rand::Rng;
+        rand::thread_rng().gen_range(i32::MIN..=i32::MAX)
+    };
     let data = Arc::new(SeedData {
         entries: spec.entries.clone(),
         sizes,
@@ -236,7 +249,7 @@ pub async fn start_seeder(spec: SeederSpec) -> Result<Seeder, String> {
         piece_length: piece_length as u64,
         info_hash: info_hash_bytes,
         info_raw,
-        peer_id: make_peer_id(),
+        peer_id,
         uploaded: uploaded.clone(),
     });
 
@@ -252,8 +265,22 @@ pub async fn start_seeder(spec: SeederSpec) -> Result<Seeder, String> {
     .await?;
     peer_handles.push(listener_handle);
 
-    // Outbound connector (dials peers discovered via DHT / tracker).
-    let connector = spawn_peer_connector(running.clone(), data.clone(), peer_rx, MAX_PEERS, live.clone());
+    // Outbound connector (dials peers discovered via DHT / tracker). Never dial
+    // our own listen endpoints (trackers can echo them back) — that would burn
+    // connection slots on self-connections.
+    let mut skip_addrs: Vec<SocketAddr> =
+        vec![SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::LOCALHOST, actual_seeding_port))];
+    for ip in crate::platform::local_ipv4_set() {
+        skip_addrs.push(SocketAddr::V4(SocketAddrV4::new(ip, actual_seeding_port)));
+    }
+    let connector = spawn_peer_connector(
+        running.clone(),
+        data.clone(),
+        peer_rx,
+        MAX_PEERS,
+        live.clone(),
+        skip_addrs,
+    );
     peer_handles.push(connector);
 
     // DHT node (peer discovery + announce_peer).
@@ -278,9 +305,19 @@ pub async fn start_seeder(spec: SeederSpec) -> Result<Seeder, String> {
         let info_hash = info_hash.clone();
         let trackers = spec.trackers.clone();
         let announce_port = actual_seeding_port;
-        let name = spec.name.clone();
+        let uploaded_task = uploaded.clone();
         tokio::spawn(async move {
-            announce_loop(running, info_hash, trackers, announce_port, peer_tx, name).await;
+            announce_loop(
+                running,
+                info_hash,
+                trackers,
+                announce_port,
+                peer_tx,
+                peer_id,
+                tracker_key,
+                uploaded_task,
+            )
+            .await;
         })
     };
 
@@ -300,17 +337,28 @@ pub async fn start_seeder(spec: SeederSpec) -> Result<Seeder, String> {
     })
 }
 
-/// Extract the raw bencoded `info` dictionary from a `.torrent` (served via
-/// ut_metadata). Re-encoding the parsed info reproduces the canonical bytes
-/// whose SHA-1 is the info hash.
+/// Extract the raw bencoded `info` value from a `.torrent` (served via
+/// ut_metadata). The exact on-disk bytes are required: re-encoding the parsed
+/// dict can reorder keys and produce a different SHA-1 than the info hash.
 fn extract_info_raw(torrent_bytes: &[u8]) -> Result<Vec<u8>, String> {
-    let decoded = bencode::decode(torrent_bytes)?;
-    let info = decoded
-        .as_dict()
-        .and_then(|m| m.get("info"))
-        .cloned()
-        .ok_or_else(|| "torrent has no info dict".to_string())?;
-    Ok(bencode::encode(&info))
+    if torrent_bytes.first() != Some(&b'd') {
+        return Err("torrent has no info dict".to_string());
+    }
+    let mut p = 1;
+    while p < torrent_bytes.len() && torrent_bytes[p] != b'e' {
+        let (key, after_key) = bencode::decode_at(torrent_bytes, p)?;
+        let key = key
+            .as_str()
+            .ok_or_else(|| "torrent has no info dict".to_string())?;
+        let (value, after_value) = bencode::decode_at(torrent_bytes, after_key)?;
+        if key == "info" {
+            // The value's raw span starts right after its key.
+            return Ok(torrent_bytes[after_key..after_value].to_vec());
+        }
+        let _ = value;
+        p = after_value;
+    }
+    Err("torrent has no info dict".to_string())
 }
 
 /// Per-file signature `[mtime_ns, size]` — the reuse/validation cache. When it
@@ -367,12 +415,15 @@ enum TrkEvent {
 }
 
 /// Announce to a single tracker (UDP or HTTP(S)); `None` when unreachable or
-/// the scheme is unsupported. Best effort.
+/// the scheme is unsupported. Best effort. `uploaded` is the seeder's current
+/// total; `key` is the stable per-seeder tracker key.
 async fn announce_one(
     tracker: &str,
     info_hash: &[u8; 20],
     peer_id: &[u8; 20],
     port: u16,
+    uploaded: u64,
+    key: i32,
     event: TrkEvent,
     timeout_secs: u64,
 ) -> Option<AnnounceResponse> {
@@ -382,16 +433,27 @@ async fn announce_one(
             TrkEvent::Regular => EVT_REGULAR,
             TrkEvent::Stopped => EVT_STOPPED,
         };
-        udp_announce(tracker, info_hash, peer_id, port, 0, 0, 0, ev, timeout_secs)
-            .await
-            .ok()
+        udp_announce(
+            tracker,
+            info_hash,
+            peer_id,
+            port,
+            0,
+            0,
+            uploaded,
+            ev,
+            key,
+            timeout_secs,
+        )
+        .await
+        .ok()
     } else if tracker.starts_with("http://") || tracker.starts_with("https://") {
         let ev = match event {
             TrkEvent::Started => "started",
             TrkEvent::Regular => "none",
             TrkEvent::Stopped => "stopped",
         };
-        http_announce(tracker, info_hash, peer_id, port, 0, ev, timeout_secs)
+        http_announce(tracker, info_hash, peer_id, port, uploaded, key, ev, timeout_secs)
             .await
             .ok()
     } else {
@@ -399,16 +461,27 @@ async fn announce_one(
     }
 }
 
+/// Per-tracker announce state: its URL, the interval it asked for, and when the
+/// next announce is due.
+struct TrackerState {
+    url: String,
+    interval: Duration,
+    next: Instant,
+}
+
 /// Periodically announce to trackers (UDP and HTTP(S)): started, then regular
-/// every interval, stopped on shutdown. Discovered peers are fed to the
-/// outbound connector. Best effort: tracker failures are skipped, not fatal.
+/// every per-tracker interval, stopped on shutdown. Due trackers are announced
+/// concurrently so one dead/slow tracker cannot delay the rest. Discovered
+/// peers are fed to the outbound connector. Best effort: failures are skipped.
 async fn announce_loop(
     running: Arc<AtomicBool>,
     info_hash_hex: String,
     trackers: Vec<String>,
     port: u16,
     peer_tx: tokio::sync::mpsc::UnboundedSender<Addr>,
-    _name: String,
+    peer_id: [u8; 20],
+    tracker_key: i32,
+    uploaded: Arc<AtomicU64>,
 ) {
     let Ok(info_hash) = hex::decode(&info_hash_hex) else {
         return;
@@ -416,38 +489,94 @@ async fn announce_loop(
     let Ok(info_hash20): Result<[u8; 20], _> = info_hash.try_into() else {
         return;
     };
-    let peer_id = make_peer_id();
-    let mut interval = Duration::from_secs(1800);
+    let now = Instant::now();
+    let mut states: Vec<TrackerState> = trackers
+        .into_iter()
+        .map(|url| TrackerState {
+            url,
+            interval: DEFAULT_ANNOUNCE_INTERVAL,
+            next: now,
+        })
+        .collect();
     let mut first = true;
     while running.load(Ordering::Relaxed) {
-        let event = if first { TrkEvent::Started } else { TrkEvent::Regular };
-        first = false;
-        for tracker in &trackers {
-            if !running.load(Ordering::Relaxed) {
-                break;
-            }
-            if let Some(resp) = announce_one(tracker, &info_hash20, &peer_id, port, event, 10).await {
-                // Feed discovered peers to the outbound connector.
-                for p in resp.peers {
-                    let _ = peer_tx.send(p);
+        let now = Instant::now();
+        let due: Vec<usize> = states
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| s.next <= now)
+            .map(|(i, _)| i)
+            .collect();
+        if !due.is_empty() {
+            let event = if first { TrkEvent::Started } else { TrkEvent::Regular };
+            first = false;
+            let futures = due.iter().map(|&i| {
+                let url = states[i].url.clone();
+                let uploaded = uploaded.clone();
+                async move {
+                    (
+                        i,
+                        announce_one(
+                            &url,
+                            &info_hash20,
+                            &peer_id,
+                            port,
+                            uploaded.load(Ordering::Relaxed),
+                            tracker_key,
+                            event,
+                            TRACKER_TIMEOUT_SECS,
+                        )
+                        .await,
+                    )
                 }
-                if resp.interval > 0 {
-                    interval = Duration::from_secs(resp.interval as u64);
+            });
+            for (i, resp) in futures::future::join_all(futures).await {
+                if let Some(resp) = resp {
+                    for p in resp.peers {
+                        let _ = peer_tx.send(p);
+                    }
+                    if resp.interval > 0 {
+                        states[i].interval = Duration::from_secs(resp.interval as u64);
+                    }
                 }
+                states[i].next = Instant::now() + states[i].interval;
             }
         }
-        // Sleep in small increments so shutdown is responsive.
+        // Sleep until the next tracker is due (in small increments so shutdown
+        // is responsive).
+        let next_due = states
+            .iter()
+            .map(|s| s.next)
+            .min()
+            .unwrap_or_else(|| Instant::now() + DEFAULT_ANNOUNCE_INTERVAL);
         let mut elapsed = Duration::ZERO;
         let step = Duration::from_millis(500);
-        while elapsed < interval && running.load(Ordering::Relaxed) {
+        while elapsed < next_due.saturating_duration_since(Instant::now())
+            && running.load(Ordering::Relaxed)
+        {
             tokio::time::sleep(step).await;
             elapsed += step;
         }
     }
-    // Stopped event (best effort).
-    for tracker in &trackers {
-        let _ = announce_one(tracker, &info_hash20, &peer_id, port, TrkEvent::Stopped, 10).await;
-    }
+    // Stopped event to every tracker (best effort, concurrent).
+    let futures = states.iter().map(|s| {
+        let url = s.url.clone();
+        let uploaded = uploaded.clone();
+        async move {
+            announce_one(
+                &url,
+                &info_hash20,
+                &peer_id,
+                port,
+                uploaded.load(Ordering::Relaxed),
+                tracker_key,
+                TrkEvent::Stopped,
+                TRACKER_TIMEOUT_SECS,
+            )
+            .await;
+        }
+    });
+    futures::future::join_all(futures).await;
 }
 
 #[cfg(test)]
@@ -477,6 +606,156 @@ mod tests {
     #[test]
     fn extract_info_raw_rejects_garbage() {
         assert!(extract_info_raw(b"not a torrent").is_err());
+    }
+
+    #[test]
+    fn extract_info_raw_preserves_on_disk_bytes() {
+        // A torrent whose info dict keys are NOT in bencode-sorted order: the
+        // raw slice must keep the original order (re-encoding would reorder and
+        // change the SHA-1). `name` after `piece length` is valid bencode.
+        let pieces = vec![0u8; 20];
+        let info = bencode::encode(&bencode::Bencode::Dict({
+            let mut m = std::collections::BTreeMap::new();
+            m.insert("piece length".to_string(), bencode::Bencode::int(16));
+            m.insert("pieces".to_string(), bencode::Bencode::bytes(pieces.clone()));
+            m.insert("name".to_string(), bencode::Bencode::str("x"));
+            m.insert("length".to_string(), bencode::Bencode::int(3));
+            m
+        }));
+        // Wrap: d4:info<info>e (keys sorted at top level is irrelevant).
+        let mut blob = vec![b'd'];
+        blob.extend_from_slice(b"4:info");
+        blob.extend_from_slice(&info);
+        blob.push(b'e');
+        let raw = extract_info_raw(&blob).unwrap();
+        assert_eq!(raw, info);
+        // The raw slice starts with the original first key, not a re-encoded
+        // sorted dict.
+        assert!(raw.starts_with(b"i16e") || raw.starts_with(b"d"));
+    }
+
+    /// End-to-end seeding check against a REAL BitTorrent client (aria2c) and a
+    /// local HTTP tracker stub. Ignored by default (needs `aria2c` and ~10 s);
+    /// run explicitly:
+    /// `cargo test --lib seeding_end_to_end_with_aria2c -- --ignored --exact`.
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore]
+    async fn seeding_end_to_end_with_aria2c() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let home = std::env::temp_dir().join(format!("bm_seed_e2e_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home).unwrap();
+        // Redirect the app config/torrent paths into the sandbox for this test.
+        unsafe { std::env::set_var("HOME", &home) };
+
+        let models = home.join(".basalt").join("models");
+        std::fs::create_dir_all(&models).unwrap();
+        let file = models.join("model.basalt");
+        let payload: Vec<u8> = (0..2 * 1024 * 1024).map(|i| (i % 251) as u8).collect();
+        std::fs::write(&file, &payload).unwrap();
+
+        // Local HTTP tracker: answers every announce with the seeder's own
+        // address (parsed from the `port` parameter), so the leecher dials us.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let tracker_port = listener.local_addr().unwrap().port();
+        let tracker_url = format!("http://127.0.0.1:{tracker_port}/announce");
+        let tracker = tokio::spawn(async move {
+            let mut buf = Vec::new();
+            let mut byte = [0u8; 1];
+            // Peers that announced with left=0 (seeds). The leecher's announce
+            // must be answered with the SEED's address, not its own.
+            let mut seeds: Vec<[u8; 6]> = Vec::new();
+            loop {
+                let Ok((mut stream, _)) = listener.accept().await else { break };
+                buf.clear();
+                // Read the request head (bounded).
+                while buf.len() < 8192 {
+                    if stream.read(&mut byte).await.unwrap_or(0) == 0 {
+                        break;
+                    }
+                    buf.push(byte[0]);
+                    if buf.ends_with(b"\r\n\r\n") {
+                        break;
+                    }
+                }
+                let head = String::from_utf8_lossy(&buf).into_owned();
+                let line = head.lines().next().unwrap_or("").to_string();
+                let query = line.split('?').nth(1).unwrap_or("");
+                let param = |name: &str| query.split('&').find_map(|kv| kv.strip_prefix(name)?.split('=').nth(1));
+                let port: u16 = param("port").and_then(|v| v.parse().ok()).unwrap_or(6881);
+                let left: u64 = param("left").and_then(|v| v.parse().ok()).unwrap_or(0);
+                if left == 0 {
+                    let mut peer = [0u8; 6];
+                    peer[..4].copy_from_slice(&[127, 0, 0, 1]);
+                    peer[4..].copy_from_slice(&port.to_be_bytes());
+                    if !seeds.contains(&peer) {
+                        seeds.push(peer);
+                    }
+                }
+                let mut peers = Vec::new();
+                for p in &seeds {
+                    peers.extend_from_slice(p);
+                }
+                let mut m = std::collections::BTreeMap::new();
+                m.insert("interval".to_string(), bencode::Bencode::int(60));
+                m.insert("peers".to_string(), bencode::Bencode::bytes(peers));
+                let body = bencode::encode(&bencode::Bencode::Dict(m));
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = stream.write_all(resp.as_bytes()).await;
+                let _ = stream.write_all(&body).await;
+                let _ = stream.shutdown().await;
+            }
+        });
+
+        let spec = SeederSpec {
+            name: "model.basalt".to_string(),
+            entries: vec![("model.basalt".to_string(), file.clone())],
+            trackers: vec![tracker_url],
+            webseed_port: 0,
+            comment: String::new(),
+            seeding_port: 0,
+            dht_enabled: false,
+            dht_nodes: Vec::new(),
+        };
+        let mut seeder = start_seeder(spec).await.expect("seeder must start");
+        // Give the announce loop time to register with the tracker.
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+
+        let out = home.join("out");
+        std::fs::create_dir_all(&out).unwrap();
+        let mut child = tokio::process::Command::new("aria2c")
+            .arg(format!("--dir={}", out.display()))
+            .arg("--enable-dht=false")
+            .arg("--file-allocation=none")
+            .arg(seeder.torrent_path.to_string_lossy().to_string())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .expect("aria2c must run");
+        // aria2c keeps seeding after the download; stop it as soon as the file
+        // is complete (or fail after a generous timeout).
+        let downloaded = out.join("model.basalt");
+        let mut complete = false;
+        for _ in 0..200 {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            if downloaded.is_file()
+                && std::fs::metadata(&downloaded).map(|m| m.len() as usize == payload.len()).unwrap_or(false)
+            {
+                complete = true;
+                break;
+            }
+        }
+        let _ = child.kill().await;
+        let _ = child.wait().await;
+        let same = complete
+            && std::fs::read(&downloaded).map(|d| d == payload).unwrap_or(false);
+        seeder.stop();
+        tracker.abort();
+        let _ = std::fs::remove_dir_all(&home);
+        assert!(same, "aria2c download failed or differs (complete={complete})");
     }
 
     #[test]

@@ -95,7 +95,18 @@ pub fn build_torrent(
             .zip(sizes.iter())
             .map(|((rel, _), sz)| {
                 let mut f = BTreeMap::new();
-                f.insert("path".to_string(), Bencode::str(rel));
+                // BEP 3: `path` is a list of path components, not one string
+                // with slashes. libtorrent/qBittorrent reject the string form.
+                let parts: Vec<String> = rel
+                    .split('/')
+                    .filter(|p| !p.is_empty())
+                    .map(|p| p.to_string())
+                    .collect();
+                let parts = if parts.is_empty() { vec![rel.clone()] } else { parts };
+                f.insert(
+                    "path".to_string(),
+                    Bencode::list(parts.into_iter().map(|p| Bencode::str(&p)).collect()),
+                );
                 f.insert("length".to_string(), Bencode::int(*sz));
                 Bencode::Dict(f)
             })
@@ -153,6 +164,12 @@ fn quote(s: &str, safe: &str) -> String {
         }
     }
     out
+}
+
+/// Percent-encode a URL path component (safe='/'), matching the original's
+/// `urllib.parse.quote(s)` default. Used for web-seed URLs.
+pub fn quote_path(s: &str) -> String {
+    quote(s, "/")
 }
 
 /// Build a magnet link. `dn` uses quote with safe='/', `tr` with safe=''.
@@ -286,7 +303,7 @@ mod tests {
         let pl = torrent_piece_length(1000);
         let entries = vec![
             ("pack-01.basalt".to_string(), f1),
-            ("pack-02.basalt".to_string(), f2),
+            ("sub/pack-02.basalt".to_string(), f2),
         ];
         let (bytes, _hash) = build_torrent(
             &entries,
@@ -302,7 +319,15 @@ mod tests {
         let map = top.as_dict().unwrap();
         assert_eq!(map.get("announce").unwrap().as_str().unwrap(), "http://t/announce");
         let info = map.get("info").unwrap().as_dict().unwrap();
-        assert!(info.get("files").unwrap().as_list().unwrap().len() == 2);
+        let files = info.get("files").unwrap().as_list().unwrap();
+        assert_eq!(files.len(), 2);
+        // BEP 3: each `path` is a list of components, not a single string.
+        let f0 = files[0].as_dict().unwrap();
+        let p0: Vec<String> = f0.get("path").unwrap().as_list().unwrap().iter().map(|v| v.as_str().unwrap()).collect();
+        assert_eq!(p0, vec!["pack-01.basalt".to_string()]);
+        let f1 = files[1].as_dict().unwrap();
+        let p1: Vec<String> = f1.get("path").unwrap().as_list().unwrap().iter().map(|v| v.as_str().unwrap()).collect();
+        assert_eq!(p1, vec!["sub".to_string(), "pack-02.basalt".to_string()]);
         assert!(info.get("length").is_none());
 
         let _ = std::fs::remove_dir_all(&dir);

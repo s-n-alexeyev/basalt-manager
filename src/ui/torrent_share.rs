@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use egui::{Rect, Ui};
 
 use crate::i18n;
-use crate::torrent::create::{magnet_link, torrent_with_url_list};
+use crate::torrent::create::{magnet_link, quote_path, torrent_with_url_list};
 use crate::torrent::{load_torrent_registry, DEFAULT_TORRENT_TRACKERS};
 use crate::ui::Shared;
 
@@ -335,15 +335,32 @@ impl TorrentShareApp {
             crate::notify::notify(&svc, &i18n::tr("The .torrent file is missing."));
             return;
         }
-        let port = if entry.webseed_port != 0 {
+        let mut port = if entry.webseed_port != 0 {
             entry.webseed_port
         } else {
             self.shared.with_config(|c| c.webseed_port)
         };
+        if port == 0 {
+            port = 8081; // original's fallback when no web-seed port is known
+        }
+        // Reachable web-seed hosts: the primary LAN address first, then
+        // loopback (original `_save_webseed_torrent`). A 127.0.0.1-only URL
+        // list is useless to remote peers. File names are percent-encoded.
+        let mut hosts: Vec<String> = Vec::new();
+        let lan = crate::platform::primary_lan_ip();
+        if lan != "127.0.0.1" && !hosts.contains(&lan) {
+            hosts.push(lan);
+        }
+        if !hosts.contains(&"127.0.0.1".to_string()) {
+            hosts.push("127.0.0.1".to_string());
+        }
         let url_list: Vec<String> = if entry.files.len() == 1 {
-            vec![format!("http://127.0.0.1:{port}/{}", entry.files[0])]
+            hosts
+                .iter()
+                .map(|h| format!("http://{h}:{port}/{}", quote_path(&entry.files[0])))
+                .collect()
         } else {
-            vec![format!("http://127.0.0.1:{port}/")]
+            hosts.iter().map(|h| format!("http://{h}:{port}/")).collect()
         };
         match std::fs::read(&entry.torrent_path) {
             Ok(blob) => match torrent_with_url_list(&blob, &url_list) {

@@ -699,6 +699,7 @@ pub struct HostApp {
     /// Dialog-mode root window title (KWin reports the same string): used
     /// by the Plasma window-management protocol to raise+focus the window
     /// when an already-open dialog is requested again.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     root_title: String,
 
     /// Last tracked geometry of the dialog-mode root window.
@@ -1347,6 +1348,8 @@ impl HostApp {
         ) in snapshot
         {
             // Clone before the builder moves `title` into the viewport.
+            // (Only read on Linux, where the Plasma focus path uses it.)
+            #[cfg_attr(not(target_os = "linux"), allow(unused_variables))]
             let focus_title = title.clone();
             // Resizable dialogs restore the user's last manual geometry (the
             // tracked slot was initialised from `window_sizes` at open);
@@ -1404,6 +1407,7 @@ impl HostApp {
             // stays as best effort.
             let focus_now = focus_slot.swap(false, Ordering::SeqCst);
             if focus_now {
+                #[cfg(target_os = "linux")]
                 if let Some(keep) = self.plasma_keep.as_mut() {
                     keep.activate_title(&focus_title);
                 }
@@ -1521,6 +1525,7 @@ impl eframe::App for HostApp {
                 );
                 // KWin: raise+focus for real (xdg_activation refuses
                 // inactive surfaces); silent no-op off KWin.
+                #[cfg(target_os = "linux")]
                 if let Some(keep) = self.plasma_keep.as_mut() {
                     keep.activate_title(&self.root_title);
                 }

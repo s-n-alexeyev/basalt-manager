@@ -19,9 +19,8 @@ use crate::paths;
 
 /// K-bucket width.
 pub const DHT_K: usize = 8;
-/// Well-known bootstrap nodes (mirrors `DHT_BOOTSTRAP_NODES`).
+/// Well-known bootstrap nodes (the libtorrent/qBittorrent default set).
 pub const DHT_BOOTSTRAP_NODES: &[(&str, u16)] = &[
-    ("dht.ftorrent.com", 51420),
     ("dht.libtorrent.org", 25401),
     ("dht.transmissionbt.com", 6881),
     ("router.bt.ouinet.work", 6881),
@@ -29,6 +28,13 @@ pub const DHT_BOOTSTRAP_NODES: &[(&str, u16)] = &[
 
 const ANNOUNCE_INTERVAL: Duration = Duration::from_secs(600);
 const GET_PEERS_INTERVAL: Duration = Duration::from_secs(120);
+/// While a get_peers search is still expanding (new closer nodes arrive), keep
+/// querying every couple of seconds instead of waiting a full interval.
+const SEARCH_STEP: Duration = Duration::from_secs(2);
+/// How long an announced peer stays servable in our get_peers answers.
+const ANNOUNCED_TTL: Duration = Duration::from_secs(1800);
+/// Max peers returned in one get_peers answer.
+const MAX_ANNOUNCED_PEERS: usize = 50;
 const PING_TIMEOUT: Duration = Duration::from_secs(15);
 const SAVE_INTERVAL: Duration = Duration::from_secs(60);
 const BOOTSTRAP_INTERVAL: Duration = Duration::from_secs(15);
@@ -65,6 +71,26 @@ pub fn peers_compact(peers: &[Addr]) -> Vec<u8> {
         out.extend_from_slice(&port.to_be_bytes());
     }
     out
+}
+
+/// Parse a DHT `values` field. BEP 5 uses a LIST of 6-byte compact peer
+/// strings; some nodes also send a single compact string. Reading only the
+/// bytes form (the old behaviour) silently dropped every real peer.
+pub fn parse_dht_values(value: Option<&Bencode>) -> Vec<Addr> {
+    let Some(value) = value else { return Vec::new() };
+    if let Some(list) = value.as_list() {
+        let mut out = Vec::new();
+        for item in list {
+            if let Some(raw) = item.as_bytes() {
+                out.extend(compact_peers(raw));
+            }
+        }
+        return out;
+    }
+    if let Some(raw) = value.as_bytes() {
+        return compact_peers(raw);
+    }
+    Vec::new()
 }
 
 /// Decode a compact node list (26 bytes per node: 20-byte id + 4-byte IP + 2-byte
@@ -297,6 +323,20 @@ fn krpc_response(txn: &[u8], r: std::collections::BTreeMap<String, Bencode>) -> 
     encode(&Bencode::Dict(map))
 }
 
+/// Build a KRPC error response (`r.e = [code, message]`, BEP 5).
+fn krpc_error(txn: &[u8], code: i64, message: &str) -> Vec<u8> {
+    let mut map = std::collections::BTreeMap::new();
+    let mut r = std::collections::BTreeMap::new();
+    r.insert(
+        "e".to_string(),
+        Bencode::list(vec![Bencode::int(code), Bencode::str(message)]),
+    );
+    map.insert("t".to_string(), Bencode::bytes(txn.to_vec()));
+    map.insert("y".to_string(), Bencode::str("r"));
+    map.insert("r".to_string(), Bencode::Dict(r));
+    encode(&Bencode::Dict(map))
+}
+
 fn node_id_arg(id: &NodeId) -> Bencode {
     Bencode::bytes(id.to_vec())
 }
@@ -327,8 +367,14 @@ struct DhtNode {
     peer_tx: tokio::sync::mpsc::UnboundedSender<Addr>,
     /// Tokens received from nodes (for announce_peer), keyed by address.
     tokens: HashMap<SocketAddr, Vec<u8>>,
-    /// Tokens issued to inbound get_peers requesters, keyed by address.
-    in_tokens: HashMap<SocketAddr, Vec<u8>>,
+    /// Tokens issued to inbound get_peers requesters, keyed by their IP (BEP 5
+    /// ties the token to the source address, not its UDP port).
+    in_tokens: HashMap<Ipv4Addr, Vec<u8>>,
+    /// Peers other nodes announced to us for our info hash (for get_peers
+    /// answers), keyed by info hash → peer → last-seen.
+    announced: HashMap<NodeId, HashMap<Addr, Instant>>,
+    /// Nodes already queried in the current iterative get_peers search.
+    search_queried: HashSet<SocketAddr>,
     next_announce: Instant,
     next_get_peers: Instant,
     next_bootstrap: Instant,
@@ -337,11 +383,14 @@ struct DhtNode {
 }
 
 impl DhtNode {
-    fn send_query(&mut self, addr: SocketAddr, qname: &str, args: Bencode, ping_for: Option<NodeId>, info_hash: Option<NodeId>) {
+    async fn send_query(&mut self, addr: SocketAddr, qname: &str, args: Bencode, ping_for: Option<NodeId>, info_hash: Option<NodeId>) {
         self.txn = self.txn.wrapping_add(1);
         let txn = self.txn;
         let data = krpc_query(txn, qname, args);
-        let _ = self.socket.try_send_to(&data, addr);
+        // `send_to` (awaited) instead of `try_send_to`: the non-blocking form
+        // can fail with WouldBlock on a busy/loopback socket and silently drop
+        // the query (observed in the DHT server test).
+        let _ = self.socket.send_to(&data, addr).await;
         self.pending.insert(
             txn,
             PendingQuery {
@@ -353,9 +402,9 @@ impl DhtNode {
         );
     }
 
-    fn send_response(&mut self, addr: SocketAddr, txn: &[u8], r: std::collections::BTreeMap<String, Bencode>) {
+    async fn send_response(&mut self, addr: SocketAddr, txn: &[u8], r: std::collections::BTreeMap<String, Bencode>) {
         let data = krpc_response(txn, r);
-        let _ = self.socket.try_send_to(&data, addr);
+        let _ = self.socket.send_to(&data, addr).await;
     }
 
     fn emit_peers(&mut self, peers: Vec<Addr>) {
@@ -422,11 +471,7 @@ impl DhtNode {
                     }
                     if pend.info_hash.is_some() {
                         if let Some(values) = r.get("values") {
-                            let peers = if let Some(raw) = values.as_bytes() {
-                                compact_peers(raw)
-                            } else {
-                                Vec::new()
-                            };
+                            let peers = parse_dht_values(Some(values));
                             self.emit_peers(peers);
                         }
                     }
@@ -439,11 +484,18 @@ impl DhtNode {
     async fn handle_query(&mut self, t: &[u8], from: SocketAddr, map: &std::collections::BTreeMap<String, Bencode>) {
         let qname = map.get("q").and_then(|v| v.as_str()).unwrap_or_default();
         let args = map.get("a").and_then(|v| v.as_dict()).cloned().unwrap_or_default();
+        let now = Instant::now();
+        // Learn the querying node (BEP 5: every request carries its id).
+        if let Some(idb) = args.get("id").and_then(|v| v.as_bytes()).filter(|b| b.len() == 20) {
+            let mut nid = [0u8; 20];
+            nid.copy_from_slice(idb);
+            self.rt_add(nid, socket_addr(from), now).await;
+        }
         match qname.as_str() {
             "ping" => {
                 let mut r = std::collections::BTreeMap::new();
                 r.insert("id".to_string(), node_id_arg(&self.node_id));
-                self.send_response(from, t, r);
+                self.send_response(from, t, r).await;
             }
             "find_node" => {
                 let target = args
@@ -464,7 +516,7 @@ impl DhtNode {
                 let mut r = std::collections::BTreeMap::new();
                 r.insert("id".to_string(), node_id_arg(&self.node_id));
                 r.insert("nodes".to_string(), Bencode::bytes(nodes_compact(&closest)));
-                self.send_response(from, t, r);
+                self.send_response(from, t, r).await;
             }
             "get_peers" => {
                 let target = args
@@ -475,20 +527,93 @@ impl DhtNode {
                     .unwrap_or_else(|| self.node_id.to_vec());
                 let mut tgt = [0u8; 20];
                 tgt.copy_from_slice(&target);
+                let ip = match from {
+                    SocketAddr::V4(v4) => *v4.ip(),
+                    SocketAddr::V6(_) => Ipv4Addr::UNSPECIFIED,
+                };
                 let tok = self
                     .in_tokens
-                    .entry(from)
+                    .entry(ip)
                     .or_insert_with(random_token)
                     .clone();
                 let closest = self.rt.closest(&tgt, DHT_K);
+                // Peers other nodes announced for this info hash (BEP 5):
+                // `values` is a list of 6-byte compact peer strings.
+                let peers: Vec<Bencode> = self
+                    .announced
+                    .get(&tgt)
+                    .into_iter()
+                    .flatten()
+                    .filter(|(_, seen)| now.duration_since(**seen) < ANNOUNCED_TTL)
+                    .take(MAX_ANNOUNCED_PEERS)
+                    .map(|(addr, _)| Bencode::bytes(peers_compact(&[*addr])))
+                    .collect();
                 let mut r = std::collections::BTreeMap::new();
                 r.insert("id".to_string(), node_id_arg(&self.node_id));
                 r.insert("nodes".to_string(), Bencode::bytes(nodes_compact(&closest)));
                 r.insert("token".to_string(), Bencode::bytes(tok));
-                self.send_response(from, t, r);
+                if !peers.is_empty() {
+                    r.insert("values".to_string(), Bencode::list(peers));
+                }
+                self.send_response(from, t, r).await;
+            }
+            "announce_peer" => {
+                let ok = self.handle_announce_peer(t, from, &args).await;
+                if !ok {
+                    // Invalid/missing token: BEP 5 error 201.
+                    let data = krpc_error(t, 201, "not a valid token");
+                    let _ = self.socket.send_to(&data, from).await;
+                }
             }
             _ => {}
         }
+    }
+
+    /// Handle an inbound `announce_peer`: verify the token we issued to this IP,
+    /// store the peer for future get_peers answers, and reply with our id.
+    /// Returns false when the token is missing/wrong (caller sends an error).
+    async fn handle_announce_peer(
+        &mut self,
+        t: &[u8],
+        from: SocketAddr,
+        args: &std::collections::BTreeMap<String, Bencode>,
+    ) -> bool {
+        let ip = match from {
+            SocketAddr::V4(v4) => *v4.ip(),
+            SocketAddr::V6(_) => Ipv4Addr::UNSPECIFIED,
+        };
+        let Some(token) = self.in_tokens.get(&ip) else {
+            return false;
+        };
+        let req_token = args.get("token").and_then(|v| v.as_bytes()).unwrap_or(&[]);
+        if req_token != token.as_slice() {
+            return false;
+        }
+        let Some(info_hash) = args
+            .get("info_hash")
+            .and_then(|v| v.as_bytes())
+            .filter(|b| b.len() == 20)
+        else {
+            return false;
+        };
+        let mut ih = [0u8; 20];
+        ih.copy_from_slice(info_hash);
+        let port = args.get("port").and_then(|v| v.as_int()).unwrap_or(0);
+        let implied = args
+            .get("implied_port")
+            .and_then(|v| v.as_int())
+            .unwrap_or(0);
+        let port = if implied == 1 { from.port() } else { port as u16 };
+        if port == 0 {
+            return false;
+        }
+        let addr = (ip, port);
+        let entry = self.announced.entry(ih).or_default();
+        entry.insert(addr, Instant::now());
+        let mut r = std::collections::BTreeMap::new();
+        r.insert("id".to_string(), node_id_arg(&self.node_id));
+        self.send_response(from, t, r).await;
+        true
     }
 
     /// Add a node to the routing table, pinging the head when a bucket is full.
@@ -501,7 +626,7 @@ impl DhtNode {
                             let sa = SocketAddr::V4(SocketAddrV4::new(haddr.0, haddr.1));
                             let mut args = std::collections::BTreeMap::new();
                             args.insert("id".to_string(), node_id_arg(&self.node_id));
-                            self.send_query(sa, "ping", Bencode::Dict(args), Some(head), None);
+                            self.send_query(sa, "ping", Bencode::Dict(args), Some(head), None).await;
                         }
                     }
                 }
@@ -539,9 +664,9 @@ impl DhtNode {
                 let Some(addr) = addrs.find(|a| a.is_ipv4()) else { continue };
                 let mut args = std::collections::BTreeMap::new();
                 args.insert("id".to_string(), node_id_arg(&self.node_id));
-                self.send_query(addr, "ping", Bencode::Dict(args.clone()), None, None);
+                self.send_query(addr, "ping", Bencode::Dict(args.clone()), None, None).await;
                 args.insert("target".to_string(), node_id_arg(&self.node_id));
-                self.send_query(addr, "find_node", Bencode::Dict(args), None, None);
+                self.send_query(addr, "find_node", Bencode::Dict(args), None, None).await;
             }
         } else {
             for (_, addr) in self.rt.closest(&self.node_id, DHT_K) {
@@ -549,7 +674,7 @@ impl DhtNode {
                 let mut args = std::collections::BTreeMap::new();
                 args.insert("id".to_string(), node_id_arg(&self.node_id));
                 args.insert("target".to_string(), node_id_arg(&self.node_id));
-                self.send_query(sa, "find_node", Bencode::Dict(args), None, None);
+                self.send_query(sa, "find_node", Bencode::Dict(args), None, None).await;
             }
         }
     }
@@ -558,13 +683,38 @@ impl DhtNode {
         if now < self.next_get_peers {
             return;
         }
-        self.next_get_peers = now + GET_PEERS_INTERVAL;
-        for (_, addr) in self.rt.closest(&self.info_hash, DHT_K) {
+        // Bootstrap has not populated the table yet: retry shortly instead of
+        // burning a whole interval on an empty routing table.
+        if self.rt.node_count() == 0 {
+            self.next_get_peers = now + SEARCH_STEP;
+            return;
+        }
+        // Iterative search: query the closest nodes we have not queried in this
+        // search yet. Responses add closer nodes to the table; the next tick
+        // (SEARCH_STEP later) expands to them, until no unqueried node is
+        // closer. Only then restart the full search after GET_PEERS_INTERVAL.
+        let mut batch = 0;
+        for (_, addr) in self.rt.closest(&self.info_hash, 64) {
+            if batch >= DHT_K {
+                break;
+            }
             let sa = SocketAddr::V4(SocketAddrV4::new(addr.0, addr.1));
+            if self.search_queried.contains(&sa) {
+                continue;
+            }
+            self.search_queried.insert(sa);
             let mut args = std::collections::BTreeMap::new();
             args.insert("info_hash".to_string(), Bencode::bytes(self.info_hash.to_vec()));
             args.insert("id".to_string(), node_id_arg(&self.node_id));
-            self.send_query(sa, "get_peers", Bencode::Dict(args), None, Some(self.info_hash));
+            self.send_query(sa, "get_peers", Bencode::Dict(args), None, Some(self.info_hash)).await;
+            batch += 1;
+        }
+        if batch == 0 {
+            // Search complete: reset and schedule the next full sweep.
+            self.search_queried.clear();
+            self.next_get_peers = now + GET_PEERS_INTERVAL;
+        } else {
+            self.next_get_peers = now + SEARCH_STEP;
         }
     }
 
@@ -572,25 +722,33 @@ impl DhtNode {
         if now < self.next_announce {
             return;
         }
+        // Drop expired announced peers so our get_peers answers stay fresh.
+        for peers in self.announced.values_mut() {
+            peers.retain(|_, seen| now.duration_since(*seen) < ANNOUNCED_TTL);
+        }
+        self.announced.retain(|_, peers| !peers.is_empty());
         let mut sent = 0;
         for (_, addr) in self.rt.closest(&self.info_hash, DHT_K) {
-            let Some(tok) = self.tokens.get(&SocketAddr::V4(SocketAddrV4::new(addr.0, addr.1))).cloned() else {
+            let sa = SocketAddr::V4(SocketAddrV4::new(addr.0, addr.1));
+            let Some(tok) = self.tokens.get(&sa).cloned() else {
                 continue;
             };
-            let sa = SocketAddr::V4(SocketAddrV4::new(addr.0, addr.1));
             let mut args = std::collections::BTreeMap::new();
             args.insert("id".to_string(), node_id_arg(&self.node_id));
             args.insert("info_hash".to_string(), Bencode::bytes(self.info_hash.to_vec()));
             args.insert("port".to_string(), Bencode::int(self.peer_port as i64));
             args.insert("implied_port".to_string(), Bencode::int(0));
             args.insert("token".to_string(), Bencode::bytes(tok));
-            self.send_query(sa, "announce_peer", Bencode::Dict(args), None, None);
+            self.send_query(sa, "announce_peer", Bencode::Dict(args), None, None).await;
             sent += 1;
         }
+        // After a successful announce, re-announce on the standard interval.
+        // Without tokens yet (search still running), retry quickly so the
+        // torrent becomes discoverable as soon as tokens arrive.
         self.next_announce = now + if sent > 0 {
             ANNOUNCE_INTERVAL
         } else {
-            GET_PEERS_INTERVAL.min(Duration::from_secs(60)).max(Duration::from_secs(1))
+            SEARCH_STEP
         };
     }
 
@@ -732,6 +890,8 @@ pub async fn dht_run(
         peer_tx,
         tokens: HashMap::new(),
         in_tokens: HashMap::new(),
+        announced: HashMap::new(),
+        search_queried: HashSet::new(),
         next_announce: now,
         next_get_peers: now,
         next_bootstrap: now,
@@ -882,10 +1042,31 @@ mod tests {
         let list = bootstrap_list(&cfg);
         // Config entries first, then defaults; no duplicates.
         assert_eq!(list[0], ("1.2.3.4".to_string(), 51420));
-        assert!(list.contains(&("dht.ftorrent.com".to_string(), 51420)));
+        // The libtorrent/qBittorrent default set is present.
+        assert!(list.contains(&("dht.libtorrent.org".to_string(), 25401)));
+        assert!(list.contains(&("dht.transmissionbt.com".to_string(), 6881)));
         // dht.libtorrent.org:25401 appears once (from config, not duplicated by default).
         let count = list.iter().filter(|(h, p)| h == "dht.libtorrent.org" && *p == 25401).count();
         assert_eq!(count, 1);
+    }
+
+    #[test]
+    fn parse_dht_values_list_and_bytes() {
+        // BEP 5 form: a list of 6-byte compact peer strings.
+        let p1 = Bencode::bytes(peers_compact(&[(Ipv4Addr::new(1, 2, 3, 4), 6881)]));
+        let p2 = Bencode::bytes(peers_compact(&[(Ipv4Addr::new(5, 6, 7, 8), 1)]));
+        let list = Bencode::list(vec![p1, p2]);
+        assert_eq!(
+            parse_dht_values(Some(&list)),
+            vec![
+                (Ipv4Addr::new(1, 2, 3, 4), 6881),
+                (Ipv4Addr::new(5, 6, 7, 8), 1)
+            ]
+        );
+        // Some nodes send one compact string instead.
+        let raw = Bencode::bytes(peers_compact(&[(Ipv4Addr::new(9, 9, 9, 9), 2)]));
+        assert_eq!(parse_dht_values(Some(&raw)), vec![(Ipv4Addr::new(9, 9, 9, 9), 2)]);
+        assert!(parse_dht_values(None).is_empty());
     }
 
     #[test]
@@ -899,5 +1080,91 @@ mod tests {
         assert_eq!(map.get("y").and_then(|v| v.as_str()).unwrap(), "q");
         assert_eq!(map.get("q").and_then(|v| v.as_str()).unwrap(), "ping");
         assert_eq!(map.get("t").and_then(|v| v.as_bytes()).unwrap(), &[1, 2]);
+    }
+
+    /// A minimal DHT node for server-side tests (no bootstrap / background loop).
+    async fn test_node() -> DhtNode {
+        let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let (peer_tx, _peer_rx) = tokio::sync::mpsc::unbounded_channel();
+        let now = Instant::now();
+        DhtNode {
+            node_id: random_node_id(),
+            rt: RoutingTable::new(random_node_id()),
+            socket,
+            txn: 0,
+            pending: HashMap::new(),
+            info_hash: [7u8; 20],
+            peer_port: 6881,
+            known_peers: HashSet::new(),
+            peer_tx,
+            tokens: HashMap::new(),
+            in_tokens: HashMap::new(),
+            announced: HashMap::new(),
+            search_queried: HashSet::new(),
+            next_announce: now,
+            next_get_peers: now,
+            next_bootstrap: now,
+            next_save: now,
+            bootstrap: Vec::new(),
+        }
+    }
+
+    fn query_map(qname: &str, args: std::collections::BTreeMap<String, Bencode>) -> std::collections::BTreeMap<String, Bencode> {
+        let mut map = std::collections::BTreeMap::new();
+        map.insert("q".to_string(), Bencode::str(qname));
+        map.insert("a".to_string(), Bencode::Dict(args));
+        map
+    }
+
+    /// BEP 5 server side: get_peers issues a token, announce_peer with that
+    /// token stores the peer, and a later get_peers returns it in `values`
+    /// (list of compact peers). A wrong token is rejected.
+    #[tokio::test]
+    async fn dht_announce_and_get_peers_roundtrip() {
+        let mut node = test_node().await;
+        let client = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let from = client.local_addr().unwrap();
+        let mut args = std::collections::BTreeMap::new();
+        args.insert("id".to_string(), node_id_arg(&[1u8; 20]));
+        args.insert("info_hash".to_string(), Bencode::bytes([7u8; 20]));
+        // 1) get_peers → token (and no values yet).
+        node.handle_query(&[0, 1], from, &query_map("get_peers", args.clone()))
+            .await;
+        let mut buf = vec![0u8; 2048];
+        let n = client.recv(&mut buf).await.unwrap();
+        let resp = decode(&buf[..n]).unwrap();
+        let r = resp.as_dict().unwrap().get("r").unwrap().as_dict().unwrap().clone();
+        let token = r.get("token").unwrap().as_bytes().unwrap().to_vec();
+        assert!(r.get("values").is_none());
+        // 2) announce_peer with a wrong token → error.
+        let mut bad = args.clone();
+        bad.insert("token".to_string(), Bencode::bytes(b"wrong".to_vec()));
+        bad.insert("port".to_string(), Bencode::int(6881));
+        bad.insert("info_hash".to_string(), Bencode::bytes([7u8; 20]));
+        node.handle_query(&[0, 2], from, &query_map("announce_peer", bad))
+            .await;
+        let n = client.recv(&mut buf).await.unwrap();
+        let resp = decode(&buf[..n]).unwrap();
+        let r = resp.as_dict().unwrap().get("r").unwrap().as_dict().unwrap().clone();
+        assert!(r.get("e").is_some(), "wrong token must be rejected");
+        // 3) announce_peer with the issued token → stored.
+        let mut good = args.clone();
+        good.insert("token".to_string(), Bencode::bytes(token));
+        good.insert("port".to_string(), Bencode::int(6881));
+        good.insert("info_hash".to_string(), Bencode::bytes([7u8; 20]));
+        node.handle_query(&[0, 3], from, &query_map("announce_peer", good))
+            .await;
+        let n = client.recv(&mut buf).await.unwrap();
+        let resp = decode(&buf[..n]).unwrap();
+        assert!(resp.as_dict().unwrap().get("r").unwrap().as_dict().unwrap().get("id").is_some());
+        // 4) get_peers now returns the announced peer in `values`.
+        node.handle_query(&[0, 4], from, &query_map("get_peers", args))
+            .await;
+        let n = client.recv(&mut buf).await.unwrap();
+        let resp = decode(&buf[..n]).unwrap();
+        let r = resp.as_dict().unwrap().get("r").unwrap().as_dict().unwrap().clone();
+        let values = r.get("values").expect("announced peer must be returned");
+        let peers = parse_dht_values(Some(values));
+        assert!(peers.contains(&(Ipv4Addr::LOCALHOST, 6881)));
     }
 }
