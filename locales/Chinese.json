@@ -22,6 +22,8 @@
     "Loaded model: {models}": "已加载模型：{models}",
     "Stop {service}": "停止 {service}",
     "Start {service}": "启动 {service}",
+    "{service} started": "{service} 已启动",
+    "{service} stopped": "{service} 已停止",
     "View Logs": "查看日志",
     "Monitoring": "监控面板",
     "Models Manager": "模型管理",

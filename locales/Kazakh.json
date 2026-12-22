@@ -22,6 +22,8 @@
     "Loaded model: {models}": "жүктелген модель: {models}",
     "Stop {service}": "{service} қызметін тоқтату",
     "Start {service}": "{service} қызметін іске қосу",
+    "{service} started": "{service} іске қосылған",
+    "{service} stopped": "{service} тоқтатылды",
     "View Logs": "Логты қарау",
     "Monitoring": "Мониторинг",
     "Models Manager": "Модельдерді басқару",

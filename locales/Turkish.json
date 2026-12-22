@@ -22,6 +22,8 @@
     "Loaded model: {models}": "Yüklenen model: {models}",
     "Stop {service}": "{service} hizmetini durdur",
     "Start {service}": "{service} hizmetini başlat",
+    "{service} started": "{service} başlatıldı",
+    "{service} stopped": "{service} durduruldu",
     "View Logs": "Günlükleri görüntüle",
     "Monitoring": "İzleme",
     "Models Manager": "Model yöneticisi",

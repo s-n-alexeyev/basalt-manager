@@ -341,12 +341,14 @@ fn build_menu(shared: &Shared, active: bool, show_icons: bool, _theme: &str, wiz
             .build()
     };
 
-    // Status row: toggle-switch icon whose track follows the system theme
-    // and whose ON knob is the system accent (no hardcoded status palette);
-    // the row stays ENABLED like the original's no-op QAction, so KDE draws
-    // it bright like the other items (a disabled row dimmed text AND icon).
+    // Status + launch in ONE row (user request 22.12.2026: the status must
+    // not live separately from the launch): the toggle-switch icon (theme
+    // track, accent knob) states the state — «{service} started» /
+    // «{service} stopped» — and the click toggles the engine. This merges
+    // the original's status QAction and the Start/Stop action; the row stays
+    // enabled (bright) like the other items.
     let (track, knob) = super::status_toggle_colors_live(active);
-    let status_ic = MenuIcon::from_rgba(
+    let toggle_ic = MenuIcon::from_rgba(
         icon::make_toggle_icon(
             24,
             active,
@@ -357,31 +359,19 @@ fn build_menu(shared: &Shared, active: bool, show_icons: bool, _theme: &str, wiz
         24,
     )
     .ok();
-    let status = IconMenuItemBuilder::new()
-        .id(MenuId::new("status"))
+    let toggle = IconMenuItemBuilder::new()
+        .id(MenuId::new("toggle"))
         .text(if active {
-            i18n::tr("Service status: active")
+            i18n::tr_f("{service} started", &[("service", service)])
         } else {
-            i18n::tr("Service status: inactive")
+            i18n::tr_f("{service} stopped", &[("service", service)])
         })
         .enabled(true)
-        .icon(status_ic)
+        .icon(toggle_ic)
         .build();
-    let _ = menu.append(&status);
+    let _ = menu.append(&toggle);
     let sep1 = PredefinedMenuItem::separator();
     let _ = menu.append(&sep1);
-
-    let toggle = mk(
-        "toggle",
-        if active {
-            i18n::tr_f("Stop {service}", &[("service", service)])
-        } else {
-            i18n::tr_f("Start {service}", &[("service", service)])
-        },
-        true,
-        Some(if active { "stop" } else { "start" }),
-    );
-    let _ = menu.append(&toggle);
 
     let log = mk("log", i18n::tr("View Logs"), !wizard_open, Some("logs"));
     let _ = menu.append(&log);

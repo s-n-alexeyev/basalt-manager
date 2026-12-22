@@ -22,6 +22,8 @@
     "Loaded model: {models}": "読み込み済みモデル: {models}",
     "Stop {service}": "{service} を停止",
     "Start {service}": "{service} を開始",
+    "{service} started": "{service} 起動中",
+    "{service} stopped": "{service} 停止中",
     "View Logs": "ログを表示",
     "Monitoring": "モニタリング",
     "Models Manager": "モデル管理",

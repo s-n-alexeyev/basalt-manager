@@ -22,6 +22,8 @@
     "Loaded model: {models}": "로드된 모델: {models}",
     "Stop {service}": "{service} 중지",
     "Start {service}": "{service} 시작",
+    "{service} started": "{service} 실행 중",
+    "{service} stopped": "{service} 중지됨",
     "View Logs": "로그 보기",
     "Monitoring": "모니터링",
     "Models Manager": "모델 관리",

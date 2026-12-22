@@ -22,6 +22,8 @@
     "Loaded model: {models}": "النموذج المُحمَّل: {models}",
     "Stop {service}": "إيقاف {service}",
     "Start {service}": "تشغيل {service}",
+    "{service} started": "{service} قيد التشغيل",
+    "{service} stopped": "{service} متوقف",
     "View Logs": "عرض السجل",
     "Monitoring": "المراقبة",
     "Models Manager": "إدارة النماذج",

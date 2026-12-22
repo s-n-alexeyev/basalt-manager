@@ -22,6 +22,8 @@
     "Loaded model: {models}": "Modello caricato: {models}",
     "Stop {service}": "Ferma {service}",
     "Start {service}": "Avvia {service}",
+    "{service} started": "{service} avviato",
+    "{service} stopped": "{service} arrestato",
     "View Logs": "Visualizza log",
     "Monitoring": "Monitoraggio",
     "Models Manager": "Gestione modelli",

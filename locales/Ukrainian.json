@@ -22,6 +22,8 @@
     "Loaded model: {models}": "завантажена модель: {models}",
     "Stop {service}": "Зупинити {service}",
     "Start {service}": "Запустити {service}",
+    "{service} started": "{service} запущено",
+    "{service} stopped": "{service} зупинено",
     "View Logs": "Перегляд логу",
     "Monitoring": "Моніторинг",
     "Models Manager": "Керування моделями",
