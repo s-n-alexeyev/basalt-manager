@@ -2497,6 +2497,39 @@ mod tests {
     }
 
     #[test]
+    fn translation_completion_shows_bubble_for_active_target() {
+        // Locks the completion half of the hover-translation chain: with an
+        // active key target (as fire_key_hover installs), a Google result
+        // whose epoch/target/lang still match must raise the bubble.
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let shared = crate::ui::new_context(
+            crate::config::Config::default(),
+            crate::sudo::Sudo::new(""),
+            rt.handle().clone(),
+        );
+        let mut app = EngineConfigApp::new(shared);
+        let identity = 7u64 | (1u64 << 63);
+        app.key_target = Some(KeyTarget {
+            key: "--kv".to_string(),
+            anchor: egui::pos2(40.0, 120.0),
+            item_top: 100.0,
+            identity,
+        });
+        app.on_tr_complete(TrMsg {
+            text: "KV cache format".to_string(),
+            lang: i18n::current_lang(),
+            source: "google".to_string(),
+            translated: Some("Формат кэша KV".to_string()),
+            epoch: app.source_epoch,
+            target_id: Some(identity),
+        });
+        assert!(
+            app.bubble.is_some(),
+            "completion for the active target shows the bubble"
+        );
+    }
+
+    #[test]
     fn key_description_hover_is_detected_under_click_overlay() {
         let ctx = egui::Context::default();
         let mut input = egui::RawInput::default();
