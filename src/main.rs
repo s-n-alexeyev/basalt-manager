@@ -524,6 +524,54 @@ async fn load_model_at_startup(title: &str, monitor_url: &str, api_key: &str, mo
 /// the port's stand-in for the original's `QWebEngineView` dialog. Own event
 /// loop, own process; exits 0 when the window closes, 2 when the environment
 /// cannot run it (the parent then falls back to the browser).
+/// Hidden desktop entry + rendered logo so KWin can pick the app icon for
+/// the monitor window: GTK3's Wayland backend cannot set `xdg_toplevel`
+/// icons (user report 23.12.2026; consented approach: NoDisplay entry +
+/// PNG, invisible in the application menu). KWin matches the window by
+/// app_id (`basalt-manager`) against the desktop file id; the entry is
+/// rewritten when the icon theme changes or the files go missing.
+#[cfg(unix)]
+fn ensure_monitor_icon_entry(theme: &str) -> Option<std::path::PathBuf> {
+    let base = std::env::var_os("XDG_DATA_HOME")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| crate::paths::home_dir().join(".local/share"));
+    let desktop = base.join("applications").join("basalt-manager.desktop");
+    let png = base.join("basalt-manager").join("monitor-icon.png");
+    let marker = format!("# theme={theme}");
+    let entry_stale = std::fs::read_to_string(&desktop)
+        .map(|txt| !txt.contains(&marker))
+        .unwrap_or(true);
+    if !entry_stale && png.is_file() {
+        return Some(png);
+    }
+    let size = 128u32;
+    let rgba = basalt_manager::icon::make_logo_icon(size, false, theme);
+    std::fs::create_dir_all(desktop.parent()?).ok()?;
+    std::fs::create_dir_all(png.parent()?).ok()?;
+    let file = std::fs::File::create(&png).ok()?;
+    let mut encoder = png::Encoder::new(std::io::BufWriter::new(file), size, size);
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_depth(png::BitDepth::Eight);
+    let mut writer = encoder.write_header().ok()?;
+    writer.write_image_data(&rgba).ok()?;
+    drop(writer);
+    let desktop_txt = format!(
+        "[Desktop Entry]\n\
+         Type=Application\n\
+         Version=1.0\n\
+         NoDisplay=true\n\
+         Name=basalt-manager\n\
+         Comment=Basalt manager (icon source for the monitor window)\n\
+         Exec=/bin/true\n\
+         Terminal=false\n\
+         Icon={}\n\
+         {marker}\n",
+        png.display()
+    );
+    std::fs::write(&desktop, desktop_txt).ok()?;
+    Some(png)
+}
+
 #[cfg(unix)]
 fn run_monitor_window(url: &str) -> ! {
     use gtk::prelude::*;
@@ -534,6 +582,9 @@ fn run_monitor_window(url: &str) -> ! {
         std::env::set_var("GDK_BACKEND", "wayland");
     }
     let cfg = config::Config::load();
+    // KWin icon source for this window (hidden desktop entry + logo PNG);
+    // GTK3 Wayland cannot set the surface icon itself.
+    let _icon_entry = ensure_monitor_icon_entry(&cfg.icon_theme);
     let service = if cfg.service.trim().is_empty() {
         paths::DEFAULT_SERVICE
     } else {
@@ -569,10 +620,32 @@ fn run_monitor_window(url: &str) -> ! {
     let window = gtk::Window::new(gtk::WindowType::Toplevel);
     window.set_title(&format!("{service} Monitoring"));
     window.set_default_size(w, h);
+    // App logo as the Wayland surface icon: a bare gtk::Window carries no
+    // icon, so KWin falls back to a generic mark in the title bar and the
+    // panel (user report 23.12.2026). GTK maps `set_icon` onto
+    // xdg_toplevel.icon on Wayland, like the manager's egui windows do via
+    // xdg-toplevel-icon; GTK3 may only apply it at/after map, so it is set
+    // both before showing and again after `present()`.
+    let set_window_icon = |window: &gtk::Window, theme: &str| {
+        let rgba = basalt_manager::icon::make_logo_icon(64, false, theme);
+        let bytes = gtk::glib::Bytes::from_owned(rgba);
+        let pixbuf = gtk::gdk_pixbuf::Pixbuf::from_bytes(
+            &bytes,
+            gtk::gdk_pixbuf::Colorspace::Rgb,
+            true,
+            8,
+            64,
+            64,
+            64 * 4,
+        );
+        window.set_icon(Some(&pixbuf));
+    };
+    set_window_icon(&window, &cfg.icon_theme);
     let webview = webkit2gtk::WebView::new();
     window.add(&webview);
     window.show_all();
     window.present();
+    set_window_icon(&window, &cfg.icon_theme);
     webview.load_uri(&load_url);
     // Single-instance reuse: the parent sends SIGUSR1 when Monitoring is
     // invoked again; present/raise the existing window (Wayland-native GTK).

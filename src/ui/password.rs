@@ -66,14 +66,15 @@ enum BodyOutcome {
 }
 
 /// Render the polkit-style body into `ui`; returns the outcome once the user
-/// finishes. `prompt` / `subline` are supplied by the caller so the headless
-/// measurement can probe the same layout without a `Shared`.
+/// finishes plus the content bottom (viewport coordinates) for the headless
+/// content measurement. `prompt` / `subline` are supplied by the caller so
+/// the measurement can probe the same layout without a `Shared`.
 fn password_body(
     ui: &mut Ui,
     v: &mut PasswordVisual,
     prompt: &str,
     subline: &str,
-) -> BodyOutcome {
+) -> (BodyOutcome, f32) {
     let light = crate::config::detect_system_theme_cached() == "light";
     let accent = super::resolve_accent(crate::config::detect_accent_color_cached(), light);
 
@@ -103,7 +104,18 @@ fn password_body(
     const COL_W: f32 = PWD_WIN_W - 2.0 * PWD_MARGIN - BADGE - PWD_GAP;
 
     let mut outcome = BodyOutcome::Continue;
-    ui.horizontal_top(|ui| {
+    // The body owns its framed panel (14 px margins, polkit reference):
+    // hosts call `render` on their root ui, so the frame must live here,
+    // not in the caller (user report 23.12.2026). The content bottom (not
+    // the panel bottom) is what the headless measurement needs.
+    let mut bottom = 0.0;
+    egui::CentralPanel::default()
+        .frame(
+            egui::Frame::new()
+                .inner_margin(egui::Margin::same(PWD_MARGIN as i8)),
+        )
+        .show(ui, |ui| {
+            ui.horizontal_top(|ui| {
         // Zero horizontal item spacing: the badge gap is the explicit
         // add_space below, so the column width stays exactly the
         // remaining width and the right margin equals the left one.
@@ -227,22 +239,32 @@ fn password_body(
             }
             ui.add_space(4.0);
             // Reference order on screen: OK left, Cancel right; the
-            // focused (default) button carries the accent ring.
-            super::widgets::right_in_row(ui, |ui| {
-                let cancel =
-                    super::prompt::dialog_button(ui, "prohibit", i18n::tr("Cancel"), false)
+            // focused (default) button carries the accent ring. The row is
+            // allocated at the FIELD width, so its right edge (Cancel) stays
+            // flush with the field's right edge instead of the panel edge
+            // (user report 23.12.2026), with a wider gap between buttons.
+            ui.allocate_ui_with_layout(
+                egui::vec2(col_w, super::widgets::CTRL_H),
+                egui::Layout::right_to_left(egui::Align::Center),
+                |ui| {
+                    ui.spacing_mut().item_spacing.x = 12.0;
+                    let cancel =
+                        super::prompt::dialog_button(ui, "prohibit", i18n::tr("Cancel"), false)
+                            .clicked();
+                    let ok = super::prompt::dialog_button(ui, "check", i18n::tr("OK"), true)
                         .clicked();
-                let ok = super::prompt::dialog_button(ui, "check", i18n::tr("OK"), true)
-                    .clicked();
-                if ok || ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                    outcome = BodyOutcome::Ok(std::mem::take(&mut v.input));
-                } else if cancel {
-                    outcome = BodyOutcome::Cancel;
-                }
-            });
+                    if ok || ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                        outcome = BodyOutcome::Ok(std::mem::take(&mut v.input));
+                    } else if cancel {
+                        outcome = BodyOutcome::Cancel;
+                    }
+                },
+            );
         });
-    });
-    outcome
+            });
+            bottom = ui.cursor().min.y;
+        });
+    (outcome, bottom)
 }
 
 /// Content-fit window size `[w, h]` (user request 23.12.2026): the body is
@@ -271,16 +293,12 @@ pub fn password_content_size() -> [f32; 2] {
             &[("user", "user")],
         );
         let mut bottom = 0.0;
+        // `password_body` owns its framed panel; it returns the content
+        // bottom (the panel itself fills the probe window, so measuring the
+        // cursor outside the panel would return the window height).
         let mut out = ctx.run_ui(input, |ui| {
-            egui::CentralPanel::default()
-                .frame(
-                    egui::Frame::new()
-                        .inner_margin(egui::Margin::same(PWD_MARGIN as i8)),
-                )
-                .show(ui, |ui| {
-                    let _ = password_body(ui, &mut v, &prompt, &subline);
-                    bottom = ui.cursor().min.y;
-                });
+            let (_, measured) = password_body(ui, &mut v, &prompt, &subline);
+            bottom = measured;
         });
         out.textures_delta.clear();
         // Bottom frame margin + a little air under the buttons (the original
@@ -375,7 +393,9 @@ impl PasswordState {
         } else {
             i18n::tr_f("Authentication of user {user}", &[("user", user.as_str())])
         };
-        match password_body(ui, &mut self.visual, &prompt, &subline) {
+        let (body_outcome, _bottom) =
+            password_body(ui, &mut self.visual, &prompt, &subline);
+        match body_outcome {
             BodyOutcome::Ok(raw) => self.submit(raw),
             BodyOutcome::Continue => PasswordOutcome::Continue,
             BodyOutcome::Cancel => PasswordOutcome::Cancel,
@@ -465,5 +485,91 @@ mod tests {
         let col_w = PWD_WIN_W - 2.0 * PWD_MARGIN - PWD_BADGE - PWD_GAP;
         assert_eq!(col_w, 470.0);
         assert!(col_w + 2.0 * PWD_MARGIN + PWD_BADGE + PWD_GAP <= PWD_WIN_W);
+    }
+
+    /// Button row geometry (user report 23.12.2026): a comfortable gap
+    /// between OK and Cancel, Cancel flush with the password field's right
+    /// edge, and the accent focus ring on the active button only.
+    #[test]
+    fn password_buttons_gap_and_right_alignment() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let shared = crate::ui::new_context(
+            crate::config::Config::default(),
+            crate::sudo::Sudo::new(""),
+            rt.handle().clone(),
+        );
+        let mut state = PasswordState::new(shared);
+        let [size_w, size_h] = password_content_size();
+        let size = egui::vec2(size_w, size_h);
+        let ctx = egui::Context::default();
+        let mut input = egui::RawInput::default();
+        input.screen_rect = Some(egui::Rect::from_min_size(egui::pos2(0.0, 0.0), size));
+        input.viewports = std::iter::once((
+            egui::ViewportId::ROOT,
+            egui::ViewportInfo {
+                inner_rect: Some(egui::Rect::from_min_size(egui::pos2(0.0, 0.0), size)),
+                ..Default::default()
+            },
+        ))
+        .collect();
+        let mut out = ctx.run_ui(input, |ui| {
+            let _ = state.render(ui);
+        });
+        out.textures_delta.clear();
+        let mut field: Option<egui::Rect> = None;
+        let mut buttons: Vec<(egui::Rect, egui::Color32)> = Vec::new();
+        for sh in out.shapes.iter() {
+            if let egui::epaint::Shape::Rect(r) = &sh.shape {
+                let h = r.rect.height();
+                let w = r.rect.width();
+                if h >= 32.0 && h <= 36.0 && w > 200.0 {
+                    // the password field frame (34 px tall, full column wide)
+                    field = Some(r.rect);
+                } else if h >= 24.0 && h <= 32.0 && w >= 40.0 && w <= 200.0 {
+                    buttons.push((r.rect, r.stroke.color));
+                }
+            }
+        }
+        let field = field.expect("password field frame painted");
+        // Unique button rects (the accent ring may paint a second stroke
+        // shape on the same rect) with every stroke colour seen on it.
+        let mut uniq: Vec<(egui::Rect, Vec<egui::Color32>)> = Vec::new();
+        for (rect, stroke) in buttons {
+            match uniq
+                .iter_mut()
+                .find(|(u, _)| (u.left() - rect.left()).abs() < 1.0 && (u.top() - rect.top()).abs() < 1.0)
+            {
+                Some((_, strokes)) => strokes.push(stroke),
+                None => uniq.push((rect, vec![stroke])),
+            }
+        }
+        assert_eq!(uniq.len(), 2, "OK + Cancel frames expected");
+        uniq.sort_by(|a, b| a.0.left().total_cmp(&b.0.left()));
+        let (ok_rect, ok_strokes) = &uniq[0];
+        let (cancel_rect, cancel_strokes) = &uniq[1];
+        // Comfortable gap between the buttons.
+        assert!(
+            cancel_rect.left() - ok_rect.right() >= 10.0,
+            "buttons too close: gap {}",
+            cancel_rect.left() - ok_rect.right()
+        );
+        // Cancel flush with the field's right edge.
+        assert!(
+            (cancel_rect.right() - field.right()).abs() < 2.0,
+            "cancel right {} vs field right {}",
+            cancel_rect.right(),
+            field.right()
+        );
+        // The active (OK) button carries the accent ring, Cancel does not.
+        let light = crate::config::detect_system_theme_cached() == "light";
+        let accent = super::super::resolve_accent(
+            crate::config::detect_accent_color_cached(),
+            light,
+        );
+        assert!(
+            ok_strokes.contains(&accent),
+            "active button must have accent ring: {ok_strokes:?}"
+        );
+        assert!(!cancel_strokes.contains(&accent));
     }
 }

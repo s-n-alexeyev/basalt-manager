@@ -383,134 +383,138 @@ impl PromptApp {
         }
         let mut finish: Option<PromptAnswer> = None;
         let mut pwd_success: Option<String> = None;
-        egui::CentralPanel::default().show(ui, |ui| {
-            ui.add_space(12.0);
-            let content = |ui: &mut Ui, show_icon: Option<MessageLevel>, question: bool, body: &str| {
-                // Icon left, body text right on the full remaining width
-                // (user request 22.12.2026: text spans the width, each new
-                // sentence on a new line; icon stays inline).
-                ui.horizontal_top(|ui| {
-                    paint_dialog_icon(ui, show_icon, question);
-                    paint_body_text(ui, body);
-                });
-            };
-            // Matched by reference: the spec is fixed for the dialog's
-            // lifetime, and cloning its Strings every frame was pure churn.
-            match &self.spec {
-                PromptSpec::Password { .. } => {
-                    if let Some(st) = self.pwd.as_mut() {
-                        match st.render(ui) {
-                            password::PasswordOutcome::Continue => {}
-                            password::PasswordOutcome::Cancel => {
-                                finish = Some(PromptAnswer::Bool(false));
-                            }
-                            password::PasswordOutcome::Success(pw) => {
-                                pwd_success = Some(pw);
-                                finish = Some(PromptAnswer::Bool(true));
-                            }
-                        }
-                    }
+        // The password body owns its framed panel (14 px margins); every
+        // other spec renders inside the prompt panel.
+        if let Some(st) = self.pwd.as_mut() {
+            match st.render(ui) {
+                password::PasswordOutcome::Continue => {}
+                password::PasswordOutcome::Cancel => {
+                    finish = Some(PromptAnswer::Bool(false));
                 }
-                PromptSpec::Message { text, level, .. } => {
-                    content(ui, Some(*level), false, text);
-                    ui.add_space(8.0);
-                    let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
-                    super::widgets::right_in_row(ui, |ui| {
-                        if dialog_button(ui, "check", i18n::tr("OK"), true).clicked() || enter {
-                            finish = Some(PromptAnswer::Bool(true));
-                        }
-                    });
-                }
-                PromptSpec::Question { text, default_yes, .. } => {
-                    content(ui, None, true, text);
-                    ui.add_space(8.0);
-                    let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
-                    // Reference order: affirmative left, negative right; the
-                    // default button carries the focus ring.
-                    super::widgets::right_in_row(ui, |ui| {
-                        let no = dialog_button(ui, "prohibit", i18n::tr("No"), !default_yes).clicked();
-                        let yes = dialog_button(ui, "check", i18n::tr("Yes"), *default_yes).clicked();
-                        if yes || (enter && *default_yes) {
-                            finish = Some(PromptAnswer::Bool(true));
-                        } else if no || (enter && !*default_yes) {
-                            finish = Some(PromptAnswer::Bool(false));
-                        }
-                    });
-                }
-                PromptSpec::Choice { text, options, cancel_label, .. } => {
-                    content(ui, None, true, text);
-                    ui.add_space(8.0);
-                    let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
-                    ui.vertical(|ui| {
-                        for (idx, opt) in options.iter().enumerate() {
-                            let resp = ui
-                                .add_enabled(
-                                    finish.is_none(),
-                                    egui::Button::new(opt.as_str()).min_size(egui::vec2(BODY_TEXT_WIDTH, 28.0)),
-                                )
-                                .clicked();
-                            if resp || (enter && idx == 0 && finish.is_none()) {
-                                finish = Some(PromptAnswer::Choice(Some(idx)));
-                            }
-                        }
-                        if let Some(label) = cancel_label.as_ref() {
-                            if ui
-                                .add_enabled(
-                                    finish.is_none(),
-                                    egui::Button::new(label.as_str()).min_size(egui::vec2(BODY_TEXT_WIDTH, 28.0)),
-                                )
-                                .clicked()
-                            {
-                                finish = Some(PromptAnswer::Choice(None));
-                            }
-                        }
-                    });
-                }
-                PromptSpec::InputInt { text, min, max, .. } => {
-                    content(ui, None, false, text);
-                    ui.add_space(6.0);
-                    ui.horizontal(|ui| {
-                        ui.add(
-                            egui::DragValue::new(&mut self.input_value)
-                                .range(*min..=*max)
-                                .speed(1),
-                        );
-                    });
-                    ui.add_space(6.0);
-                    let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
-                    super::widgets::right_in_row(ui, |ui| {
-                        let cancel = dialog_button(ui, "prohibit", i18n::tr("Cancel"), false).clicked();
-                        let ok = dialog_button(ui, "check", i18n::tr("OK"), true).clicked();
-                        if ok || enter {
-                            finish = Some(PromptAnswer::Int(Some(self.input_value)));
-                        } else if cancel {
-                            finish = Some(PromptAnswer::Int(None));
-                        }
-                    });
-                }
-                PromptSpec::Text { text, .. } => {
-                    content(ui, None, false, text);
-                    ui.add_space(6.0);
-                    let resp = ui.add_sized(
-                        [BODY_TEXT_WIDTH, 0.0],
-                        egui::TextEdit::singleline(&mut self.input_text)
-                            .align(egui::Align2::new(egui::Align::Min, egui::Align::Center)),
-                    );
-                    let _ = resp;
-                    ui.add_space(6.0);
-                    let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
-                    super::widgets::right_in_row(ui, |ui| {
-                        let cancel = dialog_button(ui, "prohibit", i18n::tr("Cancel"), false).clicked();
-                        let ok = dialog_button(ui, "check", i18n::tr("OK"), true).clicked();
-                        if ok || enter {
-                            finish = Some(PromptAnswer::Text(Some(self.input_text.trim().to_string())));
-                        } else if cancel {
-                            finish = Some(PromptAnswer::Text(None));
-                        }
-                    });
+                password::PasswordOutcome::Success(pw) => {
+                    pwd_success = Some(pw);
+                    finish = Some(PromptAnswer::Bool(true));
                 }
             }
-        });
+        } else {
+            egui::CentralPanel::default().show(ui, |ui| {
+                ui.add_space(12.0);
+                let content = |ui: &mut Ui, show_icon: Option<MessageLevel>, question: bool, body: &str| {
+                    // Icon left, body text right on the full remaining width
+                    // (user request 22.12.2026: text spans the width, each new
+                    // sentence on a new line; icon stays inline).
+                    ui.horizontal_top(|ui| {
+                        paint_dialog_icon(ui, show_icon, question);
+                        paint_body_text(ui, body);
+                    });
+                };
+                // Matched by reference: the spec is fixed for the dialog's
+                // lifetime, and cloning its Strings every frame was pure churn.
+                match &self.spec {
+                // Unreachable: the password spec renders through its own
+                // framed panel above (the else branch never sees it).
+                PromptSpec::Password { .. } => {}
+                    PromptSpec::Message { text, level, .. } => {
+                        content(ui, Some(*level), false, text);
+                        ui.add_space(8.0);
+                        let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
+                        super::widgets::right_in_row(ui, |ui| {
+                            if dialog_button(ui, "check", i18n::tr("OK"), true).clicked() || enter {
+                                finish = Some(PromptAnswer::Bool(true));
+                            }
+                        });
+                    }
+                    PromptSpec::Question { text, default_yes, .. } => {
+                        content(ui, None, true, text);
+                        ui.add_space(8.0);
+                        let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
+                        // Reference order: affirmative left, negative right; the
+                        // default button carries the focus ring.
+                        super::widgets::right_in_row(ui, |ui| {
+                            let no = dialog_button(ui, "prohibit", i18n::tr("No"), !default_yes).clicked();
+                            let yes = dialog_button(ui, "check", i18n::tr("Yes"), *default_yes).clicked();
+                            if yes || (enter && *default_yes) {
+                                finish = Some(PromptAnswer::Bool(true));
+                            } else if no || (enter && !*default_yes) {
+                                finish = Some(PromptAnswer::Bool(false));
+                            }
+                        });
+                    }
+                    PromptSpec::Choice { text, options, cancel_label, .. } => {
+                        content(ui, None, true, text);
+                        ui.add_space(8.0);
+                        let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
+                        ui.vertical(|ui| {
+                            for (idx, opt) in options.iter().enumerate() {
+                                let resp = ui
+                                    .add_enabled(
+                                        finish.is_none(),
+                                        egui::Button::new(opt.as_str()).min_size(egui::vec2(BODY_TEXT_WIDTH, 28.0)),
+                                    )
+                                    .clicked();
+                                if resp || (enter && idx == 0 && finish.is_none()) {
+                                    finish = Some(PromptAnswer::Choice(Some(idx)));
+                                }
+                            }
+                            if let Some(label) = cancel_label.as_ref() {
+                                if ui
+                                    .add_enabled(
+                                        finish.is_none(),
+                                        egui::Button::new(label.as_str()).min_size(egui::vec2(BODY_TEXT_WIDTH, 28.0)),
+                                    )
+                                    .clicked()
+                                {
+                                    finish = Some(PromptAnswer::Choice(None));
+                                }
+                            }
+                        });
+                    }
+                    PromptSpec::InputInt { text, min, max, .. } => {
+                        content(ui, None, false, text);
+                        ui.add_space(6.0);
+                        ui.horizontal(|ui| {
+                            ui.add(
+                                egui::DragValue::new(&mut self.input_value)
+                                    .range(*min..=*max)
+                                    .speed(1),
+                            );
+                        });
+                        ui.add_space(6.0);
+                        let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
+                        super::widgets::right_in_row(ui, |ui| {
+                            let cancel = dialog_button(ui, "prohibit", i18n::tr("Cancel"), false).clicked();
+                            let ok = dialog_button(ui, "check", i18n::tr("OK"), true).clicked();
+                            if ok || enter {
+                                finish = Some(PromptAnswer::Int(Some(self.input_value)));
+                            } else if cancel {
+                                finish = Some(PromptAnswer::Int(None));
+                            }
+                        });
+                    }
+                    PromptSpec::Text { text, .. } => {
+                        content(ui, None, false, text);
+                        ui.add_space(6.0);
+                        let resp = ui.add_sized(
+                            [BODY_TEXT_WIDTH, 0.0],
+                            egui::TextEdit::singleline(&mut self.input_text)
+                                .align(egui::Align2::new(egui::Align::Min, egui::Align::Center)),
+                        );
+                        let _ = resp;
+                        ui.add_space(6.0);
+                        let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
+                        super::widgets::right_in_row(ui, |ui| {
+                            let cancel = dialog_button(ui, "prohibit", i18n::tr("Cancel"), false).clicked();
+                            let ok = dialog_button(ui, "check", i18n::tr("OK"), true).clicked();
+                            if ok || enter {
+                                finish = Some(PromptAnswer::Text(Some(self.input_text.trim().to_string())));
+                            } else if cancel {
+                                finish = Some(PromptAnswer::Text(None));
+                            }
+                        });
+                    }
+                }
+            });
+        }
         if let Some(pw) = pwd_success {
             // Dialog child (no in-process channel): hand the password to the
             // parent daemon so it can retry its pending engine action. The
