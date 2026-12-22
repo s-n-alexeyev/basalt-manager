@@ -67,6 +67,16 @@ pub fn menu_item(ui: &mut Ui, label: &str, enabled: bool) -> bool {
 /// menu's rect from the previous frame (only one popup can be open per
 /// viewport at a time). Right-click still opens/repositions the menu and a
 /// quick click on the anchor still closes it.
+/// Whether the viewport currently rendering lost window focus. Native popup
+/// menus disappear with the window's focus loss (user request 22.12.2026:
+/// «если фокус пропадает у окна, то меню должно пропасть»); an unknown focus
+/// state (first frames before the window maps) keeps the menu open.
+pub fn viewport_lost_focus(ctx: &egui::Context) -> bool {
+    let vid = ctx.viewport_id();
+    ctx.input(|i| i.raw.viewports.get(&vid).and_then(|vi| vi.focused))
+        == Some(false)
+}
+
 pub fn context_menu_close_away(
     resp: &Response,
     menu_rect: &mut Option<Rect>,
@@ -91,7 +101,10 @@ pub fn context_menu_close_away(
     };
     let close_away = (primary_pressed && !inside_menu(press_pos))
         || (primary_released && !inside_menu(release_pos));
-    let cmd = if secondary_clicked {
+    let lost_focus = viewport_lost_focus(&ctx);
+    let cmd = if lost_focus {
+        Some(egui::SetOpenCommand::Bool(false))
+    } else if secondary_clicked {
         Some(egui::SetOpenCommand::Bool(true))
     } else if clicked || close_away {
         Some(egui::SetOpenCommand::Bool(false))
@@ -101,8 +114,13 @@ pub fn context_menu_close_away(
     let out = egui::Popup::context_menu(resp)
         .open_memory(cmd)
         .show(|ui| add_contents(ui));
-    if let Some(inner) = out {
-        *menu_rect = Some(inner.response.rect);
+    let closed_by_cmd = matches!(cmd, Some(egui::SetOpenCommand::Bool(false)));
+    match out {
+        Some(inner) => *menu_rect = Some(inner.response.rect),
+        // Closing frame: drop the tracked rect so the next frame neither
+        // tests clicks against a stale menu rect nor redraws a ghost menu.
+        None if closed_by_cmd => *menu_rect = None,
+        None => {}
     }
 }
 
@@ -1575,5 +1593,68 @@ mod tests {
         assert!(
             top_border_cut(Rect::from_min_size(pos2(0.0, 0.0), vec2(4.0, 26.0))).is_none()
         );
+    }
+
+    #[test]
+    fn viewport_lost_focus_reports_explicit_loss_only() {
+        let ctx = egui::Context::default();
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let vid = ui.ctx().viewport_id();
+            // Unknown focus (first frames before the window maps): keep open.
+            ui.ctx()
+                .input_mut(|i| i.raw.viewports.remove(&vid));
+            assert!(!viewport_lost_focus(ui.ctx()));
+            // Explicit loss: the menu must go.
+            ui.ctx().input_mut(|i| {
+                i.raw.viewports.insert(
+                    vid,
+                    egui::ViewportInfo {
+                        focused: Some(false),
+                        ..Default::default()
+                    },
+                );
+            });
+            assert!(viewport_lost_focus(ui.ctx()));
+            // Focused again: keep open.
+            ui.ctx().input_mut(|i| {
+                if let Some(vi) = i.raw.viewports.get_mut(&vid) {
+                    vi.focused = Some(true);
+                }
+            });
+            assert!(!viewport_lost_focus(ui.ctx()));
+        });
+        out.textures_delta.clear();
+    }
+
+    #[test]
+    fn context_menu_closes_with_viewport_focus_loss() {
+        let ctx = egui::Context::default();
+        // Focus loss closes the tracked menu rect (the popup close command
+        // goes with it), a focused window keeps it.
+        for (focused, expect_closed) in [(Some(false), true), (Some(true), false)] {
+            let mut menu_rect = Some(Rect::from_min_size(pos2(10.0, 10.0), vec2(80.0, 40.0)));
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                let vid = ui.ctx().viewport_id();
+                ui.ctx().input_mut(|i| {
+                    i.raw.viewports.insert(
+                        vid,
+                        egui::ViewportInfo {
+                            focused,
+                            ..Default::default()
+                        },
+                    );
+                });
+                let resp = ui.button("anchor");
+                context_menu_close_away(&resp, &mut menu_rect, |ui| {
+                    ui.label("item");
+                });
+            });
+            out.textures_delta.clear();
+            if expect_closed {
+                assert!(menu_rect.is_none(), "focus loss must close the menu");
+            } else {
+                assert!(menu_rect.is_some(), "focused window keeps the menu");
+            }
+        }
     }
 }
