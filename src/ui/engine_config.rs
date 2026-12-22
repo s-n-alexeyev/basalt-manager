@@ -287,6 +287,12 @@ pub struct EngineConfigApp {
     /// while this window is hot (egui collapses the selection around the
     /// click); expires so later user selections are never reverted.
     right_click_at: Option<std::time::Instant>,
+    /// Editor widget rect from the last frame: tells whether a right press
+    /// landed on the editor before `show` runs (the press must start the
+    /// restore window; waiting for the release loses the hold frames).
+    editor_rect: Option<egui::Rect>,
+    /// Editor context menu state at the end of the last frame.
+    ctx_menu_open: bool,
     /// Editor selection snapshot from the last button-free frame: egui
     /// collapses the selection on ANY button press (its text-cursor
     /// interaction reacts to `any_pressed`), so the right-click that opens
@@ -366,16 +372,22 @@ fn ctx_menu_selection_transition(
     current: Option<egui::text::CCursorRange>,
     secondary_active: bool,
     force_window: bool,
-    no_buttons_pressed: bool,
+    no_buttons_down: bool,
 ) -> Option<egui::text::CCursorRange> {
-    // Right after a right click (and on its press/release frames) the
-    // snapshot is authoritative: any egui collapse around the click is
-    // overwritten, so the selection stays visible while the context menu
-    // lives. The window expires so later user selections are never reverted.
-    if secondary_active || (force_window && no_buttons_pressed) {
+    // While the right button is down (`secondary_active`), and on button-free
+    // frames of the restore window, the snapshot is authoritative.
+    //
+    // CRITICAL: `no_buttons_down` must mean "no button is currently HELD"
+    // (`pointer.any_down()`), not "no press event this frame"
+    // (`any_pressed()`): while the user keeps the right button pressed,
+    // `any_pressed()` is already false, so the frames of the hold looked
+    // button-free and refreshed the snapshot from the collapsed cursor egui
+    // draws on the press frame — destroying the real selection before the
+    // release restored it. That was the persistent selection loss.
+    if secondary_active || (force_window && no_buttons_down) {
         return snapshot.clone();
     }
-    if no_buttons_pressed {
+    if no_buttons_down {
         *snapshot = current;
     }
     None
@@ -506,6 +518,8 @@ impl EngineConfigApp {
             next_target_id: 1,
             editor_hover: None,
             right_click_at: None,
+            editor_rect: None,
+            ctx_menu_open: false,
             sel_snapshot: None,
             key_pointer_source: None,
             key_pending: None,
@@ -1464,7 +1478,65 @@ impl EngineConfigApp {
                                         );
                                         ui.fonts_mut(|f| f.layout_job(job))
                                     };
+                                // Stable widget id: the pre-show and post-show
+                                // restores must address the exact same state
+                                // slot regardless of egui's auto-id sequence.
+                                let editor_id =
+                                    egui::Id::unique("engine_config_editor_text");
+                                // A right PRESS over the editor starts the
+                                // restore window immediately (not on release):
+                                // egui collapses the selection on the press
+                                // frame and the user holds the button while
+                                // the menu opens. The rect is from the previous
+                                // frame (the widget is not shown yet).
+                                let press_origin = ui.ctx().input(|i| {
+                                    if i.pointer.secondary_pressed() {
+                                        i.pointer
+                                            .press_origin()
+                                            .or_else(|| i.pointer.interact_pos())
+                                    } else {
+                                        None
+                                    }
+                                });
+                                if let (Some(p), Some(r)) =
+                                    (press_origin, self.editor_rect)
+                                {
+                                    if r.contains(p) {
+                                        self.right_click_at =
+                                            Some(std::time::Instant::now());
+                                    }
+                                }
+                                let protect_before = self
+                                    .right_click_at
+                                    .map(|t| {
+                                        t.elapsed()
+                                            < std::time::Duration::from_millis(600)
+                                            || self.ctx_menu_open
+                                    })
+                                    .unwrap_or(false);
+                                if protect_before {
+                                    // Restore BEFORE `show` so the frame is
+                                    // painted with the selection from the
+                                    // start (a post-show restore only affects
+                                    // the next frame), and keep focus so the
+                                    // start-of-show no-focus collapse cannot
+                                    // eat it.
+                                    if let Some(mut state) =
+                                        egui::widgets::text_edit::TextEditState::load(
+                                            ui.ctx(),
+                                            editor_id,
+                                        )
+                                    {
+                                        if let Some(range) = self.sel_snapshot {
+                                            state.cursor.set_char_range(Some(range));
+                                            state.store(ui.ctx(), editor_id);
+                                        }
+                                    }
+                                    ui.ctx()
+                                        .memory_mut(|mem| mem.request_focus(editor_id));
+                                }
                                 let output = egui::TextEdit::multiline(&mut self.text)
+                                    .id(editor_id)
                                     .font(egui::TextStyle::Monospace)
                                     .desired_width(f32::INFINITY)
                                     .layouter(&mut layouter)
@@ -1473,20 +1545,67 @@ impl EngineConfigApp {
                                 // (Copy / Paste / Select all), like the Qt
                                 // editor's native menu. egui's TextEdit
                                 // collapses the selection on ANY button press
-                                // (its cursor interaction reacts to
-                                // `any_pressed`), so on the right-click frame
-                                // the pre-press selection is restored from the
-                                // snapshot; button-free frames refresh it.
+                                // (`pointer_interaction` reacts to
+                                // `any_pressed`), so the pre-press selection
+                                // is restored from the snapshot.
                                 let ed_id = output.response.response.id;
                                 let secondary = output.response.response.secondary_clicked();
+                                let secondary_pressed =
+                                    ui.ctx().input(|i| i.pointer.secondary_pressed());
+                                let secondary_down =
+                                    ui.ctx().input(|i| i.pointer.secondary_down());
+                                let primary_down =
+                                    ui.ctx().input(|i| i.pointer.primary_down());
+                                if primary_down {
+                                    // New primary interaction (menu item click,
+                                    // new caret/selection): never fight it with
+                                    // the old snapshot.
+                                    self.right_click_at = None;
+                                }
+                                // Keyboard input (Esc closing the menu, typing)
+                                // means the user moved on: stop forcing the old
+                                // snapshot so it cannot override new edits.
+                                let keyboard_input = ui.ctx().input(|i| {
+                                    i.events.iter().any(|e| {
+                                        matches!(
+                                            e,
+                                            egui::Event::Key { pressed: true, .. }
+                                                | egui::Event::Text(_)
+                                                | egui::Event::Paste(_)
+                                        )
+                                    })
+                                });
+                                if keyboard_input {
+                                    self.right_click_at = None;
+                                }
+                                if secondary
+                                    || (secondary_pressed
+                                        && press_origin
+                                            .map(|p| {
+                                                output
+                                                    .response
+                                                    .response
+                                                    .rect
+                                                    .contains(p)
+                                            })
+                                            .unwrap_or(false))
+                                {
+                                    self.right_click_at =
+                                        Some(std::time::Instant::now());
+                                }
                                 // egui collapses the selection on the press AND
                                 // on the release frame of a right click; restore
-                                // the snapshot on both.
-                                let secondary_active = secondary
-                                    || ui.ctx().input(|i| i.pointer.secondary_released());
+                                // the snapshot on both, and on every frame the
+                                // right button stays held.
+                                let secondary_active =
+                                    secondary || secondary_pressed || secondary_down;
                                 let force_window = self
                                     .right_click_at
-                                    .map(|t| t.elapsed() < std::time::Duration::from_millis(600))
+                                    .map(|t| {
+                                        t.elapsed()
+                                            < std::time::Duration::from_millis(600)
+                                            || self.ctx_menu_open
+                                    })
                                     .unwrap_or(false);
                                 let cur_range =
                                     egui::widgets::text_edit::TextEditState::load(ui.ctx(), ed_id)
@@ -1496,16 +1615,15 @@ impl EngineConfigApp {
                                     cur_range,
                                     secondary_active,
                                     force_window,
-                                    ui.ctx().input(|i| !i.pointer.any_pressed()),
+                                    ui.ctx().input(|i| !i.pointer.any_down()),
                                 );
                                 // egui ALSO collapses the selection at the START
                                 // of `show` when the widget lacks focus
-                                // (`owns_ime_events == has_focus`), which is what
-                                // actually ate the selection on right click (and
-                                // killed select-all). Keep the focus on the
-                                // editor through the right click and the whole
-                                // restore window so the selection survives.
-                                if secondary || force_window {
+                                // (`owns_ime_events == has_focus`), which ate the
+                                // selection on right click (and killed select-all).
+                                // Keep the focus on the editor through the right
+                                // click and the whole restore window.
+                                if secondary_active || force_window {
                                     ui.memory_mut(|mem| mem.request_focus(ed_id));
                                 }
                                 if let Some(range) = restore {
@@ -1517,17 +1635,12 @@ impl EngineConfigApp {
                                     {
                                         state.cursor.set_char_range(Some(range));
                                         state.store(ui.ctx(), ed_id);
-                                        // The restore happens AFTER the frame's
-                                        // paint: without a repaint request the
-                                        // screen keeps showing the collapsed
-                                        // selection until some other event
-                                        // triggers a frame (egui repaints only
-                                        // on input). Request one immediately.
+                                        // The restore happens after this
+                                        // frame's paint; request the next frame
+                                        // so the selection is drawn even while
+                                        // the button is held still.
                                         ui.ctx().request_repaint();
                                     }
-                                }
-                                if secondary {
-                                    self.right_click_at = Some(std::time::Instant::now());
                                 }
                                 ed_id_out = Some(ed_id);
                                 // Same context-menu mechanism and chrome as
@@ -1556,6 +1669,20 @@ impl EngineConfigApp {
                                         ui.close();
                                     }
                                 });
+                                self.ctx_menu_open = output
+                                    .response
+                                    .response
+                                    .context_menu_opened();
+                                self.editor_rect = Some(output.response.response.rect);
+                                if !self.ctx_menu_open
+                                    && !secondary_down
+                                    && !secondary_active
+                                {
+                                    // Menu closed (Esc / click) or never opened:
+                                    // the selection is restored and the editor
+                                    // keeps focus; stop forcing the snapshot.
+                                    self.right_click_at = None;
+                                }
                                 let pointer = ui.ctx().input(|i| i.pointer.hover_pos());
                                 if let Some(p) = pointer {
                                     if output.response.response.rect.contains(p) {
@@ -2266,26 +2393,42 @@ mod tests {
         // Right-click press: egui already collapsed the selection — restore
         // the snapshot so Copy/Paste still see it.
         assert_eq!(
-            ctx_menu_selection_transition(&mut snap, Some(mk(5, 5)), true, false, true),
+            ctx_menu_selection_transition(&mut snap, Some(mk(5, 5)), true, false, false),
             Some(range)
         );
-        // Right-click RELEASE frame (egui collapses again here) — restore too.
+        // HELD right button, next frame: no new press event, the cursor is
+        // still collapsed in the live state, the button is still down — the
+        // snapshot must be restored and MUST NOT be refreshed from the
+        // collapsed state (this is what permanently destroyed the selection:
+        // with `any_pressed()` the held frame looked button-free).
         assert_eq!(
-            ctx_menu_selection_transition(&mut snap, Some(mk(5, 5)), true, false, true),
+            ctx_menu_selection_transition(&mut snap, Some(mk(5, 5)), true, true, false),
             Some(range)
-        );
-        // While a button is held the snapshot is not refreshed over the
-        // collapsed range.
-        assert_eq!(
-            ctx_menu_selection_transition(&mut snap, None, false, false, false),
-            None
         );
         assert_eq!(ids(&snap), expected);
-        // Menu open, button-free frame, egui collapsed anyway: the snapshot
-        // is authoritative and wins (the selection stays visible).
+        // Right-click RELEASE frame (egui collapses again here) — restore too.
+        assert_eq!(
+            ctx_menu_selection_transition(&mut snap, Some(mk(5, 5)), true, true, true),
+            Some(range)
+        );
+        assert_eq!(ids(&snap), expected);
+        // Button-free frame of the restore window (menu open).
         assert_eq!(
             ctx_menu_selection_transition(&mut snap, Some(mk(5, 5)), false, true, true),
             Some(range)
+        );
+        assert_eq!(ids(&snap), expected);
+        // Force window with a button held (e.g. primary drag): no restore and
+        // no snapshot refresh.
+        assert_eq!(
+            ctx_menu_selection_transition(&mut snap, Some(mk(5, 5)), false, true, false),
+            None
+        );
+        assert_eq!(ids(&snap), expected);
+        // A plain (non-secondary) button held: no restore, no refresh.
+        assert_eq!(
+            ctx_menu_selection_transition(&mut snap, None, false, false, false),
+            None
         );
         assert_eq!(ids(&snap), expected);
         // Menu closed again: button-free frames refresh the snapshot with
@@ -2298,116 +2441,9 @@ mod tests {
         // Empty snapshot: nothing to restore.
         let mut empty: Option<egui::text::CCursorRange> = None;
         assert_eq!(
-            ctx_menu_selection_transition(&mut empty, None, true, false, true),
+            ctx_menu_selection_transition(&mut empty, None, true, true, false),
             None
         );
-    }
-
-    /// Headless reproduction of the user's sequence: select text, then
-    /// right-click; the selection must survive (egui collapses it on the
-    /// press/release frames and at the start of every `show` without focus).
-    /// Replicates the app's restore + focus logic frame by frame.
-    #[test]
-    fn right_click_keeps_selection_headless() {
-        let ctx = egui::Context::default();
-        let mut text = "alpha beta\ngamma delta\nepsilon zeta".to_string();
-        let rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(400.0, 200.0));
-        let ed_id = egui::Id::new("repro_ed");
-        let mut snapshot: Option<egui::text::CCursorRange> = None;
-        let mut right_click_at: Option<std::time::Instant> = None;
-        let range_of = |ctx: &egui::Context| -> Option<(usize, usize)> {
-            egui::widgets::text_edit::TextEditState::load(ctx, ed_id)
-                .and_then(|s| s.cursor.char_range())
-                .map(|r| (r.primary.index.0, r.secondary.index.0))
-        };
-        let mut frame = |events: Vec<egui::Event>| {
-            let mut out = ctx.run_ui(
-                egui::RawInput {
-                    screen_rect: Some(rect),
-                    events,
-                    ..Default::default()
-                },
-                |ui| {
-                    egui::CentralPanel::default().show(ui, |ui| {
-                        let resp = egui::TextEdit::multiline(&mut text)
-                            .id(ed_id)
-                            .show(ui);
-                        // Real app attaches a context menu to the response.
-                        resp.response.context_menu(|ui| {
-                            let _ = super::super::widgets::menu_item(ui, "Copy", true);
-                        });
-                    });
-                },
-            );
-            // Headless: no GPU applies the deltas — drop them explicitly.
-            out.textures_delta.clear();
-            // App logic replica (same as the editor block).
-            let secondary_pressed = ctx.input(|i| i.pointer.secondary_pressed());
-            let secondary_released = ctx.input(|i| i.pointer.secondary_released());
-            let secondary_active = secondary_pressed || secondary_released;
-            let force_window = right_click_at
-                .map(|t| t.elapsed() < std::time::Duration::from_millis(600))
-                .unwrap_or(false);
-            if secondary_pressed {
-                right_click_at = Some(std::time::Instant::now());
-            }
-            let no_buttons = !ctx.input(|i| i.pointer.any_pressed());
-            let cur = egui::widgets::text_edit::TextEditState::load(&ctx, ed_id)
-                .and_then(|s| s.cursor.char_range());
-            let restore =
-                ctx_menu_selection_transition(&mut snapshot, cur, secondary_active, force_window, no_buttons);
-            if let Some(range) = restore {
-                if let Some(mut state) = egui::widgets::text_edit::TextEditState::load(&ctx, ed_id) {
-                    state.cursor.set_char_range(Some(range));
-                    state.store(&ctx, ed_id);
-                }
-            }
-            if secondary_active || force_window {
-                ctx.memory_mut(|mem| mem.request_focus(ed_id));
-            }
-            let r = range_of(&ctx);
-            eprintln!("frame range={r:?} snap={:?}", snapshot.map(|r| (r.primary.index.0, r.secondary.index.0)));
-            r
-        };
-        let p1 = egui::pos2(10.0, 12.0);
-        let p2 = egui::pos2(10.0, 40.0);
-        frame(Vec::new());
-        frame(vec![egui::Event::PointerMoved(p1)]);
-        frame(vec![egui::Event::PointerButton {
-            pos: p1,
-            button: egui::PointerButton::Primary,
-            pressed: true,
-            modifiers: egui::Modifiers::default(),
-        }]);
-        frame(vec![egui::Event::PointerMoved(p2)]);
-        frame(vec![egui::Event::PointerButton {
-            pos: p2,
-            button: egui::PointerButton::Primary,
-            pressed: false,
-            modifiers: egui::Modifiers::default(),
-        }]);
-        let selected = frame(Vec::new());
-        assert!(selected.map(|(a, b)| a != b).unwrap_or(false), "drag selection expected: {selected:?}");
-        // Right press / release over the selection.
-        frame(vec![egui::Event::PointerButton {
-            pos: p2,
-            button: egui::PointerButton::Secondary,
-            pressed: true,
-            modifiers: egui::Modifiers::default(),
-        }]);
-        frame(vec![egui::Event::PointerButton {
-            pos: p2,
-            button: egui::PointerButton::Secondary,
-            pressed: false,
-            modifiers: egui::Modifiers::default(),
-        }]);
-        let after = frame(Vec::new());
-        let after2 = frame(Vec::new());
-        assert!(
-            after.map(|(a, b)| a != b).unwrap_or(false),
-            "selection lost on right press/release: {after:?} / {after2:?}"
-        );
-        assert_eq!(after, after2);
     }
 
     #[test]
@@ -2547,5 +2583,259 @@ mod tests {
         assert_eq!(cursor_line_col("ab\ncd", 4), (1, 1));
         let err = serde_json::from_str::<Value>("{bad").unwrap_err();
         assert!(!json_error_reason(&err).contains(" at line "));
+    }
+
+    /// Headless regression for the right-click selection loss: select text by
+    /// dragging, press the right button and HOLD it across several frames,
+    /// then release. The selection must survive the hold and the open context
+    /// menu. The widget tree mirrors the dialog (vertical + horizontal
+    /// ScrollArea, gutter, custom layouter); the restore logic mirrors the
+    /// editor block. The old code refreshed the snapshot on the held frames
+    /// (`any_pressed()` is already false there, `any_down()` is still true)
+    /// and permanently lost the range.
+    #[test]
+    fn right_click_selection_survives_held_button_headless() {
+        let ctx = egui::Context::default();
+        let mut text = "alpha beta\ngamma delta\nepsilon zeta\nline four".to_string();
+        let rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(500.0, 300.0));
+        let ed_id = egui::Id::unique("engine_config_editor_text_repro");
+        let mut snapshot: Option<egui::text::CCursorRange> = None;
+        let mut right_click_at: Option<std::time::Instant> = None;
+        let mut editor_rect: Option<egui::Rect> = None;
+        let mut ctx_menu_open = false;
+        let map = |r: Option<egui::text::CCursorRange>| {
+            r.map(|r| (r.primary.index.0, r.secondary.index.0))
+        };
+        type Painted = Option<(usize, usize)>;
+        let mut frame = |events: Vec<egui::Event>| -> (Painted, Painted) {
+            let press_origin = ctx.input(|i| {
+                if i.pointer.secondary_pressed() {
+                    i.pointer.press_origin().or_else(|| i.pointer.interact_pos())
+                } else {
+                    None
+                }
+            });
+            if let (Some(p), Some(r)) = (press_origin, editor_rect) {
+                if r.contains(p) {
+                    right_click_at = Some(std::time::Instant::now());
+                }
+            }
+            let protect_before = right_click_at
+                .map(|t| t.elapsed() < std::time::Duration::from_millis(600) || ctx_menu_open)
+                .unwrap_or(false);
+            if protect_before {
+                if let Some(mut state) =
+                    egui::widgets::text_edit::TextEditState::load(&ctx, ed_id)
+                {
+                    if let Some(range) = snapshot {
+                        state.cursor.set_char_range(Some(range));
+                        state.store(&ctx, ed_id);
+                    }
+                }
+                ctx.memory_mut(|mem| mem.request_focus(ed_id));
+            }
+            let mut painted = None;
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(rect),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        egui::ScrollArea::vertical()
+                            .id_salt("engine_config_editor")
+                            .max_height(250.0)
+                            .show(ui, |ui| {
+                                ui.horizontal_top(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 0.0;
+                                    let style = ui.style().clone();
+                                    let mono_font = egui::TextStyle::Monospace.resolve(&style);
+                                    let row_h = ui.fonts_mut(|f| f.row_height(&mono_font));
+                                    let line_h = row_h + ui.spacing().extra_text_line_spacing;
+                                    let line_count = text.split('\n').count().max(1);
+                                    let digits = line_count.to_string().len().max(1);
+                                    let sample = ui.fonts_mut(|f| {
+                                        f.layout_no_wrap(
+                                            "9".to_owned(),
+                                            mono_font.clone(),
+                                            Color32::WHITE,
+                                        )
+                                    });
+                                    let gutter_w = 14.0 + 4.0 + sample.size().x * digits as f32;
+                                    let content_h = line_h * line_count as f32;
+                                    let _ = ui.allocate_exact_size(
+                                        egui::vec2(gutter_w, content_h),
+                                        egui::Sense::hover(),
+                                    );
+                                    egui::ScrollArea::horizontal()
+                                        .id_salt("engine_config_editor_h")
+                                        .show(ui, |ui| {
+                                            let mut layouter = |ui: &Ui,
+                                                               buf: &dyn egui::TextBuffer,
+                                                               _w: f32| {
+                                                let style = ui.style();
+                                                let font_id =
+                                                    egui::TextStyle::Monospace.resolve(style);
+                                                let row_h =
+                                                    ui.fonts_mut(|f| f.row_height(&font_id));
+                                                let line_h = row_h
+                                                    + ui.spacing().extra_text_line_spacing;
+                                                let job = build_json_layout_job(
+                                                    buf.as_str(),
+                                                    font_id,
+                                                    line_h,
+                                                    ui.visuals().dark_mode,
+                                                    ui.visuals().text_color(),
+                                                );
+                                                ui.fonts_mut(|f| f.layout_job(job))
+                                            };
+                                            let output = egui::TextEdit::multiline(&mut text)
+                                                .id(ed_id)
+                                                .font(egui::TextStyle::Monospace)
+                                                .desired_width(f32::INFINITY)
+                                                .layouter(&mut layouter)
+                                                .show(ui);
+                                            painted = map(output.state.cursor.char_range());
+                                            let secondary =
+                                                output.response.response.secondary_clicked();
+                                            let secondary_pressed = ui
+                                                .ctx()
+                                                .input(|i| i.pointer.secondary_pressed());
+                                            let secondary_down = ui
+                                                .ctx()
+                                                .input(|i| i.pointer.secondary_down());
+                                            let primary_down =
+                                                ui.ctx().input(|i| i.pointer.primary_down());
+                                            if primary_down {
+                                                right_click_at = None;
+                                            }
+                                            if secondary
+                                                || (secondary_pressed
+                                                    && press_origin
+                                                        .map(|p| {
+                                                            output
+                                                                .response
+                                                                .response
+                                                                .rect
+                                                                .contains(p)
+                                                        })
+                                                        .unwrap_or(false))
+                                            {
+                                                right_click_at =
+                                                    Some(std::time::Instant::now());
+                                            }
+                                            let secondary_active = secondary
+                                                || secondary_pressed
+                                                || secondary_down;
+                                            let force_window = right_click_at
+                                                .map(|t| {
+                                                    t.elapsed()
+                                                        < std::time::Duration::from_millis(600)
+                                                        || ctx_menu_open
+                                                })
+                                                .unwrap_or(false);
+                                            let cur_range =
+                                                egui::widgets::text_edit::TextEditState::load(
+                                                    ui.ctx(),
+                                                    ed_id,
+                                                )
+                                                .and_then(|s| s.cursor.char_range());
+                                            let restore = ctx_menu_selection_transition(
+                                                &mut snapshot,
+                                                cur_range,
+                                                secondary_active,
+                                                force_window,
+                                                ui.ctx().input(|i| !i.pointer.any_down()),
+                                            );
+                                            if secondary_active || force_window {
+                                                ui.ctx()
+                                                    .memory_mut(|mem| mem.request_focus(ed_id));
+                                            }
+                                            if let Some(range) = restore {
+                                                if let Some(mut state) =
+                                                    egui::widgets::text_edit::TextEditState::load(
+                                                        ui.ctx(),
+                                                        ed_id,
+                                                    )
+                                                {
+                                                    state.cursor.set_char_range(Some(range));
+                                                    state.store(ui.ctx(), ed_id);
+                                                    ui.ctx().request_repaint();
+                                                }
+                                            }
+                                            output.response.response.context_menu(|ui| {
+                                                let _ = super::super::widgets::menu_item(
+                                                    ui, "Copy", true,
+                                                );
+                                                let _ = super::super::widgets::menu_item(
+                                                    ui, "Paste", true,
+                                                );
+                                                let _ = super::super::widgets::menu_item(
+                                                    ui, "Select all", true,
+                                                );
+                                            });
+                                            ctx_menu_open = output
+                                                .response
+                                                .response
+                                                .context_menu_opened();
+                                            editor_rect =
+                                                Some(output.response.response.rect);
+                                            if !ctx_menu_open
+                                                && !secondary_down
+                                                && !secondary_active
+                                            {
+                                                right_click_at = None;
+                                            }
+                                        });
+                                });
+                            });
+                    });
+                },
+            );
+            out.textures_delta.clear();
+            let end = map(
+                egui::widgets::text_edit::TextEditState::load(&ctx, ed_id)
+                    .and_then(|s| s.cursor.char_range()),
+            );
+            (painted, end)
+        };
+        let p1 = egui::pos2(100.0, 30.0);
+        let p2 = egui::pos2(100.0, 60.0);
+        let pb = |pos: egui::Pos2, button: egui::PointerButton, pressed: bool| {
+            egui::Event::PointerButton {
+                pos,
+                button,
+                pressed,
+                modifiers: egui::Modifiers::default(),
+            }
+        };
+        frame(Vec::new());
+        frame(vec![egui::Event::PointerMoved(p1)]);
+        frame(vec![pb(p1, egui::PointerButton::Primary, true)]);
+        frame(vec![egui::Event::PointerMoved(p2)]);
+        frame(vec![pb(p2, egui::PointerButton::Primary, false)]);
+        let (selected_paint, _) = frame(Vec::new());
+        let sel = selected_paint.expect("drag selection painted");
+        assert!(sel.0 != sel.1, "drag selection expected: {sel:?}");
+        // Right press, then KEEP the button held for two frames (no events).
+        let _press = frame(vec![pb(p2, egui::PointerButton::Secondary, true)]);
+        let (held1_paint, _) = frame(Vec::new());
+        let (held2_paint, held2_state) = frame(Vec::new());
+        let (rel_paint, _) = frame(vec![pb(p2, egui::PointerButton::Secondary, false)]);
+        let (post1_paint, _) = frame(Vec::new());
+        let (post2_paint, post2_state) = frame(Vec::new());
+        let is_sel = |r: Painted| r == Some(sel);
+        assert!(
+            is_sel(held1_paint),
+            "selection lost while the right button is held: {held1_paint:?} (selected {sel:?})"
+        );
+        assert!(is_sel(held2_paint), "held frame 2: {held2_paint:?}");
+        assert!(is_sel(held2_state), "state after held frame 2: {held2_state:?}");
+        assert!(is_sel(rel_paint), "selection lost on release: {rel_paint:?}");
+        assert!(is_sel(post1_paint), "selection lost with the menu: {post1_paint:?}");
+        assert!(is_sel(post2_paint), "post frame 2: {post2_paint:?}");
+        assert!(is_sel(post2_state), "state after menu open: {post2_state:?}");
+        assert!(ctx_menu_open, "context menu expected after release");
     }
 }
