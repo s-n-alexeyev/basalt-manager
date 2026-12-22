@@ -40,33 +40,19 @@ use wayland_protocols::xdg::toplevel_icon::v1::client::{
 use winit::platform::wayland::WindowExtWayland as _;
 use winit::raw_window_handle::{HasDisplayHandle as _, RawDisplayHandle};
 
-/// Which image to place on the toplevel.
+/// Which image to place on the toplevel. Every window carries the app logo
+/// (user request 22.12.2026: the title bar shows the application icon; the
+/// round question/key icon lives in the dialog body only).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum IconKind {
     /// App logo in the given palette/active state.
     Logo { active: bool, theme: String },
-    /// Blue rounded square with a white `?` (password prompts).
-    Question,
 }
 
 impl IconKind {
     fn rgba(&self, size: u32) -> Vec<u8> {
         match self {
             IconKind::Logo { active, theme } => crate::icon::make_logo_icon(size, *active, theme),
-            IconKind::Question => {
-                // Accent-coloured question circle — the dialog reference
-                // standard (user request 22.12.2026), accent read from the
-                // system like the rest of the visuals.
-                let light = crate::config::detect_system_theme_cached() == "light";
-                let accent = crate::ui::resolve_accent(
-                    crate::config::detect_accent_color_cached(),
-                    light,
-                );
-                crate::icon::make_question_circle_icon(
-                    size,
-                    (accent.r(), accent.g(), accent.b()),
-                )
-            }
         }
     }
 }

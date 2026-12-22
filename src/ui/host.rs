@@ -285,13 +285,18 @@ fn build_state(shared: Shared, kind: DialogKind) -> DialogState {
             DialogState::ModelParams(model_params::ModelParamsApp::new(shared.clone(), path))
         }
         DialogKind::Password(tx) => {
-            DialogState::Password(password::PasswordApp::new(shared.clone(), Some(tx), None))
+            DialogState::Password(password::PasswordApp::new(shared.clone(), Some(tx), None, None))
         }
-        DialogKind::PasswordPrompt(id) => {
-            DialogState::Password(password::PasswordApp::new(shared.clone(), None, Some(id)))
+        DialogKind::PasswordPrompt { id, reply } => {
+            DialogState::Password(password::PasswordApp::new(
+                shared.clone(),
+                None,
+                Some(id),
+                reply,
+            ))
         }
-        DialogKind::Prompt { id, spec, tx } => DialogState::Prompt(prompt::PromptApp::new(
-            spec, Some(tx), Some(id),
+        DialogKind::Prompt { id, spec, tx, reply } => DialogState::Prompt(prompt::PromptApp::new(
+            spec, Some(tx), Some(id), reply,
         )),
         DialogKind::FilePicker {
             dir,
@@ -315,6 +320,11 @@ fn build_state(shared: Shared, kind: DialogKind) -> DialogState {
 /// dialogs that have one (Settings / wizard), default size otherwise. Called
 /// before the window is created (Wayland cannot resize a mapped toplevel).
 pub fn dialog_root_size(shared: &Shared, kind: &DialogKind) -> [f32; 2] {
+    // Modal dialogs never participate in the `window_sizes` geometry memory
+    // (user request 22.12.2026): always content-computed, never restored.
+    if kind.is_modal_dialog() {
+        return kind.default_size();
+    }
     // Resizable dialogs in the original's persisted set remember the user's
     // manual resize; everything else is content-computed (headless measurement).
     if kind.resizable() && kind.persists_geometry() {
@@ -673,10 +683,6 @@ pub struct HostApp {
     window_icon: Option<crate::wayland_icon::WindowIcon>,
     #[cfg(target_os = "linux")]
     icon_attach_attempted: bool,
-    /// Root window uses the blue question-mark icon (password prompt) instead
-    /// of the app logo.
-    #[cfg(target_os = "linux")]
-    icon_is_question: bool,
     /// Engine-active state of the currently applied logo icon (window-mode
     /// root updates when the engine starts/stops).
     #[cfg(target_os = "linux")]
@@ -739,8 +745,6 @@ impl HostApp {
             #[cfg(target_os = "linux")]
             icon_attach_attempted: false,
             #[cfg(target_os = "linux")]
-            icon_is_question: false,
-            #[cfg(target_os = "linux")]
             icon_applied_active: None,
             mismatch_busy: Arc::new(AtomicBool::new(false)),
             mismatch_offered: None,
@@ -774,22 +778,21 @@ impl HostApp {
         }));
         let (last_show_icons, last_theme) =
             shared.with_config(|c| (c.show_menu_icons, c.icon_theme.clone()));
-        // The password prompt in a dialog child has no in-process channel:
-        // the success path reports via IPC (Msg::SudoSet) instead.
-        #[cfg(target_os = "linux")]
-        let is_question_icon = kind.uses_question_icon();
         let state = match &kind {
             DialogKind::Password(_) => {
-                DialogState::Password(password::PasswordApp::new(shared.clone(), None, None))
+                DialogState::Password(password::PasswordApp::new(shared.clone(), None, None, None))
             }
-            DialogKind::PasswordPrompt(id) => {
-                DialogState::Password(password::PasswordApp::new(shared.clone(), None, Some(*id)))
+            DialogKind::PasswordPrompt { id, reply } => {
+                DialogState::Password(password::PasswordApp::new(
+                    shared.clone(),
+                    None,
+                    Some(*id),
+                    reply.clone(),
+                ))
             }
-            DialogKind::Prompt { id, spec, .. } => DialogState::Prompt(prompt::PromptApp::new(
-                spec.clone(),
-                None,
-                Some(*id),
-            )),
+            DialogKind::Prompt { id, spec, reply, .. } => DialogState::Prompt(
+                prompt::PromptApp::new(spec.clone(), None, Some(*id), reply.clone()),
+            ),
             _ => build_state(shared.clone(), kind.clone()),
         };
         let last_active = Some(engine_is_active(&shared));
@@ -824,8 +827,6 @@ impl HostApp {
             #[cfg(target_os = "linux")]
             icon_attach_attempted: false,
             #[cfg(target_os = "linux")]
-            icon_is_question: is_question_icon,
-            #[cfg(target_os = "linux")]
             icon_applied_active: None,
             mismatch_busy: Arc::new(AtomicBool::new(false)),
             mismatch_offered: None,
@@ -844,16 +845,11 @@ impl HostApp {
         self.icon_attach_attempted = true;
         let active = engine_is_active(&self.shared);
         let theme = self.shared.with_config(|c| c.icon_theme.clone());
-        let kind = if self.icon_is_question {
-            crate::wayland_icon::IconKind::Question
-        } else {
-            crate::wayland_icon::IconKind::Logo { active, theme }
-        };
-        if self.icon_is_question {
-            self.icon_applied_active = None;
-        } else {
-            self.icon_applied_active = Some(active);
-        }
+        // Every window (including modal prompts — user request 22.12.2026:
+        // the title bar carries the app logo; the round question/key icon
+        // lives in the dialog body only) gets the app logo.
+        let kind = crate::wayland_icon::IconKind::Logo { active, theme };
+        self.icon_applied_active = Some(active);
         self.window_icon = crate::wayland_icon::WindowIcon::attach(frame, &kind);
     }
 
@@ -862,7 +858,7 @@ impl HostApp {
     /// `_current_tray_icon` capture).
     #[cfg(target_os = "linux")]
     fn sync_root_icon_active(&mut self, active: bool) {
-        if self.icon_is_question || self.icon_applied_active == Some(active) {
+        if self.icon_applied_active == Some(active) {
             return;
         }
         let Some(icon) = self.window_icon.as_mut() else {
@@ -1055,7 +1051,7 @@ impl HostApp {
         let targets: Vec<(ViewportId, Arc<Mutex<Option<Instant>>>)> = {
             let reg = self.registry.lock().unwrap();
             reg.iter()
-                .filter(|e| matches!(e.kind, DialogKind::Prompt { .. }))
+                .filter(|e| e.kind.is_modal_dialog())
                 .map(|e| (e.id, e.prompt_raise_at.clone()))
                 .collect()
         };
@@ -1148,7 +1144,7 @@ impl HostApp {
             Arc<AtomicBool>,
             Arc<AtomicBool>,
             Option<[f32; 2]>,
-            bool,
+            Option<[f32; 2]>,
         )> = {
             let reg = self.registry.lock().unwrap();
             reg.iter()
@@ -1163,7 +1159,7 @@ impl HostApp {
                     e.focus_requested.clone(),
                     e.size_applied.clone(),
                     e.kind.min_size(),
-                    e.kind.uses_question_icon(),
+                    e.kind.fixed_inner_size(),
                 ))
                 .collect()
         };
@@ -1178,7 +1174,7 @@ impl HostApp {
             focus_slot,
             size_applied,
             min_size,
-            is_question_icon,
+            fixed,
         ) in snapshot
         {
             // Resizable dialogs restore the user's last manual geometry (the
@@ -1199,11 +1195,10 @@ impl HostApp {
                 }
             }
             let icon_theme = self.shared.with_config(|c| c.icon_theme.clone());
-            let icon_data = if is_question_icon {
-                super::window_icon_question()
-            } else {
-                super::window_icon_logo(self.last_active.unwrap_or(false), &icon_theme)
-            };
+            // Every window carries the app logo in the title bar (modal
+            // dialogs included — user request 22.12.2026).
+            let icon_data =
+                super::window_icon_logo(self.last_active.unwrap_or(false), &icon_theme);
             let mut builder = ViewportBuilder::default()
                 .with_title(title)
                 .with_resizable(resizable)
@@ -1214,6 +1209,14 @@ impl HostApp {
                 .with_clamp_size_to_monitor_size(false);
             if let Some(min) = min_size {
                 builder = builder.with_min_inner_size(min);
+            }
+            // Modal dialogs: min=max hints hold the content-fit size against
+            // compositor restores (winit Wayland maps them to xdg_toplevel
+            // set_min/max_size).
+            if let Some(fixed) = fixed {
+                builder = builder
+                    .with_min_inner_size(fixed)
+                    .with_max_inner_size(fixed);
             }
             // The initial size is sent ONCE (first pass): re-sending it every
             // pass would revert a manual user resize. Wayland cannot restore
@@ -1346,7 +1349,10 @@ impl eframe::App for HostApp {
             // A prompt that IS the root window (daemon-spawned confirmation):
             // keep it on top until answered — same xdg_activation raise as the
             // nested prompt viewports in `raise_open_prompts`.
-            if matches!(self.dialog_main, Some(DialogState::Prompt(_))) {
+            if matches!(
+                self.dialog_main,
+                Some(DialogState::Prompt(_)) | Some(DialogState::Password(_))
+            ) {
                 let focused = ctx
                     .input(|i| {
                         i.raw
@@ -2336,6 +2342,7 @@ mod tests {
                 default_yes: false,
             },
             tx: ptx,
+            reply: None,
         };
         assert!(prompt.is_channel_backed_dialog());
         assert!(DialogKind::Password(btx).is_channel_backed_dialog());
@@ -2347,10 +2354,42 @@ mod tests {
         }
         .is_channel_backed_dialog());
         // Daemon-answered / plain dialogs go through the normal routes.
-        assert!(!DialogKind::PasswordPrompt(1).is_channel_backed_dialog());
+        assert!(!DialogKind::PasswordPrompt { id: 1, reply: None }.is_channel_backed_dialog());
         assert!(!DialogKind::Models.is_channel_backed_dialog());
         assert!(!DialogKind::Settings.is_channel_backed_dialog());
         assert!(!DialogKind::About.is_channel_backed_dialog());
+    }
+
+    #[test]
+    fn modal_kinds_never_touch_geometry_memory() {
+        // User request 22.12.2026: modal dialogs stay out of the
+        // `window_sizes` memory — never restored, never persisted, fixed
+        // content-fit size (min=max hints), app logo in the title bar.
+        let (_rt, shared) = test_shared();
+        {
+            let mut cfg = shared.cfg.lock().unwrap();
+            cfg.window_sizes.insert("Prompt".into(), vec![333, 77]);
+            cfg.window_sizes.insert("Authentication".into(), vec![111, 55]);
+        }
+        let prompt = DialogKind::Prompt {
+            id: 3,
+            spec: prompt::PromptSpec::Question {
+                title: "T".into(),
+                text: "Q?".into(),
+                default_yes: false,
+            },
+            tx: std::sync::mpsc::channel().0,
+            reply: None,
+        };
+        let pwd = DialogKind::PasswordPrompt { id: 4, reply: None };
+        for kind in [&prompt, &pwd] {
+            assert!(kind.is_modal_dialog());
+            assert!(!kind.persists_geometry());
+            assert!(!kind.resizable());
+            assert_eq!(kind.fixed_inner_size(), Some(kind.default_size()));
+            // A stale saved entry must be ignored: root size = content-fit.
+            assert_eq!(dialog_root_size(&shared, kind), kind.default_size());
+        }
     }
 
     #[test]
@@ -2371,6 +2410,7 @@ mod tests {
                     default_yes: false,
                 },
                 tx,
+                reply: None,
             },
         );
         registry.lock().unwrap()[0]

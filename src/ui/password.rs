@@ -15,6 +15,8 @@ pub struct PasswordApp {
     tx: Option<Sender<bool>>,
     /// Child-process prompt id (controller-orchestrated password prompt).
     prompt_id: Option<u64>,
+    /// Reply file for prompts spawned by a dialog child (IPC cannot reach it).
+    reply: Option<std::path::PathBuf>,
     input: String,
     error: String,
     attempts: u32,
@@ -26,11 +28,17 @@ pub struct PasswordApp {
 }
 
 impl PasswordApp {
-    pub(crate) fn new(shared: Shared, tx: Option<Sender<bool>>, prompt_id: Option<u64>) -> Self {
+    pub(crate) fn new(
+        shared: Shared,
+        tx: Option<Sender<bool>>,
+        prompt_id: Option<u64>,
+        reply: Option<std::path::PathBuf>,
+    ) -> Self {
         Self {
             shared,
             tx,
             prompt_id,
+            reply,
             input: String::new(),
             error: String::new(),
             attempts: 0,
@@ -42,10 +50,15 @@ impl PasswordApp {
     fn finish(&mut self, ok: bool) {
         if !self.sent {
             self.sent = true;
-            if let Some(tx) = &self.tx {
+            if let Some(path) = &self.reply {
+                crate::ui::prompt::mark_prompt_answered();
+                let _ = crate::ui::prompt::write_reply_file(
+                    path,
+                    &crate::ui::PromptAnswer::Bool(ok),
+                );
+            } else if let Some(tx) = &self.tx {
                 let _ = tx.send(ok);
-            }
-            if let Some(id) = self.prompt_id {
+            } else if let Some(id) = self.prompt_id {
                 crate::ui::prompt::mark_prompt_answered();
                 crate::ipc::send(&crate::ipc::Msg::PromptAnswer {
                     id,

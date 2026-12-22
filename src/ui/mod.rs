@@ -700,17 +700,7 @@ pub fn window_icon_logo(active: bool, theme: &str) -> egui::IconData {
     egui::IconData { rgba, width: 64, height: 64 }
 }
 
-/// Blue question-mark icon for password prompts (original
-/// `make_question_icon`).
-pub fn window_icon_question() -> egui::IconData {
-    // Accent-coloured question circle — the dialog reference standard
-    // (user request 22.12.2026), read from the system accent like the rest
-    // of the visuals.
-    let light = crate::config::detect_system_theme_cached() == "light";
-    let accent = resolve_accent(crate::config::detect_accent_color_cached(), light);
-    let rgba = crate::icon::make_question_circle_icon(64, (accent.r(), accent.g(), accent.b()));
-    egui::IconData { rgba, width: 64, height: 64 }
-}
+
 
 /// Global `/v1/models` poller for the tray host (original controller polls
 /// every 2 s while the engine is active, regardless of open dialogs). Mirrors
@@ -964,15 +954,22 @@ pub enum DialogKind {
     ModelParams(PathBuf),
     /// Sudo password prompt; the result (ok/cancel) goes through the channel.
     Password(std::sync::mpsc::Sender<bool>),
-    /// Sudo password prompt opened by the tray-daemon controller (child
-    /// process): the answer travels over IPC with the prompt id.
-    PasswordPrompt(u64),
+    /// Sudo password prompt opened by a controller as its own process: the
+    /// answer travels over IPC with the prompt id, or through the reply file
+    /// (`reply`) when the requester is a dialog child (the daemon's waiter
+    /// map is per-process and cannot reach it).
+    PasswordPrompt {
+        id: u64,
+        reply: Option<PathBuf>,
+    },
     /// Generic question/message/choice/integer prompt dialog. In-process
-    /// dialogs deliver the answer over `tx`; child processes use `id` + IPC.
+    /// dialogs deliver the answer over `tx`; controller-spawned processes use
+    /// `id` + IPC, or the reply file (`reply`) for dialog children.
     Prompt {
         id: u64,
         spec: PromptSpec,
         tx: std::sync::mpsc::Sender<PromptAnswer>,
+        reply: Option<PathBuf>,
     },
     /// File/folder picker (the original's QFileDialog rows): `dir` selects a
     /// folder, otherwise a file; the chosen path goes through the channel.
@@ -1002,7 +999,7 @@ impl DialogKind {
             DialogKind::Bench(..) => "Benchmark",
             DialogKind::ModelParams(_) => "Launch parameters",
             DialogKind::Password(_) => "Authentication",
-            DialogKind::PasswordPrompt(_) => "Authentication",
+            DialogKind::PasswordPrompt { .. } => "Authentication",
             DialogKind::Prompt { .. } => "Prompt",
             DialogKind::FilePicker { .. } => "File Picker",
             DialogKind::SetupWizard => "Basalt Manager Setup",
@@ -1023,20 +1020,31 @@ impl DialogKind {
             DialogKind::Bench(..) => [760.0, 620.0],
             DialogKind::ModelParams(_) => [480.0, 580.0],
             DialogKind::Password(_) => [480.0, 140.0],
-            DialogKind::PasswordPrompt(_) => [480.0, 140.0],
+            DialogKind::PasswordPrompt { .. } => [480.0, 140.0],
             DialogKind::Prompt { spec, .. } => spec.desired_size(),
             DialogKind::FilePicker { .. } => [560.0, 480.0],
             DialogKind::SetupWizard => [620.0, 640.0],
         }
     }
 
-    /// Window uses the blue question-mark icon (original `make_question_icon`
-    /// on question/choice/input and password dialogs).
-    pub fn uses_question_icon(&self) -> bool {
-        match self {
-            DialogKind::Password(_) | DialogKind::PasswordPrompt(_) => true,
-            DialogKind::Prompt { spec, .. } => spec.uses_question_icon(),
-            _ => false,
+    /// Modal confirmation dialogs (user request 22.12.2026): never part of the
+    /// `window_sizes` geometry memory, fixed content-fit size, app logo in the
+    /// title bar (the round question/key icon lives in the dialog BODY only).
+    pub fn is_modal_dialog(&self) -> bool {
+        matches!(
+            self,
+            DialogKind::Prompt { .. } | DialogKind::Password(_) | DialogKind::PasswordPrompt { .. }
+        )
+    }
+
+    /// Fixed inner size for modal dialogs: sent as BOTH min and max at window
+    /// creation so the compositor cannot resize or restore a stale size
+    /// (winit Wayland maps these to xdg_toplevel set_min/max_size).
+    pub fn fixed_inner_size(&self) -> Option<[f32; 2]> {
+        if self.is_modal_dialog() {
+            Some(self.default_size())
+        } else {
+            None
         }
     }
 
@@ -1049,15 +1057,19 @@ impl DialogKind {
         }
     }
 
-    /// Whether the viewport may be resized. Prompt dialogs stay resizable:
-    /// winit ignores `InnerSize` configure requests for fixed-size Wayland
-    /// windows, and the compositor resized them away from the content-fit
-    /// size right after mapping (observed 560x112 → 420x150); resizability
-    /// lets the refit guard keep the computed geometry.
+    /// Whether the viewport may be resized. Modal dialogs stay fixed-size:
+    /// min=max size hints hold the content-fit geometry against compositor
+    /// restores (observed 560x112 → 420x150 without them), and the decoration
+    /// drops the maximize button.
     pub fn resizable(&self) -> bool {
         !matches!(
             self,
-            DialogKind::About | DialogKind::Settings | DialogKind::SetupWizard
+            DialogKind::About
+                | DialogKind::Settings
+                | DialogKind::SetupWizard
+                | DialogKind::Prompt { .. }
+                | DialogKind::Password(_)
+                | DialogKind::PasswordPrompt { .. }
         )
     }
 
@@ -1114,7 +1126,7 @@ impl DialogKind {
                 "Launch parameters — {name}",
                 &[("name", &path.file_stem().map(|s| s.to_string_lossy()).unwrap_or_default().to_string())],
             ),
-            DialogKind::Password(_) | DialogKind::PasswordPrompt(_) => crate::i18n::tr("Authentication"),
+            DialogKind::Password(_) | DialogKind::PasswordPrompt { .. } => crate::i18n::tr("Authentication"),
             DialogKind::Prompt { spec, .. } => spec.title().to_string(),
             DialogKind::FilePicker { .. } => "File Picker".to_string(),
             DialogKind::SetupWizard => self.geo_key().to_string(),
@@ -1138,7 +1150,7 @@ impl DialogKind {
                 format!("File Picker|{dir}|{initial}")
             }
             DialogKind::Prompt { id, .. } => format!("Prompt|{id}"),
-            DialogKind::PasswordPrompt(id) => format!("PasswordPrompt|{id}"),
+            DialogKind::PasswordPrompt { id, .. } => format!("PasswordPrompt|{id}"),
             other => other.geo_key().to_string(),
         };
         egui::ViewportId::from_hash_of(key)
@@ -1150,7 +1162,7 @@ impl DialogKind {
     pub fn instance_key(&self) -> String {
         match self {
             DialogKind::Prompt { id, .. } => format!("Prompt|{id}"),
-            DialogKind::PasswordPrompt(id) => format!("PasswordPrompt|{id}"),
+            DialogKind::PasswordPrompt { id, .. } => format!("PasswordPrompt|{id}"),
             other => other.geo_key().to_string(),
         }
     }
@@ -1185,10 +1197,14 @@ impl DialogKind {
             DialogKind::ModelParams(p) => SpawnKind::ModelParams(p.clone()),
             DialogKind::SetupWizard => SpawnKind::SetupWizard,
             DialogKind::Password(_) => SpawnKind::Password,
-            DialogKind::PasswordPrompt(id) => SpawnKind::PasswordPrompt(*id),
-            DialogKind::Prompt { id, spec, .. } => SpawnKind::Prompt {
+            DialogKind::PasswordPrompt { id, reply } => SpawnKind::PasswordPrompt {
+                id: *id,
+                reply: reply.clone(),
+            },
+            DialogKind::Prompt { id, spec, reply, .. } => SpawnKind::Prompt {
                 id: *id,
                 spec: spec.clone(),
+                reply: reply.clone(),
             },
             DialogKind::FilePicker { .. } => return None,
         })
@@ -1216,10 +1232,14 @@ pub enum SpawnKind {
     ModelParams(PathBuf),
     SetupWizard,
     Password,
-    PasswordPrompt(u64),
+    PasswordPrompt {
+        id: u64,
+        reply: Option<PathBuf>,
+    },
     Prompt {
         id: u64,
         spec: PromptSpec,
+        reply: Option<PathBuf>,
     },
 }
 
@@ -1238,11 +1258,15 @@ impl SpawnKind {
             SpawnKind::ModelParams(p) => DialogKind::ModelParams(p.clone()),
             SpawnKind::SetupWizard => DialogKind::SetupWizard,
             SpawnKind::Password => DialogKind::Password(std::sync::mpsc::channel().0),
-            SpawnKind::PasswordPrompt(id) => DialogKind::PasswordPrompt(*id),
-            SpawnKind::Prompt { id, spec } => DialogKind::Prompt {
+            SpawnKind::PasswordPrompt { id, reply } => DialogKind::PasswordPrompt {
+                id: *id,
+                reply: reply.clone(),
+            },
+            SpawnKind::Prompt { id, spec, reply } => DialogKind::Prompt {
                 id: *id,
                 spec: spec.clone(),
                 tx: std::sync::mpsc::channel().0,
+                reply: reply.clone(),
             },
         }
     }

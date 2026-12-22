@@ -278,11 +278,10 @@ fn run_dialog_child(kind: ui::DialogKind) -> ! {
     let title = kind.title(&shared.config());
     let resizable = kind.resizable();
     let icon_theme = shared.with_config(|c| c.icon_theme.clone());
-    let icon = if kind.uses_question_icon() {
-        ui::window_icon_question()
-    } else {
-        ui::window_icon_logo(ui::engine_is_active(&shared), &icon_theme)
-    };
+    // Every window carries the app logo in the title bar (modal dialogs
+    // included — user request 22.12.2026; the round question/key icon lives
+    // in the dialog body only).
+    let icon = ui::window_icon_logo(ui::engine_is_active(&shared), &icon_theme);
     let mut viewport = egui::ViewportBuilder::default()
         .with_title(title.clone())
         .with_icon(icon)
@@ -296,6 +295,14 @@ fn run_dialog_child(kind: ui::DialogKind) -> ! {
         .with_inner_size(size);
     if let Some(min) = kind.min_size() {
         viewport = viewport.with_min_inner_size(min);
+    }
+    // Modal dialogs: min=max hints hold the content-fit size against
+    // compositor restores (winit Wayland maps them to xdg_toplevel
+    // set_min/max_size) and drop the maximize decoration button.
+    if let Some(fixed) = kind.fixed_inner_size() {
+        viewport = viewport
+            .with_min_inner_size(fixed)
+            .with_max_inner_size(fixed);
     }
     // Wayland cannot restore toplevel positions (and does not report them), so
     // remembered geometry is size-only. Legacy PyQt [w, h, x, y] entries are
@@ -318,17 +325,33 @@ fn run_dialog_child(kind: ui::DialogKind) -> ! {
     #[cfg(unix)]
     if !ui::prompt::prompt_was_answered() {
         match &kind {
-            ui::DialogKind::Prompt { id, spec, .. } => {
-                basalt_manager::ipc::send(&basalt_manager::ipc::Msg::PromptAnswer {
-                    id: *id,
-                    answer: spec.cancel_answer(),
-                });
+            ui::DialogKind::Prompt { id, spec, reply, .. } => {
+                let cancel = spec.cancel_answer();
+                match reply {
+                    Some(path) => {
+                        let _ = ui::prompt::write_reply_file(path, &cancel);
+                    }
+                    None => {
+                        basalt_manager::ipc::send(&basalt_manager::ipc::Msg::PromptAnswer {
+                            id: *id,
+                            answer: cancel,
+                        });
+                    }
+                }
             }
-            ui::DialogKind::PasswordPrompt(id) => {
-                basalt_manager::ipc::send(&basalt_manager::ipc::Msg::PromptAnswer {
-                    id: *id,
-                    answer: ui::PromptAnswer::Bool(false),
-                });
+            ui::DialogKind::PasswordPrompt { id, reply } => {
+                let cancel = ui::PromptAnswer::Bool(false);
+                match reply {
+                    Some(path) => {
+                        let _ = ui::prompt::write_reply_file(path, &cancel);
+                    }
+                    None => {
+                        basalt_manager::ipc::send(&basalt_manager::ipc::Msg::PromptAnswer {
+                            id: *id,
+                            answer: cancel,
+                        });
+                    }
+                }
             }
             _ => {}
         }

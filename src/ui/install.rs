@@ -22,17 +22,41 @@ use crate::ui::prompt::{self, MessageLevel, PromptAnswer, PromptSpec};
 use crate::ui::{ActivityGuard, DialogKind, Shared, SpawnKind};
 
 /// Prompt (question/message/choice/integer) from a background controller
-/// thread: in-process host → egui viewport with channel; tray-daemon → child
-/// process + IPC answer.
+/// thread: dialog child → own prompt process + reply file (native app icon on
+/// its root window); in-process host → egui viewport with channel;
+/// tray-daemon → child process + IPC answer.
 pub fn ask_prompt(shared: &Shared, spec: PromptSpec) -> PromptAnswer {
     let cancel = spec.cancel_answer();
     let id = prompt::next_prompt_id();
-    if shared.has_inprocess_host() {
+    if crate::ipc::is_child() {
+        // Dialog child: the daemon's prompt-waiter map is per-process and a
+        // child never receives IPC answers, so a child-requested prompt runs
+        // as its own process (its root window carries the native app icon)
+        // and the answer travels through a reply file the worker polls.
+        let path = prompt::reply_file_path(id);
+        let _ = std::fs::remove_file(&path);
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let child = super::spawn_dialog(&DialogKind::Prompt {
+            id,
+            spec: spec.clone(),
+            tx,
+            reply: Some(path.clone()),
+        });
+        if child.is_none() {
+            return cancel;
+        }
+        let ans = prompt::wait_reply_file(&path, Duration::from_secs(300)).unwrap_or(cancel);
+        if let Some(mut c) = child {
+            let _ = c.wait();
+        }
+        ans
+    } else if shared.has_inprocess_host() {
         let (tx, rx) = std::sync::mpsc::channel();
         shared.open_dialog(DialogKind::Prompt {
             id,
             spec,
             tx,
+            reply: None,
         });
         rx.recv_timeout(Duration::from_secs(300)).unwrap_or(cancel)
     } else {
@@ -42,6 +66,7 @@ pub fn ask_prompt(shared: &Shared, spec: PromptSpec) -> PromptAnswer {
             id,
             spec: spec.clone(),
             tx: dummy_tx,
+            reply: None,
         });
         if child.is_none() {
             ipc::cancel_prompt_waiter(id);
@@ -167,6 +192,23 @@ pub fn ensure_sudo_password(shared: &Shared, force: bool) -> bool {
 }
 
 fn ask_password(shared: &Shared) -> bool {
+    if crate::ipc::is_child() {
+        // Dialog child: own password process (native app icon on its root
+        // window) + reply file — IPC cannot reach a dialog child.
+        let id = prompt::next_prompt_id();
+        let path = prompt::reply_file_path(id);
+        let _ = std::fs::remove_file(&path);
+        let child = super::spawn_dialog(&DialogKind::PasswordPrompt {
+            id,
+            reply: Some(path.clone()),
+        });
+        let Some(mut c) = child else {
+            return false;
+        };
+        let ans = prompt::wait_reply_file(&path, Duration::from_secs(300));
+        let _ = c.wait();
+        return matches!(ans, Some(PromptAnswer::Bool(true)));
+    }
     if shared.has_inprocess_host() {
         let (tx, rx) = std::sync::mpsc::channel();
         shared.open_dialog(DialogKind::Password(tx));
@@ -174,7 +216,7 @@ fn ask_password(shared: &Shared) -> bool {
     } else {
         let id = prompt::next_prompt_id();
         let rx = ipc::register_prompt_waiter(id);
-        let child = super::spawn_dialog(&DialogKind::PasswordPrompt(id));
+        let child = super::spawn_dialog(&DialogKind::PasswordPrompt { id, reply: None });
         let Some(mut c) = child else {
             ipc::cancel_prompt_waiter(id);
             return false;

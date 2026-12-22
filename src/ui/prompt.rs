@@ -12,8 +12,10 @@
 //! with Breeze-style glyphs (`✓` affirmative, `⊘` negative) — the focused /
 //! default button carries an accent stroke ring.
 
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
+use std::time::{Duration, Instant};
 
 use egui::{Color32, FontId, Stroke, Ui};
 use serde::{Deserialize, Serialize};
@@ -97,13 +99,6 @@ impl PromptSpec {
             | PromptSpec::InputInt { text, .. }
             | PromptSpec::Text { text, .. } => text,
         }
-    }
-
-    /// Window uses the question-mark icon (original `ask_question` and
-    /// `_ask_engine_install_mode` set `make_question_icon()`; message boxes
-    /// and input dialogs keep the standard app icon).
-    pub fn uses_question_icon(&self) -> bool {
-        matches!(self, PromptSpec::Question { .. } | PromptSpec::Choice { .. })
     }
 
     pub fn cancel_answer(&self) -> PromptAnswer {
@@ -213,11 +208,62 @@ pub fn next_prompt_id() -> u64 {
 /// Width of the choice/input controls (window 560 minus the panel margins).
 const BODY_TEXT_WIDTH: f32 = 544.0;
 
+/// Reply file for a prompt spawned by a dialog child process. The daemon's
+/// prompt-waiter map is per-process and a dialog child never receives IPC
+/// answers, so a child-requested prompt writes its answer here for the
+/// waiting worker thread to pick up. Path carries uid + requester pid + id:
+/// unique per request, no collisions between processes.
+pub fn reply_file_path(id: u64) -> PathBuf {
+    let uid = crate::platform::user_token();
+    std::env::temp_dir().join(format!(
+        "basalt-manager-prompt-{uid}-{}-{id}.json",
+        std::process::id()
+    ))
+}
+
+/// Write the answer atomically (temp file + rename): the waiting side may
+/// poll the path and must never observe a half-written JSON.
+pub fn write_reply_file(path: &Path, answer: &PromptAnswer) -> std::io::Result<()> {
+    let json = serde_json::to_string(answer)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+    let tmp = path.with_file_name(format!(
+        "{}.tmp-{}",
+        path.file_name().unwrap_or_default().to_string_lossy(),
+        std::process::id()
+    ));
+    std::fs::write(&tmp, json)?;
+    std::fs::rename(&tmp, path)
+}
+
+/// Read and remove the reply file (`None` when absent/unreadable).
+pub fn take_reply_file(path: &Path) -> Option<PromptAnswer> {
+    let json = std::fs::read_to_string(path).ok()?;
+    let _ = std::fs::remove_file(path);
+    serde_json::from_str(&json).ok()
+}
+
+/// Poll the reply file until the answer lands or `timeout` passes (cancel).
+pub fn wait_reply_file(path: &Path, timeout: Duration) -> Option<PromptAnswer> {
+    let start = Instant::now();
+    while start.elapsed() < timeout {
+        if let Some(answer) = take_reply_file(path) {
+            return Some(answer);
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let _ = std::fs::remove_file(path);
+    None
+}
+
 pub struct PromptApp {
     spec: PromptSpec,
     tx: Option<Sender<PromptAnswer>>,
     /// Child-process prompt id (None for in-process dialogs).
     prompt_id: Option<u64>,
+    /// Reply file for prompts spawned by a dialog child: the answer is
+    /// written here instead of IPC (the daemon's waiter map is per-process
+    /// and a dialog child never receives it).
+    reply: Option<PathBuf>,
     input_value: i32,
     input_text: String,
     answered: bool,
@@ -225,7 +271,12 @@ pub struct PromptApp {
 }
 
 impl PromptApp {
-    pub fn new(spec: PromptSpec, tx: Option<Sender<PromptAnswer>>, prompt_id: Option<u64>) -> Self {
+    pub fn new(
+        spec: PromptSpec,
+        tx: Option<Sender<PromptAnswer>>,
+        prompt_id: Option<u64>,
+        reply: Option<PathBuf>,
+    ) -> Self {
         let input_value = match &spec {
             PromptSpec::InputInt { default, .. } => *default,
             _ => 0,
@@ -238,6 +289,7 @@ impl PromptApp {
             spec,
             tx,
             prompt_id,
+            reply,
             input_value,
             input_text,
             answered: false,
@@ -250,10 +302,6 @@ impl PromptApp {
         self.spec.title()
     }
 
-    pub fn is_question_icon(&self) -> bool {
-        self.spec.uses_question_icon()
-    }
-
     pub fn desired_size(&self) -> [f32; 2] {
         self.spec.desired_size()
     }
@@ -264,7 +312,9 @@ impl PromptApp {
         }
         self.answered = true;
         mark_prompt_answered();
-        if let Some(tx) = &self.tx {
+        if let Some(path) = &self.reply {
+            let _ = write_reply_file(path, &answer);
+        } else if let Some(tx) = &self.tx {
             let _ = tx.send(answer);
         } else if let Some(id) = self.prompt_id {
             crate::ipc::send(&crate::ipc::Msg::PromptAnswer { id, answer });
@@ -513,6 +563,45 @@ mod tests {
     }
 
     #[test]
+    fn reply_file_roundtrip_and_timeout_cancel() {
+        let path = reply_file_path(12345);
+        let _ = std::fs::remove_file(&path);
+        // Atomic write + read-remove roundtrip for every answer variant.
+        for answer in [
+            PromptAnswer::Bool(true),
+            PromptAnswer::Choice(Some(2)),
+            PromptAnswer::Int(None),
+            PromptAnswer::Text(Some("p".into())),
+        ] {
+            write_reply_file(&path, &answer).unwrap();
+            assert_eq!(take_reply_file(&path), Some(answer));
+            assert!(take_reply_file(&path).is_none()); // consumed
+        }
+        // A late writer (prompt child answered just after polling started)
+        // is picked up by the polling loop.
+        let p2 = reply_file_path(12346);
+        let _ = std::fs::remove_file(&p2);
+        let writer = {
+            let p2 = p2.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(250));
+                write_reply_file(&p2, &PromptAnswer::Bool(false)).unwrap();
+            })
+        };
+        assert_eq!(
+            wait_reply_file(&p2, Duration::from_secs(5)),
+            Some(PromptAnswer::Bool(false))
+        );
+        writer.join().unwrap();
+        // Nothing written → cancel after the timeout, file cleaned up.
+        let p3 = reply_file_path(12347);
+        let _ = std::fs::remove_file(&p3);
+        assert_eq!(wait_reply_file(&p3, Duration::from_millis(300)), None);
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(&p2);
+    }
+
+    #[test]
     fn prompt_specs_describe_sizes_titles_and_icons() {
         let q = PromptSpec::Question {
             title: "Update Engine".into(),
@@ -520,7 +609,6 @@ mod tests {
             default_yes: true,
         };
         assert_eq!(q.title(), "Update Engine");
-        assert!(q.uses_question_icon());
         assert_eq!(q.cancel_answer(), PromptAnswer::Bool(false));
         // Two sentence paragraphs (one line each at 64 chars): row 40 + 72 =
         // 112, width 560.
@@ -531,14 +619,12 @@ mod tests {
             text: "Failed".into(),
             level: MessageLevel::Critical,
         };
-        assert!(!msg.uses_question_icon());
         let ch = PromptSpec::Choice {
             title: "Install Engine".into(),
             text: "The engine is not installed.".into(),
             options: vec!["System service (systemd)".into(), "Launch command (run by the app)".into()],
             cancel_label: Some("Cancel".into()),
         };
-        assert!(ch.uses_question_icon());
         assert!(ch.desired_size()[1] > 150.0);
         assert_eq!(ch.cancel_answer(), PromptAnswer::Choice(None));
         let int = PromptSpec::InputInt {
@@ -557,7 +643,7 @@ mod tests {
         assert_eq!(txt.title(), "Export");
         assert_eq!(txt.body_text(), "Path:");
         assert_eq!(txt.cancel_answer(), PromptAnswer::Text(None));
-        assert_eq!(PromptApp::new(txt, None, None).input_text, "/tmp/x.txt");
+        assert_eq!(PromptApp::new(txt, None, None, None).input_text, "/tmp/x.txt");
     }
 
     #[test]
@@ -569,7 +655,7 @@ mod tests {
         };
         let (tx, rx) = std::sync::mpsc::channel();
         reset_prompt_answered();
-        let mut app = PromptApp::new(spec.clone(), Some(tx), None);
+        let mut app = PromptApp::new(spec.clone(), Some(tx), None, None);
         app.answer(PromptAnswer::Bool(true));
         assert!(app.should_close);
         assert_eq!(rx.recv().unwrap(), PromptAnswer::Bool(true));
@@ -579,7 +665,7 @@ mod tests {
         assert!(prompt_was_answered());
 
         reset_prompt_answered();
-        let mut aborted = PromptApp::new(spec, Some(std::sync::mpsc::channel().0), None);
+        let mut aborted = PromptApp::new(spec, Some(std::sync::mpsc::channel().0), None, None);
         aborted.abort();
         assert!(aborted.should_close);
         assert!(prompt_was_answered());
