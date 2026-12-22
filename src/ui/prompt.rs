@@ -116,20 +116,30 @@ impl PromptSpec {
     }
 
     /// Content-fit window size [w, h] (original QMessageBox/QInputDialog auto
-    /// sizing). Width is fixed at 480 logical px (reference standard); height
-    /// grows with the number of wrapped text lines and buttons.
+    /// sizing). Width 560 logical px (the reference standard: the body wraps
+    /// at ~496 px so typical messages break on word boundaries, not inside
+    /// tokens); height fits the REAL content — icon/text row, buttons — with
+    /// no dead strip under the buttons (user complaint 22.12.2026).
     pub fn desired_size(&self) -> [f32; 2] {
-        let lines = estimate_lines(self.body_text(), 46);
-        let base = 40.0 + lines as f32 * 20.0;
-        let extra = match self {
-            PromptSpec::Question { .. } | PromptSpec::Message { .. } => 44.0,
-            PromptSpec::Choice { options, cancel_label, .. } => {
-                20.0 + options.len() as f32 * 34.0
-                    + if cancel_label.is_some() { 34.0 } else { 0.0 }
+        // ~66 characters fit a 496 px text column at the 14 px body font.
+        let lines = estimate_lines(self.body_text(), 66);
+        let text_h = (lines as f32 * 20.0).max(40.0);
+        // Mirrors the render: CentralPanel margin 8 top + 12 spacing + text
+        // row + 8 (or 6+24+6) before the buttons + buttons + 8 bottom margin.
+        let h = match self {
+            PromptSpec::Question { .. } | PromptSpec::Message { .. } => {
+                8.0 + 12.0 + text_h + 8.0 + 28.0 + 8.0
             }
-            PromptSpec::InputInt { .. } | PromptSpec::Text { .. } => 74.0,
+            PromptSpec::Choice { options, cancel_label, .. } => {
+                let buttons = options.len() as f32 * 34.0
+                    + if cancel_label.is_some() { 34.0 } else { 0.0 };
+                8.0 + 12.0 + text_h + 8.0 + buttons + 8.0
+            }
+            PromptSpec::InputInt { .. } | PromptSpec::Text { .. } => {
+                8.0 + 12.0 + text_h + 6.0 + 24.0 + 6.0 + 28.0 + 8.0
+            }
         };
-        [480.0, (base + extra).max(150.0)]
+        [560.0, h]
     }
 }
 
@@ -171,9 +181,9 @@ pub fn next_prompt_id() -> u64 {
     NEXT.fetch_add(1, Ordering::SeqCst) ^ t.wrapping_add(pid)
 }
 
-/// Body text width of the reference layout (window 480 minus margins, the
-/// 40 px icon and the item spacing).
-const BODY_TEXT_WIDTH: f32 = 406.0;
+/// Width of the body/choice/input column (window 560 minus margins, the
+/// 40 px icon and the item spacing) — the reference text column.
+const BODY_TEXT_WIDTH: f32 = 496.0;
 
 pub struct PromptApp {
     spec: PromptSpec,
@@ -295,7 +305,7 @@ impl PromptApp {
                             let resp = ui
                                 .add_enabled(
                                     finish.is_none(),
-                                    egui::Button::new(opt.as_str()).min_size(egui::vec2(406.0, 28.0)),
+                                    egui::Button::new(opt.as_str()).min_size(egui::vec2(BODY_TEXT_WIDTH, 28.0)),
                                 )
                                 .clicked();
                             if resp || (enter && idx == 0 && finish.is_none()) {
@@ -306,7 +316,7 @@ impl PromptApp {
                             if ui
                                 .add_enabled(
                                     finish.is_none(),
-                                    egui::Button::new(label.as_str()).min_size(egui::vec2(406.0, 28.0)),
+                                    egui::Button::new(label.as_str()).min_size(egui::vec2(BODY_TEXT_WIDTH, 28.0)),
                                 )
                                 .clicked()
                             {
@@ -341,7 +351,7 @@ impl PromptApp {
                     content(ui, None, false, &text);
                     ui.add_space(6.0);
                     let resp = ui.add_sized(
-                        [406.0, 0.0],
+                        [BODY_TEXT_WIDTH, 0.0],
                         egui::TextEdit::singleline(&mut self.input_text),
                     );
                     let _ = resp;
@@ -389,9 +399,12 @@ fn paint_dialog_icon(ui: &mut Ui, show_icon: Option<MessageLevel>, question: boo
 }
 
 /// Body text laid out through an explicit `LayoutJob`: no justification,
-/// left aligned, wrapped at the reference width (the plain `Label::wrap`
-/// path rendered stretched/spacey for the user).
+/// left aligned, wrapped at the width actually available in the row (the
+/// plain `Label::wrap` path rendered stretched/spacey for the user).
 fn paint_body_text(ui: &mut Ui, body: &str) {
+    // Available width of the row after the icon: the galley wraps at it, so
+    // the text can never overflow a narrow window.
+    let width = ui.available_width().max(240.0);
     let mut job = egui::text::LayoutJob::default();
     job.text = body.to_string();
     job.sections.push(egui::text::LayoutSection {
@@ -401,7 +414,7 @@ fn paint_body_text(ui: &mut Ui, body: &str) {
         format: egui::TextFormat::default(),
     });
     job.wrap = egui::text::TextWrapping {
-        max_width: BODY_TEXT_WIDTH,
+        max_width: width,
         ..Default::default()
     };
     job.justify = false;
@@ -449,8 +462,8 @@ mod tests {
         assert_eq!(q.title(), "Update Engine");
         assert!(q.uses_question_icon());
         assert_eq!(q.cancel_answer(), PromptAnswer::Bool(false));
-        let sz = q.desired_size();
-        assert!(sz[0] >= 480.0 && sz[1] >= 150.0);
+        // One line of text: 8 + 12 + 40 + 8 + 28 + 8 = 104, width 560.
+        assert_eq!(q.desired_size(), [560.0, 104.0]);
 
         let msg = PromptSpec::Message {
             title: "Error".into(),
