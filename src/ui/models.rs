@@ -2125,6 +2125,30 @@ impl ModelsApp {
         });
     }
 
+    /// State of the engine load/unload button at the bottom of the window
+    /// (original `_apply_model_action_state`, basalt-manager.py): the label,
+    /// glyph and enabled flag follow the selected model's load state — a
+    /// loaded model offers "Unload from Engine" (the context menu already
+    /// toggles the same way, the button used to stay on "Load into Engine").
+    fn engine_btn_state(
+        loaded: bool,
+        state: &str,
+        installed: bool,
+    ) -> (&'static str, &'static str, bool) {
+        let st = state.trim().to_lowercase();
+        if st == "loading" {
+            return ("Loading…", "start", false);
+        }
+        if st == "unloading" {
+            return ("Unloading…", "eject", false);
+        }
+        if loaded {
+            ("Unload from Engine", "eject", true)
+        } else {
+            ("Load into Engine", "start", installed)
+        }
+    }
+
     /// Right pane: scrollable model parameters (Overview/Sections/Meta/HF) with
     /// the original's Load into Engine / Edit Config / SHA-256 / Benchmark /
     /// Find in torrents action row underneath.
@@ -2139,9 +2163,32 @@ impl ModelsApp {
         // No dialog-level SHA caption: the original shows SHA progress only
         // in the row status/bar and the "Cancel verification" button.
         let status = self.status.clone();
+        // Original `_apply_model_action_state`: the button mirrors the
+        // selected model's load state (label, eject/run glyph, enabled).
+        let (btn_label, btn_glyph, btn_enabled, btn_tip) = sel
+            .map(|r| {
+                let (label, glyph, enabled) = Self::engine_btn_state(
+                    self.row_is_loaded(r),
+                    &self.row_server_state(r),
+                    r.local,
+                );
+                let tip = if self.row_is_loaded(r) {
+                    i18n::tr("Remove the selected model from the engine's memory")
+                } else {
+                    i18n::tr("Start the selected model in the running engine's memory")
+                };
+                (label, glyph, enabled, tip)
+            })
+            .unwrap_or((
+                "Load into Engine",
+                "start",
+                false,
+                i18n::tr("Start the selected model in the running engine's memory"),
+            ));
         egui::Panel::bottom("models_right_bar").show(ui, |ui| {
             widgets::control_row(ui, |ui| {
-                if super::glyph_button(&self.shared, ui, "start", i18n::tr("Load into Engine"), local_sel)
+                if super::glyph_button(&self.shared, ui, btn_glyph, i18n::tr(btn_label), btn_enabled)
+                    .on_hover_text(btn_tip)
                     .clicked()
                 {
                     load_clicked = true;
@@ -2198,7 +2245,13 @@ impl ModelsApp {
         });
         if let Some(r) = sel {
             if load_clicked {
-                self.load_into_engine(&r.name);
+                // Toggle like the context menu (original `engine_toggle`):
+                // a loaded model unloads, otherwise it loads.
+                if self.row_is_loaded(r) {
+                    self.unload_into_engine(&r.config_name());
+                } else {
+                    self.load_into_engine(&r.name);
+                }
             }
             if sha_clicked {
                 let names: Vec<String> = if r.parts.is_empty() {
@@ -5443,6 +5496,34 @@ mod tests {
         assert_eq!(
             meta_value_text(&serde_json::Value::Null),
             ("None".to_string(), "None".to_string())
+        );
+    }
+
+    #[test]
+    fn engine_btn_state_mirrors_original_action_state() {
+        // Original `_apply_model_action_state` (basalt-manager.py): pending
+        // loading/unloading → disabled state label; loaded → "Unload from
+        // Engine" with the eject glyph; otherwise "Load into Engine", enabled
+        // only for installed models.
+        assert_eq!(
+            ModelsApp::engine_btn_state(false, "loading", true),
+            ("Loading…", "start", false)
+        );
+        assert_eq!(
+            ModelsApp::engine_btn_state(true, "Unloading", true),
+            ("Unloading…", "eject", false)
+        );
+        assert_eq!(
+            ModelsApp::engine_btn_state(true, "", true),
+            ("Unload from Engine", "eject", true)
+        );
+        assert_eq!(
+            ModelsApp::engine_btn_state(false, "", true),
+            ("Load into Engine", "start", true)
+        );
+        assert_eq!(
+            ModelsApp::engine_btn_state(false, "", false),
+            ("Load into Engine", "start", false)
         );
     }
 }

@@ -826,6 +826,17 @@ pub fn make_mono_menu_icon_with_color(kind: &str, size: u32, color: (u8, u8, u8)
                 (s * 0.34, s * 0.74),
             ]);
         }
+        "eject" => {
+            // Breeze media-eject (original `icon_eject`): up-pointing triangle
+            // above a bar.
+            g.fill_poly(&[
+                (s * 0.34, s * 0.52),
+                (s * 0.66, s * 0.52),
+                (s * 0.50, s * 0.26),
+            ]);
+            let bw = s * 0.32;
+            g.fill_rect((s - bw) / 2.0, s * 0.62, bw, s * 0.12);
+        }
         "logs" => {
             g.round_rect(s * 0.24, s * 0.16, s * 0.52, s * 0.68, 2.0, lw);
             for y_frac in [0.38, 0.54, 0.70] {
@@ -1178,7 +1189,7 @@ mod tests {
     fn mono_menu_glyphs_have_content() {
         for kind in [
             "start", "stop", "logs", "monitor", "models", "engine", "settings", "about", "bolt",
-            "torrent", "quit",
+            "torrent", "quit", "eject",
         ] {
             let rgba = make_mono_menu_icon(kind, 20, false);
             assert_eq!(rgba.len(), 20 * 20 * 4);
