@@ -696,6 +696,10 @@ pub struct HostApp {
     wizard_requested: bool,
     /// Dialog-mode child process: the root window IS this dialog.
     dialog_main: Option<DialogState>,
+    /// Dialog-mode root window title (KWin reports the same string): used
+    /// by the Plasma window-management protocol to raise+focus the window
+    /// when an already-open dialog is requested again.
+    root_title: String,
 
     /// Last tracked geometry of the dialog-mode root window.
     root_geo: Arc<Mutex<Vec<u32>>>,
@@ -783,6 +787,7 @@ impl HostApp {
             pwd_rx: None,
             wizard_requested: wizard_needed,
             dialog_main: None,
+            root_title: String::new(),
             root_geo: Arc::new(Mutex::new(Vec::new())),
             last_show_icons,
             last_theme,
@@ -837,6 +842,7 @@ impl HostApp {
         }));
         let (last_show_icons, last_theme) =
             shared.with_config(|c| (c.show_menu_icons, c.icon_theme.clone()));
+        let root_title = kind.title(&shared.config());
         let state = match &kind {
             DialogKind::Prompt {
                 id, spec, reply, ..
@@ -864,6 +870,7 @@ impl HostApp {
             pwd_rx: None,
             wizard_requested: false,
             dialog_main: Some(state),
+            root_title,
             root_geo: Arc::new(Mutex::new(Vec::new())),
             last_show_icons,
             last_theme,
@@ -1339,6 +1346,8 @@ impl HostApp {
             fixed,
         ) in snapshot
         {
+            // Clone before the builder moves `title` into the viewport.
+            let focus_title = title.clone();
             // Resizable dialogs restore the user's last manual geometry (the
             // tracked slot was initialised from `window_sizes` at open);
             // non-resizable ones keep their content-computed size.
@@ -1388,12 +1397,22 @@ impl HostApp {
                 builder = builder.with_inner_size(initial);
             }
             let vid = id;
+            // Single-instance reuse: a duplicate open raised this flag.
+            // KWin: raise+focus the window for real via the Plasma window
+            // management protocol (xdg_activation refuses inactive
+            // surfaces); silent no-op off KWin, where the xdg path below
+            // stays as best effort.
+            let focus_now = focus_slot.swap(false, Ordering::SeqCst);
+            if focus_now {
+                if let Some(keep) = self.plasma_keep.as_mut() {
+                    keep.activate_title(&focus_title);
+                }
+            }
             ctx.show_viewport_deferred(id, builder, move |ui, _class| {
-                // Single-instance reuse: a duplicate open raised this flag.
                 // Focus the existing window and request activation (Wayland's
                 // xdg_activation path via RequestUserAttention; winit Wayland
                 // implements focus_window as a no-op).
-                if focus_slot.swap(false, Ordering::SeqCst) {
+                if focus_now {
                     ui.ctx().send_viewport_cmd(egui::ViewportCommand::Focus);
                     ui.ctx()
                         .send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(
@@ -1500,6 +1519,11 @@ impl eframe::App for HostApp {
                     ViewportId::ROOT,
                     egui::ViewportCommand::RequestUserAttention(egui::UserAttentionType::Critical),
                 );
+                // KWin: raise+focus for real (xdg_activation refuses
+                // inactive surfaces); silent no-op off KWin.
+                if let Some(keep) = self.plasma_keep.as_mut() {
+                    keep.activate_title(&self.root_title);
+                }
             }
             // A prompt that IS the root window (daemon-spawned confirmation
             // or password): keep it on top until answered — same

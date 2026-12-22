@@ -144,6 +144,9 @@ pub struct TorrentShareApp {
     /// its header): 0 = Model, 1 = Size, 2 = Status; `None` = registry order.
     sort_col: Option<usize>,
     sort_desc: bool,
+    /// Per-column width overrides (drag / double-click on the header
+    /// boundary, Excel parity); `None` = derived default width.
+    col_w_override: [Option<f32>; 3],
     /// Set by the Close button; the host closes the viewport (the legacy
     /// `eframe::App` wrapper translates it into a close command).
     pub should_close: bool,
@@ -185,6 +188,41 @@ pub fn seeder_status_text(stats: &crate::ipc::SeederStats, rate: f64) -> String 
     )
 }
 
+/// Content-fit width of one seeding-table column: widest of the header
+/// label and the row cell texts plus padding (double-click auto-size).
+fn share_col_natural(
+    ui: &egui::Ui,
+    col: usize,
+    entries: &[Entry],
+    stats: &HashMap<String, crate::ipc::SeederStats>,
+    rate: &HashMap<String, f64>,
+    header: &str,
+) -> f32 {
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let galley_w = |text: &str| {
+        ui.ctx()
+            .fonts_mut(|f| f.layout_no_wrap(text.to_owned(), font.clone(), egui::Color32::WHITE))
+            .size()
+            .x
+    };
+    let mut w = galley_w(header) + 16.0;
+    for e in entries {
+        let text = match col {
+            0 => e.name.clone(),
+            1 => i18n::format_bytes(Some(e.size)),
+            _ => {
+                let st = stats.get(&e.name).cloned().unwrap_or_default();
+                seeder_status_text(
+                    &st,
+                    rate.get(&e.name).copied().unwrap_or(0.0),
+                )
+            }
+        };
+        w = w.max(galley_w(&text) + 16.0);
+    }
+    w
+}
+
 impl TorrentShareApp {
     pub(crate) fn new(shared: Shared) -> Self {
         Self {
@@ -200,6 +238,7 @@ impl TorrentShareApp {
             ctx_menu_rect: None,
             sort_col: None,
             sort_desc: false,
+            col_w_override: [None, None, None],
             should_close: false,
         }
     }
@@ -417,11 +456,35 @@ impl TorrentShareApp {
         egui::CentralPanel::default().show(ui, |ui| {
             let avail = ui.available_width().max(320.0);
             let action_w = 110.0;
-            let size_w = 90.0;
             let head_h = 26.0;
             let row_h = 24.0;
-            let model_w = (avail - size_w - 160.0 - action_w).max(120.0);
-            let status_w = (avail - model_w - size_w - action_w).max(80.0);
+            // Column widths with per-column overrides (drag / double-click on
+            // the header boundary; Excel parity, user request 23.12.2026).
+            let model_w = self
+                .col_w_override[0]
+                .unwrap_or((avail - 90.0 - 160.0 - action_w).max(120.0));
+            let size_w = self.col_w_override[1].unwrap_or(90.0);
+            let status_w = self
+                .col_w_override[2]
+                .unwrap_or((avail - model_w - size_w - action_w).max(80.0));
+            let widths = [model_w, size_w, status_w, action_w];
+            let headers = [
+                i18n::tr("Model"),
+                i18n::tr("Size"),
+                i18n::tr("Status"),
+                i18n::tr("Seed"),
+            ];
+            // Content-fit widths for the double-click auto-size.
+            let natural = [0usize, 1, 2].map(|col| {
+                share_col_natural(
+                    ui,
+                    col,
+                    &self.entries,
+                    &self.stats,
+                    &self.rate,
+                    &headers[col],
+                )
+            });
 
             // Stationary header band (same 26 px as table headers elsewhere).
             let head_rect = ui
@@ -444,22 +507,25 @@ impl TorrentShareApp {
             let mut hx = head_rect.left();
             // Sortable header cells (user request 23.12.2026: sorting only by
             // a click on the header); the Seed action column is not sortable.
-            for (col, (w, label, align_right)) in [
-                (model_w, i18n::tr("Model"), false),
-                (size_w, i18n::tr("Size"), true),
-                (status_w, i18n::tr("Status"), false),
-                (action_w, i18n::tr("Seed"), false),
-            ]
-            .into_iter()
-            .enumerate()
-            {
+            let aligns = [false, true, false, false];
+            for col in 0..widths.len() {
+                let w = widths[col];
+                let label: &str = headers[col].as_str();
+                let align_right = aligns[col];
                 let cell_rect = egui::Rect::from_min_size(
                     egui::pos2(hx, head_rect.top()),
                     egui::vec2(w, head_h),
                 );
                 if col < 3 {
+                    // Sort zone inset from both edges so a click on the
+                    // boundary never lands on a sort rect (user report
+                    // 23.12.2026: boundary clicks must not sort).
+                    let sort_rect = egui::Rect::from_min_max(
+                        egui::pos2(cell_rect.left() + 4.0, cell_rect.top()),
+                        egui::pos2(cell_rect.right() - 4.0, cell_rect.bottom()),
+                    );
                     let resp = ui.interact(
-                        cell_rect,
+                        sort_rect,
                         egui::Id::unique(("share_hdr_sort", col)),
                         egui::Sense::click(),
                     );
@@ -474,11 +540,41 @@ impl TorrentShareApp {
                     }
                     if resp.hovered() {
                         hpainter.rect_filled(
-                            cell_rect,
+                            sort_rect,
                             0,
                             egui::Color32::from_white_alpha(
                                 if ui.visuals().dark_mode { 10 } else { 6 },
                             ),
+                        );
+                    }
+                    // Boundary handle: drag resizes, double click auto-sizes,
+                    // a single click does nothing (Excel parity, user request
+                    // 23.12.2026).
+                    let sep = egui::Rect::from_center_size(
+                        egui::pos2(cell_rect.right(), cell_rect.center().y),
+                        egui::vec2(7.0, head_h),
+                    );
+                    let sresp = ui.interact(
+                        sep,
+                        egui::Id::unique(("share_sep", col)),
+                        egui::Sense::click_and_drag(),
+                    );
+                    if sresp.double_clicked() {
+                        self.col_w_override[col] = Some(natural[col]);
+                    } else if sresp.dragged() {
+                        if let Some(p) = ui.ctx().input(|i| i.pointer.interact_pos()) {
+                            let left = head_rect.left()
+                                + widths[..col].iter().sum::<f32>();
+                            self.col_w_override[col] =
+                                Some((p.x - left).clamp(60.0, 800.0));
+                        }
+                    }
+                    if sresp.hovered() || sresp.dragged() {
+                        ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+                        hpainter.vline(
+                            cell_rect.right(),
+                            head_rect.y_range().shrink(3.0),
+                            egui::Stroke::new(2.0, ui.visuals().weak_text_color()),
                         );
                     }
                 }
@@ -504,7 +600,7 @@ impl TorrentShareApp {
                 };
                 hpainter.galley(pos, galley, hcolor);
                 hx += w;
-                if w != action_w {
+                if col < 3 {
                     hpainter.vline(hx, head_rect.y_range(), stroke);
                 }
             }

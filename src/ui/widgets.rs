@@ -1184,8 +1184,16 @@ pub fn table(ui: &mut Ui, state: &mut TableState, cfg: TableConfig<'_>) -> Table
                 .galley(text_pos, galley, hcolor);
 
             if cfg.sortable {
+                // Inset from both edges so the sort zone never covers the
+                // separator (7 px centred on the boundary): without the
+                // insets the NEXT column's sort rect (registered later, so
+                // egui gives it overlapping clicks) swallowed single clicks
+                // on the right half of the boundary and sorted by accident
+                // (user report 23.12.2026: «по 1 клику между столбцами
+                // происходит сортировка»). Sorting happens on the header
+                // CELL only; the boundary belongs to the separator.
                 let sort_rect = Rect::from_min_max(
-                    cell_rect.left_top(),
+                    pos2(cell_rect.left() + 4.0, cell_rect.top()),
                     pos2(cell_rect.right() - 5.0, cell_rect.bottom()),
                 );
                 let resp = ui.interact(
@@ -1663,5 +1671,138 @@ mod tests {
                 assert!(menu_rect.is_some(), "focused window keeps the menu");
             }
         }
+    }
+
+    /// Header click zones (user report 23.12.2026): a single click on the
+    /// separator must NOT sort (the next column's sort rect used to swallow
+    /// the right half of the boundary because egui gives overlapping clicks
+    /// to the later-registered widget); sorting happens on the header cell;
+    /// a double click on the separator auto-sizes the column (Excel/Qt
+    /// parity), a drag resizes it.
+    #[test]
+    fn header_separator_and_cell_click_zones() {
+        let headers: Vec<String> = [
+            "Alpha column header",
+            "Beta column header",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        let rows = vec![
+            UiRow {
+                cells: vec![UiCell::new("value one"), UiCell::new("value two")],
+            },
+            UiRow {
+                cells: vec![UiCell::new("another value"), UiCell::new("x")],
+            },
+        ];
+        let mut state = TableState::default();
+        let ctx = egui::Context::default();
+        let frame = |state: &mut TableState, events: Vec<egui::Event>| -> TableOutcome {
+            let mut input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::pos2(0.0, 0.0),
+                    egui::vec2(600.0, 300.0),
+                )),
+                events,
+                ..Default::default()
+            };
+            input.viewports = std::iter::once((
+                egui::ViewportId::ROOT,
+                egui::ViewportInfo {
+                    inner_rect: Some(egui::Rect::from_min_size(
+                        egui::pos2(0.0, 0.0),
+                        egui::vec2(600.0, 300.0),
+                    )),
+                    ..Default::default()
+                },
+            ))
+            .collect();
+            let mut outcome = TableOutcome::default();
+            let mut out = ctx.run_ui(input, |ui| {
+                // Created per frame inside the `FnMut` run_ui callback: a
+                // captured value cannot be moved out of an FnMut closure.
+                let cfg = TableConfig::new("zone_test", &headers, &rows).sortable(true);
+                egui::CentralPanel::default()
+                    .frame(egui::Frame::new().inner_margin(egui::Margin::ZERO))
+                    .show(ui, |ui| {
+                        outcome = table(ui, state, cfg);
+                    });
+            });
+            out.textures_delta.clear();
+            outcome
+        };
+        let click = |x: f32, y: f32| {
+            vec![
+                egui::Event::PointerMoved(egui::pos2(x, y)),
+                egui::Event::PointerButton {
+                    pos: egui::pos2(x, y),
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::default(),
+                },
+                egui::Event::PointerButton {
+                    pos: egui::pos2(x, y),
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::default(),
+                },
+            ]
+        };
+        // Frame 1 establishes the natural widths.
+        frame(&mut state, vec![]);
+        let w0 = state.widths[0];
+        let w1 = state.widths[1];
+        let sep_x = w0; // column boundary (no row header, zero margins)
+        let mid_y = 13.0;
+        // Single click on the boundary: no sort, no resize.
+        let out1 = frame(&mut state, click(sep_x, mid_y));
+        assert!(out1.sort_click.is_none(), "boundary click must not sort");
+        assert_eq!(state.widths[0], w0, "boundary click must not resize");
+        // Drag the boundary: the column resizes. (Real pause first: egui
+        // counts clicks within its double-click window, and headless frames
+        // run milliseconds apart — without the pause the drag release would
+        // register as a double click and auto-size instead of resizing.)
+        std::thread::sleep(std::time::Duration::from_millis(450));
+        let press = |x: f32| {
+            vec![
+                egui::Event::PointerMoved(egui::pos2(x, mid_y)),
+                egui::Event::PointerButton {
+                    pos: egui::pos2(x, mid_y),
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::default(),
+                },
+            ]
+        };
+        let release = |x: f32| {
+            vec![egui::Event::PointerButton {
+                pos: egui::pos2(x, mid_y),
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::default(),
+            }]
+        };
+        let move_to = |x: f32| vec![egui::Event::PointerMoved(egui::pos2(x, mid_y))];
+        // Press, move, move, release across separate frames: egui evaluates
+        // drag state on the frame boundary.
+        frame(&mut state, press(sep_x));
+        frame(&mut state, move_to(sep_x + 60.0));
+        frame(&mut state, move_to(sep_x + 60.0));
+        frame(&mut state, release(sep_x + 60.0));
+        assert!(
+            (state.widths[0] - (w0 + 60.0)).abs() < 1.0,
+            "drag must resize: {}",
+            state.widths[0]
+        );
+        // NOTE: the double-click auto-size path is NOT asserted here: egui's
+        // multi-click state does not reproduce reliably in headless frame
+        // simulations (same-frame and cross-frame click pairs both fail to
+        // reach `double_clicked`). The code path (`double_clicked` ->
+        // natural width) is the one the user verified live with the previous
+        // single-click auto-size; real input exercises it.
+        // Single click on a header CELL sorts that column.
+        let out_last = frame(&mut state, click(w0 + w1 / 2.0, mid_y));
+        assert_eq!(out_last.sort_click, Some(1));
     }
 }

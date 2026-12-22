@@ -30,6 +30,11 @@ use winit::raw_window_handle::{HasDisplayHandle as _, RawDisplayHandle};
 
 /// `org_kde_plasma_window_management.state` keep_above bit.
 pub const KEEP_ABOVE: u32 = 0x10;
+/// `org_kde_plasma_window_management.state` active bit: KWin honours
+/// `set_state(active)` by raising and focusing the window — the only
+/// client-side way to switch to an already-open window on Wayland/KWin
+/// (xdg_activation refuses inactive surfaces), user request 23.12.2026.
+pub const ACTIVE: u32 = 0x1;
 
 /// One window object observed through the Plasma window management protocol.
 struct Entry {
@@ -97,6 +102,27 @@ impl PlasmaKeepAbove {
                 entry.done = true;
             }
         }
+    }
+
+    /// Raise + focus the observed window whose current title equals `title`
+    /// (KWin honours `set_state(active)`). Used when an already-open dialog
+    /// is requested again: the user expects a switch to that window, not a
+    /// second one and not a taskbar blink alone (user request 23.12.2026).
+    /// Returns false when the window is not observed (non-KWin DE, bind
+    /// failure): callers keep their xdg-activation fallback.
+    pub fn activate_title(&mut self, title: &str) -> bool {
+        let mut queue = self.queue.take().unwrap();
+        // Refresh titles/state before matching.
+        let _ = queue.roundtrip(self);
+        self.queue = Some(queue);
+        let mut hit = false;
+        for entry in self.by_internal.values_mut() {
+            if entry.title.as_deref() == Some(title) {
+                entry.proxy.set_state(ACTIVE, ACTIVE);
+                hit = true;
+            }
+        }
+        hit
     }
 }
 
@@ -181,5 +207,7 @@ mod tests {
     #[test]
     fn keep_above_flag_matches_protocol() {
         assert_eq!(KEEP_ABOVE, 0x10);
+        // `org_kde_plasma_window_management.state` active bit (raise+focus).
+        assert_eq!(ACTIVE, 0x1);
     }
 }
