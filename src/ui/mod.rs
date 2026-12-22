@@ -9,14 +9,15 @@ pub mod engine_config;
 pub mod engine_version;
 pub mod file_picker;
 pub mod host;
+pub mod install;
 pub mod logs;
 pub mod model_params;
 pub mod models;
-pub mod install;
 pub mod password;
 pub mod prompt;
 pub mod settings;
 pub mod setup_wizard;
+pub mod start_remedy;
 pub mod torrent_search;
 pub mod torrent_share;
 pub mod update_check;
@@ -62,7 +63,12 @@ impl ActivityGuard {
         if crate::ipc::is_child() {
             crate::ipc::send(&crate::ipc::Msg::Activity(1));
         }
-        Self { activity, transfers: None, installs: None, kind: ActivityKind::Generic }
+        Self {
+            activity,
+            transfers: None,
+            installs: None,
+            kind: ActivityKind::Generic,
+        }
     }
 
     /// Model download / transfer: spins the tray and names it in the tooltip.
@@ -151,6 +157,9 @@ pub struct Context {
     pub loaded_models: Arc<Mutex<Vec<String>>>,
     /// Active transfer jobs as `(name, detail)` for the tray tooltip.
     pub transfer_details: Arc<Mutex<Vec<(String, String)>>>,
+    /// Live `/api/state/stream` snapshot (phase, tokens/s, expert map) shown
+    /// in the tray tooltip and Models status bar.
+    pub engine_activity: Arc<Mutex<Option<crate::engine_activity::EngineActivity>>>,
     /// Current engine version for the dynamic menu item (original
     /// `_engine_menu_text`): warm-read at startup and set after installs.
     pub engine_version: Mutex<String>,
@@ -203,6 +212,7 @@ pub fn new_context(cfg: Config, sudo: Sudo, rt: Handle) -> Shared {
         model_busy: Arc::new(Mutex::new(Vec::new())),
         loaded_models: Arc::new(Mutex::new(Vec::new())),
         transfer_details: Arc::new(Mutex::new(Vec::new())),
+        engine_activity: Arc::new(Mutex::new(None)),
         engine_version: Mutex::new(String::new()),
         install_requests: Mutex::new(Vec::new()),
         wizard_requests: Mutex::new(Vec::new()),
@@ -227,7 +237,11 @@ pub fn engine_menu_text(shared: &Shared) -> String {
         let pct = shared.install_pct.load(Ordering::SeqCst);
         return crate::i18n::tr_f("Installing engine… {pct}%", &[("pct", &pct.to_string())]);
     }
-    let ver = shared.engine_version.lock().map(|v| v.clone()).unwrap_or_default();
+    let ver = shared
+        .engine_version
+        .lock()
+        .map(|v| v.clone())
+        .unwrap_or_default();
     if !ver.trim().is_empty() {
         return crate::i18n::tr_f("Engine ({version})…", &[("version", ver.trim())]);
     }
@@ -239,7 +253,10 @@ impl Context {
     /// open as egui viewports; otherwise tray-daemon mode spawns child
     /// processes and waits for an IPC answer).
     pub fn has_inprocess_host(&self) -> bool {
-        self.dialog_opener.lock().map(|g| g.is_some()).unwrap_or(false)
+        self.dialog_opener
+            .lock()
+            .map(|g| g.is_some())
+            .unwrap_or(false)
     }
 
     /// Queue an engine install request for the host logic tick (in-process
@@ -349,20 +366,34 @@ pub fn resume_seeders(shared: Shared) {
         .extra
         .get("dht_nodes")
         .and_then(|v| v.as_array())
-        .map(|arr| arr.iter().filter_map(|v| v.as_str()).map(String::from).collect())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|v| v.as_str())
+                .map(String::from)
+                .collect()
+        })
         .unwrap_or_default();
     let reg = crate::torrent::load_torrent_registry();
     for (name, entry) in reg {
-        let Some(obj) = entry.as_object() else { continue };
-        if !obj.get("seeding").and_then(|v| v.as_bool()).unwrap_or(false) {
+        let Some(obj) = entry.as_object() else {
+            continue;
+        };
+        if !obj
+            .get("seeding")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false)
+        {
             continue;
         }
         // Reconstruct the file entries: the stored `files` (rel paths), or —
         // for legacy entries — the model name as a single file.
-        let files_val: Option<Vec<String>> = obj
-            .get("files")
-            .and_then(|v| v.as_array())
-            .map(|arr| arr.iter().filter_map(|v| v.as_str()).map(String::from).collect());
+        let files_val: Option<Vec<String>> =
+            obj.get("files").and_then(|v| v.as_array()).map(|arr| {
+                arr.iter()
+                    .filter_map(|v| v.as_str())
+                    .map(String::from)
+                    .collect()
+            });
         let rels: Vec<String> = match files_val {
             Some(r) if !r.is_empty() => r,
             _ => vec![name.clone()],
@@ -377,7 +408,12 @@ pub fn resume_seeders(shared: Shared) {
         let trackers: Vec<String> = obj
             .get("trackers")
             .and_then(|v| v.as_array())
-            .map(|arr| arr.iter().filter_map(|v| v.as_str()).map(String::from).collect())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|v| v.as_str())
+                    .map(String::from)
+                    .collect()
+            })
             .unwrap_or_default();
         let spec = crate::torrent::seeder::SeederSpec {
             name: name.clone(),
@@ -500,7 +536,9 @@ pub fn apply_server_model_states(shared: &Shared, states: &HashMap<String, Strin
     for id in ids {
         let value = &states[id];
         match crate::engine::normalize_server_state(value).as_str() {
-            "loading" | "unloading" => busy.push((id.clone(), crate::engine::normalize_server_state(value))),
+            "loading" | "unloading" => {
+                busy.push((id.clone(), crate::engine::normalize_server_state(value)))
+            }
             s if crate::engine::is_loaded_server_state(s) => loaded.push(id.clone()),
             _ => {}
         }
@@ -523,7 +561,11 @@ fn format_transfer_lines(jobs: &[(String, String)]) -> String {
         .iter()
         .take(5)
         .map(|(name, detail)| {
-            let text = if detail.is_empty() { name.clone() } else { format!("{name} — {detail}") };
+            let text = if detail.is_empty() {
+                name.clone()
+            } else {
+                format!("{name} — {detail}")
+            };
             text
         })
         .collect();
@@ -545,7 +587,11 @@ pub fn set_transfer_details(shared: &Shared, jobs: Vec<(String, String)>) {
 }
 
 fn transfer_progress_text(shared: &Shared) -> String {
-    let jobs = shared.transfer_details.lock().map(|g| g.clone()).unwrap_or_default();
+    let jobs = shared
+        .transfer_details
+        .lock()
+        .map(|g| g.clone())
+        .unwrap_or_default();
     format_transfer_lines(&jobs)
 }
 
@@ -554,7 +600,11 @@ fn transfer_progress_text(shared: &Shared) -> String {
 pub fn tray_tooltip(shared: &Shared, active: bool) -> String {
     let cfg = shared.config();
     let svc = cfg.service.trim().to_string();
-    let svc = if svc.is_empty() { crate::paths::DEFAULT_SERVICE.to_string() } else { svc };
+    let svc = if svc.is_empty() {
+        crate::paths::DEFAULT_SERVICE.to_string()
+    } else {
+        svc
+    };
     let transfers = shared.transfers.load(Ordering::SeqCst);
     let installs = shared.installs.load(Ordering::SeqCst);
     let starting = shared.engine_starting.load(Ordering::SeqCst);
@@ -562,7 +612,10 @@ pub fn tray_tooltip(shared: &Shared, active: bool) -> String {
         let detail = transfer_progress_text(shared);
         crate::i18n::tr_f(
             "{service}: downloading ({detail})",
-            &[("service", &svc), ("detail", if detail.is_empty() { "..." } else { &detail })],
+            &[
+                ("service", &svc),
+                ("detail", if detail.is_empty() { "..." } else { &detail }),
+            ],
         )
     } else if installs > 0 {
         let pct = shared.install_pct.load(Ordering::SeqCst).to_string();
@@ -581,7 +634,10 @@ pub fn tray_tooltip(shared: &Shared, active: bool) -> String {
     if let Ok(busy) = shared.model_busy.lock() {
         for (id, state) in busy.iter() {
             if state == "unloading" {
-                lines.push(crate::i18n::tr_f("Unloading model: {name}", &[("name", id)]));
+                lines.push(crate::i18n::tr_f(
+                    "Unloading model: {name}",
+                    &[("name", id)],
+                ));
             } else {
                 lines.push(crate::i18n::tr_f("Loading model: {name}", &[("name", id)]));
             }
@@ -589,7 +645,15 @@ pub fn tray_tooltip(shared: &Shared, active: bool) -> String {
     }
     if let Ok(loaded) = shared.loaded_models.lock() {
         if let Some(first) = loaded.first() {
-            lines.push(crate::i18n::tr_f("Loaded model: {models}", &[("models", first)]));
+            lines.push(crate::i18n::tr_f(
+                "Loaded model: {models}",
+                &[("models", first)],
+            ));
+        }
+    }
+    if active {
+        if let Some(line) = crate::engine_activity::activity_status_line(shared) {
+            lines.push(line);
         }
     }
     let mut out = base;
@@ -659,7 +723,11 @@ pub fn resolve_accent(system: Option<[u8; 3]>, light: bool) -> egui::Color32 {
 /// when ON — the switch reads as "highlighted" — and gray when OFF), the ON
 /// knob is the system accent colour, the OFF knob a neutral white. Returns
 /// `(track, knob)` as RGB triplets for [`crate::icon::make_toggle_icon`].
-pub fn status_toggle_colors(active: bool, light: bool, accent: Option<[u8; 3]>) -> ([u8; 3], [u8; 3]) {
+pub fn status_toggle_colors(
+    active: bool,
+    light: bool,
+    accent: Option<[u8; 3]>,
+) -> ([u8; 3], [u8; 3]) {
     let track = if active {
         if light {
             [0x23, 0x26, 0x29]
@@ -697,15 +765,19 @@ pub fn accent_color(light: bool) -> egui::Color32 {
 /// xdg-toplevel-icon-v1.
 pub fn window_icon_logo(active: bool, theme: &str) -> egui::IconData {
     let rgba = crate::icon::make_logo_icon(64, active, theme);
-    egui::IconData { rgba, width: 64, height: 64 }
+    egui::IconData {
+        rgba,
+        width: 64,
+        height: 64,
+    }
 }
-
-
 
 /// Global `/v1/models` poller for the tray host (original controller polls
 /// every 2 s while the engine is active, regardless of open dialogs). Mirrors
 /// the Models Manager poller; sends `(active, states)` snapshots.
-pub fn spawn_global_model_poll(shared: Shared) -> std::sync::mpsc::Receiver<(bool, HashMap<String, String>)> {
+pub fn spawn_global_model_poll(
+    shared: Shared,
+) -> std::sync::mpsc::Receiver<(bool, HashMap<String, String>)> {
     let (tx, rx) = std::sync::mpsc::sync_channel(1);
     let rt = shared.rt.clone();
     rt.spawn(async move {
@@ -734,7 +806,8 @@ pub fn spawn_global_model_poll(shared: Shared) -> std::sync::mpsc::Receiver<(boo
                         .build()
                         .ok();
                     if let Some(client) = client {
-                        let mut req = client.get(format!("{}/v1/models", url.trim_end_matches('/')));
+                        let mut req =
+                            client.get(format!("{}/v1/models", url.trim_end_matches('/')));
                         if !key.is_empty() {
                             req = req.bearer_auth(key);
                         }
@@ -883,12 +956,11 @@ pub fn stop_backend_result(shared: &Shared) -> Result<(), String> {
         }
         res
     } else {
-        let gid = shared
-            .cmd_group
+        let gid = shared.cmd_group.lock().unwrap().take().or(shared
+            .engine_group
             .lock()
             .unwrap()
-            .take()
-            .or(shared.engine_group.lock().unwrap().take());
+            .take());
         crate::service::stop_command(&cfg, gid)
     }
 }
@@ -910,13 +982,45 @@ pub fn start_backend(shared: &Shared) -> Result<(), String> {
             }
         }
     } else {
+        let log_path = crate::service::command_log_path(&cfg);
+        let log_offset = std::fs::metadata(&log_path).map(|m| m.len()).unwrap_or(0);
+        // Capture whether the API port was already taken before we spawn, so
+        // the failure watcher does not mistake another program's listener for
+        // our engine coming up (port conflict remediation must fire).
+        let port = start_remedy::engine_port(&shared);
+        let port_busy_at_start = !crate::startfail::port_free(port);
+        // Go StartServer parity: a port already taken by another program is
+        // refused before spawning, and the prompt offers the next free port
+        // right away (no doomed child process / no bind-error log dependency).
+        if port_busy_at_start && !cfg!(test) {
+            shared
+                .engine_starting
+                .store(false, std::sync::atomic::Ordering::SeqCst);
+            start_remedy::offer_port_busy_start(shared.clone(), port);
+            return Ok(());
+        }
         match crate::service::start_command(&cfg) {
             Ok(proc) => {
                 let gid = proc.group_id();
+                let pid = proc.pid();
                 *shared.cmd_group.lock().unwrap() = Some(gid);
                 if crate::ipc::is_child() {
                     *shared.engine_group.lock().unwrap() = Some(gid);
                     crate::ipc::send(&crate::ipc::Msg::EngineGroup(gid));
+                }
+                // Watch the just-started process for an early exit and offer
+                // an actionable remedy (next free port / less memory / error).
+                // Skipped in the test binary so unit tests never open prompt
+                // windows or spawn background threads that outlive the test.
+                if !cfg!(test) {
+                    start_remedy::spawn_start_watch(
+                        shared.clone(),
+                        pid,
+                        gid,
+                        log_offset,
+                        port,
+                        port_busy_at_start,
+                    );
                 }
                 Ok(())
             }
@@ -1109,9 +1213,7 @@ impl DialogKind {
             DialogKind::Settings => {
                 crate::i18n::tr_f("Settings — {service}", &[("service", service)])
             }
-            DialogKind::Logs => {
-                crate::i18n::tr_f("{service} Service Log", &[("service", service)])
-            }
+            DialogKind::Logs => crate::i18n::tr_f("{service} Service Log", &[("service", service)]),
             // The Models window carries no caption (user request): winit sets
             // an empty window title; the in-window directory heading is gone too.
             DialogKind::Models => {
@@ -1127,11 +1229,25 @@ impl DialogKind {
             DialogKind::TorrentShare => crate::i18n::tr("Torrent distribution"),
             DialogKind::Bench(name, _) => crate::i18n::tr_f(
                 "Benchmark · {model}",
-                &[("model", if name.is_empty() { "—" } else { name.as_str() })],
+                &[(
+                    "model",
+                    if name.is_empty() {
+                        "—"
+                    } else {
+                        name.as_str()
+                    },
+                )],
             ),
             DialogKind::ModelParams(path) => crate::i18n::tr_f(
                 "Launch parameters — {name}",
-                &[("name", &path.file_stem().map(|s| s.to_string_lossy()).unwrap_or_default().to_string())],
+                &[(
+                    "name",
+                    &path
+                        .file_stem()
+                        .map(|s| s.to_string_lossy())
+                        .unwrap_or_default()
+                        .to_string(),
+                )],
             ),
             DialogKind::Password(_) | DialogKind::PasswordPrompt { .. } => {
                 crate::i18n::tr("Authentication required")
@@ -1184,9 +1300,7 @@ impl DialogKind {
     pub fn is_channel_backed_dialog(&self) -> bool {
         matches!(
             self,
-            DialogKind::Password(_)
-                | DialogKind::FilePicker { .. }
-                | DialogKind::Prompt { .. }
+            DialogKind::Password(_) | DialogKind::FilePicker { .. } | DialogKind::Prompt { .. }
         )
     }
 
@@ -1210,7 +1324,9 @@ impl DialogKind {
                 id: *id,
                 reply: reply.clone(),
             },
-            DialogKind::Prompt { id, spec, reply, .. } => SpawnKind::Prompt {
+            DialogKind::Prompt {
+                id, spec, reply, ..
+            } => SpawnKind::Prompt {
                 id: *id,
                 spec: spec.clone(),
                 reply: reply.clone(),
@@ -1290,8 +1406,12 @@ pub fn spawn_dialog(kind: &DialogKind) -> Option<std::process::Child> {
     let Some(spawn) = kind.to_spawn_kind() else {
         return None;
     };
-    let Ok(exe) = std::env::current_exe() else { return None };
-    let Ok(json) = serde_json::to_string(&spawn) else { return None };
+    let Ok(exe) = std::env::current_exe() else {
+        return None;
+    };
+    let Ok(json) = serde_json::to_string(&spawn) else {
+        return None;
+    };
     let arg = hex::encode(json.as_bytes());
     let parent_pid = std::process::id();
     let mut cmd = std::process::Command::new(exe);
@@ -1342,11 +1462,9 @@ pub fn glyph_button(
     let dark_bg = ui.visuals().dark_mode;
     let rgba = crate::icon::make_mono_menu_icon(kind, 16, dark_bg);
     let img = egui::ColorImage::from_rgba_unmultiplied([16, 16], &rgba);
-    let tex = ui.ctx().load_texture(
-        format!("glyph_{kind}"),
-        img,
-        egui::TextureOptions::LINEAR,
-    );
+    let tex = ui
+        .ctx()
+        .load_texture(format!("glyph_{kind}"), img, egui::TextureOptions::LINEAR);
     ui.add_enabled(
         enabled,
         egui::Button::image_and_text(
@@ -1413,9 +1531,8 @@ mod tests {
             ("b.basalt".to_string(), String::new()),
         ];
         assert_eq!(format_transfer_lines(&jobs), "a.basalt — 42%\nb.basalt");
-        let many: Vec<(String, String)> = (0..7)
-            .map(|i| (format!("m{i}"), format!("{i}%")))
-            .collect();
+        let many: Vec<(String, String)> =
+            (0..7).map(|i| (format!("m{i}"), format!("{i}%"))).collect();
         let text = format_transfer_lines(&many);
         assert_eq!(text.lines().count(), 6);
         assert!(text.ends_with("… +2"));
@@ -1439,6 +1556,41 @@ mod tests {
         // Disabled checks tooltip order: active vs starting.
         shared.engine_starting.store(true, Ordering::SeqCst);
         assert!(tray_tooltip(&shared, true).contains("starting engine"));
+    }
+
+    #[test]
+    fn tray_tooltip_shows_sse_activity_phase_and_speed() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let shared = new_context(Config::default(), Sudo::new(""), rt.handle().clone());
+        *shared.engine_activity.lock().unwrap() = Some(crate::engine_activity::EngineActivity {
+            state: "generating".into(),
+            phase: "decode".into(),
+            tokens_per_s: 57.4,
+            ..Default::default()
+        });
+        let tip = tray_tooltip(&shared, true);
+        assert!(tip.contains("57"), "tooltip misses SSE speed line: {tip}");
+        *shared.engine_activity.lock().unwrap() = Some(crate::engine_activity::EngineActivity {
+            state: "reading".into(),
+            phase: "reading".into(),
+            prompt_tokens: 12345,
+            ..Default::default()
+        });
+        let tip = tray_tooltip(&shared, true);
+        assert!(tip.contains("12345"), "tooltip misses SSE reading line: {tip}");
+        *shared.engine_activity.lock().unwrap() = Some(crate::engine_activity::EngineActivity {
+            state: "idle".into(),
+            ..Default::default()
+        });
+        let idle = tray_tooltip(&shared, true);
+        assert!(!idle.contains("57") && !idle.contains("12345"));
+        // Activity is not shown while the engine is inactive.
+        *shared.engine_activity.lock().unwrap() = Some(crate::engine_activity::EngineActivity {
+            state: "generating".into(),
+            tokens_per_s: 57.4,
+            ..Default::default()
+        });
+        assert!(!tray_tooltip(&shared, false).contains("57"));
     }
 
     #[test]
@@ -1517,7 +1669,10 @@ mod tests {
         cfg.launch_mode = crate::config::LAUNCH_MODE_COMMAND.to_string();
         cfg.launch_command = "sleep 31.83".to_string();
         let shared = new_context(cfg, Sudo::new(""), rt.handle().clone());
-        let mut child = std::process::Command::new("sleep").arg("31.83").spawn().unwrap();
+        let mut child = std::process::Command::new("sleep")
+            .arg("31.83")
+            .spawn()
+            .unwrap();
         std::thread::sleep(std::time::Duration::from_millis(150));
         assert!(engine_is_active(&shared), "external launch not detected");
         let _ = child.kill();

@@ -11,12 +11,12 @@ use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use egui::text::{LayoutJob, TextFormat};
-use egui::{pos2, Align2, Color32, FontId, Pos2, Rect, RichText, Ui};
+use egui::{Align2, Color32, FontId, Pos2, Rect, RichText, Ui, pos2};
 use serde_json::{Map, Value};
 
 use crate::config_translate::{
-    config_key_help, config_value_facts, editor_entry_model, editor_hover_token, fetch_engine_translation,
-    pack_value_facts, ValueFacts,
+    ValueFacts, config_key_help, config_value_facts, editor_entry_model, editor_hover_token,
+    fetch_engine_translation, pack_value_facts,
 };
 use crate::gguf::Hardware;
 use crate::i18n;
@@ -24,9 +24,7 @@ use crate::ui::Shared;
 
 fn json_token_regex() -> &'static regex::Regex {
     static RE: OnceLock<regex::Regex> = OnceLock::new();
-    RE.get_or_init(|| {
-        regex::Regex::new(r#""(?:\\.|[^"\\])*"|[^\s{}\[\],:]+|[{}\[\],:]"#).unwrap()
-    })
+    RE.get_or_init(|| regex::Regex::new(r#""(?:\\.|[^"\\])*"|[^\s{}\[\],:]+|[{}\[\],:]"#).unwrap())
 }
 
 fn json_number_regex() -> &'static regex::Regex {
@@ -127,8 +125,7 @@ fn build_json_layout_job(
                 Color32::from_rgb(0xD4, 0xD4, 0xD4)
             } else {
                 Color32::from_rgb(0x00, 0x00, 0x00)
-            }
-        {
+            } {
             fallback_color
         } else {
             color
@@ -240,7 +237,10 @@ enum ModalKind {
 enum ModalAction {
     Dismiss,
     SaveAnyway,
-    ApplyModels { missing: Vec<PathBuf>, stale: Vec<Value> },
+    ApplyModels {
+        missing: Vec<PathBuf>,
+        stale: Vec<Value>,
+    },
 }
 
 pub struct EngineConfigApp {
@@ -314,6 +314,11 @@ pub struct EngineConfigApp {
     /// `render`.
     modal_rx: Option<Receiver<bool>>,
     pending_modal: Option<(ModalAction, bool)>,
+    /// Worker channel for the engine's own preflight diagnostics
+    /// (`config check`, `doctor`, `--gpu-plan`); the report opens as a modal
+    /// once its turn comes (after any pending confirm dialog).
+    diag_rx: Option<Receiver<crate::engine_diag::PreflightReport>>,
+    pending_diag: Option<crate::engine_diag::PreflightReport>,
     models_dir: Option<PathBuf>,
     auto_checked: bool,
     /// Set by the Close button; the host closes the viewport.
@@ -334,15 +339,18 @@ fn cache_translation(text: &str, lang: &str, source: &str, translated: &str) {
         if c.len() >= TR_CACHE_MAX {
             c.clear();
         }
-        c.insert((text.to_string(), lang.to_string(), source.to_string()), translated.to_string());
+        c.insert(
+            (text.to_string(), lang.to_string(), source.to_string()),
+            translated.to_string(),
+        );
     }
 }
 
 fn cached_translation(text: &str, lang: &str, source: &str) -> Option<String> {
-    onnx_tr_cache()
-        .lock()
-        .ok()
-        .and_then(|c| c.get(&(text.to_string(), lang.to_string(), source.to_string())).cloned())
+    onnx_tr_cache().lock().ok().and_then(|c| {
+        c.get(&(text.to_string(), lang.to_string(), source.to_string()))
+            .cloned()
+    })
 }
 
 fn is_json_path(path: &Path) -> bool {
@@ -416,9 +424,10 @@ impl EngineConfigApp {
         let monitor_url = crate::engine::resolve_monitor_url(&cfg, &shared.sudo);
         let api_key = crate::engine::resolve_api_key(&cfg, &shared.sudo);
 
-        // Resolve the engine binary (for `--help` launch keys).
-        let (exec_path, work_dir) = crate::service::resolve_engine_target(&cfg.service, &shared.sudo);
-        let engine_bin = exec_path.or_else(|| work_dir.map(|wd| wd.join("basalt")));
+        // Resolve the engine binary (for `--help` launch keys and the
+        // preflight diagnostics): command mode uses the launch command's
+        // argv[0], daemon mode the service target.
+        let (engine_bin, _work_dir) = crate::engine_diag::resolve_engine_binary(&cfg, &shared.sudo);
 
         let (keys_rx, keys_state) = if let Some(bin) = engine_bin.clone() {
             // Spawn the help worker once (original loads on panel open; eager
@@ -462,18 +471,15 @@ impl EngineConfigApp {
                         .build()
                         .ok();
                     if let Some(client) = client {
-                        let mut req = client.get(format!(
-                            "{}/v1/models",
-                            url.trim_end_matches('/')
-                        ));
+                        let mut req =
+                            client.get(format!("{}/v1/models", url.trim_end_matches('/')));
                         if !key.is_empty() {
                             req = req.header("Authorization", format!("Bearer {key}"));
                         }
                         if let Ok(resp) = req.send().await {
                             if resp.status() == reqwest::StatusCode::OK {
                                 if let Ok(payload) = resp.json::<Value>().await {
-                                    let states =
-                                        crate::engine::parse_server_model_states(&payload);
+                                    let states = crate::engine::parse_server_model_states(&payload);
                                     for (id, value) in states {
                                         if crate::engine::is_loaded_server_state(&value) {
                                             loaded.push(id);
@@ -540,6 +546,8 @@ impl EngineConfigApp {
             fact_cache: HashMap::new(),
             modal_rx: None,
             pending_modal: None,
+            diag_rx: None,
+            pending_diag: None,
             models_dir,
             auto_checked: false,
             should_close: false,
@@ -766,10 +774,9 @@ impl EngineConfigApp {
             "select_all" => {
                 let n = self.text.chars().count();
                 if let Some(mut state) = TextEditState::load(ctx, id) {
-                    state.cursor.set_char_range(Some(CCursorRange::two(
-                        CCursor::new(0),
-                        CCursor::new(n),
-                    )));
+                    state
+                        .cursor
+                        .set_char_range(Some(CCursorRange::two(CCursor::new(0), CCursor::new(n))));
                     state.store(ctx, id);
                 }
             }
@@ -880,11 +887,7 @@ impl EngineConfigApp {
 
     /// `_start_tr_fetch` completion callback.
     fn on_tr_complete(&mut self, msg: TrMsg) {
-        let triple = (
-            msg.text.clone(),
-            msg.lang.clone(),
-            msg.source.clone(),
-        );
+        let triple = (msg.text.clone(), msg.lang.clone(), msg.source.clone());
         self.tr_inflight.remove(&triple);
         let translated = msg.translated.unwrap_or_default();
         tr_debug(&format!(
@@ -931,8 +934,12 @@ impl EngineConfigApp {
             return;
         }
         let key = self.editor_hover.as_ref().unwrap().key.clone();
-        let Some(help) = config_key_help(&key) else { return };
-        let Some(h) = self.editor_hover.as_mut() else { return };
+        let Some(help) = config_key_help(&key) else {
+            return;
+        };
+        let Some(h) = self.editor_hover.as_mut() else {
+            return;
+        };
         h.timer_done = true;
         let lang = i18n::current_lang();
         if lang == "en" {
@@ -985,7 +992,9 @@ impl EngineConfigApp {
     }
 
     fn check_models(&mut self, interactive: bool) {
-        let Some(dir) = self.models_dir.clone() else { return };
+        let Some(dir) = self.models_dir.clone() else {
+            return;
+        };
         if !dir.is_dir() {
             return;
         }
@@ -1007,12 +1016,10 @@ impl EngineConfigApp {
         let stale = stale_config_entries_from(&self.text);
         if missing.is_empty() && stale.is_empty() {
             if interactive {
-                self.request_modal(
-                    i18n::tr("Check Models"),
-                    i18n::tr("The config already matches the models directory."),
-                    ModalKind::Info,
-                    ModalAction::Dismiss,
-                );
+                // Models match: run the engine's own diagnostics (config
+                // check, doctor --json, first model's --gpu-plan) and show
+                // the combined preflight result.
+                self.start_preflight();
             }
             return;
         }
@@ -1029,6 +1036,78 @@ impl EngineConfigApp {
             ModalKind::Confirm,
             ModalAction::ApplyModels { missing, stale },
         );
+    }
+
+    /// Start the engine's own preflight (config check + doctor + gpu-plan)
+    /// for the current editor text. Without an engine binary fall back to the
+    /// old "config matches" info box.
+    fn start_preflight(&mut self) {
+        if self.diag_rx.is_some() {
+            return;
+        }
+        let Some(bin) = self.engine_bin.clone() else {
+            self.request_modal(
+                i18n::tr("Check Models"),
+                i18n::tr("The config already matches the models directory."),
+                ModalKind::Info,
+                ModalAction::Dismiss,
+            );
+            return;
+        };
+        let (tx, rx) = mpsc::channel();
+        self.diag_rx = Some(rx);
+        let text = self.text.clone();
+        let models_dir = self.models_dir.clone();
+        let shared = self.shared.clone();
+        let (_exe, work_dir) =
+            crate::engine_diag::resolve_engine_binary(&shared.config(), &shared.sudo);
+        shared.rt.spawn(async move {
+            let report = crate::engine_diag::run_preflight(
+                Some(bin.as_path()),
+                work_dir.as_deref(),
+                &text,
+                models_dir.as_deref(),
+            )
+            .await;
+            let _ = tx.send(report);
+        });
+    }
+
+    /// Drain the preflight worker report and show it as the next modal.
+    fn drain_diag(&mut self) {
+        if let Some(rx) = &self.diag_rx {
+            let mut latest = None;
+            let mut disconnected = false;
+            loop {
+                match rx.try_recv() {
+                    Ok(r) => latest = Some(r),
+                    Err(TryRecvError::Empty) => break,
+                    Err(TryRecvError::Disconnected) => {
+                        disconnected = true;
+                        break;
+                    }
+                }
+            }
+            if latest.is_some() || disconnected {
+                self.diag_rx = None;
+            }
+            if let Some(r) = latest {
+                self.pending_diag = Some(r);
+            }
+        }
+        if self.modal_rx.is_none() {
+            if let Some(report) = self.pending_diag.take() {
+                let mut body = i18n::tr("The config already matches the models directory.");
+                body.push('\n');
+                body.push_str(&report.summary_lines().join("\n"));
+                self.request_modal(
+                    i18n::tr("Preflight check"),
+                    body,
+                    ModalKind::Info,
+                    ModalAction::Dismiss,
+                );
+            }
+        }
     }
 
     /// Open a confirm/info/error dialog through the prompt mechanism (proper
@@ -1101,7 +1180,10 @@ impl EngineConfigApp {
             i18n::tr("Check Models"),
             i18n::tr_f(
                 "Added {added} and removed {removed} entries. Review the text and save the file.",
-                &[("added", &added.to_string()), ("removed", &removed.to_string())],
+                &[
+                    ("added", &added.to_string()),
+                    ("removed", &removed.to_string()),
+                ],
             ),
             ModalKind::Info,
             ModalAction::Dismiss,
@@ -1141,7 +1223,9 @@ impl EngineConfigApp {
     }
 
     fn write_save(&mut self) {
-        let Some(path) = self.cfg_path.clone() else { return };
+        let Some(path) = self.cfg_path.clone() else {
+            return;
+        };
         let mut text = self.text.trim_end_matches('\n').to_string();
         text.push('\n');
         let err = self.shared.sudo.write_text_file_if_changed(&path, &text);
@@ -1164,6 +1248,7 @@ impl EngineConfigApp {
     pub fn render(&mut self, ui: &mut Ui) {
         // Prompt-dialog continuations first (proper dialog windows).
         self.drain_modal_rx();
+        self.drain_diag();
         // Drain worker channels first.
         if let Some(rx) = &self.keys_rx {
             match rx.try_recv() {
@@ -1227,14 +1312,18 @@ impl EngineConfigApp {
             self.should_close = true;
             return;
         }
-        if ui.input(|i| i.key_pressed(egui::Key::S) && i.modifiers.ctrl)
-            && self.modal_rx.is_none()
+        if ui.input(|i| i.key_pressed(egui::Key::S) && i.modifiers.ctrl) && self.modal_rx.is_none()
         {
             self.save();
         }
 
         // JSON validation status (`_validate_json`).
-        self.json_err = if self.cfg_path.as_ref().map(|p| is_json_path(p)).unwrap_or(false) {
+        self.json_err = if self
+            .cfg_path
+            .as_ref()
+            .map(|p| is_json_path(p))
+            .unwrap_or(false)
+        {
             match serde_json::from_str::<Value>(&self.text) {
                 Ok(_) => None,
                 Err(e) => Some((e.line() as u64, e.column() as u64, json_error_reason(&e))),
@@ -1251,7 +1340,11 @@ impl EngineConfigApp {
         }
 
         let shared = self.shared.clone();
-        let models_enabled = self.models_dir.as_ref().map(|p| p.is_dir()).unwrap_or(false);
+        let models_enabled = self
+            .models_dir
+            .as_ref()
+            .map(|p| p.is_dir())
+            .unwrap_or(false);
         let has_model = !self.loaded_models.is_empty();
         let keys_enabled = self.engine_bin.is_some();
         let keys_button_active = self.keys_visible;
@@ -1437,9 +1530,7 @@ impl EngineConfigApp {
                                             if !desc.is_empty() {
                                                 let resp = ui.add(
                                                     egui::Label::new(
-                                                        RichText::new(desc.clone())
-                                                            .small()
-                                                            .weak(),
+                                                        RichText::new(desc.clone()).small().weak(),
                                                     )
                                                     .selectable(false)
                                                     .wrap(),
@@ -1527,11 +1618,7 @@ impl EngineConfigApp {
                         let line_count = self.text.split('\n').count().max(1);
                         let digits = line_count.to_string().len().max(1);
                         let sample = ui.fonts_mut(|f| {
-                            f.layout_no_wrap(
-                                "9".to_owned(),
-                                mono_font.clone(),
-                                Color32::WHITE,
-                            )
+                            f.layout_no_wrap("9".to_owned(), mono_font.clone(), Color32::WHITE)
                         });
                         let gutter_w = 14.0 + 4.0 + sample.size().x * digits as f32;
                         let content_h = line_h * line_count as f32;
@@ -1569,8 +1656,7 @@ impl EngineConfigApp {
                                 // Stable widget id: the pre-show and post-show
                                 // restores must address the exact same state
                                 // slot regardless of egui's auto-id sequence.
-                                let editor_id =
-                                    egui::Id::unique("engine_config_editor_text");
+                                let editor_id = egui::Id::unique("engine_config_editor_text");
                                 // A right PRESS over the editor starts the
                                 // restore window immediately (not on release):
                                 // egui collapses the selection on the press
@@ -1586,19 +1672,15 @@ impl EngineConfigApp {
                                         None
                                     }
                                 });
-                                if let (Some(p), Some(r)) =
-                                    (press_origin, self.editor_rect)
-                                {
+                                if let (Some(p), Some(r)) = (press_origin, self.editor_rect) {
                                     if r.contains(p) {
-                                        self.right_click_at =
-                                            Some(std::time::Instant::now());
+                                        self.right_click_at = Some(std::time::Instant::now());
                                     }
                                 }
                                 let protect_before = self
                                     .right_click_at
                                     .map(|t| {
-                                        t.elapsed()
-                                            < std::time::Duration::from_millis(600)
+                                        t.elapsed() < std::time::Duration::from_millis(600)
                                             || self.ctx_menu_open
                                     })
                                     .unwrap_or(false);
@@ -1620,8 +1702,7 @@ impl EngineConfigApp {
                                             state.store(ui.ctx(), editor_id);
                                         }
                                     }
-                                    ui.ctx()
-                                        .memory_mut(|mem| mem.request_focus(editor_id));
+                                    ui.ctx().memory_mut(|mem| mem.request_focus(editor_id));
                                 }
                                 let output = egui::TextEdit::multiline(&mut self.text)
                                     .id(editor_id)
@@ -1640,10 +1721,8 @@ impl EngineConfigApp {
                                 let secondary = output.response.response.secondary_clicked();
                                 let secondary_pressed =
                                     ui.ctx().input(|i| i.pointer.secondary_pressed());
-                                let secondary_down =
-                                    ui.ctx().input(|i| i.pointer.secondary_down());
-                                let primary_down =
-                                    ui.ctx().input(|i| i.pointer.primary_down());
+                                let secondary_down = ui.ctx().input(|i| i.pointer.secondary_down());
+                                let primary_down = ui.ctx().input(|i| i.pointer.primary_down());
                                 if primary_down {
                                     // New primary interaction (menu item click,
                                     // new caret/selection): never fight it with
@@ -1669,17 +1748,10 @@ impl EngineConfigApp {
                                 if secondary
                                     || (secondary_pressed
                                         && press_origin
-                                            .map(|p| {
-                                                output
-                                                    .response
-                                                    .response
-                                                    .rect
-                                                    .contains(p)
-                                            })
+                                            .map(|p| output.response.response.rect.contains(p))
                                             .unwrap_or(false))
                                 {
-                                    self.right_click_at =
-                                        Some(std::time::Instant::now());
+                                    self.right_click_at = Some(std::time::Instant::now());
                                 }
                                 // egui collapses the selection on the press AND
                                 // on the release frame of a right click; restore
@@ -1690,8 +1762,7 @@ impl EngineConfigApp {
                                 let force_window = self
                                     .right_click_at
                                     .map(|t| {
-                                        t.elapsed()
-                                            < std::time::Duration::from_millis(600)
+                                        t.elapsed() < std::time::Duration::from_millis(600)
                                             || self.ctx_menu_open
                                     })
                                     .unwrap_or(false);
@@ -1742,19 +1813,11 @@ impl EngineConfigApp {
                                     &output.response.response,
                                     &mut self.menu_rect,
                                     |ui| {
-                                        if super::widgets::menu_item(
-                                            ui,
-                                            &i18n::tr("Copy"),
-                                            true,
-                                        ) {
+                                        if super::widgets::menu_item(ui, &i18n::tr("Copy"), true) {
                                             cfg_menu_action = Some("copy");
                                             ui.close();
                                         }
-                                        if super::widgets::menu_item(
-                                            ui,
-                                            &i18n::tr("Paste"),
-                                            true,
-                                        ) {
+                                        if super::widgets::menu_item(ui, &i18n::tr("Paste"), true) {
                                             cfg_menu_action = Some("paste");
                                             ui.close();
                                         }
@@ -1768,15 +1831,9 @@ impl EngineConfigApp {
                                         }
                                     },
                                 );
-                                self.ctx_menu_open = output
-                                    .response
-                                    .response
-                                    .context_menu_opened();
+                                self.ctx_menu_open = output.response.response.context_menu_opened();
                                 self.editor_rect = Some(output.response.response.rect);
-                                if !self.ctx_menu_open
-                                    && !secondary_down
-                                    && !secondary_active
-                                {
+                                if !self.ctx_menu_open && !secondary_down && !secondary_active {
                                     // Menu closed (Esc / click) or never opened:
                                     // the selection is restored and the editor
                                     // keeps focus; stop forcing the snapshot.
@@ -1792,9 +1849,12 @@ impl EngineConfigApp {
                                         let lines: Vec<String> =
                                             self.text.split('\n').map(|s| s.to_string()).collect();
                                         if let Some(line) = lines.get(line_no) {
-                                            if let Some((key, value)) = editor_hover_token(line, col_byte) {
+                                            if let Some((key, value)) =
+                                                editor_hover_token(line, col_byte)
+                                            {
                                                 if config_key_help(&key).is_some() {
-                                                    let model_path = editor_entry_model(&lines, line_no);
+                                                    let model_path =
+                                                        editor_entry_model(&lines, line_no);
                                                     editor_detected = Some(EditorDetect {
                                                         key,
                                                         value,
@@ -2023,9 +2083,9 @@ fn draw_tr_bubble(ui: &Ui, anchor: &BubbleAnchor, text: &str) -> Rect {
     let style = ui.style().clone();
     let font_id = egui::TextStyle::Body.resolve(&style);
     let text_color = ui.visuals().text_color();
-    let galley = ui.ctx().fonts_mut(|f| {
-        f.layout(text.to_owned(), font_id, text_color, wrap_w)
-    });
+    let galley = ui
+        .ctx()
+        .fonts_mut(|f| f.layout(text.to_owned(), font_id, text_color, wrap_w));
     let bw = (galley.size().x + 16.0).min(max_w);
     let bh = galley.size().y + 16.0;
     let min_x = content.left() + 8.0;
@@ -2135,7 +2195,10 @@ fn char_index_to_byte(text: &str, idx: usize) -> usize {
     if idx >= text.chars().count() {
         return text.len();
     }
-    text.char_indices().nth(idx).map(|(b, _)| b).unwrap_or(text.len())
+    text.char_indices()
+        .nth(idx)
+        .map(|(b, _)| b)
+        .unwrap_or(text.len())
 }
 
 fn missing_model_files(models_dir: &Path, listed: &HashSet<String>) -> Vec<PathBuf> {
@@ -2302,9 +2365,7 @@ fn cli_token_is_flag(tok: &str) -> bool {
             .next()
             .map(|c| c.is_alphanumeric())
             .unwrap_or(false)
-        && tok[2..]
-            .chars()
-            .all(|c| c.is_alphanumeric() || c == '-')
+        && tok[2..].chars().all(|c| c.is_alphanumeric() || c == '-')
 }
 
 /// Placeholder token test (original `_cli_token_is_placeholder`).
@@ -2430,10 +2491,7 @@ mod tests {
     #[test]
     fn ctx_menu_selection_snapshot_survives_right_click() {
         let mk = |a: usize, b: usize| {
-            egui::text::CCursorRange::two(
-                egui::text::CCursor::new(a),
-                egui::text::CCursor::new(b),
-            )
+            egui::text::CCursorRange::two(egui::text::CCursor::new(a), egui::text::CCursor::new(b))
         };
         let ids = |o: &Option<egui::text::CCursorRange>| {
             o.map(|r| (r.primary.index.0, r.secondary.index.0))
@@ -2559,7 +2617,10 @@ mod tests {
     fn key_description_hover_is_detected_under_click_overlay() {
         let ctx = egui::Context::default();
         let mut input = egui::RawInput::default();
-        input.screen_rect = Some(Rect::from_min_size(pos2(0.0, 0.0), egui::vec2(420.0, 240.0)));
+        input.screen_rect = Some(Rect::from_min_size(
+            pos2(0.0, 0.0),
+            egui::vec2(420.0, 240.0),
+        ));
         let mut desc_rect: Option<Rect> = None;
         let mut item_rect: Option<Rect> = None;
         let mut detected = false;
@@ -2590,8 +2651,11 @@ mod tests {
                     });
                     let ir = item_ir.response.rect;
                     let dr = item_ir.inner.1.rect;
-                    let _click =
-                        ui.interact(ir, egui::Id::unique("cli_key_overlay"), egui::Sense::click());
+                    let _click = ui.interact(
+                        ir,
+                        egui::Id::unique("cli_key_overlay"),
+                        egui::Sense::click(),
+                    );
                     if pass == 0 {
                         desc_rect = Some(dr);
                         item_rect = Some(ir);
@@ -2605,8 +2669,14 @@ mod tests {
         }
         let dr = desc_rect.unwrap();
         let ir = item_rect.unwrap();
-        assert!(ir.contains(dr.center()), "overlay spans the item including desc");
-        assert!(detected, "pointer over description must start the hover timer");
+        assert!(
+            ir.contains(dr.center()),
+            "overlay spans the item including desc"
+        );
+        assert!(
+            detected,
+            "pointer over description must start the hover timer"
+        );
     }
 
     #[test]
@@ -2634,10 +2704,9 @@ mod tests {
             .flatten()
             .map(|e| e.path())
             .collect::<Vec<_>>();
-        let info = parse_config_model_info(
-            r#"{"models":[{"alias":"a","model":"/gone/old.basalt"}]}"#,
-        )
-        .unwrap();
+        let info =
+            parse_config_model_info(r#"{"models":[{"alias":"a","model":"/gone/old.basalt"}]}"#)
+                .unwrap();
         let missing = missing_model_files(&dir, &info.names);
         assert_eq!(missing.len(), 2);
         let mut data: Value = serde_json::from_str(
@@ -2659,7 +2728,10 @@ mod tests {
 
     #[test]
     fn json_highlighter_matches_vscode_palettes() {
-        let dark = json_highlight_spans(r#"{"key": "str", "n": -12.5e2, "b": true, "x": null}"#, true);
+        let dark = json_highlight_spans(
+            r#"{"key": "str", "n": -12.5e2, "b": true, "x": null}"#,
+            true,
+        );
         let by_text = |txt: &str| dark.iter().find(|(t, _)| t == txt).map(|(_, c)| *c);
         assert_eq!(by_text("\"key\""), Some(json_palette(true)[0]));
         assert_eq!(by_text("\"str\""), Some(json_palette(true)[1]));
@@ -2667,22 +2739,22 @@ mod tests {
         assert_eq!(by_text("true"), Some(json_palette(true)[3]));
         assert_eq!(by_text("{"), Some(json_palette(true)[4]));
         let light = json_highlight_spans(r#"{"k": 1}"#, false);
-        assert!(light
-            .iter()
-            .any(|(t, c)| t == "\"k\"" && *c == json_palette(false)[0]));
-        assert!(light.iter().any(|(t, c)| t == "1" && *c == json_palette(false)[2]));
+        assert!(
+            light
+                .iter()
+                .any(|(t, c)| t == "\"k\"" && *c == json_palette(false)[0])
+        );
+        assert!(
+            light
+                .iter()
+                .any(|(t, c)| t == "1" && *c == json_palette(false)[2])
+        );
     }
 
     #[test]
     fn json_layout_job_preserves_full_text_without_wrap() {
         let input = "{\n  \"a\": [1, true, null]\n}\n";
-        let job = build_json_layout_job(
-            input,
-            FontId::monospace(13.0),
-            17.0,
-            true,
-            Color32::WHITE,
-        );
+        let job = build_json_layout_job(input, FontId::monospace(13.0), 17.0, true, Color32::WHITE);
         assert_eq!(job.text, input);
         assert_eq!(job.wrap.max_width, f32::INFINITY);
     }
@@ -2721,7 +2793,9 @@ mod tests {
         let mut frame = |events: Vec<egui::Event>| -> (Painted, Painted) {
             let press_origin = ctx.input(|i| {
                 if i.pointer.secondary_pressed() {
-                    i.pointer.press_origin().or_else(|| i.pointer.interact_pos())
+                    i.pointer
+                        .press_origin()
+                        .or_else(|| i.pointer.interact_pos())
                 } else {
                     None
                 }
@@ -2735,8 +2809,7 @@ mod tests {
                 .map(|t| t.elapsed() < std::time::Duration::from_millis(600) || ctx_menu_open.get())
                 .unwrap_or(false);
             if protect_before {
-                if let Some(mut state) =
-                    egui::widgets::text_edit::TextEditState::load(&ctx, ed_id)
+                if let Some(mut state) = egui::widgets::text_edit::TextEditState::load(&ctx, ed_id)
                 {
                     if let Some(range) = snapshot {
                         state.cursor.set_char_range(Some(range));
@@ -2782,25 +2855,24 @@ mod tests {
                                     egui::ScrollArea::horizontal()
                                         .id_salt("engine_config_editor_h")
                                         .show(ui, |ui| {
-                                            let mut layouter = |ui: &Ui,
-                                                               buf: &dyn egui::TextBuffer,
-                                                               _w: f32| {
-                                                let style = ui.style();
-                                                let font_id =
-                                                    egui::TextStyle::Monospace.resolve(style);
-                                                let row_h =
-                                                    ui.fonts_mut(|f| f.row_height(&font_id));
-                                                let line_h = row_h
-                                                    + ui.spacing().extra_text_line_spacing;
-                                                let job = build_json_layout_job(
-                                                    buf.as_str(),
-                                                    font_id,
-                                                    line_h,
-                                                    ui.visuals().dark_mode,
-                                                    ui.visuals().text_color(),
-                                                );
-                                                ui.fonts_mut(|f| f.layout_job(job))
-                                            };
+                                            let mut layouter =
+                                                |ui: &Ui, buf: &dyn egui::TextBuffer, _w: f32| {
+                                                    let style = ui.style();
+                                                    let font_id =
+                                                        egui::TextStyle::Monospace.resolve(style);
+                                                    let row_h =
+                                                        ui.fonts_mut(|f| f.row_height(&font_id));
+                                                    let line_h = row_h
+                                                        + ui.spacing().extra_text_line_spacing;
+                                                    let job = build_json_layout_job(
+                                                        buf.as_str(),
+                                                        font_id,
+                                                        line_h,
+                                                        ui.visuals().dark_mode,
+                                                        ui.visuals().text_color(),
+                                                    );
+                                                    ui.fonts_mut(|f| f.layout_job(job))
+                                                };
                                             let output = egui::TextEdit::multiline(&mut text)
                                                 .id(ed_id)
                                                 .font(egui::TextStyle::Monospace)
@@ -2810,12 +2882,10 @@ mod tests {
                                             painted = map(output.state.cursor.char_range());
                                             let secondary =
                                                 output.response.response.secondary_clicked();
-                                            let secondary_pressed = ui
-                                                .ctx()
-                                                .input(|i| i.pointer.secondary_pressed());
-                                            let secondary_down = ui
-                                                .ctx()
-                                                .input(|i| i.pointer.secondary_down());
+                                            let secondary_pressed =
+                                                ui.ctx().input(|i| i.pointer.secondary_pressed());
+                                            let secondary_down =
+                                                ui.ctx().input(|i| i.pointer.secondary_down());
                                             let primary_down =
                                                 ui.ctx().input(|i| i.pointer.primary_down());
                                             if primary_down {
@@ -2833,12 +2903,10 @@ mod tests {
                                                         })
                                                         .unwrap_or(false))
                                             {
-                                                right_click_at =
-                                                    Some(std::time::Instant::now());
+                                                right_click_at = Some(std::time::Instant::now());
                                             }
-                                            let secondary_active = secondary
-                                                || secondary_pressed
-                                                || secondary_down;
+                                            let secondary_active =
+                                                secondary || secondary_pressed || secondary_down;
                                             let force_window = right_click_at
                                                 .map(|t| {
                                                     t.elapsed()
@@ -2860,8 +2928,7 @@ mod tests {
                                                 ui.ctx().input(|i| !i.pointer.any_down()),
                                             );
                                             if secondary_active || force_window {
-                                                ui.ctx()
-                                                    .memory_mut(|mem| mem.request_focus(ed_id));
+                                                ui.ctx().memory_mut(|mem| mem.request_focus(ed_id));
                                             }
                                             if let Some(range) = restore {
                                                 if let Some(mut state) =
@@ -2889,18 +2956,16 @@ mod tests {
                                                         ui, "Paste", true,
                                                     );
                                                     let _ = super::super::widgets::menu_item(
-                                                        ui, "Select all", true,
+                                                        ui,
+                                                        "Select all",
+                                                        true,
                                                     );
                                                 },
                                             );
                                             ctx_menu_open.set(
-                                                output
-                                                    .response
-                                                    .response
-                                                    .context_menu_opened(),
+                                                output.response.response.context_menu_opened(),
                                             );
-                                            editor_rect =
-                                                Some(output.response.response.rect);
+                                            editor_rect = Some(output.response.response.rect);
                                             if !ctx_menu_open.get()
                                                 && !secondary_down
                                                 && !secondary_active
@@ -2914,10 +2979,8 @@ mod tests {
                 },
             );
             out.textures_delta.clear();
-            let end = map(
-                egui::widgets::text_edit::TextEditState::load(&ctx, ed_id)
-                    .and_then(|s| s.cursor.char_range()),
-            );
+            let end = map(egui::widgets::text_edit::TextEditState::load(&ctx, ed_id)
+                .and_then(|s| s.cursor.char_range()));
             (painted, end)
         };
         let p1 = egui::pos2(100.0, 30.0);
@@ -2951,11 +3014,23 @@ mod tests {
             "selection lost while the right button is held: {held1_paint:?} (selected {sel:?})"
         );
         assert!(is_sel(held2_paint), "held frame 2: {held2_paint:?}");
-        assert!(is_sel(held2_state), "state after held frame 2: {held2_state:?}");
-        assert!(is_sel(rel_paint), "selection lost on release: {rel_paint:?}");
-        assert!(is_sel(post1_paint), "selection lost with the menu: {post1_paint:?}");
+        assert!(
+            is_sel(held2_state),
+            "state after held frame 2: {held2_state:?}"
+        );
+        assert!(
+            is_sel(rel_paint),
+            "selection lost on release: {rel_paint:?}"
+        );
+        assert!(
+            is_sel(post1_paint),
+            "selection lost with the menu: {post1_paint:?}"
+        );
         assert!(is_sel(post2_paint), "post frame 2: {post2_paint:?}");
-        assert!(is_sel(post2_state), "state after menu open: {post2_state:?}");
+        assert!(
+            is_sel(post2_state),
+            "state after menu open: {post2_state:?}"
+        );
         assert!(ctx_menu_open.get(), "context menu expected after release");
 
         // Typical editor behavior: with the menu open, starting a new drag
@@ -2978,7 +3053,10 @@ mod tests {
             new_sel_paint.map(|(a, b)| a != b).unwrap_or(false),
             "drag selection after menu close expected: {new_sel_paint:?}"
         );
-        assert!(!ctx_menu_open.get(), "menu must stay closed after selection");
+        assert!(
+            !ctx_menu_open.get(),
+            "menu must stay closed after selection"
+        );
 
         // Right-click opens the menu again; a primary press on the first
         // item must NOT close the menu before the release, and the item's
@@ -2997,7 +3075,11 @@ mod tests {
             "press on a menu item must keep the menu open until release"
         );
         frame(vec![pb(item_pt, egui::PointerButton::Primary, false)]);
-        assert_eq!(clicked_item.get(), Some("copy"), "menu item click must fire");
+        assert_eq!(
+            clicked_item.get(),
+            Some("copy"),
+            "menu item click must fire"
+        );
         assert!(!ctx_menu_open.get(), "menu closes after item click");
     }
 }

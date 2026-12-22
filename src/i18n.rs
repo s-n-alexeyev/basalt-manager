@@ -482,6 +482,56 @@ mod tests {
     }
 
     #[test]
+    fn diagnostics_startfail_hf_and_activity_keys_present_in_every_locale() {
+        // Version 1.4.1 additions (Go-inspired diagnostics/startfail/HF/SSE
+        // strings) must be translated in all 15 catalogs.
+        let keys = [
+            "Another program is using it, for example a second Basalt server.",
+            "Basalt could not continue.",
+            "Basalt stopped unexpectedly.",
+            "Config check found problems",
+            "Config check passed",
+            "Config check unavailable",
+            "Could not change the port: {err}",
+            "Could not reduce the memory settings: {err}",
+            "Doctor check found problems",
+            "Doctor check passed",
+            "Doctor check unavailable",
+            "GPU memory plan",
+            "GPU memory plan unavailable",
+            "Generating: {rate} tok/s",
+            "Installed",
+            "Newest",
+            "No problems found.",
+            "Nothing to reduce: no context or parallel slots above their minimum.",
+            "Popular",
+            "Port {port} is already in use.",
+            "Preflight check",
+            "Reading: {tokens} tokens",
+            "Search on HF or enter owner/repo / URL",
+            "Sort",
+            "Start with less memory?",
+            "Start with port {port}?",
+            "The engine config has no server port to change.",
+            "The model does not fit your hardware like this.",
+            "There was no error message (exit code {code}). The log shows the last steps.",
+            "Third-party uploads: Hugging Face results are community models and are not vetted by Basalt or Basalt Manager. Only download packs from authors you trust — unofficial files may not load or may behave unexpectedly.",
+            "With less context or fewer parallel conversations it needs less memory.",
+            " · ",
+        ];
+        for (_stem, json) in BUILTIN_LOCALES {
+            let v: serde_json::Value = serde_json::from_str(json).unwrap();
+            let strings = v
+                .get("strings")
+                .and_then(|s| s.as_object())
+                .unwrap_or_else(|| panic!("{_stem}: no strings object"));
+            for key in keys {
+                assert!(strings.contains_key(key), "{_stem} missing {key}");
+            }
+        }
+    }
+
+    #[test]
     fn slavic_plurals() {
         assert_eq!(plural_slavic(1), "one");
         assert_eq!(plural_slavic(21), "one");

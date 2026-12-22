@@ -16,6 +16,19 @@ pub struct TreeEntry {
     pub size: Option<i64>,
     #[serde(default)]
     pub lfs: Option<Lfs>,
+    /// Hugging Face tree entry type (`file` / `directory`); older fixtures
+    /// omit it, in which case the entry is treated as a file.
+    #[serde(rename = "type", default)]
+    pub file_type: Option<String>,
+}
+
+impl TreeEntry {
+    pub fn is_file(&self) -> bool {
+        match self.file_type.as_deref() {
+            None | Some("file") => true,
+            _ => false,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -31,7 +44,10 @@ impl TreeEntry {
         self.lfs.as_ref().and_then(|l| l.size).or(self.size)
     }
     pub fn oid(&self) -> String {
-        self.lfs.as_ref().and_then(|l| l.oid.clone()).unwrap_or_default()
+        self.lfs
+            .as_ref()
+            .and_then(|l| l.oid.clone())
+            .unwrap_or_default()
     }
 }
 
@@ -124,7 +140,10 @@ pub fn scan_local(models_dir: &Path) -> Vec<LocalModel> {
     if !models_dir.is_dir() {
         return local;
     }
-    let meta_dir = models_dir.join(".cache").join("huggingface").join("download");
+    let meta_dir = models_dir
+        .join(".cache")
+        .join("huggingface")
+        .join("download");
     let mut files: Vec<PathBuf> = std::fs::read_dir(models_dir)
         .into_iter()
         .flatten()
@@ -142,7 +161,9 @@ pub fn scan_local(models_dir: &Path) -> Vec<LocalModel> {
             continue;
         };
         let (meta_url, _etag) = read_metadata(&meta_dir.join(format!("{fname}.metadata")));
-        let l_size = std::fs::metadata(&path).map(|m| m.len() as i64).unwrap_or(0);
+        let l_size = std::fs::metadata(&path)
+            .map(|m| m.len() as i64)
+            .unwrap_or(0);
         let mtime = std::fs::metadata(&path)
             .ok()
             .and_then(|m| m.modified().ok())
@@ -212,7 +233,10 @@ pub async fn scan_updates(models_dir: &Path, owner: &str, current: &[LocalModel]
         }
     }
 
-    let meta_dir = models_dir.join(".cache").join("huggingface").join("download");
+    let meta_dir = models_dir
+        .join(".cache")
+        .join("huggingface")
+        .join("download");
     for m in current {
         let mut row = m.clone();
         if let Some((repo, entry, dl)) = remote_by_file.get(&row.name) {
@@ -266,7 +290,12 @@ fn read_metadata(path: &Path) -> (String, String) {
     };
     let mut lines = text.lines();
     let url = lines.next().unwrap_or("").trim().to_string();
-    let etag = lines.next().unwrap_or("").trim().trim_matches('"').to_string();
+    let etag = lines
+        .next()
+        .unwrap_or("")
+        .trim()
+        .trim_matches('"')
+        .to_string();
     (url, etag)
 }
 
@@ -275,13 +304,121 @@ fn fmt_mtime(t: std::time::SystemTime) -> String {
     dt.format("%Y-%m-%d %H:%M:%S").to_string()
 }
 
-/// HF-wide search for `.basalt` files. Simplified: enumerates the full query and
-/// each word, pages the repo list, then walks repo trees for matching files.
-pub async fn search(query: &str) -> Result<Vec<RemoteModel>, reqwest::Error> {
+/// Parse an `owner/repo` or full Hugging Face URL/repo input (mirrors the Go
+/// port's `normalizeHFRepoInput`): trims, strips `https://…/`, `.git`, slashes
+/// and accepts only `owner/repo` characters. Whitespace rejected.
+pub fn parse_hf_repo_input(raw: &str) -> Option<String> {
+    let s = raw.trim();
+    if s.is_empty() || s.chars().any(char::is_whitespace) {
+        return None;
+    }
+    let lower = s.to_lowercase();
+    let mut candidate = if let Some(pos) = lower.find("huggingface.co/") {
+        let rest = &s[pos + "huggingface.co/".len()..];
+        let rest = rest.split(['?', '#']).next().unwrap_or(rest);
+        let mut parts = rest.split('/');
+        let owner = parts.next()?;
+        let repo = parts.next()?;
+        format!("{owner}/{}", repo.trim_end_matches('/'))
+    } else {
+        s.trim_matches('/').to_string()
+    };
+    if candidate.to_lowercase().ends_with(".git") {
+        candidate.truncate(candidate.len() - 4);
+    }
+    if !candidate.contains('/') {
+        return None;
+    }
+    let mut parts = candidate.split('/');
+    let owner = parts.next().unwrap_or("");
+    let repo = parts.next().unwrap_or("");
+    if parts.next().is_some() {
+        return None;
+    }
+    let ok_part = |p: &str| {
+        !p.is_empty()
+            && p.chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+    };
+    if ok_part(owner) && ok_part(repo) {
+        Some(format!("{owner}/{repo}"))
+    } else {
+        None
+    }
+}
+
+fn hf_quote_path(path: &str) -> String {
+    path.split('/')
+        .map(|seg| urlencoding(seg).replace('+', "%20"))
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+/// Fetch all `.basalt` files of one Hugging Face repository (recursive tree).
+/// Mirrors the Go `FetchHFFiles`: nested paths supported, entries sorted by
+/// path, byte size prefers the LFS size when present. Each `RemoteModel.name`
+/// is the file's basename; `download_url` keeps the full repository path.
+pub async fn fetch_repo_files(repo: &str) -> Result<Vec<RemoteModel>, reqwest::Error> {
+    let repo = repo.trim().trim_matches('/');
+    let client = client();
+    let tree_url = format!("{HF_API}/models/{}/tree/main?recursive=true", repo);
+    let resp = client.get(&tree_url).send().await?;
+    let entries: Vec<TreeEntry> = resp.json().await.unwrap_or_default();
+    Ok(repo_files_from_entries(repo, entries))
+}
+
+/// Pure builder behind [`fetch_repo_files`]: keeps only file entries ending
+/// in `.basalt` (case-insensitive), sorts by path, dedupes basenames and keeps
+/// the full nested path in the download URL (URL-escaped per segment).
+pub fn repo_files_from_entries(repo: &str, entries: Vec<TreeEntry>) -> Vec<RemoteModel> {
+    let mut kept: Vec<TreeEntry> = entries
+        .into_iter()
+        .filter(|e| e.is_file() && e.path.to_lowercase().ends_with(".basalt"))
+        .collect();
+    kept.sort_by(|a, b| a.path.cmp(&b.path));
+    let mut out = Vec::new();
+    let mut seen_names = std::collections::HashSet::new();
+    for entry in kept {
+        let name = entry
+            .path
+            .replace('\\', "/")
+            .rsplit('/')
+            .next()
+            .unwrap_or(&entry.path)
+            .to_string();
+        if name.is_empty() || !seen_names.insert(name.to_lowercase()) {
+            continue;
+        }
+        let dl = format!(
+            "https://huggingface.co/{repo}/resolve/main/{}",
+            hf_quote_path(&entry.path)
+        );
+        out.push(RemoteModel {
+            name,
+            repo: repo.to_string(),
+            size: entry.effective_size(),
+            oid: entry.oid(),
+            download_url: dl,
+            official: false,
+        });
+    }
+    out
+}
+
+/// HF-wide search for `.basalt` files, sorted by `sort`: `downloads` (popular)
+/// or `lastModified` (newest). Enumerates the full query and each word, pages
+/// the repo list in the requested order, then walks repo trees for matching
+/// files. Repository order is preserved in the result (so Popular/Newest
+/// changes which models appear first).
+pub async fn search_sorted(query: &str, sort: &str) -> Result<Vec<RemoteModel>, reqwest::Error> {
     let query = query.trim();
     if query.is_empty() {
         return Ok(Vec::new());
     }
+    let sort_param = match sort {
+        "lastModified" => "lastModified",
+        _ => "downloads",
+    };
     let client = client();
     let tokens: Vec<String> = query
         .split(|c: char| !c.is_ascii_alphanumeric())
@@ -300,7 +437,7 @@ pub async fn search(query: &str) -> Result<Vec<RemoteModel>, reqwest::Error> {
         }
     }
     for src in sources {
-        let url = format!("{HF_API}/models?{src}&sort=downloads&direction=-1&limit=100");
+        let url = format!("{HF_API}/models?{src}&sort={sort_param}&direction=-1&limit=100");
         if let Ok(resp) = client.get(&url).send().await {
             if let Ok(items) = resp.json::<Vec<HfRepo>>().await {
                 for item in items {
@@ -312,7 +449,8 @@ pub async fn search(query: &str) -> Result<Vec<RemoteModel>, reqwest::Error> {
         }
     }
 
-    let mut found: HashMap<String, RemoteModel> = HashMap::new();
+    let mut out: Vec<RemoteModel> = Vec::new();
+    let mut seen_names: std::collections::HashSet<String> = std::collections::HashSet::new();
     for repo in repos {
         let rl = repo.to_lowercase();
         let keep_all = q.contains(&rl) || tokens.iter().all(|t| rl.contains(t.as_str()));
@@ -321,40 +459,101 @@ pub async fn search(query: &str) -> Result<Vec<RemoteModel>, reqwest::Error> {
             Ok(resp) => resp.json().await.unwrap_or_default(),
             Err(_) => continue,
         };
-        for entry in entries {
-            if !entry.path.ends_with(".basalt") || entry.path.contains('/') {
+        let mut ordered = entries;
+        ordered.sort_by(|a, b| a.path.cmp(&b.path));
+        for entry in ordered {
+            if !entry.is_file()
+                || !entry.path.to_lowercase().ends_with(".basalt")
+                || entry.path.contains('/')
+            {
                 continue;
             }
             let pl = entry.path.to_lowercase();
             if !(keep_all || tokens.iter().any(|t| pl.contains(t.as_str()))) {
                 continue;
             }
-            let dl = format!("https://huggingface.co/{repo}/resolve/main/{}", entry.path);
-            found
-                .entry(entry.path.to_lowercase())
-                .or_insert_with(|| RemoteModel {
-                    name: entry.path.clone(),
-                    repo: repo.clone(),
-                    size: entry.effective_size(),
-                    oid: entry.oid(),
-                    download_url: dl,
-                    official: false,
-                });
+            let key = entry.path.to_lowercase();
+            if !seen_names.insert(key) {
+                continue;
+            }
+            let dl = format!(
+                "https://huggingface.co/{repo}/resolve/main/{}",
+                hf_quote_path(&entry.path)
+            );
+            out.push(RemoteModel {
+                name: entry.path.clone(),
+                repo: repo.clone(),
+                size: entry.effective_size(),
+                oid: entry.oid(),
+                download_url: dl,
+                official: false,
+            });
         }
     }
-    let mut out: Vec<RemoteModel> = found.into_values().collect();
-    out.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
     Ok(out)
+}
+
+/// HF-wide search for `.basalt` files (popular order; convenience wrapper).
+pub async fn search(query: &str) -> Result<Vec<RemoteModel>, reqwest::Error> {
+    search_sorted(query, "downloads").await
 }
 
 fn urlencoding(s: &str) -> String {
     let mut out = String::new();
     for b in s.bytes() {
         match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => out.push(b as char),
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(b as char)
+            }
             b' ' => out.push('+'),
             _ => out.push_str(&format!("%{b:02X}")),
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_hf_repo_input_matches_go_normalizer() {
+        assert_eq!(
+            parse_hf_repo_input("owner/repo").as_deref(),
+            Some("owner/repo")
+        );
+        assert_eq!(
+            parse_hf_repo_input("  https://huggingface.co/ACME/Model-T.git/  ").as_deref(),
+            Some("ACME/Model-T")
+        );
+        assert_eq!(parse_hf_repo_input("owner/repo/extra"), None);
+        assert_eq!(parse_hf_repo_input("owner /repo"), None);
+        assert_eq!(parse_hf_repo_input("justastring"), None);
+        assert_eq!(parse_hf_repo_input(""), None);
+    }
+
+    #[test]
+    fn repo_files_from_entries_supports_nested_escaped_paths_and_dedupes() {
+        let entries: Vec<TreeEntry> = serde_json::from_str(
+            r#"[
+              {"path":"a/Model B.basalt","type":"file","size":40,"lfs":{"size":50,"oid":"abcdef"}},
+              {"path":"root.basalt","type":"file","size":10},
+              {"path":"readme.md","type":"file","size":1},
+              {"path":"docs","type":"directory","size":0},
+              {"path":"other/root.basalt","type":"file","size":20}
+            ]"#,
+        )
+        .unwrap();
+        let files = repo_files_from_entries("acme/pack", entries);
+        assert_eq!(files.len(), 2); // duplicate basename root.basalt skipped
+        assert_eq!(files[0].name, "Model B.basalt");
+        assert_eq!(files[0].size, Some(50));
+        assert_eq!(files[0].oid, "abcdef");
+        assert_eq!(
+            files[0].download_url,
+            "https://huggingface.co/acme/pack/resolve/main/a/Model%20B.basalt"
+        );
+        assert_eq!(files[1].name, "root.basalt");
+        assert!(files[1].download_url.ends_with("/root.basalt"));
+    }
 }

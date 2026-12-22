@@ -17,9 +17,9 @@ use std::sync::{Arc, Mutex, OnceLock};
 use serde::{Deserialize, Serialize};
 
 use crate::torrent::seeder::SeederSpec;
-use crate::ui::SpawnKind;
 #[cfg(unix)]
 use crate::ui::Shared;
+use crate::ui::SpawnKind;
 
 /// One message child → parent.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -85,6 +85,8 @@ pub enum Msg {
         id: u64,
         answer: crate::ui::PromptAnswer,
     },
+    /// Latest SSE engine activity snapshot (`None` = engine inactive/idle).
+    EngineActivity(Option<crate::engine_activity::EngineActivity>),
     /// Child asks the daemon for a seeder's live status (Torrent distribution
     /// status column, original `_seeder_status_text`).
     SeederQuery(String),
@@ -142,11 +144,13 @@ pub fn emit(_msg: &Msg) {}
 /// Pending prompt waiters (prompt id → channel). The listener thread routes
 /// `Msg::PromptAnswer` directly to the matching waiting controller thread.
 #[cfg(unix)]
-static PROMPT_WAITERS: OnceLock<Mutex<std::collections::HashMap<u64, mpsc::Sender<crate::ui::PromptAnswer>>>> =
-    OnceLock::new();
+static PROMPT_WAITERS: OnceLock<
+    Mutex<std::collections::HashMap<u64, mpsc::Sender<crate::ui::PromptAnswer>>>,
+> = OnceLock::new();
 
 #[cfg(unix)]
-fn waiter_map() -> &'static Mutex<std::collections::HashMap<u64, mpsc::Sender<crate::ui::PromptAnswer>>> {
+fn waiter_map()
+-> &'static Mutex<std::collections::HashMap<u64, mpsc::Sender<crate::ui::PromptAnswer>>> {
     PROMPT_WAITERS.get_or_init(|| Mutex::new(std::collections::HashMap::new()))
 }
 
@@ -182,7 +186,11 @@ fn route_prompt_answer(id: u64, answer: crate::ui::PromptAnswer) {
 
 /// Daemon side: wait for the registered prompt answer.
 #[cfg(unix)]
-pub fn wait_prompt(id: u64, rx: mpsc::Receiver<crate::ui::PromptAnswer>, timeout: std::time::Duration) -> Option<crate::ui::PromptAnswer> {
+pub fn wait_prompt(
+    id: u64,
+    rx: mpsc::Receiver<crate::ui::PromptAnswer>,
+    timeout: std::time::Duration,
+) -> Option<crate::ui::PromptAnswer> {
     match rx.recv_timeout(timeout) {
         Ok(a) => Some(a),
         Err(_) => {
@@ -200,7 +208,11 @@ pub fn register_prompt_waiter(_id: u64) -> mpsc::Receiver<crate::ui::PromptAnswe
     rx
 }
 #[cfg(not(unix))]
-pub fn wait_prompt(_id: u64, _rx: mpsc::Receiver<crate::ui::PromptAnswer>, _timeout: std::time::Duration) -> Option<crate::ui::PromptAnswer> {
+pub fn wait_prompt(
+    _id: u64,
+    _rx: mpsc::Receiver<crate::ui::PromptAnswer>,
+    _timeout: std::time::Duration,
+) -> Option<crate::ui::PromptAnswer> {
     None
 }
 
@@ -257,7 +269,10 @@ pub struct SeederStats {
 /// Child side: ask the daemon for a seeder's live status.
 #[cfg(unix)]
 pub fn request_seeder_stats(name: &str) -> Option<SeederStats> {
-    match request_response(&Msg::SeederQuery(name.to_string()), std::time::Duration::from_secs(2)) {
+    match request_response(
+        &Msg::SeederQuery(name.to_string()),
+        std::time::Duration::from_secs(2),
+    ) {
         Some(Msg::SeederStats(s)) => Some(s),
         _ => None,
     }
@@ -273,10 +288,7 @@ pub fn request_seeder_stats(_name: &str) -> Option<SeederStats> {
 /// mode or when the daemon does not answer).
 #[cfg(unix)]
 pub fn request_engine_active() -> Option<bool> {
-    match request_response(
-        &Msg::EngineActiveQuery,
-        std::time::Duration::from_secs(2),
-    ) {
+    match request_response(&Msg::EngineActiveQuery, std::time::Duration::from_secs(2)) {
         Some(Msg::EngineActive(v)) => Some(v),
         _ => None,
     }
@@ -285,10 +297,7 @@ pub fn request_engine_active() -> Option<bool> {
 /// Child side: ask the daemon to stop the engine and return its result.
 #[cfg(unix)]
 pub fn request_stop_engine() -> Option<Result<(), String>> {
-    match request_response(
-        &Msg::StopEngineRequest,
-        std::time::Duration::from_secs(20),
-    ) {
+    match request_response(&Msg::StopEngineRequest, std::time::Duration::from_secs(20)) {
         Some(Msg::StopEngineDone(r)) => Some(r),
         _ => None,
     }
@@ -366,9 +375,9 @@ pub fn listen_loop(tx: mpsc::Sender<Msg>, shared: Shared) {
                         }
                     }
                     Ok(Msg::EngineActiveQuery) => {
-                        let Ok(out) =
-                            serde_json::to_string(&Msg::EngineActive(crate::ui::engine_is_active(&shared)))
-                        else {
+                        let Ok(out) = serde_json::to_string(&Msg::EngineActive(
+                            crate::ui::engine_is_active(&shared),
+                        )) else {
                             break;
                         };
                         if writer.write_all(out.as_bytes()).is_err()
@@ -379,9 +388,7 @@ pub fn listen_loop(tx: mpsc::Sender<Msg>, shared: Shared) {
                     }
                     Ok(Msg::StopEngineRequest) => {
                         let res = crate::ui::stop_backend_result(&shared);
-                        let Ok(out) =
-                            serde_json::to_string(&Msg::StopEngineDone(res))
-                        else {
+                        let Ok(out) = serde_json::to_string(&Msg::StopEngineDone(res)) else {
                             break;
                         };
                         if writer.write_all(out.as_bytes()).is_err()
@@ -392,9 +399,7 @@ pub fn listen_loop(tx: mpsc::Sender<Msg>, shared: Shared) {
                     }
                     Ok(Msg::StartEngineRequest) => {
                         let res = crate::ui::start_backend(&shared);
-                        let Ok(out) =
-                            serde_json::to_string(&Msg::StartEngineDone(res))
-                        else {
+                        let Ok(out) = serde_json::to_string(&Msg::StartEngineDone(res)) else {
                             break;
                         };
                         if writer.write_all(out.as_bytes()).is_err()

@@ -10,6 +10,8 @@ pub mod buildinfo;
 pub mod config;
 pub mod config_translate;
 pub mod engine;
+pub mod engine_activity;
+pub mod engine_diag;
 pub mod engine_update;
 pub mod gguf;
 pub mod i18n;
@@ -20,15 +22,17 @@ pub mod model_config;
 pub mod models;
 pub mod notify;
 pub mod paths;
+#[cfg(target_os = "linux")]
+pub mod plasma_keep_above;
 pub mod platform;
 pub mod service;
+pub mod startfail;
 pub mod sudo;
 pub mod torrent;
 pub mod transfer;
 pub mod ui;
 pub mod util;
-#[cfg(target_os = "linux")]
-pub mod plasma_keep_above;
+pub mod webui_proxy;
 #[cfg(target_os = "linux")]
 pub mod wayland_icon;
 

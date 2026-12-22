@@ -89,8 +89,8 @@ fn main() {
     }
 
     // `--no-lock` skips the single-instance lock (testing only).
-    let no_lock = args.iter().any(|a| a == "--no-lock")
-        || std::env::var("BASALT_MANAGER_NO_LOCK").is_ok();
+    let no_lock =
+        args.iter().any(|a| a == "--no-lock") || std::env::var("BASALT_MANAGER_NO_LOCK").is_ok();
 
     let _lock = if no_lock {
         None
@@ -99,7 +99,10 @@ fn main() {
             Some(l) => Some(l),
             None => {
                 if let Some(other) = lock::running_instance_script() {
-                    util::warn(&format!("{}: already running from: {other}", paths::APP_NAME));
+                    util::warn(&format!(
+                        "{}: already running from: {other}",
+                        paths::APP_NAME
+                    ));
                 }
                 std::process::exit(0);
             }
@@ -183,8 +186,8 @@ fn main() {
     // process, so dialogs live in this single loop instead of per-dialog
     // threads. Graceful fallback: no tray host (or `--window`) → the visible
     // control window (root window) replaces the tray menu.
-    let force_window = args.iter().any(|a| a == "--window")
-        || std::env::var("BASALT_MANAGER_WINDOW").is_ok();
+    let force_window =
+        args.iter().any(|a| a == "--window") || std::env::var("BASALT_MANAGER_WINDOW").is_ok();
     #[cfg_attr(not(unix), allow(unused_mut))]
     let mut tray = if force_window {
         None
@@ -193,7 +196,9 @@ fn main() {
         match ui::host::build_tray(&shared, ui::engine_is_active(&shared), show_icons, &theme) {
             Ok(t) => Some(t),
             Err(e) => {
-                util::warn(&format!("system tray unavailable ({e}); opening control window"));
+                util::warn(&format!(
+                    "system tray unavailable ({e}); opening control window"
+                ));
                 None
             }
         }
@@ -240,7 +245,12 @@ fn main() {
         paths::APP_NAME,
         options,
         Box::new(move |_| {
-            Ok(Box::new(ui::host::HostApp::new(shared, tray, mode, wizard_needed)))
+            Ok(Box::new(ui::host::HostApp::new(
+                shared,
+                tray,
+                mode,
+                wizard_needed,
+            )))
         }),
     );
 }
@@ -329,7 +339,9 @@ fn run_dialog_child(kind: ui::DialogKind) -> ! {
     #[cfg(unix)]
     if !ui::prompt::prompt_was_answered() {
         match &kind {
-            ui::DialogKind::Prompt { id, spec, reply, .. } => {
+            ui::DialogKind::Prompt {
+                id, spec, reply, ..
+            } => {
                 let cancel = spec.cancel_answer();
                 match reply {
                     Some(path) => {
@@ -378,7 +390,8 @@ fn run_dialog_child(kind: ui::DialogKind) -> ! {
                 let mut cfg = shared_persist.cfg.lock().unwrap();
                 // Wayland-only persistence: size only, never X11 position.
                 if kind.persists_geometry() {
-                    cfg.window_sizes.insert(kind.geo_key().to_string(), vec![g[0], g[1]]);
+                    cfg.window_sizes
+                        .insert(kind.geo_key().to_string(), vec![g[0], g[1]]);
                 }
                 drop(cfg);
                 shared_persist.save_config();
@@ -433,7 +446,10 @@ fn autostart_engine(shared: &ui::Shared) {
         Err(e) => {
             basalt_manager::notify::notify(
                 &service,
-                &i18n::tr_f("Failed to start {service}: {err}", &[("service", &service), ("err", &e)]),
+                &i18n::tr_f(
+                    "Failed to start {service}: {err}",
+                    &[("service", &service), ("err", &e)],
+                ),
             );
         }
     }
@@ -487,7 +503,9 @@ async fn load_model_at_startup(title: &str, monitor_url: &str, api_key: &str, mo
     }
     // Load the model.
     let load_url = format!("{base}/v1/load");
-    let mut req = client.post(&load_url).json(&serde_json::json!({ "model": model_id }));
+    let mut req = client
+        .post(&load_url)
+        .json(&serde_json::json!({ "model": model_id }));
     if !api_key.is_empty() {
         req = req.bearer_auth(api_key);
     }
@@ -531,6 +549,19 @@ fn run_monitor_window(url: &str) -> ! {
     } else {
         cfg.service.trim()
     };
+    // Localhost auth proxy (Go `webui_proxy.go` parity): injects the API key
+    // into the page and adds Bearer, strips CSP/X-Frame so the WebKit view can
+    // embed the engine page, flushes SSE live. Falls back to the raw URL when
+    // the proxy cannot bind.
+    let initial_pw = sudo::initial_sudo_password(&cfg, "");
+    let sudoer = sudo::Sudo::new(&initial_pw);
+    let api_key = basalt_manager::engine::resolve_api_key(&cfg, &sudoer);
+    let proxy = basalt_manager::webui_proxy::start_proxy(url, &api_key);
+    let load_url = proxy
+        .as_ref()
+        .map(|p| p.url())
+        .unwrap_or_else(|| url.to_string());
+    let _proxy = proxy;
     let saved = cfg
         .window_sizes
         .get("monitor")
@@ -552,7 +583,7 @@ fn run_monitor_window(url: &str) -> ! {
     window.add(&webview);
     window.show_all();
     window.present();
-    webview.load_uri(url);
+    webview.load_uri(&load_url);
     // Single-instance reuse: the parent sends SIGUSR1 when Monitoring is
     // invoked again; present/raise the existing window (Wayland-native GTK).
     let focus_window = window.clone();
@@ -581,7 +612,8 @@ fn run_monitor_window(url: &str) -> ! {
     gtk::main();
     let (nw, nh) = *size_cell.borrow();
     let mut cfg = config::Config::load();
-    cfg.window_sizes.insert("monitor".to_string(), vec![nw as u32, nh as u32]);
+    cfg.window_sizes
+        .insert("monitor".to_string(), vec![nw as u32, nh as u32]);
     let _ = cfg.save();
     std::process::exit(0);
 }
@@ -597,17 +629,29 @@ fn diagnose_engine() {
     println!("service={service}");
     let local = basalt_manager::engine_update::detect_local_engine_version(service, &sudoer);
     println!("local_version={local:?}");
-    let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap();
-    match rt.block_on(basalt_manager::engine_update::fetch_all_engine_releases(paths::ENGINE_REPO_URL)) {
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    match rt.block_on(basalt_manager::engine_update::fetch_all_engine_releases(
+        paths::ENGINE_REPO_URL,
+    )) {
         Ok(rels) => {
             println!("releases={}", rels.len());
             for r in rels.iter().take(5) {
-                println!("  {} {} url={}", r.tag, r.date, if r.url.is_empty() { "<none>" } else { "ok" });
+                println!(
+                    "  {} {} url={}",
+                    r.tag,
+                    r.date,
+                    if r.url.is_empty() { "<none>" } else { "ok" }
+                );
             }
         }
         Err(e) => println!("releases error: {e}"),
     }
-    match rt.block_on(basalt_manager::engine_update::fetch_remote_engine_info(paths::ENGINE_REPO_URL)) {
+    match rt.block_on(basalt_manager::engine_update::fetch_remote_engine_info(
+        paths::ENGINE_REPO_URL,
+    )) {
         Ok((tag, url)) => println!(
             "latest={tag} url={:?}",
             url.map(|u| u.chars().take(70).collect::<String>())
@@ -629,9 +673,7 @@ fn test_window() {
     let _ = eframe::run_native(
         "basalt-manager test window",
         options,
-        Box::new(|_cc| {
-            Ok(Box::new(TestApp))
-        }),
+        Box::new(|_cc| Ok(Box::new(TestApp))),
     );
 }
 
@@ -656,13 +698,19 @@ fn self_test() {
     );
     println!("program={}", lock::own_program_path());
     println!("config={}", paths::config_path().display());
-    println!("partial_registry={}", paths::partial_sources_path().display());
+    println!(
+        "partial_registry={}",
+        paths::partial_sources_path().display()
+    );
     println!("lock={}", paths::app_lock_path().display());
 
     let cfg = config::Config::load();
     i18n::load_languages(Some(&cfg));
     let code = i18n::set_language(&cfg.lang, Some(&cfg));
-    let codes: Vec<String> = i18n::available_languages().into_iter().map(|(c, _)| c).collect();
+    let codes: Vec<String> = i18n::available_languages()
+        .into_iter()
+        .map(|(c, _)| c)
+        .collect();
     println!(
         "locales: langs={} ({}) dir={}",
         codes.len(),

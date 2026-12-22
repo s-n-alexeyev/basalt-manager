@@ -5,7 +5,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use futures::StreamExt;
 use serde::{Deserialize, Serialize};
@@ -40,14 +40,26 @@ pub struct TransferState {
     pub error_detail: String,
     pub dest_path: String,
     pub prev_kept: String,
+    /// Smoothed download speed in bytes per second (0 until measured).
+    pub speed_bps: f64,
+    /// Estimated seconds left at the current speed (`None` when unknown).
+    pub eta_secs: Option<u64>,
+    /// Previous progress sample for the speed delta.
+    last_sample: Option<(Instant, i64)>,
 }
 
 /// What a finished transfer produced.
 #[derive(Debug, Clone)]
 pub enum TransferOutcome {
-    Done { dest: PathBuf, prev_kept: Option<PathBuf> },
+    Done {
+        dest: PathBuf,
+        prev_kept: Option<PathBuf>,
+    },
     Cancelled,
-    Failed { kind: String, detail: String },
+    Failed {
+        kind: String,
+        detail: String,
+    },
 }
 
 /// A classified network error (kind, retryable, human detail).
@@ -102,24 +114,84 @@ fn classify_err(e: &reqwest::Error) -> TransferError {
     let msg = e.to_string();
     let lower = msg.to_lowercase();
     if e.is_timeout() {
-        return TransferError::new("timeout", if msg.is_empty() { "read timeout".into() } else { msg }, true);
+        return TransferError::new(
+            "timeout",
+            if msg.is_empty() {
+                "read timeout".into()
+            } else {
+                msg
+            },
+            true,
+        );
     }
     if e.is_connect() {
-        if lower.contains("dns") || lower.contains("resolve") || lower.contains("name resolution") || lower.contains("nodename") {
-            return TransferError::new("dns", if msg.is_empty() { "name resolution failed".into() } else { msg }, true);
+        if lower.contains("dns")
+            || lower.contains("resolve")
+            || lower.contains("name resolution")
+            || lower.contains("nodename")
+        {
+            return TransferError::new(
+                "dns",
+                if msg.is_empty() {
+                    "name resolution failed".into()
+                } else {
+                    msg
+                },
+                true,
+            );
         }
         if lower.contains("refused") {
-            return TransferError::new("refused", if msg.is_empty() { "connection refused".into() } else { msg }, true);
+            return TransferError::new(
+                "refused",
+                if msg.is_empty() {
+                    "connection refused".into()
+                } else {
+                    msg
+                },
+                true,
+            );
         }
         if lower.contains("reset") || lower.contains("closed") || lower.contains("broken pipe") {
-            return TransferError::new("reset", if msg.is_empty() { "connection reset".into() } else { msg }, true);
+            return TransferError::new(
+                "reset",
+                if msg.is_empty() {
+                    "connection reset".into()
+                } else {
+                    msg
+                },
+                true,
+            );
         }
-        return TransferError::new("network", if msg.is_empty() { "connection failed".into() } else { msg }, true);
+        return TransferError::new(
+            "network",
+            if msg.is_empty() {
+                "connection failed".into()
+            } else {
+                msg
+            },
+            true,
+        );
     }
     if e.is_body() || e.is_decode() {
-        return TransferError::new("stream", if msg.is_empty() { "stream interrupted".into() } else { msg }, true);
+        return TransferError::new(
+            "stream",
+            if msg.is_empty() {
+                "stream interrupted".into()
+            } else {
+                msg
+            },
+            true,
+        );
     }
-    TransferError::new("network", if msg.is_empty() { "network error".into() } else { msg }, true)
+    TransferError::new(
+        "network",
+        if msg.is_empty() {
+            "network error".into()
+        } else {
+            msg
+        },
+        true,
+    )
 }
 
 /// Human-readable text for an error kind (translated).
@@ -211,7 +283,10 @@ pub async fn run_transfer(
                 }
             }
             remove_partial_source(&tmp_path);
-            TransferOutcome::Done { dest, prev_kept: prev }
+            TransferOutcome::Done {
+                dest,
+                prev_kept: prev,
+            }
         }
         Err(err) => {
             set_phase(&state, TransferPhase::Failed, &err.kind, &err.detail);
@@ -294,14 +369,19 @@ pub fn register_partial_source(part_path: &Path, url: &str, oid: &str, size: Opt
     let mut sources = load_partial_sources();
     let mut entry = serde_json::Map::new();
     entry.insert("url".to_string(), serde_json::json!(url));
-    entry.insert("oid".to_string(), serde_json::json!(oid.trim().to_lowercase()));
+    entry.insert(
+        "oid".to_string(),
+        serde_json::json!(oid.trim().to_lowercase()),
+    );
     entry.insert("repo".to_string(), serde_json::json!(repo_from_hf_url(url)));
     entry.insert(
         "ts".to_string(),
-        serde_json::json!(std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_secs())
-            .unwrap_or(0)),
+        serde_json::json!(
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0)
+        ),
     );
     if let Some(s) = size {
         if s > 0 {
@@ -334,16 +414,20 @@ pub fn find_partial_downloads_in(
     sources: &serde_json::Value,
 ) -> Vec<PartialInfo> {
     let mut found: Vec<PartialInfo> = Vec::new();
-    let meta_dir = models_dir.join(".cache").join("huggingface").join("download");
+    let meta_dir = models_dir
+        .join(".cache")
+        .join("huggingface")
+        .join("download");
     let mut parts: Vec<PathBuf> = match std::fs::read_dir(models_dir) {
-        Ok(rd) => rd
-            .filter_map(|e| e.ok().map(|e| e.path()))
-            .collect(),
+        Ok(rd) => rd.filter_map(|e| e.ok().map(|e| e.path())).collect(),
         Err(_) => Vec::new(),
     };
     parts.sort();
     for part_file in parts {
-        let fname = match part_file.file_name().map(|s| s.to_string_lossy().into_owned()) {
+        let fname = match part_file
+            .file_name()
+            .map(|s| s.to_string_lossy().into_owned())
+        {
             Some(n) => n,
             None => continue,
         };
@@ -447,17 +531,51 @@ fn set_phase(state: &Arc<Mutex<TransferState>>, phase: TransferPhase, kind: &str
 
 fn emit_progress(state: &Arc<Mutex<TransferState>>, downloaded: i64, total: i64) {
     if let Ok(mut s) = state.lock() {
+        // Speed / ETA from the previous sample; only update every 0.2 s so a
+        // burst of small chunks does not jitter the display.
+        let now = Instant::now();
+        if let Some((when, prev_bytes)) = s.last_sample {
+            let dt = now.duration_since(when).as_secs_f64();
+            if dt >= 0.2 {
+                let delta = downloaded - prev_bytes;
+                if delta > 0 {
+                    let inst = delta as f64 / dt;
+                    s.speed_bps = if s.speed_bps > 0.0 {
+                        s.speed_bps * 0.7 + inst * 0.3
+                    } else {
+                        inst
+                    };
+                }
+                s.last_sample = Some((now, downloaded));
+            }
+        } else {
+            s.last_sample = Some((now, downloaded));
+        }
         s.downloaded = downloaded;
         s.total = total;
+        if total > 0 && downloaded < total && s.speed_bps > 1.0 {
+            let rem = (total - downloaded).max(0) as f64;
+            s.eta_secs = Some((rem / s.speed_bps).ceil() as u64);
+        } else if total > 0 && downloaded >= total {
+            s.eta_secs = Some(0);
+        }
         if total > 0 {
             let exact = (downloaded as f64 * 100.0) / total as f64;
             s.pct = exact;
-            s.status = format!(
+            let mut status = format!(
                 "{} / {} ({:.2}%)",
                 i18n::format_bytes(Some(downloaded)),
                 i18n::format_bytes(Some(total)),
                 exact
             );
+            if s.speed_bps >= 1024.0 && downloaded < total {
+                status.push_str(&format!(" · {:.1} MB/s", s.speed_bps / 1_048_576.0));
+                if let Some(eta) = s.eta_secs.filter(|e| *e > 0) {
+                    let mins = ((eta + 59) / 60).max(1);
+                    status.push_str(&format!(" · ~{mins} min"));
+                }
+            }
+            s.status = status;
         } else if downloaded > 0 {
             s.pct = 0.0;
             s.status = i18n::format_bytes(Some(downloaded));
@@ -479,6 +597,9 @@ fn emit_reconnecting(state: &Arc<Mutex<TransferState>>) {
         }
         s.pct = pct;
         s.status = i18n::tr("reconnecting after a drop…");
+        s.speed_bps = 0.0;
+        s.eta_secs = None;
+        s.last_sample = None;
     }
 }
 
@@ -550,7 +671,11 @@ async fn stream_to(
         }
         (true, existing_size, total)
     } else {
-        let existing = if existing_size > 0 && status == 200 { 0 } else { existing_size };
+        let existing = if existing_size > 0 && status == 200 {
+            0
+        } else {
+            existing_size
+        };
         let total: i64 = resp
             .headers()
             .get("content-length")
@@ -603,7 +728,11 @@ async fn stream_to(
             true,
         ));
     }
-    if total <= 0 && spec.expected_oid.is_empty() && spec.expected_size > 0 && written < spec.expected_size {
+    if total <= 0
+        && spec.expected_oid.is_empty()
+        && spec.expected_size > 0
+        && written < spec.expected_size
+    {
         return Err(TransferError::new(
             "stream",
             format!("short read: got {written} of {}", spec.expected_size),
@@ -629,7 +758,10 @@ fn parse_total_from_content_range(crange: &str) -> i64 {
 }
 
 /// Integrity check + atomic replace + metadata write.
-fn finalize(spec: &TransferSpec, tmp_path: &Path) -> Result<(Option<PathBuf>, PathBuf), TransferError> {
+fn finalize(
+    spec: &TransferSpec,
+    tmp_path: &Path,
+) -> Result<(Option<PathBuf>, PathBuf), TransferError> {
     let written = tmp_path.metadata().map(|m| m.len()).unwrap_or(0) as i64;
     let expected_oid = spec.expected_oid.trim().to_lowercase();
     let sha_known = expected_oid.len() == 64;
@@ -637,7 +769,10 @@ fn finalize(spec: &TransferSpec, tmp_path: &Path) -> Result<(Option<PathBuf>, Pa
     if !sha_known && spec.expected_size > 0 && written != spec.expected_size {
         return Err(TransferError::new(
             "verify",
-            format!("size mismatch: got {written}, expected {}; part kept", spec.expected_size),
+            format!(
+                "size mismatch: got {written}, expected {}; part kept",
+                spec.expected_size
+            ),
             false,
         ));
     }
@@ -676,7 +811,9 @@ fn finalize(spec: &TransferSpec, tmp_path: &Path) -> Result<(Option<PathBuf>, Pa
     prune_prev_backups(
         spec.dest.parent().unwrap_or(Path::new(".")),
         spec.keep_prev,
-        spec.dest.file_name().map(|s| s.to_string_lossy().into_owned()),
+        spec.dest
+            .file_name()
+            .map(|s| s.to_string_lossy().into_owned()),
     );
 
     // HF metadata sidecar.
@@ -723,8 +860,17 @@ fn prune_prev_backups(dir: &Path, keep: i64, name: Option<String>) {
         .flatten()
         .filter_map(|e| {
             let p = e.path();
-            let fname = p.file_name().unwrap_or_default().to_string_lossy().to_string();
-            if fname.contains(".prev-") && name.as_ref().map(|n| fname.starts_with(n.as_str())).unwrap_or(true) {
+            let fname = p
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .to_string();
+            if fname.contains(".prev-")
+                && name
+                    .as_ref()
+                    .map(|n| fname.starts_with(n.as_str()))
+                    .unwrap_or(true)
+            {
                 Some(p)
             } else {
                 None
@@ -747,13 +893,30 @@ mod tests {
     use super::*;
 
     #[test]
+    fn progress_adds_speed_and_eta_to_status() {
+        let state = Arc::new(Mutex::new(TransferState::default()));
+        let total = 4 * 1024 * 1024;
+        emit_progress(&state, 0, total);
+        std::thread::sleep(Duration::from_millis(220));
+        emit_progress(&state, 1024 * 1024, total);
+        let s = state.lock().unwrap();
+        assert!(s.speed_bps > 0.0, "speed not measured: {}", s.speed_bps);
+        assert!(s.eta_secs.is_some());
+        assert!(s.status.contains("MB/s"), "{}", s.status);
+        assert!(s.status.contains("min"), "{}", s.status);
+    }
+
+    #[test]
     fn find_partial_downloads_lists_parts_and_corrupt_markers() {
         let dir = std::env::temp_dir().join("basalt_partial_scan_test");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join(".cache").join("huggingface").join("download")).unwrap();
         std::fs::write(dir.join(".Model-A.basalt.part"), vec![0u8; 100]).unwrap();
         std::fs::write(
-            dir.join(".cache").join("huggingface").join("download").join("Model-A.basalt.metadata"),
+            dir.join(".cache")
+                .join("huggingface")
+                .join("download")
+                .join("Model-A.basalt.metadata"),
             "https://huggingface.co/jesdga/Model-A/resolve/main/Model-A.basalt\n\"abc\"\n",
         )
         .unwrap();
