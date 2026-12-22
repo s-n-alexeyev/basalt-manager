@@ -813,6 +813,7 @@ impl SettingsApp {
                 let mut cfg = self.shared.cfg.lock().unwrap();
                 cfg.sudo_pass_hash = String::new();
                 cfg.sudo_pass_salt = String::new();
+                cfg.sudo_pass_enc = String::new();
             }
             self.shared.sudo.set_password("");
             self.shared.save_config();

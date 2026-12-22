@@ -71,6 +71,11 @@ pub struct Config {
     // --- sudo password cache ---
     pub sudo_pass_salt: String,
     pub sudo_pass_hash: String,
+    /// Encrypted sudo password (AES-GCM under a machine-local key, hex
+    /// blob): lets a restart reuse the password without a prompt. Written
+    /// together with the legacy salt+hash pair (the PyQt copy sharing the
+    /// config verifies re-entered passwords with its hash).
+    pub sudo_pass_enc: String,
 
     /// Any keys not covered by the typed fields above. Preserved verbatim so a
     /// Python copy's settings survive a round-trip through the Rust binary.
@@ -115,6 +120,7 @@ impl Default for Config {
             engine_tuning: Map::new(),
             sudo_pass_salt: String::new(),
             sudo_pass_hash: String::new(),
+            sudo_pass_enc: String::new(),
             extra: Map::new(),
         }
     }
@@ -171,9 +177,11 @@ impl Config {
 
 
 
-    /// True when a sudo password hash is stored.
+    /// True when a sudo password is stored (legacy hash pair or the
+    /// encrypted entry).
     pub fn sudo_password_stored(&self) -> bool {
-        !self.sudo_pass_hash.is_empty() && !self.sudo_pass_salt.is_empty()
+        (!self.sudo_pass_hash.is_empty() && !self.sudo_pass_salt.is_empty())
+            || !self.sudo_pass_enc.is_empty()
     }
 
     pub fn launch_mode_is_daemon(&self) -> bool {

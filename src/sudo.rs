@@ -58,6 +58,126 @@ pub fn make_sudo_password_salt() -> String {
     hex::encode(bytes)
 }
 
+// ---------------------------------------------------------------------------
+// Encrypted sudo password store (user request 22.12.2026): the password is
+// restored from the config on start so privileged operations reuse it without
+// a prompt. Format: `sudo_pass_enc` = hex(nonce ‖ AES-GCM ciphertext+tag)
+// under a machine-local key (sha256(machine id ‖ uid ‖ fixed salt)). The
+// machine-derived key protects the config FILE (backups, sync, other
+// accounts) but NOT code running as this user — the accepted trade of
+// "encrypted in the config". The legacy one-way salt+hash pair is still
+// written in parallel so the PyQt copy sharing the config keeps verifying
+// re-entered passwords with its own hash.
+// ---------------------------------------------------------------------------
+
+const SUDO_ENC_SALT: &[u8] = b"basalt-manager sudo password v1";
+const SUDO_ENC_AAD: &[u8] = b"sudo_pass_enc";
+
+/// Machine identity part of the encryption key (`/etc/machine-id` on Unix,
+/// the `MachineGuid` registry value on Windows — same `reg query` pattern as
+/// the accent detection; empty on other platforms).
+fn machine_id_string() -> String {
+    #[cfg(unix)]
+    {
+        std::fs::read_to_string("/etc/machine-id")
+            .map(|s| s.trim().to_string())
+            .unwrap_or_default()
+    }
+    #[cfg(windows)]
+    {
+        let Ok(out) = std::process::Command::new("reg")
+            .args([
+                "query",
+                r"HKLM\SOFTWARE\Microsoft\Cryptography",
+                "/v",
+                "MachineGuid",
+            ])
+            .output()
+        else {
+            return String::new();
+        };
+        let text = String::from_utf8_lossy(&out.stdout);
+        text.split_whitespace()
+            .find(|tok| tok.len() >= 32 && tok.chars().all(|c| c.is_ascii_hexdigit()))
+            .unwrap_or("")
+            .to_string()
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        String::new()
+    }
+}
+
+/// Machine-local AES-GCM key: sha256(machine id ‖ uid ‖ fixed salt).
+fn sudo_pass_key() -> [u8; 32] {
+    let mut hasher = Sha256::new();
+    hasher.update(machine_id_string().as_bytes());
+    hasher.update(b"|");
+    hasher.update(crate::platform::user_token().to_string().as_bytes());
+    hasher.update(SUDO_ENC_SALT);
+    hasher.finalize().into()
+}
+
+/// Encrypt a sudo password for [`crate::config::Config::sudo_pass_enc`]:
+/// hex(nonce ‖ ciphertext ‖ tag). Fails only on a random-source error.
+pub fn encrypt_sudo_password(password: &str) -> Result<String, String> {
+    use ring::rand::{SecureRandom, SystemRandom};
+    let key = ring::aead::LessSafeKey::new(
+        ring::aead::UnboundKey::new(&ring::aead::AES_256_GCM, &sudo_pass_key())
+            .map_err(|e| e.to_string())?,
+    );
+    let mut nonce_bytes = [0u8; 12];
+    SystemRandom::new()
+        .fill(&mut nonce_bytes)
+        .map_err(|e| e.to_string())?;
+    let nonce =
+        ring::aead::Nonce::try_assume_unique_for_key(&nonce_bytes).map_err(|e| e.to_string())?;
+    let mut buf = password.as_bytes().to_vec();
+    let tag = key
+        .seal_in_place_separate_tag(
+            nonce,
+            ring::aead::Aad::from(SUDO_ENC_AAD),
+            &mut buf,
+        )
+        .map_err(|e| e.to_string())?;
+    let mut blob = nonce_bytes.to_vec();
+    blob.extend_from_slice(&buf);
+    blob.extend_from_slice(tag.as_ref());
+    Ok(hex::encode(blob))
+}
+
+/// Decrypt [`encrypt_sudo_password`] output; `None` when the field is empty,
+/// malformed, or the key/data do not match (tampered or foreign config).
+pub fn decrypt_sudo_password(enc: &str) -> Option<String> {
+    let enc = enc.trim();
+    if enc.is_empty() {
+        return None;
+    }
+    let blob = hex::decode(enc).ok()?;
+    if blob.len() < 12 + 16 {
+        return None;
+    }
+    let (nonce, ct_tag) = blob.split_at(12);
+    let key = ring::aead::LessSafeKey::new(
+        ring::aead::UnboundKey::new(&ring::aead::AES_256_GCM, &sudo_pass_key()).ok()?,
+    );
+    let nonce = ring::aead::Nonce::try_assume_unique_for_key(nonce).ok()?;
+    let mut buf = ct_tag.to_vec();
+    let pt = key
+        .open_in_place(nonce, ring::aead::Aad::from(SUDO_ENC_AAD), &mut buf)
+        .ok()?;
+    String::from_utf8(pt.to_vec()).ok()
+}
+
+/// Password the process starts with: the argv password wins (original
+/// convention), then the encrypted config entry, then empty (prompt later).
+pub fn initial_sudo_password(cfg: &crate::config::Config, argv_password: &str) -> String {
+    if !argv_password.is_empty() {
+        return argv_password.to_string();
+    }
+    decrypt_sudo_password(&cfg.sudo_pass_enc).unwrap_or_default()
+}
+
 /// Verify a password by running `sudo -S true` (exit 0 == correct). On Windows
 /// there is no sudo and the password is unused, so it is accepted.
 pub fn verify_password(password: &str) -> bool {
@@ -456,5 +576,36 @@ mod tests {
         let pos_alias = out.find("\"alias\"").unwrap();
         let pos_kv = out.find("\"kv\"").unwrap();
         assert!(pos_alias < pos_kv, "key order was alphabetized: {out}");
+    }
+
+    #[test]
+    fn sudo_password_encryption_roundtrip_and_tamper() {
+        let enc = encrypt_sudo_password("secret pw").unwrap();
+        assert_eq!(decrypt_sudo_password(&enc).as_deref(), Some("secret pw"));
+        // Empty field: nothing to decrypt.
+        assert_eq!(decrypt_sudo_password(""), None);
+        // Garbage / truncated hex: rejected.
+        assert_eq!(decrypt_sudo_password("zz"), None);
+        assert_eq!(decrypt_sudo_password(&hex::encode([0u8; 20])), None);
+        // Tampered ciphertext (one nibble flipped): the tag check fails.
+        let mut bytes = hex::decode(&enc).unwrap();
+        bytes[14] ^= 0x01;
+        assert_eq!(decrypt_sudo_password(&hex::encode(bytes)), None);
+        // A second encryption of the same password differs (random nonce)
+        // but decrypts to the same value.
+        let enc2 = encrypt_sudo_password("secret pw").unwrap();
+        assert_ne!(enc, enc2);
+        assert_eq!(decrypt_sudo_password(&enc2).as_deref(), Some("secret pw"));
+    }
+
+    #[test]
+    fn initial_sudo_password_prefers_argv_then_encrypted_store() {
+        let mut cfg = crate::config::Config::default();
+        assert_eq!(initial_sudo_password(&cfg, ""), "");
+        cfg.sudo_pass_enc = encrypt_sudo_password("stored").unwrap();
+        assert_eq!(initial_sudo_password(&cfg, ""), "stored");
+        assert_eq!(initial_sudo_password(&cfg, "argv"), "argv");
+        cfg.sudo_pass_enc = "broken".to_string();
+        assert_eq!(initial_sudo_password(&cfg, ""), "");
     }
 }

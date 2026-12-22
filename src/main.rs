@@ -143,7 +143,10 @@ fn main() {
         .build()
         .expect("tokio runtime");
     let handle = rt.handle().clone();
-    let sudoer = sudo::Sudo::new(&argv_password);
+    // Start with the argv password, else the encrypted config entry, else
+    // empty (the password prompt then asks once and stores it encrypted).
+    let initial_password = sudo::initial_sudo_password(&cfg, &argv_password);
+    let sudoer = sudo::Sudo::new(&initial_password);
     let shared = ui::new_context(cfg, sudoer, handle);
 
     // Autostart: if configured and the engine is not already active, start it.
@@ -648,5 +651,7 @@ fn self_test() {
     assert_eq!(salt.len(), 32);
     let h = sudo::sudo_password_hash("pw", &salt);
     assert_eq!(h.len(), 64);
+    let enc = sudo::encrypt_sudo_password("pw").unwrap();
+    assert_eq!(sudo::decrypt_sudo_password(&enc).as_deref(), Some("pw"));
     println!("self-test OK");
 }

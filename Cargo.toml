@@ -60,6 +60,9 @@ futures = "0.3"
 sha1 = "0.10"
 sha2 = "0.10"
 hex = "0.4"
+# AES-GCM for the encrypted sudo password store (already in the tree via
+# rustls/reqwest — no extra compile weight).
+ring = "0.17"
 
 # errors / misc
 dirs = "6"

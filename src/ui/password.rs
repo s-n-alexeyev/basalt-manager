@@ -92,10 +92,12 @@ impl PasswordApp {
         if !sudo::verify_password(&password) {
             self.error = i18n::tr("Incorrect password! Exiting.");
             if !stored_hash.is_empty() {
-                // Stored hash is stale: clear it.
+                // Stored password is stale: clear it (hash pair + encrypted
+                // entry) so the next prompt starts from scratch.
                 let mut cfg = self.shared.cfg.lock().unwrap();
                 cfg.sudo_pass_hash = String::new();
                 cfg.sudo_pass_salt = String::new();
+                cfg.sudo_pass_enc = String::new();
                 drop(cfg);
                 self.shared.save_config();
             }
@@ -106,18 +108,20 @@ impl PasswordApp {
             return;
         }
 
-        // Success: cache the password, store a hash if none.
+        // Success: cache the password and store it encrypted (the next
+        // start reuses it without a prompt) plus the legacy one-way hash
+        // pair for the PyQt copy sharing the config.
         self.shared.sudo.set_password(&password);
-        let need_store = self.shared.with_config(|c| c.sudo_pass_hash.is_empty());
-        if need_store {
-            let salt = sudo::make_sudo_password_salt();
-            let hash = sudo::sudo_password_hash(&password, &salt);
+        let salt = sudo::make_sudo_password_salt();
+        let hash = sudo::sudo_password_hash(&password, &salt);
+        let enc = sudo::encrypt_sudo_password(&password).unwrap_or_default();
+        {
             let mut cfg = self.shared.cfg.lock().unwrap();
             cfg.sudo_pass_salt = salt;
             cfg.sudo_pass_hash = hash;
-            drop(cfg);
-            self.shared.save_config();
+            cfg.sudo_pass_enc = enc;
         }
+        self.shared.save_config();
         // Dialog child (no in-process channel): hand the password to the
         // parent daemon so it can retry its pending engine action. The hash
         // is one-way, so the password itself travels (socket is 0600).
@@ -149,7 +153,7 @@ impl PasswordApp {
             return;
         }
 
-        let stored = self.shared.with_config(|c| !c.sudo_pass_hash.is_empty());
+        let stored = self.shared.with_config(|c| c.sudo_password_stored());
         let prompt = if stored {
             i18n::tr("Enter the sudo password (the saved one):")
         } else {
