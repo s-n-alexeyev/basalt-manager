@@ -144,17 +144,35 @@ pub fn send(msg: &Msg) {
 /// children forwarding activity messages.
 #[cfg(unix)]
 pub fn emit(msg: &Msg) {
+    let _ = emit_checked(msg);
+}
+
+/// [`emit`] with delivery feedback: `false` when the daemon socket could not
+/// be reached or the message could not be written (a daemon-less/stale child
+/// would otherwise drop torrent commands silently).
+#[cfg(unix)]
+pub fn emit_checked(msg: &Msg) -> bool {
     let Ok(mut stream) = std::os::unix::net::UnixStream::connect(socket_path()) else {
-        return;
+        crate::util::warn("ipc send: daemon socket unreachable");
+        return false;
     };
     use std::io::Write;
-    let _ = serde_json::to_string(msg)
-        .map(|mut s| {
+    match serde_json::to_string(msg) {
+        Ok(mut s) => {
             s.push('\n');
-            stream.write_all(s.as_bytes())
-        })
-        .map(|_| ())
-        .map_err(|e| crate::util::warn(&format!("ipc send: {e}")));
+            match stream.write_all(s.as_bytes()) {
+                Ok(()) => true,
+                Err(e) => {
+                    crate::util::warn(&format!("ipc send: {e}"));
+                    false
+                }
+            }
+        }
+        Err(e) => {
+            crate::util::warn(&format!("ipc send: {e}"));
+            false
+        }
+    }
 }
 
 /// No-op on non-Unix platforms (the single-process host never sends).
@@ -162,6 +180,10 @@ pub fn emit(msg: &Msg) {
 pub fn send(_msg: &Msg) {}
 #[cfg(not(unix))]
 pub fn emit(_msg: &Msg) {}
+#[cfg(not(unix))]
+pub fn emit_checked(_msg: &Msg) -> bool {
+    true
+}
 
 /// Pending prompt waiters (prompt id → channel). The listener thread routes
 /// `Msg::PromptAnswer` directly to the matching waiting controller thread.

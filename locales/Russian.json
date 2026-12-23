@@ -668,6 +668,7 @@
     "Working": "Работает",
     "Client": "Клиент",
     "Direction": "Направление",
-    "Flags": "Флаги"
+    "Flags": "Флаги",
+    "Could not reach the tray daemon; the command was not executed.": "Не удалось связаться с трей-демоном; команда не выполнена."
   }
 }

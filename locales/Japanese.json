@@ -629,6 +629,7 @@
     "Working": "動作中",
     "Client": "クライアント",
     "Direction": "方向",
-    "Flags": "フラグ"
+    "Flags": "フラグ",
+    "Could not reach the tray daemon; the command was not executed.": "トレイデーモンに接続できませんでした。コマンドは実行されませんでした。"
   }
 }

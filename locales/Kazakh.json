@@ -629,6 +629,7 @@
     "Working": "Жұмыс істеп тұр",
     "Client": "Клиент",
     "Direction": "Бағыт",
-    "Flags": "Жалаушалар"
+    "Flags": "Жалаушалар",
+    "Could not reach the tray daemon; the command was not executed.": "Трей-демонмен байланысу мүмкін болмады; команда орындалмады."
   }
 }

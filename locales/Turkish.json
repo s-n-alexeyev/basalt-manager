@@ -629,6 +629,7 @@
     "Working": "Çalışıyor",
     "Client": "İstemci",
     "Direction": "Yön",
-    "Flags": "Bayraklar"
+    "Flags": "Bayraklar",
+    "Could not reach the tray daemon; the command was not executed.": "Sistem tepsisi servisine ulaşılamadı; komut yürütülmedi."
   }
 }

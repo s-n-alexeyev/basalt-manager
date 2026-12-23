@@ -650,6 +650,7 @@
     "Working": "Funktioniert",
     "Client": "Client",
     "Direction": "Richtung",
-    "Flags": "Flags"
+    "Flags": "Flags",
+    "Could not reach the tray daemon; the command was not executed.": "Der Tray-Daemon ist nicht erreichbar; der Befehl wurde nicht ausgeführt."
   }
 }

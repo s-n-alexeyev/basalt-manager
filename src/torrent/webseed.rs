@@ -40,9 +40,16 @@ pub async fn spawn_webseed(
     entries: Vec<WebSeedEntry>,
     port: u16,
 ) -> Result<WebSeed, String> {
-    let listener = TcpListener::bind(SocketAddr::from(([0, 0, 0, 0], port)))
-        .await
-        .map_err(|e| format!("webseed bind failed: {e}"))?;
+    // The configured port is a suggestion: a second concurrent seeder cannot
+    // reuse it (EADDRINUSE). Fall back to an OS-assigned free port; the actual
+    // port is recorded in the registry and used for the magnet `ws` hints.
+    let listener = match TcpListener::bind(SocketAddr::from(([0, 0, 0, 0], port))).await {
+        Ok(l) => l,
+        Err(e) if port != 0 => TcpListener::bind(SocketAddr::from(([0, 0, 0, 0], 0)))
+            .await
+            .map_err(|e2| format!("webseed bind failed: {e} (fallback: {e2})"))?,
+        Err(e) => return Err(format!("webseed bind failed: {e}")),
+    };
     let actual_port = listener
         .local_addr()
         .map(|a| a.port())

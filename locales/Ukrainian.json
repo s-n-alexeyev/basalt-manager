@@ -657,6 +657,7 @@
     "Working": "Працює",
     "Client": "Клієнт",
     "Direction": "Напрямок",
-    "Flags": "Прапорці"
+    "Flags": "Прапорці",
+    "Could not reach the tray daemon; the command was not executed.": "Не вдалося зв'язатися з трей-демоном; команда не виконана."
   }
 }

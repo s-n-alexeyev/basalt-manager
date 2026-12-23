@@ -657,6 +657,7 @@
     "Working": "Działa",
     "Client": "Klient",
     "Direction": "Kierunek",
-    "Flags": "Flagi"
+    "Flags": "Flagi",
+    "Could not reach the tray daemon; the command was not executed.": "Nie udało się połączyć z daemonem tacy; polecenie nie zostało wykonane."
   }
 }

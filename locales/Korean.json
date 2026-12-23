@@ -629,6 +629,7 @@
     "Working": "작동 중",
     "Client": "클라이언트",
     "Direction": "방향",
-    "Flags": "플래그"
+    "Flags": "플래그",
+    "Could not reach the tray daemon; the command was not executed.": "트레이 데몬에 연결할 수 없습니다. 명령이 실행되지 않았습니다."
   }
 }

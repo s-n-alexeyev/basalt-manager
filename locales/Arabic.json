@@ -671,6 +671,7 @@
     "Working": "يعمل",
     "Client": "العميل",
     "Direction": "الاتجاه",
-    "Flags": "العلامات"
+    "Flags": "العلامات",
+    "Could not reach the tray daemon; the command was not executed.": "تعذّر الاتصال بخدمة القاطرة؛ لم يُنفَّذ الأمر."
   }
 }

@@ -629,6 +629,7 @@
     "Working": "工作正常",
     "Client": "客户端",
     "Direction": "方向",
-    "Flags": "标志"
+    "Flags": "标志",
+    "Could not reach the tray daemon; the command was not executed.": "无法连接托盘守护进程；命令未执行。"
   }
 }

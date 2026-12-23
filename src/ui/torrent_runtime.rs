@@ -152,7 +152,7 @@ fn hash_present(shared: &Shared, hash: &str) -> bool {
 /// In tray-daemon dialog children the work is delegated to the daemon via IPC.
 pub fn start_download(shared: Shared, source: TorrentSource) {
     if crate::ipc::is_child() {
-        crate::ipc::emit(&crate::ipc::Msg::TorrentStart(source));
+        ipc_lost_notice(&crate::ipc::Msg::TorrentStart(source));
         return;
     }
     let cfg = shared.config();
@@ -324,6 +324,24 @@ pub fn start_download(shared: Shared, source: TorrentSource) {
 
 fn models_dir_of_shared(shared: &Shared) -> PathBuf {
     models_dir_from_cfg(&shared.config())
+}
+
+/// Child→daemon torrent command with delivery feedback: a stale/dead daemon
+/// used to swallow start/stop/resume/remove silently (the row simply never
+/// changed). Warn loudly instead.
+fn ipc_lost_notice(msg: &crate::ipc::Msg) {
+    if !crate::ipc::emit_checked(msg) {
+        let cfg = crate::config::Config::load();
+        let service = if cfg.service.trim().is_empty() {
+            crate::paths::DEFAULT_SERVICE.to_string()
+        } else {
+            cfg.service.clone()
+        };
+        crate::notify::notify(
+            &service,
+            &crate::i18n::tr("Could not reach the tray daemon; the command was not executed."),
+        );
+    }
 }
 
 /// Upsert a registry entry for an active download keyed by info hash, storing
@@ -546,7 +564,7 @@ fn cleanup_installed_files_for_hash(shared: &Shared, hash: &str) {
 /// a model name for seeders) or an info hash.
 pub fn stop_torrent(shared: &Shared, selector: &str) {
     if crate::ipc::is_child() {
-        crate::ipc::emit(&crate::ipc::Msg::TorrentStop(selector.to_string()));
+        ipc_lost_notice(&crate::ipc::Msg::TorrentStop(selector.to_string()));
         return;
     }
     // `dl:<job>` selectors map directly to a live download job key.
@@ -619,7 +637,7 @@ pub fn stop_download_job_key(shared: &Shared, job_key: &str) -> bool {
 /// or re-seed installed files).
 pub fn resume_torrent(shared: Shared, selector: &str) {
     if crate::ipc::is_child() {
-        crate::ipc::emit(&crate::ipc::Msg::TorrentResume(selector.to_string()));
+        ipc_lost_notice(&crate::ipc::Msg::TorrentResume(selector.to_string()));
         return;
     }
     let reg = load_torrent_registry();
@@ -716,7 +734,7 @@ pub fn resume_torrent(shared: Shared, selector: &str) {
 /// `delete_files` is set.
 pub fn remove_torrent(shared: Shared, selector: &str, info_hash: &str, delete_files: bool) {
     if crate::ipc::is_child() {
-        crate::ipc::emit(&crate::ipc::Msg::TorrentRemove {
+        ipc_lost_notice(&crate::ipc::Msg::TorrentRemove {
             selector: selector.to_string(),
             info_hash: info_hash.to_string(),
             delete_files,

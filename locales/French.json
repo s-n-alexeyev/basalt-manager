@@ -650,6 +650,7 @@
     "Working": "Fonctionne",
     "Client": "Client",
     "Direction": "Direction",
-    "Flags": "Drapeaux"
+    "Flags": "Drapeaux",
+    "Could not reach the tray daemon; the command was not executed.": "Impossible de joindre le démon de la barre des tâches ; la commande n'a pas été exécutée."
   }
 }

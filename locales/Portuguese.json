@@ -650,6 +650,7 @@
     "Working": "Funcionando",
     "Client": "Cliente",
     "Direction": "Direção",
-    "Flags": "Sinalizações"
+    "Flags": "Sinalizações",
+    "Could not reach the tray daemon; the command was not executed.": "Não foi possível contactar o daemon da bandeja; o comando não foi executado."
   }
 }
