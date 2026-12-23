@@ -172,14 +172,69 @@ pub fn quote_path(s: &str) -> String {
     quote(s, "/")
 }
 
+/// LAN/local `host:port` peer hints for a running seeder. Uses `primary_lan_ip`
+/// (192.168.* preferred, then 10.*, then the first non-link-local address) and
+/// falls back to loopback when no LAN address is available. Local clients and
+/// qBittorrent on the same machine/LAN can connect directly without router
+/// port-forwarding or hairpin NAT through the external address.
+pub fn peer_hints_for_port(port: u16) -> Vec<String> {
+    let lan = crate::platform::primary_lan_ip();
+    if lan != "127.0.0.1" {
+        vec![format!("{lan}:{port}")]
+    } else {
+        vec![format!("127.0.0.1:{port}")]
+    }
+}
+
+/// LAN/local web-seed URLs for `ws=` magnet hints: a file URL for a single
+/// file, a root URL for multi-file packs (BEP 12). The file name is
+/// percent-encoded like `_save_webseed_torrent` does.
+pub fn web_seed_hints_for_port(files: &[String], port: u16) -> Vec<String> {
+    let lan = crate::platform::primary_lan_ip();
+    let host = if lan != "127.0.0.1" {
+        lan
+    } else {
+        "127.0.0.1".to_string()
+    };
+    if files.len() == 1 {
+        vec![format!("http://{host}:{port}/{}", quote_path(&files[0]))]
+    } else {
+        vec![format!("http://{host}:{port}/")]
+    }
+}
+
 /// Build a magnet link. `dn` uses quote with safe='/', `tr` with safe=''.
 pub fn magnet_link(info_hash: &str, title: &str, trackers: &[String]) -> String {
+    magnet_link_with_hints(info_hash, title, trackers, &[], &[])
+}
+
+/// Build a magnet link with libtorrent/qBittorrent-compatible hints:
+/// `x.pe=<ip:port>` direct peer addresses (BEP 9 magnet extension) and
+/// `ws=<web-seed-url>` web seeds. Both make local/LAN transfers work without
+/// relying on tracker-returned external NAT addresses (hairpin NAT often fails
+/// on the same machine).
+pub fn magnet_link_with_hints(
+    info_hash: &str,
+    title: &str,
+    trackers: &[String],
+    peer_hints: &[String],
+    web_seeds: &[String],
+) -> String {
     let mut parts = vec![
         format!("xt=urn:btih:{}", info_hash.trim().to_lowercase()),
         format!("dn={}", quote(title, "/")),
     ];
     for t in trackers {
         parts.push(format!("tr={}", quote(t, "")));
+    }
+    for p in peer_hints {
+        // libtorrent/qBittorrent do NOT percent-decode `x.pe` values (empirically
+        // verified against libtorrent-rasterbar 2.1.3: `x.pe=host%3Aport` parses
+        // to zero peers, raw `x.pe=host:port` works). Keep the colon literal.
+        parts.push(format!("x.pe={}", quote(p, ":")));
+    }
+    for w in web_seeds {
+        parts.push(format!("ws={}", quote(w, "")));
     }
     format!("magnet:?{}", parts.join("&"))
 }
@@ -263,6 +318,20 @@ mod tests {
         );
         assert!(m.starts_with("magnet:?xt=urn:btih:abc123&dn="));
         assert!(m.contains("&tr=udp%3A%2F%2Ftracker.example%3A1337%2Fannounce"));
+    }
+
+    #[test]
+    fn magnet_peer_hint_keeps_literal_colon_for_libtorrent() {
+        let m = magnet_link_with_hints(
+            "abc123",
+            "x",
+            &[],
+            &["192.168.1.5:6881".to_string()],
+            &["http://192.168.1.5:8081/model.basalt".to_string()],
+        );
+        // libtorrent parses x.pe literally: percent-encoded colon yields 0 peers.
+        assert!(m.contains("&x.pe=192.168.1.5:6881"), "got {m}");
+        assert!(m.contains("&ws=http%3A%2F%2F192.168.1.5%3A8081%2Fmodel.basalt"));
     }
 
     #[test]

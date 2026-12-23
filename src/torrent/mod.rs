@@ -9,13 +9,17 @@ pub mod dht;
 pub mod fetch;
 pub mod ldp;
 pub mod peer;
+pub mod client;
+pub mod meta;
 pub mod search;
 pub mod seeder;
+pub mod telemetry;
 pub mod tracker;
 pub mod webseed;
 
 pub use create::{
-    build_torrent, magnet_link, repair_torrent_file, torrent_piece_length, torrent_with_url_list,
+    build_torrent, magnet_link, magnet_link_with_hints, peer_hints_for_port,
+    repair_torrent_file, torrent_piece_length, torrent_with_url_list, web_seed_hints_for_port,
 };
 
 use serde_json::{Map, Value};
@@ -25,14 +29,15 @@ use crate::paths;
 
 /// Built-in tracker list used when `cfg["torrent_trackers"]` is empty.
 pub const DEFAULT_TORRENT_TRACKERS: &[&str] = &[
-    "http://bt1.archive.org:6969/announce",
-    "http://bt2.archive.org:6969/announce",
+    // Live-probed UDP trackers (BEP 15) first; the old archive.org HTTP pair
+    // was dead in probes and only delayed announces.
     "udp://tracker.opentrackr.org:1337/announce",
     "udp://open.stealth.si:80/announce",
-    "udp://tracker.dler.com:6969/announce",
     "udp://tracker.torrent.eu.org:451/announce",
+    "udp://tracker.dler.com:6969/announce",
     "udp://tracker.qu.ax:6969/announce",
     "udp://evan.im:6969/announce",
+    "udp://tracker.opentrackr.com:1337/announce",
 ];
 
 /// Tracker list for created torrents: a non-empty `torrent_trackers` config

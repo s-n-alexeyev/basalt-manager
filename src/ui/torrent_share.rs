@@ -1,35 +1,27 @@
-//! Torrent distribution dialog — parity with `TorrentShareDialog` plus the
-//! user-requested seeding UX rework: a table (Model / Size / Status) with a
-//! per-row seeding toggle button (optimistic pending states), row selection,
-//! a row context menu, and the bottom action row (Save .torrent with web
-//! seed / Copy magnet link / Close).
+//! Torrents window in qBittorrent layout: toolbar (open/start/stop/delete/
+//! copy/save), search + state filter, left status/tracker sidebar, 8-column
+//! transfer table (sortable headers, autosize on header-boundary double click),
+//! bottom detail tabs (General/Trackers/Peers/Web seeds/Files) and a status
+//! bar (DHT nodes + total speeds/volumes). All data comes from live runtime
+//! snapshots ([`crate::ui::torrent_runtime::torrent_snapshots`]) — no fake rows.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 
 use egui::{Rect, Ui};
 
 use crate::i18n;
-use crate::torrent::create::{magnet_link, quote_path, torrent_with_url_list};
-use crate::torrent::{load_torrent_registry, DEFAULT_TORRENT_TRACKERS};
-use crate::ui::Shared;
+use crate::torrent::create::{quote_path, torrent_with_url_list};
+use crate::torrent::telemetry::{
+    FileDetail, PeerDetail, TorrentPhase, TorrentSnapshot, TrackerDetail, WebSeedDetail,
+};
+use crate::torrent::load_torrent_registry;
+use crate::ui::{Shared, widgets};
 
-/// A registry entry for the dialog.
-#[derive(Clone)]
-struct Entry {
-    name: String,
-    size: i64,
-    seeding: bool,
-    info_hash: String,
-    trackers: Vec<String>,
-    files: Vec<String>,
-    torrent_path: PathBuf,
-    webseed_port: u16,
-}
-
-/// Seeder spec for a registry entry (used by the share dialog and by the
-/// models-table context-menu seeding toggle).
+/// Seeder spec for a registry entry (used by the models-table context-menu
+/// seeding toggle and the share window actions).
 pub(crate) fn seeder_spec_for(
     shared: &Shared,
     name: &str,
@@ -43,11 +35,24 @@ pub(crate) fn seeder_spec_for(
             crate::util::expanduser(d)
         }
     };
-    let entry = load_entries().into_iter().find(|e| e.name == name)?;
-    let rels: Vec<String> = if entry.files.is_empty() {
+    let entry = load_torrent_registry()
+        .into_iter()
+        .find(|(k, _)| k == name)?;
+    let obj = entry.1.as_object()?;
+    let files: Vec<String> = obj
+        .get("files")
+        .and_then(|v| v.as_array())
+        .map(|a| {
+            a.iter()
+                .filter_map(|f| f.as_str())
+                .map(String::from)
+                .collect()
+        })
+        .unwrap_or_default();
+    let rels: Vec<String> = if files.is_empty() {
         vec![name.to_string()]
     } else {
-        entry.files.clone()
+        files
     };
     let entries: Vec<(String, PathBuf)> = rels
         .iter()
@@ -56,19 +61,34 @@ pub(crate) fn seeder_spec_for(
     if entries.is_empty() || !entries.iter().all(|(_, p)| p.is_file()) {
         return None;
     }
+    let trackers: Vec<String> = obj
+        .get("trackers")
+        .and_then(|v| v.as_array())
+        .map(|a| {
+            a.iter()
+                .filter_map(|t| t.as_str())
+                .map(String::from)
+                .collect()
+        })
+        .unwrap_or_default();
     let dht_nodes: Vec<String> = cfg
         .extra
         .get("dht_nodes")
         .and_then(|v| v.as_array())
-        .map(|arr| arr.iter().filter_map(|v| v.as_str()).map(String::from).collect())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|v| v.as_str())
+                .map(String::from)
+                .collect()
+        })
         .unwrap_or_default();
     Some(crate::torrent::seeder::SeederSpec {
         name: name.to_string(),
         entries,
-        trackers: if entry.trackers.is_empty() {
+        trackers: if trackers.is_empty() {
             crate::torrent::torrent_trackers(&cfg)
         } else {
-            entry.trackers.clone()
+            trackers
         },
         webseed_port: cfg.webseed_port,
         comment: String::new(),
@@ -78,296 +98,696 @@ pub(crate) fn seeder_spec_for(
     })
 }
 
-fn load_entries() -> Vec<Entry> {
-    let reg = load_torrent_registry();
-    let mut names: Vec<&String> = reg.keys().collect();
-    names.sort();
-    let mut out = Vec::new();
-    for name in names {
-        let Some(obj) = reg.get(name).and_then(|v| v.as_object()) else {
-            continue;
-        };
-        let size = obj.get("size").and_then(|v| v.as_i64()).unwrap_or(0);
-        let seeding = obj.get("seeding").and_then(|v| v.as_bool()).unwrap_or(false);
-        let info_hash = obj.get("info_hash").and_then(|v| v.as_str()).unwrap_or("").to_string();
-        let trackers: Vec<String> = obj
-            .get("trackers")
-            .and_then(|v| v.as_array())
-            .map(|a| a.iter().filter_map(|t| t.as_str()).map(|s| s.to_string()).collect())
-            .unwrap_or_default();
-        let files: Vec<String> = obj
-            .get("files")
-            .and_then(|v| v.as_array())
-            .map(|a| a.iter().filter_map(|f| f.as_str()).map(|s| s.to_string()).collect())
-            .unwrap_or_default();
-        let torrent_path =
-            PathBuf::from(obj.get("torrent_path").and_then(|v| v.as_str()).unwrap_or(""));
-        let webseed_port = obj.get("webseed_port").and_then(|v| v.as_u64()).unwrap_or(0) as u16;
-        out.push(Entry {
-            name: name.to_string(),
-            size,
-            seeding,
-            info_hash,
-            trackers,
-            files,
-            torrent_path,
-            webseed_port,
-        });
-    }
-    out
-}
-
-/// Optimistic seeding toggle state: the requested direction until the live
-/// status confirms it (or 20 s pass).
-#[derive(Clone)]
-pub(crate) struct PendingSeed {
-    desired: bool,
-    since: Instant,
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PickerAction {
+    OpenTorrent,
+    CreateTorrent,
 }
 
 pub struct TorrentShareApp {
     shared: Shared,
-    entries: Vec<Entry>,
-    selected: Option<usize>,
-    /// Live seeder status per model (original `_seeder_status_text` inputs).
-    stats: HashMap<String, crate::ipc::SeederStats>,
-    /// `(uploaded, at)` per model for the kB/s rate caption.
-    rate_prev: HashMap<String, (u64, Instant)>,
-    rate: HashMap<String, f64>,
-    pending: HashMap<String, PendingSeed>,
-    last_refresh: Instant,
-    pending_clipboard: Option<String>,
-    /// Rect of the row context menu shown last frame
-    /// (see `widgets::context_menu_close_away`).
-    ctx_menu_rect: Option<egui::Rect>,
-    /// Header sort (user request 23.12.2026: every table sorts by clicking
-    /// its header): 0 = Model, 1 = Size, 2 = Status; `None` = registry order.
+    snapshots: Vec<TorrentSnapshot>,
+    /// Selected row identity: `TorrentSnapshot::registry_key`.
+    selected_key: Option<String>,
+    /// Sidebar/state combo filter: all/seeding/downloading/stopped/error.
+    state_filter: String,
+    /// Tracker URL filter from the sidebar (None = all trackers).
+    tracker_filter: Option<String>,
+    filter_text: String,
     sort_col: Option<usize>,
     sort_desc: bool,
-    /// Per-column width overrides (drag / double-click on the header
-    /// boundary, Excel parity); `None` = derived default width.
-    col_w_override: [Option<f32>; 3],
-    /// Set by the Close button; the host closes the viewport (the legacy
-    /// `eframe::App` wrapper translates it into a close command).
+    col_w_override: [Option<f32>; 8],
+    detail_tab: usize,
+    last_refresh: Instant,
+    pending_status: HashMap<String, (String, Instant)>,
+    pending_clipboard: Option<String>,
+    ctx_menu_rect: Option<Rect>,
     pub should_close: bool,
+    picker_rx: Option<Receiver<String>>,
+    picker_action: PickerAction,
+    address_rx: Option<Receiver<Option<String>>>,
+    remove_rx: Option<Receiver<(String, String, String, bool)>>,
 }
 
-/// Pure ordering of the three sortable columns of the seeding table
-/// (0 = Model name, 1 = Size bytes, 2 = Status caption), with direction.
-pub fn share_triple_cmp(
+/// Default widths for the eight qBittorrent columns (Name/Size/Progress/
+/// Status/Seeds/Peers/Download/Upload).
+const DEFAULT_COL_W: [f32; 8] = [260.0, 90.0, 95.0, 190.0, 70.0, 70.0, 90.0, 90.0];
+const HEAD_H: f32 = 26.0;
+const ROW_H: f32 = 24.0;
+const STATUS_BAR_H: f32 = 24.0;
+const DETAILS_MIN_H: f32 = 150.0;
+const DETAILS_DEFAULT_H: f32 = 230.0;
+const SIDEBAR_W: f32 = 200.0;
+
+/// Format a transfer rate (`k/M/G` units via the app's byte formatter).
+fn format_speed(bps: u64) -> String {
+    if bps == 0 {
+        String::new()
+    } else {
+        format!("{}/s", i18n::format_bytes(Some(bps as i64)))
+    }
+}
+
+fn format_progress(progress: f64) -> String {
+    format!("{:.1}%", (progress * 100.0).clamp(0.0, 100.0))
+}
+
+fn phase_color(ui: &Ui, phase: TorrentPhase) -> egui::Color32 {
+    match phase {
+        TorrentPhase::Seeding | TorrentPhase::Completed => {
+            super::models::theme_row_color("loaded", ui.visuals().dark_mode)
+                .unwrap_or(ui.visuals().strong_text_color())
+        }
+        TorrentPhase::Metadata | TorrentPhase::Downloading => super::accent_color(!ui.visuals().dark_mode),
+        TorrentPhase::Error => ui.visuals().error_fg_color,
+        _ => ui.visuals().weak_text_color(),
+    }
+}
+
+/// Status caption for a snapshot (qBittorrent-style progress phase text).
+fn share_status_text(snap: &TorrentSnapshot) -> String {
+    match snap.phase {
+        TorrentPhase::Metadata => i18n::tr("Downloading metadata…"),
+        TorrentPhase::Downloading => format!(
+            "{} {}",
+            i18n::tr("Downloading"),
+            format_progress(snap.progress)
+        ),
+        TorrentPhase::Seeding => i18n::tr("Seeding"),
+        TorrentPhase::Completed => i18n::tr("Completed"),
+        TorrentPhase::Stopped => i18n::tr("Stopped"),
+        TorrentPhase::Error => format!("{}: {}", i18n::tr("Error"), snap.error),
+    }
+}
+
+pub fn tracker_status_label(status: &str) -> String {
+    match status {
+        "Working" => i18n::tr("Working"),
+        "Updating" => i18n::tr("Updating"),
+        "Not contacted" => i18n::tr("Not contacted"),
+        "Stopped" => i18n::tr("Stopped"),
+        "Error" => i18n::tr("Error"),
+        other => other.to_string(),
+    }
+}
+
+fn direction_label(dir: &str) -> String {
+    match dir {
+        "Inbound" => i18n::tr("Inbound"),
+        "Outbound" => i18n::tr("Outbound"),
+        other => other.to_string(),
+    }
+}
+
+fn peer_state_label(state: &str) -> String {
+    match state {
+        "Seed" => i18n::tr("Seed"),
+        "Peering" => i18n::tr("Peering"),
+        "Interested" => i18n::tr("Interested"),
+        "Choked" => i18n::tr("Choked"),
+        "Unchoked" => i18n::tr("Unchoked"),
+        "Serving" => i18n::tr("Serving"),
+        other => other.to_string(),
+    }
+}
+
+fn webseed_status_label(status: &str) -> String {
+    match status {
+        "Active" => i18n::tr("Active"),
+        "Downloading" => i18n::tr("Downloading"),
+        "Stopped" => i18n::tr("Stopped"),
+        "Error" => i18n::tr("Error"),
+        other => other.to_string(),
+    }
+}
+
+/// Known seeds from tracker swarm data (max reported `seeds`).
+fn known_seeds(snap: &TorrentSnapshot) -> u32 {
+    snap.trackers
+        .iter()
+        .filter_map(|t| t.seeds)
+        .max()
+        .unwrap_or(0)
+}
+
+/// Known leechers from tracker swarm data (max reported `leechers`); fallback
+/// to discovered peer count when no tracker reported counts (DHT/PEX/x.pe).
+fn known_leechers(snap: &TorrentSnapshot) -> u32 {
+    if let Some(max) = snap.trackers.iter().filter_map(|t| t.leechers).max() {
+        return max;
+    }
+    let k = snap.peers_known as u32;
+    if k > 0 {
+        k
+    } else {
+        0
+    }
+}
+
+/// Sorting comparator over the 8 transfer columns (pure, testable).
+/// 0 Name, 1 Size, 2 Progress, 3 Status, 4 Seeds, 5 Peers, 6 Download, 7 Upload.
+pub fn share_snapshot_cmp(
     col: usize,
     desc: bool,
-    a: &(String, i64, String),
-    b: &(String, i64, String),
+    a: &TorrentSnapshot,
+    b: &TorrentSnapshot,
 ) -> std::cmp::Ordering {
     let ord = match col {
-        1 => a.1.cmp(&b.1),
-        2 => a.2.to_lowercase().cmp(&b.2.to_lowercase()),
-        _ => a.0.to_lowercase().cmp(&b.0.to_lowercase()),
+        1 => a.size.cmp(&b.size),
+        2 => a
+            .progress
+            .partial_cmp(&b.progress)
+            .unwrap_or(std::cmp::Ordering::Equal),
+        3 => share_status_text(a)
+            .to_lowercase()
+            .cmp(&share_status_text(b).to_lowercase()),
+        4 => a.seeds_connected.cmp(&b.seeds_connected),
+        5 => a
+            .peers_connected
+            .saturating_sub(a.seeds_connected)
+            .cmp(&b.peers_connected.saturating_sub(b.seeds_connected)),
+        6 => a.dl_bps.cmp(&b.dl_bps),
+        7 => a.up_bps.cmp(&b.up_bps),
+        _ => a.name.to_lowercase().cmp(&b.name.to_lowercase()),
     };
-    if desc {
-        ord.reverse()
+    let ord = if desc { ord.reverse() } else { ord };
+    if ord == std::cmp::Ordering::Equal {
+        a.name.to_lowercase().cmp(&b.name.to_lowercase())
     } else {
         ord
     }
 }
 
-/// Original `_seeder_status_text`: `Stopped`, or the seeding caption with
-/// peers / rate / uploaded bytes.
-pub fn seeder_status_text(stats: &crate::ipc::SeederStats, rate: f64) -> String {
-    if !stats.seeding {
-        return i18n::tr("Stopped");
+/// Text shown in one table cell (also used for auto-size measurement).
+fn cell_text(snap: &TorrentSnapshot, col: usize) -> String {
+    match col {
+        0 => snap.name.clone(),
+        1 => i18n::format_bytes(Some(snap.size as i64)),
+        2 => format_progress(snap.progress),
+        3 => share_status_text(snap),
+        4 => format!("{} ({})", snap.seeds_connected, known_seeds(snap)),
+        5 => {
+            let leechers = snap.peers_connected.saturating_sub(snap.seeds_connected);
+            format!("{} ({})", leechers, known_leechers(snap))
+        }
+        6 => format_speed(snap.dl_bps),
+        7 => format_speed(snap.up_bps),
+        _ => String::new(),
     }
-    i18n::tr_f(
-        "Seeding: {peers} peers · {rate} kB/s · {uploaded} uploaded",
-        &[
-            ("peers", &stats.peers.to_string()),
-            ("rate", &format!("{:.1}", rate)),
-            ("uploaded", &i18n::format_bytes(Some(stats.uploaded as i64))),
-        ],
-    )
 }
 
-/// Content-fit width of one seeding-table column: widest of the header
-/// label and the row cell texts plus padding (double-click auto-size).
-fn share_col_natural(
-    ui: &egui::Ui,
-    col: usize,
-    entries: &[Entry],
-    stats: &HashMap<String, crate::ipc::SeederStats>,
-    rate: &HashMap<String, f64>,
-    header: &str,
-) -> f32 {
-    let font = egui::TextStyle::Body.resolve(ui.style());
-    let galley_w = |text: &str| {
-        ui.ctx()
-            .fonts_mut(|f| f.layout_no_wrap(text.to_owned(), font.clone(), egui::Color32::WHITE))
-            .size()
-            .x
-    };
-    let mut w = galley_w(header) + 16.0;
-    for e in entries {
-        let text = match col {
-            0 => e.name.clone(),
-            1 => i18n::format_bytes(Some(e.size)),
-            _ => {
-                let st = stats.get(&e.name).cloned().unwrap_or_default();
-                seeder_status_text(
-                    &st,
-                    rate.get(&e.name).copied().unwrap_or(0.0),
-                )
-            }
-        };
-        w = w.max(galley_w(&text) + 16.0);
+fn share_headers() -> [String; 8] {
+    [
+        i18n::tr("Name"),
+        i18n::tr("Size"),
+        i18n::tr("Progress"),
+        i18n::tr("Status"),
+        i18n::tr("Seeds"),
+        i18n::tr("Peers"),
+        i18n::tr("Download"),
+        i18n::tr("Upload"),
+    ]
+}
+
+/// Tracker host (for the compact sidebar list) + optional port.
+fn tracker_host(url: &str) -> String {
+    let stripped = url
+        .split_once("://")
+        .map(|(_, rest)| rest)
+        .unwrap_or(url);
+    if stripped.starts_with('[') {
+        if let Some(end) = stripped.find(']') {
+            return stripped[..end + 1].to_string();
+        }
     }
-    w
+    stripped
+        .split(['/', '?'])
+        .next()
+        .unwrap_or(stripped)
+        .to_string()
+}
+
+/// Give a web seed URL its port (for the Web seeds column).
+fn url_port(url: &str) -> String {
+    let host = url
+        .split_once("://")
+        .map(|(_, rest)| rest)
+        .unwrap_or(url)
+        .split('/')
+        .next()
+        .unwrap_or(url);
+    host.rsplit_once(':')
+        .map(|(_, p)| p.to_string())
+        .unwrap_or_else(|| {
+            if url.starts_with("https://") {
+                "443".to_string()
+            } else {
+                "80".to_string()
+            }
+        })
+}
+
+/// Parse the free-text «Open address» input: magnet, .torrent URL or info
+/// hash. Returns a source or a localized error caption.
+pub fn source_from_text(text: &str) -> Result<crate::torrent::client::TorrentSource, String> {
+    let t = text.trim();
+    if t.is_empty() {
+        return Err(i18n::tr("Empty torrent address"));
+    }
+    if t.starts_with("magnet:") || t.starts_with("MAGNET:") {
+        crate::torrent::meta::parse_magnet(t).map_err(|_| i18n::tr("Invalid magnet link"))?;
+        return Ok(crate::torrent::client::TorrentSource::Magnet(
+            t.to_string(),
+        ));
+    }
+    if t.starts_with("http://") || t.starts_with("https://") {
+        return Ok(crate::torrent::client::TorrentSource::Url(t.to_string()));
+    }
+    if crate::torrent::meta::parse_info_hash(t).is_some() {
+        return Ok(crate::torrent::client::TorrentSource::Hash(t.to_string()));
+    }
+    Err(i18n::tr("Unsupported torrent address"))
 }
 
 impl TorrentShareApp {
     pub(crate) fn new(shared: Shared) -> Self {
         Self {
             shared,
-            entries: load_entries(),
-            selected: None,
-            stats: HashMap::new(),
-            rate_prev: HashMap::new(),
-            rate: HashMap::new(),
-            pending: HashMap::new(),
-            last_refresh: Instant::now(),
-            pending_clipboard: None,
-            ctx_menu_rect: None,
+            snapshots: Vec::new(),
+            selected_key: None,
+            state_filter: "all".to_string(),
+            tracker_filter: None,
+            filter_text: String::new(),
             sort_col: None,
             sort_desc: false,
-            col_w_override: [None, None, None],
+            col_w_override: [None; 8],
+            detail_tab: 0,
+            last_refresh: Instant::now() - Duration::from_secs(5),
+            pending_status: HashMap::new(),
+            pending_clipboard: None,
+            ctx_menu_rect: None,
             should_close: false,
+            picker_rx: None,
+            picker_action: PickerAction::OpenTorrent,
+            address_rx: None,
+            remove_rx: None,
         }
     }
 
-    /// Refresh live seeder status (`force` skips the ~1 s cadence, used right
-    /// after a toggle so the UI reacts immediately).
-    fn refresh_stats(&mut self, force: bool) {
+    fn service_title(&self) -> String {
+        let svc = self.shared.with_config(|c| c.service.clone());
+        if svc.trim().is_empty() {
+            crate::paths::DEFAULT_SERVICE.to_string()
+        } else {
+            svc
+        }
+    }
+
+    fn fetch_snapshots(&self) -> Vec<TorrentSnapshot> {
+        if crate::ipc::is_child() {
+            crate::ipc::request_torrent_snapshots()
+        } else {
+            super::torrent_runtime::torrent_snapshots(&self.shared)
+        }
+    }
+
+    fn refresh(&mut self, force: bool) {
+        let active = self.snapshots.iter().any(|s| s.is_active());
+        let interval = if active {
+            Duration::from_millis(450)
+        } else {
+            Duration::from_millis(1000)
+        };
         let now = Instant::now();
-        if !force && now.duration_since(self.last_refresh) < Duration::from_secs(1) {
+        if !force && now.duration_since(self.last_refresh) < interval {
             return;
         }
         self.last_refresh = now;
-        for entry in &self.entries {
-            let stats = if crate::ipc::is_child() {
-                crate::ipc::request_seeder_stats(&entry.name).unwrap_or_default()
-            } else {
-                super::seeder_stats(&self.shared, &entry.name)
-            };
-            let uploaded = if stats.seeding { stats.uploaded } else { 0 };
-            if stats.seeding {
-                if let Some((prev, at)) = self.rate_prev.get(&entry.name) {
-                    let dt = now.duration_since(*at).as_secs_f64();
-                    if dt > 0.0 {
-                        let delta = uploaded.saturating_sub(*prev) as f64 / 1024.0;
-                        self.rate.insert(entry.name.clone(), delta / dt);
+        self.snapshots = self.fetch_snapshots();
+        self.pending_status
+            .retain(|_, (_, at)| now.duration_since(*at) < Duration::from_secs(5));
+        if let Some(sel) = self.selected_key.clone() {
+            if !self
+                .snapshots
+                .iter()
+                .any(|s| s.registry_key == sel)
+            {
+                self.selected_key = None;
+            }
+        }
+    }
+
+    fn selected_snapshot(&self) -> Option<&TorrentSnapshot> {
+        let key = self.selected_key.as_deref()?;
+        self.snapshots.iter().find(|s| s.registry_key == key)
+    }
+
+    /// Status caption with optimistic pending transition (Starting/Stopping).
+    fn status_with_pending(&self, snap: &TorrentSnapshot) -> String {
+        if let Some((p, _)) = self
+            .pending_status
+            .get(&snap.info_hash)
+            .or_else(|| self.pending_status.get(&snap.registry_key))
+        {
+            return p.clone();
+        }
+        share_status_text(snap)
+    }
+
+    fn row_passes(&self, snap: &TorrentSnapshot) -> bool {
+        if !snap.matches_kind(&self.state_filter) {
+            return false;
+        }
+        if let Some(t) = &self.tracker_filter {
+            if !snap.trackers.iter().any(|tr| &tr.url == t) {
+                return false;
+            }
+        }
+        let needle = self.filter_text.trim().to_lowercase();
+        if !needle.is_empty() {
+            let name_match = snap.name.to_lowercase().contains(&needle);
+            let hash_match = snap.info_hash.to_lowercase().contains(&needle);
+            let file_match = snap
+                .files
+                .iter()
+                .any(|f| f.path.to_lowercase().contains(&needle));
+            if !name_match && !hash_match && !file_match {
+                return false;
+            }
+        }
+        true
+    }
+
+    fn start_source(&mut self, source: crate::torrent::client::TorrentSource) {
+        super::torrent_runtime::start_download(self.shared.clone(), source);
+        self.pending_status.clear();
+    }
+
+    fn poll_channels(&mut self) {
+        // File picker answer → start download or create+seed the chosen file.
+        if let Some(rx) = self.picker_rx.take() {
+            match rx.try_recv() {
+                Ok(path) => match self.picker_action {
+                    PickerAction::OpenTorrent => {
+                        self.start_source(
+                            crate::torrent::client::TorrentSource::TorrentFile(PathBuf::from(
+                                path,
+                            )),
+                        );
+                    }
+                    PickerAction::CreateTorrent => {
+                        let cfg = self.shared.config();
+                        let models_dir = {
+                            let d = cfg.models_dir.trim();
+                            if d.is_empty() {
+                                crate::paths::default_models_dir()
+                            } else {
+                                crate::util::expanduser(d)
+                            }
+                        };
+                        let p = PathBuf::from(&path);
+                        // Accept either a picked file or a folder of model files.
+                        let entries: Vec<(String, PathBuf)> = if p.is_dir() {
+                            std::fs::read_dir(&p)
+                                .ok()
+                                .into_iter()
+                                .flatten()
+                                .flatten()
+                                .map(|e| e.path())
+                                .filter(|e| {
+                                    e.extension().map(|x| x == "basalt").unwrap_or(false)
+                                })
+                                .map(|e| {
+                                    let rel = e
+                                        .file_name()
+                                        .map(|s| s.to_string_lossy().into_owned())
+                                        .unwrap_or_default();
+                                    (rel, e)
+                                })
+                                .collect()
+                        } else {
+                            let rel = p
+                                .file_name()
+                                .map(|s| s.to_string_lossy().into_owned())
+                                .unwrap_or_default();
+                            vec![(rel, p.clone())]
+                        };
+                        if !entries.is_empty() {
+                            let name = entries
+                                .first()
+                                .map(|(rel, _)| rel.clone())
+                                .unwrap_or_else(|| "torrent".to_string());
+                            let dht_nodes = cfg
+                                .extra
+                                .get("dht_nodes")
+                                .and_then(|v| v.as_array())
+                                .map(|arr| {
+                                    arr.iter()
+                                        .filter_map(|v| v.as_str())
+                                        .map(String::from)
+                                        .collect()
+                                })
+                                .unwrap_or_default();
+                            let spec = crate::torrent::seeder::SeederSpec {
+                                name,
+                                entries,
+                                trackers: crate::torrent::torrent_trackers(&cfg),
+                                webseed_port: cfg.webseed_port,
+                                comment: String::new(),
+                                seeding_port: cfg.seeding_port,
+                                dht_enabled: cfg.dht_enabled,
+                                dht_nodes,
+                            };
+                            super::start_seeding(self.shared.clone(), spec);
+                            let _ = models_dir;
+                        } else {
+                            crate::notify::notify(
+                                &self.service_title(),
+                                &i18n::tr("No model files found"),
+                            );
+                        }
+                    }
+                },
+                Err(std::sync::mpsc::TryRecvError::Empty) => {
+                    self.picker_rx = Some(rx);
+                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {}
+            }
+        }
+        // Address prompt answer → parse and add torrent.
+        if let Some(rx) = self.address_rx.take() {
+            match rx.try_recv() {
+                Ok(res) => {
+                    if let Some(text) = res {
+                        match source_from_text(&text) {
+                            Ok(src) => self.start_source(src),
+                            Err(e) => {
+                                crate::notify::notify(&self.service_title(), &e);
+                            }
+                        }
                     }
                 }
-                self.rate_prev.insert(entry.name.clone(), (uploaded, now));
-            } else {
-                self.rate_prev.remove(&entry.name);
-                self.rate.remove(&entry.name);
-            }
-            // Resolve optimistic toggles once the live status confirms them.
-            if let Some(p) = self.pending.get(&entry.name) {
-                let confirmed = stats.seeding == p.desired;
-                let timed_out = now.duration_since(p.since) >= Duration::from_secs(20);
-                if confirmed || timed_out {
-                    self.pending.remove(&entry.name);
+                Err(std::sync::mpsc::TryRecvError::Empty) => {
+                    self.address_rx = Some(rx);
                 }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {}
             }
-            self.stats.insert(entry.name.clone(), stats);
+        }
+        // Remove confirmation → issue removal command.
+        if let Some(rx) = self.remove_rx.take() {
+            match rx.try_recv() {
+                Ok((selector, info_hash, _name, delete_files)) => {
+                    super::torrent_runtime::remove_torrent(
+                        self.shared.clone(),
+                        &selector,
+                        &info_hash,
+                        delete_files,
+                    );
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {
+                    self.remove_rx = Some(rx);
+                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {}
+            }
         }
     }
 
-    /// Seeding toggle button / context menu action (user-requested rework:
-    /// explicit per-row control instead of a tiny table checkbox).
-    fn request_seed(&mut self, name: &str, desired: bool) {
-        self.pending
-            .insert(name.to_string(), PendingSeed { desired, since: Instant::now() });
-        if desired {
-            if let Some(spec) = self.seeder_spec(name) {
-                super::start_seeding(self.shared.clone(), spec);
+    fn request_open_address(&mut self) {
+        let sh = self.shared.clone();
+        let (tx, rx) = channel();
+        std::thread::spawn(move || {
+            let answer = super::install::ask_text(
+                &sh,
+                &i18n::tr("Open torrent from address"),
+                &i18n::tr("Paste a magnet link, .torrent URL or info hash"),
+                "",
+            );
+            let _ = tx.send(answer);
+        });
+        self.address_rx = Some(rx);
+    }
+
+    fn request_open_torrent(&mut self) {
+        let initial = crate::paths::torrents_dir().to_string_lossy().to_string();
+        let (tx, rx) = channel();
+        self.picker_action = PickerAction::OpenTorrent;
+        self.picker_rx = Some(rx);
+        self.shared.open_dialog(super::DialogKind::FilePicker {
+            dir: false,
+            title: i18n::tr("Open .torrent…"),
+            initial,
+            tx,
+        });
+    }
+
+    fn request_create_torrent(&mut self) {
+        let initial = {
+            let cfg = self.shared.config();
+            let d = cfg.models_dir.trim();
+            if d.is_empty() {
+                crate::paths::default_models_dir()
+            } else {
+                crate::util::expanduser(d)
             }
-        } else {
-            super::stop_seeding(&self.shared, name);
-        }
-        self.entries = load_entries();
-        self.refresh_stats(true);
-    }
-
-    fn entry_seeding(&self, name: &str) -> bool {
-        self.entries
-            .iter()
-            .find(|e| e.name == name)
-            .map(|e| e.seeding)
-            .unwrap_or(false)
-    }
-
-    fn seeding_state(&self, name: &str) -> bool {
-        self.stats.get(name).map(|s| s.seeding).unwrap_or(false) || self.entry_seeding(name)
-    }
-
-    /// Rebuild the seeding spec from the registry entry (same construction
-    /// as `resume_seeders`).
-    fn seeder_spec(&self, name: &str) -> Option<crate::torrent::seeder::SeederSpec> {
-        seeder_spec_for(&self.shared, name)
-    }
-    fn copy_magnet(&mut self, entry: &Entry) {
-        let trackers = if entry.trackers.is_empty() {
-            DEFAULT_TORRENT_TRACKERS.iter().map(|s| s.to_string()).collect()
-        } else {
-            entry.trackers.clone()
         };
-        let link = magnet_link(&entry.info_hash, &entry.name, &trackers);
-        // egui clipboard is set via the output; store for the next frame.
-        self.pending_clipboard = Some(link);
-        let title = self.shared.with_config(|c| c.service.clone());
-        crate::notify::notify(&title, &i18n::tr("The magnet link was copied to the clipboard"));
+        let (tx, rx) = channel();
+        self.picker_action = PickerAction::CreateTorrent;
+        self.picker_rx = Some(rx);
+        self.shared.open_dialog(super::DialogKind::FilePicker {
+            dir: false,
+            title: i18n::tr("Create torrent…"),
+            initial: initial.to_string_lossy().to_string(),
+            tx,
+        });
     }
 
-    fn save_webseed(&mut self, entry: &Entry) {
-        let svc = self.shared.with_config(|c| c.service.clone());
-        if !entry.torrent_path.is_file() {
+    fn request_remove(&mut self, snap: &TorrentSnapshot, delete_files: bool) {
+        let sh = self.shared.clone();
+        let (tx, rx) = channel();
+        let selector = snap.registry_key.clone();
+        let info_hash = snap.info_hash.clone();
+        let name = snap.name.clone();
+        let title = i18n::tr("Remove torrent");
+        let text = if delete_files {
+            i18n::tr_f(
+                "Remove torrent '{name}' and delete its files from disk?",
+                &[("name", &name)],
+            )
+        } else {
+            i18n::tr_f(
+                "Remove torrent '{name}' from the list?",
+                &[("name", &name)],
+            )
+        };
+        std::thread::spawn(move || {
+            if super::install::ask_question(&sh, &title, &text, true) {
+                let _ = tx.send((selector, info_hash, name, delete_files));
+            }
+        });
+        self.remove_rx = Some(rx);
+    }
+
+    fn stop_row(&mut self, snap: &TorrentSnapshot) {
+        let key = if snap.info_hash.len() == 40 {
+            snap.info_hash.clone()
+        } else {
+            snap.registry_key.clone()
+        };
+        self.pending_status
+            .insert(key, (i18n::tr("Stopping…"), Instant::now()));
+        super::torrent_runtime::stop_torrent(&self.shared, &snap.registry_key);
+    }
+
+    fn resume_row(&mut self, snap: &TorrentSnapshot) {
+        let key = if snap.info_hash.len() == 40 {
+            snap.info_hash.clone()
+        } else {
+            snap.registry_key.clone()
+        };
+        self.pending_status
+            .insert(key, (i18n::tr("Starting…"), Instant::now()));
+        super::torrent_runtime::resume_torrent(self.shared.clone(), &snap.registry_key);
+    }
+
+    fn copy_magnet(&mut self, snap: &TorrentSnapshot) {
+        if snap.magnet.is_empty() {
+            return;
+        }
+        self.pending_clipboard = Some(snap.magnet.clone());
+        crate::notify::notify(
+            &self.service_title(),
+            &i18n::tr("The magnet link was copied to the clipboard"),
+        );
+    }
+
+    fn copy_info_hash(&mut self, snap: &TorrentSnapshot) {
+        if snap.info_hash.is_empty() {
+            return;
+        }
+        self.pending_clipboard = Some(snap.info_hash.clone());
+        crate::notify::notify(
+            &self.service_title(),
+            &i18n::tr("Info hash copied to the clipboard"),
+        );
+    }
+
+    fn open_folder(&mut self, snap: &TorrentSnapshot) {
+        let cfg = self.shared.config();
+        let models_dir = {
+            let d = cfg.models_dir.trim();
+            if d.is_empty() {
+                crate::paths::default_models_dir()
+            } else {
+                crate::util::expanduser(d)
+            }
+        };
+        let folder = if !snap.save_path.trim().is_empty() {
+            PathBuf::from(snap.save_path.clone())
+        } else {
+            models_dir
+        };
+        let _ = open::that(&folder);
+    }
+
+    fn save_webseed(&mut self, snap: &TorrentSnapshot) {
+        let svc = self.service_title();
+        if snap.torrent_path.is_empty() || !PathBuf::from(&snap.torrent_path).is_file() {
             crate::notify::notify(&svc, &i18n::tr("The .torrent file is missing."));
             return;
         }
-        let mut port = if entry.webseed_port != 0 {
-            entry.webseed_port
+        let mut port = if snap.webseed_port != 0 {
+            snap.webseed_port
         } else {
             self.shared.with_config(|c| c.webseed_port)
         };
         if port == 0 {
-            port = 8081; // original's fallback when no web-seed port is known
+            port = 8081;
         }
-        // Reachable web-seed hosts: the primary LAN address first, then
-        // loopback (original `_save_webseed_torrent`). A 127.0.0.1-only URL
-        // list is useless to remote peers. File names are percent-encoded.
         let mut hosts: Vec<String> = Vec::new();
         let lan = crate::platform::primary_lan_ip();
         if lan != "127.0.0.1" && !hosts.contains(&lan) {
             hosts.push(lan);
         }
-        if !hosts.contains(&"127.0.0.1".to_string()) {
-            hosts.push("127.0.0.1".to_string());
-        }
-        let url_list: Vec<String> = if entry.files.len() == 1 {
+        hosts.push("127.0.0.1".to_string());
+        let files: Vec<String> = if snap.files.is_empty() {
+            vec![snap.name.clone()]
+        } else {
+            snap.files.iter().map(|f| f.path.clone()).collect()
+        };
+        let url_list: Vec<String> = if files.len() == 1 {
             hosts
                 .iter()
-                .map(|h| format!("http://{h}:{port}/{}", quote_path(&entry.files[0])))
+                .map(|h| format!("http://{h}:{port}/{}", quote_path(&files[0])))
                 .collect()
         } else {
             hosts.iter().map(|h| format!("http://{h}:{port}/")).collect()
         };
-        match std::fs::read(&entry.torrent_path) {
+        match std::fs::read(&snap.torrent_path) {
             Ok(blob) => match torrent_with_url_list(&blob, &url_list) {
                 Ok(new_blob) => {
                     let dir = crate::paths::torrents_dir();
                     let _ = std::fs::create_dir_all(&dir);
-                    let out = dir.join(format!("{}.webseed.torrent", entry.name));
+                    let out = dir.join(format!("{}.webseed.torrent", snap.name));
                     match std::fs::write(&out, new_blob) {
                         Ok(()) => {
                             crate::notify::notify(
@@ -404,425 +824,1229 @@ impl TorrentShareApp {
             }
         }
     }
-}
 
-/// Button label for a row's seeding control (optimistic pending states).
-pub(crate) fn seed_button_label(pending: Option<&PendingSeed>, seeding: bool) -> String {
-    if let Some(p) = pending {
-        return if p.desired {
-            i18n::tr("Starting…")
-        } else {
-            i18n::tr("Stopping…")
-        };
+    fn apply_action(&mut self, action: UiAction) {
+        match action {
+            UiAction::OpenTorrent => self.request_open_torrent(),
+            UiAction::OpenAddress => self.request_open_address(),
+            UiAction::CreateTorrent => self.request_create_torrent(),
+            UiAction::Settings => self.shared.open_dialog(super::DialogKind::Settings),
+            UiAction::Start(s) => self.resume_row(&s),
+            UiAction::Stop(s) => self.stop_row(&s),
+            UiAction::OpenFolder(s) => self.open_folder(&s),
+            UiAction::CopyMagnet(s) => self.copy_magnet(&s),
+            UiAction::CopyHash(s) => self.copy_info_hash(&s),
+            UiAction::SaveWebseed(s) => self.save_webseed(&s),
+            UiAction::Remove(s, delete) => self.request_remove(&s, delete),
+        }
     }
-    if seeding {
-        i18n::tr("Stop")
-    } else {
-        i18n::tr("Seed")
-    }
-}
 
-impl TorrentShareApp {
-    /// Render the dialog into `ui` (host viewport or legacy window).
+    /// Render the qBittorrent-style Torrents window.
     pub fn render(&mut self, ui: &mut Ui) {
-        // Escape closes the dialog (Qt QDialog reject parity).
         if super::esc_pressed(ui) {
             self.should_close = true;
             return;
         }
-
-        // Apply a pending clipboard copy.
         if let Some(text) = self.pending_clipboard.take() {
             ui.ctx().copy_text(text);
         }
-
-        self.refresh_stats(false);
-        ui.ctx().request_repaint_after(Duration::from_millis(500));
-
-        let mut close = false;
-        let mut toggle: Option<(String, bool)> = None;
-        let mut row_action: Option<(usize, &'static str)> = None;
-
-        // Bottom action row (original `btns`).
-        egui::Panel::bottom("share_bar").show(ui, |ui| {
-            ui.horizontal(|ui| {
-                let has_row = self.selected.is_some();
-                if ui
-                    .add_enabled(
-                        has_row,
-                        egui::Button::new(i18n::tr("Save .torrent with web seed")),
-                    )
-                    .clicked()
-                {
-                    row_action = self.selected.map(|i| (i, "webseed"));
-                }
-                if ui
-                    .add_enabled(has_row, egui::Button::new(i18n::tr("Copy magnet link")))
-                    .clicked()
-                {
-                    row_action = self.selected.map(|i| (i, "copy"));
-                }
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.button(i18n::tr("Close")).clicked() {
-                        close = true;
-                    }
-                });
-            });
+        self.poll_channels();
+        self.refresh(false);
+        ui.ctx().request_repaint_after(if self.snapshots.iter().any(|s| s.is_active()) {
+            Duration::from_millis(400)
+        } else {
+            Duration::from_millis(900)
         });
 
-        egui::CentralPanel::default().show(ui, |ui| {
-            let avail = ui.available_width().max(320.0);
-            let action_w = 110.0;
-            let head_h = 26.0;
-            let row_h = 24.0;
-            // Column widths with per-column overrides (drag / double-click on
-            // the header boundary; Excel parity, user request 23.12.2026).
-            let model_w = self
-                .col_w_override[0]
-                .unwrap_or((avail - 90.0 - 160.0 - action_w).max(120.0));
-            let size_w = self.col_w_override[1].unwrap_or(90.0);
-            let status_w = self
-                .col_w_override[2]
-                .unwrap_or((avail - model_w - size_w - action_w).max(80.0));
-            let widths = [model_w, size_w, status_w, action_w];
-            let headers = [
-                i18n::tr("Model"),
-                i18n::tr("Size"),
-                i18n::tr("Status"),
-                i18n::tr("Seed"),
-            ];
-            // Content-fit widths for the double-click auto-size.
-            let natural = [0usize, 1, 2].map(|col| {
-                share_col_natural(
-                    ui,
+        let pre_sel = self.selected_snapshot().cloned();
+        let mut action: Option<UiAction> = None;
+
+        // --- 1. Toolbar + filter row (top panel) -----------------------------
+        egui::Panel::top("ts_toolbar").show(ui, |ui| {
+            ui.add_space(2.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                let r = super::glyph_button(&self.shared, ui, "folder", i18n::tr("Open .torrent…"), true);
+                if r.clicked() {
+                    action = Some(UiAction::OpenTorrent);
+                }
+                let r = super::glyph_button(&self.shared, ui, "link", i18n::tr("Open address…"), true);
+                if r.clicked() {
+                    action = Some(UiAction::OpenAddress);
+                }
+                ui.add_space(6.0);
+                let has_sel = pre_sel.is_some();
+                let r = super::glyph_button(&self.shared, ui, "trash", i18n::tr("Delete"), has_sel);
+                if r.clicked() {
+                    if let Some(s) = pre_sel.clone() {
+                        action = Some(UiAction::Remove(s, false));
+                    }
+                }
+                let sel_active = pre_sel
+                    .as_ref()
+                    .map(|s| matches!(s.phase, TorrentPhase::Seeding | TorrentPhase::Downloading | TorrentPhase::Metadata | TorrentPhase::Completed))
+                    .unwrap_or(false);
+                let sel_stopped = pre_sel
+                    .as_ref()
+                    .map(|s| matches!(s.phase, TorrentPhase::Stopped | TorrentPhase::Error))
+                    .unwrap_or(false);
+                let r = super::glyph_button(&self.shared, ui, "start", i18n::tr("Start"), sel_stopped);
+                if r.clicked() {
+                    if let Some(s) = pre_sel.clone() {
+                        action = Some(UiAction::Start(s));
+                    }
+                }
+                let r = super::glyph_button(&self.shared, ui, "stop", i18n::tr("Stop"), sel_active);
+                if r.clicked() {
+                    if let Some(s) = pre_sel.clone() {
+                        action = Some(UiAction::Stop(s));
+                    }
+                }
+                ui.add_space(6.0);
+                let r = super::glyph_button(&self.shared, ui, "folder", i18n::tr("Open folder"), has_sel);
+                if r.clicked() {
+                    if let Some(s) = pre_sel.clone() {
+                        action = Some(UiAction::OpenFolder(s));
+                    }
+                }
+                let r = super::glyph_button(&self.shared, ui, "torrent", i18n::tr("Create torrent…"), true);
+                if r.clicked() {
+                    action = Some(UiAction::CreateTorrent);
+                }
+                ui.add_space(6.0);
+                let can_magnet = pre_sel
+                    .as_ref()
+                    .map(|s| !s.magnet.is_empty() && s.info_hash.len() == 40)
+                    .unwrap_or(false);
+                let r = super::glyph_button(&self.shared, ui, "copy", i18n::tr("Copy magnet"), can_magnet)
+                    .on_hover_text(i18n::tr("Copy magnet link"));
+                if r.clicked() {
+                    if let Some(s) = pre_sel.clone() {
+                        action = Some(UiAction::CopyMagnet(s));
+                    }
+                }
+                let can_save = pre_sel
+                    .as_ref()
+                    .map(|s| !s.torrent_path.is_empty() && PathBuf::from(&s.torrent_path).is_file())
+                    .unwrap_or(false);
+                let r = super::glyph_button(&self.shared, ui, "save", i18n::tr("Save .torrent"), can_save)
+                    .on_hover_text(i18n::tr("Save .torrent with web seed"));
+                if r.clicked() {
+                    if let Some(s) = pre_sel.clone() {
+                        action = Some(UiAction::SaveWebseed(s));
+                    }
+                }
+                ui.add_space(6.0);
+                let r = super::glyph_button(&self.shared, ui, "settings", i18n::tr("Settings"), true);
+                if r.clicked() {
+                    action = Some(UiAction::Settings);
+                }
+            });
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                ui.label(i18n::tr("Filter:"));
+                ui.add(widgets::text_field(&mut self.filter_text).hint_text(
+                    i18n::tr("Filter torrents…"),
+                ).desired_width(220.0));
+                let labels = [
+                    ("all", i18n::tr("All")),
+                    ("seeding", i18n::tr("Seeding")),
+                    ("downloading", i18n::tr("Downloading")),
+                    ("stopped", i18n::tr("Stopped")),
+                    ("error", i18n::tr("Error")),
+                ];
+                let current = labels
+                    .iter()
+                    .find(|(k, _)| *k == self.state_filter.as_str())
+                    .map(|(_, l)| l.clone())
+                    .unwrap_or_else(|| i18n::tr("All"));
+                egui::ComboBox::from_id_salt("ts_kind_combo")
+                    .selected_text(current)
+                    .show_ui(ui, |ui| {
+                        for (k, label) in &labels {
+                            if ui
+                                .selectable_label(self.state_filter == *k, label.clone())
+                                .clicked()
+                            {
+                                self.state_filter = (*k).to_string();
+                                self.selected_key = None;
+                            }
+                        }
+                    });
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let total = self.snapshots.len();
+                    ui.label(
+                        egui::RichText::new(i18n::tr_f(
+                            "{shown} of {total} torrents",
+                            &[
+                                ("shown", &total.to_string()),
+                                ("total", &total.to_string()),
+                            ],
+                        ))
+                        .weak(),
+                    );
+                });
+            });
+            ui.add_space(2.0);
+        });
+
+        // --- 2. Status bar (bottom-most stripe) ------------------------------
+        {
+            let (mut down, mut up, mut dl_bps, mut up_bps, mut dht_nodes) =
+                (0u64, 0u64, 0u64, 0u64, 0usize);
+            for s in &self.snapshots {
+                down = down.saturating_add(s.downloaded);
+                up = up.saturating_add(s.uploaded);
+                dl_bps = dl_bps.saturating_add(s.dl_bps);
+                up_bps = up_bps.saturating_add(s.up_bps);
+                dht_nodes += s.dht_nodes;
+            }
+            let left = i18n::tr_f("DHT nodes: {count}", &[("count", &dht_nodes.to_string())]);
+            let rate0 = |v: u64| -> String {
+                if v == 0 {
+                    format!("{}/s", i18n::format_bytes(Some(0)))
+                } else {
+                    format_speed(v)
+                }
+            };
+            let right = format!(
+                "↓ {} ({})    ↑ {} ({})",
+                i18n::format_bytes(Some(down as i64)),
+                rate0(dl_bps),
+                i18n::format_bytes(Some(up as i64)),
+                rate0(up_bps)
+            );
+            egui::Panel::bottom("ts_status_bar")
+                .exact_size(STATUS_BAR_H)
+                .resizable(false)
+                .show(ui, |ui| {
+                    ui.painter().hline(
+                        ui.max_rect().x_range(),
+                        ui.max_rect().top(),
+                        egui::Stroke::new(1.0, widgets::border_color(ui)),
+                    );
+                    ui.horizontal_centered(|ui| {
+                        ui.label(left);
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui.label(right);
+                        });
+                    });
+                });
+        }
+
+        // --- 3. Left sidebar: state + trackers groups ------------------------
+        let mut side_action: Option<String> = None;
+        egui::Panel::left("ts_sidebar")
+            .resizable(false)
+            .exact_size(SIDEBAR_W)
+            .show(ui, |ui| {
+                egui::ScrollArea::vertical()
+                    .id_salt("ts_sidebar_scroll")
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        sidebar_group(ui, &i18n::tr("State").to_uppercase());
+                        let states = [
+                            ("all", i18n::tr("All")),
+                            ("seeding", i18n::tr("Seeding")),
+                            ("downloading", i18n::tr("Downloading")),
+                            ("stopped", i18n::tr("Stopped")),
+                            ("error", i18n::tr("Error")),
+                        ];
+                        for (kind, label) in states {
+                            let count = self
+                                .snapshots
+                                .iter()
+                                .filter(|s| s.matches_kind(kind))
+                                .count();
+                            let selected = self.state_filter == kind;
+                            if sidebar_row(ui, &label, count, selected).clicked() {
+                                side_action = Some(format!("kind:{kind}"));
+                            }
+                        }
+                        ui.add_space(8.0);
+                        sidebar_group(ui, &i18n::tr("Trackers").to_uppercase());
+                        let mut urls: Vec<String> = Vec::new();
+                        for s in &self.snapshots {
+                            for t in &s.trackers {
+                                if !urls.iter().any(|u| u == &t.url) {
+                                    urls.push(t.url.clone());
+                                }
+                            }
+                        }
+                        if urls.is_empty() {
+                            ui.add_space(4.0);
+                            ui.label(egui::RichText::new("—").weak());
+                        }
+                        for url in urls {
+                            let count = self
+                                .snapshots
+                                .iter()
+                                .filter(|s| s.trackers.iter().any(|t| t.url == url))
+                                .count();
+                            let selected = self.tracker_filter.as_deref() == Some(url.as_str());
+                            let label = tracker_host(&url);
+                            let resp = sidebar_row(ui, &label, count, selected);
+                            if resp.clicked() {
+                                side_action = Some(format!("tracker:{url}"));
+                            }
+                            let resp = resp.on_hover_text(url.clone());
+                            let _ = resp;
+                        }
+                    });
+            });
+        if let Some(act) = side_action {
+            if let Some(kind) = act.strip_prefix("kind:") {
+                self.state_filter = kind.to_string();
+                self.selected_key = None;
+            } else if let Some(url) = act.strip_prefix("tracker:") {
+                if self.tracker_filter.as_deref() == Some(url) {
+                    self.tracker_filter = None;
+                } else {
+                    self.tracker_filter = Some(url.to_string());
+                }
+                self.selected_key = None;
+            }
+        }
+
+        // --- Build visible sorted rows with precomputed cell captions --------
+        let mut visible_idx: Vec<usize> = (0..self.snapshots.len())
+            .filter(|i| self.row_passes(&self.snapshots[*i]))
+            .collect();
+        if let Some(col) = self.sort_col {
+            let desc = self.sort_desc;
+            visible_idx.sort_by(|a, b| {
+                share_snapshot_cmp(
                     col,
-                    &self.entries,
-                    &self.stats,
-                    &self.rate,
-                    &headers[col],
+                    desc,
+                    &self.snapshots[*a],
+                    &self.snapshots[*b],
                 )
             });
-
-            // Stationary header band (same 26 px as table headers elsewhere).
-            let head_rect = ui
-                .allocate_rect(egui::Rect::from_min_size(ui.cursor().min, egui::vec2(avail, head_h)), egui::Sense::hover())
-                .rect;
-            let hpainter = ui.painter();
-            let head_bg = crate::ui::widgets::header_fill(ui);
-            let line = crate::ui::widgets::border_color(ui);
-            let stroke = egui::Stroke::new(1.0, line);
-            hpainter.rect_filled(head_rect, 0.0, head_bg);
-            hpainter.line_segment(
-                [
-                    head_rect.left_bottom() + egui::vec2(0.0, -1.0),
-                    head_rect.right_bottom() + egui::vec2(0.0, -1.0),
-                ],
-                stroke,
-            );
-            let hfont = egui::TextStyle::Body.resolve(ui.style());
-            let hcolor = ui.visuals().strong_text_color();
-            let mut hx = head_rect.left();
-            // Sortable header cells (user request 23.12.2026: sorting only by
-            // a click on the header); the Seed action column is not sortable.
-            let aligns = [false, true, false, false];
-            for col in 0..widths.len() {
-                let w = widths[col];
-                let label: &str = headers[col].as_str();
-                let align_right = aligns[col];
-                let cell_rect = egui::Rect::from_min_size(
-                    egui::pos2(hx, head_rect.top()),
-                    egui::vec2(w, head_h),
-                );
-                if col < 3 {
-                    // Sort zone inset from both edges so a click on the
-                    // boundary never lands on a sort rect (user report
-                    // 23.12.2026: boundary clicks must not sort).
-                    let sort_rect = egui::Rect::from_min_max(
-                        egui::pos2(cell_rect.left() + 4.0, cell_rect.top()),
-                        egui::pos2(cell_rect.right() - 4.0, cell_rect.bottom()),
-                    );
-                    let resp = ui.interact(
-                        sort_rect,
-                        egui::Id::unique(("share_hdr_sort", col)),
-                        egui::Sense::click(),
-                    );
-                    if resp.clicked() {
-                        if self.sort_col == Some(col) {
-                            self.sort_desc = !self.sort_desc;
-                        } else {
-                            self.sort_col = Some(col);
-                            self.sort_desc = false;
-                        }
-                        self.selected = None;
-                    }
-                    if resp.hovered() {
-                        hpainter.rect_filled(
-                            sort_rect,
-                            0,
-                            egui::Color32::from_white_alpha(
-                                if ui.visuals().dark_mode { 10 } else { 6 },
-                            ),
-                        );
-                    }
-                    // Boundary handle: drag resizes, double click auto-sizes,
-                    // a single click does nothing (Excel parity, user request
-                    // 23.12.2026).
-                    let sep = egui::Rect::from_center_size(
-                        egui::pos2(cell_rect.right(), cell_rect.center().y),
-                        egui::vec2(7.0, head_h),
-                    );
-                    let sresp = ui.interact(
-                        sep,
-                        egui::Id::unique(("share_sep", col)),
-                        egui::Sense::click_and_drag(),
-                    );
-                    if sresp.double_clicked() {
-                        self.col_w_override[col] = Some(natural[col]);
-                    } else if sresp.dragged() {
-                        if let Some(p) = ui.ctx().input(|i| i.pointer.interact_pos()) {
-                            let left = head_rect.left()
-                                + widths[..col].iter().sum::<f32>();
-                            self.col_w_override[col] =
-                                Some((p.x - left).clamp(60.0, 800.0));
-                        }
-                    }
-                    if sresp.hovered() || sresp.dragged() {
-                        ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
-                        hpainter.vline(
-                            cell_rect.right(),
-                            head_rect.y_range().shrink(3.0),
-                            egui::Stroke::new(2.0, ui.visuals().weak_text_color()),
-                        );
-                    }
-                }
-                let arrow = if self.sort_col == Some(col) {
-                    if self.sort_desc {
-                        " ▼"
-                    } else {
-                        " ▲"
-                    }
-                } else {
-                    ""
-                };
-                let galley = ui.ctx().fonts_mut(|f| {
-                    f.layout_no_wrap(format!("{label}{arrow}"), hfont.clone(), hcolor)
-                });
-                let pos = if align_right {
-                    egui::pos2(
-                        hx + w - 8.0 - galley.size().x,
-                        head_rect.center().y - galley.size().y * 0.5,
-                    )
-                } else {
-                    egui::pos2(hx + 8.0, head_rect.center().y - galley.size().y * 0.5)
-                };
-                hpainter.galley(pos, galley, hcolor);
-                hx += w;
-                if col < 3 {
-                    hpainter.vline(hx, head_rect.y_range(), stroke);
-                }
+        }
+        let rows_view: Vec<(TorrentSnapshot, [String; 8])> = visible_idx
+            .iter()
+            .map(|i| {
+                let snap = self.snapshots[*i].clone();
+                let mut cells = [
+                    cell_text(&snap, 0),
+                    cell_text(&snap, 1),
+                    cell_text(&snap, 2),
+                    cell_text(&snap, 3),
+                    cell_text(&snap, 4),
+                    cell_text(&snap, 5),
+                    cell_text(&snap, 6),
+                    cell_text(&snap, 7),
+                ];
+                cells[3] = self.status_with_pending(&snap);
+                (snap, cells)
+            })
+            .collect();
+        // Clear selection when the row is hidden by filters.
+        if let Some(sel) = self.selected_key.clone() {
+            if !rows_view.iter().any(|(s, _)| s.registry_key == sel) {
+                self.selected_key = None;
             }
+        }
+        let selected_snapshot = self.selected_snapshot().cloned();
+        let headers = share_headers();
 
-            egui::ScrollArea::vertical()
-                .id_salt("torrent_share_rows")
+        // --- 4. Details panel (bottom, above status bar, right of sidebar) ---
+        let mut detail_tab = self.detail_tab;
+        egui::Panel::bottom("ts_details")
+            .resizable(true)
+            .default_size(DETAILS_DEFAULT_H)
+            .min_size(DETAILS_MIN_H)
+            .show(ui, |ui| {
+                ui.add_space(2.0);
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 2.0;
+                    let tabs: [(&str, String); 5] = [
+                        ("info", i18n::tr("General")),
+                        ("gauge", i18n::tr("Trackers")),
+                        ("files", i18n::tr("Peers")),
+                        ("download", i18n::tr("Web seeds")),
+                        ("folder", i18n::tr("Files")),
+                    ];
+                    for (i, (glyph, label)) in tabs.iter().enumerate() {
+                        if detail_tab_button(ui, glyph, label, detail_tab == i).clicked() {
+                            detail_tab = i;
+                        }
+                    }
+                });
+                ui.painter().hline(
+                    ui.max_rect().x_range(),
+                    ui.cursor().min.y,
+                    egui::Stroke::new(1.0, widgets::border_color(ui)),
+                );
+                ui.add_space(2.0);
+                egui::ScrollArea::vertical()
+                    .id_salt("ts_details_scroll")
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        match &selected_snapshot {
+                            Some(snap) => render_detail_body(ui, detail_tab, snap),
+                            None => {
+                                ui.add_space(12.0);
+                                ui.label(egui::RichText::new(i18n::tr("No torrent selected")).weak());
+                            }
+                        }
+                    });
+            });
+        self.detail_tab = detail_tab;
+
+        // --- 5. Central transfer table ---------------------------------------
+        let mut selected_click: Option<usize> = None;
+        let mut row_ui_action: Option<UiAction> = None;
+        let mut menu_rect = self.ctx_menu_rect;
+        let align_right = [false, true, true, false, true, true, true, true];
+
+        egui::CentralPanel::default().show(ui, |ui| {
+            let panel_w = ui.available_width().max(320.0);
+            // Size the trailing column to the ACTUAL central viewport (after
+            // the sidebar took its width); measuring from the root UI made the
+            // table wider than the panel and clipped the last columns.
+            let widths: Vec<f32> = {
+                let mut w: Vec<f32> = (0..8)
+                    .map(|c| self.col_w_override[c].unwrap_or(DEFAULT_COL_W[c]))
+                    .collect();
+                if self.col_w_override[7].is_none() {
+                    let sum: f32 = w.iter().sum();
+                    if sum < panel_w {
+                        w[7] += panel_w - sum;
+                    }
+                }
+                w
+            };
+            let total_w: f32 = widths.iter().sum::<f32>().max(panel_w);
+            let header_fill = widgets::header_fill(ui);
+            let border = widgets::border_color(ui);
+            let stroke = egui::Stroke::new(1.0, border);
+            // Natural widths for double-click autosize (header + widest cell).
+            let natural: [f32; 8] = {
+                let mut nat = [0.0f32; 8];
+                for col in 0..8 {
+                    let header = format!("{} ▲", headers[col]);
+                    let mut max_w = measure_text_width(ui, &header);
+                    for (_, cells) in &rows_view {
+                        max_w = max_w.max(measure_text_width(ui, &cells[col]));
+                    }
+                    nat[col] = (max_w + 16.0).clamp(60.0, 800.0);
+                }
+                nat
+            };
+
+            egui::ScrollArea::horizontal()
+                .id_salt("ts_hscroll")
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
-                    // Row order follows the header sort (user request
-                    // 23.12.2026); the triples drive the pure comparator.
-                    let mut ordered: Vec<(Entry, (String, i64, String))> = self
-                        .entries
-                        .iter()
-                        .cloned()
-                        .map(|e| {
-                            let st = self.stats.get(&e.name).cloned().unwrap_or_default();
-                            let rate = self.rate.get(&e.name).copied().unwrap_or(0.0);
-                            let triple = (
-                                e.name.clone(),
-                                e.size,
-                                seeder_status_text(&st, rate),
-                            );
-                            (e, triple)
-                        })
-                        .collect();
-                    if let Some(col) = self.sort_col {
-                        let desc = self.sort_desc;
-                        ordered.sort_by(|a, b| share_triple_cmp(col, desc, &a.1, &b.1));
-                    }
-                    let mut ctx_menu: Option<(usize, &'static str)> = None;
-                    for (ri, (entry, _)) in ordered.iter().enumerate() {
-                        let name = entry.name.clone();
-                        let stats = self.stats.get(&name).cloned().unwrap_or_default();
-                        let rate = self.rate.get(&name).copied().unwrap_or(0.0);
-                        let pending = self.pending.get(&name).cloned();
-                        let seeding = self.seeding_state(&name);
-                        let row_rect = ui
-                            .allocate_rect(
-                                egui::Rect::from_min_size(
-                                    ui.cursor().min,
-                                    egui::vec2(avail, row_h),
-                                ),
-                                egui::Sense::hover(),
-                            )
-                            .rect;
-                        let selected = self.selected == Some(ri);
-                        let painter = ui.painter().with_clip_rect(row_rect);
-                        if selected {
-                            painter.rect_filled(row_rect, 0.0, ui.visuals().selection.bg_fill);
-                        }
-                        let text_color = ui.visuals().text_color();
-                        let mono = egui::TextStyle::Monospace.resolve(ui.style());
-                        let body = egui::TextStyle::Body.resolve(ui.style());
-                        // Model
-                        let galley = ui.ctx().fonts_mut(|f| {
-                            f.layout_no_wrap(
-                                name.clone(),
-                                mono.clone(),
-                                if selected { ui.visuals().strong_text_color() } else { text_color },
-                            )
-                        });
-                        painter.galley(
-                            egui::pos2(
-                                row_rect.left() + 8.0,
-                                row_rect.center().y - galley.size().y * 0.5,
-                            ),
-                            galley,
-                            if selected { ui.visuals().strong_text_color() } else { text_color },
+                    ui.set_min_width(total_w);
+                    // Stationary header band.
+                    let head_pos = ui.cursor().min;
+                    let head_rect = ui
+                        .allocate_rect(
+                            Rect::from_min_size(head_pos, egui::vec2(total_w, HEAD_H)),
+                            egui::Sense::hover(),
+                        )
+                        .rect;
+                    let hp = ui.painter();
+                    hp.rect_filled(head_rect, 0.0, header_fill);
+                    hp.hline(head_rect.x_range(), head_rect.bottom() - 0.5, stroke);
+                    let hfont = egui::TextStyle::Body.resolve(ui.style());
+                    let hcolor = ui.visuals().strong_text_color();
+                    let mut hx = head_rect.left();
+                    for col in 0..8 {
+                        let w = widths[col];
+                        let cell_rect = Rect::from_min_size(
+                            egui::pos2(hx, head_rect.top()),
+                            egui::vec2(w, HEAD_H),
                         );
-                        // Size (right aligned)
-                        let size_text = i18n::format_bytes(Some(entry.size));
-                        let galley = ui.ctx().fonts_mut(|f| {
-                            f.layout_no_wrap(size_text, body.clone(), text_color)
-                        });
-                        painter.galley(
-                            egui::pos2(
-                                row_rect.left() + model_w + size_w - 8.0 - galley.size().x,
-                                row_rect.center().y - galley.size().y * 0.5,
-                            ),
-                            galley,
-                            text_color,
-                        );
-                        // Status
-                        let status_text = seeder_status_text(&stats, rate);
-                        let galley = ui.ctx().fonts_mut(|f| {
-                            f.layout_no_wrap(status_text, body.clone(), text_color)
-                        });
-                        painter.galley(
-                            egui::pos2(
-                                row_rect.left() + model_w + size_w + 8.0,
-                                row_rect.center().y - galley.size().y * 0.5,
-                            ),
-                            galley,
-                            text_color,
-                        );
-                        // Row grid lines
-                        painter.vline(row_rect.left() + model_w, row_rect.y_range(), stroke);
-                        painter.vline(row_rect.left() + model_w + size_w, row_rect.y_range(), stroke);
-                        painter.hline(row_rect.x_range(), row_rect.bottom() - 0.5, stroke);
-
-                        // Selection area excludes the action column; anchored
-                        // at the row's TOP-left (left_bottom shifted the hit
-                        // area one row down).
-                        let select_rect = Rect::from_min_size(
-                            row_rect.left_top(),
-                            egui::vec2(avail - action_w, row_h),
+                        let sort_rect = Rect::from_min_max(
+                            egui::pos2(cell_rect.left() + 4.0, cell_rect.top()),
+                            egui::pos2(cell_rect.right() - 4.0, cell_rect.bottom()),
                         );
                         let resp = ui.interact(
-                            select_rect,
-                            egui::Id::unique(("share_row", ri)),
+                            sort_rect,
+                            egui::Id::unique(("ts_hdr_sort", col)),
                             egui::Sense::click(),
                         );
                         if resp.clicked() {
-                            self.selected = Some(ri);
+                            if self.sort_col == Some(col) {
+                                self.sort_desc = !self.sort_desc;
+                            } else {
+                                self.sort_col = Some(col);
+                                self.sort_desc = false;
+                            }
+                            self.selected_key = None;
                         }
-                        super::widgets::context_menu_close_away(
-                            &resp,
-                            &mut self.ctx_menu_rect,
-                            |ui| {
-                                if super::widgets::menu_item(ui, &i18n::tr("Seed"), true) {
-                                    ctx_menu = Some((ri, "seed"));
-                                    ui.close();
-                                }
-                                if super::widgets::menu_item(ui, &i18n::tr("Stop"), true) {
-                                    ctx_menu = Some((ri, "stop"));
-                                    ui.close();
-                                }
-                                if super::widgets::menu_item(
-                                    ui,
-                                    &i18n::tr("Save .torrent with web seed"),
-                                    true,
-                                ) {
-                                    ctx_menu = Some((ri, "webseed"));
-                                    ui.close();
-                                }
-                                if super::widgets::menu_item(
-                                    ui,
-                                    &i18n::tr("Copy magnet link"),
-                                    true,
-                                ) {
-                                    ctx_menu = Some((ri, "copy"));
-                                    ui.close();
-                                }
-                            },
+                        if resp.hovered() {
+                            hp.rect_filled(
+                                sort_rect,
+                                0,
+                                if ui.visuals().dark_mode {
+                                    egui::Color32::from_white_alpha(10)
+                                } else {
+                                    egui::Color32::from_white_alpha(6)
+                                },
+                            );
+                        }
+                        let sep = Rect::from_center_size(
+                            egui::pos2(cell_rect.right(), cell_rect.center().y),
+                            egui::vec2(7.0, HEAD_H),
                         );
-
-                        // Per-row seeding toggle button (action column),
-                        // anchored at the row's top-left inside the row.
-                        let btn_rect = Rect::from_min_size(
-                            row_rect.left_top() + egui::vec2(avail - action_w + 6.0, 3.0),
-                            egui::vec2(action_w - 12.0, row_h - 6.0),
+                        let sresp = ui.interact(
+                            sep,
+                            egui::Id::unique(("ts_sep", col)),
+                            egui::Sense::click_and_drag(),
                         );
-                        let btn_resp = ui.interact(btn_rect, egui::Id::unique(("share_btn", ri)), egui::Sense::click());
-                        let label = seed_button_label(pending.as_ref(), seeding);
+                        if sresp.double_clicked() {
+                            self.col_w_override[col] = Some(natural[col]);
+                        } else if sresp.dragged() {
+                            if let Some(p) = ui.ctx().input(|i| i.pointer.interact_pos()) {
+                                let left = head_rect.left()
+                                    + widths[..col].iter().sum::<f32>();
+                                self.col_w_override[col] =
+                                    Some((p.x - left).clamp(60.0, 800.0));
+                            }
+                        }
+                        if sresp.hovered() || sresp.dragged() {
+                            ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+                            hp.vline(
+                                cell_rect.right(),
+                                head_rect.y_range().shrink(3.0),
+                                egui::Stroke::new(2.0, ui.visuals().weak_text_color()),
+                            );
+                        }
+                        let arrow = if self.sort_col == Some(col) {
+                            if self.sort_desc {
+                                " ▼"
+                            } else {
+                                " ▲"
+                            }
+                        } else {
+                            ""
+                        };
+                        let label = format!("{}{arrow}", headers[col]);
                         let galley = ui.ctx().fonts_mut(|f| {
-                            f.layout_no_wrap(label.clone(), body.clone(), ui.visuals().strong_text_color())
+                            f.layout_no_wrap(label, hfont.clone(), hcolor)
                         });
-                        let bg = ui.visuals().widgets.inactive.bg_fill;
-                        ui.painter().rect_filled(btn_rect, 3.0, bg);
-                        ui.painter().rect_stroke(
-                            btn_rect,
-                            3.0,
-                            egui::Stroke::new(1.0, ui.visuals().widgets.noninteractive.bg_stroke.color),
-                            egui::StrokeKind::Inside,
-                        );
-                        ui.painter().galley(
-                            btn_rect.center() - galley.size() * 0.5,
-                            galley,
-                            ui.visuals().strong_text_color(),
-                        );
-                        if btn_resp.clicked() {
-                            toggle = Some((name.clone(), !seeding));
-                        }
-                        let hover = btn_resp.hovered();
-                        if hover {
-                            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                        }
+                        let pos = if align_right[col] {
+                            egui::pos2(
+                                hx + w - 8.0 - galley.size().x,
+                                head_rect.center().y - galley.size().y * 0.5,
+                            )
+                        } else {
+                            egui::pos2(hx + 8.0, head_rect.center().y - galley.size().y * 0.5)
+                        };
+                        hp.galley(pos, galley, hcolor);
+                        hx += w;
+                        hp.vline(hx, head_rect.y_range(), stroke);
                     }
-                    if let Some((ri, action)) = ctx_menu {
-                        row_action = Some((ri, match action {
-                            "seed" => "seed_on",
-                            "stop" => "seed_off",
-                            "webseed" => "webseed",
-                            _ => "copy",
-                        }));
+
+                    // Scrollable body under the stationary header (same
+                    // horizontal scroll lane as the header).
+                    let body_h = ui.available_height().max(60.0);
+                    egui::ScrollArea::vertical()
+                        .id_salt("ts_vscroll")
+                        .auto_shrink([false, false])
+                        .max_height(body_h)
+                        .show(ui, |ui| {
+                            ui.set_min_width(total_w);
+                            let body_font = egui::TextStyle::Body.resolve(ui.style());
+                            for (ri, (snap, cells)) in rows_view.iter().enumerate() {
+                                let row_pos = ui.cursor().min;
+                                let resp = ui.allocate_rect(
+                                    Rect::from_min_size(row_pos, egui::vec2(total_w, ROW_H)),
+                                    egui::Sense::click(),
+                                );
+                                let row_rect = resp.rect;
+                                let selected = self
+                                    .selected_key
+                                    .as_deref()
+                                    .map(|k| k == snap.registry_key)
+                                    .unwrap_or(false);
+                                let painter = ui.painter().with_clip_rect(row_rect);
+                                if selected {
+                                    painter.rect_filled(
+                                        row_rect,
+                                        0.0,
+                                        ui.visuals().selection.bg_fill,
+                                    );
+                                }
+                                let base_color = if selected {
+                                    text_on_selection(ui)
+                                } else {
+                                    ui.visuals().text_color()
+                                };
+                                let name_color = if matches!(
+                                    snap.phase,
+                                    TorrentPhase::Seeding | TorrentPhase::Completed
+                                ) && !selected
+                                {
+                                    phase_color(ui, snap.phase)
+                                } else {
+                                    base_color
+                                };
+                                let mut cx = row_rect.left();
+                                for col in 0..8 {
+                                    let w = widths[col];
+                                    let cell_rect = Rect::from_min_size(
+                                        egui::pos2(cx, row_rect.top()),
+                                        egui::vec2(w, ROW_H),
+                                    );
+                                    let ccolor = if selected {
+                                        // Qt HighlightedText paints every cell
+                                        // of the selected row in one colour.
+                                        base_color
+                                    } else if col == 0 {
+                                        name_color
+                                    } else if col == 3 && snap.phase == TorrentPhase::Error {
+                                        ui.visuals().error_fg_color
+                                    } else {
+                                        base_color
+                                    };
+                                    if col == 2 {
+                                        // Bar text sits on the theme track, not
+                                        // the selection highlight.
+                                        paint_progress_cell(
+                                            ui,
+                                            cell_rect,
+                                            snap.progress,
+                                            snap.phase,
+                                            &cells[2],
+                                            ui.visuals().text_color(),
+                                        );
+                                    } else {
+                                        let g = widgets::elide_galley(
+                                            ui,
+                                            &cells[col],
+                                            &body_font,
+                                            ccolor,
+                                            w - 14.0,
+                                        );
+                                        let pos_x = if align_right[col] {
+                                            cx + w - 8.0 - g.size().x
+                                        } else {
+                                            cx + 8.0
+                                        };
+                                        painter.galley(
+                                            egui::pos2(
+                                                pos_x,
+                                                row_rect.center().y - g.size().y * 0.5,
+                                            ),
+                                            g,
+                                            ccolor,
+                                        );
+                                    }
+                                    cx += w;
+                                    painter.vline(cx, row_rect.y_range(), stroke);
+                                }
+                                painter.hline(row_rect.x_range(), row_rect.bottom() - 0.5, stroke);
+
+                                // Context menu (flat native rows, closes on
+                                // click away / focus loss via shared helper).
+                                let mut ctx_kind: Option<RowActionKind> = None;
+                                widgets::context_menu_close_away(
+                                    &resp,
+                                    &mut menu_rect,
+                                    |ui| {
+                                        let active = matches!(
+                                            snap.phase,
+                                            TorrentPhase::Seeding
+                                                | TorrentPhase::Downloading
+                                                | TorrentPhase::Metadata
+                                                | TorrentPhase::Completed
+                                        );
+                                        if active {
+                                            if widgets::menu_item(ui, &i18n::tr("Stop"), true) {
+                                                ctx_kind = Some(RowActionKind::Stop);
+                                                ui.close();
+                                            }
+                                        } else if widgets::menu_item(
+                                            ui,
+                                            &i18n::tr("Start"),
+                                            true,
+                                        ) {
+                                            ctx_kind = Some(RowActionKind::Start);
+                                            ui.close();
+                                        }
+                                        if widgets::menu_item(ui, &i18n::tr("Open folder"), true) {
+                                            ctx_kind = Some(RowActionKind::OpenFolder);
+                                            ui.close();
+                                        }
+                                        ui.separator();
+                                        let can_mag = !snap.magnet.is_empty();
+                                        if widgets::menu_item(
+                                            ui,
+                                            &i18n::tr("Copy magnet link"),
+                                            can_mag,
+                                        ) {
+                                            ctx_kind = Some(RowActionKind::CopyMagnet);
+                                            ui.close();
+                                        }
+                                        let can_hash = !snap.info_hash.is_empty();
+                                        if widgets::menu_item(
+                                            ui,
+                                            &i18n::tr("Copy info hash"),
+                                            can_hash,
+                                        ) {
+                                            ctx_kind = Some(RowActionKind::CopyHash);
+                                            ui.close();
+                                        }
+                                        let can_save = !snap.torrent_path.is_empty()
+                                            && PathBuf::from(&snap.torrent_path).is_file();
+                                        if widgets::menu_item(
+                                            ui,
+                                            &i18n::tr("Save .torrent with web seed"),
+                                            can_save,
+                                        ) {
+                                            ctx_kind = Some(RowActionKind::SaveWebseed);
+                                            ui.close();
+                                        }
+                                        ui.separator();
+                                        if widgets::menu_item(
+                                            ui,
+                                            &i18n::tr("Remove torrent"),
+                                            true,
+                                        ) {
+                                            ctx_kind = Some(RowActionKind::Remove);
+                                            ui.close();
+                                        }
+                                        if widgets::menu_item(
+                                            ui,
+                                            &i18n::tr("Remove torrent and delete files"),
+                                            true,
+                                        ) {
+                                            ctx_kind = Some(RowActionKind::RemoveDelete);
+                                            ui.close();
+                                        }
+                                    },
+                                );
+
+                                if resp.clicked() || resp.secondary_clicked() {
+                                    selected_click = Some(ri);
+                                }
+                                if let Some(kind) = ctx_kind {
+                                    selected_click = Some(ri);
+                                    row_ui_action = Some(match kind {
+                                        RowActionKind::Start => {
+                                            UiAction::Start(snap.clone())
+                                        }
+                                        RowActionKind::Stop => UiAction::Stop(snap.clone()),
+                                        RowActionKind::OpenFolder => {
+                                            UiAction::OpenFolder(snap.clone())
+                                        }
+                                        RowActionKind::CopyMagnet => {
+                                            UiAction::CopyMagnet(snap.clone())
+                                        }
+                                        RowActionKind::CopyHash => {
+                                            UiAction::CopyHash(snap.clone())
+                                        }
+                                        RowActionKind::SaveWebseed => {
+                                            UiAction::SaveWebseed(snap.clone())
+                                        }
+                                        RowActionKind::Remove => {
+                                            UiAction::Remove(snap.clone(), false)
+                                        }
+                                        RowActionKind::RemoveDelete => {
+                                            UiAction::Remove(snap.clone(), true)
+                                        }
+                                    });
+                                }
+                            }
+                        });
+                });
+            // Keep the scroll area/buffer result ignored; selection is applied below.
+        });
+
+        if let Some(ri) = selected_click {
+            if let Some((snap, _)) = rows_view.get(ri) {
+                self.selected_key = Some(snap.registry_key.clone());
+            }
+        }
+        if let Some(act) = row_ui_action {
+            self.apply_action(act);
+        }
+        self.ctx_menu_rect = menu_rect.filter(|r| r.is_finite() && *r != Rect::NOTHING);
+        if let Some(act) = action {
+            self.apply_action(act);
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum RowActionKind {
+    Start,
+    Stop,
+    OpenFolder,
+    CopyMagnet,
+    CopyHash,
+    SaveWebseed,
+    Remove,
+    RemoveDelete,
+}
+
+enum UiAction {
+    OpenTorrent,
+    OpenAddress,
+    CreateTorrent,
+    Settings,
+    Start(TorrentSnapshot),
+    Stop(TorrentSnapshot),
+    OpenFolder(TorrentSnapshot),
+    CopyMagnet(TorrentSnapshot),
+    CopyHash(TorrentSnapshot),
+    SaveWebseed(TorrentSnapshot),
+    Remove(TorrentSnapshot, bool),
+}
+
+fn measure_text_width(ui: &Ui, text: &str) -> f32 {
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    ui.ctx()
+        .fonts_mut(|f| {
+            f.layout_no_wrap(text.to_string(), font, egui::Color32::WHITE)
+                .size()
+                .x
+        })
+}
+
+/// Foreground colour on a highlighted (selected) row/tab: pick white on dark
+/// highlight fills and the normal text colour on light ones, like Qt's
+/// HighlightedText role. Derived from the live selection colour, never a
+/// hardcoded palette value.
+fn text_on_selection(ui: &Ui) -> egui::Color32 {
+    let bg = ui.visuals().selection.bg_fill;
+    let lum = (0.299 * bg.r() as f32 + 0.587 * bg.g() as f32 + 0.114 * bg.b() as f32) / 255.0;
+    if lum < 0.62 {
+        egui::Color32::WHITE
+    } else {
+        ui.visuals().text_color()
+    }
+}
+
+fn sidebar_group(ui: &mut Ui, label: &str) {
+    ui.add_space(6.0);
+    ui.label(
+        egui::RichText::new(label)
+            .weak()
+            .size(11.0)
+            .strong(),
+    );
+    ui.add_space(2.0);
+}
+
+fn sidebar_row(ui: &mut Ui, label: &str, count: usize, selected: bool) -> egui::Response {
+    let w = ui.available_width().max(80.0);
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, 24.0), egui::Sense::click());
+    let painter = ui.painter();
+    if selected {
+        painter.rect_filled(rect, 3.0, ui.visuals().selection.bg_fill);
+    } else if resp.hovered() {
+        painter.rect_filled(
+            rect,
+            3.0,
+            if ui.visuals().dark_mode {
+                egui::Color32::from_white_alpha(10)
+            } else {
+                egui::Color32::from_white_alpha(6)
+            },
+        );
+    }
+    let color = if selected {
+        text_on_selection(ui)
+    } else {
+        ui.visuals().text_color()
+    };
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let g_label = widgets::elide_galley(ui, label, &font, color, w - 52.0);
+    painter.galley(
+        egui::pos2(rect.left() + 10.0, rect.center().y - g_label.size().y * 0.5),
+        g_label,
+        color,
+    );
+    if count > 0 {
+        let count_text = count.to_string();
+        let g_count = ui
+            .ctx()
+            .fonts_mut(|f| f.layout_no_wrap(count_text.clone(), font.clone(), ui.visuals().weak_text_color()));
+        let ccolor = if selected {
+            text_on_selection(ui)
+        } else {
+            ui.visuals().weak_text_color()
+        };
+        painter.galley(
+            egui::pos2(
+                rect.right() - 10.0 - g_count.size().x,
+                rect.center().y - g_count.size().y * 0.5,
+            ),
+            g_count,
+            ccolor,
+        );
+    }
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    resp
+}
+
+/// qBittorrent-style flat detail tab with a small glyph and an accent top
+/// line on the selected tab.
+fn detail_tab_button(ui: &mut Ui, glyph: &str, label: &str, selected: bool) -> egui::Response {
+    let dark = ui.visuals().dark_mode;
+    let rgba = crate::icon::cached_mono_menu_icon(glyph, 14, dark);
+    let img = egui::ColorImage::from_rgba_unmultiplied([14, 14], &rgba);
+    let tex = ui.ctx().load_texture_cached(
+        format!("ts_tab_{glyph}"),
+        egui::Id::unique(("ts_tab_glyph", glyph, dark)),
+        img,
+        egui::TextureOptions::LINEAR,
+    );
+    let visuals = ui.visuals();
+    let strong = visuals.strong_text_color();
+    let normal = visuals.text_color();
+    let color = if selected { strong } else { normal };
+    let font = egui::TextStyle::Button.resolve(ui.style());
+    // Lay the glyph out with the actual theme colour: laying it out WHITE
+    // baked white sections into the galley, so fallback colour was ignored and
+    // labels turned invisible on light themes.
+    let g_text = ui.ctx().fonts_mut(|f| {
+        f.layout_no_wrap(label.to_string(), font, color)
+    });
+    let w = 14.0 + 6.0 + g_text.size().x + 24.0;
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, 28.0), egui::Sense::click());
+    let painter = ui.painter().with_clip_rect(rect);
+    if selected {
+        painter.rect_filled(rect, 3.0, super::widgets::pane_fill(ui));
+        let accent = super::accent_color(!dark);
+        painter.hline(
+            rect.x_range(),
+            rect.top() + 1.0,
+            egui::Stroke::new(2.0, accent),
+        );
+    } else if resp.hovered() {
+        painter.rect_filled(
+            rect,
+            3.0,
+            if dark {
+                egui::Color32::from_white_alpha(10)
+            } else {
+                egui::Color32::from_white_alpha(6)
+            },
+        );
+    }
+    painter.image(
+        tex.id(),
+        Rect::from_min_size(
+            egui::pos2(rect.left() + 10.0, rect.center().y - 7.0),
+            egui::vec2(14.0, 14.0),
+        ),
+        Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+        if selected { strong } else { normal },
+    );
+    painter.galley(
+        egui::pos2(
+            rect.left() + 10.0 + 14.0 + 6.0,
+            rect.center().y - g_text.size().y * 0.5,
+        ),
+        g_text,
+        color,
+    );
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    resp
+}
+
+/// Draw the progress track + filled bar in the «Progress» column and center
+/// the percentage text above it (qBittorrent progress-bar delegate look).
+fn paint_progress_cell(
+    ui: &Ui,
+    cell_rect: Rect,
+    progress: f64,
+    phase: TorrentPhase,
+    text: &str,
+    text_color: egui::Color32,
+) {
+    let p = progress.clamp(0.0, 1.0);
+    let bar = Rect::from_min_size(
+        egui::pos2(cell_rect.left() + 8.0, cell_rect.center().y - 7.0),
+        egui::vec2((cell_rect.width() - 16.0).max(4.0), 14.0),
+    );
+    let painter = ui.painter().with_clip_rect(cell_rect);
+    // Theme-adaptive track (no hardcoded palette): same band as table headers.
+    let track = widgets::header_fill(ui);
+    painter.rect_filled(bar, 2.0, track);
+    if p > 0.0 {
+        let c = phase_color(ui, phase);
+        let alpha = if ui.visuals().dark_mode { 170 } else { 95 };
+        let fill = egui::Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), alpha);
+        let mut filled = bar;
+        filled.max.x = bar.left() + (bar.width() * p as f32).max(2.0);
+        painter.rect_filled(filled, 2.0, fill);
+    }
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let galley = ui
+        .ctx()
+        .fonts_mut(|f| f.layout_no_wrap(text.to_string(), font, text_color));
+    painter.galley(
+        cell_rect.center() - galley.size() * 0.5,
+        galley,
+        text_color,
+    );
+}
+
+fn draw_table_grid(ui: &mut Ui, id: &str, headers: &[&str], rows: &[Vec<String>]) {
+    egui::ScrollArea::horizontal()
+        .id_salt(format!("{id}_hscroll"))
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            egui::Grid::new(id)
+                .num_columns(headers.len())
+                .striped(true)
+                .spacing([18.0, 4.0])
+                .show(ui, |ui| {
+                    for h in headers {
+                        ui.label(egui::RichText::new(*h).strong());
+                    }
+                    ui.end_row();
+                    for row in rows {
+                        for c in row {
+                            ui.label(c);
+                        }
+                        ui.end_row();
                     }
                 });
         });
+}
 
-        if let Some((name, desired)) = toggle {
-            self.request_seed(&name, desired);
-        }
-        if let Some((idx, action)) = row_action {
-            if let Some(entry) = self.entries.get(idx).cloned() {
-                match action {
-                    "webseed" => self.save_webseed(&entry),
-                    "copy" => self.copy_magnet(&entry),
-                    "seed_on" => self.request_seed(&entry.name, true),
-                    _ => self.request_seed(&entry.name, false),
+fn fact_value_or_dash(v: &str) -> String {
+    if v.is_empty() {
+        "—".to_string()
+    } else {
+        v.to_string()
+    }
+}
+
+fn render_detail_body(ui: &mut Ui, tab: usize, snap: &TorrentSnapshot) {
+    match tab {
+        0 => {
+            let speed = |v: u64| fact_value_or_dash(&format_speed(v));
+            let ports = |v: u16| {
+                if v == 0 {
+                    "—".to_string()
+                } else {
+                    v.to_string()
                 }
+            };
+            let ratio = if snap.downloaded > 0 {
+                snap.uploaded as f64 / snap.downloaded as f64
+            } else {
+                0.0
+            };
+            let pack = format!(
+                "{} × {}",
+                snap.pieces_total,
+                i18n::format_bytes(Some(snap.piece_length as i64))
+            );
+            let mapping = match snap.port_mapped {
+                Some(true) => i18n::tr("Yes"),
+                Some(false) => i18n::tr("No"),
+                None => "—".to_string(),
+            };
+            let facts: Vec<(&str, String)> = vec![
+                ("Name", snap.name.clone()),
+                ("Info hash", snap.info_hash.clone()),
+                ("Size", i18n::format_bytes(Some(snap.size as i64))),
+                ("Status", share_status_text(snap)),
+                ("Progress", format_progress(snap.progress)),
+                ("Ratio", format!("{:.2}", ratio)),
+                (
+                    "Downloaded",
+                    i18n::format_bytes(Some(snap.downloaded as i64)),
+                ),
+                (
+                    "Uploaded",
+                    i18n::format_bytes(Some(snap.uploaded as i64)),
+                ),
+                ("Download speed", speed(snap.dl_bps)),
+                ("Upload speed", speed(snap.up_bps)),
+                ("Pieces", pack),
+                ("Save path", fact_value_or_dash(&snap.save_path)),
+                ("Torrent file", fact_value_or_dash(&snap.torrent_path)),
+                ("Source", fact_value_or_dash(&snap.source)),
+                ("Seeding port", ports(snap.seeding_port)),
+                ("Web seed port", ports(snap.webseed_port)),
+                (
+                    "DHT nodes",
+                    if snap.dht_enabled {
+                        snap.dht_nodes.to_string()
+                    } else {
+                        "—".to_string()
+                    },
+                ),
+                ("Port mapping", mapping),
+            ];
+            egui::ScrollArea::vertical()
+                .id_salt("ts_general_scroll")
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    egui::Grid::new("ts_general_grid")
+                        .num_columns(2)
+                        .spacing([24.0, 4.0])
+                        .show(ui, |ui| {
+                            for (k, v) in facts {
+                                ui.label(egui::RichText::new(i18n::tr(k)).weak());
+                                if k == "Info hash" || k == "Torrent file" || k == "Save path" {
+                                    ui.add(
+                                        egui::Label::new(
+                                            egui::RichText::new(v).monospace().size(11.0),
+                                        )
+                                        .wrap(),
+                                    );
+                                } else {
+                                    ui.label(v);
+                                }
+                                ui.end_row();
+                            }
+                        });
+                });
+        }
+        1 => {
+            let headers = [
+                i18n::tr("URL"),
+                i18n::tr("Status"),
+                i18n::tr("Error"),
+                i18n::tr("Interval"),
+                i18n::tr("Next announce"),
+                i18n::tr("Seeds"),
+                i18n::tr("Leechers"),
+            ];
+            let rows: Vec<Vec<String>> = snap
+                .trackers
+                .iter()
+                .map(|t: &TrackerDetail| {
+                    vec![
+                        t.url.clone(),
+                        tracker_status_label(&t.status),
+                        t.error.clone(),
+                        t.interval
+                            .map(|v| format!("{v} s"))
+                            .unwrap_or_else(|| "—".to_string()),
+                        t.next_announce_secs
+                            .map(|v| format!("{v} s"))
+                            .unwrap_or_else(|| "—".to_string()),
+                        t.seeds.map(|v| v.to_string()).unwrap_or_else(|| "—".to_string()),
+                        t.leechers
+                            .map(|v| v.to_string())
+                            .unwrap_or_else(|| "—".to_string()),
+                    ]
+                })
+                .collect();
+            if rows.is_empty() {
+                ui.label(egui::RichText::new("—").weak());
+            } else {
+                draw_table_grid(
+                    ui,
+                    "ts_trackers_grid",
+                    &headers.iter().map(|s| s.as_str()).collect::<Vec<_>>(),
+                    &rows,
+                );
             }
         }
-        if close {
-            self.should_close = true;
+        2 => {
+            let headers = [
+                i18n::tr("IP"),
+                i18n::tr("Port"),
+                i18n::tr("Direction"),
+                i18n::tr("Flags"),
+                i18n::tr("Client"),
+                i18n::tr("Progress"),
+                i18n::tr("Download"),
+                i18n::tr("Upload"),
+                i18n::tr("State"),
+            ];
+            let rows: Vec<Vec<String>> = snap
+                .peer_details
+                .iter()
+                .map(|p: &PeerDetail| {
+                    vec![
+                        p.ip.clone(),
+                        p.port.to_string(),
+                        direction_label(&p.direction),
+                        p.flags.clone(),
+                        p.client.clone(),
+                        format_progress(p.progress),
+                        format_speed(p.dl_bps),
+                        format_speed(p.up_bps),
+                        peer_state_label(&p.state),
+                    ]
+                })
+                .collect();
+            if rows.is_empty() {
+                ui.label(egui::RichText::new("—").weak());
+            } else {
+                draw_table_grid(
+                    ui,
+                    "ts_peers_grid",
+                    &headers.iter().map(|s| s.as_str()).collect::<Vec<_>>(),
+                    &rows,
+                );
+            }
         }
+        3 => {
+            let headers = [
+                i18n::tr("URL"),
+                i18n::tr("Port"),
+                i18n::tr("Status"),
+                i18n::tr("Uploaded"),
+            ];
+            let rows: Vec<Vec<String>> = snap
+                .webseeds
+                .iter()
+                .map(|w: &WebSeedDetail| {
+                    vec![
+                        w.url.clone(),
+                        url_port(&w.url),
+                        webseed_status_label(&w.status),
+                        i18n::format_bytes(Some(w.uploaded as i64)),
+                    ]
+                })
+                .collect();
+            if rows.is_empty() {
+                ui.label(egui::RichText::new("—").weak());
+            } else {
+                draw_table_grid(
+                    ui,
+                    "ts_webseeds_grid",
+                    &headers.iter().map(|s| s.as_str()).collect::<Vec<_>>(),
+                    &rows,
+                );
+            }
+        }
+        4 => {
+            let headers = [i18n::tr("Path"), i18n::tr("Size"), i18n::tr("Progress")];
+            let rows: Vec<Vec<String>> = snap
+                .files
+                .iter()
+                .map(|f: &FileDetail| {
+                    vec![
+                        f.path.clone(),
+                        i18n::format_bytes(Some(f.size as i64)),
+                        format_progress(f.progress),
+                    ]
+                })
+                .collect();
+            if rows.is_empty() {
+                ui.label(egui::RichText::new("—").weak());
+            } else {
+                draw_table_grid(
+                    ui,
+                    "ts_files_grid",
+                    &headers.iter().map(|s| s.as_str()).collect::<Vec<_>>(),
+                    &rows,
+                );
+            }
+        }
+        _ => {}
     }
 }
 
@@ -830,48 +2054,96 @@ impl TorrentShareApp {
 mod tests {
     use super::*;
 
-    #[test]
-    fn seeder_status_captions_follow_original_format() {
-        let stopped = crate::ipc::SeederStats::default();
-        assert_eq!(seeder_status_text(&stopped, 0.0), i18n::tr("Stopped"));
-        let stats = crate::ipc::SeederStats {
-            seeding: true,
-            peers: 2,
-            uploaded: 2048,
-        };
-        let text = seeder_status_text(&stats, 340.5);
-        assert!(text.contains("2 peers"));
-        assert!(text.contains("340.5 kB/s"));
-        assert!(text.contains(&i18n::format_bytes(Some(2048))));
+    fn snap(name: &str, size: u64, progress: f64, phase: TorrentPhase) -> TorrentSnapshot {
+        TorrentSnapshot {
+            name: name.to_string(),
+            size,
+            progress,
+            phase,
+            ..Default::default()
+        }
     }
 
     #[test]
-    fn seed_button_labels_show_pending_states() {
-        let pending_on = PendingSeed { desired: true, since: Instant::now() };
-        let pending_off = PendingSeed { desired: false, since: Instant::now() };
-        assert_eq!(seed_button_label(Some(&pending_on), false), i18n::tr("Starting…"));
-        assert_eq!(seed_button_label(Some(&pending_off), true), i18n::tr("Stopping…"));
-        assert_eq!(seed_button_label(None, true), i18n::tr("Stop"));
-        assert_eq!(seed_button_label(None, false), i18n::tr("Seed"));
-    }
-
-    #[test]
-    fn share_header_sort_orders_each_column_with_direction() {
-        let a = ("beta.basalt".to_string(), 100, "Stopped".to_string());
-        let b = ("alpha.basalt".to_string(), 300, "Seeding: 2 peers".to_string());
-        // Model: case-insensitive name.
-        assert_eq!(share_triple_cmp(0, false, &a, &b), std::cmp::Ordering::Greater);
-        assert_eq!(share_triple_cmp(0, true, &a, &b), std::cmp::Ordering::Less);
-        // Size: numeric.
-        assert_eq!(share_triple_cmp(1, false, &a, &b), std::cmp::Ordering::Less);
-        assert_eq!(share_triple_cmp(1, true, &a, &b), std::cmp::Ordering::Greater);
-        // Status: case-insensitive caption.
+    fn snapshot_comparator_orders_all_columns() {
+        let mut a = snap("beta", 100, 0.2, TorrentPhase::Downloading);
+        a.seeds_connected = 1;
+        a.peers_connected = 4;
+        a.dl_bps = 100;
+        a.up_bps = 50;
+        let mut b = snap("alpha", 300, 0.5, TorrentPhase::Seeding);
+        b.seeds_connected = 2;
+        b.peers_connected = 9;
+        b.dl_bps = 200;
+        b.up_bps = 20;
+        // Name ascending/descending
         assert_eq!(
-            share_triple_cmp(2, false, &a, &b),
+            share_snapshot_cmp(0, false, &a, &b),
             std::cmp::Ordering::Greater
         );
-        // Equal keys keep a stable direction (no panic, no swap surprise).
+        assert_eq!(
+            share_snapshot_cmp(0, true, &a, &b),
+            std::cmp::Ordering::Less
+        );
+        // Size, progress numeric
+        assert_eq!(share_snapshot_cmp(1, false, &a, &b), std::cmp::Ordering::Less);
+        assert_eq!(share_snapshot_cmp(2, false, &a, &b), std::cmp::Ordering::Less);
+        // Speeds
+        assert_eq!(share_snapshot_cmp(6, false, &a, &b), std::cmp::Ordering::Less);
+        assert_eq!(share_snapshot_cmp(7, true, &a, &b), std::cmp::Ordering::Less);
+        // Same name tie-breaks stably.
         let c = a.clone();
-        assert_eq!(share_triple_cmp(2, true, &a, &c), std::cmp::Ordering::Equal);
+        assert_eq!(share_snapshot_cmp(3, true, &a, &c), std::cmp::Ordering::Equal);
+    }
+
+    #[test]
+    fn source_from_text_recognizes_magnet_url_and_hash() {
+        let magnet = "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567&dn=x";
+        assert!(matches!(
+            source_from_text(magnet),
+            Ok(crate::torrent::client::TorrentSource::Magnet(_))
+        ));
+        assert!(matches!(
+            source_from_text("https://example.com/model.torrent"),
+            Ok(crate::torrent::client::TorrentSource::Url(_))
+        ));
+        assert!(matches!(
+            source_from_text("0123456789abcdef0123456789abcdef01234567"),
+            Ok(crate::torrent::client::TorrentSource::Hash(_))
+        ));
+        assert!(source_from_text("not a torrent").is_err());
+        assert!(source_from_text("").is_err());
+    }
+
+    #[test]
+    fn status_and_tracker_labels_localise_known_states() {
+        let mut s = snap("m", 10, 0.0, TorrentPhase::Metadata);
+        assert_eq!(share_status_text(&s), i18n::tr("Downloading metadata…"));
+        s.phase = TorrentPhase::Downloading;
+        s.progress = 0.342;
+        assert!(share_status_text(&s).contains("34.2%"));
+        s.phase = TorrentPhase::Seeding;
+        assert_eq!(share_status_text(&s), i18n::tr("Seeding"));
+        assert_eq!(tracker_status_label("Working"), i18n::tr("Working"));
+        assert_eq!(tracker_status_label("Error"), i18n::tr("Error"));
+    }
+
+    #[test]
+    fn stats_helpers_use_real_tracker_counts() {
+        let mut s = snap("m", 10, 1.0, TorrentPhase::Seeding);
+        s.seeds_connected = 0;
+        s.peers_connected = 2;
+        s.trackers = vec![TrackerDetail {
+            seeds: Some(3),
+            leechers: Some(7),
+            ..Default::default()
+        }];
+        assert_eq!(known_seeds(&s), 3);
+        assert_eq!(known_leechers(&s), 7);
+        assert_eq!(cell_text(&s, 4), "0 (3)");
+        assert_eq!(cell_text(&s, 5), "2 (7)");
+        s.trackers.clear();
+        s.peers_known = 5;
+        assert_eq!(known_leechers(&s), 5);
     }
 }

@@ -1,12 +1,11 @@
 //! Local Peer Discovery (LDP): multicast `BT-SEARCH` so seeders on the same
 //! LAN find each other directly (faster than tracker/DHT for local peers).
 //! Mirrors the original's `_ldp_announce` / `_ldp_readable`. Best effort: if
-//! the multicast socket cannot bind (port taken), LDP is simply disabled for
-//! this seeder.
-//!
-//! Note: unlike the original (SO_REUSEADDR/SO_REUSEPORT), this does not set
-//! reuse options, so only one seeder per host gets LDP on port 6771; a second
-//! seeder's LDP is disabled. Acceptable for a best-effort LAN aid.
+//! the multicast socket cannot bind, LDP is disabled for this seeder. On Unix
+//! the socket is bound with SO_REUSEADDR + SO_REUSEPORT so multiple seeders
+//! and qBittorrent/libtorrent can all share UDP port 6771 (without reuse a
+//! second process's LDP silently failed — the reason local qBittorrent never
+//! discovered our LAN address).
 
 use std::net::Ipv4Addr;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -63,6 +62,56 @@ pub fn parse_ldp_search(data: &[u8], own_info_hash: &[u8; 20], own_port: u16) ->
     Some(p)
 }
 
+/// Create a non-blocking UDP socket bound to `0.0.0.0:port` with address/port
+/// reuse (Unix). On Windows the std bind path is used (best effort).
+#[cfg(unix)]
+fn bind_reuse_udp(port: u16) -> Result<std::net::UdpSocket, String> {
+    use std::os::fd::FromRawFd;
+    unsafe {
+        let fd = libc::socket(libc::AF_INET, libc::SOCK_DGRAM, 0);
+        if fd < 0 {
+            return Err("socket failed".to_string());
+        }
+        let opt: libc::c_int = 1;
+        libc::setsockopt(
+            fd,
+            libc::SOL_SOCKET,
+            libc::SO_REUSEADDR,
+            &opt as *const _ as *const libc::c_void,
+            std::mem::size_of::<libc::c_int>() as libc::socklen_t,
+        );
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        libc::setsockopt(
+            fd,
+            libc::SOL_SOCKET,
+            libc::SO_REUSEPORT,
+            &opt as *const _ as *const libc::c_void,
+            std::mem::size_of::<libc::c_int>() as libc::socklen_t,
+        );
+        let mut addr: libc::sockaddr_in = std::mem::zeroed();
+        addr.sin_family = libc::AF_INET as libc::sa_family_t;
+        addr.sin_port = port.to_be();
+        addr.sin_addr.s_addr = 0;
+        let rc = libc::bind(
+            fd,
+            &addr as *const _ as *const libc::sockaddr,
+            std::mem::size_of::<libc::sockaddr_in>() as libc::socklen_t,
+        );
+        if rc != 0 {
+            libc::close(fd);
+            return Err("LDP bind failed".to_string());
+        }
+        let sock = std::net::UdpSocket::from_raw_fd(fd);
+        sock.set_nonblocking(true).map_err(|e| e.to_string())?;
+        Ok(sock)
+    }
+}
+
+#[cfg(not(unix))]
+fn bind_reuse_udp(port: u16) -> Result<std::net::UdpSocket, String> {
+    std::net::UdpSocket::bind(("0.0.0.0", port)).map_err(|e| e.to_string())
+}
+
 /// Run the LDP loop: announce every 30s and collect matching peers. Returns
 /// immediately (LDP disabled) if the multicast socket cannot bind.
 pub async fn ldp_run(
@@ -71,9 +120,13 @@ pub async fn ldp_run(
     listen_port: u16,
     peer_tx: tokio::sync::mpsc::UnboundedSender<Addr>,
 ) {
-    let sock = match UdpSocket::bind(("0.0.0.0", LDP_PORT)).await {
+    let std_sock = match bind_reuse_udp(LDP_PORT) {
         Ok(s) => s,
-        Err(_) => return, // port taken; LDP disabled (best effort)
+        Err(_) => return, // bind failed; LDP disabled (best effort)
+    };
+    let sock = match UdpSocket::from_std(std_sock) {
+        Ok(s) => s,
+        Err(_) => return,
     };
     let _ = sock.join_multicast_v4(LDP_GROUP, Ipv4Addr::UNSPECIFIED);
     let _ = sock.set_multicast_ttl_v4(MULTICAST_TTL);
@@ -133,6 +186,17 @@ mod tests {
         assert!(text.contains("Infohash: aabbcc\r\n"));
         assert!(text.contains("cookie: 01020304\r\n"));
         assert!(text.ends_with("\r\n\r\n"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn two_sockets_can_share_the_reuse_port() {
+        // Bind a normal port, then a second socket to the SAME port: must
+        // succeed on Unix because both bind with SO_REUSEADDR/SO_REUSEPORT.
+        let first = bind_reuse_udp(0).unwrap();
+        let port = first.local_addr().unwrap().port();
+        let second = bind_reuse_udp(port).unwrap();
+        assert_eq!(second.local_addr().unwrap().port(), port);
     }
 
     #[test]

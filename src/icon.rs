@@ -1204,6 +1204,41 @@ pub fn make_mono_menu_icon_with_color(kind: &str, size: u32, color: (u8, u8, u8)
             // Eye with a slash (password visible state).
             eye_mark(&mut g, s, lw, true);
         }
+        "folder" => {
+            // Breeze-style folder silhouette (open dialogs / open-folder btn).
+            g.polyline(
+                &[
+                    (s * 0.14, s * 0.30),
+                    (s * 0.38, s * 0.30),
+                    (s * 0.45, s * 0.22),
+                    (s * 0.82, s * 0.22),
+                    (s * 0.86, s * 0.30),
+                    (s * 0.86, s * 0.74),
+                    (s * 0.14, s * 0.74),
+                    (s * 0.14, s * 0.30),
+                ],
+                lw,
+            );
+        }
+        "link" => {
+            // Chain link (open-address btn): two interlocking rings joined by
+            // a short bar.
+            g.circle(s * 0.34, s * 0.50, s * 0.13, lw);
+            g.circle(s * 0.66, s * 0.50, s * 0.13, lw);
+            g.line(s * 0.42, s * 0.50, s * 0.58, s * 0.50, lw);
+        }
+        "files" => {
+            // Two overlapping documents (Peers/Files tabs).
+            g.round_rect(s * 0.22, s * 0.18, s * 0.40, s * 0.60, 1.0, lw);
+            g.round_rect(s * 0.40, s * 0.28, s * 0.36, s * 0.54, 1.0, lw);
+            g.line(s * 0.22, s * 0.20, s * 0.76, s * 0.20, lw);
+        }
+        "info" => {
+            // Circled information mark (General tab).
+            g.circle(s * 0.50, s * 0.50, s * 0.30, lw);
+            g.line(s * 0.50, s * 0.44, s * 0.50, s * 0.68, lw);
+            g.fill_circle(s * 0.50, s * 0.30, s * 0.05);
+        }
         _ => {}
     }
     g.rgba

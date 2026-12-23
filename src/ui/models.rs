@@ -26,7 +26,7 @@ const SPLIT_MIN_SIDE: f32 = 220.0;
 const SPLIT_DEFAULT: (f32, f32) = (640.0, 400.0);
 
 /// Original `ROW_COLOR_SCHEME`: `(dark-theme, light-theme)` hex pairs.
-fn theme_row_color(key: &str, dark: bool) -> Option<Color32> {
+pub(crate) fn theme_row_color(key: &str, dark: bool) -> Option<Color32> {
     let (dark_hex, light_hex) = match key {
         "up_to_date" | "loaded" => ("#4ADE80", "#15803D"),
         "update_available" | "obsolete" => ("#F59E0B", "#B45309"),
@@ -2297,10 +2297,46 @@ impl ModelsApp {
                                         .map(|s| s.to_string())
                                         .collect();
                                 }
-                                let link = crate::torrent::create::magnet_link(
+                                // Include direct peer + web-seed hints so local /
+                                // LAN clients can connect without router
+                                // port-forwarding or hairpin NAT.
+                                let seeding_port = obj
+                                    .get("seeding_port")
+                                    .and_then(|v| v.as_u64())
+                                    .unwrap_or(0) as u16;
+                                let webseed_port = obj
+                                    .get("webseed_port")
+                                    .and_then(|v| v.as_u64())
+                                    .unwrap_or(0) as u16;
+                                let files: Vec<String> = obj
+                                    .get("files")
+                                    .and_then(|v| v.as_array())
+                                    .map(|a| {
+                                        a.iter()
+                                            .filter_map(|f| f.as_str())
+                                            .map(String::from)
+                                            .collect()
+                                    })
+                                    .unwrap_or_default();
+                                let hints = if seeding_port > 0 {
+                                    crate::torrent::peer_hints_for_port(seeding_port)
+                                } else {
+                                    Vec::new()
+                                };
+                                let ws = if webseed_port > 0 && !files.is_empty() {
+                                    crate::torrent::web_seed_hints_for_port(
+                                        &files,
+                                        webseed_port,
+                                    )
+                                } else {
+                                    Vec::new()
+                                };
+                                let link = crate::torrent::magnet_link_with_hints(
                                     &info_hash,
                                     &r.name,
                                     &trackers,
+                                    &hints,
+                                    &ws,
                                 );
                                 ui.ctx().copy_text(link);
                                 let title = self.shared.with_config(|c| c.service.clone());

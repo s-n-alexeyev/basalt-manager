@@ -5,7 +5,7 @@
 //! `_bitfield_msg`, `_peer_extended`, `_read_span`).
 
 use std::collections::{HashMap, HashSet};
-use std::net::{SocketAddr, SocketAddrV4};
+use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -16,6 +16,7 @@ use tokio::net::{TcpListener, TcpStream};
 
 use super::bencode::{encode, Bencode};
 use super::dht::Addr;
+use super::telemetry::{client_name_from_peer_id, PeerRecord, TorrentTelemetry};
 
 /// Peer-wire message ids.
 const MSG_UNCHOKE: u8 = 1;
@@ -23,6 +24,8 @@ const MSG_INTERESTED: u8 = 2;
 const MSG_REQUEST: u8 = 6;
 const MSG_PIECE: u8 = 7;
 const MSG_EXTENDED: u8 = 20;
+const MSG_HAVE: u8 = 4;
+const MSG_BITFIELD: u8 = 5;
 /// Extension protocol id used for the ut_metadata handshake.
 const EXT_HANDSHAKE: u8 = 0;
 /// Our ut_metadata extension id. PEER wire extension messages addressed to us
@@ -63,6 +66,9 @@ pub struct SeedData {
     pub peer_id: [u8; 20],
     /// Total bytes served to inbound peers (seeder status caption).
     pub uploaded: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    /// Live torrent telemetry (peer rows, progress, rates) shared with the
+    /// torrent window. `None` in unit tests.
+    pub telemetry: Option<std::sync::Arc<TorrentTelemetry>>,
 }
 
 impl SeedData {
@@ -205,6 +211,17 @@ fn metadata_response(rid: u8, piece: u32, info_raw: &[u8]) -> Vec<u8> {
 /// an outbound handler writes before reading, while an inbound handler reads
 /// first. After the exchange both serve piece requests and ut_metadata.
 pub async fn handle_peer(stream: TcpStream, data: Arc<SeedData>, outbound: bool) {
+    let remote = stream.peer_addr().ok().map(|a| match a {
+        SocketAddr::V4(v4) => (*v4.ip(), v4.port()),
+        SocketAddr::V6(v6) => {
+            let ip = match v6.ip().to_ipv4_mapped() {
+                Some(v4) => v4,
+                None if v6.ip().is_loopback() => Ipv4Addr::LOCALHOST,
+                None => Ipv4Addr::UNSPECIFIED,
+            };
+            (ip, v6.port())
+        }
+    });
     let (mut rd, mut wr) = stream.into_split();
 
     // --- handshake ---
@@ -232,12 +249,31 @@ pub async fn handle_peer(stream: TcpStream, data: Arc<SeedData>, outbound: bool)
     if hs[28..48] != data.info_hash {
         return;
     }
+    let mut peer_id = [0u8; 20];
+    peer_id.copy_from_slice(&hs[48..68]);
+    let peer_key = data.telemetry.as_ref().map(|t| {
+        let (ip, port) = remote.unwrap_or((Ipv4Addr::UNSPECIFIED, 0));
+        t.register_peer(
+            ip.to_string(),
+            port,
+            if outbound { "Outbound" } else { "Inbound" },
+            if outbound { "UO" } else { "UI" },
+            client_name_from_peer_id(&peer_id),
+            false,
+            0.0,
+        )
+    });
     let mut out = hs_bytes;
     out.extend_from_slice(&ext_handshake(data.info_raw.len()));
     out.extend_from_slice(&bitfield(data.piece_count()));
     if wr.write_all(&out).await.is_err() {
+        if let (Some(t), Some(k)) = (data.telemetry.as_ref(), peer_key) {
+            t.unregister_peer(k);
+        }
         return;
     }
+    let total_pieces = data.piece_count();
+    let mut peer_have = 0usize;
 
     // --- message loop ---
     // The peer's announced ut_metadata extension id (default 1). Replies to
@@ -263,7 +299,52 @@ pub async fn handle_peer(stream: TcpStream, data: Arc<SeedData>, outbound: bool)
         let mid = body[0];
         let payload = &body[1..];
         match mid {
+            MSG_BITFIELD => {
+                // Count set bits for the peer's progress column.
+                let mut count = 0usize;
+                for (i, byte) in payload.iter().enumerate() {
+                    for bit in 0..8 {
+                        if byte & (0x80 >> bit) != 0 && i * 8 + bit < total_pieces {
+                            count += 1;
+                        }
+                    }
+                }
+                peer_have = count.max(peer_have);
+                if let (Some(t), Some(k)) = (data.telemetry.as_ref(), peer_key) {
+                    let full = total_pieces > 0 && peer_have >= total_pieces;
+                    let prog = if total_pieces > 0 {
+                        peer_have as f64 / total_pieces as f64
+                    } else {
+                        0.0
+                    };
+                    t.update_peer(k, |rec: &mut PeerRecord| {
+                        rec.detail.progress = prog;
+                        rec.seed = full;
+                        rec.detail.state = if full { "Seed".to_string() } else { "Peering".to_string() };
+                    });
+                }
+            }
+            MSG_HAVE => {
+                peer_have += 1;
+                if let (Some(t), Some(k)) = (data.telemetry.as_ref(), peer_key) {
+                    let full = total_pieces > 0 && peer_have >= total_pieces;
+                    let prog = if total_pieces > 0 {
+                        (peer_have as f64 / total_pieces as f64).clamp(0.0, 1.0)
+                    } else {
+                        0.0
+                    };
+                    t.update_peer(k, |rec: &mut PeerRecord| {
+                        rec.detail.progress = prog;
+                        rec.seed = full;
+                    });
+                }
+            }
             MSG_INTERESTED => {
+                if let (Some(t), Some(k)) = (data.telemetry.as_ref(), peer_key) {
+                    t.update_peer(k, |rec: &mut PeerRecord| {
+                        rec.detail.state = "Interested".to_string();
+                    });
+                }
                 if wr.write_all(&unchoke_message()).await.is_err() {
                     break;
                 }
@@ -293,8 +374,14 @@ pub async fn handle_peer(stream: TcpStream, data: Arc<SeedData>, outbound: bool)
                         if wr.write_all(&piece_message(index, begin, &chunk)).await.is_err() {
                             break;
                         }
+                        let len = chunk.len() as u64;
                         data.uploaded
-                            .fetch_add(chunk.len() as u64, std::sync::atomic::Ordering::Relaxed);
+                            .fetch_add(len, std::sync::atomic::Ordering::Relaxed);
+                        if let (Some(t), Some(k)) = (data.telemetry.as_ref(), peer_key) {
+                            t.update_peer(k, |rec: &mut PeerRecord| {
+                                rec.up_bytes += len;
+                            });
+                        }
                     }
                     None => break,
                 }
@@ -312,7 +399,9 @@ pub async fn handle_peer(stream: TcpStream, data: Arc<SeedData>, outbound: bool)
                     if let Ok(Bencode::Dict(map)) = super::bencode::decode(rest) {
                         if let Some(m) = map.get("m").and_then(|v| v.as_dict()) {
                             if let Some(uid) = m.get("ut_metadata").and_then(|v| v.as_int()) {
-                                if uid >= 0 && uid <= 255 {
+                                // 0 is reserved for the extended handshake; a
+                                // peer mapping ut_metadata to 0 is malformed.
+                                if uid > 0 && uid <= 255 {
                                     peer_ut_id = uid as u8;
                                 }
                             }
@@ -338,6 +427,9 @@ pub async fn handle_peer(stream: TcpStream, data: Arc<SeedData>, outbound: bool)
             }
             _ => {}
         }
+    }
+    if let (Some(t), Some(k)) = (data.telemetry.as_ref(), peer_key) {
+        t.unregister_peer(k);
     }
 }
 
@@ -529,6 +621,7 @@ mod tests {
             info_raw: vec![],
             peer_id: [0; 20],
             uploaded: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            telemetry: None,
         }
     }
 
@@ -683,6 +776,71 @@ mod tests {
         // handler (its message loop would otherwise wait for the idle timeout).
         let _ = tokio::time::timeout(Duration::from_secs(5), server).await;
         handler.abort();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// BEP 10/9 direction test: the remote peer maps `ut_metadata` to id 7 in
+    /// ITS handshake, then sends a request on OUR advertised id (1). Our reply
+    /// must use the peer's id (7) — confusing the two directions leaves real
+    /// libtorrent/qBittorrent clients stuck at "downloading metadata 0%".
+    #[tokio::test]
+    async fn ut_metadata_replies_on_peers_extension_id() {
+        let dir = std::env::temp_dir().join("bm_peer_meta");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut data = seed_with_files(&dir, &[("a", b"abcdefghij")]);
+        // Fake info metadata > one piece so the response carries real bytes.
+        data.info_raw = (0..30000u32).map(|i| (i % 251) as u8).collect();
+        let expected = data.info_raw.clone();
+        let data = Arc::new(data);
+        let running = Arc::new(AtomicBool::new(true));
+        let live = Arc::new(AtomicUsize::new(0));
+        let (port, handle) =
+            spawn_peer_listener(running.clone(), data.clone(), 0, 50, live.clone()).await.unwrap();
+        let mut stream = tokio::time::timeout(Duration::from_secs(5), TcpStream::connect(("127.0.0.1", port)))
+            .await
+            .unwrap()
+            .unwrap();
+        stream
+            .write_all(&handshake(&data.info_hash, &data.peer_id))
+            .await
+            .unwrap();
+        let mut hs = [0u8; 68];
+        stream.read_exact(&mut hs).await.unwrap();
+        let _ext = read_message(&mut stream).await;
+        let _bf = read_message(&mut stream).await;
+
+        // Our extended handshake, declaring the peer-side ut_metadata id 7.
+        let mut ut = std::collections::BTreeMap::new();
+        ut.insert("ut_metadata".to_string(), Bencode::int(7));
+        let mut m = std::collections::BTreeMap::new();
+        m.insert("m".to_string(), Bencode::Dict(ut));
+        let mut ext_body = vec![MSG_EXTENDED, EXT_HANDSHAKE];
+        ext_body.extend_from_slice(&encode(&Bencode::Dict(m)));
+        stream.write_all(&frame(&ext_body)).await.unwrap();
+
+        // Request metadata piece 0 using OUR id (advertised as 1 in the seeder's
+        // extended handshake).
+        let mut req = std::collections::BTreeMap::new();
+        req.insert("msg_type".to_string(), Bencode::int(META_REQUEST as i64));
+        req.insert("piece".to_string(), Bencode::int(0));
+        let mut body = vec![MSG_EXTENDED, OUR_UT_METADATA_ID];
+        body.extend_from_slice(&encode(&Bencode::Dict(req)));
+        stream.write_all(&frame(&body)).await.unwrap();
+
+        let resp = read_message(&mut stream).await;
+        assert_eq!(resp[0], MSG_EXTENDED);
+        assert_eq!(resp[1], 7, "response must use the peer's ut_metadata id");
+        let (head, pos) = crate::torrent::bencode::decode_at(&resp[2..], 0).unwrap();
+        let map = head.as_dict().unwrap();
+        assert_eq!(map.get("msg_type").unwrap().as_int(), Some(META_DATA as i64));
+        assert_eq!(map.get("total_size").unwrap().as_int(), Some(expected.len() as i64));
+        let chunk = &resp[2 + pos..];
+        assert_eq!(chunk.len(), META_PIECE_SIZE);
+        assert_eq!(chunk, &expected[..META_PIECE_SIZE]);
+
+        running.store(false, Ordering::Relaxed);
+        handle.abort();
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

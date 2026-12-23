@@ -16,7 +16,9 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use serde::{Deserialize, Serialize};
 
+use crate::torrent::client::TorrentSource;
 use crate::torrent::seeder::SeederSpec;
+use crate::torrent::telemetry::TorrentSnapshot;
 #[cfg(unix)]
 use crate::ui::Shared;
 use crate::ui::SpawnKind;
@@ -92,6 +94,26 @@ pub enum Msg {
     SeederQuery(String),
     /// Answer to [`Msg::SeederQuery`].
     SeederStats(SeederStats),
+    /// Child asks the daemon to start a torrent download (magnet/URL/file/
+    /// hash). The source is resolved and persisted in the daemon.
+    TorrentStart(TorrentSource),
+    /// Child asks the daemon to stop a torrent (selector from
+    /// `TorrentSnapshot::registry_key` or an info hash).
+    TorrentStop(String),
+    /// Child asks the daemon to resume a stopped torrent by registry key.
+    TorrentResume(String),
+    /// Child asks the daemon to remove a torrent row; `delete_files` also
+    /// deletes installed files after confirmation.
+    TorrentRemove {
+        selector: String,
+        info_hash: String,
+        delete_files: bool,
+    },
+    /// Child asks the daemon for all torrent snapshots (qBittorrent-style
+    /// transfer window). Answered inline by the listener thread.
+    TorrentSnapshotQuery,
+    /// Answer to [`Msg::TorrentSnapshotQuery`].
+    TorrentSnapshot(Vec<TorrentSnapshot>),
 }
 
 pub fn socket_path() -> PathBuf {
@@ -278,10 +300,27 @@ pub fn request_seeder_stats(name: &str) -> Option<SeederStats> {
     }
 }
 
+/// Child side: fetch all torrent snapshots from the daemon.
+#[cfg(unix)]
+pub fn request_torrent_snapshots() -> Vec<TorrentSnapshot> {
+    match request_response(
+        &Msg::TorrentSnapshotQuery,
+        std::time::Duration::from_secs(2),
+    ) {
+        Some(Msg::TorrentSnapshot(list)) => list,
+        _ => Vec::new(),
+    }
+}
+
 /// Non-Unix: single-process host, no daemon to ask.
 #[cfg(not(unix))]
 pub fn request_seeder_stats(_name: &str) -> Option<SeederStats> {
     None
+}
+
+#[cfg(not(unix))]
+pub fn request_torrent_snapshots() -> Vec<TorrentSnapshot> {
+    Vec::new()
 }
 
 /// Child side: query the daemon's engine-active state (None outside child
@@ -419,6 +458,17 @@ pub fn listen_loop(tx: mpsc::Sender<Msg>, shared: Shared) {
                             break;
                         }
                     }
+                    Ok(Msg::TorrentSnapshotQuery) => {
+                        let snaps = crate::ui::torrent_runtime::torrent_snapshots(&shared);
+                        let Ok(out) = serde_json::to_string(&Msg::TorrentSnapshot(snaps)) else {
+                            break;
+                        };
+                        if writer.write_all(out.as_bytes()).is_err()
+                            || writer.write_all(b"\n").is_err()
+                        {
+                            break;
+                        }
+                    }
                     Ok(Msg::PromptAnswer { id, answer }) => {
                         route_prompt_answer(id, answer);
                     }
@@ -490,6 +540,18 @@ mod tests {
                 id: 7,
                 answer: crate::ui::PromptAnswer::Bool(true),
             },
+            Msg::TorrentStart(TorrentSource::Magnet(
+                "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567".into(),
+            )),
+            Msg::TorrentStop("hash".into()),
+            Msg::TorrentResume("hash".into()),
+            Msg::TorrentRemove {
+                selector: "dl:0".into(),
+                info_hash: "hash".into(),
+                delete_files: true,
+            },
+            Msg::TorrentSnapshotQuery,
+            Msg::TorrentSnapshot(vec![TorrentSnapshot::default()]),
         ];
         for m in &msgs {
             let s = serde_json::to_string(m).unwrap();

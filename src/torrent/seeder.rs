@@ -17,11 +17,15 @@ use serde_json::{json, Map, Value};
 use sha1::{Digest, Sha1};
 
 use super::bencode;
-use super::create::{build_torrent, magnet_link, torrent_piece_length};
+use super::create::{
+    build_torrent, magnet_link_with_hints, peer_hints_for_port, torrent_piece_length,
+    web_seed_hints_for_port,
+};
 use super::dht::{spawn_dht, Addr};
 use super::ldp::spawn_ldp;
 use super::peer::{spawn_peer_connector, spawn_peer_listener, SeedData};
-use super::tracker::{http_announce, udp_announce, AnnounceResponse};
+use super::telemetry::{TorrentPhase, TorrentTelemetry, TrackerDetail};
+use super::tracker::announce_tracker;
 use super::webseed::{spawn_webseed, WebSeed, WebSeedEntry};
 use super::{load_torrent_registry, save_torrent_registry};
 use crate::paths;
@@ -33,11 +37,16 @@ const MAX_PEERS: usize = 50;
 /// way that invalidates previously saved `.torrent` files (multi-file `path`
 /// used to be a string instead of BEP 3's list of components); entries with an
 /// older/missing format are rebuilt instead of reused.
-const TORRENT_FORMAT: u64 = 2;
+pub(crate) const TORRENT_FORMAT: u64 = 2;
 /// Per-tracker announce timeout.
 const TRACKER_TIMEOUT_SECS: u64 = 10;
 /// Default regular announce interval when a tracker does not specify one.
 const DEFAULT_ANNOUNCE_INTERVAL: Duration = Duration::from_secs(1800);
+/// New torrents re-announce quickly for the first minutes so a leecher that
+/// joins just after the initial `started` announce is discovered promptly;
+/// after this window the tracker's own interval is respected.
+const EARLY_ANNOUNCE_WINDOW: Duration = Duration::from_secs(180);
+const EARLY_ANNOUNCE_STEP: Duration = Duration::from_secs(60);
 
 /// What to seed.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -73,6 +82,8 @@ pub struct Seeder {
     pub live: Arc<AtomicUsize>,
     /// Total bytes served to peers (status caption).
     pub uploaded: Arc<AtomicU64>,
+    /// Live telemetry shared with the torrent window.
+    pub telemetry: Arc<TorrentTelemetry>,
     webseed: Option<WebSeed>,
     announce_handle: Option<tokio::task::JoinHandle<()>>,
     /// Peer listener / connector / DHT task handles.
@@ -88,6 +99,7 @@ impl Seeder {
     /// trackers listing us as seeding until their own timeout.)
     pub fn stop(&mut self) {
         self.running.store(false, Ordering::Relaxed);
+        self.telemetry.set_phase(TorrentPhase::Stopped);
         // Detach the announce task; it finishes on its own after `stopped`.
         let _ = self.announce_handle.take();
         for h in self.peer_handles.drain(..) {
@@ -209,14 +221,15 @@ pub async fn start_seeder(spec: SeederSpec) -> Result<Seeder, String> {
         "files".to_string(),
         json!(spec.entries.iter().map(|(rel, _)| rel.clone()).collect::<Vec<String>>()),
     );
+    entry.insert(
+        "file_sizes".to_string(),
+        json!(sig.iter().map(|p| p[1] as u64).collect::<Vec<u64>>()),
+    );
     reg.insert(spec.name.clone(), Value::Object(entry));
     save_torrent_registry(&reg);
 
-    let magnet = magnet_link(&info_hash, &spec.name, &spec.trackers);
-
     // --- P2P: peer wire listener/connector + DHT ---
     let running = Arc::new(AtomicBool::new(true));
-    let live = Arc::new(AtomicUsize::new(0));
     let (peer_tx, peer_rx) = tokio::sync::mpsc::unbounded_channel::<Addr>();
 
     // SeedData for serving pieces to peers (info_raw computed above).
@@ -233,7 +246,37 @@ pub async fn start_seeder(spec: SeederSpec) -> Result<Seeder, String> {
         acc += sz;
         sizes.push(sz);
     }
-    let uploaded = Arc::new(AtomicU64::new(0));
+    // Live telemetry: the peer listener/connector/announce/DHT tasks update it
+    // and the torrent window renders snapshots from it.
+    let telemetry = Arc::new(TorrentTelemetry::new(&spec.name, &info_hash));
+    let live = telemetry.peers_connected.clone();
+    telemetry.total.store(acc, Ordering::Relaxed);
+    telemetry.downloaded.store(acc, Ordering::Relaxed);
+    telemetry.pieces_total.store(
+        if acc == 0 { 0 } else { (acc + piece_length as u64 - 1) / piece_length as u64 },
+        Ordering::Relaxed,
+    );
+    telemetry.piece_length.store(piece_length as u64, Ordering::Relaxed);
+    telemetry.set_files(
+        spec.entries
+            .iter()
+            .zip(sizes.iter())
+            .map(|((rel, _), sz)| super::telemetry::FileDetail {
+                path: rel.clone(),
+                size: *sz,
+                progress: 1.0,
+            })
+            .collect(),
+    );
+    telemetry.set_trackers(&spec.trackers);
+    telemetry.set_torrent_path(&torrent_path.to_string_lossy());
+    telemetry.set_source("local files");
+    if let Some((_, first)) = spec.entries.first() {
+        if let Some(parent) = first.parent() {
+            telemetry.set_save_path(&parent.to_string_lossy());
+        }
+    }
+    let uploaded = telemetry.uploaded.clone();
     // One peer id and one tracker key for the whole seeder lifetime: the peer
     // wire handshake and every tracker announce must identify the same client.
     let peer_id = make_peer_id();
@@ -251,6 +294,7 @@ pub async fn start_seeder(spec: SeederSpec) -> Result<Seeder, String> {
         info_raw,
         peer_id,
         uploaded: uploaded.clone(),
+        telemetry: Some(telemetry.clone()),
     });
 
     let mut peer_handles: Vec<tokio::task::JoinHandle<()>> = Vec::new();
@@ -273,6 +317,38 @@ pub async fn start_seeder(spec: SeederSpec) -> Result<Seeder, String> {
     for ip in crate::platform::local_ipv4_set() {
         skip_addrs.push(SocketAddr::V4(SocketAddrV4::new(ip, actual_seeding_port)));
     }
+    // Persist the actual listen port (it may differ from the configured one
+    // when that port was busy). The UI uses it to build `x.pe` magnet hints.
+    {
+        let mut reg = load_torrent_registry();
+        if let Some(obj) = reg.get_mut(&spec.name).and_then(|v| v.as_object_mut()) {
+            obj.insert("seeding_port".to_string(), json!(actual_seeding_port));
+        }
+        save_torrent_registry(&reg);
+    }
+    let file_names: Vec<String> = spec.entries.iter().map(|(rel, _)| rel.clone()).collect();
+    let mut seed_urls = web_seed_hints_for_port(&file_names, actual_port);
+    // Also register the always-running loopback URL (useful for local clients
+    // and shown as a separate web-seed row when a LAN address exists).
+    if !seed_urls.iter().any(|u| u.contains("127.0.0.1")) {
+        let suffix = if file_names.len() == 1 {
+            format!("/{}", super::create::quote_path(&file_names[0]))
+        } else {
+            "/".to_string()
+        };
+        seed_urls.push(format!("http://127.0.0.1:{actual_port}{suffix}"));
+    }
+    let magnet = magnet_link_with_hints(
+        &info_hash,
+        &spec.name,
+        &spec.trackers,
+        &peer_hints_for_port(actual_seeding_port),
+        &seed_urls,
+    );
+    telemetry.set_magnet(&magnet);
+    telemetry.set_webseeds(&seed_urls);
+    telemetry.set_ports(actual_seeding_port, actual_port);
+    telemetry.set_phase(TorrentPhase::Seeding);
     let connector = spawn_peer_connector(
         running.clone(),
         data.clone(),
@@ -291,6 +367,7 @@ pub async fn start_seeder(spec: SeederSpec) -> Result<Seeder, String> {
             actual_seeding_port,
             peer_tx.clone(),
             &spec.dht_nodes,
+            Some(telemetry.clone()),
         );
         peer_handles.push(dht);
     }
@@ -306,6 +383,7 @@ pub async fn start_seeder(spec: SeederSpec) -> Result<Seeder, String> {
         let trackers = spec.trackers.clone();
         let announce_port = actual_seeding_port;
         let uploaded_task = uploaded.clone();
+        let telemetry_task = telemetry.clone();
         tokio::spawn(async move {
             announce_loop(
                 running,
@@ -316,6 +394,7 @@ pub async fn start_seeder(spec: SeederSpec) -> Result<Seeder, String> {
                 peer_id,
                 tracker_key,
                 uploaded_task,
+                Some(telemetry_task),
             )
             .await;
         })
@@ -330,6 +409,7 @@ pub async fn start_seeder(spec: SeederSpec) -> Result<Seeder, String> {
         seeding_port: actual_seeding_port,
         live: live.clone(),
         uploaded,
+        telemetry,
         webseed: Some(webseed),
         announce_handle: Some(handle),
         peer_handles,
@@ -414,50 +494,13 @@ enum TrkEvent {
     Stopped,
 }
 
-/// Announce to a single tracker (UDP or HTTP(S)); `None` when unreachable or
-/// the scheme is unsupported. Best effort. `uploaded` is the seeder's current
-/// total; `key` is the stable per-seeder tracker key.
-async fn announce_one(
-    tracker: &str,
-    info_hash: &[u8; 20],
-    peer_id: &[u8; 20],
-    port: u16,
-    uploaded: u64,
-    key: i32,
-    event: TrkEvent,
-    timeout_secs: u64,
-) -> Option<AnnounceResponse> {
-    if tracker.starts_with("udp://") {
-        let ev = match event {
+impl TrkEvent {
+    fn code(self) -> u32 {
+        match self {
             TrkEvent::Started => EVT_STARTED,
             TrkEvent::Regular => EVT_REGULAR,
             TrkEvent::Stopped => EVT_STOPPED,
-        };
-        udp_announce(
-            tracker,
-            info_hash,
-            peer_id,
-            port,
-            0,
-            0,
-            uploaded,
-            ev,
-            key,
-            timeout_secs,
-        )
-        .await
-        .ok()
-    } else if tracker.starts_with("http://") || tracker.starts_with("https://") {
-        let ev = match event {
-            TrkEvent::Started => "started",
-            TrkEvent::Regular => "none",
-            TrkEvent::Stopped => "stopped",
-        };
-        http_announce(tracker, info_hash, peer_id, port, uploaded, key, ev, timeout_secs)
-            .await
-            .ok()
-    } else {
-        None
+        }
     }
 }
 
@@ -467,6 +510,19 @@ struct TrackerState {
     url: String,
     interval: Duration,
     next: Instant,
+    /// Until this instant, cap the delay at EARLY_ANNOUNCE_STEP.
+    fast_until: Instant,
+}
+
+/// Effective delay before re-announcing to a tracker. During the first
+/// `EARLY_ANNOUNCE_WINDOW` a tracker-provided 30-minute interval is capped at
+/// `EARLY_ANNOUNCE_STEP`; afterwards the tracker interval wins.
+fn announce_delay(now: Instant, interval: Duration, fast_until: Instant) -> Duration {
+    if now < fast_until {
+        interval.min(EARLY_ANNOUNCE_STEP)
+    } else {
+        interval
+    }
 }
 
 /// Periodically announce to trackers (UDP and HTTP(S)): started, then regular
@@ -482,6 +538,7 @@ async fn announce_loop(
     peer_id: [u8; 20],
     tracker_key: i32,
     uploaded: Arc<AtomicU64>,
+    telemetry: Option<Arc<TorrentTelemetry>>,
 ) {
     let Ok(info_hash) = hex::decode(&info_hash_hex) else {
         return;
@@ -496,6 +553,7 @@ async fn announce_loop(
             url,
             interval: DEFAULT_ANNOUNCE_INTERVAL,
             next: now,
+            fast_until: now + EARLY_ANNOUNCE_WINDOW,
         })
         .collect();
     let mut first = true;
@@ -510,36 +568,100 @@ async fn announce_loop(
         if !due.is_empty() {
             let event = if first { TrkEvent::Started } else { TrkEvent::Regular };
             first = false;
+            let ev = event.code();
+            if let Some(t) = telemetry.as_ref() {
+                for &i in &due {
+                    t.tracker_update(|rows| {
+                        if let Some(row) = rows.iter_mut().find(|r| r.url == states[i].url) {
+                            row.status = "Updating".to_string();
+                            row.error.clear();
+                        }
+                    });
+                }
+            }
             let futures = due.iter().map(|&i| {
                 let url = states[i].url.clone();
                 let uploaded = uploaded.clone();
                 async move {
                     (
                         i,
-                        announce_one(
+                        announce_tracker(
                             &url,
                             &info_hash20,
                             &peer_id,
                             port,
                             uploaded.load(Ordering::Relaxed),
+                            0,
+                            0,
+                            ev,
                             tracker_key,
-                            event,
                             TRACKER_TIMEOUT_SECS,
                         )
                         .await,
                     )
                 }
             });
-            for (i, resp) in futures::future::join_all(futures).await {
-                if let Some(resp) = resp {
-                    for p in resp.peers {
-                        let _ = peer_tx.send(p);
+            for (i, res) in futures::future::join_all(futures).await {
+                let url = states[i].url.clone();
+                match res {
+                    Ok(resp) => {
+                        let peers_len = resp.peers.len();
+                        for p in resp.peers {
+                            let _ = peer_tx.send(p);
+                        }
+                        if resp.interval > 0 {
+                            states[i].interval = Duration::from_secs(resp.interval as u64);
+                        }
+                        let now_after = Instant::now();
+                        let delay = announce_delay(
+                            now_after,
+                            states[i].interval,
+                            states[i].fast_until,
+                        );
+                        states[i].next = now_after + delay;
+                        if let Some(t) = telemetry.as_ref() {
+                            t.peers_known.fetch_max(
+                                (resp.seeds + resp.leechers) as usize,
+                                Ordering::Relaxed,
+                            );
+                            t.tracker_set(
+                                &url,
+                                TrackerDetail {
+                                    url: url.clone(),
+                                    status: "Working".to_string(),
+                                    error: String::new(),
+                                    interval: Some(resp.interval),
+                                    next_announce_secs: Some(delay.as_secs()),
+                                    seeds: Some(resp.seeds),
+                                    leechers: Some(resp.leechers),
+                                    peers: peers_len,
+                                },
+                            );
+                        }
                     }
-                    if resp.interval > 0 {
-                        states[i].interval = Duration::from_secs(resp.interval as u64);
+                    Err(e) => {
+                        let now_after = Instant::now();
+                        let delay = announce_delay(
+                            now_after,
+                            states[i].interval,
+                            states[i].fast_until,
+                        );
+                        states[i].next = now_after + delay;
+                        if let Some(t) = telemetry.as_ref() {
+                            t.tracker_set(
+                                &url,
+                                TrackerDetail {
+                                    url: url.clone(),
+                                    status: "Error".to_string(),
+                                    error: e,
+                                    interval: Some(states[i].interval.as_secs() as u32),
+                                    next_announce_secs: Some(delay.as_secs()),
+                                    ..Default::default()
+                                },
+                            );
+                        }
                     }
                 }
-                states[i].next = Instant::now() + states[i].interval;
             }
         }
         // Sleep until the next tracker is due (in small increments so shutdown
@@ -563,20 +685,34 @@ async fn announce_loop(
         let url = s.url.clone();
         let uploaded = uploaded.clone();
         async move {
-            announce_one(
+            let res = announce_tracker(
                 &url,
                 &info_hash20,
                 &peer_id,
                 port,
                 uploaded.load(Ordering::Relaxed),
+                0,
+                0,
+                EVT_STOPPED,
                 tracker_key,
-                TrkEvent::Stopped,
                 TRACKER_TIMEOUT_SECS,
             )
             .await;
+            (url, res)
         }
     });
-    futures::future::join_all(futures).await;
+    for (url, res) in futures::future::join_all(futures).await {
+        if let Some(t) = telemetry.as_ref() {
+            t.tracker_update(|rows| {
+                if let Some(row) = rows.iter_mut().find(|r| r.url == url) {
+                    row.status = "Stopped".to_string();
+                    if let Err(e) = res {
+                        row.error = e;
+                    }
+                }
+            });
+        }
+    }
 }
 
 #[cfg(test)]
@@ -756,6 +892,256 @@ mod tests {
         tracker.abort();
         let _ = std::fs::remove_dir_all(&home);
         assert!(same, "aria2c download failed or differs (complete={complete})");
+    }
+
+    /// Magnet-only end-to-end with a real external client (aria2c): metadata
+    /// fetched via BEP 10/9 ut_metadata, then pieces over peer wire — the
+    /// scenario that left qBittorrent at «downloading metadata». Ignored by
+    /// default; run with a temp HOME:
+    /// `cargo test --lib magnet_metadata_and_download_with_aria2c -- --ignored --exact`.
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore]
+    async fn magnet_metadata_and_download_with_aria2c() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let home = std::env::temp_dir().join(format!("bm_magnet_e2e_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home).unwrap();
+        unsafe { std::env::set_var("HOME", &home) };
+        let models = home.join(".basalt").join("models");
+        std::fs::create_dir_all(&models).unwrap();
+        let file = models.join("model.basalt");
+        let payload: Vec<u8> = (0..1_500_000).map(|i| (i % 251) as u8).collect();
+        std::fs::write(&file, &payload).unwrap();
+
+        // Local HTTP tracker answering with the seed's own address (parsed from
+        // its announce port).
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let tracker_port = listener.local_addr().unwrap().port();
+        let tracker_url = format!("http://127.0.0.1:{tracker_port}/announce");
+        let tracker = tokio::spawn(async move {
+            let mut buf = Vec::new();
+            let mut byte = [0u8; 1];
+            let mut seeds: Vec<[u8; 6]> = Vec::new();
+            loop {
+                let Ok((mut stream, _)) = listener.accept().await else { break };
+                buf.clear();
+                while buf.len() < 8192 {
+                    if stream.read(&mut byte).await.unwrap_or(0) == 0 {
+                        break;
+                    }
+                    buf.push(byte[0]);
+                    if buf.ends_with(b"\r\n\r\n") {
+                        break;
+                    }
+                }
+                let head = String::from_utf8_lossy(&buf).into_owned();
+                let line = head.lines().next().unwrap_or("").to_string();
+                let query = line.split('?').nth(1).unwrap_or("");
+                let param = |name: &str| {
+                    query
+                        .split('&')
+                        .find_map(|kv| kv.strip_prefix(name)?.split('=').nth(1))
+                };
+                let port: u16 = param("port").and_then(|v| v.parse().ok()).unwrap_or(6881);
+                let left: u64 = param("left").and_then(|v| v.parse().ok()).unwrap_or(0);
+                if left == 0 {
+                    let mut peer = [0u8; 6];
+                    peer[..4].copy_from_slice(&[127, 0, 0, 1]);
+                    peer[4..].copy_from_slice(&port.to_be_bytes());
+                    if !seeds.contains(&peer) {
+                        seeds.push(peer);
+                    }
+                }
+                let mut peers = Vec::new();
+                for p in &seeds {
+                    peers.extend_from_slice(p);
+                }
+                let mut m = std::collections::BTreeMap::new();
+                m.insert("interval".to_string(), bencode::Bencode::int(60));
+                m.insert("peers".to_string(), bencode::Bencode::bytes(peers));
+                let body = bencode::encode(&bencode::Bencode::Dict(m));
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = stream.write_all(resp.as_bytes()).await;
+                let _ = stream.write_all(&body).await;
+                let _ = stream.shutdown().await;
+            }
+        });
+
+        let spec = SeederSpec {
+            name: "model.basalt".to_string(),
+            entries: vec![("model.basalt".to_string(), file.clone())],
+            trackers: vec![tracker_url.clone()],
+            webseed_port: 0,
+            comment: String::new(),
+            seeding_port: 0,
+            dht_enabled: false,
+            dht_nodes: Vec::new(),
+        };
+        let mut seeder = start_seeder(spec).await.expect("seeder must start");
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        let magnet = magnet_link_with_hints(
+            &seeder.info_hash,
+            &seeder.name,
+            &[tracker_url],
+            &peer_hints_for_port(seeder.seeding_port),
+            &[] as &[String],
+        );
+        let out = home.join("out");
+        std::fs::create_dir_all(&out).unwrap();
+        let mut child = tokio::process::Command::new("aria2c")
+            .arg(format!("--dir={}", out.display()))
+            .arg("--enable-dht=false")
+            .arg("--bt-enable-lpd=false")
+            .arg("--file-allocation=none")
+            .arg("--seed-time=0")
+            .arg(&magnet)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .expect("aria2c must run");
+        let downloaded = out.join("model.basalt");
+        let mut complete = false;
+        for _ in 0..300 {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            if downloaded.is_file()
+                && std::fs::metadata(&downloaded)
+                    .map(|m| m.len() as usize == payload.len())
+                    .unwrap_or(false)
+            {
+                complete = true;
+                break;
+            }
+        }
+        let _ = child.kill().await;
+        let _ = child.wait().await;
+        let same = complete
+            && std::fs::read(&downloaded)
+                .map(|d| d == payload)
+                .unwrap_or(false);
+        seeder.stop();
+        tracker.abort();
+        let _ = std::fs::remove_dir_all(&home);
+        assert!(same, "aria2c magnet-only download failed (complete={complete})");
+    }
+
+    /// Real libtorrent (qBittorrent's engine, system libtorrent-rasterbar
+    /// 2.1.3) magnet download using an `x.pe` direct hint — reproduces the
+    /// user's qBittorrent scenario (magnet only, prefer-encryption defaults,
+    /// no DHT/LSD) and proves our seeder serves metadata + pieces to it.
+    /// Ignored by default (compiles a tiny C++ harness).
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore]
+    async fn magnet_x_pe_download_with_libtorrent() {
+        let home = std::env::temp_dir().join(format!("bm_lt_e2e_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home).unwrap();
+        unsafe { std::env::set_var("HOME", &home) };
+        let models = home.join(".basalt").join("models");
+        std::fs::create_dir_all(&models).unwrap();
+        let file = models.join("model.basalt");
+        let payload: Vec<u8> = (0..1_200_000).map(|i| (i % 251) as u8).collect();
+        std::fs::write(&file, &payload).unwrap();
+        let spec = SeederSpec {
+            name: "model.basalt".to_string(),
+            entries: vec![("model.basalt".to_string(), file.clone())],
+            trackers: vec![],
+            webseed_port: 0,
+            comment: String::new(),
+            seeding_port: 0,
+            dht_enabled: false,
+            dht_nodes: Vec::new(),
+        };
+        let mut seeder = start_seeder(spec).await.expect("seeder must start");
+        let magnet = magnet_link_with_hints(
+            &seeder.info_hash,
+            &seeder.name,
+            &[] as &[String],
+            &[format!("127.0.0.1:{}", seeder.seeding_port)],
+            &[] as &[String],
+        );
+        let harness_cpp = home.join("lt_harness.cpp");
+        std::fs::write(
+            &harness_cpp,
+            r#"#include <libtorrent/session.hpp>
+#include <libtorrent/add_torrent_params.hpp>
+#include <libtorrent/magnet_uri.hpp>
+#include <libtorrent/settings_pack.hpp>
+#include <libtorrent/torrent_handle.hpp>
+#include <chrono>
+#include <cstring>
+#include <iostream>
+#include <thread>
+#include <vector>
+int main(int argc, char** argv){
+  if(argc<3) return 2;
+  lt::settings_pack sp;
+  sp.set_bool(lt::settings_pack::enable_dht, false);
+  sp.set_bool(lt::settings_pack::enable_lsd, false);
+  sp.set_bool(lt::settings_pack::enable_upnp, false);
+  sp.set_bool(lt::settings_pack::enable_natpmp, false);
+  sp.set_int(lt::settings_pack::out_enc_policy, lt::settings_pack::pe_enabled);
+  sp.set_int(lt::settings_pack::in_enc_policy, lt::settings_pack::pe_enabled);
+  sp.set_int(lt::settings_pack::alert_mask, lt::alert::all_categories);
+  lt::session ses(sp);
+  lt::error_code ec;
+  auto atp = lt::parse_magnet_uri(argv[1], ec);
+  if(ec) return 2;
+  std::cerr << "x.pe parsed peers=" << atp.peers.size() << "\n";
+  atp.save_path = argv[2];
+  auto h = ses.add_torrent(atp);
+  for(int i=0;i<100;i++){
+    std::vector<lt::alert*> alerts;
+    ses.pop_alerts(&alerts);
+    for(auto const* a : alerts) std::cerr << a->message() << "\n";
+    auto st = h.status();
+    if(st.progress >= 0.999f || st.is_seeding) return 0;
+    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+  }
+  auto st = h.status();
+  std::cerr << "timeout progress=" << st.progress << " peers=" << st.num_peers << "\n";
+  return 1;
+}
+"#,
+        )
+        .unwrap();
+        let harness_bin = home.join("lt_harness");
+        let build = std::process::Command::new("sh")
+            .arg("-c")
+            .arg(format!(
+                "g++ -std=c++17 -O0 {} -o {} $(pkg-config --cflags libtorrent-rasterbar) -ltorrent-rasterbar -lssl -lcrypto -lpthread",
+                harness_cpp.display(),
+                harness_bin.display()
+            ))
+            .status()
+            .expect("g++ must run");
+        assert!(build.success(), "libtorrent harness failed to compile");
+        let out = home.join("out");
+        std::fs::create_dir_all(&out).unwrap();
+        let mut child = tokio::process::Command::new(&harness_bin)
+            .arg(&magnet)
+            .arg(&out)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::inherit())
+            .spawn()
+            .expect("harness must run");
+        let status = tokio::time::timeout(Duration::from_secs(30), child.wait())
+            .await
+            .ok()
+            .and_then(|r| r.ok());
+        if status.is_none() {
+            let _ = child.kill().await;
+        }
+        let downloaded = out.join("model.basalt");
+        let same = status.map(|s| s.success()).unwrap_or(false)
+            && std::fs::read(&downloaded)
+                .map(|d| d == payload)
+                .unwrap_or(false);
+        seeder.stop();
+        let _ = std::fs::remove_dir_all(&home);
+        assert!(same, "libtorrent x.pe magnet download failed (status={status:?})");
     }
 
     #[test]

@@ -18,6 +18,7 @@ pub mod prompt;
 pub mod settings;
 pub mod setup_wizard;
 pub mod start_remedy;
+pub mod torrent_runtime;
 pub mod torrent_search;
 pub mod torrent_share;
 pub mod update_check;
@@ -140,6 +141,8 @@ pub struct Context {
     pub cmd_group: Mutex<Option<i32>>,
     /// Active torrent seeders by model name.
     pub seeders: Mutex<HashMap<String, Seeder>>,
+    /// Active torrent download jobs keyed by unique job id.
+    pub downloads: Mutex<HashMap<String, crate::ui::torrent_runtime::DownloadJob>>,
     /// Engine process group registered by a dialog child (tray menu stop).
     pub engine_group: Mutex<Option<i32>>,
     /// Number of in-flight background operations (downloads / installs); the
@@ -203,6 +206,7 @@ pub fn new_context(cfg: Config, sudo: Sudo, rt: Handle) -> Shared {
         rt,
         cmd_group: Mutex::new(None),
         seeders: Mutex::new(HashMap::new()),
+        downloads: Mutex::new(HashMap::new()),
         engine_group: Mutex::new(None),
         activity: Arc::new(AtomicUsize::new(0)),
         transfers: Arc::new(AtomicUsize::new(0)),
@@ -294,7 +298,19 @@ pub fn start_seeding(shared: Shared, spec: SeederSpec) {
                     map.insert(name, seeder);
                 }
             }
-            Err(e) => crate::util::warn(&format!("seeding failed: {e}")),
+            Err(e) => {
+                crate::util::warn(&format!("seeding failed: {e}"));
+                // A failed start must not leave the registry claiming that the
+                // model is seeding (the UI would show a green Seeding row that
+                // has no live seeder). Mark it stopped with the error instead.
+                let mut reg = crate::torrent::load_torrent_registry();
+                if let Some(obj) = reg.get_mut(&name).and_then(|v| v.as_object_mut()) {
+                    obj.insert("seeding".to_string(), serde_json::json!(false));
+                    obj.insert("paused".to_string(), serde_json::json!(true));
+                    obj.insert("error".to_string(), serde_json::json!(e));
+                    crate::torrent::save_torrent_registry(&reg);
+                }
+            }
         }
     });
 }
@@ -378,6 +394,29 @@ pub fn resume_seeders(shared: Shared) {
         let Some(obj) = entry.as_object() else {
             continue;
         };
+        // Resume active downloads (downloading:true, not paused by the user):
+        // the persisted source lets the client re-fetch metadata / staging
+        // state. `--no-resume` is handled by the caller.
+        let downloading = obj
+            .get("downloading")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        let paused = obj
+            .get("paused")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        if downloading && !paused {
+            if let Some(src_val) = obj.get("source") {
+                if let Ok(src) =
+                    serde_json::from_value::<crate::torrent::client::TorrentSource>(
+                        src_val.clone(),
+                    )
+                {
+                    torrent_runtime::start_download(shared.clone(), src);
+                    continue;
+                }
+            }
+        }
         if !obj
             .get("seeding")
             .and_then(|v| v.as_bool())
@@ -1110,7 +1149,7 @@ impl DialogKind {
             DialogKind::EngineVersion => [560.0, 420.0],
             DialogKind::EngineConfig => [860.0, 620.0],
             DialogKind::TorrentSearch(_) => [900.0, 540.0],
-            DialogKind::TorrentShare => [780.0, 400.0],
+            DialogKind::TorrentShare => [1200.0, 720.0],
             DialogKind::Bench(..) => [760.0, 620.0],
             DialogKind::ModelParams(_) => [480.0, 580.0],
             // Password prompts are a `PromptSpec::Password` variant with the
@@ -1144,6 +1183,7 @@ impl DialogKind {
     pub fn min_size(&self) -> Option<[f32; 2]> {
         match self {
             DialogKind::Bench(..) => Some([760.0, 560.0]),
+            DialogKind::TorrentShare => Some([980.0, 600.0]),
             _ => None,
         }
     }

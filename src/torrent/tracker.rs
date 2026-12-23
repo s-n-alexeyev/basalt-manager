@@ -148,15 +148,19 @@ fn split_url(base: &str) -> Option<(String, String, String, String)> {
     ))
 }
 
-/// Build an HTTP tracker announce URL. Returns "" when the base has no host.
-/// `key` is the stable per-seeder tracker key (BEP 3); an existing query in
-/// `base` is preserved and joined with `&`.
-pub fn http_announce_url(
+/// Build an HTTP tracker announce URL with explicit `downloaded`/`left`
+/// counts (BEP 3 leecher announcements need real remaining bytes; seeders use
+/// zero). Returns "" when the base has no host. `key` is the stable per-torrent
+/// tracker key; an existing query in `base` is preserved and joined with `&`.
+#[allow(clippy::too_many_arguments)]
+pub fn http_announce_url_full(
     base: &str,
     info_hash: &[u8; 20],
     peer_id: &[u8; 20],
     port: u16,
     uploaded: u64,
+    downloaded: u64,
+    left: u64,
     key: i32,
     event: &str,
 ) -> String {
@@ -169,11 +173,13 @@ pub fn http_announce_url(
     let path = if path.is_empty() { "/announce" } else { path.as_str() };
     let existing = query;
     let mut query = format!(
-        "info_hash={}&peer_id={}&port={}&uploaded={}&downloaded=0&left=0&compact=1&key={}&event={}",
+        "info_hash={}&peer_id={}&port={}&uploaded={}&downloaded={}&left={}&compact=1&key={}&event={}",
         pct_encode(info_hash),
         pct_encode(peer_id),
         port,
         uploaded,
+        downloaded,
+        left,
         key,
         event
     );
@@ -181,6 +187,20 @@ pub fn http_announce_url(
         query = format!("{existing}&{query}");
     }
     format!("{scheme}://{netloc}{path}?{query}")
+}
+
+/// Build an HTTP tracker announce URL (seeder legacy signature: downloaded and
+/// left are zero). Returns "" when the base has no host.
+pub fn http_announce_url(
+    base: &str,
+    info_hash: &[u8; 20],
+    peer_id: &[u8; 20],
+    port: u16,
+    uploaded: u64,
+    key: i32,
+    event: &str,
+) -> String {
+    http_announce_url_full(base, info_hash, peer_id, port, uploaded, 0, 0, key, event)
 }
 
 /// Fetch an HTTP(S) tracker announce and parse the bencoded response.
@@ -196,7 +216,36 @@ pub async fn http_announce(
     event: &str,
     timeout_secs: u64,
 ) -> Result<AnnounceResponse, String> {
-    let url = http_announce_url(tracker_url, info_hash, peer_id, port, uploaded, key, event);
+    http_announce_full(
+        tracker_url, info_hash, peer_id, port, uploaded, 0, 0, key, event, timeout_secs,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn http_announce_full(
+    tracker_url: &str,
+    info_hash: &[u8; 20],
+    peer_id: &[u8; 20],
+    port: u16,
+    uploaded: u64,
+    downloaded: u64,
+    left: u64,
+    key: i32,
+    event: &str,
+    timeout_secs: u64,
+) -> Result<AnnounceResponse, String> {
+    let url = http_announce_url_full(
+        tracker_url,
+        info_hash,
+        peer_id,
+        port,
+        uploaded,
+        downloaded,
+        left,
+        key,
+        event,
+    );
     if url.is_empty() {
         return Err("invalid HTTP tracker URL".to_string());
     }
@@ -431,6 +480,61 @@ pub async fn udp_announce(
                 }
             }
         }
+    }
+}
+
+/// Transport-agnostic tracker announce (UDP or HTTP(S)). `event` is the BEP 3
+/// numeric code: 0=none, 1=completed, 2=started, 3=stopped. Reports real
+/// `downloaded`/`left`/`uploaded` counts so leecher announces are correct.
+#[allow(clippy::too_many_arguments)]
+pub async fn announce_tracker(
+    tracker_url: &str,
+    info_hash: &[u8; 20],
+    peer_id: &[u8; 20],
+    port: u16,
+    uploaded: u64,
+    downloaded: u64,
+    left: u64,
+    event: u32,
+    key: i32,
+    timeout_secs: u64,
+) -> Result<AnnounceResponse, String> {
+    if tracker_url.starts_with("udp://") || tracker_url.starts_with("udp4://") {
+        udp_announce(
+            tracker_url,
+            info_hash,
+            peer_id,
+            port,
+            downloaded,
+            left,
+            uploaded,
+            event,
+            key,
+            timeout_secs,
+        )
+        .await
+    } else if tracker_url.starts_with("http://") || tracker_url.starts_with("https://") {
+        let event_str = match event {
+            1 => "completed",
+            2 => "started",
+            3 => "stopped",
+            _ => "none",
+        };
+        http_announce_full(
+            tracker_url,
+            info_hash,
+            peer_id,
+            port,
+            uploaded,
+            downloaded,
+            left,
+            key,
+            event_str,
+            timeout_secs,
+        )
+        .await
+    } else {
+        Err("unsupported tracker scheme".to_string())
     }
 }
 

@@ -19,11 +19,14 @@ use crate::paths;
 
 /// K-bucket width.
 pub const DHT_K: usize = 8;
-/// Well-known bootstrap nodes (the libtorrent/qBittorrent default set).
+/// Well-known bootstrap nodes (the libtorrent/qBittorrent default set plus
+/// two widely deployed public routers verified live at implementation time).
 pub const DHT_BOOTSTRAP_NODES: &[(&str, u16)] = &[
     ("dht.libtorrent.org", 25401),
     ("dht.transmissionbt.com", 6881),
     ("router.bt.ouinet.work", 6881),
+    ("router.bittorrent.com", 6881),
+    ("dht.ftorrent.com", 51420),
 ];
 
 const ANNOUNCE_INTERVAL: Duration = Duration::from_secs(600);
@@ -225,18 +228,22 @@ impl RoutingTable {
         let Some(idx) = self.bucket_index(&node_id) else {
             return AddResult::Self_;
         };
-        self.addrs.insert(node_id, addr);
         let bucket = &mut self.buckets[idx];
         if let Some(pos) = bucket.iter().position(|n| *n == node_id) {
             bucket.remove(pos);
             bucket.push(node_id);
+            self.addrs.insert(node_id, addr);
             return AddResult::Moved;
         }
         if bucket.len() < self.k {
             bucket.push(node_id);
+            self.addrs.insert(node_id, addr);
             return AddResult::Added;
         }
         // Full: ping the head (least recently added) unless already pinging.
+        // The newcomer is NOT inserted into `addrs`: previously every dropped
+        // node leaked into `addrs`, so the routing table grew unbounded (and
+        // `dht_nodes.json` accumulated thousands of dead addresses).
         let head = bucket[0];
         if self.pinging.contains_key(&head) {
             return AddResult::Dropped;
@@ -758,11 +765,14 @@ impl DhtNode {
         }
         self.next_save = now + SAVE_INTERVAL;
         if !self.rt.addrs.is_empty() {
+            // Persist only a bounded sample of bucket members (the old code
+            // saved every leaked `addrs` entry, reaching ~2800 mostly dead
+            // addresses and slowing the next bootstrap).
             let nodes: Vec<[String; 2]> = self
                 .rt
-                .addrs
-                .values()
-                .map(|(ip, port)| [ip.to_string(), port.to_string()])
+                .closest(&self.node_id, 64)
+                .into_iter()
+                .map(|(_, (ip, port))| [ip.to_string(), port.to_string()])
                 .collect();
             save_dht_nodes(&nodes);
         }
@@ -828,8 +838,10 @@ fn save_dht_nodes(nodes: &[[String; 2]]) {
     }
 }
 
-/// Build the bootstrap list: config `dht_nodes` entries, then saved nodes, then
-/// the built-in defaults (deduplicated). Mirrors `_dht_bootstrap_list`.
+/// Build the bootstrap list: config `dht_nodes` entries, then the known live
+/// routers, then a bounded sample (64) of saved bucket nodes. Loading every
+/// saved address (historically ~2800 stale ones) delayed the known routers and
+/// wasted the first bootstrap tick on dead hosts.
 pub fn bootstrap_list(cfg_nodes: &[String]) -> Vec<(String, u16)> {
     let mut out: Vec<(String, u16)> = Vec::new();
     let push = |pair: (String, u16), out: &mut Vec<(String, u16)>| {
@@ -853,11 +865,11 @@ pub fn bootstrap_list(cfg_nodes: &[String]) -> Vec<(String, u16)> {
             }
         }
     }
-    for (ip, port) in load_dht_nodes() {
-        push((ip.to_string(), port), &mut out);
-    }
     for (host, port) in DHT_BOOTSTRAP_NODES {
         push((host.to_string(), *port), &mut out);
+    }
+    for (ip, port) in load_dht_nodes().into_iter().take(64) {
+        push((ip.to_string(), port), &mut out);
     }
     out
 }
@@ -870,6 +882,7 @@ pub async fn dht_run(
     listen_port: u16,
     peer_tx: tokio::sync::mpsc::UnboundedSender<Addr>,
     cfg_nodes: &[String],
+    telemetry: Option<Arc<super::telemetry::TorrentTelemetry>>,
 ) {
     let node_id = random_node_id();
     let socket = match UdpSocket::bind("0.0.0.0:0").await {
@@ -914,6 +927,10 @@ pub async fn dht_run(
         node.tick_get_peers(now).await;
         node.tick_announce(now).await;
         node.tick_save(now);
+        if let Some(t) = telemetry.as_ref() {
+            t.dht_nodes.store(node.rt.node_count(), Ordering::Relaxed);
+            t.dht_enabled.store(true, Ordering::Relaxed);
+        }
     }
 }
 
@@ -924,11 +941,12 @@ pub fn spawn_dht(
     listen_port: u16,
     peer_tx: tokio::sync::mpsc::UnboundedSender<Addr>,
     cfg_nodes: &[String],
+    telemetry: Option<Arc<super::telemetry::TorrentTelemetry>>,
 ) -> tokio::task::JoinHandle<()> {
     // Own the bootstrap config so the task is 'static.
     let cfg_nodes = cfg_nodes.to_vec();
     tokio::spawn(async move {
-        dht_run(running, info_hash, listen_port, peer_tx, &cfg_nodes).await;
+        dht_run(running, info_hash, listen_port, peer_tx, &cfg_nodes, telemetry).await;
     })
 }
 

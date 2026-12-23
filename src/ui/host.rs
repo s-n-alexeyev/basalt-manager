@@ -2221,6 +2221,27 @@ pub fn run_tray_daemon(shared: Shared, tray: TrayIcon, wizard_needed: bool) -> !
                     std::thread::spawn(move || super::start_seeding(sh, *spec));
                 }
                 crate::ipc::Msg::SeedStop(name) => super::stop_seeding(&shared, &name),
+                crate::ipc::Msg::TorrentStart(source) => {
+                    super::torrent_runtime::start_download(shared.clone(), source);
+                }
+                crate::ipc::Msg::TorrentStop(selector) => {
+                    super::torrent_runtime::stop_torrent(&shared, &selector);
+                }
+                crate::ipc::Msg::TorrentResume(selector) => {
+                    super::torrent_runtime::resume_torrent(shared.clone(), &selector);
+                }
+                crate::ipc::Msg::TorrentRemove {
+                    selector,
+                    info_hash,
+                    delete_files,
+                } => {
+                    super::torrent_runtime::remove_torrent(
+                        shared.clone(),
+                        &selector,
+                        &info_hash,
+                        delete_files,
+                    );
+                }
                 crate::ipc::Msg::Activity(d) => {
                     if d >= 0 {
                         for _ in 0..d {
@@ -2306,10 +2327,12 @@ pub fn run_tray_daemon(shared: Shared, tray: TrayIcon, wizard_needed: bool) -> !
                 | crate::ipc::Msg::StartEngineRequest
                 | crate::ipc::Msg::StartEngineDone(_)
                 | crate::ipc::Msg::PromptAnswer { .. }
-                // Seeder status queries are answered inline by the IPC
-                // listener thread (live stats live in the daemon).
+                // Seeder status / torrent snapshot queries are answered inline
+                // by the IPC listener thread (live data lives in the daemon).
                 | crate::ipc::Msg::SeederQuery(_)
-                | crate::ipc::Msg::SeederStats(_) => {}
+                | crate::ipc::Msg::SeederStats(_)
+                | crate::ipc::Msg::TorrentSnapshotQuery
+                | crate::ipc::Msg::TorrentSnapshot(_) => {}
             }
         }
 
