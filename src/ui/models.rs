@@ -83,7 +83,6 @@ pub struct ModelsApp {
     cancel_flags: HashMap<String, Arc<AtomicBool>>,
     download_order: Vec<String>,
 
-    status: String,
     /// Selected row index in the current view list (original's table
     /// selection; drives the bottom buttons and the parameters pane).
     selected: Option<usize>,
@@ -645,7 +644,6 @@ impl ModelsApp {
             cfg_gen,
             cancel_flags: HashMap::new(),
             download_order: Vec::new(),
-            status: String::new(),
             selected: None,
             view_search: false,
             params_tab: PTab::Overview,
@@ -713,7 +711,6 @@ impl ModelsApp {
             cfg_gen,
             cancel_flags: HashMap::new(),
             download_order: Vec::new(),
-            status: String::new(),
             selected: None,
             view_search: false,
             params_tab: PTab::Overview,
@@ -1142,9 +1139,7 @@ impl ModelsApp {
                 self.sha_busy = false;
                 self.sha_pct = None;
                 self.sha_cancel = None;
-                if cancelled {
-                    self.status = i18n::tr("Verification cancelled");
-                } else {
+                if !cancelled {
                     self.sha_done = Some((base, out));
                 }
                 self.sha_rx = None;
@@ -1179,11 +1174,16 @@ impl ModelsApp {
         if let Some(rx) = &self.load_rx {
             if let Ok((name, ok)) = rx.try_recv() {
                 self.load_rx = None;
-                self.status = if ok {
-                    i18n::tr_f("Loaded into engine: {name}", &[("name", &name)])
-                } else {
-                    i18n::tr_f("Failed to load into engine: {name}", &[("name", &name)])
-                };
+                // Success stays silent (the button/state reflect it); a
+                // failure must not vanish — notify like the original does
+                // for engine errors.
+                if !ok {
+                    let service = self.shared.with_config(|c| c.service.clone());
+                    crate::notify::notify(
+                        &service,
+                        &i18n::tr_f("Failed to load into engine: {name}", &[("name", &name)]),
+                    );
+                }
             }
         }
         if let Some(rx) = &self.search_rx {
@@ -2381,15 +2381,9 @@ impl ModelsApp {
         let local_sel = sel.map(|r| r.local).unwrap_or(false);
         // No dialog-level SHA caption: the original shows SHA progress only
         // in the row status/bar and the "Cancel verification" button.
-        let mut status = self.status.clone();
-        // Live SSE activity (`/api/state/stream`) in the Models status line:
-        // "Generating: 57 tok/s" / "Reading: N tokens" between static statuses.
-        if let Some(live) = crate::engine_activity::activity_status_line(&self.shared) {
-            if !status.is_empty() {
-                status.push_str(" · ");
-            }
-            status.push_str(&live);
-        }
+        // No dialog-level status line either (user request 23.12.2026): the
+        // original has none; action feedback lives in notifications, live
+        // activity in the tray tooltip only.
         // Original `_apply_model_action_state`: the button mirrors the
         // selected model's load state (label, eject/run glyph, enabled).
         let (btn_label, btn_glyph, btn_enabled, btn_tip) = sel
@@ -2478,9 +2472,6 @@ impl ModelsApp {
                     torrents_clicked = true;
                 }
             });
-            if !status.is_empty() {
-                ui.colored_label(Color32::from_rgb(120, 190, 120), &status);
-            }
         });
         if let Some(r) = sel {
             if load_clicked {
