@@ -39,7 +39,8 @@ use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, 
 use super::{
     DialogKind, MIN_GEO_H, MIN_GEO_W, Shared, about, bench, engine_config, engine_is_active,
     engine_version, file_picker, install, logs, model_params, models, prompt, settings,
-    setup_wizard, start_backend, stop_backend, torrent_search, torrent_share, update_check,
+    setup_wizard, start_backend, stop_backend, torrent_create, torrent_search, torrent_share,
+    update_check,
 };
 use crate::config::Config;
 use crate::i18n;
@@ -126,6 +127,7 @@ enum DialogState {
     ModelParams(model_params::ModelParamsApp),
     Prompt(prompt::PromptApp),
     FilePicker(file_picker::FilePickerApp),
+    TorrentCreate(torrent_create::TorrentCreateApp),
     SetupWizard(setup_wizard::SetupWizardApp),
 }
 
@@ -144,6 +146,7 @@ impl DialogState {
             DialogState::ModelParams(a) => a.render(ui),
             DialogState::Prompt(a) => a.render(ui),
             DialogState::FilePicker(a) => a.render(ui),
+            DialogState::TorrentCreate(a) => a.render(ui),
             DialogState::SetupWizard(a) => a.render(ui),
         }
     }
@@ -171,6 +174,7 @@ impl DialogState {
             DialogState::ModelParams(a) => a.should_close,
             DialogState::Prompt(a) => a.should_close,
             DialogState::FilePicker(a) => a.should_close,
+            DialogState::TorrentCreate(a) => a.should_close,
             DialogState::SetupWizard(a) => a.should_close,
         }
     }
@@ -180,6 +184,8 @@ impl DialogState {
     fn abort(&mut self) {
         match self {
             DialogState::Prompt(a) => a.abort(),
+            // X on the creation progress dialog cancels the worker.
+            DialogState::TorrentCreate(a) => a.cancel_worker(),
             _ => {}
         }
     }
@@ -311,6 +317,14 @@ fn build_state(shared: Shared, kind: DialogKind) -> DialogState {
             initial,
             tx,
         )),
+        DialogKind::TorrentCreate { queue, cancel } => {
+            DialogState::TorrentCreate(torrent_create::TorrentCreateApp::new(
+                torrent_create::CreateHandle {
+                    queue: queue.clone(),
+                    cancel: cancel.clone(),
+                },
+            ))
+        }
         DialogKind::SetupWizard => {
             DialogState::SetupWizard(setup_wizard::SetupWizardApp::new(shared.clone()))
         }
@@ -732,6 +746,10 @@ pub struct HostApp {
     window_icon: Option<crate::wayland_icon::WindowIcon>,
     #[cfg(target_os = "linux")]
     icon_attach_attempted: bool,
+    /// Root window carries the transparent (blank) modal icon: status sync
+    /// must not replace it with the logo later.
+    #[cfg(target_os = "linux")]
+    icon_blank: bool,
     /// Engine-active state of the currently applied logo icon (window-mode
     /// root updates when the engine starts/stops).
     #[cfg(target_os = "linux")]
@@ -806,6 +824,8 @@ impl HostApp {
             window_icon: None,
             #[cfg(target_os = "linux")]
             icon_attach_attempted: false,
+            #[cfg(target_os = "linux")]
+            icon_blank: false,
             #[cfg(target_os = "linux")]
             icon_applied_active: None,
             #[cfg(target_os = "linux")]
@@ -889,6 +909,8 @@ impl HostApp {
             #[cfg(target_os = "linux")]
             icon_attach_attempted: false,
             #[cfg(target_os = "linux")]
+            icon_blank: false,
+            #[cfg(target_os = "linux")]
             icon_applied_active: None,
             #[cfg(target_os = "linux")]
             plasma_keep: None,
@@ -908,13 +930,24 @@ impl HostApp {
             return;
         }
         self.icon_attach_attempted = true;
+        // Modal dialogs carry NO title-bar icon (user request 23.12.2026):
+        // attach a transparent buffer so the decoration shows nothing instead
+        // of its generic fallback glyph; the round question/key/progress
+        // visuals live in the dialog body.
+        let modal = self.mode == HostMode::Dialog
+            && self
+                .dialog_main
+                .as_ref()
+                .is_some_and(|st| matches!(st, DialogState::Prompt(_) | DialogState::TorrentCreate(_)));
+        self.icon_blank = modal;
         let active = engine_is_active(&self.shared);
         let theme = self.shared.with_config(|c| c.icon_theme.clone());
-        // Every window (including modal prompts and the sudo password dialog
-        // — user requests 22.12.2026: the title bar carries the app logo; the
-        // padlock / question icons live in the dialog body only) gets the
-        // app logo.
-        let kind = crate::wayland_icon::IconKind::Logo { active, theme };
+        let kind = if modal {
+            crate::wayland_icon::IconKind::Blank
+        } else {
+            // Every other window keeps the app logo (user request 22.12.2026).
+            crate::wayland_icon::IconKind::Logo { active, theme }
+        };
         self.icon_applied_active = Some(active);
         self.window_icon = crate::wayland_icon::WindowIcon::attach(frame, &kind);
     }
@@ -952,6 +985,9 @@ impl HostApp {
             match &self.dialog_main {
                 Some(DialogState::Prompt(a)) => {
                     titles.insert(a.title().to_string());
+                }
+                Some(DialogState::TorrentCreate(_)) => {
+                    titles.insert(i18n::tr("Create torrent…"));
                 }
                 _ => {}
             }
@@ -994,7 +1030,7 @@ impl HostApp {
     /// `_current_tray_icon` capture).
     #[cfg(target_os = "linux")]
     fn sync_root_icon_active(&mut self, active: bool) {
-        if self.icon_applied_active == Some(active) {
+        if self.icon_blank || self.icon_applied_active == Some(active) {
             return;
         }
         let Some(icon) = self.window_icon.as_mut() else {

@@ -47,12 +47,17 @@ use winit::raw_window_handle::{HasDisplayHandle as _, RawDisplayHandle};
 pub enum IconKind {
     /// App logo in the given palette/active state.
     Logo { active: bool, theme: String },
+    /// Fully transparent buffer: modal dialogs carry NO title-bar icon (user
+    /// request 23.12.2026); the compositor still gets a surface icon, but an
+    /// empty one, instead of its generic fallback glyph.
+    Blank,
 }
 
 impl IconKind {
     fn rgba(&self, size: u32) -> Vec<u8> {
         match self {
             IconKind::Logo { active, theme } => crate::icon::make_logo_icon(size, *active, theme),
+            IconKind::Blank => vec![0u8; (size * size * 4) as usize],
         }
     }
 }

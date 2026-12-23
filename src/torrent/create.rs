@@ -24,7 +24,9 @@ pub fn torrent_piece_length(total: i64) -> i64 {
 /// `length`, several become a `files` list (pieces run continuously across
 /// file boundaries). Returns (file bytes, info-hash hex).
 ///
-/// `on_progress` is called with the count of finished pieces (may be `None`).
+/// `on_progress` is called with the count of finished pieces (may be `None`);
+/// returning `false` aborts the build with an error (cancel support for the
+/// "Create torrent…" progress dialog).
 pub fn build_torrent(
     entries: &[(String, std::path::PathBuf)],
     title: &str,
@@ -32,7 +34,7 @@ pub fn build_torrent(
     trackers: &[String],
     comment: &str,
     url_list: Option<&[String]>,
-    mut on_progress: Option<&mut dyn FnMut(usize)>,
+    mut on_progress: Option<&mut dyn FnMut(usize) -> bool>,
 ) -> Result<(Vec<u8>, String), String> {
     if entries.is_empty() {
         return Err("no files".to_string());
@@ -67,7 +69,9 @@ pub fn build_torrent(
                 buf.drain(..pl);
                 done += 1;
                 if let Some(cb) = on_progress.as_deref_mut() {
-                    cb(done);
+                    if !cb(done) {
+                        return Err("cancelled".to_string());
+                    }
                 }
             }
         }
@@ -78,7 +82,9 @@ pub fn build_torrent(
         hashes.extend_from_slice(&h.finalize());
         done += 1;
         if let Some(cb) = on_progress.as_deref_mut() {
-            cb(done);
+            if !cb(done) {
+                return Err("cancelled".to_string());
+            }
         }
     }
 
@@ -300,6 +306,38 @@ pub fn repair_torrent_file(path: &Path, want_hash: &str) -> Result<bool, String>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Cancel support: the progress callback returning `false` aborts the
+    /// build (the "Create torrent…" dialog Cancel button).
+    #[test]
+    fn build_torrent_cancel_aborts() {
+        let dir = std::env::temp_dir().join("bm_cancel_test");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("c.basalt");
+        std::fs::write(&f, vec![1u8; 64 * 1024]).unwrap();
+        let entries = vec![("c.basalt".to_string(), f)];
+        let pl = 16 * 1024;
+        let mut seen = 0usize;
+        let res = build_torrent(
+            &entries,
+            "c",
+            pl,
+            &[],
+            "",
+            None,
+            Some(&mut |done: usize| -> bool {
+                seen = done;
+                done < 2
+            }),
+        );
+        assert!(res.is_err(), "cancel must abort the build");
+        assert_eq!(seen, 2);
+        // Without a cancel the same build succeeds.
+        let ok = build_torrent(&entries, "c", pl, &[], "", None, None);
+        assert!(ok.is_ok());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn piece_length_clamped() {

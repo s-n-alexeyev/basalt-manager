@@ -18,6 +18,7 @@ pub mod prompt;
 pub mod settings;
 pub mod setup_wizard;
 pub mod start_remedy;
+pub mod torrent_create;
 pub mod torrent_runtime;
 pub mod torrent_search;
 pub mod torrent_share;
@@ -1114,6 +1115,10 @@ pub enum DialogKind {
         initial: String,
         tx: std::sync::mpsc::Sender<String>,
     },
+    /// Modal progress dialog for model torrent creation (original
+    /// `QProgressDialog`); progress travels through a file queue so the
+    /// dialog can run as its own child process (blank modal title-bar icon).
+    TorrentCreate { queue: PathBuf, cancel: PathBuf },
     SetupWizard,
 }
 
@@ -1135,6 +1140,7 @@ impl DialogKind {
             DialogKind::ModelParams(_) => "Launch parameters",
             DialogKind::Prompt { .. } => "Prompt",
             DialogKind::FilePicker { .. } => "File Picker",
+            DialogKind::TorrentCreate { .. } => "torrent_create",
             DialogKind::SetupWizard => "Basalt Manager Setup",
         }
     }
@@ -1156,15 +1162,17 @@ impl DialogKind {
             // fixed polkit-style geometry (576×160).
             DialogKind::Prompt { spec, .. } => spec.desired_size(),
             DialogKind::FilePicker { .. } => [560.0, 480.0],
+            DialogKind::TorrentCreate { .. } => [460.0, 150.0],
             DialogKind::SetupWizard => [620.0, 640.0],
         }
     }
 
-    /// Modal confirmation dialogs (user request 22.12.2026): never part of the
-    /// `window_sizes` geometry memory, fixed content-fit size, app logo in the
-    /// title bar (the round question/key icon lives in the dialog BODY only).
+    /// Modal dialogs (user request 22.12.2026): never part of the
+    /// `window_sizes` geometry memory, fixed min=max size, keep-above, and —
+    /// per user request 23.12.2026 — NO icon in the title bar (the round
+    /// question/key icons live in the dialog BODY only).
     pub fn is_modal_dialog(&self) -> bool {
-        matches!(self, DialogKind::Prompt { .. })
+        matches!(self, DialogKind::Prompt { .. } | DialogKind::TorrentCreate { .. })
     }
 
     /// Fixed inner size for modal dialogs: sent as BOTH min and max at window
@@ -1199,6 +1207,7 @@ impl DialogKind {
                 | DialogKind::Settings
                 | DialogKind::SetupWizard
                 | DialogKind::Prompt { .. }
+                | DialogKind::TorrentCreate { .. }
         )
     }
 
@@ -1248,6 +1257,7 @@ impl DialogKind {
             ),
             DialogKind::TorrentSearch(_) => crate::i18n::tr("Torrent Search"),
             DialogKind::TorrentShare => crate::i18n::tr("Torrent distribution"),
+            DialogKind::TorrentCreate { .. } => crate::i18n::tr("Create torrent…"),
             DialogKind::Bench(name, _) => crate::i18n::tr_f(
                 "Benchmark · {model}",
                 &[(
@@ -1340,6 +1350,10 @@ impl DialogKind {
                 reply: reply.clone(),
             },
             DialogKind::FilePicker { .. } => return None,
+            DialogKind::TorrentCreate { queue, cancel } => SpawnKind::TorrentCreate {
+                queue: queue.clone(),
+                cancel: cancel.clone(),
+            },
         })
     }
 }
@@ -1369,6 +1383,8 @@ pub enum SpawnKind {
         spec: PromptSpec,
         reply: Option<PathBuf>,
     },
+    /// Modal torrent-creation progress dialog (file-based handle).
+    TorrentCreate { queue: PathBuf, cancel: PathBuf },
 }
 
 impl SpawnKind {
@@ -1382,6 +1398,10 @@ impl SpawnKind {
             SpawnKind::EngineConfig => DialogKind::EngineConfig,
             SpawnKind::TorrentSearch(p) => DialogKind::TorrentSearch(p.clone()),
             SpawnKind::TorrentShare => DialogKind::TorrentShare,
+            SpawnKind::TorrentCreate { queue, cancel } => DialogKind::TorrentCreate {
+                queue: queue.clone(),
+                cancel: cancel.clone(),
+            },
             SpawnKind::Bench(n, p) => DialogKind::Bench(n.clone(), p.clone()),
             SpawnKind::ModelParams(p) => DialogKind::ModelParams(p.clone()),
             SpawnKind::SetupWizard => DialogKind::SetupWizard,
@@ -1544,6 +1564,35 @@ pub(crate) fn fixed_size_refit_needed(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn prompt_spawn_kind_roundtrip_and_literal_decode() {
+        let kind = SpawnKind::Prompt {
+            id: 1,
+            spec: PromptSpec::Question {
+                title: "t".to_string(),
+                text: "x".to_string(),
+                default_yes: true,
+            },
+            reply: None,
+        };
+        let json = serde_json::to_string(&kind).unwrap();
+        let decoded = decode_dialog_kind(&hex::encode(json.as_bytes()))
+            .unwrap_or_else(|| panic!("roundtrip decode failed for {json}"));
+        match decoded {
+            SpawnKind::Prompt { id, reply, .. } => {
+                assert_eq!(id, 1);
+                assert!(reply.is_none());
+            }
+            _ => panic!("wrong kind decoded"),
+        }
+        // The literal shape accepted on the command line (--dialog hex).
+        let lit = r#"{"Prompt":{"id":1,"spec":{"Question":{"title":"Remove torrent","text":"Remove torrent from the list?","default_yes":true}},"reply":null}}"#;
+        assert!(
+            decode_dialog_kind(&hex::encode(lit.as_bytes())).is_some(),
+            "literal decode failed: {lit}"
+        );
+    }
 
     #[test]
     fn fixed_size_refit_reasserts_compositor_restored_stale_size() {

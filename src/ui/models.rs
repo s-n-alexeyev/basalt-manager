@@ -332,6 +332,7 @@ struct PartInfo {
 
 /// One row of the models table: a local pack (parts merged) or a catalog file
 /// that is not installed yet (original: "He установлена" rows).
+#[derive(Clone)]
 struct ViewRow {
     name: String,
     base: String,
@@ -1452,6 +1453,7 @@ impl ModelsApp {
 
     /// Render the dialog into `ui` (host viewport).
     pub fn render(&mut self, ui: &mut Ui) {
+
         // Escape closes the dialog (Qt QDialog reject parity).
         if super::esc_pressed(ui) {
             self.should_close = true;
@@ -2272,72 +2274,7 @@ impl ModelsApp {
                                 )));
                         }
                         "magnet" => {
-                            if let Some(obj) = crate::torrent::load_torrent_registry()
-                                .get(&r.name)
-                                .and_then(|v| v.as_object())
-                            {
-                                let info_hash = obj
-                                    .get("info_hash")
-                                    .and_then(|v| v.as_str())
-                                    .unwrap_or("")
-                                    .to_string();
-                                let mut trackers: Vec<String> = obj
-                                    .get("trackers")
-                                    .and_then(|v| v.as_array())
-                                    .map(|a| {
-                                        a.iter()
-                                            .filter_map(|t| t.as_str())
-                                            .map(|s| s.to_string())
-                                            .collect()
-                                    })
-                                    .unwrap_or_default();
-                                if trackers.is_empty() {
-                                    trackers = crate::torrent::DEFAULT_TORRENT_TRACKERS
-                                        .iter()
-                                        .map(|s| s.to_string())
-                                        .collect();
-                                }
-                                // Include direct peer + web-seed hints so local /
-                                // LAN clients can connect without router
-                                // port-forwarding or hairpin NAT.
-                                let seeding_port = obj
-                                    .get("seeding_port")
-                                    .and_then(|v| v.as_u64())
-                                    .unwrap_or(0) as u16;
-                                let webseed_port = obj
-                                    .get("webseed_port")
-                                    .and_then(|v| v.as_u64())
-                                    .unwrap_or(0) as u16;
-                                let files: Vec<String> = obj
-                                    .get("files")
-                                    .and_then(|v| v.as_array())
-                                    .map(|a| {
-                                        a.iter()
-                                            .filter_map(|f| f.as_str())
-                                            .map(String::from)
-                                            .collect()
-                                    })
-                                    .unwrap_or_default();
-                                let hints = if seeding_port > 0 {
-                                    crate::torrent::peer_hints_for_port(seeding_port)
-                                } else {
-                                    Vec::new()
-                                };
-                                let ws = if webseed_port > 0 && !files.is_empty() {
-                                    crate::torrent::web_seed_hints_for_port(
-                                        &files,
-                                        webseed_port,
-                                    )
-                                } else {
-                                    Vec::new()
-                                };
-                                let link = crate::torrent::magnet_link_with_hints(
-                                    &info_hash,
-                                    &r.name,
-                                    &trackers,
-                                    &hints,
-                                    &ws,
-                                );
+                            if let Some(link) = magnet_link_for_registry(&r.name) {
                                 ui.ctx().copy_text(link);
                                 let title = self.shared.with_config(|c| c.service.clone());
                                 crate::notify::notify(
@@ -2349,8 +2286,27 @@ impl ModelsApp {
                             }
                         }
                         "create_torrent" => {
-                            self.shared
-                                .open_dialog(crate::ui::DialogKind::TorrentShare);
+                            // Original `_on_share_model_clicked`: repeat clicks
+                            // while a creation runs are ignored; an already
+                            // registered model just copies its magnet again.
+                            if MAKE_BUSY.load(Ordering::Relaxed) {
+                                // ignore
+                            } else if crate::torrent::load_torrent_registry()
+                                .contains_key(&r.name)
+                            {
+                                if let Some(link) = magnet_link_for_registry(&r.name) {
+                                    ui.ctx().copy_text(link);
+                                    let title = self.shared.with_config(|c| c.service.clone());
+                                    crate::notify::notify(
+                                        &title,
+                                        &i18n::tr(
+                                            "The magnet link was copied to the clipboard",
+                                        ),
+                                    );
+                                }
+                            } else {
+                                self.start_make_torrent(&r);
+                            }
                         }
                         "seed" => {
                             if let Some(spec) =
@@ -2660,6 +2616,132 @@ impl ModelsApp {
     }
 
     /// SHA-256 worker for the selected pack (all its parts).
+    /// Original `_on_share_model_clicked` → `_start_make_torrent`: hash the
+    /// model (background thread, cancellable) behind a modal progress dialog,
+    /// then record the `.torrent` in the registry and notify. Seeding is NOT
+    /// started (the menu has a separate "Start seeding" item).
+    fn start_make_torrent(&mut self, r: &ViewRow) {
+        let (entries, title) = make_torrent_entries(r, &self.models_dir);
+        let service = self.shared.with_config(|c| c.service.clone());
+        if entries.is_empty() || entries.iter().any(|(_, p)| !p.is_file()) {
+            crate::notify::notify(&service, &i18n::tr("No model files found"));
+            return;
+        }
+        MAKE_BUSY.store(true, Ordering::Relaxed);
+        let total: i64 = entries
+            .iter()
+            .map(|(_, p)| std::fs::metadata(p).map(|m| m.len() as i64).unwrap_or(0))
+            .sum();
+        let pl = crate::torrent::torrent_piece_length(total);
+        let total_pieces = (((total + pl - 1) / pl).max(1)) as usize;
+        let cfg = self.shared.config();
+        let trackers = crate::torrent::torrent_trackers(&cfg);
+        let out_path = crate::paths::torrents_dir()
+            .join(format!("{}.torrent", title.replace(['/', '\\'], "_")));
+        let handle = crate::ui::torrent_create::CreateHandle::new(&title);
+        let worker = handle.clone();
+        std::thread::spawn(move || {
+            let result = crate::torrent::create::build_torrent(
+                &entries,
+                &title,
+                pl,
+                &trackers,
+                "",
+                None,
+                Some(&mut |done: usize| -> bool {
+                    worker.send_progress(done, total_pieces)
+                }),
+            );
+            let cancelled = worker.cancelled();
+            let mut ok = true;
+            match result {
+                Ok((bytes, hash)) => {
+                    let write = std::fs::create_dir_all(crate::paths::torrents_dir())
+                        .and_then(|_| std::fs::write(&out_path, &bytes));
+                    match write {
+                        Ok(()) => {
+                            let sizes: Vec<i64> = entries
+                                .iter()
+                                .map(|(_, p)| {
+                                    std::fs::metadata(p).map(|m| m.len() as i64).unwrap_or(0)
+                                })
+                                .collect();
+                            let rels: Vec<String> =
+                                entries.iter().map(|(n, _)| n.clone()).collect();
+                            let mut entry = serde_json::Map::new();
+                            entry.insert("name".to_string(), serde_json::json!(title));
+                            entry.insert("info_hash".to_string(), serde_json::json!(hash));
+                            entry.insert("size".to_string(), serde_json::json!(total));
+                            entry.insert("piece_length".to_string(), serde_json::json!(pl));
+                            entry.insert("files".to_string(), serde_json::json!(rels));
+                            entry.insert("file_sizes".to_string(), serde_json::json!(sizes));
+                            entry.insert("trackers".to_string(), serde_json::json!(trackers));
+                            entry.insert("seeding".to_string(), serde_json::json!(false));
+                            entry.insert("paused".to_string(), serde_json::json!(false));
+                            entry.insert(
+                                "downloading".to_string(),
+                                serde_json::json!(false),
+                            );
+                            entry.insert(
+                                "torrent_path".to_string(),
+                                serde_json::json!(out_path.to_string_lossy()),
+                            );
+                            entry.insert(
+                                "path".to_string(),
+                                serde_json::json!(out_path.to_string_lossy()),
+                            );
+                            entry.insert(
+                                "created".to_string(),
+                                serde_json::json!(
+                                    chrono::Local::now().format("%Y-%m-%dT%H:%M:%S").to_string()
+                                ),
+                            );
+                            let mut reg = crate::torrent::load_torrent_registry();
+                            reg.insert(title.clone(), serde_json::Value::Object(entry));
+                            crate::torrent::save_torrent_registry(&reg);
+                            crate::notify::notify(
+                                &service,
+                                &i18n::tr_f(
+                                    "Torrent created for {name}",
+                                    &[("name", &title)],
+                                ),
+                            );
+                        }
+                        Err(e) => {
+                            ok = false;
+                            crate::notify::notify(
+                                &service,
+                                &i18n::tr_f(
+                                    "Could not create the torrent file: {err}",
+                                    &[("err", &e.to_string())],
+                                ),
+                            );
+                        }
+                    }
+                }
+                Err(e) => {
+                    ok = false;
+                    if !cancelled {
+                        crate::notify::notify(
+                            &service,
+                            &i18n::tr_f(
+                                "Could not create the torrent file: {err}",
+                                &[("err", &e)],
+                            ),
+                        );
+                    }
+                }
+            }
+            worker.send_done(ok);
+            worker.clear_cancel();
+            MAKE_BUSY.store(false, Ordering::Relaxed);
+        });
+        self.shared.open_dialog(crate::ui::DialogKind::TorrentCreate {
+            queue: handle.queue.clone(),
+            cancel: handle.cancel.clone(),
+        });
+    }
+
     fn compute_sha(&mut self, base: String, part_names: Vec<String>) {
         if self.sha_busy {
             return;
@@ -3410,6 +3492,103 @@ impl Drop for ModelsApp {
         if self.split_dirty {
             self.persist_split();
         }
+    }
+}
+
+/// One creation run at a time per process (original guard
+/// `self._make_torrent_worker is not None`).
+static MAKE_BUSY: AtomicBool = AtomicBool::new(false);
+
+/// Magnet for a registered model (original `_copy_magnet`): info hash,
+/// trackers plus local peer/web-seed hints.
+fn magnet_link_for_registry(name: &str) -> Option<String> {
+    let reg = crate::torrent::load_torrent_registry();
+    let obj = reg.get(name).and_then(|v| v.as_object())?;
+    let info_hash = obj
+        .get("info_hash")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let mut trackers: Vec<String> = obj
+        .get("trackers")
+        .and_then(|v| v.as_array())
+        .map(|a| {
+            a.iter()
+                .filter_map(|t| t.as_str())
+                .map(|s| s.to_string())
+                .collect()
+        })
+        .unwrap_or_default();
+    if trackers.is_empty() {
+        trackers = crate::torrent::DEFAULT_TORRENT_TRACKERS
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+    }
+    let seeding_port = obj
+        .get("seeding_port")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(0) as u16;
+    let webseed_port = obj
+        .get("webseed_port")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(0) as u16;
+    let files: Vec<String> = obj
+        .get("files")
+        .and_then(|v| v.as_array())
+        .map(|a| {
+            a.iter()
+                .filter_map(|f| f.as_str())
+                .map(String::from)
+                .collect()
+        })
+        .unwrap_or_default();
+    let hints = if seeding_port > 0 {
+        crate::torrent::peer_hints_for_port(seeding_port)
+    } else {
+        Vec::new()
+    };
+    let ws = if webseed_port > 0 && !files.is_empty() {
+        crate::torrent::web_seed_hints_for_port(&files, webseed_port)
+    } else {
+        Vec::new()
+    };
+    Some(crate::torrent::magnet_link_with_hints(
+        &info_hash,
+        name,
+        &trackers,
+        &hints,
+        &ws,
+    ))
+}
+
+/// Original `_model_pack_base`: base of a multi-part pack name, `None` for a
+/// plain file without a `-NN` part suffix.
+fn pack_base_of(name: &str) -> Option<String> {
+    let stem = name.strip_suffix(".basalt").unwrap_or(name);
+    let re = Regex::new(r"^(.*)-\d{2}$").unwrap();
+    re.captures(stem)
+        .map(|c| c.get(1).map(|m| m.as_str().to_string()).unwrap_or_default())
+}
+
+/// Original `_start_make_torrent` entries/title: a multi-part pack becomes one
+/// torrent titled with the pack base; a plain file is created as itself.
+fn make_torrent_entries(r: &ViewRow, models_dir: &Path) -> (Vec<(String, PathBuf)>, String) {
+    if r.parts.is_empty() {
+        let path = if r.path.is_file() {
+            r.path.clone()
+        } else {
+            models_dir.join(&r.name)
+        };
+        (vec![(r.name.clone(), path)], r.name.clone())
+    } else {
+        let base = pack_base_of(&r.parts[0].name).unwrap_or_else(|| r.name.clone());
+        let entries = r
+            .parts
+            .iter()
+            .map(|p| (p.name.clone(), models_dir.join(&p.name)))
+            .collect();
+        (entries, base)
     }
 }
 
@@ -5133,6 +5312,73 @@ mod tests {
 
     fn texts(segs: &[MdSeg]) -> String {
         segs.iter().map(|s| s.text.as_str()).collect::<String>()
+    }
+
+    #[test]
+    fn make_torrent_entries_single_and_pack() {
+        let dir = std::env::temp_dir().join("bm_make_torrent_entries");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("model.basalt"), b"x").unwrap();
+        // Plain file: created as itself, title = file name.
+        let single = ViewRow {
+            name: "model.basalt".to_string(),
+            base: "model".to_string(),
+            repo: String::new(),
+            local: true,
+            url: String::new(),
+            oid: String::new(),
+            parts: Vec::new(),
+            local_size: None,
+            remote_size: None,
+            mtime: String::new(),
+            status: None,
+            path: dir.join("model.basalt"),
+            official: false,
+        };
+        let (entries, title) = make_torrent_entries(&single, &dir);
+        assert_eq!(title, "model.basalt");
+        assert_eq!(
+            entries,
+            vec![("model.basalt".to_string(), dir.join("model.basalt"))]
+        );
+        // Multi-part pack: one torrent titled with the pack base.
+        let pack = ViewRow {
+            name: "Pack".to_string(),
+            base: "Pack".to_string(),
+            repo: String::new(),
+            local: true,
+            url: String::new(),
+            oid: String::new(),
+            parts: vec![
+                PartInfo {
+                    name: "Pack-01.basalt".to_string(),
+                    oid: String::new(),
+                    url: String::new(),
+                    size: Some(10),
+                },
+                PartInfo {
+                    name: "Pack-02.basalt".to_string(),
+                    oid: String::new(),
+                    url: String::new(),
+                    size: Some(10),
+                },
+            ],
+            local_size: None,
+            remote_size: None,
+            mtime: String::new(),
+            status: None,
+            path: PathBuf::new(),
+            official: false,
+        };
+        let (entries, title) = make_torrent_entries(&pack, &dir);
+        assert_eq!(title, "Pack");
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].0, "Pack-01.basalt");
+        assert_eq!(entries[1].1, dir.join("Pack-02.basalt"));
+        // Part-suffix detection mirrors the original `_model_pack_base`.
+        assert_eq!(pack_base_of("Pack-02.basalt").as_deref(), Some("Pack"));
+        assert_eq!(pack_base_of("model.basalt"), None);
     }
 
     #[test]
