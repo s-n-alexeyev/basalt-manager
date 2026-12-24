@@ -833,8 +833,11 @@ pub fn tray_tooltip(shared: &Shared, active: bool) -> String {
             }
         }
     }
-    // Only the running model is shown (user request 25.12.2026: the loaded and
-    // running lines duplicated the same model when they coincide).
+    // ONE model line only (user request 25.12.2026: the loaded and running
+    // lines duplicated the same model when they coincide). Source: the engine
+    // SSE `engine.model`; when the stream has not delivered it yet (fresh
+    // restart, engine still idle), fall back to the loaded model so the line
+    // never disappears while a model is loaded.
     if active {
         let running_model = shared
             .engine_activity
@@ -842,10 +845,20 @@ pub fn tray_tooltip(shared: &Shared, active: bool) -> String {
             .ok()
             .and_then(|a| a.as_ref().map(|act| act.model.trim().to_string()))
             .unwrap_or_default();
-        if !running_model.is_empty() {
+        let model_line = if !running_model.is_empty() {
+            running_model
+        } else {
+            shared
+                .loaded_models
+                .lock()
+                .ok()
+                .and_then(|l| l.first().cloned())
+                .unwrap_or_default()
+        };
+        if !model_line.is_empty() {
             lines.push(crate::i18n::tr_f(
                 "Running model: {model}",
-                &[("model", &running_model)],
+                &[("model", &model_line)],
             ));
         }
         if let Some(line) = crate::engine_activity::activity_status_line(shared) {
@@ -1935,13 +1948,26 @@ mod tests {
         });
         let idle = tray_tooltip(&shared, true);
         assert!(!idle.contains("57") && !idle.contains("12345"));
-        // An activity with no model never adds an empty running-model line.
+        // Empty SSE model falls back to the loaded model (single line, no dup):
+        // with a loaded model present the running line shows the loaded one.
         *shared.engine_activity.lock().unwrap() = Some(crate::engine_activity::EngineActivity {
             state: "idle".into(),
             model: "  ".into(),
             ..Default::default()
         });
-        assert!(!tray_tooltip(&shared, true).contains("Running model"));
+        let fb = tray_tooltip(&shared, true);
+        assert!(
+            fb.contains("Qwen3.8-iq3") && fb.contains("Running model"),
+            "empty SSE model must fall back to the loaded model: {fb}"
+        );
+        assert!(
+            !fb.contains("Loaded model"),
+            "fallback must not reintroduce a separate loaded line: {fb}"
+        );
+        // With neither an SSE model nor a loaded model there is no model line.
+        shared.loaded_models.lock().unwrap().clear();
+        let none = tray_tooltip(&shared, true);
+        assert!(!none.contains("Running model"), "no model line when empty: {none}");
         // Activity and running model are not shown while the engine is inactive.
         *shared.engine_activity.lock().unwrap() = Some(crate::engine_activity::EngineActivity {
             model: "Qwen4-35B-A3B".into(),
