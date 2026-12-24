@@ -785,9 +785,9 @@ fn transfer_progress_text(shared: &Shared) -> String {
     format_transfer_lines(&jobs)
 }
 
-/// Tray tooltip: a status block plus one block per distinct action (model
-/// loading, model in memory, live activity), separated by a short centered
-/// rule. Empty job list prints `...`.
+/// Tray tooltip: one block per distinct action (download/install/start, model
+/// loading, model in memory, live activity), separated by a blank line. The
+/// plain active/inactive caption is not shown. Empty job list prints `...`.
 pub fn tray_tooltip(shared: &Shared, active: bool) -> String {
     let cfg = shared.config();
     let svc = cfg.service.trim().to_string();
@@ -799,32 +799,35 @@ pub fn tray_tooltip(shared: &Shared, active: bool) -> String {
     let transfers = shared.transfers.load(Ordering::SeqCst);
     let installs = shared.installs.load(Ordering::SeqCst);
     let starting = shared.engine_starting.load(Ordering::SeqCst);
-    // Status block. The downloading caption is a distinct action ("загрузка
-    // модели"), not the service status, so it gets its own label (user request
-    // 25.12.2026).
-    let status = if transfers > 0 {
+    // Status block only for actual actions (download/install/start); the plain
+    // "active/inactive" caption was removed at the user's request (25.12.2026).
+    let status: Option<String> = if transfers > 0 {
         let detail = transfer_progress_text(shared);
-        crate::i18n::tr_f(
+        Some(crate::i18n::tr_f(
             "Downloading model: {detail}",
             &[("detail", if detail.is_empty() { "..." } else { &detail })],
-        )
+        ))
     } else if installs > 0 {
         let pct = shared.install_pct.load(Ordering::SeqCst).to_string();
-        crate::i18n::tr_f(
+        Some(crate::i18n::tr_f(
             "{service}: installing engine ({pct}%)",
             &[("service", &svc), ("pct", &pct)],
-        )
+        ))
     } else if starting {
-        crate::i18n::tr_f("{service}: starting engine", &[("service", &svc)])
-    } else if active {
-        crate::i18n::tr_f("{service}: active", &[("service", &svc)])
+        Some(crate::i18n::tr_f(
+            "{service}: starting engine",
+            &[("service", &svc)],
+        ))
     } else {
-        crate::i18n::tr_f("{service}: inactive", &[("service", &svc)])
+        None
     };
 
-    // Logical blocks separated by a short centered rule so distinct actions
-    // read as distinct groups (user request 25.12.2026).
-    let mut groups: Vec<Vec<String>> = vec![vec![status]];
+    // Logical blocks separated by a blank line so distinct actions read as
+    // distinct groups (user request 25.12.2026).
+    let mut groups: Vec<Vec<String>> = Vec::new();
+    if let Some(status) = status {
+        groups.push(vec![status]);
+    }
     let mut busy_lines: Vec<String> = Vec::new();
     if let Ok(busy) = shared.model_busy.lock() {
         for (id, state) in busy.iter() {
@@ -883,34 +886,14 @@ pub fn tray_tooltip(shared: &Shared, active: bool) -> String {
         groups.push(act_lines);
     }
 
-    let width = groups
-        .iter()
-        .flatten()
-        .map(|l| l.chars().count())
-        .max()
-        .unwrap_or(0);
-    let sep = tooltip_separator(width);
     let mut parts: Vec<String> = Vec::new();
     for (i, g) in groups.iter().enumerate() {
         if i > 0 {
-            parts.push(sep.clone());
+            parts.push(String::new()); // blank line between blocks
         }
         parts.extend(g.iter().cloned());
     }
     parts.join("\n")
-}
-
-/// Short horizontal rule centered to `width` characters, used to separate the
-/// tooltip blocks. The tray tooltip is plain text, so centering is approximate
-/// (by character count against the widest line).
-fn tooltip_separator(width: usize) -> String {
-    const SEP: &str = "─────";
-    let seplen = SEP.chars().count();
-    if width <= seplen {
-        return SEP.to_string();
-    }
-    let left = (width - seplen) / 2;
-    format!("{}{SEP}", " ".repeat(left))
 }
 
 /// Theme visuals with Qt-palette text colors (Breeze dark/light). egui's
