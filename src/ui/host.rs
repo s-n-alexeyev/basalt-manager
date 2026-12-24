@@ -593,15 +593,13 @@ pub fn build_tray(
     let service = tray_service(shared);
     let menu = build_menu(shared, active, show_icons, theme, false, &service);
     let tooltip = super::tray_tooltip(shared, active);
-    // No SNI title: Plasma prints the Title as a first tooltip/header line and
-    // the user asked to drop the "basalt-manager" banner (25.12.2026). The
-    // tray identity comes from the separate Id property, so an empty title is
-    // safe.
+    // The SNI Title doubles as the Plasma tooltip header; clearing it removed
+    // the whole tooltip (user hit 25.12.2026), so keep the app name here.
     TrayIconBuilder::new()
         .with_icon(tray_icon)
         .with_menu(Box::new(menu))
         .with_tooltip(tooltip)
-        .with_title("")
+        .with_title(paths::APP_NAME)
         .build()
         .map_err(|e| format!("tray: {e}"))
 }
