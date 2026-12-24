@@ -478,6 +478,7 @@
     "Torrent distribution…": "Condivisione torrent…",
     "Torrent distribution": "Condivisione torrent",
     "Seed": "Seed",
+    "Checking": "Controllo…",
     "Validating: {done} / {total}": "Verifica: {done} / {total}",
     "Seeding: {peers} peers · {rate} kB/s · {uploaded} uploaded": "Condivisione: {peers} peer · {rate} kB/s · {uploaded} inviati",
     "Seeding failed for {name}: {err}": "Condivisione di {name} fallita: {err}",

@@ -484,6 +484,7 @@
     "Torrent distribution…": "Rozdawanie torrentów…",
     "Torrent distribution": "Rozdawanie torrentów",
     "Seed": "Rozdawanie",
+    "Checking": "Sprawdzanie…",
     "Validating: {done} / {total}": "Sprawdzanie: {done} / {total}",
     "Seeding: {peers} peers · {rate} kB/s · {uploaded} uploaded": "Rozdawanie: {peers} peerów · {rate} kB/s · wysłano {uploaded}",
     "Seeding failed for {name}: {err}": "Nie udało się uruchomić rozdawania {name}: {err}",

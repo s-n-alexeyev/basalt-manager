@@ -496,6 +496,7 @@
     "Torrent distribution…": "توزيع التورنت…",
     "Torrent distribution": "توزيع التورنت",
     "Seed": "البذر",
+    "Checking": "جارٍ التحقق…",
     "Validating: {done} / {total}": "التحقق: {done} / {total}",
     "Seeding: {peers} peers · {rate} kB/s · {uploaded} uploaded": "جارٍ التوزيع: {peers} نظير · {rate} ك.ب/ث · {uploaded} مرفوع",
     "Seeding failed for {name}: {err}": "فشل توزيع {name}: {err}",

@@ -460,6 +460,7 @@
     "Torrent distribution…": "토렌트 배포…",
     "Torrent distribution": "토렌트 배포",
     "Seed": "시딩",
+    "Checking": "확인 중…",
     "Validating: {done} / {total}": "검증 중: {done} / {total}",
     "Seeding: {peers} peers · {rate} kB/s · {uploaded} uploaded": "시딩 중: {peers}개 피어 · {rate} kB/s · 업로드 {uploaded}",
     "Seeding failed for {name}: {err}": "{name} 시딩 실패: {err}",

@@ -103,6 +103,12 @@ fn preview_source(src: &TorrentSource) -> (String, String) {
     }
 }
 
+/// True when a download/seeding job for this info hash is actively running in
+/// THIS process (live downloads, live seeders, in-flight `Checking` starts).
+/// Stopped registry entries must NOT count: the old fallback read
+/// `seeding || !paused` from the registry, and a stopped entry (`seeding:
+/// false`, `paused` absent) read as "still active" — «Start» on a stopped row
+/// did nothing.
 fn hash_present(shared: &Shared, hash: &str) -> bool {
     if hash.is_empty() {
         return false;
@@ -128,21 +134,26 @@ fn hash_present(shared: &Shared, hash: &str) -> bool {
             }
         }
     }
-    let reg = load_torrent_registry();
-    for (_, entry) in reg {
-        if let Some(obj) = entry.as_object() {
-            let h = obj
-                .get("info_hash")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_lowercase();
-            if h == low {
-                let seeding = obj.get("seeding").and_then(|v| v.as_bool()).unwrap_or(false);
-                let paused = obj.get("paused").and_then(|v| v.as_bool()).unwrap_or(false);
-                if seeding || !paused {
-                    return true;
-                }
+    if let Ok(map) = shared.seeding_pending.lock() {
+        for p in map.values() {
+            if !p.info_hash.is_empty() && p.info_hash.eq_ignore_ascii_case(&low) {
+                return true;
             }
+        }
+    }
+    false
+}
+
+/// True when a seeder (live or in-flight start) already owns this name.
+fn seeder_name_active(shared: &Shared, name: &str) -> bool {
+    if let Ok(map) = shared.seeders.lock() {
+        if map.contains_key(name) {
+            return true;
+        }
+    }
+    if let Ok(map) = shared.seeding_pending.lock() {
+        if map.contains_key(name) {
+            return true;
         }
     }
     false
@@ -168,7 +179,24 @@ pub fn start_download(shared: Shared, source: TorrentSource) {
     let removed = Arc::new(AtomicBool::new(false));
     let delete_on_remove = Arc::new(AtomicBool::new(false));
     let job_key = format!("dl-{}", JOB_SEQ.fetch_add(1, Ordering::Relaxed));
-    if let Ok(mut map) = shared.downloads.lock() {
+    {
+        // Atomic duplicate check: two rapid clicks on the same source used to
+        // spawn two parallel jobs (the hash is only known after the pre-check
+        // above resolved the source).
+        let mut map = shared.downloads.lock().unwrap();
+        if !hash_hint.is_empty() {
+            let low = hash_hint.to_lowercase();
+            if map.values().any(|job| {
+                job.telemetry
+                    .info_hash
+                    .lock()
+                    .map(|g| g.to_lowercase())
+                    .unwrap_or_default()
+                    == low
+            }) {
+                return;
+            }
+        }
         map.insert(
             job_key.clone(),
             DownloadJob {
@@ -614,6 +642,16 @@ pub fn stop_torrent(shared: &Shared, selector: &str) {
             }
         }
     }
+    // A start still in flight (`Checking`) is cancelled through its flag.
+    if let Ok(map) = shared.seeding_pending.lock() {
+        for (name, p) in map.iter() {
+            if name == selector
+                || (!selector.is_empty() && p.info_hash.eq_ignore_ascii_case(selector))
+            {
+                names_to_stop.push(name.clone());
+            }
+        }
+    }
     for n in names_to_stop {
         crate::ui::stop_seeding(shared, &n);
         stopped = true;
@@ -654,7 +692,7 @@ pub fn resume_torrent(shared: Shared, selector: &str) {
             }
         })
     };
-    let Some((_key, obj)) = found else {
+    let Some((key, obj)) = found else {
         return;
     };
     let hash = obj
@@ -662,11 +700,14 @@ pub fn resume_torrent(shared: Shared, selector: &str) {
         .and_then(|v| v.as_str())
         .unwrap_or("")
         .to_string();
-    // Already active? Do nothing.
+    // Already active? Do nothing. Only LIVE work counts — a stopped registry
+    // entry must not block the resume (the old `hash_present` fallback did).
     if !hash.is_empty() && hash_present(&shared, &hash) {
         return;
     }
-    let paused = obj.get("paused").and_then(|v| v.as_bool()).unwrap_or(false);
+    if seeder_name_active(&shared, &key) {
+        return;
+    }
     let has_source = obj.get("source").map(|v| !v.is_null()).unwrap_or(false);
     let files: Vec<String> = obj
         .get("files")
@@ -679,23 +720,28 @@ pub fn resume_torrent(shared: Shared, selector: &str) {
         })
         .unwrap_or_default();
     let models_dir = models_dir_from_cfg(&shared.config());
-    let all_files_exist =
-        !files.is_empty() && files.iter().all(|f| models_dir.join(f).is_file());
-    if paused && has_source && !all_files_exist {
-        if let Some(src_val) = obj.get("source") {
-            if let Ok(src) = serde_json::from_value::<TorrentSource>(src_val.clone()) {
-                start_download(shared.clone(), src);
-                return;
-            }
-        }
-    }
-    // Re-seed installed files from the registry entry.
-    if all_files_exist {
-        let name = obj
-            .get("name")
+    // The seeder name IS the registry key (torrent title); a 40-hex key
+    // belongs to a download row whose final name is still unknown.
+    let looks_like_hash = key.len() == 40 && key.chars().all(|c| c.is_ascii_hexdigit());
+    let name = if !looks_like_hash {
+        key.clone()
+    } else {
+        obj.get("name")
             .and_then(|v| v.as_str())
+            .filter(|s| !s.trim().is_empty())
             .map(String::from)
-            .unwrap_or_else(|| files.first().cloned().unwrap_or_default());
+            .or_else(|| files.first().cloned())
+            .unwrap_or_default()
+    };
+    // Legacy entries without a `files` list: the name is the single file.
+    let rels: Vec<String> = if files.is_empty() {
+        vec![name.clone()]
+    } else {
+        files
+    };
+    let all_files_exist = !rels.is_empty() && rels.iter().all(|f| models_dir.join(f).is_file());
+    if all_files_exist && !name.trim().is_empty() {
+        // Re-seed installed files from the registry entry.
         let trackers: Vec<String> = obj
             .get("trackers")
             .and_then(|v| v.as_array())
@@ -707,7 +753,7 @@ pub fn resume_torrent(shared: Shared, selector: &str) {
             })
             .unwrap_or_default();
         let cfg = shared.config();
-        let entries: Vec<(String, PathBuf)> = files
+        let entries: Vec<(String, PathBuf)> = rels
             .iter()
             .map(|rel| (rel.clone(), models_dir.join(rel)))
             .collect();
@@ -726,7 +772,36 @@ pub fn resume_torrent(shared: Shared, selector: &str) {
             dht_nodes: dht_nodes_from_cfg(&cfg),
         };
         crate::ui::start_seeding(shared.clone(), spec);
+    } else if has_source {
+        // Persisted download source (magnet/URL/file/hash): resume the
+        // download (staging state is reused by the client).
+        if let Some(src_val) = obj.get("source") {
+            if let Ok(src) = serde_json::from_value::<TorrentSource>(src_val.clone()) {
+                start_download(shared.clone(), src);
+                return;
+            }
+        }
+        notify_missing_files(&shared, &name);
+    } else {
+        notify_missing_files(&shared, &name);
     }
+}
+
+/// Tell the user why a resume did nothing (files gone from disk).
+fn notify_missing_files(shared: &Shared, name: &str) {
+    let service = shared.with_config(|c| c.service.clone());
+    let service = if service.trim().is_empty() {
+        crate::paths::DEFAULT_SERVICE.to_string()
+    } else {
+        service
+    };
+    crate::notify::notify(
+        &service,
+        &crate::i18n::tr_f(
+            "Could not start seeding: {name} files are missing",
+            &[("name", name)],
+        ),
+    );
 }
 
 /// Remove a torrent row: stop any active job/seeder, drop registry entries and
@@ -783,6 +858,19 @@ pub fn remove_torrent(shared: Shared, selector: &str, info_hash: &str, delete_fi
                 || (!selector.is_empty()
                     && !selector.starts_with("dl:")
                     && seeder.info_hash.eq_ignore_ascii_case(selector));
+            if matches {
+                names_to_stop.push(name.clone());
+            }
+        }
+    }
+    // Cancel in-flight starts too (the worker's cleanup is idempotent).
+    if let Ok(map) = shared.seeding_pending.lock() {
+        for (name, p) in map.iter() {
+            let matches = name == selector
+                || (!info_hash.is_empty() && p.info_hash.eq_ignore_ascii_case(info_hash))
+                || (!selector.is_empty()
+                    && !selector.starts_with("dl:")
+                    && p.info_hash.eq_ignore_ascii_case(selector));
             if matches {
                 names_to_stop.push(name.clone());
             }
@@ -1049,6 +1137,8 @@ fn registry_entry_snapshot(key: &str, obj: &Map<String, Value>) -> TorrentSnapsh
         source: source_name,
         pieces_total: 0,
         piece_length: 0,
+        validate_done: 0,
+        validate_total: 0,
     }
 }
 
@@ -1097,6 +1187,26 @@ pub fn torrent_snapshots(shared: &Shared) -> Vec<TorrentSnapshot> {
             snaps.push(s);
         }
     }
+    // In-flight seeding starts (`Checking`): the share window shows them as
+    // live rows with hash-build progress instead of the stopped registry
+    // entry underneath.
+    if let Ok(map) = shared.seeding_pending.lock() {
+        for (name, p) in map.iter() {
+            let mut s = p.telemetry.snapshot();
+            if s.name.is_empty() {
+                s.name = name.clone();
+            }
+            if s.info_hash.is_empty() && !p.info_hash.is_empty() {
+                s.info_hash = p.info_hash.clone();
+            }
+            s.registry_key = name.clone();
+            live_names.insert(name.clone());
+            if s.info_hash.len() == 40 {
+                live_hashes.insert(s.info_hash.to_lowercase());
+            }
+            snaps.push(s);
+        }
+    }
     let reg = load_torrent_registry();
     for (key, val) in reg.iter() {
         let Some(obj) = val.as_object() else {
@@ -1132,6 +1242,11 @@ pub fn any_torrent_active(shared: &Shared) -> bool {
             return true;
         }
     }
+    if let Ok(map) = shared.seeding_pending.lock() {
+        if !map.is_empty() {
+            return true;
+        }
+    }
     false
 }
 
@@ -1150,6 +1265,79 @@ impl Clone for DownloadJob {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A shared context with a real tokio runtime handle (for the pending /
+    /// snapshot tests below).
+    fn test_shared() -> Shared {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let shared = crate::ui::new_context(
+            crate::config::Config::default(),
+            crate::sudo::Sudo::new(""),
+            rt.handle().clone(),
+        );
+        // Keep the runtime alive as long as the context (spawned handles).
+        std::mem::forget(rt);
+        shared
+    }
+
+    fn insert_pending(shared: &Shared, name: &str, info_hash: &str) -> Arc<TorrentTelemetry> {
+        let telemetry = Arc::new(TorrentTelemetry::new(name, info_hash));
+        telemetry.set_phase(TorrentPhase::Checking);
+        telemetry.set_validate_progress(3, 10);
+        shared
+            .seeding_pending
+            .lock()
+            .unwrap()
+            .insert(
+                name.to_string(),
+                crate::ui::PendingSeed {
+                    telemetry: telemetry.clone(),
+                    cancel: Arc::new(AtomicBool::new(false)),
+                    info_hash: info_hash.to_string(),
+                },
+            );
+        telemetry
+    }
+
+    #[test]
+    fn hash_present_counts_only_live_and_pending_work() {
+        let shared = test_shared();
+        let hash = "0123456789abcdef0123456789abcdef01234567";
+        // Nothing live: a stopped registry entry must NOT block (the old
+        // `seeding || !paused` fallback made «Start» on a stopped row a
+        // no-op) — hash_present no longer reads the registry at all.
+        assert!(!hash_present(&shared, hash));
+        // An in-flight (Checking) seeding start counts.
+        insert_pending(&shared, "m.basalt", hash);
+        assert!(hash_present(&shared, hash));
+        // …and so does the name itself.
+        assert!(seeder_name_active(&shared, "m.basalt"));
+        assert!(!seeder_name_active(&shared, "other.basalt"));
+        assert!(any_torrent_active(&shared));
+    }
+
+    #[test]
+    fn pending_start_renders_as_checking_snapshot_row() {
+        let shared = test_shared();
+        let name = "zz-pending-test.basalt";
+        let hash = "abcdef0123456789abcdef0123456789abcdef01";
+        insert_pending(&shared, name, hash);
+        let snaps = torrent_snapshots(&shared);
+        let row = snaps
+            .iter()
+            .find(|s| s.registry_key == name)
+            .unwrap_or_else(|| panic!("pending row missing: {snaps:?}"));
+        assert_eq!(row.phase, TorrentPhase::Checking);
+        assert_eq!(row.name, name);
+        assert_eq!(row.info_hash, hash);
+        assert_eq!(row.validate_done, 3);
+        assert_eq!(row.validate_total, 10);
+        // Exactly one row for the pending name (registry dedup via live_names).
+        assert_eq!(
+            snaps.iter().filter(|s| s.registry_key == name).count(),
+            1
+        );
+    }
 
     #[test]
     fn registry_file_details_fill_legacy_and_multi_sizes() {

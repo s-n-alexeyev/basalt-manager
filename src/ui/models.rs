@@ -2659,35 +2659,27 @@ impl ModelsApp {
                                 .collect();
                             let rels: Vec<String> =
                                 entries.iter().map(|(n, _)| n.clone()).collect();
-                            let mut entry = serde_json::Map::new();
-                            entry.insert("name".to_string(), serde_json::json!(title));
-                            entry.insert("info_hash".to_string(), serde_json::json!(hash));
-                            entry.insert("size".to_string(), serde_json::json!(total));
-                            entry.insert("piece_length".to_string(), serde_json::json!(pl));
-                            entry.insert("files".to_string(), serde_json::json!(rels));
-                            entry.insert("file_sizes".to_string(), serde_json::json!(sizes));
-                            entry.insert("trackers".to_string(), serde_json::json!(trackers));
-                            entry.insert("seeding".to_string(), serde_json::json!(false));
-                            entry.insert("paused".to_string(), serde_json::json!(false));
-                            entry.insert(
-                                "downloading".to_string(),
-                                serde_json::json!(false),
-                            );
-                            entry.insert(
-                                "torrent_path".to_string(),
-                                serde_json::json!(out_path.to_string_lossy()),
-                            );
-                            entry.insert(
-                                "path".to_string(),
-                                serde_json::json!(out_path.to_string_lossy()),
-                            );
-                            entry.insert(
-                                "created".to_string(),
-                                serde_json::json!(
-                                    chrono::Local::now().format("%Y-%m-%dT%H:%M:%S").to_string()
-                                ),
-                            );
+                            // Validation signature (mtime+size) so the next
+                            // seeding start reuses this .torrent instead of
+                            // re-hashing the model (same cache as the seeder).
+                            let validated = crate::torrent::seeder::file_signature(&entries)
+                                .ok()
+                                .map(|sig| crate::torrent::seeder::sig_json(&sig));
                             let mut reg = crate::torrent::load_torrent_registry();
+                            let existing =
+                                reg.get(&title).and_then(|v| v.as_object()).cloned();
+                            let entry = created_torrent_registry_entry(
+                                existing.as_ref(),
+                                &title,
+                                &hash,
+                                total,
+                                pl,
+                                &rels,
+                                &sizes,
+                                &trackers,
+                                &out_path,
+                                validated.as_ref(),
+                            );
                             reg.insert(title.clone(), serde_json::Value::Object(entry));
                             crate::torrent::save_torrent_registry(&reg);
                             crate::notify::notify(
@@ -3581,6 +3573,53 @@ fn make_torrent_entries(r: &ViewRow, models_dir: &Path) -> (Vec<(String, PathBuf
             .collect();
         (entries, base)
     }
+}
+
+/// Registry entry for a freshly created `.torrent` — merged into any existing
+/// record (download metadata, ports, … survive) and carrying the validation
+/// signature + format marker so the next seeding start reuses the file
+/// instead of re-hashing it. The created torrent is stopped: `seeding=false,
+/// paused=true, downloading=false`, no error (single lifecycle source with
+/// [`crate::torrent::seeder::apply_seeding_flags`]).
+fn created_torrent_registry_entry(
+    existing: Option<&serde_json::Map<String, serde_json::Value>>,
+    title: &str,
+    info_hash: &str,
+    total: i64,
+    piece_length: i64,
+    rels: &[String],
+    sizes: &[i64],
+    trackers: &[String],
+    out_path: &std::path::Path,
+    validated: Option<&serde_json::Value>,
+) -> serde_json::Map<String, serde_json::Value> {
+    use serde_json::json;
+    let mut entry = existing.cloned().unwrap_or_default();
+    entry.insert("name".to_string(), json!(title));
+    entry.insert("info_hash".to_string(), json!(info_hash));
+    entry.insert("size".to_string(), json!(total));
+    entry.insert("piece_length".to_string(), json!(piece_length));
+    entry.insert("files".to_string(), json!(rels));
+    entry.insert("file_sizes".to_string(), json!(sizes));
+    entry.insert("trackers".to_string(), json!(trackers));
+    crate::torrent::seeder::apply_seeding_flags(&mut entry, false, true, false, None);
+    entry.insert(
+        "torrent_path".to_string(),
+        json!(out_path.to_string_lossy()),
+    );
+    entry.insert("path".to_string(), json!(out_path.to_string_lossy()));
+    entry.insert(
+        "created".to_string(),
+        json!(chrono::Local::now().format("%Y-%m-%dT%H:%M:%S").to_string()),
+    );
+    entry.insert(
+        "torrent_format".to_string(),
+        json!(crate::torrent::seeder::TORRENT_FORMAT),
+    );
+    if let Some(v) = validated {
+        entry.insert("validated".to_string(), v.clone());
+    }
+    entry
 }
 
 /// Pack base name: file name without `.basalt` and without a part suffix
@@ -5370,6 +5409,61 @@ mod tests {
         // Part-suffix detection mirrors the original `_model_pack_base`.
         assert_eq!(pack_base_of("Pack-02.basalt").as_deref(), Some("Pack"));
         assert_eq!(pack_base_of("model.basalt"), None);
+    }
+
+    #[test]
+    fn created_torrent_entry_carries_reuse_markers_and_merges() {
+        use serde_json::json;
+        // The created-torrent record must let the next seeding start reuse
+        // the .torrent without re-hashing: current format marker + validation
+        // signature (same cache as the seeder), stopped lifecycle flags.
+        let dir = std::env::temp_dir().join("bm_created_torrent_entry");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("model.basalt");
+        std::fs::write(&f, b"content").unwrap();
+        let entries = vec![("model.basalt".to_string(), f.clone())];
+        let sig = crate::torrent::seeder::file_signature(&entries).unwrap();
+        let validated = crate::torrent::seeder::sig_json(&sig);
+
+        // An existing record (e.g. from an earlier download) keeps its fields.
+        let existing = json!({
+            "seeding_port": 6881,
+            "source_name": "old source",
+            "error": "stale failure",
+        });
+        let entry = created_torrent_registry_entry(
+            Some(existing.as_object().unwrap()),
+            "model.basalt",
+            "0123456789abcdef0123456789abcdef01234567",
+            7,
+            1024,
+            &["model.basalt".to_string()],
+            &[7i64],
+            &["udp://tracker.example:1337/announce".to_string()],
+            std::path::Path::new("/tmp/model.torrent"),
+            Some(&validated),
+        );
+        assert_eq!(
+            entry["torrent_format"],
+            json!(crate::torrent::seeder::TORRENT_FORMAT)
+        );
+        assert_eq!(entry["validated"], validated);
+        // The signature stored by create must match the files (reuse decision).
+        assert!(crate::torrent::seeder::sig_matches(
+            Some(&entry["validated"]),
+            &sig
+        ));
+        // Stopped lifecycle, stale error cleared, merged fields survive.
+        assert_eq!(entry["seeding"], json!(false));
+        assert_eq!(entry["paused"], json!(true));
+        assert_eq!(entry["downloading"], json!(false));
+        assert!(entry.get("error").is_none());
+        assert_eq!(entry["seeding_port"], json!(6881));
+        assert_eq!(entry["source_name"], json!("old source"));
+        assert_eq!(entry["name"], json!("model.basalt"));
+        assert_eq!(entry["info_hash"], json!("0123456789abcdef0123456789abcdef01234567"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

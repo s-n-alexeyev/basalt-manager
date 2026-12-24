@@ -484,6 +484,7 @@
     "Torrent distribution…": "Раздача тарэнтаў…",
     "Torrent distribution": "Раздача тарэнтаў",
     "Seed": "Раздача",
+    "Checking": "Праверка…",
     "Validating: {done} / {total}": "Праверка: {done} / {total}",
     "Seeding: {peers} peers · {rate} kB/s · {uploaded} uploaded": "Раздаецца: {peers} піраў · {rate} кБ/с · аддадзена {uploaded}",
     "Seeding failed for {name}: {err}": "Не атрымалася пачаць раздачу {name}: {err}",

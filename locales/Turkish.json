@@ -460,6 +460,7 @@
     "Torrent distribution…": "Torrent dağıtımı…",
     "Torrent distribution": "Torrent dağıtımı",
     "Seed": "Paylaşım",
+    "Checking": "Denetleniyor…",
     "Validating: {done} / {total}": "Doğrulama: {done} / {total}",
     "Seeding: {peers} peers · {rate} kB/s · {uploaded} uploaded": "Dağıtılıyor: {peers} eş · {rate} kB/s · {uploaded} yüklendi",
     "Seeding failed for {name}: {err}": "{name} dağıtımı başarısız: {err}",

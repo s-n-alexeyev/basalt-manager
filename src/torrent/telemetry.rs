@@ -17,6 +17,9 @@ use serde::{Deserialize, Serialize};
 pub enum TorrentPhase {
     #[default]
     Metadata,
+    /// A seeding start is in flight: the `.torrent` is being (re)hashed. The
+    /// progress of the hash build is reported via the validate counters.
+    Checking,
     Downloading,
     Seeding,
     Completed,
@@ -29,6 +32,7 @@ impl TorrentPhase {
     pub fn key(self) -> &'static str {
         match self {
             TorrentPhase::Metadata => "metadata",
+            TorrentPhase::Checking => "checking",
             TorrentPhase::Downloading => "downloading",
             TorrentPhase::Seeding => "seeding",
             TorrentPhase::Completed => "completed",
@@ -41,6 +45,7 @@ impl TorrentPhase {
     pub fn label(self) -> String {
         match self {
             TorrentPhase::Metadata => crate::i18n::tr("Downloading metadata…"),
+            TorrentPhase::Checking => crate::i18n::tr("Checking"),
             TorrentPhase::Downloading => crate::i18n::tr("Downloading"),
             TorrentPhase::Seeding => crate::i18n::tr("Seeding"),
             TorrentPhase::Completed => crate::i18n::tr("Completed"),
@@ -134,6 +139,9 @@ pub struct TorrentSnapshot {
     pub source: String,
     pub pieces_total: u64,
     pub piece_length: u64,
+    /// Hash-build progress of a `Checking` phase (pieces hashed / total).
+    pub validate_done: u64,
+    pub validate_total: u64,
 }
 
 impl TorrentSnapshot {
@@ -145,7 +153,10 @@ impl TorrentSnapshot {
             "seeding" => self.phase == TorrentPhase::Seeding,
             "downloading" => matches!(
                 self.phase,
-                TorrentPhase::Metadata | TorrentPhase::Downloading | TorrentPhase::Completed
+                TorrentPhase::Metadata
+                    | TorrentPhase::Checking
+                    | TorrentPhase::Downloading
+                    | TorrentPhase::Completed
             ),
             "stopped" => self.phase == TorrentPhase::Stopped,
             "error" => self.phase == TorrentPhase::Error,
@@ -157,7 +168,10 @@ impl TorrentSnapshot {
     pub fn is_active(&self) -> bool {
         matches!(
             self.phase,
-            TorrentPhase::Metadata | TorrentPhase::Downloading | TorrentPhase::Seeding
+            TorrentPhase::Metadata
+                | TorrentPhase::Checking
+                | TorrentPhase::Downloading
+                | TorrentPhase::Seeding
         )
     }
 }
@@ -260,6 +274,8 @@ pub struct TorrentTelemetry {
     pub source: Mutex<String>,
     pub pieces_total: AtomicU64,
     pub piece_length: AtomicU64,
+    pub validate_done: AtomicU64,
+    pub validate_total: AtomicU64,
     pub trackers: Mutex<Vec<TrackerDetail>>,
     pub peers: Mutex<HashMap<u64, PeerRecord>>,
     pub webseeds: Mutex<Vec<WebSeedDetail>>,
@@ -294,6 +310,8 @@ impl TorrentTelemetry {
             source: Mutex::new(String::new()),
             pieces_total: AtomicU64::new(0),
             piece_length: AtomicU64::new(0),
+            validate_done: AtomicU64::new(0),
+            validate_total: AtomicU64::new(0),
             trackers: Mutex::new(Vec::new()),
             peers: Mutex::new(HashMap::new()),
             webseeds: Mutex::new(Vec::new()),
@@ -309,7 +327,10 @@ impl TorrentTelemetry {
         self.active.store(
             matches!(
                 p,
-                TorrentPhase::Metadata | TorrentPhase::Downloading | TorrentPhase::Seeding
+                TorrentPhase::Metadata
+                    | TorrentPhase::Checking
+                    | TorrentPhase::Downloading
+                    | TorrentPhase::Seeding
             ),
             Ordering::Relaxed,
         );
@@ -317,6 +338,18 @@ impl TorrentTelemetry {
 
     pub fn phase(&self) -> TorrentPhase {
         self.phase.lock().map(|g| *g).unwrap_or(TorrentPhase::Stopped)
+    }
+
+    /// Hash-build progress of a `Checking` phase (pieces hashed / total).
+    pub fn set_validate_progress(&self, done: u64, total: u64) {
+        self.validate_done.store(done, Ordering::Relaxed);
+        self.validate_total.store(total, Ordering::Relaxed);
+    }
+
+    pub fn set_info_hash(&self, hash: &str) {
+        if let Ok(mut g) = self.info_hash.lock() {
+            *g = hash.to_string();
+        }
     }
 
     pub fn set_error(&self, msg: String) {
@@ -600,6 +633,8 @@ impl TorrentTelemetry {
             source: self.source.lock().map(|s| s.clone()).unwrap_or_default(),
             pieces_total: self.pieces_total.load(Ordering::Relaxed),
             piece_length: self.piece_length.load(Ordering::Relaxed),
+            validate_done: self.validate_done.load(Ordering::Relaxed),
+            validate_total: self.validate_total.load(Ordering::Relaxed),
         }
     }
 }

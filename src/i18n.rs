@@ -532,6 +532,20 @@ mod tests {
     }
 
     #[test]
+    fn checking_key_present_in_every_locale() {
+        // The `Checking` phase of a seeding start (hash-build progress) needs
+        // its label translated in every catalog.
+        for (_stem, json) in BUILTIN_LOCALES {
+            let v: serde_json::Value = serde_json::from_str(json).unwrap();
+            let strings = v
+                .get("strings")
+                .and_then(|s| s.as_object())
+                .unwrap_or_else(|| panic!("{_stem}: no strings object"));
+            assert!(strings.contains_key("Checking"), "{_stem} missing Checking");
+        }
+    }
+
+    #[test]
     fn slavic_plurals() {
         assert_eq!(plural_slavic(1), "one");
         assert_eq!(plural_slavic(21), "one");

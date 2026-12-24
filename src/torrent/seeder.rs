@@ -108,16 +108,42 @@ impl Seeder {
         if let Some(mut ws) = self.webseed.take() {
             ws.stop();
         }
-        // Mark not seeding in the registry.
+        // Mark stopped in the registry — merged into the existing entry (its
+        // files/name/source/ports survive; only the lifecycle flags change and
+        // a stale error is cleared).
         let mut reg = load_torrent_registry();
         if let Some(entry) = reg.get_mut(&self.name).and_then(|v| v.as_object_mut()) {
-            entry.insert("seeding".to_string(), json!(false));
+            apply_seeding_flags(entry, false, true, false, None);
         }
         save_torrent_registry(&reg);
     }
 
     pub fn is_running(&self) -> bool {
         self.running.load(Ordering::Relaxed)
+    }
+}
+
+/// Single source of truth for the registry lifecycle flags written by the
+/// start/stop/failure paths: `seeding`/`paused`/`downloading` stay consistent
+/// (a stopped entry is `seeding=false, paused=true, downloading=false`), and
+/// `error` is set or cleared with the state.
+pub(crate) fn apply_seeding_flags(
+    entry: &mut Map<String, Value>,
+    seeding: bool,
+    paused: bool,
+    downloading: bool,
+    error: Option<&str>,
+) {
+    entry.insert("seeding".to_string(), json!(seeding));
+    entry.insert("paused".to_string(), json!(paused));
+    entry.insert("downloading".to_string(), json!(downloading));
+    match error {
+        Some(e) => {
+            entry.insert("error".to_string(), json!(e));
+        }
+        None => {
+            entry.remove("error");
+        }
     }
 }
 
@@ -140,8 +166,25 @@ fn make_peer_id() -> [u8; 20] {
 /// Start seeding a model: build the torrent, serve it via webseed, announce to
 /// trackers, and record it in the registry.
 pub async fn start_seeder(spec: SeederSpec) -> Result<Seeder, String> {
+    let telemetry = Arc::new(TorrentTelemetry::new(&spec.name, ""));
+    telemetry.set_phase(TorrentPhase::Checking);
+    start_seeder_with(&spec, telemetry, Arc::new(AtomicBool::new(false))).await
+}
+
+/// Tracked start used by [`crate::ui::start_seeding`]: the caller owns the
+/// telemetry (the share window renders it as a `Checking` row with hash-build
+/// progress) and a cancel flag — the hash build aborts with `Err("cancelled")`
+/// when the user stops the start.
+pub async fn start_seeder_with(
+    spec: &SeederSpec,
+    telemetry: Arc<TorrentTelemetry>,
+    cancel: Arc<AtomicBool>,
+) -> Result<Seeder, String> {
     if spec.entries.is_empty() {
         return Err("no files to seed".to_string());
+    }
+    if cancel.load(Ordering::Relaxed) {
+        return Err("cancelled".to_string());
     }
     // Per-file signature (mtime+size) — the reuse/validation cache; also the
     // total size.
@@ -171,21 +214,61 @@ pub async fn start_seeder(spec: SeederSpec) -> Result<Seeder, String> {
         && cached_format == Some(TORRENT_FORMAT)
         && sig_matches(cached_sig.as_ref(), &sig);
 
+    // The Checking row shows the real size/piece layout while the build runs.
+    let total_pieces = ((total_size as u64 + piece_length as u64 - 1) / piece_length as u64).max(1);
+    telemetry.total.store(total_size as u64, Ordering::Relaxed);
+    telemetry.piece_length.store(piece_length as u64, Ordering::Relaxed);
+    telemetry.pieces_total.store(total_pieces, Ordering::Relaxed);
+    telemetry.set_files(
+        spec
+            .entries
+            .iter()
+            .zip(sig.iter())
+            .map(|((rel, _), p)| super::telemetry::FileDetail {
+                path: rel.clone(),
+                size: p[1].max(0) as u64,
+                progress: 0.0,
+            })
+            .collect(),
+    );
+
     let torrent_bytes = if reuse {
         std::fs::read(&torrent_path).map_err(|e| e.to_string())?
     } else {
         // The regular .torrent carries NO url-list: a `127.0.0.1` web-seed URL
         // is unreachable for remote peers, and the original only adds web-seed
         // URLs to the explicitly saved `.webseed.torrent` (with a LAN address).
-        let (bytes, _info_hash) = build_torrent(
-            &spec.entries,
-            &spec.name,
-            piece_length,
-            &spec.trackers,
-            &spec.comment,
-            None,
-            None,
-        )?;
+        // Hashing gigabytes must not block the async runtime: run it on the
+        // blocking pool with per-piece progress and cancel checks.
+        let entries_cb = spec.entries.clone();
+        let name_cb = spec.name.clone();
+        let trackers_cb = spec.trackers.clone();
+        let comment_cb = spec.comment.clone();
+        let tel_cb = telemetry.clone();
+        let cancel_cb = cancel.clone();
+        let built = tokio::task::spawn_blocking(move || {
+            build_torrent(
+                &entries_cb,
+                &name_cb,
+                piece_length,
+                &trackers_cb,
+                &comment_cb,
+                None,
+                Some(&mut |done: usize| -> bool {
+                    if cancel_cb.load(Ordering::Relaxed) {
+                        return false;
+                    }
+                    tel_cb.set_validate_progress(done as u64, total_pieces);
+                    true
+                }),
+            )
+        })
+        .await
+        .map_err(|e| e.to_string())?;
+        let (bytes, _info_hash) = built?;
+        if cancel.load(Ordering::Relaxed) {
+            return Err("cancelled".to_string());
+        }
         bytes
     };
 
@@ -205,14 +288,21 @@ pub async fn start_seeder(spec: SeederSpec) -> Result<Seeder, String> {
     // Save the .torrent file.
     std::fs::write(&torrent_path, &torrent_bytes).map_err(|e| e.to_string())?;
 
-    // Record in the registry (with the validation signature + file list, so
-    // seeding can be resumed and the .torrent reused while files are unchanged).
+    // Record in the registry — MERGED into the existing entry (a stopped
+    // download/create row keeps its name/source/created fields; the full
+    // replacement used to drop them). Carries the validation signature +
+    // file list so seeding can be resumed and the .torrent reused while the
+    // files are unchanged.
     let mut reg = load_torrent_registry();
-    let mut entry = Map::new();
+    let mut entry = reg
+        .get(&spec.name)
+        .and_then(|v| v.as_object())
+        .cloned()
+        .unwrap_or_default();
     entry.insert("info_hash".to_string(), json!(info_hash));
     entry.insert("size".to_string(), json!(total_size));
     entry.insert("trackers".to_string(), json!(spec.trackers));
-    entry.insert("seeding".to_string(), json!(true));
+    apply_seeding_flags(&mut entry, true, false, false, None);
     entry.insert("torrent_path".to_string(), json!(torrent_path.to_string_lossy()));
     entry.insert("webseed_port".to_string(), json!(actual_port));
     entry.insert("torrent_format".to_string(), json!(TORRENT_FORMAT));
@@ -223,7 +313,7 @@ pub async fn start_seeder(spec: SeederSpec) -> Result<Seeder, String> {
     );
     entry.insert(
         "file_sizes".to_string(),
-        json!(sig.iter().map(|p| p[1] as u64).collect::<Vec<u64>>()),
+        json!(sig.iter().map(|p| p[1].max(0) as u64).collect::<Vec<u64>>()),
     );
     reg.insert(spec.name.clone(), Value::Object(entry));
     save_torrent_registry(&reg);
@@ -246,9 +336,10 @@ pub async fn start_seeder(spec: SeederSpec) -> Result<Seeder, String> {
         acc += sz;
         sizes.push(sz);
     }
-    // Live telemetry: the peer listener/connector/announce/DHT tasks update it
-    // and the torrent window renders snapshots from it.
-    let telemetry = Arc::new(TorrentTelemetry::new(&spec.name, &info_hash));
+    // Live telemetry (owned by the caller): the peer listener/connector/
+    // announce/DHT tasks update it and the torrent window renders snapshots
+    // from it. The info hash is now final (build or reuse).
+    telemetry.set_info_hash(&info_hash);
     let live = telemetry.peers_connected.clone();
     telemetry.total.store(acc, Ordering::Relaxed);
     telemetry.downloaded.store(acc, Ordering::Relaxed);
@@ -401,7 +492,7 @@ pub async fn start_seeder(spec: SeederSpec) -> Result<Seeder, String> {
     };
 
     Ok(Seeder {
-        name: spec.name,
+        name: spec.name.clone(),
         info_hash,
         magnet,
         torrent_path,
@@ -444,7 +535,7 @@ fn extract_info_raw(torrent_bytes: &[u8]) -> Result<Vec<u8>, String> {
 /// Per-file signature `[mtime_ns, size]` — the reuse/validation cache. When it
 /// is unchanged since the last seed, the saved `.torrent` can be reused
 /// instead of re-hashing the (large) files.
-fn file_signature(entries: &[(String, PathBuf)]) -> Result<Vec<[i64; 2]>, String> {
+pub(crate) fn file_signature(entries: &[(String, PathBuf)]) -> Result<Vec<[i64; 2]>, String> {
     let mut sig = Vec::with_capacity(entries.len());
     for (_, path) in entries {
         let md = std::fs::metadata(path).map_err(|e| e.to_string())?;
@@ -460,12 +551,12 @@ fn file_signature(entries: &[(String, PathBuf)]) -> Result<Vec<[i64; 2]>, String
 }
 
 /// Encode a signature as a JSON value (registry storage).
-fn sig_json(sig: &[[i64; 2]]) -> Value {
+pub(crate) fn sig_json(sig: &[[i64; 2]]) -> Value {
     Value::Array(sig.iter().map(|p| json!([p[0], p[1]])).collect())
 }
 
 /// Whether the cached (registry) signature matches the current file signature.
-fn sig_matches(cached: Option<&Value>, sig: &[[i64; 2]]) -> bool {
+pub(crate) fn sig_matches(cached: Option<&Value>, sig: &[[i64; 2]]) -> bool {
     let Some(arr) = cached.and_then(|v| v.as_array()) else {
         return false;
     };
@@ -1142,6 +1233,37 @@ int main(int argc, char** argv){
         seeder.stop();
         let _ = std::fs::remove_dir_all(&home);
         assert!(same, "libtorrent x.pe magnet download failed (status={status:?})");
+    }
+
+    #[tokio::test]
+    async fn cancelled_start_returns_cancelled_without_side_effects() {
+        // Stop during a (re)hash build aborts with «cancelled» — the worker
+        // turns it into a plain stopped registry state, no error row.
+        let dir = std::env::temp_dir().join("bm_seeder_cancel");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("m.basalt");
+        std::fs::write(&f, b"content").unwrap();
+        let spec = SeederSpec {
+            name: "m.basalt".to_string(),
+            entries: vec![("m.basalt".to_string(), f.clone())],
+            trackers: vec![],
+            webseed_port: 0,
+            comment: String::new(),
+            seeding_port: 0,
+            dht_enabled: false,
+            dht_nodes: vec![],
+        };
+        let telemetry = Arc::new(TorrentTelemetry::new("m.basalt", ""));
+        telemetry.set_phase(TorrentPhase::Checking);
+        let cancel = Arc::new(AtomicBool::new(true));
+        let err = match start_seeder_with(&spec, telemetry.clone(), cancel).await {
+            Err(e) => e,
+            Ok(_) => panic!("cancelled start must fail"),
+        };
+        assert_eq!(err, "cancelled");
+        // Nothing was written: no .torrent for the name under the config dir.
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

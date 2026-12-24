@@ -460,6 +460,7 @@
     "Torrent distribution…": "トレント配布…",
     "Torrent distribution": "トレント配布",
     "Seed": "シーディング",
+    "Checking": "チェック中…",
     "Validating: {done} / {total}": "検証中: {done} / {total}",
     "Seeding: {peers} peers · {rate} kB/s · {uploaded} uploaded": "シーディング中: {peers} ピア · {rate} kB/s · アップロード {uploaded}",
     "Seeding failed for {name}: {err}": "{name} のシーディングに失敗: {err}",

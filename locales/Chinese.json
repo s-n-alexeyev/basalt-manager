@@ -460,6 +460,7 @@
     "Torrent distribution…": "种子分发…",
     "Torrent distribution": "种子分发",
     "Seed": "做种",
+    "Checking": "检查中…",
     "Validating: {done} / {total}": "校验中：{done} / {total}",
     "Seeding: {peers} peers · {rate} kB/s · {uploaded} uploaded": "做种中：{peers} 个 peer · {rate} kB/s · 已上传 {uploaded}",
     "Seeding failed for {name}: {err}": "{name} 做种失败：{err}",

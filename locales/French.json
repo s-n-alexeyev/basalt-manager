@@ -478,6 +478,7 @@
     "Torrent distribution…": "Partage torrent…",
     "Torrent distribution": "Partage torrent",
     "Seed": "Partage",
+    "Checking": "Vérification…",
     "Validating: {done} / {total}": "Vérification : {done} / {total}",
     "Seeding: {peers} peers · {rate} kB/s · {uploaded} uploaded": "Partage : {peers} pairs · {rate} kB/s · {uploaded} envoyés",
     "Seeding failed for {name}: {err}": "Échec du partage de {name} : {err}",

@@ -478,6 +478,7 @@
     "Torrent distribution…": "Torrent-Verteilung…",
     "Torrent distribution": "Torrent-Verteilung",
     "Seed": "Seeding",
+    "Checking": "Wird überprüft…",
     "Validating: {done} / {total}": "Prüfung: {done} / {total}",
     "Seeding: {peers} peers · {rate} kB/s · {uploaded} uploaded": "Seeding: {peers} Peers · {rate} kB/s · {uploaded} hochgeladen",
     "Seeding failed for {name}: {err}": "Seeding für {name} fehlgeschlagen: {err}",

@@ -491,6 +491,7 @@
     "Torrent distribution…": "Раздача торрентов…",
     "Torrent distribution": "Раздача торрентов",
     "Seed": "Раздача",
+    "Checking": "Проверка…",
     "Validating: {done} / {total}": "Проверка: {done} / {total}",
     "Seeding: {peers} peers · {rate} kB/s · {uploaded} uploaded": "Раздаётся: {peers} пиров · {rate} кБ/с · отдано {uploaded}",
     "Seeding failed for {name}: {err}": "Раздача {name} не удалась: {err}",

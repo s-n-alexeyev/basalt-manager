@@ -460,6 +460,7 @@
     "Torrent distribution…": "Торрент тарату…",
     "Torrent distribution": "Торрент тарату",
     "Seed": "Тарату",
+    "Checking": "Тексеру…",
     "Validating: {done} / {total}": "Тексеру: {done} / {total}",
     "Seeding: {peers} peers · {rate} kB/s · {uploaded} uploaded": "Таратылуда: {peers} пир · {rate} кБ/с · жүктелді {uploaded}",
     "Seeding failed for {name}: {err}": "{name} тарату сәтсіз аяқталды: {err}",

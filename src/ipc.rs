@@ -308,6 +308,15 @@ pub struct SeederStats {
     pub peers: usize,
     /// Total bytes served to peers.
     pub uploaded: u64,
+    /// A seeding start is in flight (hash build) but no Seeder is live yet.
+    #[serde(default)]
+    pub checking: bool,
+    /// Pieces hashed so far (while `checking`).
+    #[serde(default)]
+    pub validate_done: u64,
+    /// Total pieces to hash (while `checking`).
+    #[serde(default)]
+    pub validate_total: u64,
 }
 
 /// Child side: ask the daemon for a seeder's live status.

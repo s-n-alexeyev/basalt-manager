@@ -158,7 +158,9 @@ fn phase_color(ui: &Ui, phase: TorrentPhase) -> egui::Color32 {
             super::models::theme_row_color("loaded", ui.visuals().dark_mode)
                 .unwrap_or(ui.visuals().strong_text_color())
         }
-        TorrentPhase::Metadata | TorrentPhase::Downloading => super::accent_color(!ui.visuals().dark_mode),
+        TorrentPhase::Metadata | TorrentPhase::Checking | TorrentPhase::Downloading => {
+            super::accent_color(!ui.visuals().dark_mode)
+        }
         TorrentPhase::Error => ui.visuals().error_fg_color,
         _ => ui.visuals().weak_text_color(),
     }
@@ -168,6 +170,19 @@ fn phase_color(ui: &Ui, phase: TorrentPhase) -> egui::Color32 {
 fn share_status_text(snap: &TorrentSnapshot) -> String {
     match snap.phase {
         TorrentPhase::Metadata => i18n::tr("Downloading metadata…"),
+        TorrentPhase::Checking => {
+            if snap.validate_total > 0 {
+                i18n::tr_f(
+                    "Validating: {done} / {total}",
+                    &[
+                        ("done", &snap.validate_done.to_string()),
+                        ("total", &snap.validate_total.to_string()),
+                    ],
+                )
+            } else {
+                i18n::tr("Checking")
+            }
+        }
         TorrentPhase::Downloading => format!(
             "{} {}",
             i18n::tr("Downloading"),
@@ -177,6 +192,30 @@ fn share_status_text(snap: &TorrentSnapshot) -> String {
         TorrentPhase::Completed => i18n::tr("Completed"),
         TorrentPhase::Stopped => i18n::tr("Stopped"),
         TorrentPhase::Error => format!("{}: {}", i18n::tr("Error"), snap.error),
+    }
+}
+
+/// Pending caption (Starting…/Stopping…) wins ONLY while the row is not
+/// actively working: a live Metadata/Checking/Downloading/Seeding phase (or
+/// an Error) renders its real status. The old unconditional override froze
+/// «Starting…» for 5 s over a start that was already hashing, then snapped
+/// back to «Stopped» even though the seeder was running.
+fn pending_or_live(pending: Option<&str>, snap: &TorrentSnapshot) -> String {
+    let working = matches!(
+        snap.phase,
+        TorrentPhase::Metadata
+            | TorrentPhase::Checking
+            | TorrentPhase::Downloading
+            | TorrentPhase::Seeding
+            | TorrentPhase::Error
+    );
+    if working {
+        share_status_text(snap)
+    } else {
+        match pending {
+            Some(p) => p.to_string(),
+            None => share_status_text(snap),
+        }
     }
 }
 
@@ -442,16 +481,15 @@ impl TorrentShareApp {
         self.snapshots.iter().find(|s| s.registry_key == key)
     }
 
-    /// Status caption with optimistic pending transition (Starting/Stopping).
+    /// Status caption with optimistic pending transition (Starting/Stopping);
+    /// a live working phase always wins (see [`pending_or_live`]).
     fn status_with_pending(&self, snap: &TorrentSnapshot) -> String {
-        if let Some((p, _)) = self
+        let pending = self
             .pending_status
             .get(&snap.info_hash)
             .or_else(|| self.pending_status.get(&snap.registry_key))
-        {
-            return p.clone();
-        }
-        share_status_text(snap)
+            .map(|(t, _)| t.clone());
+        pending_or_live(pending.as_deref(), snap)
     }
 
     fn row_passes(&self, snap: &TorrentSnapshot) -> bool {
@@ -884,7 +922,7 @@ impl TorrentShareApp {
                 }
                 let sel_active = pre_sel
                     .as_ref()
-                    .map(|s| matches!(s.phase, TorrentPhase::Seeding | TorrentPhase::Downloading | TorrentPhase::Metadata | TorrentPhase::Completed))
+                    .map(|s| matches!(s.phase, TorrentPhase::Seeding | TorrentPhase::Downloading | TorrentPhase::Metadata | TorrentPhase::Checking | TorrentPhase::Completed))
                     .unwrap_or(false);
                 let sel_stopped = pre_sel
                     .as_ref()
@@ -1454,6 +1492,7 @@ impl TorrentShareApp {
                                             TorrentPhase::Seeding
                                                 | TorrentPhase::Downloading
                                                 | TorrentPhase::Metadata
+                                                | TorrentPhase::Checking
                                                 | TorrentPhase::Completed
                                         );
                                         if active {
@@ -2126,6 +2165,57 @@ mod tests {
         assert_eq!(share_status_text(&s), i18n::tr("Seeding"));
         assert_eq!(tracker_status_label("Working"), i18n::tr("Working"));
         assert_eq!(tracker_status_label("Error"), i18n::tr("Error"));
+    }
+
+    #[test]
+    fn checking_status_shows_hash_progress() {
+        // A seeding start in flight reports the hash-build progress
+        // («Validating: done / total», original `_seeder_status_text`).
+        let mut s = snap("m", 1000, 0.0, TorrentPhase::Checking);
+        assert_eq!(share_status_text(&s), i18n::tr("Checking"));
+        s.validate_total = 100;
+        s.validate_done = 37;
+        assert_eq!(
+            share_status_text(&s),
+            i18n::tr_f(
+                "Validating: {done} / {total}",
+                &[("done", "37"), ("total", "100")]
+            )
+        );
+        // Checking belongs to the downloading filter bucket and is active.
+        assert!(s.matches_kind("downloading"));
+        assert!(s.is_active());
+    }
+
+    #[test]
+    fn pending_caption_never_hides_a_working_phase_or_an_error() {
+        // Stopped row: the optimistic «Starting…» shows.
+        let stopped = snap("m", 10, 0.0, TorrentPhase::Stopped);
+        assert_eq!(
+            pending_or_live(Some("Starting…"), &stopped),
+            "Starting…"
+        );
+        // A live Checking/Seeding phase wins over the stale pending text
+        // (the old override froze «Starting…» for 5 s over a running start).
+        let checking = snap("m", 10, 0.0, TorrentPhase::Checking);
+        assert_eq!(
+            pending_or_live(Some("Starting…"), &checking),
+            i18n::tr("Checking")
+        );
+        let seeding = snap("m", 10, 1.0, TorrentPhase::Seeding);
+        assert_eq!(
+            pending_or_live(Some("Stopping…"), &seeding),
+            i18n::tr("Seeding")
+        );
+        // Errors are never hidden behind a pending caption.
+        let mut err = snap("m", 10, 0.0, TorrentPhase::Error);
+        err.error = "boom".to_string();
+        assert_eq!(
+            pending_or_live(Some("Starting…"), &err),
+            format!("{}: {}", i18n::tr("Error"), "boom")
+        );
+        // No pending → the live text either way.
+        assert_eq!(pending_or_live(None, &stopped), i18n::tr("Stopped"));
     }
 
     #[test]

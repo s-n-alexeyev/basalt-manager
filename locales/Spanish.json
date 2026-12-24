@@ -478,6 +478,7 @@
     "Torrent distribution…": "Distribución torrent…",
     "Torrent distribution": "Distribución torrent",
     "Seed": "Semilla",
+    "Checking": "Comprobando…",
     "Validating: {done} / {total}": "Verificación: {done} / {total}",
     "Seeding: {peers} peers · {rate} kB/s · {uploaded} uploaded": "Distribuyendo: {peers} pares · {rate} kB/s · {uploaded} subidos",
     "Seeding failed for {name}: {err}": "Falló la distribución de {name}: {err}",

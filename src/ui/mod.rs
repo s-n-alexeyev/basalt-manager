@@ -127,6 +127,17 @@ impl Drop for ActivityGuard {
 }
 
 /// State shared between the tray loop and every dialog thread.
+/// A seeding start in flight (see [`Context::seeding_pending`]): the hash
+/// build runs with progress on the telemetry and aborts when `cancel` is set.
+#[derive(Clone)]
+pub struct PendingSeed {
+    pub telemetry: Arc<crate::torrent::telemetry::TorrentTelemetry>,
+    pub cancel: Arc<AtomicBool>,
+    /// Known info hash (prefilled from the registry so the pending row
+    /// dedupes against the stopped entry and stop-by-hash works).
+    pub info_hash: String,
+}
+
 pub struct Context {
     /// Current application config (save on mutation).
     pub cfg: Mutex<Config>,
@@ -142,6 +153,10 @@ pub struct Context {
     pub cmd_group: Mutex<Option<i32>>,
     /// Active torrent seeders by model name.
     pub seeders: Mutex<HashMap<String, Seeder>>,
+    /// Seeding starts in flight (the `.torrent` hash build) but not yet a
+    /// live [`Seeder`]: the share window renders them as `Checking` rows with
+    /// hash progress; a stop cancels them through the flag.
+    pub seeding_pending: Mutex<HashMap<String, PendingSeed>>,
     /// Active torrent download jobs keyed by unique job id.
     pub downloads: Mutex<HashMap<String, crate::ui::torrent_runtime::DownloadJob>>,
     /// Engine process group registered by a dialog child (tray menu stop).
@@ -207,6 +222,7 @@ pub fn new_context(cfg: Config, sudo: Sudo, rt: Handle) -> Shared {
         rt,
         cmd_group: Mutex::new(None),
         seeders: Mutex::new(HashMap::new()),
+        seeding_pending: Mutex::new(HashMap::new()),
         downloads: Mutex::new(HashMap::new()),
         engine_group: Mutex::new(None),
         activity: Arc::new(AtomicUsize::new(0)),
@@ -284,6 +300,10 @@ impl Context {
 /// Start seeding a model in the background: build the `.torrent`, serve it via
 /// webseed, announce to trackers, record it in the registry, and keep the
 /// [`Seeder`] in the shared map. Mirrors the controller's `start_seeding`.
+///
+/// While the build runs, a [`PendingSeed`] row (phase `Checking`) is visible
+/// in the share window; a duplicate start for the same name is ignored (the
+/// old code spawned parallel builds on two rapid clicks).
 pub fn start_seeding(shared: Shared, spec: SeederSpec) {
     // Dialog children delegate to the parent (the seeder map lives there).
     if crate::ipc::is_child() {
@@ -291,37 +311,149 @@ pub fn start_seeding(shared: Shared, spec: SeederSpec) {
         return;
     }
     let name = spec.name.clone();
+    // Duplicate guard: a live seeder or an in-flight start already owns this
+    // name. (A stopped registry entry does NOT — that was the «Start does
+    // nothing» bug.)
+    if shared
+        .seeders
+        .lock()
+        .map(|m| m.contains_key(&name))
+        .unwrap_or(false)
+    {
+        return;
+    }
+    // Prefill the known info hash from the registry (row identity + dedup).
+    let info_hash = crate::torrent::load_torrent_registry()
+        .get(&name)
+        .and_then(|v| v.get("info_hash"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_lowercase();
+    let telemetry = Arc::new(crate::torrent::telemetry::TorrentTelemetry::new(
+        &name,
+        &info_hash,
+    ));
+    telemetry.set_name(&name);
+    telemetry.set_source("local files");
+    telemetry.set_phase(crate::torrent::telemetry::TorrentPhase::Checking);
+    let cancel = Arc::new(AtomicBool::new(false));
+    {
+        let mut pending = shared.seeding_pending.lock().unwrap();
+        if pending.contains_key(&name) {
+            return;
+        }
+        pending.insert(
+            name.clone(),
+            PendingSeed {
+                telemetry: telemetry.clone(),
+                cancel: cancel.clone(),
+                info_hash: info_hash.clone(),
+            },
+        );
+    }
     let rt = shared.rt.clone();
+    let shared2 = shared.clone();
     rt.spawn(async move {
-        match crate::torrent::seeder::start_seeder(spec).await {
-            Ok(seeder) => {
-                if let Ok(mut map) = shared.seeders.lock() {
+        let res =
+            crate::torrent::seeder::start_seeder_with(&spec, telemetry.clone(), cancel.clone())
+                .await;
+        // Drop OUR pending entry (a newer start may have replaced it).
+        if let Ok(mut map) = shared2.seeding_pending.lock() {
+            if map
+                .get(&name)
+                .map(|p| Arc::ptr_eq(&p.telemetry, &telemetry))
+                .unwrap_or(false)
+            {
+                map.remove(&name);
+            }
+        }
+        match res {
+            Ok(mut seeder) => {
+                if cancel.load(Ordering::Relaxed) {
+                    // Stopped while the build was finishing: tear it down as a
+                    // plain stop (registry: seeding=false, paused=true).
+                    seeder.stop();
+                    telemetry
+                        .set_phase(crate::torrent::telemetry::TorrentPhase::Stopped);
+                    return;
+                }
+                if let Ok(mut map) = shared2.seeders.lock() {
                     map.insert(name, seeder);
                 }
             }
             Err(e) => {
-                crate::util::warn(&format!("seeding failed: {e}"));
-                // A failed start must not leave the registry claiming that the
-                // model is seeding (the UI would show a green Seeding row that
-                // has no live seeder). Mark it stopped with the error instead.
-                let mut reg = crate::torrent::load_torrent_registry();
-                if let Some(obj) = reg.get_mut(&name).and_then(|v| v.as_object_mut()) {
-                    obj.insert("seeding".to_string(), serde_json::json!(false));
-                    obj.insert("paused".to_string(), serde_json::json!(true));
-                    obj.insert("error".to_string(), serde_json::json!(e));
-                    crate::torrent::save_torrent_registry(&reg);
+                let cancelled = cancel.load(Ordering::Relaxed) || e == "cancelled";
+                if cancelled {
+                    // Cancelled start: registry back to stopped WITHOUT an
+                    // error and no failure notification (the user asked).
+                    mark_seeding_stopped(&name);
+                    telemetry
+                        .set_phase(crate::torrent::telemetry::TorrentPhase::Stopped);
+                } else {
+                    crate::util::warn(&format!("seeding failed: {e}"));
+                    // A failed start must not leave the registry claiming that
+                    // the model is seeding (the UI would show a green Seeding
+                    // row that has no live seeder). Mark it stopped with the
+                    // error and tell the user (original `_on_done`).
+                    mark_seeding_failed(&name, &e);
+                    telemetry.set_error(e.clone());
+                    let service = shared2.with_config(|c| c.service.clone());
+                    if !service.trim().is_empty() {
+                        crate::notify::notify(
+                            &service,
+                            &crate::i18n::tr_f(
+                                "Seeding failed for {name}: {err}",
+                                &[("name", name.as_str()), ("err", e.as_str())],
+                            ),
+                        );
+                    }
                 }
             }
         }
     });
 }
 
-/// Stop an active seeder (by name), if running.
+/// Registry lifecycle for a stopped/cancelled seeding start: `seeding=false,
+/// paused=true, downloading=false`, stale error cleared (merged into the
+/// existing entry — files/name/source/ports survive).
+fn mark_seeding_stopped(name: &str) {
+    let mut reg = crate::torrent::load_torrent_registry();
+    if let Some(obj) = reg.get_mut(name).and_then(|v| v.as_object_mut()) {
+        crate::torrent::seeder::apply_seeding_flags(obj, false, true, false, None);
+        crate::torrent::save_torrent_registry(&reg);
+    }
+}
+
+/// Registry lifecycle for a failed seeding start (error recorded + the caller
+/// notifies).
+fn mark_seeding_failed(name: &str, err: &str) {
+    let mut reg = crate::torrent::load_torrent_registry();
+    if let Some(obj) = reg.get_mut(name).and_then(|v| v.as_object_mut()) {
+        crate::torrent::seeder::apply_seeding_flags(obj, false, true, false, Some(err));
+        crate::torrent::save_torrent_registry(&reg);
+    }
+}
+
+/// Stop an active seeder (by name), if running; a start still in flight
+/// (`Checking`) is cancelled through its flag — the worker finalizes the
+/// registry (stopped, no error) and drops the pending row.
 pub fn stop_seeding(shared: &Shared, name: &str) {
     if let Ok(mut map) = shared.seeders.lock() {
         if let Some(mut seeder) = map.remove(name) {
             seeder.stop();
+            return;
         }
+    }
+    let pending = shared
+        .seeding_pending
+        .lock()
+        .ok()
+        .and_then(|mut map| map.remove(name));
+    if let Some(p) = pending {
+        p.cancel.store(true, Ordering::Relaxed);
+        p.telemetry
+            .set_phase(crate::torrent::telemetry::TorrentPhase::Stopped);
+        mark_seeding_stopped(name);
     }
 }
 
@@ -542,7 +674,8 @@ impl Context {
 }
 
 /// Live seeder status for one model (share dialog status column); `seeding`
-/// is true when a seeder for `name` runs in this process.
+/// is true when a seeder for `name` runs in this process. A start still in
+/// flight (`Checking`) is reported through the validate counters.
 pub fn seeder_stats(shared: &Shared, name: &str) -> crate::ipc::SeederStats {
     let mut out = crate::ipc::SeederStats::default();
     if let Ok(map) = shared.seeders.lock() {
@@ -550,6 +683,15 @@ pub fn seeder_stats(shared: &Shared, name: &str) -> crate::ipc::SeederStats {
             out.seeding = true;
             out.peers = seeder.live.load(Ordering::Relaxed);
             out.uploaded = seeder.uploaded.load(Ordering::Relaxed);
+        }
+    }
+    if !out.seeding {
+        if let Ok(map) = shared.seeding_pending.lock() {
+            if let Some(p) = map.get(name) {
+                out.checking = true;
+                out.validate_done = p.telemetry.validate_done.load(Ordering::Relaxed);
+                out.validate_total = p.telemetry.validate_total.load(Ordering::Relaxed);
+            }
         }
     }
     out
@@ -1592,6 +1734,31 @@ mod tests {
             decode_dialog_kind(&hex::encode(lit.as_bytes())).is_some(),
             "literal decode failed: {lit}"
         );
+    }
+
+    #[test]
+    fn seeding_registry_flags_are_consistent_lifecycle() {
+        use crate::torrent::seeder::apply_seeding_flags;
+        // Start: seeding on, stopped flags off, stale error cleared.
+        let mut entry = serde_json::Map::new();
+        entry.insert("error".to_string(), serde_json::json!("old failure"));
+        entry.insert("files".to_string(), serde_json::json!(["m.basalt"]));
+        apply_seeding_flags(&mut entry, true, false, false, None);
+        assert_eq!(entry["seeding"], serde_json::json!(true));
+        assert_eq!(entry["paused"], serde_json::json!(false));
+        assert_eq!(entry["downloading"], serde_json::json!(false));
+        assert!(entry.get("error").is_none(), "error must be cleared on start");
+        // Merge keeps unrelated fields (the full-replacement bug dropped them).
+        assert_eq!(entry["files"], serde_json::json!(["m.basalt"]));
+        // Stop: stopped state, no error.
+        apply_seeding_flags(&mut entry, false, true, false, None);
+        assert_eq!(entry["seeding"], serde_json::json!(false));
+        assert_eq!(entry["paused"], serde_json::json!(true));
+        assert_eq!(entry["downloading"], serde_json::json!(false));
+        assert!(entry.get("error").is_none());
+        // Failure: stopped + error recorded.
+        apply_seeding_flags(&mut entry, false, true, false, Some("disk full"));
+        assert_eq!(entry["error"], serde_json::json!("disk full"));
     }
 
     #[test]
