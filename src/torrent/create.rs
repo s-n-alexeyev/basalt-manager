@@ -178,17 +178,29 @@ pub fn quote_path(s: &str) -> String {
     quote(s, "/")
 }
 
+/// Build `host:port` peer hints for an explicit host (pure, testable).
+fn peer_hints_for_host(host: &str, port: u16) -> Vec<String> {
+    vec![format!("{host}:{port}")]
+}
+
 /// LAN/local `host:port` peer hints for a running seeder. Uses `primary_lan_ip`
 /// (192.168.* preferred, then 10.*, then the first non-link-local address) and
 /// falls back to loopback when no LAN address is available. Local clients and
 /// qBittorrent on the same machine/LAN can connect directly without router
 /// port-forwarding or hairpin NAT through the external address.
 pub fn peer_hints_for_port(port: u16) -> Vec<String> {
-    let lan = crate::platform::primary_lan_ip();
-    if lan != "127.0.0.1" {
-        vec![format!("{lan}:{port}")]
+    peer_hints_for_host(&crate::platform::primary_lan_ip(), port)
+}
+
+/// Build web-seed URLs for an explicit host (pure, testable).
+fn web_seed_hints_for_host(host: &str, files: &[String], port: u16) -> Vec<String> {
+    if files.len() == 1 {
+        vec![format!(
+            "http://{host}:{port}/{}",
+            quote_path(&files[0])
+        )]
     } else {
-        vec![format!("127.0.0.1:{port}")]
+        vec![format!("http://{host}:{port}/")]
     }
 }
 
@@ -196,17 +208,7 @@ pub fn peer_hints_for_port(port: u16) -> Vec<String> {
 /// file, a root URL for multi-file packs (BEP 12). The file name is
 /// percent-encoded like `_save_webseed_torrent` does.
 pub fn web_seed_hints_for_port(files: &[String], port: u16) -> Vec<String> {
-    let lan = crate::platform::primary_lan_ip();
-    let host = if lan != "127.0.0.1" {
-        lan
-    } else {
-        "127.0.0.1".to_string()
-    };
-    if files.len() == 1 {
-        vec![format!("http://{host}:{port}/{}", quote_path(&files[0]))]
-    } else {
-        vec![format!("http://{host}:{port}/")]
-    }
+    web_seed_hints_for_host(&crate::platform::primary_lan_ip(), files, port)
 }
 
 /// Build a magnet link. `dn` uses quote with safe='/', `tr` with safe=''.
@@ -370,6 +372,62 @@ mod tests {
         // libtorrent parses x.pe literally: percent-encoded colon yields 0 peers.
         assert!(m.contains("&x.pe=192.168.1.5:6881"), "got {m}");
         assert!(m.contains("&ws=http%3A%2F%2F192.168.1.5%3A8081%2Fmodel.basalt"));
+    }
+
+    #[test]
+    fn root_peer_and_webseed_hints_use_wire_order_lan_host() {
+        // Regression for the byte-order bug that produced `1.0.0.127` hints:
+        // the advertised LAN host must stay in wire octet order on every root
+        // peer/web-seed hint and in the resulting magnet.
+        let host = "192.168.17.224";
+        assert_eq!(
+            peer_hints_for_host(host, 36635),
+            vec!["192.168.17.224:36635".to_string()]
+        );
+        assert_eq!(
+            web_seed_hints_for_host(host, &["Qwen3.8-FN-UD-IQ3_XXS.basalt".to_string()], 34681),
+            vec!["http://192.168.17.224:34681/Qwen3.8-FN-UD-IQ3_XXS.basalt".to_string()]
+        );
+        // Multi-file packs use a root web-seed URL (BEP 12).
+        assert_eq!(
+            web_seed_hints_for_host(
+                host,
+                &["pack-01.basalt".to_string(), "pack-02.basalt".to_string()],
+                8081,
+            ),
+            vec!["http://192.168.17.224:8081/".to_string()]
+        );
+        let m = magnet_link_with_hints(
+            "4a39fe6a525bdb7be8eeabca98a05f30eb32cca5",
+            "Qwen",
+            &[],
+            &peer_hints_for_host(host, 36635),
+            &web_seed_hints_for_host(
+                host,
+                &["Qwen3.8-FN-UD-IQ3_XXS.basalt".to_string()],
+                34681,
+            ),
+        );
+        assert!(m.contains("&x.pe=192.168.17.224:36635"), "got {m}");
+        assert!(
+            m.contains("&ws=http%3A%2F%2F192.168.17.224%3A34681%2FQwen3.8-FN-UD-IQ3_XXS.basalt"),
+            "got {m}"
+        );
+        assert!(!m.contains("1.0.0.127") && !m.contains("224.17.168.192"), "got {m}");
+
+        // Production helpers resolve the live primary LAN host and use it on
+        // both x.pe and ws hints.
+        let live_host = crate::platform::primary_lan_ip();
+        assert_eq!(
+            peer_hints_for_port(6881),
+            vec![format!("{live_host}:6881")]
+        );
+        assert_eq!(
+            web_seed_hints_for_port(&["Gemma-4-31B-it-NVFP4-F8.basalt".to_string()], 8081),
+            vec![format!(
+                "http://{live_host}:8081/Gemma-4-31B-it-NVFP4-F8.basalt"
+            )]
+        );
     }
 
     #[test]

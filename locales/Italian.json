@@ -23,6 +23,7 @@
     "{service}: inactive": "{service}: inattivo",
     "{service}: downloading ({detail})": "{service}: download ({detail})",
     "Loaded model: {models}": "Modello caricato: {models}",
+    "Running model: {model}": "Modello in esecuzione: {model}",
     "Stop {service}": "Ferma {service}",
     "Start {service}": "Avvia {service}",
     "{service} started": "{service} avviato",

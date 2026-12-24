@@ -508,6 +508,7 @@ mod tests {
             "Port {port} is already in use.",
             "Preflight check",
             "Reading: {tokens} tokens",
+            "Running model: {model}",
             "Search on HF or enter owner/repo / URL",
             "Sort",
             "Start with less memory?",

@@ -841,6 +841,18 @@ pub fn tray_tooltip(shared: &Shared, active: bool) -> String {
         }
     }
     if active {
+        let running_model = shared
+            .engine_activity
+            .lock()
+            .ok()
+            .and_then(|a| a.as_ref().map(|act| act.model.trim().to_string()))
+            .unwrap_or_default();
+        if !running_model.is_empty() {
+            lines.push(crate::i18n::tr_f(
+                "Running model: {model}",
+                &[("model", &running_model)],
+            ));
+        }
         if let Some(line) = crate::engine_activity::activity_status_line(shared) {
             lines.push(line);
         }
@@ -1885,7 +1897,13 @@ mod tests {
     fn tray_tooltip_shows_sse_activity_phase_and_speed() {
         let rt = tokio::runtime::Runtime::new().unwrap();
         let shared = new_context(Config::default(), Sudo::new(""), rt.handle().clone());
+        shared
+            .loaded_models
+            .lock()
+            .unwrap()
+            .push("Qwen3.8-iq3".to_string());
         *shared.engine_activity.lock().unwrap() = Some(crate::engine_activity::EngineActivity {
+            model: "Qwen4-35B-A3B".into(),
             state: "generating".into(),
             phase: "decode".into(),
             tokens_per_s: 57.4,
@@ -1893,7 +1911,20 @@ mod tests {
         });
         let tip = tray_tooltip(&shared, true);
         assert!(tip.contains("57"), "tooltip misses SSE speed line: {tip}");
+        assert!(
+            tip.contains("Qwen3.8-iq3") && tip.contains("Loaded model"),
+            "tooltip must keep the loaded-model line: {tip}"
+        );
+        assert!(
+            tip.contains("Qwen4-35B-A3B") && tip.contains("Running model"),
+            "tooltip misses the running-model line from engine.model: {tip}"
+        );
+        // Line order: loaded model, then the running model, then live activity.
+        let loaded_pos = tip.find("Qwen3.8-iq3").expect("loaded line");
+        let running_pos = tip.find("Qwen4-35B-A3B").expect("running line");
+        assert!(loaded_pos < running_pos, "running line must follow loaded: {tip}");
         *shared.engine_activity.lock().unwrap() = Some(crate::engine_activity::EngineActivity {
+            model: "Qwen4-35B-A3B".into(),
             state: "reading".into(),
             phase: "reading".into(),
             prompt_tokens: 12345,
@@ -1907,13 +1938,23 @@ mod tests {
         });
         let idle = tray_tooltip(&shared, true);
         assert!(!idle.contains("57") && !idle.contains("12345"));
-        // Activity is not shown while the engine is inactive.
+        // An activity with no model never adds an empty running-model line.
         *shared.engine_activity.lock().unwrap() = Some(crate::engine_activity::EngineActivity {
+            state: "idle".into(),
+            model: "  ".into(),
+            ..Default::default()
+        });
+        assert!(!tray_tooltip(&shared, true).contains("Running model"));
+        // Activity and running model are not shown while the engine is inactive.
+        *shared.engine_activity.lock().unwrap() = Some(crate::engine_activity::EngineActivity {
+            model: "Qwen4-35B-A3B".into(),
             state: "generating".into(),
             tokens_per_s: 57.4,
             ..Default::default()
         });
-        assert!(!tray_tooltip(&shared, false).contains("57"));
+        let inactive = tray_tooltip(&shared, false);
+        assert!(!inactive.contains("57"));
+        assert!(!inactive.contains("Qwen4-35B-A3B") && !inactive.contains("Running model"));
     }
 
     #[test]

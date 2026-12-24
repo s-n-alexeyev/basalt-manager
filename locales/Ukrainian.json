@@ -23,6 +23,7 @@
     "{service}: inactive": "{service}: неактивний",
     "{service}: downloading ({detail})": "{service}: завантаження ({detail})",
     "Loaded model: {models}": "завантажена модель: {models}",
+    "Running model: {model}": "запущена модель: {model}",
     "Stop {service}": "Зупинити {service}",
     "Start {service}": "Запустити {service}",
     "{service} started": "{service} запущено",

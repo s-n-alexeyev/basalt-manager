@@ -23,6 +23,7 @@
     "{service}: inactive": "{service}: белсенді емес",
     "{service}: downloading ({detail})": "{service}: жүктелуде ({detail})",
     "Loaded model: {models}": "жүктелген модель: {models}",
+    "Running model: {model}": "іске қосылған модель: {model}",
     "Stop {service}": "{service} қызметін тоқтату",
     "Start {service}": "{service} қызметін іске қосу",
     "{service} started": "{service} іске қосылған",

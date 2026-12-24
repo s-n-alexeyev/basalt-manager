@@ -13,6 +13,9 @@ use crate::ui::Shared;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct EngineActivity {
+    /// Model currently served by the engine (`engine.model` in the SSE payload).
+    #[serde(default)]
+    pub model: String,
     #[serde(default)]
     pub state: String,
     #[serde(default)]
@@ -74,6 +77,8 @@ struct SseExperts {
 #[derive(Deserialize)]
 struct SseEngine {
     #[serde(default)]
+    model: String,
+    #[serde(default)]
     expert_slots: i64,
     #[serde(default)]
     expert_total: i64,
@@ -117,6 +122,9 @@ pub fn parse_activity_line(line: &str) -> Option<EngineActivity> {
         }
     }
     if let Some(eng) = &msg.engine {
+        if !eng.model.trim().is_empty() {
+            act.model = eng.model.clone();
+        }
         if eng.expert_total > 0 && eng.expert_slots > 0 {
             let total = eng.expert_total as u32;
             let slots = eng.expert_slots as u32;
@@ -257,8 +265,9 @@ mod tests {
 
     #[test]
     fn parse_activity_matches_go_shape() {
-        let line = r#"data: {"live":{"state":"generating","phase":"decode","tok_s":57.4,"prompt_tokens":12},"experts_map":{"kind":"routed","routed":[1,2,3],"tier":[0,1,2,3]},"engine":{"expert_slots":512,"expert_total":1024,"ram_experts_mib":2048,"spill":{"experts":100}},"hardware":{"disk_read_mb":3.5}}"#;
+        let line = r#"data: {"live":{"state":"generating","phase":"decode","tok_s":57.4,"prompt_tokens":12},"experts_map":{"kind":"routed","routed":[1,2,3],"tier":[0,1,2,3]},"engine":{"model":"Qwen4-35B-A3B","expert_slots":512,"expert_total":1024,"ram_experts_mib":2048,"spill":{"experts":100}},"hardware":{"disk_read_mb":3.5}}"#;
         let act = parse_activity_line(line).unwrap();
+        assert_eq!(act.model, "Qwen4-35B-A3B");
         assert_eq!(act.state, "generating");
         assert_eq!(act.phase, "decode");
         assert_eq!(act.tokens_per_s, 57.4);
@@ -285,6 +294,8 @@ mod tests {
         assert_eq!(act.in_vram, 10);
         assert_eq!(act.on_ssd, 90); // clamped to total - slots
         assert_eq!(act.in_ram, 0);
+        // `engine.model` is optional: an older payload without it still parses.
+        assert!(act.model.is_empty());
     }
 
     #[test]

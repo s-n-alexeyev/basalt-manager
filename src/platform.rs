@@ -48,6 +48,19 @@ pub fn release_heap_pages() {
     }
 }
 
+/// Decode `sockaddr_in.sin_addr.s_addr` into an `Ipv4Addr`.
+///
+/// The C field stores the address octets in network byte order in memory on
+/// every host. Reading it as a `u32` and calling `to_be_bytes()` reversed the
+/// octets on little-endian (`192.168.17.224` became `224.17.168.192`, and
+/// `127.0.0.1` became `1.0.0.127`), which poisoned every magnet `x.pe`/`ws`
+/// hint. `to_ne_bytes()` returns the bytes as they sit in memory regardless of
+/// host endianness, preserving the wire order.
+#[cfg(unix)]
+fn ipv4_from_in_addr(s_addr: u32) -> std::net::Ipv4Addr {
+    std::net::Ipv4Addr::from(s_addr.to_ne_bytes())
+}
+
 /// Local non-loopback IPv4 addresses (Unix: `getifaddrs`). Used to build
 /// reachable web-seed URLs and to filter self-connections in the peer
 /// connector. Windows returns an empty list (best effort).
@@ -67,8 +80,7 @@ pub fn local_ipv4_set() -> Vec<std::net::Ipv4Addr> {
                 && (*addr).sa_family as libc::c_int == libc::AF_INET
             {
                 let sin = addr as *const libc::sockaddr_in;
-                let octets = (*sin).sin_addr.s_addr.to_be_bytes();
-                let ip = std::net::Ipv4Addr::from(octets);
+                let ip = ipv4_from_in_addr((*sin).sin_addr.s_addr);
                 if !ip.is_loopback() && !ip.is_unspecified() {
                     out.push(ip);
                 }
@@ -297,6 +309,51 @@ pub mod process {
         #[cfg(not(unix))]
         {
             false
+        }
+    }
+}
+
+#[cfg(all(test, unix))]
+mod local_ip_tests {
+    use super::*;
+
+    /// `sin_addr.s_addr` is written as raw network-order octets in memory;
+    /// constructing it with `from_ne_bytes` reproduces exactly that layout on
+    /// any host endianness. Decoding must not reverse the octets (the old
+    /// `to_be_bytes` bug turned 192.168.17.224 into 224.17.168.192).
+    #[test]
+    fn ipv4_from_in_addr_preserves_wire_octet_order() {
+        let lan = u32::from_ne_bytes([192, 168, 17, 224]);
+        assert_eq!(
+            ipv4_from_in_addr(lan),
+            std::net::Ipv4Addr::new(192, 168, 17, 224)
+        );
+        let loopback = u32::from_ne_bytes([127, 0, 0, 1]);
+        assert_eq!(
+            ipv4_from_in_addr(loopback),
+            std::net::Ipv4Addr::new(127, 0, 0, 1)
+        );
+        let private = u32::from_ne_bytes([10, 1, 2, 3]);
+        assert_eq!(
+            ipv4_from_in_addr(private),
+            std::net::Ipv4Addr::new(10, 1, 2, 3)
+        );
+    }
+
+    /// The live interface scan must only yield real addresses: no reversed
+    /// octet patterns such as `1.0.0.127` (the bug's loopback signature) or
+    /// `224.17.168.192` (the reversed LAN address).
+    #[test]
+    fn local_ipv4_set_contains_no_reversed_octets() {
+        let ips = local_ipv4_set();
+        for ip in &ips {
+            let s = ip.to_string();
+            assert_ne!(s, "1.0.0.127", "reversed loopback leaked into {ips:?}");
+            assert_ne!(s, "224.17.168.192", "reversed LAN leaked into {ips:?}");
+            assert_ne!(
+                s, "1.122.168.192",
+                "reversed libvirt bridge leaked into {ips:?}"
+            );
         }
     }
 }

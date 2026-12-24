@@ -227,6 +227,30 @@ fn main() {
             "web seed serves the first 4 KiB of the model file",
             bytes.as_ref().map(|b| b.len() == 4096).unwrap_or(false),
         );
+        // The live magnet must advertise the real LAN host in wire octet order
+        // (the old byte-order bug produced 1.0.0.127 / 224.17.168.192).
+        let lan = basalt_manager::platform::primary_lan_ip();
+        let snap = row(&shared, &key);
+        let magnet_ok = snap
+            .as_ref()
+            .map(|s| {
+                let peer = format!("x.pe={lan}:{}", s.seeding_port);
+                let webseed = format!(
+                    "ws=http%3A%2F%2F{lan}%3A{}%2F",
+                    s.webseed_port
+                );
+                let good = s.magnet.contains(&peer)
+                    && s.magnet.contains(&webseed)
+                    && !s.magnet.contains("1.0.0.127")
+                    && !s.magnet.contains("224.17.168.192");
+                println!(
+                    "  magnet hints: host={lan} peer_port={} webseed_port={}",
+                    s.seeding_port, s.webseed_port
+                );
+                good
+            })
+            .unwrap_or(false);
+        ok &= check("magnet x.pe/ws hints use the live LAN host", magnet_ok);
         // Stop → registry stopped, row Stopped.
         torrent_runtime::stop_torrent(&shared, &key);
         std::thread::sleep(Duration::from_millis(800));
