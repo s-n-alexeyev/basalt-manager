@@ -22,7 +22,6 @@
     "{service}: active": "{service}：运行中",
     "{service}: inactive": "{service}：已停止",
     "{service}: downloading ({detail})": "{service}：正在下载（{detail}）",
-    "Loaded model: {models}": "已加载模型：{models}",
     "Running model: {model}": "正在运行的模型：{model}",
     "Stop {service}": "停止 {service}",
     "Start {service}": "启动 {service}",

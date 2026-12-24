@@ -22,7 +22,6 @@
     "{service}: active": "{service}: aktiv",
     "{service}: inactive": "{service}: inaktiv",
     "{service}: downloading ({detail})": "{service}: Download ({detail})",
-    "Loaded model: {models}": "Geladenes Modell: {models}",
     "Running model: {model}": "Laufendes Modell: {model}",
     "Stop {service}": "{service} stoppen",
     "Start {service}": "{service} starten",

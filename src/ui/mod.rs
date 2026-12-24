@@ -715,8 +715,9 @@ pub fn set_install_pct(shared: &Shared, pct: u32) {
 
 /// Apply a `/v1/models` state snapshot to the shared tray animation state:
 /// loading/unloading models spin the icon and produce `Loading/Unloading
-/// model` tooltip lines; the loaded list feeds `Loaded model`. Mirrors the
-/// original `_on_loaded_models`.
+/// model` tooltip lines; the loaded list drives the shared poll state (the
+/// tooltip's model line comes from the engine SSE `engine.model` instead).
+/// Mirrors the original `_on_loaded_models`.
 pub fn apply_server_model_states(shared: &Shared, states: &HashMap<String, String>) {
     let mut ids: Vec<&String> = states.keys().collect();
     ids.sort();
@@ -832,14 +833,8 @@ pub fn tray_tooltip(shared: &Shared, active: bool) -> String {
             }
         }
     }
-    if let Ok(loaded) = shared.loaded_models.lock() {
-        if let Some(first) = loaded.first() {
-            lines.push(crate::i18n::tr_f(
-                "Loaded model: {models}",
-                &[("models", first)],
-            ));
-        }
-    }
+    // Only the running model is shown (user request 25.12.2026: the loaded and
+    // running lines duplicated the same model when they coincide).
     if active {
         let running_model = shared
             .engine_activity
@@ -1911,18 +1906,20 @@ mod tests {
         });
         let tip = tray_tooltip(&shared, true);
         assert!(tip.contains("57"), "tooltip misses SSE speed line: {tip}");
+        // The loaded-model line was removed (25.12.2026): the loaded list must
+        // NOT duplicate the running model in the tooltip.
         assert!(
-            tip.contains("Qwen3.8-iq3") && tip.contains("Loaded model"),
-            "tooltip must keep the loaded-model line: {tip}"
+            !tip.contains("Loaded model") && !tip.contains("Qwen3.8-iq3"),
+            "tooltip must drop the loaded-model line: {tip}"
         );
         assert!(
             tip.contains("Qwen4-35B-A3B") && tip.contains("Running model"),
             "tooltip misses the running-model line from engine.model: {tip}"
         );
-        // Line order: loaded model, then the running model, then live activity.
-        let loaded_pos = tip.find("Qwen3.8-iq3").expect("loaded line");
+        // Line order: running model, then live activity.
         let running_pos = tip.find("Qwen4-35B-A3B").expect("running line");
-        assert!(loaded_pos < running_pos, "running line must follow loaded: {tip}");
+        let speed_pos = tip.find("57").expect("speed line");
+        assert!(running_pos < speed_pos, "running line must precede activity: {tip}");
         *shared.engine_activity.lock().unwrap() = Some(crate::engine_activity::EngineActivity {
             model: "Qwen4-35B-A3B".into(),
             state: "reading".into(),

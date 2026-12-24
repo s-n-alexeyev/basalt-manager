@@ -22,7 +22,6 @@
     "{service}: active": "{service}：稼働中",
     "{service}: inactive": "{service}：停止中",
     "{service}: downloading ({detail})": "{service}：ダウンロード中（{detail}）",
-    "Loaded model: {models}": "読み込み済みモデル: {models}",
     "Running model: {model}": "実行中のモデル: {model}",
     "Stop {service}": "{service} を停止",
     "Start {service}": "{service} を開始",

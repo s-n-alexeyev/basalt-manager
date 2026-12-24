@@ -22,7 +22,6 @@
     "{service}: active": "{service}: etkin",
     "{service}: inactive": "{service}: etkin değil",
     "{service}: downloading ({detail})": "{service}: indiriliyor ({detail})",
-    "Loaded model: {models}": "Yüklenen model: {models}",
     "Running model: {model}": "Çalışan model: {model}",
     "Stop {service}": "{service} hizmetini durdur",
     "Start {service}": "{service} hizmetini başlat",

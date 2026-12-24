@@ -22,7 +22,6 @@
     "{service}: active": "{service}: актыўны",
     "{service}: inactive": "{service}: неактыўны",
     "{service}: downloading ({detail})": "{service}: спампоўванне ({detail})",
-    "Loaded model: {models}": "загружаная мадэль: {models}",
     "Running model: {model}": "запушчаная мадэль: {model}",
     "Stop {service}": "Спыніць {service}",
     "Start {service}": "Запусціць {service}",

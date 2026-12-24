@@ -22,7 +22,6 @@
     "{service}: active": "{service}: نشط",
     "{service}: inactive": "{service}: غير نشط",
     "{service}: downloading ({detail})": "{service}: جارٍ التنزيل ({detail})",
-    "Loaded model: {models}": "النموذج المُحمَّل: {models}",
     "Running model: {model}": "النموذج قيد التشغيل: {model}",
     "Stop {service}": "إيقاف {service}",
     "Start {service}": "تشغيل {service}",

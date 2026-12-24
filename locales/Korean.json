@@ -22,7 +22,6 @@
     "{service}: active": "{service}: 활성",
     "{service}: inactive": "{service}: 비활성",
     "{service}: downloading ({detail})": "{service}: 다운로드 중 ({detail})",
-    "Loaded model: {models}": "로드된 모델: {models}",
     "Running model: {model}": "실행 중인 모델: {model}",
     "Stop {service}": "{service} 중지",
     "Start {service}": "{service} 시작",
