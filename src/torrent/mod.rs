@@ -15,6 +15,7 @@ pub mod search;
 pub mod seeder;
 pub mod telemetry;
 pub mod tracker;
+pub mod upnp;
 pub mod webseed;
 
 pub use create::{

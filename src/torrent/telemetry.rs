@@ -394,6 +394,13 @@ impl TorrentTelemetry {
         self.webseed_port.store(webseed_port as u32, Ordering::Relaxed);
     }
 
+    /// Record whether the router accepted a UPnP port mapping for the seeder.
+    pub fn set_port_mapped(&self, mapped: bool) {
+        if let Ok(mut g) = self.port_mapped.lock() {
+            *g = Some(mapped);
+        }
+    }
+
     /// Replace the initial tracker rows (status "Not contacted").
     pub fn set_trackers(&self, trackers: &[String]) {
         if let Ok(mut g) = self.trackers.lock() {

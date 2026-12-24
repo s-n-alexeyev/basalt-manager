@@ -439,6 +439,19 @@ pub async fn start_seeder_with(
     telemetry.set_magnet(&magnet);
     telemetry.set_webseeds(&seed_urls);
     telemetry.set_ports(actual_seeding_port, actual_port);
+    // Best-effort UPnP/IGD port mapping so external peers can reach the seeder
+    // (qBittorrent opens its port the same way). Never blocks seeding; the
+    // result is surfaced as the `port_mapped` telemetry flag.
+    {
+        let tel = telemetry.clone();
+        let seed_port = actual_seeding_port;
+        let web_port = actual_port;
+        tokio::spawn(async move {
+            let ok = super::upnp::map_tcp_port(seed_port).await.is_ok();
+            tel.set_port_mapped(ok);
+            let _ = super::upnp::map_tcp_port(web_port).await;
+        });
+    }
     telemetry.set_phase(TorrentPhase::Seeding);
     let connector = spawn_peer_connector(
         running.clone(),
