@@ -785,8 +785,9 @@ fn transfer_progress_text(shared: &Shared) -> String {
     format_transfer_lines(&jobs)
 }
 
-/// Tray tooltip parity with `_sync_tray_visuals`: busy captions first, then
-/// loading/unloading + loaded model lines. Empty job list prints `...`.
+/// Tray tooltip: a status block plus one block per distinct action (model
+/// loading, model in memory, live activity), separated by a short centered
+/// rule. Empty job list prints `...`.
 pub fn tray_tooltip(shared: &Shared, active: bool) -> String {
     let cfg = shared.config();
     let svc = cfg.service.trim().to_string();
@@ -798,14 +799,14 @@ pub fn tray_tooltip(shared: &Shared, active: bool) -> String {
     let transfers = shared.transfers.load(Ordering::SeqCst);
     let installs = shared.installs.load(Ordering::SeqCst);
     let starting = shared.engine_starting.load(Ordering::SeqCst);
-    let base = if transfers > 0 {
+    // Status block. The downloading caption is a distinct action ("загрузка
+    // модели"), not the service status, so it gets its own label (user request
+    // 25.12.2026).
+    let status = if transfers > 0 {
         let detail = transfer_progress_text(shared);
         crate::i18n::tr_f(
-            "{service}: downloading ({detail})",
-            &[
-                ("service", &svc),
-                ("detail", if detail.is_empty() { "..." } else { &detail }),
-            ],
+            "Downloading model: {detail}",
+            &[("detail", if detail.is_empty() { "..." } else { &detail })],
         )
     } else if installs > 0 {
         let pct = shared.install_pct.load(Ordering::SeqCst).to_string();
@@ -820,24 +821,31 @@ pub fn tray_tooltip(shared: &Shared, active: bool) -> String {
     } else {
         crate::i18n::tr_f("{service}: inactive", &[("service", &svc)])
     };
-    let mut lines: Vec<String> = Vec::new();
+
+    // Logical blocks separated by a short centered rule so distinct actions
+    // read as distinct groups (user request 25.12.2026).
+    let mut groups: Vec<Vec<String>> = vec![vec![status]];
+    let mut busy_lines: Vec<String> = Vec::new();
     if let Ok(busy) = shared.model_busy.lock() {
         for (id, state) in busy.iter() {
             if state == "unloading" {
-                lines.push(crate::i18n::tr_f(
+                busy_lines.push(crate::i18n::tr_f(
                     "Unloading model: {name}",
                     &[("name", id)],
                 ));
             } else {
-                lines.push(crate::i18n::tr_f("Loading model: {name}", &[("name", id)]));
+                busy_lines.push(crate::i18n::tr_f("Loading model: {name}", &[("name", id)]));
             }
         }
     }
-    // ONE model line only (user request 25.12.2026: the loaded and running
-    // lines duplicated the same model when they coincide). Source: the engine
-    // SSE `engine.model`; when the stream has not delivered it yet (fresh
-    // restart, engine still idle), fall back to the loaded model so the line
-    // never disappears while a model is loaded.
+    if !busy_lines.is_empty() {
+        groups.push(busy_lines);
+    }
+    // ONE model-in-memory line (the loaded and running lines duplicated the
+    // same model when they coincide). Source: the engine SSE `engine.model`;
+    // when the stream has not delivered it yet (fresh restart, engine idle),
+    // fall back to the loaded model so the line never disappears.
+    let mut mem_lines: Vec<String> = Vec::new();
     if active {
         let running_model = shared
             .engine_activity
@@ -856,21 +864,53 @@ pub fn tray_tooltip(shared: &Shared, active: bool) -> String {
                 .unwrap_or_default()
         };
         if !model_line.is_empty() {
-            lines.push(crate::i18n::tr_f(
-                "Running model: {model}",
+            mem_lines.push(crate::i18n::tr_f(
+                "Model in memory: {model}",
                 &[("model", &model_line)],
             ));
         }
+    }
+    if !mem_lines.is_empty() {
+        groups.push(mem_lines);
+    }
+    let mut act_lines: Vec<String> = Vec::new();
+    if active {
         if let Some(line) = crate::engine_activity::activity_status_line(shared) {
-            lines.push(line);
+            act_lines.push(line);
         }
     }
-    let mut out = base;
-    if !lines.is_empty() {
-        out.push('\n');
-        out.push_str(&lines.join("\n"));
+    if !act_lines.is_empty() {
+        groups.push(act_lines);
     }
-    out
+
+    let width = groups
+        .iter()
+        .flatten()
+        .map(|l| l.chars().count())
+        .max()
+        .unwrap_or(0);
+    let sep = tooltip_separator(width);
+    let mut parts: Vec<String> = Vec::new();
+    for (i, g) in groups.iter().enumerate() {
+        if i > 0 {
+            parts.push(sep.clone());
+        }
+        parts.extend(g.iter().cloned());
+    }
+    parts.join("\n")
+}
+
+/// Short horizontal rule centered to `width` characters, used to separate the
+/// tooltip blocks. The tray tooltip is plain text, so centering is approximate
+/// (by character count against the widest line).
+fn tooltip_separator(width: usize) -> String {
+    const SEP: &str = "─────";
+    let seplen = SEP.chars().count();
+    if width <= seplen {
+        return SEP.to_string();
+    }
+    let left = (width - seplen) / 2;
+    format!("{}{SEP}", " ".repeat(left))
 }
 
 /// Theme visuals with Qt-palette text colors (Breeze dark/light). egui's
@@ -1892,7 +1932,7 @@ mod tests {
         shared.transfers.store(1, Ordering::SeqCst);
         set_transfer_details(&shared, jobs);
         let tip = tray_tooltip(&shared, false);
-        assert!(tip.contains("downloading ("));
+        assert!(tip.contains("Downloading model"));
         assert!(tip.contains("a.basalt — 42%"));
         shared.transfers.store(0, Ordering::SeqCst);
         shared.installs.store(0, Ordering::SeqCst);
@@ -1926,8 +1966,8 @@ mod tests {
             "tooltip must drop the loaded-model line: {tip}"
         );
         assert!(
-            tip.contains("Qwen4-35B-A3B") && tip.contains("Running model"),
-            "tooltip misses the running-model line from engine.model: {tip}"
+            tip.contains("Qwen4-35B-A3B") && tip.contains("Model in memory"),
+            "tooltip misses the model-in-memory line from engine.model: {tip}"
         );
         // Line order: running model, then live activity.
         let running_pos = tip.find("Qwen4-35B-A3B").expect("running line");
@@ -1957,7 +1997,7 @@ mod tests {
         });
         let fb = tray_tooltip(&shared, true);
         assert!(
-            fb.contains("Qwen3.8-iq3") && fb.contains("Running model"),
+            fb.contains("Qwen3.8-iq3") && fb.contains("Model in memory"),
             "empty SSE model must fall back to the loaded model: {fb}"
         );
         assert!(
