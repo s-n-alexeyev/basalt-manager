@@ -44,6 +44,13 @@ fn main() {
             let _ = open::that(&url);
         }
     }
+    // Shared model-download worker: hidden background process spawned lazily
+    // on demand by the Models window; exits by itself when all transfers are
+    // finished. Must run before the single-instance lock (the manager holds
+    // it).
+    if args.iter().any(|a| a == "--transfer-worker") {
+        basalt_manager::transfer_worker::run_worker();
+    }
     // Dialog child process (tray-daemon mode): the eframe root window IS the
     // dialog. Runs before the single-instance lock (the daemon holds it).
     if let Some(pos) = args.iter().position(|a| a == "--dialog") {
@@ -141,6 +148,13 @@ fn main() {
         .unwrap_or("")
         .to_string();
 
+    // One canonical application icon source for every window: KWin matches
+    // the toplevel `app_id = basalt-manager` against this hidden entry, so
+    // taskbar icons are identical across all windows (modal dialogs hide the
+    // title-bar glyph with a transparent custom icon).
+    #[cfg(unix)]
+    let _ = basalt_manager::icon::ensure_app_icon_entry(&cfg.icon_theme);
+
     let rt = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
@@ -223,7 +237,7 @@ fn main() {
     // single-process host), render it as a hidden 1-px undecorated window —
     // Wayland cannot hide a mapped toplevel client-side.
     let root_theme = shared.with_config(|c| c.icon_theme.clone());
-    let root_icon = ui::window_icon_logo(ui::engine_is_active(&shared), &root_theme);
+    let root_icon = ui::window_icon_logo(&root_theme);
     let mut root_builder = egui::ViewportBuilder::default()
         .with_title(paths::APP_NAME)
         .with_icon(root_icon)
@@ -253,6 +267,8 @@ fn main() {
             )))
         }),
     );
+    // Window mode: closing the app stops the shared download worker.
+    basalt_manager::transfer_worker::stop_worker();
 }
 
 /// Run a dialog as a child process (tray-daemon mode): the eframe root window
@@ -296,10 +312,12 @@ fn run_dialog_child(kind: ui::DialogKind) -> ! {
     let title = kind.title(&shared.config());
     let resizable = kind.resizable();
     let icon_theme = shared.with_config(|c| c.icon_theme.clone());
-    // Every window carries the app logo in the title bar (modal dialogs
-    // included — user requests 22.12.2026; the padlock / question icons live
-    // in the dialog body only).
-    let icon = ui::window_icon_logo(ui::engine_is_active(&shared), &icon_theme);
+    let _ = basalt_manager::icon::ensure_app_icon_entry(&icon_theme);
+    // Static app logo for every window (no engine-status recolouring in
+    // title bars/taskbar). Modal dialogs attach a transparent custom icon in
+    // `HostApp::attach_root_icon` so their title bar shows no glyph; their
+    // panel icon comes from the desktop entry above.
+    let icon = ui::window_icon_logo(&icon_theme);
     let mut viewport = egui::ViewportBuilder::default()
         .with_title(title.clone())
         .with_icon(icon)
@@ -334,7 +352,11 @@ fn run_dialog_child(kind: ui::DialogKind) -> ! {
     let app = ui::host::HostApp::new_dialog(shared.clone(), kind.clone());
     let geo_slot = app.geo_slot();
     let shared_persist = shared.clone();
-    if let Err(e) = eframe::run_native(&title, options, Box::new(move |_| Ok(Box::new(app)))) {
+    if let Err(e) = eframe::run_native(
+        paths::APP_NAME,
+        options,
+        Box::new(move |_| Ok(Box::new(app))),
+    ) {
         // Surface window-creation failures instead of exiting silently.
         util::warn(&format!("dialog child run_native failed: {e}"));
     }
@@ -524,54 +546,6 @@ async fn load_model_at_startup(title: &str, monitor_url: &str, api_key: &str, mo
 /// the port's stand-in for the original's `QWebEngineView` dialog. Own event
 /// loop, own process; exits 0 when the window closes, 2 when the environment
 /// cannot run it (the parent then falls back to the browser).
-/// Hidden desktop entry + rendered logo so KWin can pick the app icon for
-/// the monitor window: GTK3's Wayland backend cannot set `xdg_toplevel`
-/// icons (user report 23.12.2026; consented approach: NoDisplay entry +
-/// PNG, invisible in the application menu). KWin matches the window by
-/// app_id (`basalt-manager`) against the desktop file id; the entry is
-/// rewritten when the icon theme changes or the files go missing.
-#[cfg(unix)]
-fn ensure_monitor_icon_entry(theme: &str) -> Option<std::path::PathBuf> {
-    let base = std::env::var_os("XDG_DATA_HOME")
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(|| crate::paths::home_dir().join(".local/share"));
-    let desktop = base.join("applications").join("basalt-manager.desktop");
-    let png = base.join("basalt-manager").join("monitor-icon.png");
-    let marker = format!("# theme={theme}");
-    let entry_stale = std::fs::read_to_string(&desktop)
-        .map(|txt| !txt.contains(&marker))
-        .unwrap_or(true);
-    if !entry_stale && png.is_file() {
-        return Some(png);
-    }
-    let size = 128u32;
-    let rgba = basalt_manager::icon::make_logo_icon(size, false, theme);
-    std::fs::create_dir_all(desktop.parent()?).ok()?;
-    std::fs::create_dir_all(png.parent()?).ok()?;
-    let file = std::fs::File::create(&png).ok()?;
-    let mut encoder = png::Encoder::new(std::io::BufWriter::new(file), size, size);
-    encoder.set_color(png::ColorType::Rgba);
-    encoder.set_depth(png::BitDepth::Eight);
-    let mut writer = encoder.write_header().ok()?;
-    writer.write_image_data(&rgba).ok()?;
-    drop(writer);
-    let desktop_txt = format!(
-        "[Desktop Entry]\n\
-         Type=Application\n\
-         Version=1.0\n\
-         NoDisplay=true\n\
-         Name=basalt-manager\n\
-         Comment=Basalt manager (icon source for the monitor window)\n\
-         Exec=/bin/true\n\
-         Terminal=false\n\
-         Icon={}\n\
-         {marker}\n",
-        png.display()
-    );
-    std::fs::write(&desktop, desktop_txt).ok()?;
-    Some(png)
-}
-
 #[cfg(unix)]
 fn run_monitor_window(url: &str) -> ! {
     use gtk::prelude::*;
@@ -584,7 +558,7 @@ fn run_monitor_window(url: &str) -> ! {
     let cfg = config::Config::load();
     // KWin icon source for this window (hidden desktop entry + logo PNG);
     // GTK3 Wayland cannot set the surface icon itself.
-    let _icon_entry = ensure_monitor_icon_entry(&cfg.icon_theme);
+    let _icon_entry = basalt_manager::icon::ensure_app_icon_entry(&cfg.icon_theme);
     let service = if cfg.service.trim().is_empty() {
         paths::DEFAULT_SERVICE
     } else {

@@ -29,7 +29,7 @@ pub enum TransferPhase {
 }
 
 /// Shared, UI-visible progress for a single transfer.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct TransferState {
     pub downloaded: i64,
     pub total: i64,
@@ -45,6 +45,7 @@ pub struct TransferState {
     /// Estimated seconds left at the current speed (`None` when unknown).
     pub eta_secs: Option<u64>,
     /// Previous progress sample for the speed delta.
+    #[serde(skip)]
     last_sample: Option<(Instant, i64)>,
 }
 
@@ -81,7 +82,7 @@ impl TransferError {
 }
 
 /// Parameters for one download.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TransferSpec {
     pub url: String,
     pub dest: PathBuf,

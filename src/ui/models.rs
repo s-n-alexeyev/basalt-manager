@@ -80,8 +80,12 @@ pub struct ModelsApp {
     /// Config generation this app last reacted to (cached config-derived
     /// state refreshes when it changes — user request 22.12.2026).
     cfg_gen: u64,
-    cancel_flags: HashMap<String, Arc<AtomicBool>>,
     download_order: Vec<String>,
+    /// Download worker snapshot generation the UI last reconciled.
+    worker_epoch: u64,
+    /// Terminal job names already handled, so the worker's persisted final
+    /// snapshot is not re-applied every poll after the worker exits.
+    worker_seen: HashSet<String>,
 
     /// Selected row index in the current view list (original's table
     /// selection; drives the bottom buttons and the parameters pane).
@@ -642,8 +646,9 @@ impl ModelsApp {
             deleting: false,
             delete_rx: None,
             cfg_gen,
-            cancel_flags: HashMap::new(),
             download_order: Vec::new(),
+            worker_epoch: 0,
+            worker_seen: HashSet::new(),
             selected: None,
             view_search: false,
             params_tab: PTab::Overview,
@@ -709,8 +714,9 @@ impl ModelsApp {
             deleting: false,
             delete_rx: None,
             cfg_gen,
-            cancel_flags: HashMap::new(),
             download_order: Vec::new(),
+            worker_epoch: 0,
+            worker_seen: HashSet::new(),
             selected: None,
             view_search: false,
             params_tab: PTab::Overview,
@@ -835,9 +841,18 @@ impl ModelsApp {
     }
 
     fn start_download(&mut self, name: &str, url: &str, oid: &str, size: Option<i64>) {
-        if self.downloads.contains_key(name) {
-            return;
+        if let Some(st) = self.downloads.get(name) {
+            if st
+                .lock()
+                .map(|s| crate::transfer_worker::phase_active(s.phase))
+                .unwrap_or(false)
+            {
+                return;
+            }
         }
+        // Restarting the same part name must be processed as a new job even
+        // if the previous terminal state was already acknowledged.
+        self.worker_seen.remove(name);
         let dest = self.models_dir.join(name);
         let keep_prev = self.shared.with_config(|c| c.keep_prev_versions);
         let spec = TransferSpec {
@@ -848,19 +863,92 @@ impl ModelsApp {
             resume: true,
             keep_prev,
         };
-        let state = Arc::new(Mutex::new(TransferState::default()));
-        let cancel = Arc::new(AtomicBool::new(false));
-        self.downloads.insert(name.to_string(), state.clone());
-        self.cancel_flags.insert(name.to_string(), cancel.clone());
-        self.download_order.push(name.to_string());
-        let st = state;
-        let rt = self.shared.rt.clone();
-        let shared_guard = self.shared.clone();
-        rt.spawn(async move {
-            // Keep the tray icon animated while this download is in flight.
-            let _guard = crate::ui::ActivityGuard::transfer(&shared_guard);
-            let _ = transfer::run_transfer(spec, st, cancel).await;
-        });
+        // Downloads live in a separate shared worker process (`transfer_worker`),
+        // not in this window's runtime: closing Models must not kill them.
+        let _ = crate::transfer_worker::submit(name, spec);
+    }
+
+    /// Cancel one or more running downloads via the shared worker.
+    fn cancel_downloads(&mut self, names: &[String]) {
+        for n in names {
+            let _ = crate::transfer_worker::cancel(n);
+        }
+    }
+
+    /// Reconcile the UI's transfer map with the worker's published snapshot:
+    /// active jobs are created/updated (also after reopening Models), terminal
+    /// jobs trigger a partial refresh once, and stale snapshots from a crashed
+    /// worker never leave a ghost download row.
+    fn sync_worker(&mut self) {
+        let Some(snap) = crate::transfer_worker::read_snapshot() else {
+            return;
+        };
+        self.apply_worker_snapshot(&snap);
+    }
+
+    fn apply_worker_snapshot(&mut self, snap: &crate::transfer_worker::WorkerSnapshot) {
+        let alive = crate::transfer_worker::snapshot_alive(snap);
+        let new_epoch = snap.epoch != self.worker_epoch;
+        if new_epoch {
+            self.worker_epoch = snap.epoch;
+            self.worker_seen.clear();
+        }
+        let mut present: HashSet<String> = HashSet::new();
+        let mut refreshed = false;
+        for job in &snap.jobs {
+            let name = job.name.clone();
+            if crate::transfer_worker::phase_active(job.state.phase) {
+                if !alive {
+                    // Worker died/crashed mid-transfer: the `.part` file stays
+                    // resumable; drop the ghost row and refresh partials.
+                    if self.downloads.remove(&name).is_some() {
+                        self.download_order.retain(|n| n != &name);
+                        refreshed = true;
+                    }
+                    continue;
+                }
+                present.insert(name.clone());
+                if let Some(cur) = self.downloads.get(&name) {
+                    if let Ok(mut st) = cur.lock() {
+                        *st = job.state.clone();
+                    }
+                } else {
+                    self.downloads
+                        .insert(name.clone(), Arc::new(Mutex::new(job.state.clone())));
+                    if !self.download_order.contains(&name) {
+                        self.download_order.push(name);
+                    }
+                }
+            } else if self.worker_seen.insert(name.clone()) {
+                if let Some(cur) = self.downloads.get(&name) {
+                    if let Ok(mut st) = cur.lock() {
+                        *st = job.state.clone();
+                    }
+                    self.downloads.remove(&name);
+                    self.download_order.retain(|n| n != &name);
+                    refreshed = true;
+                }
+            }
+        }
+        if new_epoch {
+            // A fresh worker session owns the live set; drop entries from the
+            // previous generation that no longer exist.
+            let stale: Vec<String> = self
+                .download_order
+                .iter()
+                .filter(|n| !present.contains(*n))
+                .cloned()
+                .collect();
+            for n in stale {
+                if self.downloads.remove(&n).is_some() {
+                    self.download_order.retain(|x| x != &n);
+                    refreshed = true;
+                }
+            }
+        }
+        if refreshed {
+            self.refresh_partials();
+        }
     }
 
     /// `.part` file path of a download (original `.{name}.part` in models dir).
@@ -1145,32 +1233,8 @@ impl ModelsApp {
                 self.sha_rx = None;
             }
         }
-        // Finished transfers leave the bookkeeping maps (original pops the
-        // job in `_on_transfer_finished`).
-        if !self.download_order.is_empty() {
-            let mut finished: Vec<String> = Vec::new();
-            for name in &self.download_order {
-                let Some(state) = self.downloads.get(name) else {
-                    continue;
-                };
-                let Ok(s) = state.lock() else { continue };
-                if matches!(
-                    s.phase,
-                    TransferPhase::Done | TransferPhase::Failed | TransferPhase::Cancelled
-                ) {
-                    finished.push(name.clone());
-                }
-            }
-            let had_finished = !finished.is_empty();
-            for name in finished {
-                self.download_order.retain(|n| *n != name);
-                self.downloads.remove(&name);
-                self.cancel_flags.remove(&name);
-            }
-            if had_finished {
-                self.refresh_partials();
-            }
-        }
+        // Reconcile transfer rows with the shared download worker snapshot.
+        self.sync_worker();
         if let Some(rx) = &self.load_rx {
             if let Ok((name, ok)) = rx.try_recv() {
                 self.load_rx = None;
@@ -1491,36 +1555,16 @@ impl ModelsApp {
         // (1 s heartbeat: a full Models pass at 2 fps kept ~54% CPU in idle,
         // user report 22.12.2026; row-state freshness of ≤1 s is fine).
         ui.ctx().request_repaint_after(Duration::from_millis(1000));
-        // Repaint while any download is active; also publish the active jobs
-        // for the tray tooltip (`_transfer_progress_text`).
-        let mut any_active = false;
-        let mut jobs: Vec<(String, String)> = Vec::new();
-        for name in &self.download_order {
-            let Some(state) = self.downloads.get(name) else {
-                continue;
-            };
-            if let Ok(s) = state.lock() {
-                let active = matches!(
-                    s.phase,
-                    TransferPhase::Running | TransferPhase::Reconnecting | TransferPhase::Pending
-                );
-                if active {
-                    any_active = true;
-                    let detail = if !s.status.trim().is_empty() {
-                        s.status.trim().to_string()
-                    } else if s.pct > 0.0 {
-                        format!("{}%", s.pct.round() as u32)
-                    } else {
-                        String::new()
-                    };
-                    jobs.push((name.clone(), detail));
-                }
-            }
-        }
-        let changed = shared_transfer_details_changed(&self.shared, &jobs);
-        if changed {
-            super::set_transfer_details(&self.shared, jobs);
-        }
+        // Repaint while any download is active; the tray host separately polls
+        // the worker snapshot (`transfer_worker::poll_host`), so tooltip and
+        // animation survive closing this window.
+        let any_active = self.download_order.iter().any(|name| {
+            self.downloads
+                .get(name)
+                .and_then(|st| st.lock().ok().map(|s| s.phase))
+                .map(crate::transfer_worker::phase_active)
+                .unwrap_or(false)
+        });
         // Engine loading/unloading rows animate with the walking sweep like
         // the download rows (original `_sync_row_animation`, user request
         // 22.12.2026) — keep the 60 ms ticks alive while any row animates.
@@ -1780,11 +1824,7 @@ impl ModelsApp {
                 } else {
                     r.parts.iter().map(|p| p.name.clone()).collect()
                 };
-                for n in &names {
-                    if let Some(c) = self.cancel_flags.get(n) {
-                        c.store(true, Ordering::Relaxed);
-                    }
-                }
+                self.cancel_downloads(&names);
             }
             // The `.part` stays on disk for resume: refresh the partial status.
             self.refresh_partials();
@@ -2230,11 +2270,7 @@ impl ModelsApp {
                             }
                         }
                         "stop_dl" => {
-                            for n in &names {
-                                if let Some(c) = self.cancel_flags.get(n) {
-                                    c.store(true, Ordering::Relaxed);
-                                }
-                            }
+                            self.cancel_downloads(&names);
                             self.refresh_partials();
                         }
                         "download" => {
@@ -4343,6 +4379,7 @@ fn render_inline(ui: &mut Ui, segs: &[MdSeg], heading: Option<usize>, force_bold
 }
 
 /// `true` when the published active-download job list differs from `jobs`.
+#[allow(dead_code)]
 fn shared_transfer_details_changed(shared: &Shared, jobs: &[(String, String)]) -> bool {
     let cur = shared
         .transfer_details
@@ -6221,5 +6258,96 @@ mod tests {
         out.textures_delta.clear();
         assert!(saw_warning, "community warning banner missing from search view");
         assert!(saw_newest, "Newest sort selector missing from search view");
+    }
+
+    #[test]
+    fn worker_snapshot_drives_rows_and_clears_on_completion() {
+        use crate::transfer_worker::{WorkerJob, WorkerSnapshot};
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let dir = std::env::temp_dir().join(format!("bm-worker-sync-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut cfg = crate::config::Config::default();
+        cfg.models_dir = dir.to_string_lossy().into_owned();
+        let shared = crate::ui::new_context(cfg, crate::sudo::Sudo::new(""), rt.handle().clone());
+        let mut app = ModelsApp::test_new(shared, dir.clone());
+
+        let mut st = TransferState::default();
+        st.phase = TransferPhase::Running;
+        st.downloaded = 42;
+        st.total = 100;
+        st.pct = 42.0;
+        st.status = "42%".into();
+        let running = WorkerSnapshot {
+            pid: std::process::id(),
+            epoch: 11,
+            updated_ms: 1,
+            jobs: vec![WorkerJob {
+                name: "A.basalt".into(),
+                state: st.clone(),
+            }],
+        };
+        app.apply_worker_snapshot(&running);
+        assert!(app.downloads.contains_key("A.basalt"));
+        assert_eq!(app.download_order, vec!["A.basalt".to_string()]);
+        assert_eq!(
+            app.downloads
+                .get("A.basalt")
+                .unwrap()
+                .lock()
+                .unwrap()
+                .pct,
+            42.0
+        );
+
+        // Reopening the dialog is represented by a fresh ModelsApp; the same
+        // worker snapshot must restore the live row/progress immediately.
+        let mut reopened = ModelsApp::test_new(app.shared.clone(), dir.clone());
+        reopened.apply_worker_snapshot(&running);
+        assert!(reopened.downloads.contains_key("A.basalt"));
+        assert_eq!(reopened.download_order.len(), 1);
+
+        // Progress updates replace the row state in place.
+        let mut st2 = st.clone();
+        st2.pct = 77.0;
+        st2.downloaded = 77;
+        let running2 = WorkerSnapshot {
+            jobs: vec![WorkerJob {
+                name: "A.basalt".into(),
+                state: st2.clone(),
+            }],
+            ..running.clone()
+        };
+        app.apply_worker_snapshot(&running2);
+        assert_eq!(
+            app.downloads
+                .get("A.basalt")
+                .unwrap()
+                .lock()
+                .unwrap()
+                .downloaded,
+            77
+        );
+
+        // Terminal state removes the live row exactly once (the persisted final
+        // snapshot after the worker exits must not resurrect it).
+        let mut done = st2;
+        done.phase = TransferPhase::Done;
+        done.pct = 100.0;
+        done.status = "100%".into();
+        let terminal = WorkerSnapshot {
+            jobs: vec![WorkerJob {
+                name: "A.basalt".into(),
+                state: done,
+            }],
+            ..running2
+        };
+        app.apply_worker_snapshot(&terminal);
+        assert!(!app.downloads.contains_key("A.basalt"));
+        assert!(app.download_order.is_empty());
+        assert!(app.worker_seen.contains("A.basalt"));
+        app.apply_worker_snapshot(&terminal);
+        assert!(app.downloads.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

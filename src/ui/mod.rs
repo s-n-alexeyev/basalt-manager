@@ -462,9 +462,16 @@ pub fn stop_seeding(shared: &Shared, name: &str) {
 pub fn reload_config(shared: &Shared) {
     let new = Config::load();
     let lang = new.lang.clone();
+    let icon_theme = new.icon_theme.clone();
     *shared.cfg.lock().unwrap() = new;
     let cfg = shared.config();
     crate::i18n::set_language(&lang, Some(&cfg));
+    // Apply a changed icon theme to the shared desktop-entry icon source
+    // (taskbar icon for every window; monitor included).
+    #[cfg(unix)]
+    let _ = crate::icon::ensure_app_icon_entry(&icon_theme);
+    #[cfg(not(unix))]
+    let _ = icon_theme;
 }
 
 /// Config-file watcher for processes other than the tray daemon (dialog
@@ -945,8 +952,11 @@ pub fn accent_color(light: bool) -> egui::Color32 {
 /// feeds this to winit (implemented on Windows); on Wayland winit ignores it
 /// and [`crate::wayland_icon`] attaches the same logo through
 /// xdg-toplevel-icon-v1.
-pub fn window_icon_logo(active: bool, theme: &str) -> egui::IconData {
-    let rgba = crate::icon::make_logo_icon(64, active, theme);
+pub fn window_icon_logo(theme: &str) -> egui::IconData {
+    // Window icons are the static application logo for every window (no
+    // engine-status recolouring): taskbar icons must be identical across
+    // windows. The tray indicator keeps its own dynamic status icon.
+    let rgba = crate::icon::make_logo_icon(64, false, theme);
     egui::IconData {
         rgba,
         width: 64,
@@ -1559,6 +1569,67 @@ impl SpawnKind {
 
 pub trait DialogOpenerImpl: Fn(DialogKind) + Send + Sync {}
 impl<F: Fn(DialogKind) + Send + Sync> DialogOpenerImpl for F {}
+
+/// Spawn a modal dialog as its own root-window process even when an
+/// in-process host (window mode / a dialog child) is available: nested egui
+/// viewports cannot attach the blank toplevel icon, so the compositor showed
+/// the generic `wayland` glyph in their title bars. Prompt answers travel
+/// through a reply file bridged back into the caller's channel; the torrent
+/// creation progress dialog already uses its file queue/cancel pair.
+pub fn spawn_modal_child(shared: &Shared, kind: DialogKind) -> bool {
+    match kind {
+        DialogKind::Prompt {
+            id, spec, tx, reply, ..
+        } => {
+            let path = reply.unwrap_or_else(|| prompt::reply_file_path(id));
+            let _ = std::fs::remove_file(&path);
+            let (dummy_tx, _dummy_rx) = std::sync::mpsc::channel();
+            let child = spawn_dialog(&DialogKind::Prompt {
+                id,
+                spec: spec.clone(),
+                tx: dummy_tx,
+                reply: Some(path.clone()),
+            });
+            let Some(mut child) = child else {
+                let _ = tx.send(spec.cancel_answer());
+                return false;
+            };
+            let shared_for_bridge = shared.clone();
+            std::thread::spawn(move || {
+                let answer = prompt::wait_reply_file(&path, std::time::Duration::from_secs(300))
+                    .unwrap_or_else(|| spec.cancel_answer());
+                // The password prompt process verified the password and saved
+                // it encrypted to the shared config; mirror it into THIS
+                // process's sudo cache (window mode has no daemon to relay
+                // `SudoSet`) and reload the freshly saved config.
+                if matches!(answer, PromptAnswer::Bool(true))
+                    && matches!(spec, prompt::PromptSpec::Password { .. })
+                {
+                    let cfg = crate::config::Config::load();
+                    let pw = crate::sudo::initial_sudo_password(&cfg, "");
+                    if !pw.is_empty() {
+                        shared_for_bridge.sudo.set_password(&pw);
+                    }
+                    reload_config(&shared_for_bridge);
+                    shared_for_bridge
+                        .cfg_generation
+                        .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                }
+                let _ = tx.send(answer);
+                let _ = child.wait();
+            });
+            true
+        }
+        DialogKind::TorrentCreate { queue, cancel } => {
+            spawn_dialog(&DialogKind::TorrentCreate { queue, cancel }).is_some()
+        }
+        other => {
+            // Only modal kinds are routed here; anything else falls back to a
+            // normal child spawn.
+            spawn_dialog(&other).is_some()
+        }
+    }
+}
 
 /// Spawn a dialog child process (hex-encoded JSON kind + child env marker).
 pub fn spawn_dialog(kind: &DialogKind) -> Option<std::process::Child> {

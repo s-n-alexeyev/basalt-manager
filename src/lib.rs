@@ -30,6 +30,7 @@ pub mod startfail;
 pub mod sudo;
 pub mod torrent;
 pub mod transfer;
+pub mod transfer_worker;
 pub mod ui;
 pub mod util;
 pub mod webui_proxy;

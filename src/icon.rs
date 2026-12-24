@@ -343,6 +343,62 @@ pub fn make_logo_icon(size: u32, active: bool, theme: &str) -> Vec<u8> {
     render_logo(size, active, theme, false, 0)
 }
 
+/// Hidden desktop entry + canonical app logo PNG (`NoDisplay=true`, never
+/// visible in the application menu). KDE associates every manager window by
+/// `app_id = basalt-manager` with this entry, so the taskbar shows one and the
+/// same application icon for every window (modal dialog windows carry a
+/// transparent custom toplevel icon to hide the title-bar glyph, yet the
+/// panel icon still comes from this entry). Rewritten when the icon theme
+/// changes or either file goes missing.
+pub fn ensure_app_icon_entry(theme: &str) -> Option<std::path::PathBuf> {
+    let base = std::env::var_os("XDG_DATA_HOME")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| crate::paths::home_dir().join(".local/share"));
+    ensure_app_icon_entry_at(theme, &base)
+}
+
+fn ensure_app_icon_entry_at(
+    theme: &str,
+    base: &std::path::Path,
+) -> Option<std::path::PathBuf> {
+    let desktop = base.join("applications").join("basalt-manager.desktop");
+    let png = base.join("basalt-manager").join("app-icon.png");
+    let marker = format!("# theme={theme}");
+    let entry_stale = std::fs::read_to_string(&desktop)
+        .map(|txt| !txt.contains(&marker) || !txt.contains("Icon="))
+        .unwrap_or(true);
+    if !entry_stale && png.is_file() {
+        return Some(png);
+    }
+    let size = 128u32;
+    let rgba = make_logo_icon(size, false, theme);
+    std::fs::create_dir_all(desktop.parent()?).ok()?;
+    std::fs::create_dir_all(png.parent()?).ok()?;
+    let file = std::fs::File::create(&png).ok()?;
+    let mut encoder = png::Encoder::new(std::io::BufWriter::new(file), size, size);
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_depth(png::BitDepth::Eight);
+    let mut writer = encoder.write_header().ok()?;
+    writer.write_image_data(&rgba).ok()?;
+    drop(writer);
+    let desktop_txt = format!(
+        "[Desktop Entry]\n\
+         Type=Application\n\
+         Version=1.0\n\
+         NoDisplay=true\n\
+         Name=basalt-manager\n\
+         Comment=Basalt manager (application icon source)\n\
+         Exec=/bin/true\n\
+         Terminal=false\n\
+         StartupWMClass=basalt-manager\n\
+         Icon={}\n\
+         {marker}\n",
+        png.display()
+    );
+    std::fs::write(&desktop, desktop_txt).ok()?;
+    Some(png)
+}
+
 /// Spinning logo for the busy tray animation (120 ms ticks, step % 6).
 pub fn make_logo_icon_busy(size: u32, active: bool, spin_step: u32, theme: &str) -> Vec<u8> {
     render_logo(size, active, theme, true, spin_step)
@@ -1438,5 +1494,37 @@ mod tests {
             cached_logo_icon(48, false, "color"),
             make_logo_icon(48, false, "color")
         );
+    }
+
+    #[test]
+    fn canonical_app_icon_entry_is_shared_by_all_windows() {
+        // Every window uses `active=false` (counter-clockwise/steady brand
+        // palette); no window icon is recoloured by engine status. The hidden
+        // desktop entry carries exactly that PNG so KWin's taskbar icon is the
+        // same for every window (including modal dialogs whose title-bar
+        // custom icon is transparent).
+        let base = std::env::temp_dir().join(format!(
+            "bm-app-icon-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&base);
+        let png = ensure_app_icon_entry_at("dark", &base).expect("icon entry");
+        assert!(png.ends_with("basalt-manager/app-icon.png"));
+        assert!(png.is_file());
+        let desktop =
+            std::fs::read_to_string(base.join("applications/basalt-manager.desktop")).unwrap();
+        assert!(desktop.contains("NoDisplay=true"));
+        assert!(desktop.contains("StartupWMClass=basalt-manager"));
+        assert!(desktop.contains(&format!("Icon={}", png.display())));
+        assert!(desktop.contains("# theme=dark"));
+        // Second call hits the cache (same path, no rewrite required).
+        assert_eq!(ensure_app_icon_entry_at("dark", &base), Some(png.clone()));
+        // Changing the theme rewrites the canonical PNG.
+        let png_light = ensure_app_icon_entry_at("light", &base).expect("light icon");
+        assert_eq!(png_light, png);
+        let desktop_light =
+            std::fs::read_to_string(base.join("applications/basalt-manager.desktop")).unwrap();
+        assert!(desktop_light.contains("# theme=light"));
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

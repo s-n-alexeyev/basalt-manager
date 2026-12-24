@@ -616,6 +616,7 @@ fn tray_service(shared: &Shared) -> String {
 /// `_resync_spin`).
 fn tray_busy(shared: &Shared) -> bool {
     shared.activity.load(Ordering::SeqCst) > 0
+        || shared.transfers.load(Ordering::SeqCst) > 0
         || shared.engine_starting.load(Ordering::SeqCst)
         || shared
             .model_busy
@@ -700,6 +701,8 @@ pub struct HostApp {
     registry: Arc<Mutex<Vec<DialogEntry>>>,
     // --- tick state (old `run_tray`) ---
     last_poll: Instant,
+    /// Last worker-snapshot poll for tray counters/tooltip.
+    last_transfer_poll: Instant,
     last_anim: Instant,
     spin_step: u32,
     animating: bool,
@@ -750,10 +753,6 @@ pub struct HostApp {
     /// must not replace it with the logo later.
     #[cfg(target_os = "linux")]
     icon_blank: bool,
-    /// Engine-active state of the currently applied logo icon (window-mode
-    /// root updates when the engine starts/stops).
-    #[cfg(target_os = "linux")]
-    icon_applied_active: Option<bool>,
     /// KWin keep-above for modal dialogs (`org_kde_plasma_window_management`);
     /// attached on the first tick with a window, no-op off KWin.
     #[cfg(target_os = "linux")]
@@ -782,6 +781,12 @@ impl HostApp {
         let sh = shared.clone();
         let reg = registry.clone();
         shared.install_dialog_opener(Arc::new(move |kind| {
+            if kind.is_modal_dialog() {
+                // Modals always open as separate root processes (blank
+                // title-bar icon; see `spawn_modal_child`).
+                let _ = super::spawn_modal_child(&sh, kind);
+                return;
+            }
             open_dialog(sh.clone(), reg.clone(), kind);
         }));
         let last_active = Some(engine_is_active(&shared));
@@ -798,6 +803,7 @@ impl HostApp {
             mode,
             registry,
             last_poll: Instant::now() - Duration::from_secs(10),
+            last_transfer_poll: Instant::now() - Duration::from_secs(10),
             last_anim: Instant::now(),
             spin_step: 0,
             animating: false,
@@ -826,8 +832,6 @@ impl HostApp {
             icon_attach_attempted: false,
             #[cfg(target_os = "linux")]
             icon_blank: false,
-            #[cfg(target_os = "linux")]
-            icon_applied_active: None,
             #[cfg(target_os = "linux")]
             plasma_keep: None,
             mismatch_busy: Arc::new(AtomicBool::new(false)),
@@ -859,6 +863,14 @@ impl HostApp {
                     return;
                 }
             }
+            if k.is_modal_dialog() {
+                // Modals always open as separate root processes so their
+                // title bar has no icon (`IconKind::Blank`); nested viewports
+                // cannot attach a Wayland toplevel icon and fell back to the
+                // compositor's generic glyph.
+                let _ = super::spawn_modal_child(&sh, k);
+                return;
+            }
             open_dialog(sh.clone(), reg.clone(), k);
         }));
         let (last_show_icons, last_theme) =
@@ -883,6 +895,7 @@ impl HostApp {
             mode: HostMode::Dialog,
             registry,
             last_poll: Instant::now(),
+            last_transfer_poll: Instant::now() - Duration::from_secs(10),
             last_anim: Instant::now(),
             spin_step: 0,
             animating: false,
@@ -911,8 +924,6 @@ impl HostApp {
             #[cfg(target_os = "linux")]
             icon_blank: false,
             #[cfg(target_os = "linux")]
-            icon_applied_active: None,
-            #[cfg(target_os = "linux")]
             plasma_keep: None,
             mismatch_busy: Arc::new(AtomicBool::new(false)),
             mismatch_offered: None,
@@ -940,15 +951,20 @@ impl HostApp {
                 .as_ref()
                 .is_some_and(|st| matches!(st, DialogState::Prompt(_) | DialogState::TorrentCreate(_)));
         self.icon_blank = modal;
-        let active = engine_is_active(&self.shared);
         let theme = self.shared.with_config(|c| c.icon_theme.clone());
+        // One static application logo for every non-modal window (taskbar
+        // icons must be identical across all manager windows, independent of
+        // engine status). Modal dialogs keep a transparent custom icon so
+        // their title bar shows no glyph; the panel icon then comes from the
+        // desktop entry (`basalt-manager.desktop`) for `app_id`.
         let kind = if modal {
             crate::wayland_icon::IconKind::Blank
         } else {
-            // Every other window keeps the app logo (user request 22.12.2026).
-            crate::wayland_icon::IconKind::Logo { active, theme }
+            crate::wayland_icon::IconKind::Logo {
+                active: false,
+                theme,
+            }
         };
-        self.icon_applied_active = Some(active);
         self.window_icon = crate::wayland_icon::WindowIcon::attach(frame, &kind);
     }
 
@@ -1022,24 +1038,6 @@ impl HostApp {
         if self.last_trim.elapsed() >= Duration::from_secs(5) {
             crate::platform::release_heap_pages();
             self.last_trim = Instant::now();
-        }
-    }
-
-    /// Update the window-mode root icon when the engine starts/stops (the
-    /// dialog children receive their own icon at creation like the original
-    /// `_current_tray_icon` capture).
-    #[cfg(target_os = "linux")]
-    fn sync_root_icon_active(&mut self, active: bool) {
-        if self.icon_blank || self.icon_applied_active == Some(active) {
-            return;
-        }
-        let Some(icon) = self.window_icon.as_mut() else {
-            self.icon_applied_active = Some(active);
-            return;
-        };
-        let theme = self.shared.with_config(|c| c.icon_theme.clone());
-        if icon.set_kind(&crate::wayland_icon::IconKind::Logo { active, theme }) {
-            self.icon_applied_active = Some(active);
         }
     }
 
@@ -1405,11 +1403,13 @@ impl HostApp {
                 }
             }
             let icon_theme = self.shared.with_config(|c| c.icon_theme.clone());
-            // Every window carries the app logo in the title bar (modal
-            // dialogs included — user request 22.12.2026).
-            let icon_data = super::window_icon_logo(self.last_active.unwrap_or(false), &icon_theme);
+            // All windows share the application id so KDE resolves one and
+            // the same taskbar icon (hidden desktop entry) for every window;
+            // the static logo here is for platforms implementing winit icons.
+            let icon_data = super::window_icon_logo(&icon_theme);
             let mut builder = ViewportBuilder::default()
                 .with_title(title)
+                .with_app_id(crate::paths::APP_NAME)
                 .with_resizable(resizable)
                 .with_icon(icon_data)
                 // Same fractional-scale clamp trap as `run_dialog_child`
@@ -1542,8 +1542,6 @@ impl eframe::App for HostApp {
                 self.last_poll = Instant::now();
                 let active = engine_is_active(&self.shared);
                 self.last_active = Some(active);
-                #[cfg(target_os = "linux")]
-                self.sync_root_icon_active(active);
             }
             // Tray middle-click "log" action signalled SIGUSR2 to close this
             // live dialog (all other dialogs are focus-on-reuse only).
@@ -1599,6 +1597,13 @@ impl eframe::App for HostApp {
             self.maybe_release_heap();
             ctx.request_repaint_after(self.idle_tick_delay());
             return;
+        }
+        // Shared download worker snapshot → tray counters/tooltip. Polled by
+        // the long-lived host process, so it also runs while no Models window
+        // is open (downloads survive closing the window).
+        if self.last_transfer_poll.elapsed() >= Duration::from_millis(250) {
+            self.last_transfer_poll = Instant::now();
+            crate::transfer_worker::poll_host(&self.shared);
         }
         // 0a. Engine Version dialog accept (in-process): hand the request to
         //     the shared controller thread (prompts, password, progress, done).
@@ -1770,10 +1775,6 @@ impl eframe::App for HostApp {
         // assigning `last_active` here used to swallow the change before
         // the poll tick saw it — the menu stayed stale).
         self.refresh_tray();
-        #[cfg(target_os = "linux")]
-        if self.mode == HostMode::Window {
-            self.sync_root_icon_active(active_now);
-        }
         if self.shared.engine_starting.load(Ordering::SeqCst) {
             if active_now {
                 self.shared.engine_starting.store(false, Ordering::SeqCst);
@@ -2100,10 +2101,15 @@ pub fn run_tray_daemon(shared: Shared, tray: TrayIcon, wizard_needed: bool) -> !
     let mut last_tooltip = String::new();
     let mut last_menu_engine = String::new();
     let mut last_menu_update_enabled = true;
+    let mut last_transfer_poll = Instant::now() - Duration::from_secs(10);
     update_check::init(&shared, wizard_needed);
 
     loop {
         std::thread::sleep(Duration::from_millis(50));
+        if last_transfer_poll.elapsed() >= Duration::from_millis(250) {
+            last_transfer_poll = Instant::now();
+            crate::transfer_worker::poll_host(&shared);
+        }
 
         // 0. First-run wizard (decision made in main; open the child here).
         if wizard_requested {
@@ -2121,6 +2127,7 @@ pub fn run_tray_daemon(shared: Shared, tray: TrayIcon, wizard_needed: bool) -> !
                     }
                     match id.as_str() {
                         "quit" => {
+                            crate::transfer_worker::stop_worker();
                             for c in children.iter_mut() {
                                 let _ = c.child.kill();
                             }
