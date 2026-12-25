@@ -2015,7 +2015,8 @@ impl eframe::App for HostApp {
         egui::Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), 255).to_normalized_gamma_f32()
     }
 
-    fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
+        let _ = &frame;
         // Dialog child process: the root window IS the dialog.
         if self.mode == HostMode::Dialog {
             if let Some(state) = self.dialog_main.as_mut() {
@@ -2061,6 +2062,10 @@ impl eframe::App for HostApp {
             }
         }
         if let Some(mw) = self.main_window.as_mut() {
+            // The top bar drags the window via winit's interactive move; the
+            // handle is only available on the frame.
+            #[cfg(target_os = "linux")]
+            mw.set_winit_window(frame.winit_window().cloned());
             mw.render(ui);
         }
     }

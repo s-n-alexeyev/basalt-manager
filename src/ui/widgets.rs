@@ -196,17 +196,7 @@ pub fn border_color(ui: &Ui) -> Color32 {
     }
 }
 
-/// Divider line colour with real contrast against the panel fills: in the
-/// dark theme the sidebar fill (`header_fill`) and `border_color` are the
-/// same #31363B, so the stock separator disappears; use the stronger Breeze
-/// border (the tab-bar stroke) instead. Light theme keeps `border_color`.
-pub fn separator_color(ui: &Ui) -> Color32 {
-    if ui.visuals().dark_mode {
-        Color32::from_rgb(0x68, 0x6D, 0x77)
-    } else {
-        border_color(ui)
-    }
-}
+
 
 pub fn pane_fill(ui: &Ui) -> Color32 {
     if ui.visuals().dark_mode {

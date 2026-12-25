@@ -583,18 +583,6 @@ fn brand_logo_theme(cfg_theme: &str, light: bool) -> String {
     }
 }
 
-/// Sidebar divider: a crisp 1 px line across the inner width in the theme
-/// separator colour (the stock `ui.separator()` is invisible — dark fill and
-/// border colour coincide).
-fn sidebar_separator(ui: &mut Ui, row_width: f32) {
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(row_width, 9.0), Sense::hover());
-    let y = rect.center().y.round();
-    ui.painter().line_segment(
-        [egui::pos2(rect.left(), y), egui::pos2(rect.right(), y)],
-        egui::Stroke::new(1.0, widgets::separator_color(ui)),
-    );
-}
-
 /// The sidebar collapse button (expanded state only): 26 px icon button
 /// pinned to the right edge of the already-allocated brand row. On the
 /// collapsed rail there is no toggle — the logo click expands the menu.
@@ -1963,6 +1951,11 @@ pub struct MainWindowApp {
     /// Local mirror of the window state for the self-drawn maximize button
     /// (winit does not report the maximized state back on Wayland).
     window_maximized: bool,
+    /// Native window handle, for the interactive move on the top bar
+    /// (`drag_window` → xdg_toplevel.move with the press serial). winit is
+    /// a Linux-only dependency.
+    #[cfg(target_os = "linux")]
+    winit_window: Option<std::sync::Arc<winit::window::Window>>,
 }
 
 impl MainWindowApp {
@@ -1988,6 +1981,8 @@ impl MainWindowApp {
             wizard_notified: false,
             sidebar_probe: EngineProbe::default(),
             window_maximized: false,
+            #[cfg(target_os = "linux")]
+            winit_window: None,
         };
         app.enter_current(true);
         app
@@ -2237,9 +2232,9 @@ impl MainWindowApp {
                 action = Some(SidebarAction::ToggleSidebar);
             }
         }
-        ui.add_space(12.0);
-        sidebar_separator(ui, width);
-        ui.add_space(8.0);
+        // No divider lines (user request 25.12.2026): the brand, the page
+        // list and the footer are grouped by spacing alone, ComfyUI-style.
+        ui.add_space(14.0);
 
         // Primary pages.
         for page in MainPage::PRIMARY {
@@ -2264,8 +2259,7 @@ impl MainWindowApp {
         if rem > footer_h + 6.0 {
             ui.add_space(rem - footer_h - 4.0);
         }
-        sidebar_separator(ui, width);
-        ui.add_space(6.0);
+        ui.add_space(10.0);
         let settings_selected =
             matches!(&self.current, MainTarget::Page(p) if *p == MainPage::Settings);
         if sidebar_row(
@@ -2293,29 +2287,81 @@ impl MainWindowApp {
         action
     }
 
-    /// The self-drawn window top strip: empty on the left, the window
-    /// buttons (minimize / maximize-restore / close) on the right.
+    /// The self-drawn window top strip: the whole area left of the window
+    /// buttons drags the window (user request 25.12.2026), the buttons
+    /// (minimize / maximize-restore / close) sit on the right.
     fn render_top_bar(&mut self, ui: &mut Ui) -> WindowButtonAction {
         let mut action = WindowButtonAction::None;
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.add_space(0.0);
-            if window_button(ui, VectorIcon::Close, "close", &i18n::tr("Close")) {
-                action = WindowButtonAction::Close;
-            }
-            let max_label = if self.window_maximized {
-                i18n::tr("Restore")
-            } else {
-                i18n::tr("Maximize")
-            };
-            if window_button(ui, VectorIcon::Maximize, "maximize", &max_label) {
-                action = WindowButtonAction::ToggleMaximize;
-            }
-            if window_button(ui, VectorIcon::Minimize, "minimize", &i18n::tr("Minimize")) {
-                action = WindowButtonAction::Minimize;
-            }
-        });
+        let row_h = 28.0;
+        let total = ui.available_width();
+        let (row, _) = ui.allocate_exact_size(egui::vec2(total, row_h), Sense::hover());
+        // Drag-to-move region: winit's `drag_window` sends xdg_toplevel.move
+        // with the press serial, which is what KWin validates for an
+        // interactive move (same mechanism GTK/Qt use for CSD title bars).
+        let zone = 3.0 * 30.0 + 4.0;
+        let drag =
+            egui::Rect::from_min_size(row.left_top(), egui::vec2((total - zone).max(0.0), row_h));
+        let drag_resp = ui.interact(drag, ui.scope_id().with("topbar_drag"), Sense::click());
+        // Only the press frame starts the move (re-sending it per frame
+        // during the drag would restart the compositor interaction).
+        if drag_resp.contains_pointer() && ui.input(|i| i.pointer.any_pressed()) {
+            self.begin_window_drag();
+        }
+        let mut x = row.right() - 30.0;
+        let close_rect =
+            egui::Rect::from_min_size(egui::pos2(x, row.center().y - 13.0), egui::vec2(30.0, 26.0));
+        if window_button_rect(
+            ui,
+            close_rect,
+            VectorIcon::Close,
+            "close",
+            &i18n::tr("Close"),
+        ) {
+            action = WindowButtonAction::Close;
+        }
+        x -= 30.0;
+        let max_rect =
+            egui::Rect::from_min_size(egui::pos2(x, row.center().y - 13.0), egui::vec2(30.0, 26.0));
+        let max_label = if self.window_maximized {
+            i18n::tr("Restore")
+        } else {
+            i18n::tr("Maximize")
+        };
+        if window_button_rect(ui, max_rect, VectorIcon::Maximize, "maximize", &max_label) {
+            action = WindowButtonAction::ToggleMaximize;
+        }
+        x -= 30.0;
+        let min_rect =
+            egui::Rect::from_min_size(egui::pos2(x, row.center().y - 13.0), egui::vec2(30.0, 26.0));
+        if window_button_rect(
+            ui,
+            min_rect,
+            VectorIcon::Minimize,
+            "minimize",
+            &i18n::tr("Minimize"),
+        ) {
+            action = WindowButtonAction::Minimize;
+        }
         action
     }
+
+    /// Store the native window handle (host passes it every frame).
+    #[cfg(target_os = "linux")]
+    pub fn set_winit_window(&mut self, w: Option<std::sync::Arc<winit::window::Window>>) {
+        self.winit_window = w;
+    }
+
+    /// Start an interactive window move on Wayland (no-op elsewhere: there
+    /// the system frame or the compositor handles dragging).
+    #[cfg(target_os = "linux")]
+    fn begin_window_drag(&self) {
+        if let Some(w) = &self.winit_window {
+            let _ = w.drag_window();
+        }
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn begin_window_drag(&self) {}
 
     /// Persist the sidebar collapse toggle in the shared config.
     fn toggle_sidebar(&mut self) {
@@ -2608,9 +2654,14 @@ enum WindowButtonAction {
     ToggleMaximize,
 }
 
-/// One 30×28 icon button of the window top bar (hover fill + tooltip).
-fn window_button(ui: &mut Ui, icon: VectorIcon, id: &str, tooltip: &str) -> bool {
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(30.0, 28.0), Sense::hover());
+/// One 30×26 icon button of the window top bar (hover fill + tooltip).
+fn window_button_rect(
+    ui: &mut Ui,
+    rect: egui::Rect,
+    icon: VectorIcon,
+    id: &str,
+    tooltip: &str,
+) -> bool {
     let resp = ui.interact(rect, ui.scope_id().with(id), Sense::click());
     if resp.hovered() {
         ui.painter().rect(
