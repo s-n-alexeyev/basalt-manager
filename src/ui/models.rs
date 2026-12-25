@@ -156,6 +156,9 @@ pub struct ModelsApp {
     /// Set by the Close button; the host closes the viewport (the legacy
     /// `eframe::App` wrapper translates it into a close command).
     pub should_close: bool,
+    /// Embedded as a page of the unified main window: Esc must not close the
+    /// window.
+    pub page_mode: bool,
 }
 
 /// Parameters-pane tab (original's `params_tabs`).
@@ -684,6 +687,7 @@ impl ModelsApp {
             server_model_states: HashMap::new(),
             server_rx: Some(server_rx),
             should_close: false,
+            page_mode: false,
         };
         app.refresh_scan();
         app
@@ -752,6 +756,7 @@ impl ModelsApp {
             server_model_states: HashMap::new(),
             server_rx: None,
             should_close: false,
+            page_mode: false,
         }
     }
 
@@ -1517,9 +1522,9 @@ impl ModelsApp {
 
     /// Render the dialog into `ui` (host viewport).
     pub fn render(&mut self, ui: &mut Ui) {
-
-        // Escape closes the dialog (Qt QDialog reject parity).
-        if super::esc_pressed(ui) {
+        // Escape closes the dialog (Qt QDialog reject parity); when hosted
+        // as a page of the main window it does nothing.
+        if !self.page_mode && super::esc_pressed(ui) {
             self.should_close = true;
             return;
         }
@@ -2675,9 +2680,7 @@ impl ModelsApp {
                 &trackers,
                 "",
                 None,
-                Some(&mut |done: usize| -> bool {
-                    worker.send_progress(done, total_pieces)
-                }),
+                Some(&mut |done: usize| -> bool { worker.send_progress(done, total_pieces) }),
             );
             let cancelled = worker.cancelled();
             let mut ok = true;
@@ -2702,8 +2705,7 @@ impl ModelsApp {
                                 .ok()
                                 .map(|sig| crate::torrent::seeder::sig_json(&sig));
                             let mut reg = crate::torrent::load_torrent_registry();
-                            let existing =
-                                reg.get(&title).and_then(|v| v.as_object()).cloned();
+                            let existing = reg.get(&title).and_then(|v| v.as_object()).cloned();
                             let entry = created_torrent_registry_entry(
                                 existing.as_ref(),
                                 &title,
@@ -2720,10 +2722,7 @@ impl ModelsApp {
                             crate::torrent::save_torrent_registry(&reg);
                             crate::notify::notify(
                                 &service,
-                                &i18n::tr_f(
-                                    "Torrent created for {name}",
-                                    &[("name", &title)],
-                                ),
+                                &i18n::tr_f("Torrent created for {name}", &[("name", &title)]),
                             );
                         }
                         Err(e) => {
@@ -2743,10 +2742,7 @@ impl ModelsApp {
                     if !cancelled {
                         crate::notify::notify(
                             &service,
-                            &i18n::tr_f(
-                                "Could not create the torrent file: {err}",
-                                &[("err", &e)],
-                            ),
+                            &i18n::tr_f("Could not create the torrent file: {err}", &[("err", &e)]),
                         );
                     }
                 }
@@ -2755,10 +2751,11 @@ impl ModelsApp {
             worker.clear_cancel();
             MAKE_BUSY.store(false, Ordering::Relaxed);
         });
-        self.shared.open_dialog(crate::ui::DialogKind::TorrentCreate {
-            queue: handle.queue.clone(),
-            cancel: handle.cancel.clone(),
-        });
+        self.shared
+            .open_dialog(crate::ui::DialogKind::TorrentCreate {
+                queue: handle.queue.clone(),
+                cancel: handle.cancel.clone(),
+            });
     }
 
     fn compute_sha(&mut self, base: String, part_names: Vec<String>) {
@@ -3573,11 +3570,7 @@ fn magnet_link_for_registry(name: &str) -> Option<String> {
         Vec::new()
     };
     Some(crate::torrent::magnet_link_with_hints(
-        &info_hash,
-        name,
-        &trackers,
-        &hints,
-        &ws,
+        &info_hash, name, &trackers, &hints, &ws,
     ))
 }
 
@@ -4470,12 +4463,7 @@ fn render_code_block(ui: &mut Ui, code_lines: &[&str], clip: Rect) {
                         "glyph_copy_{}_{}_{}",
                         glyph_color.0, glyph_color.1, glyph_color.2
                     ),
-                    egui::Id::unique((
-                        "glyph_copy",
-                        glyph_color.0,
-                        glyph_color.1,
-                        glyph_color.2,
-                    )),
+                    egui::Id::unique(("glyph_copy", glyph_color.0, glyph_color.1, glyph_color.2)),
                     img,
                     egui::TextureOptions::LINEAR,
                 );
@@ -5499,7 +5487,10 @@ mod tests {
         assert_eq!(entry["seeding_port"], json!(6881));
         assert_eq!(entry["source_name"], json!("old source"));
         assert_eq!(entry["name"], json!("model.basalt"));
-        assert_eq!(entry["info_hash"], json!("0123456789abcdef0123456789abcdef01234567"));
+        assert_eq!(
+            entry["info_hash"],
+            json!("0123456789abcdef0123456789abcdef01234567")
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -6256,7 +6247,10 @@ mod tests {
             }
         }
         out.textures_delta.clear();
-        assert!(saw_warning, "community warning banner missing from search view");
+        assert!(
+            saw_warning,
+            "community warning banner missing from search view"
+        );
         assert!(saw_newest, "Newest sort selector missing from search view");
     }
 
@@ -6291,12 +6285,7 @@ mod tests {
         assert!(app.downloads.contains_key("A.basalt"));
         assert_eq!(app.download_order, vec!["A.basalt".to_string()]);
         assert_eq!(
-            app.downloads
-                .get("A.basalt")
-                .unwrap()
-                .lock()
-                .unwrap()
-                .pct,
+            app.downloads.get("A.basalt").unwrap().lock().unwrap().pct,
             42.0
         );
 

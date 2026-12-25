@@ -49,6 +49,14 @@ pub fn ask_prompt(shared: &Shared, spec: PromptSpec) -> PromptAnswer {
         if let Some(mut c) = child {
             let _ = c.wait();
         }
+        // The verified password was saved encrypted by the prompt child;
+        // adopt it locally so subsequent privileged calls in this worker see
+        // a cached password instead of failing or prompting again.
+        if matches!(ans, PromptAnswer::Bool(true))
+            && matches!(spec, prompt::PromptSpec::Password { .. })
+        {
+            super::adopt_saved_sudo_password(shared);
+        }
         ans
     } else if shared.has_inprocess_host() {
         let (tx, rx) = std::sync::mpsc::channel();
@@ -128,7 +136,14 @@ pub fn ask_choice(
     }
 }
 
-pub fn ask_int(shared: &Shared, title: &str, text: &str, default: i32, min: i32, max: i32) -> Option<i32> {
+pub fn ask_int(
+    shared: &Shared,
+    title: &str,
+    text: &str,
+    default: i32,
+    min: i32,
+    max: i32,
+) -> Option<i32> {
     match ask_prompt(
         shared,
         PromptSpec::InputInt {
@@ -250,7 +265,11 @@ pub fn request_update_offer(shared: &Shared, remote: String, url: String, local:
 
 enum FlowKind {
     EngineVersion(InstallRequest),
-    UpdateOffer { remote: String, url: String, local: String },
+    UpdateOffer {
+        remote: String,
+        url: String,
+        local: String,
+    },
     Setup {
         tag: String,
         url: String,
@@ -260,12 +279,17 @@ enum FlowKind {
 }
 
 fn spawn_flow(shared: Shared, flow: FlowKind) {
-    if shared.install_thread_active.swap(true, std::sync::atomic::Ordering::SeqCst) {
+    if shared
+        .install_thread_active
+        .swap(true, std::sync::atomic::Ordering::SeqCst)
+    {
         return;
     }
     std::thread::spawn(move || {
         run_flow(&shared, flow);
-        shared.install_thread_active.store(false, std::sync::atomic::Ordering::SeqCst);
+        shared
+            .install_thread_active
+            .store(false, std::sync::atomic::Ordering::SeqCst);
     });
 }
 
@@ -290,7 +314,11 @@ fn run_flow(shared: &Shared, flow: FlowKind) {
     match flow {
         FlowKind::EngineVersion(req) => {
             if req.tag.is_empty() || req.url.is_empty() {
-                install_error(shared, &req.tag, "No download URL found in release/repository");
+                install_error(
+                    shared,
+                    &req.tag,
+                    "No download URL found in release/repository",
+                );
                 return;
             }
             let text = engine_update::install_confirm_text(&req.tag, &req.local, &req.latest);
@@ -364,7 +392,9 @@ fn run_setup_choice(shared: &Shared, choice: crate::ui::setup_wizard::WizardChoi
     let fetched = shared
         .rt
         .clone()
-        .block_on(engine_update::fetch_remote_engine_info(crate::paths::ENGINE_REPO_URL));
+        .block_on(engine_update::fetch_remote_engine_info(
+            crate::paths::ENGINE_REPO_URL,
+        ));
     match fetched {
         Ok((remote, Some(url))) if !remote.trim().is_empty() && !url.trim().is_empty() => {
             let plan = setup_plan_from_choice(&choice);
@@ -380,7 +410,11 @@ fn run_setup_choice(shared: &Shared, choice: crate::ui::setup_wizard::WizardChoi
             );
         }
         Err(err) => {
-            let e = if err.trim().is_empty() { "?" } else { err.trim() };
+            let e = if err.trim().is_empty() {
+                "?"
+            } else {
+                err.trim()
+            };
             notify(
                 shared,
                 &i18n::tr_f(
@@ -394,7 +428,9 @@ fn run_setup_choice(shared: &Shared, choice: crate::ui::setup_wizard::WizardChoi
 
 /// Map the wizard choice to the install setup plan (original passes the
 /// choice dict as `setup` to `_start_engine_install`).
-fn setup_plan_from_choice(choice: &crate::ui::setup_wizard::WizardChoice) -> engine_update::EngineSetupPlan {
+fn setup_plan_from_choice(
+    choice: &crate::ui::setup_wizard::WizardChoice,
+) -> engine_update::EngineSetupPlan {
     let install_dir = crate::util::expanduser(&choice.install_dir);
     let config_path = crate::util::expanduser(&choice.config_path);
     let models_dir = if choice.models_dir.trim().is_empty() {
@@ -435,7 +471,8 @@ fn run_install_work(
         return;
     }
     let cfg = shared.config();
-    let setup = setup_plan_override.or_else(|| engine_update::engine_setup_plan(&cfg, &shared.sudo));
+    let setup =
+        setup_plan_override.or_else(|| engine_update::engine_setup_plan(&cfg, &shared.sudo));
     let mut base: InstallBase = engine_update::plan_engine_install(&cfg, &shared.sudo, setup);
     if base.needs_mode_prompt {
         let options = vec![
@@ -472,7 +509,10 @@ fn run_install_work(
         base.port = port.clamp(1, 65535) as u16;
         base.target_dir = Some(engine_update::engine_default_dir());
     }
-    let target_dir = base.target_dir.clone().unwrap_or_else(engine_update::engine_default_dir);
+    let target_dir = base
+        .target_dir
+        .clone()
+        .unwrap_or_else(engine_update::engine_default_dir);
     if !ensure_sudo_password(shared, true) {
         notify(shared, &i18n::tr("Engine installation was cancelled."));
         return;
@@ -481,7 +521,8 @@ fn run_install_work(
     let was_active = crate::ui::engine_is_active(shared);
     let mode = base.mode;
     let restart_backend = mode != InstallMode::FreshCommand && cfg.launch_mode_is_daemon();
-    let restart_command = mode == InstallMode::Replace && !cfg.launch_mode_is_daemon() && was_active;
+    let restart_command =
+        mode == InstallMode::Replace && !cfg.launch_mode_is_daemon() && was_active;
     let tuning = if cfg.engine_tuning.is_empty() {
         None
     } else {
@@ -489,7 +530,9 @@ fn run_install_work(
     };
     let lazy = cfg.autostart_on_launch;
     let service = service_name(shared);
-    let unit_path = Some(PathBuf::from(format!("/etc/systemd/system/{service}.service")));
+    let unit_path = Some(PathBuf::from(format!(
+        "/etc/systemd/system/{service}.service"
+    )));
     let spec = InstallSpec {
         download_url,
         version: tag.clone(),
@@ -515,7 +558,10 @@ fn run_install_work(
     super::set_install_pct(shared, 0);
     notify(
         shared,
-        &i18n::tr_f("Installing engine {version}…", &[("version", install_tag.as_str())]),
+        &i18n::tr_f(
+            "Installing engine {version}…",
+            &[("version", install_tag.as_str())],
+        ),
     );
     // Progress watcher + install future on the tokio runtime. The guard stays
     // in this thread until the done side effects finish (like the original
@@ -539,10 +585,7 @@ fn run_install_work(
                 std::thread::sleep(Duration::from_millis(80));
             }
             Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                let err = state
-                    .lock()
-                    .map(|s| s.error.clone())
-                    .unwrap_or_default();
+                let err = state.lock().map(|s| s.error.clone()).unwrap_or_default();
                 break InstallResult::Err(if err.is_empty() {
                     "install task ended unexpectedly".to_string()
                 } else {
@@ -567,11 +610,8 @@ fn run_install_work(
         InstallResult::Ok { warning } => {
             if mode == InstallMode::FreshCommand {
                 let config_path = base.config_path.clone();
-                let launch = engine_update::engine_launch_command(
-                    &target_dir,
-                    config_path.as_deref(),
-                    lazy,
-                );
+                let launch =
+                    engine_update::engine_launch_command(&target_dir, config_path.as_deref(), lazy);
                 {
                     let mut cfg = shared.cfg.lock().unwrap();
                     cfg.launch_mode = crate::config::LAUNCH_MODE_COMMAND.to_string();
@@ -583,9 +623,14 @@ fn run_install_work(
                 set_engine_update_checks(shared, false);
                 notify(
                     shared,
-                    &i18n::tr("Automatic engine update checks were disabled after downgrading. Turn them back on in Settings when needed."),
+                    &i18n::tr(
+                        "Automatic engine update checks were disabled after downgrading. Turn them back on in Settings when needed.",
+                    ),
                 );
-            } else if checks_were_off && !latest.is_empty() && !engine_update::is_newer_version(&latest, &tag) {
+            } else if checks_were_off
+                && !latest.is_empty()
+                && !engine_update::is_newer_version(&latest, &tag)
+            {
                 set_engine_update_checks(shared, true);
                 notify(
                     shared,
@@ -600,7 +645,10 @@ fn run_install_work(
             }
             notify(
                 shared,
-                &i18n::tr_f("Engine version {version} installed.", &[("version", tag.as_str())]),
+                &i18n::tr_f(
+                    "Engine version {version} installed.",
+                    &[("version", tag.as_str())],
+                ),
             );
             if !warning.is_empty() {
                 message_box(
@@ -613,7 +661,10 @@ fn run_install_work(
             }
             match mode {
                 InstallMode::FreshUnit | InstallMode::FreshCommand => {
-                    notify(shared, &i18n::tr("Engine files are installed. Download a model to start it."));
+                    notify(
+                        shared,
+                        &i18n::tr("Engine files are installed. Download a model to start it."),
+                    );
                 }
                 InstallMode::Replace if restart_command => {
                     let _ = super::stop_backend_result(shared);
@@ -661,7 +712,11 @@ pub fn auto_register_models(shared: &Shared) {
     } else if scan.bare_count > 0 {
         i18n::tr_f(
             "Found {count} model files in {dir} that are not in the engine config, and {bare} entries without hardware-tuned parameters. Add and configure them?",
-            &[("count", count.as_str()), ("dir", dir.as_str()), ("bare", bare.as_str())],
+            &[
+                ("count", count.as_str()),
+                ("dir", dir.as_str()),
+                ("bare", bare.as_str()),
+            ],
         )
     } else {
         i18n::tr_f(
@@ -711,7 +766,12 @@ fn open_models_manager(shared: &Shared) {
 
 /// Queue the setup wizard's fresh install path through the shared controller
 /// (same done side effects, notifications and auto-register as updates).
-pub fn request_setup_install(shared: &Shared, tag: String, url: String, plan: engine_update::EngineSetupPlan) {
+pub fn request_setup_install(
+    shared: &Shared,
+    tag: String,
+    url: String,
+    plan: engine_update::EngineSetupPlan,
+) {
     spawn_flow(shared.clone(), FlowKind::Setup { tag, url, plan });
 }
 
@@ -731,7 +791,8 @@ mod tests {
 
     fn shared() -> (tokio::runtime::Runtime, Shared) {
         let rt = tokio::runtime::Runtime::new().unwrap();
-        let shared = super::super::new_context(Config::default(), Sudo::new(""), rt.handle().clone());
+        let shared =
+            super::super::new_context(Config::default(), Sudo::new(""), rt.handle().clone());
         (rt, shared)
     }
 
@@ -760,7 +821,9 @@ mod tests {
         let down = engine_update::install_confirm_text("1.1", "1.2", "1.3");
         assert!(down.contains("Version 1.1 is lower than the installed 1.2"));
         assert!(down.contains("update back to 1.3"));
-        assert!(engine_update::install_confirm_text("1.2", "1.2", "1.3").contains("Reinstall anyway?"));
+        assert!(
+            engine_update::install_confirm_text("1.2", "1.2", "1.3").contains("Reinstall anyway?")
+        );
         let install = engine_update::install_confirm_text("1.3", "", "");
         assert!(install.contains("currently installed version is unknown"));
     }
@@ -794,9 +857,18 @@ mod tests {
         cfg.basalt_config = "/tmp/opencode/bm-config.json".into();
         let plan = engine_update::engine_setup_plan(&cfg, &sudo).expect("plan");
         assert_eq!(plan.mode, InstallMode::FreshCommand);
-        assert_eq!(plan.install_dir, PathBuf::from("/tmp/opencode/bm-engine-nonexistent"));
-        assert_eq!(plan.config_path, PathBuf::from("/tmp/opencode/bm-config.json"));
-        assert_eq!(plan.models_dir, Some(PathBuf::from("/tmp/opencode/bm-models")));
+        assert_eq!(
+            plan.install_dir,
+            PathBuf::from("/tmp/opencode/bm-engine-nonexistent")
+        );
+        assert_eq!(
+            plan.config_path,
+            PathBuf::from("/tmp/opencode/bm-config.json")
+        );
+        assert_eq!(
+            plan.models_dir,
+            Some(PathBuf::from("/tmp/opencode/bm-models"))
+        );
         assert_eq!(plan.port, 8080);
     }
 
@@ -817,7 +889,12 @@ mod tests {
                 let _ = tx.send(PromptAnswer::Bool(true));
             }
         }));
-        assert!(ask_question(&shared, "Delete Selected", "Delete the file?", false));
+        assert!(ask_question(
+            &shared,
+            "Delete Selected",
+            "Delete the file?",
+            false
+        ));
     }
 
     #[test]
@@ -829,7 +906,12 @@ mod tests {
         let (_rt, shared) = shared();
         shared.install_dialog_opener(std::sync::Arc::new(|_k| {}));
         let started = std::time::Instant::now();
-        assert!(!ask_question(&shared, "Delete Selected", "Delete the file?", false));
+        assert!(!ask_question(
+            &shared,
+            "Delete Selected",
+            "Delete the file?",
+            false
+        ));
         assert!(started.elapsed() < std::time::Duration::from_secs(5));
     }
 
@@ -862,8 +944,14 @@ mod tests {
         assert_eq!(plan.port, 8090);
         assert_eq!(plan.launch_mode, "command");
         assert_eq!(plan.install_dir, PathBuf::from("/tmp/opencode/bm-a"));
-        assert_eq!(plan.config_path, PathBuf::from("/tmp/opencode/bm-a/cfg.json"));
-        assert_eq!(plan.models_dir, Some(PathBuf::from("/tmp/opencode/bm-a/models")));
+        assert_eq!(
+            plan.config_path,
+            PathBuf::from("/tmp/opencode/bm-a/cfg.json")
+        );
+        assert_eq!(
+            plan.models_dir,
+            Some(PathBuf::from("/tmp/opencode/bm-a/models"))
+        );
         let mut daemon_choice = choice;
         daemon_choice.launch_mode = crate::config::LAUNCH_MODE_DAEMON.into();
         daemon_choice.models_dir = String::new();

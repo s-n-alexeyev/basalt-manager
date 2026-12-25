@@ -1,0 +1,2562 @@
+//! Unified main window for basalt-manager 2.0: a vertical sidebar with the
+//! Overview (engine + version + resources), Models, Monitoring, Logs,
+//! Torrents and Settings pages, plus in-window subpages (Engine Version,
+//! Engine Config, Benchmark, Launch Parameters, Torrent Search, About, Setup
+//! Wizard). Modal prompts/password/file-picker stay separate modal windows.
+//!
+//! On Linux tray mode the window runs as its own child process spawned by the
+//! tray daemon, which owns the engine/seeders/downloads; closing the window
+//! returns to the tray (the daemon stays alive and reopens a new window on
+//! demand via a small command socket). In `--window` / no-tray mode the same
+//! `MainWindowApp` is rendered by the in-process host instead.
+
+use std::path::PathBuf;
+use std::sync::atomic::Ordering;
+use std::sync::mpsc::{Receiver, channel};
+use std::time::{Duration, Instant};
+
+use egui::{Align2, Color32, CornerRadius, FontId, Frame, Margin, RichText, Sense, Stroke, Ui};
+
+use crate::engine_activity::EngineActivity;
+use crate::engine_update::{EngineRelease, InstallRequest};
+use crate::i18n;
+use crate::paths;
+use crate::platform;
+use crate::ui::vector_icons::{self, VectorIcon};
+use crate::ui::{DialogKind, Shared, widgets};
+
+pub const MAIN_GEO_KEY: &str = "main";
+pub const MAIN_DEFAULT_SIZE: [f32; 2] = [1440.0, 860.0];
+pub const MAIN_MIN_SIZE: [f32; 2] = [1040.0, 680.0];
+const SIDEBAR_W: f32 = 236.0;
+const CARD_MARGIN: Margin = Margin {
+    left: 16,
+    right: 16,
+    top: 14,
+    bottom: 14,
+};
+
+/// The six primary pages of the sidebar.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum MainPage {
+    Home,
+    Models,
+    Monitoring,
+    Logs,
+    Torrents,
+    Settings,
+}
+
+impl MainPage {
+    pub const ALL: [MainPage; 6] = [
+        MainPage::Home,
+        MainPage::Models,
+        MainPage::Monitoring,
+        MainPage::Logs,
+        MainPage::Torrents,
+        MainPage::Settings,
+    ];
+
+    pub fn label(self) -> String {
+        match self {
+            MainPage::Home => i18n::tr("Overview"),
+            MainPage::Models => i18n::tr("Models"),
+            MainPage::Monitoring => i18n::tr("Monitoring"),
+            MainPage::Logs => i18n::tr("Logs"),
+            MainPage::Torrents => i18n::tr("Torrents"),
+            MainPage::Settings => i18n::tr("Settings"),
+        }
+    }
+}
+
+/// A subpage shown inside the main window instead of a separate dialog.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub enum Subpage {
+    EngineVersion,
+    EngineConfig,
+    Bench(String, PathBuf),
+    ModelParams(PathBuf),
+    TorrentSearch(Option<String>),
+    About,
+    SetupWizard,
+}
+
+/// Where the main window should navigate: a primary sidebar page or an
+/// in-window subpage.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub enum MainTarget {
+    Page(MainPage),
+    Subpage(Subpage),
+}
+
+impl Default for MainTarget {
+    fn default() -> Self {
+        MainTarget::Page(MainPage::Home)
+    }
+}
+
+/// Map a former dialog kind to its in-window destination. Modal kinds
+/// (prompt/password/file picker/torrent progress) return None and stay
+/// separate windows.
+pub fn target_from_dialog(kind: &DialogKind) -> Option<MainTarget> {
+    Some(match kind {
+        DialogKind::Settings => MainTarget::Page(MainPage::Settings),
+        DialogKind::Logs => MainTarget::Page(MainPage::Logs),
+        DialogKind::Models => MainTarget::Page(MainPage::Models),
+        DialogKind::TorrentShare => MainTarget::Page(MainPage::Torrents),
+        DialogKind::EngineVersion => MainTarget::Subpage(Subpage::EngineVersion),
+        DialogKind::EngineConfig => MainTarget::Subpage(Subpage::EngineConfig),
+        DialogKind::TorrentSearch(p) => MainTarget::Subpage(Subpage::TorrentSearch(p.clone())),
+        DialogKind::Bench(n, p) => MainTarget::Subpage(Subpage::Bench(n.clone(), p.clone())),
+        DialogKind::ModelParams(p) => MainTarget::Subpage(Subpage::ModelParams(p.clone())),
+        DialogKind::About => MainTarget::Subpage(Subpage::About),
+        DialogKind::SetupWizard => MainTarget::Subpage(Subpage::SetupWizard),
+        DialogKind::Prompt { .. }
+        | DialogKind::FilePicker { .. }
+        | DialogKind::TorrentCreate { .. } => return None,
+    })
+}
+
+pub fn encode_target(target: &MainTarget) -> String {
+    let json = serde_json::to_string(target).unwrap_or_else(|_| "\"Page\":\"Home}".into());
+    hex::encode(json.as_bytes())
+}
+
+pub fn decode_target(arg: &str) -> Option<MainTarget> {
+    let bytes = hex::decode(arg.trim()).ok()?;
+    serde_json::from_slice::<MainTarget>(&bytes).ok()
+}
+
+/// Saved geometry for the main window (`window_sizes["main"]`) or defaults.
+pub fn initial_main_size(shared: &Shared) -> [f32; 2] {
+    if let Some(g) = shared.with_config(|c| c.window_sizes.get(MAIN_GEO_KEY).cloned()) {
+        if g.len() >= 2 && g[0] as f32 >= MAIN_MIN_SIZE[0] && g[1] as f32 >= MAIN_MIN_SIZE[1] {
+            return [g[0] as f32, g[1] as f32];
+        }
+    }
+    MAIN_DEFAULT_SIZE
+}
+
+/// Spawn the main window as its own child process (tray-daemon mode on Unix).
+/// Uses `--main-window <hex target>` + the child env marker like dialogs.
+pub fn spawn_main_window(target: &MainTarget) -> Option<std::process::Child> {
+    let exe = std::env::current_exe().ok()?;
+    let arg = encode_target(target);
+    let parent_pid = std::process::id();
+    let mut cmd = std::process::Command::new(exe);
+    cmd.arg("--main-window")
+        .arg(arg)
+        .env("BASALT_MANAGER_CHILD", "1")
+        .env("BASALT_MANAGER_PARENT_PID", parent_pid.to_string());
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        unsafe {
+            cmd.pre_exec(|| {
+                libc::signal(libc::SIGUSR1, libc::SIG_IGN);
+                libc::signal(libc::SIGUSR2, libc::SIG_IGN);
+                Ok(())
+            });
+        }
+    }
+    match cmd.spawn() {
+        Ok(c) => Some(c),
+        Err(e) => {
+            crate::util::warn(&format!("main window spawn: {e}"));
+            None
+        }
+    }
+}
+
+#[cfg(unix)]
+pub fn main_command_socket_path() -> PathBuf {
+    let uid = platform::user_token();
+    std::env::temp_dir().join(format!("basalt-manager-main-{uid}.sock"))
+}
+
+#[cfg(unix)]
+pub fn send_main_command(target: &MainTarget) -> bool {
+    let path = main_command_socket_path();
+    let Ok(mut stream) = std::os::unix::net::UnixStream::connect(&path) else {
+        return false;
+    };
+    use std::io::Write;
+    let Ok(mut line) = serde_json::to_string(target) else {
+        return false;
+    };
+    line.push('\n');
+    stream.write_all(line.as_bytes()).is_ok()
+}
+
+#[cfg(not(unix))]
+pub fn send_main_command(_target: &MainTarget) -> bool {
+    false
+}
+
+/// Bind the per-process command socket for the main window child. Returns
+/// the receiver for navigation commands; the listener thread wakes the UI
+/// through the context slot filled on the first frame.
+#[cfg(unix)]
+pub fn bind_main_command_socket(
+    ctx_slot: std::sync::Arc<std::sync::Mutex<Option<egui::Context>>>,
+) -> Option<Receiver<MainTarget>> {
+    use std::os::unix::fs::PermissionsExt;
+    let path = main_command_socket_path();
+    let _ = std::fs::remove_file(&path);
+    let listener = std::os::unix::net::UnixListener::bind(&path).ok()?;
+    let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+    let (tx, rx) = channel::<MainTarget>();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(stream) = stream else { continue };
+            let Ok(dup) = stream.try_clone() else {
+                continue;
+            };
+            use std::io::BufRead;
+            let reader = std::io::BufReader::new(dup);
+            for line in reader.lines() {
+                let Ok(line) = line else { break };
+                let line = line.trim();
+                if line.is_empty() {
+                    continue;
+                }
+                if let Ok(target) = serde_json::from_str::<MainTarget>(line) {
+                    if tx.send(target).is_err() {
+                        return;
+                    }
+                    let ctx = ctx_slot.lock().ok().and_then(|g| g.clone());
+                    if let Some(ctx) = ctx {
+                        ctx.request_repaint();
+                    }
+                }
+            }
+        }
+        let _ = std::fs::remove_file(path);
+    });
+    Some(rx)
+}
+
+#[cfg(not(unix))]
+pub fn bind_main_command_socket(
+    _ctx_slot: std::sync::Arc<std::sync::Mutex<Option<egui::Context>>>,
+) -> Option<Receiver<MainTarget>> {
+    None
+}
+
+// ---------------------------------------------------------------------------
+// Small UI helpers: buttons, cards, metric bars
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BtnKind {
+    Primary,
+    Secondary,
+    Ghost,
+}
+
+fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
+    let l = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t).round() as u8;
+    Color32::from_rgb(l(a.r(), b.r()), l(a.g(), b.g()), l(a.b(), b.b()))
+}
+
+fn contrast_text(bg: Color32) -> Color32 {
+    let lum = 0.299 * bg.r() as f32 + 0.587 * bg.g() as f32 + 0.114 * bg.b() as f32;
+    if lum > 165.0 {
+        Color32::from_rgb(0x18, 0x1A, 0x1F)
+    } else {
+        Color32::WHITE
+    }
+}
+
+/// Success (up-to-date / active) green that stays readable on both themes.
+fn success_color(ui: &Ui) -> Color32 {
+    if ui.visuals().dark_mode {
+        Color32::from_rgb(0x4A, 0xDE, 0x80)
+    } else {
+        Color32::from_rgb(0x15, 0x80, 0x3D)
+    }
+}
+
+/// Vector-styled button (icon + label) that follows the active theme/accent.
+fn vbutton(
+    ui: &mut Ui,
+    icon: Option<VectorIcon>,
+    text: &str,
+    kind: BtnKind,
+    enabled: bool,
+) -> egui::Response {
+    let visuals = ui.visuals().clone();
+    let accent = ui.visuals().selection.bg_fill;
+    let body_font = FontId::proportional(14.0);
+    let (mut text_color, mut fill, hover_fill, mut stroke) = match kind {
+        BtnKind::Primary => (
+            contrast_text(accent),
+            accent,
+            mix(accent, contrast_text(accent), 0.16),
+            Stroke::NONE,
+        ),
+        BtnKind::Secondary => (
+            visuals.text_color(),
+            visuals.widgets.inactive.bg_fill,
+            visuals.widgets.hovered.bg_fill,
+            Stroke::new(1.0, widgets::border_color(ui)),
+        ),
+        BtnKind::Ghost => (
+            visuals.text_color(),
+            Color32::TRANSPARENT,
+            visuals.widgets.hovered.bg_fill,
+            Stroke::NONE,
+        ),
+    };
+    if !enabled {
+        text_color = visuals.weak_text_color();
+        fill = match kind {
+            BtnKind::Primary => mix(accent, visuals.panel_fill, 0.55),
+            BtnKind::Secondary => mix(visuals.widgets.inactive.bg_fill, visuals.panel_fill, 0.5),
+            BtnKind::Ghost => Color32::TRANSPARENT,
+        };
+        stroke = Stroke::new(
+            1.0,
+            visuals.widgets.inactive.bg_stroke.color.gamma_multiply(0.5),
+        );
+    }
+    let galley = ui
+        .ctx()
+        .fonts_mut(|f| f.layout_no_wrap(text.to_owned(), body_font.clone(), text_color));
+    let icon_sz = 16.0_f32;
+    let gap = 6.0_f32;
+    let pad_x = 12.0_f32;
+    let content_w = galley.size().x + if icon.is_some() { icon_sz + gap } else { 0.0 };
+    let h = (galley.size().y + 14.0).max(32.0);
+    let w = content_w + pad_x * 2.0;
+    let sense = if enabled {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, h), sense);
+    let painter = ui.painter();
+    if resp.hovered() && enabled {
+        fill = hover_fill;
+    }
+    painter.rect(
+        rect,
+        CornerRadius::same(6),
+        fill,
+        stroke,
+        egui::StrokeKind::Inside,
+    );
+    let cx = rect.center().x - content_w / 2.0;
+    let mut x = cx;
+    if let Some(ic) = icon {
+        let ir = egui::Rect::from_min_size(
+            egui::pos2(x, rect.center().y - icon_sz / 2.0),
+            egui::vec2(icon_sz, icon_sz),
+        );
+        vector_icons::paint_icon(painter, ir, ic, text_color, 1.7);
+        x += icon_sz + gap;
+    }
+    let text_pos = egui::pos2(x, rect.center().y - galley.size().y / 2.0);
+    painter.galley(text_pos, galley, text_color);
+    resp.on_hover_cursor(if enabled {
+        egui::CursorIcon::PointingHand
+    } else {
+        egui::CursorIcon::Default
+    })
+}
+
+fn button_icon_only(ui: &mut Ui, icon: VectorIcon, tip: &str, kind: BtnKind) -> egui::Response {
+    let visuals = ui.visuals().clone();
+    let accent = ui.visuals().selection.bg_fill;
+    let (mut fill, hover_fill, stroke, color) = match kind {
+        BtnKind::Primary => (
+            accent,
+            mix(accent, contrast_text(accent), 0.16),
+            Stroke::NONE,
+            contrast_text(accent),
+        ),
+        BtnKind::Secondary => (
+            visuals.widgets.inactive.bg_fill,
+            visuals.widgets.hovered.bg_fill,
+            Stroke::new(1.0, widgets::border_color(ui)),
+            visuals.text_color(),
+        ),
+        BtnKind::Ghost => (
+            Color32::TRANSPARENT,
+            visuals.widgets.hovered.bg_fill,
+            Stroke::NONE,
+            visuals.text_color(),
+        ),
+    };
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(32.0, 32.0), Sense::click());
+    if resp.hovered() {
+        fill = hover_fill;
+    }
+    ui.painter().rect(
+        rect,
+        CornerRadius::same(6),
+        fill,
+        stroke,
+        egui::StrokeKind::Inside,
+    );
+    let ir = egui::Rect::from_center_size(rect.center(), egui::vec2(18.0, 18.0));
+    vector_icons::paint_icon(ui.painter(), ir, icon, color, 1.7);
+    let r = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+    if !tip.is_empty() {
+        r.on_hover_text(tip)
+    } else {
+        r
+    }
+}
+
+fn card<R>(ui: &mut Ui, _id: &str, add: impl FnOnce(&mut Ui) -> R) -> R {
+    let fill = widgets::pane_fill(ui);
+    let stroke = Stroke::new(1.0, widgets::border_color(ui));
+    let frame = Frame::new()
+        .fill(fill)
+        .stroke(stroke)
+        .corner_radius(CornerRadius::same(10))
+        .inner_margin(CARD_MARGIN);
+    frame.show(ui, add).inner
+}
+
+fn card_heading(ui: &mut Ui, icon: VectorIcon, title: &str) {
+    ui.horizontal(|ui| {
+        let (rect, _) = ui.allocate_exact_size(egui::vec2(20.0, 20.0), Sense::hover());
+        vector_icons::paint_icon(
+            ui.painter(),
+            rect,
+            icon,
+            ui.visuals().selection.bg_fill,
+            1.8,
+        );
+        ui.label(
+            RichText::new(title)
+                .size(16.0)
+                .strong()
+                .color(ui.visuals().strong_text_color()),
+        );
+    });
+}
+
+fn metric_bar(ui: &mut Ui, label: &str, value: &str, frac: f32) {
+    ui.add_space(2.0);
+    ui.horizontal(|ui| {
+        ui.label(RichText::new(label).weak());
+        widgets::right_in_row(ui, |ui| {
+            ui.label(RichText::new(value).monospace());
+        });
+    });
+    let (rect, _) = ui.allocate_exact_size(
+        egui::vec2(ui.available_width().max(40.0), 7.0),
+        Sense::hover(),
+    );
+    let track = widgets::header_fill(ui);
+    let accent = ui.visuals().selection.bg_fill;
+    ui.painter().rect_filled(rect, CornerRadius::same(4), track);
+    let fw = (rect.width() * frac.clamp(0.0, 1.0)).max(0.0);
+    if fw > 0.5 {
+        let fill = egui::Rect::from_min_size(rect.min, egui::vec2(fw, rect.height()));
+        ui.painter()
+            .rect_filled(fill, CornerRadius::same(4), accent);
+    }
+}
+
+fn metric_row(ui: &mut Ui, label: &str, value: &str) {
+    ui.horizontal(|ui| {
+        ui.label(RichText::new(label).weak());
+        widgets::right_in_row(ui, |ui| {
+            ui.label(RichText::new(value).monospace());
+        });
+    });
+}
+
+fn status_dot(ui: &mut Ui, active: bool) {
+    let color = if active {
+        success_color(ui)
+    } else {
+        ui.visuals().weak_text_color()
+    };
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(10.0, 10.0), Sense::hover());
+    ui.painter().circle_filled(rect.center(), 4.5, color);
+}
+
+fn page_heading(ui: &mut Ui, title: &str, subtitle: &str) {
+    ui.label(RichText::new(title).size(23.0).strong());
+    if !subtitle.is_empty() {
+        ui.label(RichText::new(subtitle).weak().size(13.0));
+    }
+    ui.add_space(10.0);
+}
+
+fn fmt_gb_bytes(bytes: f64) -> String {
+    format!("{:.1} GB", bytes.max(0.0) / (1024.0 * 1024.0 * 1024.0))
+}
+
+// ---------------------------------------------------------------------------
+// Live resources sample (GPU/VRAM/RAM) — sampled off the UI thread
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Debug, Default, PartialEq)]
+struct LiveResources {
+    gpu_name: String,
+    vram_used_mib: Option<f64>,
+    vram_total_mib: Option<f64>,
+    gpu_load: Option<f64>,
+    gpu_power: Option<f64>,
+    gpu_temp: Option<f64>,
+    ram_total_bytes: u64,
+    ram_used_bytes: u64,
+}
+
+fn parse_nvidia_smi_live(text: &str) -> Option<LiveResources> {
+    let line = text.lines().map(|l| l.trim()).find(|l| !l.is_empty())?;
+    let parts: Vec<&str> = line.split(',').map(|p| p.trim()).collect();
+    if parts.len() < 6 {
+        return None;
+    }
+    let num = |i: usize| -> Option<f64> {
+        let s = parts
+            .get(i)?
+            .trim()
+            .trim_matches(|c: char| c.is_ascii_alphabetic() || c == ' ');
+        if s.is_empty() || s.eq_ignore_ascii_case("n/a") || s.eq_ignore_ascii_case("not supported")
+        {
+            None
+        } else {
+            s.parse::<f64>().ok()
+        }
+    };
+    let name = parts[0].trim().to_string();
+    Some(LiveResources {
+        gpu_name: name,
+        vram_total_mib: num(1),
+        vram_used_mib: num(2),
+        gpu_load: num(3),
+        gpu_power: num(4),
+        gpu_temp: num(5),
+        ..Default::default()
+    })
+}
+
+fn parse_meminfo(text: &str) -> Option<(u64, u64)> {
+    let mut total = None;
+    let mut avail = None;
+    for line in text.lines() {
+        let mut cols = line.split_whitespace();
+        let key = cols.next().unwrap_or("");
+        let kb: u64 = cols.next().unwrap_or("0").parse().unwrap_or(0);
+        match key {
+            "MemTotal:" => total = Some(kb * 1024),
+            "MemAvailable:" => avail = Some(kb * 1024),
+            _ => {}
+        }
+    }
+    let total = total?;
+    let avail = avail.unwrap_or(0).min(total);
+    Some((total, total.saturating_sub(avail)))
+}
+
+fn sample_resources(shared: &Shared) -> LiveResources {
+    let mut res = LiveResources::default();
+    // Try the live nvidia-smi query once; fallback to the cached hardware
+    // total when nvidia-smi is unavailable/unsupported.
+    let out = std::process::Command::new("nvidia-smi")
+        .args([
+            "--query-gpu=name,memory.total,memory.used,utilization.gpu,power.draw,temperature.gpu",
+            "--format=csv,noheader,nounits",
+        ])
+        .output();
+    if let Ok(out) = out {
+        if let Some(live) = parse_nvidia_smi_live(&String::from_utf8_lossy(&out.stdout)) {
+            res = live;
+        }
+    }
+    if res.gpu_name.is_empty() {
+        let hw = crate::gguf::get_hardware();
+        if let Some(gpu) = hw.gpus.first() {
+            res.gpu_name = gpu.name.clone();
+            res.vram_total_mib = Some(gpu.vram as f64 / (1024.0 * 1024.0));
+        }
+    }
+    #[cfg(unix)]
+    if let Ok(text) = std::fs::read_to_string("/proc/meminfo") {
+        if let Some((total, used)) = parse_meminfo(&text) {
+            res.ram_total_bytes = total;
+            res.ram_used_bytes = used;
+        }
+    }
+    #[cfg(windows)]
+    {
+        let hw = crate::gguf::get_hardware();
+        res.ram_total_bytes = hw.ram_total.max(0) as u64;
+        res.ram_used_bytes = (hw.ram_total - hw.ram_avail).max(0) as u64;
+    }
+    let _ = shared;
+    res
+}
+
+#[derive(Default)]
+struct ResourceProbe {
+    rx: Option<Receiver<LiveResources>>,
+    last_request: Option<Instant>,
+    value: LiveResources,
+}
+
+impl ResourceProbe {
+    fn poll(&mut self, ctx: &egui::Context, shared: &Shared) {
+        if let Some(rx) = &self.rx {
+            loop {
+                match rx.try_recv() {
+                    Ok(v) => self.value = v,
+                    Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                        self.rx = None;
+                        break;
+                    }
+                }
+            }
+        }
+        let due = self
+            .last_request
+            .map(|t| t.elapsed() >= Duration::from_millis(800))
+            .unwrap_or(true);
+        if self.rx.is_none() && due {
+            self.last_request = Some(Instant::now());
+            let (tx, rx) = channel();
+            self.rx = Some(rx);
+            let sh = shared.clone();
+            std::thread::spawn(move || {
+                let sample = sample_resources(&sh);
+                let _ = tx.send(sample);
+            });
+        }
+        ctx.request_repaint_after(if self.rx.is_some() {
+            Duration::from_millis(200)
+        } else {
+            Duration::from_millis(950)
+        });
+    }
+
+    fn value(&self) -> &LiveResources {
+        &self.value
+    }
+}
+
+/// Polls engine-active state off the UI thread (IPC in a dialog child).
+#[derive(Default)]
+struct EngineProbe {
+    rx: Option<Receiver<bool>>,
+    last_request: Option<Instant>,
+    active: bool,
+}
+
+impl EngineProbe {
+    fn poll(&mut self, ctx: &egui::Context, shared: &Shared) {
+        if let Some(rx) = &self.rx {
+            loop {
+                match rx.try_recv() {
+                    Ok(v) => {
+                        self.active = v;
+                        self.rx = None;
+                        break;
+                    }
+                    Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                        self.rx = None;
+                        break;
+                    }
+                }
+            }
+        }
+        let due = self
+            .last_request
+            .map(|t| t.elapsed() >= Duration::from_millis(900))
+            .unwrap_or(true);
+        if self.rx.is_none() && due {
+            self.last_request = Some(Instant::now());
+            let (tx, rx) = channel();
+            self.rx = Some(rx);
+            let sh = shared.clone();
+            std::thread::spawn(move || {
+                let _ = tx.send(crate::ui::engine_is_active_current(&sh));
+            });
+        }
+        ctx.request_repaint_after(if self.rx.is_some() {
+            Duration::from_millis(150)
+        } else {
+            Duration::from_millis(900)
+        });
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Engine actions (start/stop/restart) with sudo prompt + start remediation
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum EngineAction {
+    Start,
+    Stop,
+    Restart,
+}
+
+impl EngineAction {
+    fn label(self) -> String {
+        match self {
+            EngineAction::Start => i18n::tr("Starting…"),
+            EngineAction::Stop => i18n::tr("Stopping…"),
+            EngineAction::Restart => i18n::tr("Restarting…"),
+        }
+    }
+}
+
+struct ActionDone {
+    action: EngineAction,
+    result: Result<(), String>,
+}
+
+fn run_engine_action(shared: &Shared, action: EngineAction) -> ActionDone {
+    let cfg = shared.config();
+    let mut needs_pw = cfg.launch_mode_is_daemon()
+        && crate::service::daemon_requires_password()
+        && shared.sudo.password().is_empty();
+    // In a dialog child the password prompt is a separate modal process whose
+    // success reaches the daemon over IPC (`SudoSet`), not this local cache;
+    // in window mode `spawn_modal_child` mirrors it into the shared cache.
+    if needs_pw && crate::ipc::is_child() {
+        let ok = matches!(
+            crate::ui::install::ask_prompt(
+                shared,
+                crate::ui::PromptSpec::Password {
+                    title: i18n::tr("Authentication required"),
+                }
+            ),
+            crate::ui::PromptAnswer::Bool(true)
+        );
+        if !ok {
+            return ActionDone {
+                action,
+                result: Err(i18n::tr("Authentication failed")),
+            };
+        }
+        needs_pw = false;
+    } else if needs_pw {
+        if !crate::ui::install::ensure_sudo_password(shared, false) {
+            return ActionDone {
+                action,
+                result: Err(i18n::tr("Authentication failed")),
+            };
+        }
+    }
+    let _ = needs_pw;
+    let start = || -> Result<(), String> {
+        crate::ui::start_backend_current(shared).map_err(|e| {
+            crate::ui::start_remedy::report_start_error(shared.clone(), e.clone());
+            String::new()
+        })
+    };
+    let stop = || -> Result<(), String> { crate::ui::stop_backend_result_current(shared) };
+    let res = match action {
+        EngineAction::Start => start(),
+        EngineAction::Stop => stop(),
+        EngineAction::Restart => {
+            let stop_res = stop();
+            if let Err(e) = stop_res {
+                Err(e)
+            } else {
+                // Wait for the process/service to finish stopping, then start.
+                let deadline = Instant::now() + Duration::from_secs(45);
+                while Instant::now() < deadline && crate::ui::engine_is_active_current(shared) {
+                    std::thread::sleep(Duration::from_millis(500));
+                }
+                if crate::ui::engine_is_active_current(shared) {
+                    Err(i18n::tr("Engine did not stop"))
+                } else {
+                    start()
+                }
+            }
+        }
+    };
+    ActionDone {
+        action,
+        result: if res.is_err() && res.as_ref().unwrap_err().is_empty() {
+            Ok(())
+        } else {
+            res
+        },
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Version card (Overview)
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VersionStatus {
+    Unknown,
+    NotInstalled,
+    UpToDate,
+    UpdateAvailable,
+}
+
+pub fn version_status(current: &str, latest: &str) -> VersionStatus {
+    let cur = current.trim();
+    let lat = latest.trim();
+    if lat.is_empty() {
+        return if cur.is_empty() {
+            VersionStatus::Unknown
+        } else {
+            VersionStatus::UpToDate
+        };
+    }
+    if cur.is_empty() {
+        return VersionStatus::NotInstalled;
+    }
+    if crate::engine_update::is_newer_version(lat, cur) {
+        VersionStatus::UpdateAvailable
+    } else {
+        VersionStatus::UpToDate
+    }
+}
+
+struct VersionLoad {
+    local: String,
+    releases: Vec<EngineRelease>,
+    err: String,
+}
+
+#[derive(Default)]
+struct VersionState {
+    rx: Option<Receiver<VersionLoad>>,
+    loading: bool,
+    current: String,
+    releases: Vec<EngineRelease>,
+    err: String,
+    checked_at: String,
+    install_sent_until: Option<Instant>,
+}
+
+impl VersionState {
+    fn new(shared: &Shared) -> Self {
+        Self {
+            current: shared
+                .engine_version
+                .lock()
+                .map(|v| v.clone())
+                .unwrap_or_default(),
+            loading: true,
+            ..Default::default()
+        }
+    }
+
+    fn start_load(&mut self, shared: &Shared) {
+        let (tx, rx) = channel();
+        self.rx = Some(rx);
+        self.loading = true;
+        self.err.clear();
+        let service = shared.with_config(|c| {
+            let s = c.service.trim().to_string();
+            if s.is_empty() {
+                paths::DEFAULT_SERVICE.to_string()
+            } else {
+                s
+            }
+        });
+        let sh = shared.clone();
+        let rt = shared.rt.clone();
+        rt.spawn(async move {
+            let local = tokio::task::spawn_blocking(move || {
+                crate::engine_update::detect_local_engine_version(&service, &sh.sudo)
+            })
+            .await
+            .ok()
+            .unwrap_or_default();
+            let (releases, err) =
+                match crate::engine_update::fetch_all_engine_releases(paths::ENGINE_REPO_URL).await
+                {
+                    Ok(r) => (r, String::new()),
+                    Err(e) => (Vec::new(), e),
+                };
+            let _ = tx.send(VersionLoad {
+                local,
+                releases,
+                err,
+            });
+        });
+    }
+
+    fn poll(&mut self, shared: &Shared) {
+        if let Some(until) = self.install_sent_until {
+            if Instant::now() >= until {
+                self.install_sent_until = None;
+            }
+        }
+        let Some(rx) = self.rx.as_ref() else { return };
+        let load = match rx.try_recv() {
+            Ok(l) => Some(l),
+            Err(std::sync::mpsc::TryRecvError::Empty) => None,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => Some(VersionLoad {
+                local: String::new(),
+                releases: Vec::new(),
+                err: "error".into(),
+            }),
+        };
+        let Some(load) = load else { return };
+        self.rx = None;
+        self.loading = false;
+        if !load.local.trim().is_empty() {
+            self.current = load.local.trim().to_string();
+            if let Ok(mut cur) = shared.engine_version.lock() {
+                *cur = self.current.clone();
+            }
+        } else if self.current.is_empty() {
+            self.current = shared
+                .engine_version
+                .lock()
+                .map(|v| v.clone())
+                .unwrap_or_default();
+        }
+        if !load.err.trim().is_empty() {
+            self.err = i18n::tr_f(
+                "Failed to load engine releases: {err}",
+                &[("err", load.err.trim())],
+            );
+            self.releases.clear();
+        } else if load.releases.is_empty() {
+            self.err = i18n::tr("No engine releases found in the repository.");
+            self.releases.clear();
+        } else {
+            self.err.clear();
+            self.releases = load.releases;
+        }
+        self.checked_at = chrono::Local::now().format("%H:%M").to_string();
+    }
+
+    fn latest(&self) -> Option<&EngineRelease> {
+        self.releases.first()
+    }
+
+    fn latest_tag(&self) -> &str {
+        self.latest().map(|r| r.tag.as_str()).unwrap_or("")
+    }
+
+    fn installable(&self) -> Option<&EngineRelease> {
+        self.releases.iter().find(|r| !r.url.trim().is_empty())
+    }
+}
+
+fn submit_update(shared: &Shared, release: &EngineRelease, current: &str, latest: &str) {
+    let req = InstallRequest {
+        tag: release.tag.clone(),
+        url: release.url.clone(),
+        local: current.to_string(),
+        latest: latest.to_string(),
+    };
+    if crate::ipc::is_child() {
+        crate::ipc::send(&crate::ipc::Msg::EngineVersionInstall(req));
+    } else {
+        shared.push_install_request(req);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Engine card (shared drawing used by Overview and Monitoring)
+// ---------------------------------------------------------------------------
+
+#[derive(Default)]
+struct EngineCardView {
+    active: bool,
+    action: Option<EngineAction>,
+    action_rx: Option<Receiver<ActionDone>>,
+    last_error: Option<(String, Instant)>,
+    addr: String,
+    api_key_set: bool,
+    config_gen: u64,
+}
+
+impl EngineCardView {
+    fn refresh_config(&mut self, shared: &Shared) {
+        let cfg_gen = shared.cfg_generation.load(Ordering::SeqCst);
+        if cfg_gen == self.config_gen && !self.addr.is_empty() {
+            return;
+        }
+        self.config_gen = cfg_gen;
+        let cfg = shared.config();
+        let base = crate::engine::resolve_monitor_url(&cfg, &shared.sudo);
+        self.addr = format!("{}/v1", base.trim_end_matches('/'));
+        self.api_key_set = !crate::engine::resolve_api_key(&cfg, &shared.sudo)
+            .trim()
+            .is_empty();
+    }
+
+    fn poll(&mut self, ctx: &egui::Context, shared: &Shared, active: bool) {
+        self.active = active;
+        self.refresh_config(shared);
+        if let Some((_, at)) = self.last_error {
+            if at.elapsed() >= Duration::from_secs(6) {
+                self.last_error = None;
+            }
+        }
+        if let Some(rx) = &self.action_rx {
+            match rx.try_recv() {
+                Ok(done) => {
+                    self.action = None;
+                    self.action_rx = None;
+                    match done.result {
+                        Ok(()) => self.last_error = None,
+                        Err(e) if !e.trim().is_empty() => {
+                            self.last_error = Some((e, Instant::now()));
+                        }
+                        Err(_) => {}
+                    }
+                    let _ = done.action;
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {}
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    self.action = None;
+                    self.action_rx = None;
+                }
+            }
+        }
+        if self.action.is_some() {
+            ctx.request_repaint_after(Duration::from_millis(250));
+        }
+    }
+
+    fn launch(&mut self, shared: &Shared, action: EngineAction) {
+        if self.action.is_some() {
+            return;
+        }
+        self.action = Some(action);
+        self.last_error = None;
+        let (tx, rx) = channel();
+        self.action_rx = Some(rx);
+        let sh = shared.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(run_engine_action(&sh, action));
+        });
+    }
+
+    fn pending_label(&self) -> Option<String> {
+        self.action.map(|a| a.label())
+    }
+
+    fn draw(
+        &mut self,
+        ui: &mut Ui,
+        shared: &Shared,
+        activity: &Option<EngineActivity>,
+        title_service: &str,
+        with_buttons: bool,
+        copied: &mut Option<(String, Instant)>,
+    ) {
+        let mut requested: Option<EngineAction> = None;
+        card(ui, "engine_card", |ui| {
+            card_heading(ui, VectorIcon::Engine, &i18n::tr("Engine"));
+            if let Some((_, at)) = *copied {
+                if at.elapsed() >= Duration::from_secs(2) {
+                    *copied = None;
+                }
+            }
+            ui.add_space(2.0);
+            ui.horizontal(|ui| {
+                status_dot(ui, self.active);
+                let text = if let Some(p) = self.pending_label() {
+                    p
+                } else if self.active {
+                    i18n::tr_f("{service} started", &[("service", title_service)])
+                } else {
+                    i18n::tr_f("{service} stopped", &[("service", title_service)])
+                };
+                ui.label(RichText::new(text).size(19.0).strong());
+            });
+            let cfg = shared.config();
+            let mode = if cfg.launch_mode_is_daemon() {
+                i18n::tr("Systemd daemon service")
+            } else {
+                i18n::tr("Direct command (no daemon)")
+            };
+            ui.label(RichText::new(format!("{}: {}", i18n::tr("Launch mode"), mode)).weak());
+            ui.add_space(8.0);
+            // Current model + live throughput.
+            let model = activity
+                .as_ref()
+                .map(|a| a.model.trim().to_string())
+                .filter(|m| !m.is_empty())
+                .or_else(|| {
+                    shared
+                        .loaded_models
+                        .lock()
+                        .ok()
+                        .and_then(|v| v.first().cloned())
+                });
+            match model {
+                Some(m) => {
+                    ui.label(
+                        RichText::new(i18n::tr_f("Model: {model}", &[("model", m.as_str())]))
+                            .strong(),
+                    );
+                }
+                None => {
+                    ui.label(RichText::new(i18n::tr("No model loaded")).weak());
+                }
+            }
+            if let Some(line) = crate::engine_activity::activity_status_line(shared) {
+                ui.label(RichText::new(line).color(success_color(ui)).size(13.0));
+            }
+            ui.add_space(6.0);
+            // API address + copy.
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(i18n::tr("Address")).weak());
+                ui.label(RichText::new(self.addr.as_str()).monospace().strong());
+                widgets::right_in_row(ui, |ui| {
+                    let label = if copied
+                        .as_ref()
+                        .is_some_and(|(k, _)| k == "addr" && at_is_recent(copied, "addr"))
+                    {
+                        i18n::tr("Copied")
+                    } else {
+                        i18n::tr("Copy")
+                    };
+                    if vbutton(ui, Some(VectorIcon::Copy), &label, BtnKind::Ghost, true).clicked() {
+                        ui.ctx().copy_text(self.addr.clone());
+                        *copied = Some(("addr".into(), Instant::now()));
+                    }
+                });
+            });
+            ui.label(
+                RichText::new(if self.api_key_set {
+                    format!("{}: {}", i18n::tr("API key"), i18n::tr("configured"))
+                } else {
+                    format!("{}: {}", i18n::tr("API key"), i18n::tr("none"))
+                })
+                .weak()
+                .size(12.0),
+            );
+            if with_buttons {
+                ui.add_space(8.0);
+                ui.horizontal_wrapped(|ui| {
+                    if self.active {
+                        if vbutton(
+                            ui,
+                            Some(VectorIcon::Power),
+                            &i18n::tr("Stop engine"),
+                            BtnKind::Primary,
+                            self.action.is_none(),
+                        )
+                        .clicked()
+                        {
+                            requested = Some(EngineAction::Stop);
+                        }
+                    } else if vbutton(
+                        ui,
+                        Some(VectorIcon::Power),
+                        &i18n::tr("Start engine"),
+                        BtnKind::Primary,
+                        self.action.is_none(),
+                    )
+                    .clicked()
+                    {
+                        requested = Some(EngineAction::Start);
+                    }
+                    if vbutton(
+                        ui,
+                        Some(VectorIcon::Restart),
+                        &i18n::tr("Restart engine"),
+                        BtnKind::Secondary,
+                        self.action.is_none(),
+                    )
+                    .clicked()
+                    {
+                        requested = Some(EngineAction::Restart);
+                    }
+                });
+            }
+            if let Some((err, _)) = &self.last_error {
+                ui.add_space(4.0);
+                ui.label(
+                    RichText::new(err)
+                        .color(ui.visuals().error_fg_color)
+                        .size(12.0),
+                );
+            }
+        });
+        if let Some(a) = requested {
+            self.launch(shared, a);
+        }
+    }
+}
+
+fn at_is_recent(copied: &Option<(String, Instant)>, key: &str) -> bool {
+    copied
+        .as_ref()
+        .is_some_and(|(k, at)| k == key && at.elapsed() < Duration::from_secs(2))
+}
+
+// ---------------------------------------------------------------------------
+// Overview page (engine + version + resources)
+// ---------------------------------------------------------------------------
+
+pub enum HomeAction {
+    OpenVersions,
+}
+
+pub struct HomePage {
+    shared: Shared,
+    resources: ResourceProbe,
+    engine_probe: EngineProbe,
+    engine_card: EngineCardView,
+    version: VersionState,
+    copied: Option<(String, Instant)>,
+}
+
+impl HomePage {
+    pub fn new(shared: Shared) -> Self {
+        let mut version = VersionState::new(&shared);
+        version.start_load(&shared);
+        Self {
+            shared,
+            resources: ResourceProbe::default(),
+            engine_probe: EngineProbe::default(),
+            engine_card: EngineCardView::default(),
+            version,
+            copied: None,
+        }
+    }
+
+    fn poll_async(&mut self, ctx: &egui::Context) {
+        self.version.poll(&self.shared);
+        if let Some(rx) = self.version.rx.as_ref() {
+            match rx.try_recv() {
+                Ok(_) => {}
+                Err(std::sync::mpsc::TryRecvError::Empty) => {
+                    ctx.request_repaint_after(Duration::from_millis(300));
+                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {}
+            }
+        }
+        self.resources.poll(ctx, &self.shared);
+        self.engine_probe.poll(ctx, &self.shared);
+        self.engine_card
+            .poll(ctx, &self.shared, self.engine_probe.active);
+    }
+
+    fn activity(&self) -> Option<EngineActivity> {
+        self.shared
+            .engine_activity
+            .lock()
+            .ok()
+            .and_then(|v| v.clone())
+    }
+
+    pub fn render(&mut self, ui: &mut Ui) -> Option<HomeAction> {
+        let ctx = ui.ctx().clone();
+        self.poll_async(&ctx);
+        let shared = self.shared.clone();
+        let mut action: Option<HomeAction> = None;
+        let service = shared.with_config(|c| {
+            let s = c.service.trim().to_string();
+            if s.is_empty() {
+                paths::DEFAULT_SERVICE.to_string()
+            } else {
+                s
+            }
+        });
+        let activity = self.activity();
+        let inner_w = ui.available_width();
+        let two_col = inner_w >= 780.0;
+
+        egui::ScrollArea::vertical()
+            .id_salt("home_scroll")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                page_heading(
+                    ui,
+                    &i18n::tr("Overview"),
+                    &i18n::tr("Engine, version and system resources"),
+                );
+                self.engine_card
+                    .draw(ui, &shared, &activity, &service, true, &mut self.copied);
+                ui.add_space(12.0);
+
+                let mut draw_version = |ui: &mut Ui| {
+                    let mut open_versions = false;
+                    card(ui, "version_card", |ui| {
+                        card_heading(ui, VectorIcon::Restart, &i18n::tr("Engine Version"));
+                        ui.add_space(2.0);
+                        if self.version.loading {
+                            ui.horizontal(|ui| {
+                                ui.spinner();
+                                ui.label(RichText::new(i18n::tr("Loading data…")).weak());
+                            });
+                        }
+                        let cur = if self.version.current.trim().is_empty() {
+                            i18n::tr("unknown")
+                        } else {
+                            self.version.current.clone()
+                        };
+                        ui.label(RichText::new(i18n::tr_f(
+                            "Current version: {version}",
+                            &[("version", cur.as_str())],
+                        )));
+                        let latest = self.version.latest_tag().to_string();
+                        if !latest.is_empty() {
+                            ui.label(RichText::new(i18n::tr_f(
+                                "Latest version: {version}",
+                                &[("version", latest.as_str())],
+                            )));
+                        }
+                        let st = version_status(&self.version.current, &latest);
+                        ui.add_space(4.0);
+                        match st {
+                            VersionStatus::UpdateAvailable => {
+                                ui.label(
+                                    RichText::new(i18n::tr("Update available"))
+                                        .color(ui.visuals().selection.bg_fill)
+                                        .strong(),
+                                );
+                            }
+                            VersionStatus::UpToDate => {
+                                ui.label(
+                                    RichText::new(i18n::tr("Up to date"))
+                                        .color(success_color(ui))
+                                        .strong(),
+                                );
+                            }
+                            VersionStatus::NotInstalled => {
+                                ui.label(RichText::new(i18n::tr("Engine is not installed")).weak());
+                            }
+                            VersionStatus::Unknown => {}
+                        }
+                        if !self.version.err.is_empty() {
+                            ui.label(
+                                RichText::new(self.version.err.as_str())
+                                    .color(ui.visuals().error_fg_color)
+                                    .size(12.0),
+                            );
+                        }
+                        if !self.version.checked_at.is_empty() {
+                            ui.label(
+                                RichText::new(format!(
+                                    "{}: {}",
+                                    i18n::tr("Last checked"),
+                                    self.version.checked_at
+                                ))
+                                .weak()
+                                .size(11.0),
+                            );
+                        }
+                        ui.add_space(6.0);
+                        ui.horizontal_wrapped(|ui| {
+                            let check_enabled = !self.version.loading;
+                            if vbutton(
+                                ui,
+                                Some(VectorIcon::Restart),
+                                &i18n::tr("Check for updates"),
+                                BtnKind::Secondary,
+                                check_enabled,
+                            )
+                            .clicked()
+                            {
+                                self.version.start_load(&shared);
+                            }
+                            if vbutton(
+                                ui,
+                                None,
+                                &i18n::tr("All versions"),
+                                BtnKind::Secondary,
+                                true,
+                            )
+                            .clicked()
+                            {
+                                open_versions = true;
+                            }
+                            let sent = self
+                                .version
+                                .install_sent_until
+                                .is_some_and(|u| Instant::now() < u);
+                            if st == VersionStatus::UpdateAvailable && !latest.is_empty() {
+                                let can_install = !sent
+                                    && self.version.installable().is_some()
+                                    && !self.version.loading;
+                                let label = if sent {
+                                    i18n::tr("Updating…").to_string()
+                                } else {
+                                    i18n::tr_f(
+                                        "Update to {version}",
+                                        &[("version", latest.as_str())],
+                                    )
+                                };
+                                if vbutton(
+                                    ui,
+                                    Some(VectorIcon::Download),
+                                    &label,
+                                    BtnKind::Primary,
+                                    can_install,
+                                )
+                                .clicked()
+                                {
+                                    if let Some(rel) = self.version.installable().cloned() {
+                                        submit_update(
+                                            &shared,
+                                            &rel,
+                                            &self.version.current,
+                                            latest.as_str(),
+                                        );
+                                        self.version.install_sent_until =
+                                            Some(Instant::now() + Duration::from_secs(5));
+                                    }
+                                }
+                            }
+                        });
+                    });
+                    if open_versions {
+                        action = Some(HomeAction::OpenVersions);
+                    }
+                };
+
+                let draw_resources = |ui: &mut Ui| {
+                    card(ui, "resources_card", |ui| {
+                        card_heading(ui, VectorIcon::Gpu, &i18n::tr("Resources"));
+                        ui.add_space(2.0);
+                        let res = self.resources.value();
+                        if res.gpu_name.is_empty() {
+                            ui.label(RichText::new(i18n::tr("GPU: not detected")).weak());
+                        } else {
+                            ui.label(RichText::new(res.gpu_name.as_str()).strong());
+                            let (used_txt, frac) = match (res.vram_used_mib, res.vram_total_mib) {
+                                (Some(u), Some(t)) if t > 0.0 => (
+                                    format!(
+                                        "{} / {}",
+                                        fmt_gb_bytes(u * 1024.0 * 1024.0),
+                                        fmt_gb_bytes(t * 1024.0 * 1024.0)
+                                    ),
+                                    (u / t) as f32,
+                                ),
+                                (_, Some(t)) if t > 0.0 => {
+                                    (format!("— / {}", fmt_gb_bytes(t * 1024.0 * 1024.0)), 0.0)
+                                }
+                                _ => ("—".into(), 0.0),
+                            };
+                            metric_bar(ui, &i18n::tr("GPU memory"), &used_txt, frac);
+                            if let Some(load) = res.gpu_load {
+                                metric_row(ui, &i18n::tr("GPU load"), &format!("{:.0} %", load));
+                            }
+                            if let Some(p) = res.gpu_power {
+                                metric_row(ui, &i18n::tr("GPU power"), &format!("{:.0} W", p));
+                            }
+                            if let Some(t) = res.gpu_temp {
+                                metric_row(
+                                    ui,
+                                    &i18n::tr("GPU temperature"),
+                                    &format!("{:.0} °C", t),
+                                );
+                            }
+                        }
+                        ui.add_space(4.0);
+                        if res.ram_total_bytes > 0 {
+                            let total = res.ram_total_bytes as f64;
+                            let used = res.ram_used_bytes as f64;
+                            let txt = format!("{} / {}", fmt_gb_bytes(used), fmt_gb_bytes(total));
+                            metric_bar(ui, &i18n::tr("RAM"), &txt, (used / total) as f32);
+                        } else {
+                            ui.label(RichText::new(i18n::tr("RAM: not available")).weak());
+                        }
+                        ui.add_space(4.0);
+                        let disk = activity.as_ref().map(|a| a.disk_read_mb).unwrap_or(0.0);
+                        metric_row(ui, &i18n::tr("SSD read"), &format!("{:.1} MB/s", disk));
+                    });
+                };
+
+                if two_col {
+                    ui.columns(2, |cols| {
+                        draw_version(&mut cols[0]);
+                        draw_resources(&mut cols[1]);
+                    });
+                } else {
+                    draw_version(ui);
+                    ui.add_space(12.0);
+                    draw_resources(ui);
+                }
+                ui.add_space(10.0);
+            });
+        ctx.request_repaint_after(Duration::from_millis(1000));
+        action
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Monitoring page (live summary + "Open web monitoring")
+// ---------------------------------------------------------------------------
+
+pub struct MonitorPage {
+    shared: Shared,
+    resources: ResourceProbe,
+    engine_probe: EngineProbe,
+    cfg_gen: u64,
+    base: String,
+    service: String,
+    copied: Option<(String, Instant)>,
+}
+
+impl MonitorPage {
+    pub fn new(shared: Shared) -> Self {
+        Self {
+            shared,
+            resources: ResourceProbe::default(),
+            engine_probe: EngineProbe::default(),
+            cfg_gen: u64::MAX,
+            base: String::new(),
+            service: String::new(),
+            copied: None,
+        }
+    }
+
+    fn refresh_config(&mut self) {
+        let cfg_gen = self.shared.cfg_generation.load(Ordering::SeqCst);
+        if self.cfg_gen == cfg_gen && !self.base.is_empty() {
+            return;
+        }
+        self.cfg_gen = cfg_gen;
+        let settings = self.shared.config();
+        self.base = crate::engine::resolve_monitor_url(&settings, &self.shared.sudo);
+        let s = settings.service.trim().to_string();
+        self.service = if s.is_empty() {
+            paths::DEFAULT_SERVICE.to_string()
+        } else {
+            s
+        };
+    }
+
+    pub fn render(&mut self, ui: &mut Ui) {
+        let ctx = ui.ctx().clone();
+        self.resources.poll(&ctx, &self.shared);
+        self.engine_probe.poll(&ctx, &self.shared);
+        self.refresh_config();
+        let shared = self.shared.clone();
+        let activity = shared.engine_activity.lock().ok().and_then(|v| v.clone());
+        let base = self.base.clone();
+        let url = base.clone();
+        let service = self.service.clone();
+        if let Some((_, at)) = self.copied {
+            if at.elapsed() >= Duration::from_secs(2) {
+                self.copied = None;
+            }
+        }
+        let active = self.engine_probe.active;
+        let res_val = self.resources.value().clone();
+
+        egui::ScrollArea::vertical()
+            .id_salt("monitor_scroll")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                page_heading(
+                    ui,
+                    &i18n::tr("Monitoring"),
+                    &i18n::tr("Live engine and hardware status"),
+                );
+                card(ui, "monitor_engine", |ui| {
+                    card_heading(ui, VectorIcon::Monitoring, &i18n::tr("Engine"));
+                    ui.horizontal(|ui| {
+                        status_dot(ui, active);
+                        let text = if active {
+                            i18n::tr_f("{service} started", &[("service", service.as_str())])
+                        } else {
+                            i18n::tr_f("{service} stopped", &[("service", service.as_str())])
+                        };
+                        ui.label(RichText::new(text).strong());
+                    });
+                    match activity
+                        .as_ref()
+                        .map(|a| a.model.trim().to_string())
+                        .filter(|m| !m.is_empty())
+                    {
+                        Some(m) => {
+                            ui.label(RichText::new(i18n::tr_f(
+                                "Model: {model}",
+                                &[("model", m.as_str())],
+                            )));
+                        }
+                        None => {
+                            ui.label(RichText::new(i18n::tr("No model loaded")).weak());
+                        }
+                    }
+                    if let Some(line) = crate::engine_activity::activity_status_line(&shared) {
+                        ui.label(RichText::new(line).color(success_color(ui)));
+                    }
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        let shown = base.trim_end_matches('/').to_string();
+                        ui.label(RichText::new(shown).monospace().strong());
+                        widgets::right_in_row(ui, |ui| {
+                            if button_icon_only(
+                                ui,
+                                VectorIcon::Copy,
+                                &i18n::tr("Copy"),
+                                BtnKind::Ghost,
+                            )
+                            .clicked()
+                            {
+                                ui.ctx().copy_text(url.clone());
+                                self.copied = Some(("url".into(), Instant::now()));
+                            }
+                            if at_is_recent(&self.copied, "url") {
+                                ui.label(RichText::new(i18n::tr("Copied")).weak().size(12.0));
+                            }
+                        });
+                    });
+                    ui.add_space(8.0);
+                    ui.horizontal_wrapped(|ui| {
+                        if vbutton(
+                            ui,
+                            Some(VectorIcon::Monitoring),
+                            &i18n::tr("Open web monitoring"),
+                            BtnKind::Primary,
+                            true,
+                        )
+                        .clicked()
+                        {
+                            crate::ui::host::open_monitor(&shared);
+                        }
+                        if vbutton(
+                            ui,
+                            None,
+                            &i18n::tr("Open in browser"),
+                            BtnKind::Secondary,
+                            true,
+                        )
+                        .clicked()
+                        {
+                            let _ = open::that(url.clone());
+                        }
+                    });
+                    if !base.trim().is_empty() {
+                        ui.label(RichText::new(base.as_str()).weak().size(11.0));
+                    }
+                });
+                ui.add_space(12.0);
+                card(ui, "monitor_resources", |ui| {
+                    card_heading(ui, VectorIcon::Gpu, &i18n::tr("Resources"));
+                    ui.add_space(2.0);
+                    if res_val.gpu_name.is_empty() {
+                        ui.label(RichText::new(i18n::tr("GPU: not detected")).weak());
+                    } else {
+                        ui.label(RichText::new(res_val.gpu_name.as_str()).strong());
+                        let (used_txt, frac) = match (res_val.vram_used_mib, res_val.vram_total_mib)
+                        {
+                            (Some(u), Some(t)) if t > 0.0 => (
+                                format!(
+                                    "{} / {}",
+                                    fmt_gb_bytes(u * 1024.0 * 1024.0),
+                                    fmt_gb_bytes(t * 1024.0 * 1024.0)
+                                ),
+                                (u / t) as f32,
+                            ),
+                            (_, Some(t)) if t > 0.0 => {
+                                (format!("— / {}", fmt_gb_bytes(t * 1024.0 * 1024.0)), 0.0)
+                            }
+                            _ => ("—".into(), 0.0),
+                        };
+                        metric_bar(ui, &i18n::tr("GPU memory"), &used_txt, frac);
+                        if let Some(load) = res_val.gpu_load {
+                            metric_row(ui, &i18n::tr("GPU load"), &format!("{:.0} %", load));
+                        }
+                        if let Some(p) = res_val.gpu_power {
+                            metric_row(ui, &i18n::tr("GPU power"), &format!("{:.0} W", p));
+                        }
+                        if let Some(t) = res_val.gpu_temp {
+                            metric_row(ui, &i18n::tr("GPU temperature"), &format!("{:.0} °C", t));
+                        }
+                    }
+                    ui.add_space(4.0);
+                    if res_val.ram_total_bytes > 0 {
+                        let total = res_val.ram_total_bytes as f64;
+                        let used = res_val.ram_used_bytes as f64;
+                        let txt = format!("{} / {}", fmt_gb_bytes(used), fmt_gb_bytes(total));
+                        metric_bar(ui, &i18n::tr("RAM"), &txt, (used / total) as f32);
+                    } else {
+                        ui.label(RichText::new(i18n::tr("RAM: not available")).weak());
+                    }
+                    ui.add_space(4.0);
+                    let disk = activity.as_ref().map(|a| a.disk_read_mb).unwrap_or(0.0);
+                    metric_row(ui, &i18n::tr("SSD read"), &format!("{:.1} MB/s", disk));
+                });
+                ui.add_space(10.0);
+            });
+        ctx.request_repaint_after(Duration::from_millis(1000));
+    }
+}
+
+// ---------------------------------------------------------------------------
+// In-window subpage state
+// ---------------------------------------------------------------------------
+
+enum SubpageState {
+    EngineVersion(crate::ui::engine_version::EngineVersionApp),
+    EngineConfig(crate::ui::engine_config::EngineConfigApp),
+    Bench(crate::ui::bench::BenchApp),
+    ModelParams(crate::ui::model_params::ModelParamsApp),
+    TorrentSearch(crate::ui::torrent_search::TorrentSearchApp),
+    About(crate::ui::about::AboutApp),
+    SetupWizard(crate::ui::setup_wizard::SetupWizardApp),
+}
+
+impl SubpageState {
+    fn render(&mut self, ui: &mut Ui) {
+        match self {
+            SubpageState::EngineVersion(a) => a.render(ui),
+            SubpageState::EngineConfig(a) => a.render(ui),
+            SubpageState::Bench(a) => a.render(ui),
+            SubpageState::ModelParams(a) => a.render(ui),
+            SubpageState::TorrentSearch(a) => a.render(ui),
+            SubpageState::About(a) => a.render(ui),
+            SubpageState::SetupWizard(a) => a.render(ui),
+        }
+    }
+
+    fn should_close(&self) -> bool {
+        match self {
+            SubpageState::EngineVersion(a) => a.should_close,
+            SubpageState::EngineConfig(a) => a.should_close,
+            SubpageState::Bench(a) => a.should_close,
+            SubpageState::ModelParams(a) => a.should_close,
+            SubpageState::TorrentSearch(a) => a.should_close,
+            SubpageState::About(a) => a.should_close,
+            SubpageState::SetupWizard(a) => a.should_close,
+        }
+    }
+}
+
+fn subpage_title(shared: &Shared, sub: &Subpage) -> String {
+    let cfg = shared.config();
+    match sub {
+        Subpage::EngineVersion => i18n::tr("Engine Version"),
+        Subpage::EngineConfig => DialogKind::EngineConfig.title(&cfg),
+        Subpage::Bench(n, p) => DialogKind::Bench(n.clone(), p.clone()).title(&cfg),
+        Subpage::ModelParams(p) => DialogKind::ModelParams(p.clone()).title(&cfg),
+        Subpage::TorrentSearch(_) => i18n::tr("Torrent Search"),
+        Subpage::About => i18n::tr_f("About {app}", &[("app", paths::APP_NAME)]),
+        Subpage::SetupWizard => i18n::tr("Basalt Manager Setup"),
+    }
+}
+
+fn make_subpage(shared: &Shared, sub: &Subpage) -> SubpageState {
+    match sub {
+        Subpage::EngineVersion => SubpageState::EngineVersion(
+            crate::ui::engine_version::EngineVersionApp::new(shared.clone()),
+        ),
+        Subpage::EngineConfig => SubpageState::EngineConfig(
+            crate::ui::engine_config::EngineConfigApp::new(shared.clone()),
+        ),
+        Subpage::Bench(n, p) => SubpageState::Bench(crate::ui::bench::BenchApp::new(
+            shared.clone(),
+            n.clone(),
+            p.clone(),
+        )),
+        Subpage::ModelParams(p) => SubpageState::ModelParams(
+            crate::ui::model_params::ModelParamsApp::new(shared.clone(), p.clone()),
+        ),
+        Subpage::TorrentSearch(p) => SubpageState::TorrentSearch(
+            crate::ui::torrent_search::TorrentSearchApp::new(shared.clone(), p.clone()),
+        ),
+        Subpage::About => {
+            let mut app = crate::ui::about::AboutApp::new(shared.clone());
+            app.page_mode = true;
+            SubpageState::About(app)
+        }
+        Subpage::SetupWizard => {
+            let mut app = crate::ui::setup_wizard::SetupWizardApp::new(shared.clone());
+            app.page_mode = true;
+            SubpageState::SetupWizard(app)
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// MainWindowApp
+// ---------------------------------------------------------------------------
+
+pub struct MainWindowApp {
+    shared: Shared,
+    current: MainTarget,
+    /// Previous primary pages (Back returns here).
+    history: Vec<MainTarget>,
+    sub_state: Option<SubpageState>,
+
+    home: Option<HomePage>,
+    monitor: Option<MonitorPage>,
+    models: Option<crate::ui::models::ModelsApp>,
+    logs: Option<crate::ui::logs::LogsApp>,
+    torrents: Option<crate::ui::torrent_share::TorrentShareApp>,
+    settings: Option<crate::ui::settings::SettingsApp>,
+
+    /// In-process host opener queue (non-modal dialogs navigate in-window).
+    open_rx: Option<Receiver<MainTarget>>,
+    /// Daemon → main window navigation commands (Unix child process).
+    cmd_rx: Option<Receiver<MainTarget>>,
+    /// Last wizard-open notification sent/observed, to avoid duplicates.
+    wizard_notified: bool,
+    /// Off-thread engine-status probe for the sidebar footer.
+    sidebar_probe: EngineProbe,
+}
+
+impl MainWindowApp {
+    pub fn new(
+        shared: Shared,
+        initial: MainTarget,
+        open_rx: Option<Receiver<MainTarget>>,
+        cmd_rx: Option<Receiver<MainTarget>>,
+    ) -> Self {
+        let mut app = Self {
+            shared,
+            current: initial.clone(),
+            history: Vec::new(),
+            sub_state: None,
+            home: None,
+            monitor: None,
+            models: None,
+            logs: None,
+            torrents: None,
+            settings: None,
+            open_rx,
+            cmd_rx,
+            wizard_notified: false,
+            sidebar_probe: EngineProbe::default(),
+        };
+        app.enter_current(true);
+        app
+    }
+
+    /// True while the setup wizard occupies the window (locks tray actions /
+    /// defers update checks).
+    pub fn wizard_open(&self) -> bool {
+        matches!(self.current, MainTarget::Subpage(Subpage::SetupWizard))
+    }
+
+    /// Drain navigation commands from the daemon socket / in-process opener.
+    pub fn logic(&mut self, ctx: &egui::Context) {
+        let mut targets: Vec<MainTarget> = Vec::new();
+        if let Some(rx) = &self.cmd_rx {
+            while let Ok(t) = rx.try_recv() {
+                targets.push(t);
+            }
+        }
+        if let Some(rx) = &self.open_rx {
+            while let Ok(t) = rx.try_recv() {
+                targets.push(t);
+            }
+        }
+        for t in targets {
+            if self.current == t {
+                continue;
+            }
+            self.navigate(t);
+            ctx.request_repaint();
+        }
+    }
+
+    fn notify_wizard(&mut self, open: bool) {
+        if self.wizard_notified == open {
+            return;
+        }
+        self.wizard_notified = open;
+        if crate::ipc::is_child() {
+            crate::ipc::send(&crate::ipc::Msg::WizardOpen(open));
+        }
+    }
+
+    /// Re-create the Settings page state after Save/Cancel/Esc while the
+    /// Settings page stays selected: the form reloads persisted config values
+    /// instead of leaving a blank page (when the wizard button was pressed
+    /// the page navigates to the Setup Wizard instead).
+    fn reset_settings_page(&mut self, wizard: bool) {
+        self.settings = None;
+        if !wizard && matches!(self.current, MainTarget::Page(MainPage::Settings)) {
+            let mut app = crate::ui::settings::SettingsApp::new(self.shared.clone());
+            app.page_mode = true;
+            self.settings = Some(app);
+        }
+    }
+
+    fn leave_current(&mut self) {
+        match &self.current {
+            MainTarget::Subpage(Subpage::SetupWizard) => self.notify_wizard(false),
+            _ => {}
+        }
+        if matches!(self.current, MainTarget::Subpage(Subpage::Bench(..))) {
+            let _ = crate::ui::bench::cancel_active_bench_and_wait(Duration::from_secs(5));
+        }
+        if matches!(self.current, MainTarget::Page(MainPage::Logs)) {
+            self.logs = None;
+        }
+        if matches!(self.current, MainTarget::Page(MainPage::Settings)) {
+            self.settings = None;
+        }
+        self.sub_state = None;
+    }
+
+    fn ensure_page_state(&mut self) {
+        match &self.current {
+            MainTarget::Page(MainPage::Home) => {
+                if self.home.is_none() {
+                    self.home = Some(HomePage::new(self.shared.clone()));
+                }
+            }
+            MainTarget::Page(MainPage::Monitoring) => {
+                if self.monitor.is_none() {
+                    self.monitor = Some(MonitorPage::new(self.shared.clone()));
+                }
+            }
+            MainTarget::Page(MainPage::Models) => {
+                if self.models.is_none() {
+                    let mut app = crate::ui::models::ModelsApp::new(self.shared.clone());
+                    app.page_mode = true;
+                    self.models = Some(app);
+                }
+            }
+            MainTarget::Page(MainPage::Logs) => {
+                if self.logs.is_none() {
+                    let mut app = crate::ui::logs::LogsApp::new(self.shared.clone());
+                    app.page_mode = true;
+                    self.logs = Some(app);
+                }
+            }
+            MainTarget::Page(MainPage::Torrents) => {
+                if self.torrents.is_none() {
+                    let mut app =
+                        crate::ui::torrent_share::TorrentShareApp::new(self.shared.clone());
+                    app.page_mode = true;
+                    self.torrents = Some(app);
+                }
+            }
+            MainTarget::Page(MainPage::Settings) => {
+                if self.settings.is_none() {
+                    let mut app = crate::ui::settings::SettingsApp::new(self.shared.clone());
+                    app.page_mode = true;
+                    self.settings = Some(app);
+                }
+            }
+            MainTarget::Subpage(_) => {}
+        }
+        if let MainTarget::Subpage(sub) = &self.current {
+            if self.sub_state.is_none() {
+                self.sub_state = Some(make_subpage(&self.shared, sub));
+            }
+        }
+    }
+
+    fn enter_current(&mut self, fresh: bool) {
+        let _ = fresh;
+        let is_wizard = matches!(self.current, MainTarget::Subpage(Subpage::SetupWizard));
+        self.ensure_page_state();
+        if is_wizard {
+            self.notify_wizard(true);
+        }
+    }
+
+    fn navigate(&mut self, target: MainTarget) {
+        self.leave_current();
+        match &target {
+            MainTarget::Page(_) => self.history.clear(),
+            MainTarget::Subpage(_) => {
+                // Keep the previous primary page as the Back destination.
+                if let MainTarget::Page(_) = &self.current {
+                    self.history.push(self.current.clone());
+                }
+            }
+        }
+        self.current = target;
+        self.enter_current(true);
+    }
+
+    fn navigate_subpage(&mut self, sub: Subpage) {
+        let target = MainTarget::Subpage(sub);
+        if self.current == target {
+            return;
+        }
+        self.leave_current();
+        if let MainTarget::Page(_) = &self.current {
+            self.history.push(self.current.clone());
+        }
+        self.current = target;
+        self.enter_current(true);
+    }
+
+    fn go_back(&mut self) {
+        self.leave_current();
+        let prev = self
+            .history
+            .pop()
+            .unwrap_or(MainTarget::Page(MainPage::Home));
+        self.current = prev;
+        self.enter_current(true);
+    }
+
+    fn open_page(&mut self, page: MainPage) {
+        let target = MainTarget::Page(page);
+        if self.current == target {
+            return;
+        }
+        self.leave_current();
+        self.history.clear();
+        self.current = target;
+        self.enter_current(true);
+    }
+
+    /// External navigation entry for the in-process host (tray menu, installer
+    /// controller): same semantics as a daemon command target.
+    pub fn open_target(&mut self, target: MainTarget) {
+        if self.current == target {
+            return;
+        }
+        self.navigate(target);
+    }
+
+    // --- sidebar -----------------------------------------------------------
+
+    fn render_sidebar(&mut self, ui: &mut Ui, active: bool) -> Option<SidebarAction> {
+        let mut action: Option<SidebarAction> = None;
+        let visuals = ui.visuals().clone();
+        let width = ui.available_width();
+        let brand_theme = self.shared.with_config(|c| c.icon_theme.clone());
+
+        // Brand block.
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            let (rect, _) = ui.allocate_exact_size(egui::vec2(40.0, 40.0), Sense::hover());
+            vector_icons::paint_logo(ui.painter(), rect, &brand_theme, active);
+            ui.vertical(|ui| {
+                ui.label(
+                    RichText::new("Basalt")
+                        .size(21.0)
+                        .strong()
+                        .color(visuals.strong_text_color()),
+                );
+                ui.label(
+                    RichText::new(format!("v{}", paths::APP_VERSION))
+                        .weak()
+                        .size(11.0)
+                        .monospace(),
+                );
+            });
+        });
+        ui.add_space(14.0);
+        ui.separator();
+        ui.add_space(8.0);
+
+        for page in MainPage::ALL {
+            let selected = matches!(&self.current, MainTarget::Page(p) if *p == page);
+            let (rect, resp) = ui.allocate_exact_size(egui::vec2(width, 40.0), Sense::click());
+            let accent = ui.visuals().selection.bg_fill;
+            let painter = ui.painter();
+            let fill = if selected {
+                Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 46)
+            } else if resp.hovered() {
+                visuals.widgets.hovered.bg_fill
+            } else {
+                Color32::TRANSPARENT
+            };
+            painter.rect(
+                rect,
+                CornerRadius::same(7),
+                fill,
+                Stroke::NONE,
+                egui::StrokeKind::Inside,
+            );
+            if selected {
+                let bar = egui::Rect::from_min_size(
+                    egui::pos2(rect.left(), rect.center().y - 10.0),
+                    egui::vec2(3.0, 20.0),
+                );
+                painter.rect_filled(bar, CornerRadius::same(2), accent);
+            }
+            let icon_color = if selected {
+                accent
+            } else {
+                visuals.text_color()
+            };
+            let ir = egui::Rect::from_min_size(
+                egui::pos2(rect.left() + 14.0, rect.center().y - 11.0),
+                egui::vec2(22.0, 22.0),
+            );
+            vector_icons::paint_icon(painter, ir, VectorIcon::page_icon(page), icon_color, 1.8);
+            let text_pos = egui::pos2(rect.left() + 46.0, rect.center().y);
+            let font = egui::FontId::proportional(15.0);
+            let text_color = if selected {
+                visuals.strong_text_color()
+            } else {
+                visuals.text_color()
+            };
+            painter.text(
+                text_pos,
+                Align2::LEFT_CENTER,
+                page.label(),
+                font,
+                text_color,
+            );
+            let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+            if resp.clicked() {
+                action = Some(SidebarAction::Page(page));
+            }
+            ui.add_space(2.0);
+        }
+
+        // Footer: engine status + About.
+        let footer_h = 78.0;
+        let rem = ui.available_height();
+        if rem > footer_h + 6.0 {
+            ui.add_space(rem - footer_h - 4.0);
+        }
+        ui.separator();
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            status_dot(ui, active);
+            let service = self.shared.with_config(|c| {
+                let s = c.service.trim().to_string();
+                if s.is_empty() {
+                    paths::DEFAULT_SERVICE.to_string()
+                } else {
+                    s
+                }
+            });
+            let text = if active {
+                i18n::tr_f("{service} started", &[("service", service.as_str())])
+            } else {
+                i18n::tr_f("{service} stopped", &[("service", service.as_str())])
+            };
+            ui.label(RichText::new(text).size(12.0));
+        });
+        ui.add_space(2.0);
+        let about_selected = matches!(&self.current, MainTarget::Subpage(Subpage::About));
+        let (r, resp) = ui.allocate_exact_size(egui::vec2(width, 34.0), Sense::click());
+        let painter = ui.painter();
+        let fill = if resp.hovered() {
+            visuals.widgets.hovered.bg_fill
+        } else {
+            Color32::TRANSPARENT
+        };
+        painter.rect(
+            r,
+            CornerRadius::same(7),
+            fill,
+            Stroke::NONE,
+            egui::StrokeKind::Inside,
+        );
+        let col = if about_selected {
+            ui.visuals().selection.bg_fill
+        } else {
+            visuals.weak_text_color()
+        };
+        let ir = egui::Rect::from_min_size(
+            egui::pos2(r.left() + 14.0, r.center().y - 9.0),
+            egui::vec2(18.0, 18.0),
+        );
+        vector_icons::paint_icon(painter, ir, VectorIcon::About, col, 1.7);
+        painter.text(
+            egui::pos2(r.left() + 46.0, r.center().y),
+            Align2::LEFT_CENTER,
+            i18n::tr("About"),
+            egui::FontId::proportional(14.0),
+            if about_selected {
+                visuals.strong_text_color()
+            } else {
+                visuals.text_color()
+            },
+        );
+        if resp
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .clicked()
+        {
+            action = Some(SidebarAction::ToggleAbout);
+        }
+        action
+    }
+
+    fn render_page(&mut self, ui: &mut Ui) -> Option<Subpage> {
+        match self.current.clone() {
+            MainTarget::Page(MainPage::Home) => self
+                .home
+                .as_mut()
+                .and_then(|p| p.render(ui))
+                .and_then(|a| match a {
+                    HomeAction::OpenVersions => Some(Subpage::EngineVersion),
+                }),
+            MainTarget::Page(MainPage::Models) => {
+                if let Some(a) = self.models.as_mut() {
+                    a.render(ui);
+                }
+                None
+            }
+            MainTarget::Page(MainPage::Monitoring) => {
+                if let Some(a) = self.monitor.as_mut() {
+                    a.render(ui);
+                }
+                None
+            }
+            MainTarget::Page(MainPage::Logs) => {
+                if let Some(a) = self.logs.as_mut() {
+                    a.render(ui);
+                }
+                None
+            }
+            MainTarget::Page(MainPage::Torrents) => {
+                if let Some(a) = self.torrents.as_mut() {
+                    a.render(ui);
+                }
+                None
+            }
+            MainTarget::Page(MainPage::Settings) => {
+                let mut wizard = false;
+                let mut reset = false;
+                if let Some(a) = self.settings.as_mut() {
+                    a.render(ui);
+                    if a.should_close {
+                        reset = true;
+                        wizard = a.open_wizard_after;
+                    }
+                }
+                if reset {
+                    // Settings as a sidebar page never closes the window:
+                    // Save/Cancel/Esc restart the form from the persisted
+                    // config (accepted values on Save, rolled-back values on
+                    // Cancel) and stay on the Settings page.
+                    self.reset_settings_page(wizard);
+                }
+                if wizard {
+                    return Some(Subpage::SetupWizard);
+                }
+                None
+            }
+            MainTarget::Subpage(sub) => {
+                if matches!(sub, Subpage::SetupWizard) {
+                    // First-run wizard occupies the window and keeps its
+                    // content width (620) centred; the sidebar and Back header
+                    // stay hidden so navigation is locked while it runs.
+                    let mut close_sub = false;
+                    if let Some(st) = self.sub_state.as_mut() {
+                        let avail = ui.available_rect_before_wrap();
+                        let w = avail.width().min(640.0).max(320.0);
+                        let rect = egui::Rect::from_min_size(
+                            egui::pos2(avail.center().x - w / 2.0, avail.top()),
+                            egui::vec2(w, avail.height()),
+                        );
+                        ui.scope_builder(
+                            egui::UiBuilder::new()
+                                .max_rect(rect)
+                                .layout(egui::Layout::top_down(egui::Align::Min)),
+                            |ui| {
+                                ui.set_clip_rect(rect);
+                                st.render(ui);
+                            },
+                        );
+                        close_sub = st.should_close();
+                    }
+                    if close_sub {
+                        self.go_back();
+                    }
+                    return None;
+                }
+                // Subpage header row with Back.
+                let title = subpage_title(&self.shared, &sub);
+                let mut back = false;
+                egui::Panel::top("mw_sub_header")
+                    .frame(egui::Frame::new().inner_margin(Margin {
+                        left: 14,
+                        right: 14,
+                        top: 8,
+                        bottom: 6,
+                    }))
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            if button_icon_only(
+                                ui,
+                                VectorIcon::Back,
+                                &i18n::tr("Back"),
+                                BtnKind::Ghost,
+                            )
+                            .clicked()
+                            {
+                                back = true;
+                            }
+                            ui.label(RichText::new(title.as_str()).size(16.0).strong());
+                        });
+                    });
+                if back {
+                    self.go_back();
+                    return None;
+                }
+                let mut close_sub = false;
+                if let Some(st) = self.sub_state.as_mut() {
+                    st.render(ui);
+                    close_sub = st.should_close();
+                }
+                if close_sub {
+                    self.go_back();
+                }
+                let _ = sub;
+                None
+            }
+        }
+    }
+
+    pub fn render(&mut self, ui: &mut Ui) {
+        self.logic(ui.ctx());
+        self.sidebar_probe.poll(ui.ctx(), &self.shared);
+        let active_engine = self.sidebar_probe.active;
+        let is_wizard = matches!(self.current, MainTarget::Subpage(Subpage::SetupWizard));
+
+        let mut sidebar_action: Option<SidebarAction> = None;
+        if !is_wizard {
+            egui::Panel::left("mw_sidebar")
+                .exact_size(SIDEBAR_W)
+                .frame(
+                    egui::Frame::new()
+                        .fill(widgets::header_fill(ui))
+                        .inner_margin(Margin {
+                            left: 12,
+                            right: 12,
+                            top: 8,
+                            bottom: 10,
+                        })
+                        .stroke(Stroke::NONE),
+                )
+                .show(ui, |ui| {
+                    sidebar_action = self.render_sidebar(ui, active_engine);
+                });
+        }
+
+        let visual_pad = matches!(
+            self.current,
+            MainTarget::Page(MainPage::Home) | MainTarget::Page(MainPage::Monitoring)
+        );
+        let frame = if visual_pad {
+            egui::Frame::new().inner_margin(Margin {
+                left: 20,
+                right: 20,
+                top: 14,
+                bottom: 12,
+            })
+        } else {
+            egui::Frame::new()
+        };
+        let mut open_sub: Option<Subpage> = None;
+        egui::CentralPanel::default().frame(frame).show(ui, |ui| {
+            open_sub = self.render_page(ui);
+        });
+
+        if let Some(a) = sidebar_action {
+            match a {
+                SidebarAction::Page(p) => self.open_page(p),
+                SidebarAction::ToggleAbout => {
+                    if matches!(&self.current, MainTarget::Subpage(Subpage::About)) {
+                        self.go_back();
+                    } else {
+                        self.navigate_subpage(Subpage::About);
+                    }
+                }
+            }
+        }
+        if let Some(sub) = open_sub {
+            self.navigate_subpage(sub);
+        }
+        ui.ctx().request_repaint_after(self.idle_repaint());
+    }
+
+    /// Repaint cadence when idle: pages/animations request their own; the
+    /// shell keeps a 350 ms tick while an action/subpage spinner is live.
+    fn idle_repaint(&self) -> Duration {
+        if self
+            .home
+            .as_ref()
+            .is_some_and(|h| h.engine_card.action.is_some())
+        {
+            Duration::from_millis(250)
+        } else {
+            Duration::from_millis(1000)
+        }
+    }
+}
+
+enum SidebarAction {
+    Page(MainPage),
+    ToggleAbout,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::Config;
+    use crate::sudo::Sudo;
+
+    fn shared() -> (tokio::runtime::Runtime, Shared) {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let shared = crate::ui::new_context(Config::default(), Sudo::new(""), rt.handle().clone());
+        (rt, shared)
+    }
+
+    #[test]
+    fn target_roundtrip_and_dialog_mapping() {
+        let targets = [
+            MainTarget::Page(MainPage::Home),
+            MainTarget::Page(MainPage::Models),
+            MainTarget::Page(MainPage::Monitoring),
+            MainTarget::Page(MainPage::Logs),
+            MainTarget::Page(MainPage::Torrents),
+            MainTarget::Page(MainPage::Settings),
+            MainTarget::Subpage(Subpage::EngineVersion),
+            MainTarget::Subpage(Subpage::EngineConfig),
+            MainTarget::Subpage(Subpage::Bench("m".into(), PathBuf::from("/tmp/m"))),
+            MainTarget::Subpage(Subpage::ModelParams(PathBuf::from("/tmp/m"))),
+            MainTarget::Subpage(Subpage::TorrentSearch(Some("q".into()))),
+            MainTarget::Subpage(Subpage::About),
+            MainTarget::Subpage(Subpage::SetupWizard),
+        ];
+        for t in targets {
+            let enc = encode_target(&t);
+            assert_eq!(
+                decode_target(&enc).as_ref(),
+                Some(&t),
+                "roundtrip failed for {t:?}"
+            );
+        }
+        assert_eq!(
+            target_from_dialog(&DialogKind::Models),
+            Some(MainTarget::Page(MainPage::Models))
+        );
+        assert_eq!(
+            target_from_dialog(&DialogKind::EngineVersion),
+            Some(MainTarget::Subpage(Subpage::EngineVersion))
+        );
+        assert_eq!(
+            target_from_dialog(&DialogKind::About),
+            Some(MainTarget::Subpage(Subpage::About))
+        );
+        let (tx, _rx) = channel::<crate::ui::PromptAnswer>();
+        assert_eq!(
+            target_from_dialog(&DialogKind::Prompt {
+                id: 1,
+                spec: crate::ui::PromptSpec::Question {
+                    title: "t".into(),
+                    text: "x".into(),
+                    default_yes: true,
+                },
+                tx,
+                reply: None,
+            }),
+            None
+        );
+    }
+
+    #[test]
+    fn version_status_classifies_current_latest() {
+        assert_eq!(
+            version_status("v1.4.0", "v1.5.0"),
+            VersionStatus::UpdateAvailable
+        );
+        assert_eq!(version_status("v1.5.0", "v1.5.0"), VersionStatus::UpToDate);
+        assert_eq!(version_status("v1.5.0", "v1.4.0"), VersionStatus::UpToDate);
+        assert_eq!(version_status("", "v1.5.0"), VersionStatus::NotInstalled);
+        assert_eq!(version_status("", ""), VersionStatus::Unknown);
+        assert_eq!(version_status("v1.4.0", ""), VersionStatus::UpToDate);
+    }
+
+    #[test]
+    fn nvidia_smi_and_meminfo_parsers() {
+        let live =
+            parse_nvidia_smi_live("NVIDIA GeForce RTX 5060 Ti, 16384, 15104, 46, 248.33, 64\n")
+                .unwrap();
+        assert_eq!(live.gpu_name, "NVIDIA GeForce RTX 5060 Ti");
+        assert_eq!(live.vram_total_mib, Some(16384.0));
+        assert_eq!(live.vram_used_mib, Some(15104.0));
+        assert_eq!(live.gpu_load, Some(46.0));
+        assert_eq!(live.gpu_power, Some(248.33));
+        assert_eq!(live.gpu_temp, Some(64.0));
+        assert!(parse_nvidia_smi_live("").is_none());
+        assert!(parse_nvidia_smi_live("gpu, 1").is_none());
+        let (total, used) =
+            parse_meminfo("MemTotal: 65536000 kB\nMemFree: 1 kB\nMemAvailable: 40000000 kB\n")
+                .unwrap();
+        assert_eq!(total, 65536000 * 1024u64);
+        assert_eq!(used, (65536000u64 - 40000000u64) * 1024);
+        assert!(parse_meminfo("no meminfo").is_none());
+    }
+
+    #[test]
+    fn initial_size_reads_saved_main_geometry_or_default() {
+        let (_rt, shared) = shared();
+        assert_eq!(initial_main_size(&shared), MAIN_DEFAULT_SIZE);
+        shared
+            .cfg
+            .lock()
+            .unwrap()
+            .window_sizes
+            .insert(MAIN_GEO_KEY.into(), vec![1200, 760]);
+        assert_eq!(initial_main_size(&shared), [1200.0, 760.0]);
+        shared
+            .cfg
+            .lock()
+            .unwrap()
+            .window_sizes
+            .insert(MAIN_GEO_KEY.into(), vec![400, 300]);
+        assert_eq!(initial_main_size(&shared), MAIN_DEFAULT_SIZE);
+    }
+
+    #[test]
+    fn page_labels_cover_all_and_unique_icons() {
+        use std::collections::HashSet;
+        let mut icons = HashSet::new();
+        for p in MainPage::ALL {
+            assert!(!p.label().trim().is_empty() || p == MainPage::Home);
+            icons.insert(VectorIcon::page_icon(p));
+        }
+        assert_eq!(icons.len(), MainPage::ALL.len());
+    }
+
+    #[test]
+    fn headless_sidebar_and_overview_render() {
+        let _guard = crate::ui::measure_guard();
+        let ctx = crate::ui::measure_context();
+        let (_rt, shared) = shared();
+        // Make sure heavy network/sudo work is never triggered synchronously
+        // here: build the shell with an empty page set and render only the
+        // sidebar through a full frame.
+        let mut app = MainWindowApp::new(shared, MainTarget::Page(MainPage::Home), None, None);
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1280.0, 820.0),
+            )),
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(input, |ui| app.render(ui));
+        out.textures_delta.clear();
+    }
+
+    #[test]
+    fn settings_page_reset_keeps_the_page_and_drops_dialog_close_flag() {
+        let (_rt, shared) = shared();
+        let mut app = MainWindowApp::new(shared, MainTarget::Page(MainPage::Settings), None, None);
+        assert!(app.settings.as_ref().is_some_and(|s| s.page_mode));
+        app.settings.as_mut().unwrap().should_close = true;
+        app.reset_settings_page(false);
+        assert_eq!(app.current, MainTarget::Page(MainPage::Settings));
+        assert!(
+            app.settings
+                .as_ref()
+                .is_some_and(|s| s.page_mode && !s.should_close)
+        );
+        // Wizard button: Settings is gone while the wizard subpage takes over.
+        app.reset_settings_page(true);
+        assert!(app.settings.is_none());
+    }
+
+    #[test]
+    fn about_subpage_does_not_refit_the_main_window() {
+        let (_rt, shared) = shared();
+        match make_subpage(&shared, &Subpage::About) {
+            SubpageState::About(a) => assert!(a.page_mode),
+            _ => panic!("about subpage expected"),
+        }
+    }
+}

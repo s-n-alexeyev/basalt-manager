@@ -51,6 +51,17 @@ fn main() {
     if args.iter().any(|a| a == "--transfer-worker") {
         basalt_manager::transfer_worker::run_worker();
     }
+    // Unified main-window child process (tray-daemon mode, v2.0): the eframe
+    // root window IS the main window, so the tray-daemon process maps no
+    // toplevel; closing it returns to the tray. Runs before the lock (the
+    // daemon holds it).
+    if let Some(pos) = args.iter().position(|a| a == "--main-window") {
+        let target = args
+            .get(pos + 1)
+            .and_then(|a| ui::main_window::decode_target(a))
+            .unwrap_or_default();
+        run_main_window_child(target);
+    }
     // Dialog child process (tray-daemon mode): the eframe root window IS the
     // dialog. Runs before the single-instance lock (the daemon holds it).
     if let Some(pos) = args.iter().position(|a| a == "--dialog") {
@@ -248,27 +259,117 @@ fn main() {
             .with_inner_size([1.0, 1.0])
             .with_decorations(false);
     } else if mode == ui::host::HostMode::Window {
-        root_builder = root_builder.with_inner_size([420.0, 540.0]);
+        root_builder = root_builder
+            .with_title(i18n::tr("Basalt Manager"))
+            .with_inner_size(ui::main_window::initial_main_size(&shared))
+            .with_min_inner_size(ui::main_window::MAIN_MIN_SIZE)
+            .with_resizable(true);
     }
     let mut options = eframe::NativeOptions {
         viewport: root_builder,
         ..Default::default()
     };
     force_wayland(&mut options);
+    let app = ui::host::HostApp::new(shared.clone(), tray, mode, wizard_needed);
+    let geo_slot = app.geo_slot();
+    let shared_persist = shared.clone();
     let _ = eframe::run_native(
         paths::APP_NAME,
         options,
-        Box::new(move |_| {
-            Ok(Box::new(ui::host::HostApp::new(
-                shared,
-                tray,
-                mode,
-                wizard_needed,
-            )))
-        }),
+        Box::new(move |_| Ok(Box::new(app))),
     );
+    // Window mode: remember the unified window size (main geometry key).
+    if mode == ui::host::HostMode::Window {
+        if let Ok(g) = geo_slot.lock() {
+            if g.len() >= 2 && g[0] >= ui::MIN_GEO_W && g[1] >= ui::MIN_GEO_H {
+                let mut cfg = shared_persist.cfg.lock().unwrap();
+                cfg.window_sizes
+                    .insert(ui::main_window::MAIN_GEO_KEY.to_string(), vec![g[0], g[1]]);
+                drop(cfg);
+                shared_persist.save_config();
+            }
+        }
+    }
+    // Window mode: closing the app must not orphan a running benchmark.
+    let _ =
+        basalt_manager::ui::bench::cancel_active_bench_and_wait(std::time::Duration::from_secs(5));
     // Window mode: closing the app stops the shared download worker.
     basalt_manager::transfer_worker::stop_worker();
+}
+
+/// Run the unified main window as a child process of the tray daemon
+/// (v2.0): the root window IS the main window; closing it returns to the
+/// tray (the daemon keeps the engine/seeders/downloads alive).
+fn run_main_window_child(target: ui::main_window::MainTarget) -> ! {
+    let cfg = config::Config::load();
+    i18n::load_languages(Some(&cfg));
+    i18n::set_language(&cfg.lang, Some(&cfg));
+
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .expect("tokio runtime");
+    let handle = rt.handle().clone();
+    let sudoer = sudo::Sudo::new("");
+    let shared = ui::new_context(cfg, sudoer, handle);
+
+    // Silent password fetch from the daemon (protected-path operations).
+    #[cfg(unix)]
+    {
+        let pw = basalt_manager::ipc::request_sudo_password();
+        if !pw.is_empty() {
+            shared.sudo.set_password(&pw);
+        }
+    }
+
+    let size = ui::main_window::initial_main_size(&shared);
+    let icon_theme = shared.with_config(|c| c.icon_theme.clone());
+    let _ = basalt_manager::icon::ensure_app_icon_entry(&icon_theme);
+    let icon = ui::window_icon_logo(&icon_theme);
+    let viewport = egui::ViewportBuilder::default()
+        .with_title(i18n::tr("Basalt Manager"))
+        .with_icon(icon)
+        .with_resizable(true)
+        // Same Wayland fractional-scaling clamp caveat as other windows.
+        .with_clamp_size_to_monitor_size(false)
+        .with_inner_size(size)
+        .with_min_inner_size(ui::main_window::MAIN_MIN_SIZE);
+    let mut options = eframe::NativeOptions {
+        viewport,
+        ..Default::default()
+    };
+    force_wayland(&mut options);
+
+    let ctx_slot = std::sync::Arc::new(std::sync::Mutex::new(None));
+    let cmd_rx = ui::main_window::bind_main_command_socket(ctx_slot.clone());
+    let app = ui::host::HostApp::new_main_child(shared.clone(), target, cmd_rx, Some(ctx_slot));
+    let geo_slot = app.geo_slot();
+    let shared_persist = shared.clone();
+    if let Err(e) = eframe::run_native(
+        paths::APP_NAME,
+        options,
+        Box::new(move |_| Ok(Box::new(app))),
+    ) {
+        util::warn(&format!("main window run_native failed: {e}"));
+    }
+    // Closing the window mid-benchmark must not orphan the benchmark process.
+    let _ =
+        basalt_manager::ui::bench::cancel_active_bench_and_wait(std::time::Duration::from_secs(5));
+    // Remember the unified main-window size (daemon-spawned children only; a
+    // manual `--main-window` test launch must not overwrite the user's config).
+    if std::env::var_os("BASALT_MANAGER_CHILD").is_some() {
+        if let Ok(g) = geo_slot.lock() {
+            if g.len() >= 2 && g[0] >= ui::MIN_GEO_W && g[1] >= ui::MIN_GEO_H {
+                let mut cfg = shared_persist.cfg.lock().unwrap();
+                cfg.window_sizes
+                    .insert(ui::main_window::MAIN_GEO_KEY.to_string(), vec![g[0], g[1]]);
+                drop(cfg);
+                shared_persist.save_config();
+            }
+        }
+    }
+    std::process::exit(0);
 }
 
 /// Run a dialog as a child process (tray-daemon mode): the eframe root window

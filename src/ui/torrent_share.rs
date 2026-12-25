@@ -14,10 +14,10 @@ use egui::{Rect, Ui};
 
 use crate::i18n;
 use crate::torrent::create::{quote_path, torrent_with_url_list};
+use crate::torrent::load_torrent_registry;
 use crate::torrent::telemetry::{
     FileDetail, PeerDetail, TorrentPhase, TorrentSnapshot, TrackerDetail, WebSeedDetail,
 };
-use crate::torrent::load_torrent_registry;
 use crate::ui::{Shared, widgets};
 
 /// Seeder spec for a registry entry (used by the models-table context-menu
@@ -123,6 +123,8 @@ pub struct TorrentShareApp {
     pending_clipboard: Option<String>,
     ctx_menu_rect: Option<Rect>,
     pub should_close: bool,
+    /// Hosted as a main-window page: Esc does not close the window.
+    pub page_mode: bool,
     picker_rx: Option<Receiver<String>>,
     picker_action: PickerAction,
     address_rx: Option<Receiver<Option<String>>>,
@@ -276,11 +278,7 @@ fn known_leechers(snap: &TorrentSnapshot) -> u32 {
         return max;
     }
     let k = snap.peers_known as u32;
-    if k > 0 {
-        k
-    } else {
-        0
-    }
+    if k > 0 { k } else { 0 }
 }
 
 /// Sorting comparator over the 8 transfer columns (pure, testable).
@@ -350,10 +348,7 @@ fn share_headers() -> [String; 8] {
 
 /// Tracker host (for the compact sidebar list) + optional port.
 fn tracker_host(url: &str) -> String {
-    let stripped = url
-        .split_once("://")
-        .map(|(_, rest)| rest)
-        .unwrap_or(url);
+    let stripped = url.split_once("://").map(|(_, rest)| rest).unwrap_or(url);
     if stripped.starts_with('[') {
         if let Some(end) = stripped.find(']') {
             return stripped[..end + 1].to_string();
@@ -395,9 +390,7 @@ pub fn source_from_text(text: &str) -> Result<crate::torrent::client::TorrentSou
     }
     if t.starts_with("magnet:") || t.starts_with("MAGNET:") {
         crate::torrent::meta::parse_magnet(t).map_err(|_| i18n::tr("Invalid magnet link"))?;
-        return Ok(crate::torrent::client::TorrentSource::Magnet(
-            t.to_string(),
-        ));
+        return Ok(crate::torrent::client::TorrentSource::Magnet(t.to_string()));
     }
     if t.starts_with("http://") || t.starts_with("https://") {
         return Ok(crate::torrent::client::TorrentSource::Url(t.to_string()));
@@ -426,6 +419,7 @@ impl TorrentShareApp {
             pending_clipboard: None,
             ctx_menu_rect: None,
             should_close: false,
+            page_mode: false,
             picker_rx: None,
             picker_action: PickerAction::OpenTorrent,
             address_rx: None,
@@ -466,11 +460,7 @@ impl TorrentShareApp {
         self.pending_status
             .retain(|_, (_, at)| now.duration_since(*at) < Duration::from_secs(5));
         if let Some(sel) = self.selected_key.clone() {
-            if !self
-                .snapshots
-                .iter()
-                .any(|s| s.registry_key == sel)
-            {
+            if !self.snapshots.iter().any(|s| s.registry_key == sel) {
                 self.selected_key = None;
             }
         }
@@ -527,11 +517,9 @@ impl TorrentShareApp {
             match rx.try_recv() {
                 Ok(path) => match self.picker_action {
                     PickerAction::OpenTorrent => {
-                        self.start_source(
-                            crate::torrent::client::TorrentSource::TorrentFile(PathBuf::from(
-                                path,
-                            )),
-                        );
+                        self.start_source(crate::torrent::client::TorrentSource::TorrentFile(
+                            PathBuf::from(path),
+                        ));
                     }
                     PickerAction::CreateTorrent => {
                         let cfg = self.shared.config();
@@ -552,9 +540,7 @@ impl TorrentShareApp {
                                 .flatten()
                                 .flatten()
                                 .map(|e| e.path())
-                                .filter(|e| {
-                                    e.extension().map(|x| x == "basalt").unwrap_or(false)
-                                })
+                                .filter(|e| e.extension().map(|x| x == "basalt").unwrap_or(false))
                                 .map(|e| {
                                     let rel = e
                                         .file_name()
@@ -712,10 +698,7 @@ impl TorrentShareApp {
                 &[("name", &name)],
             )
         } else {
-            i18n::tr_f(
-                "Remove torrent '{name}' from the list?",
-                &[("name", &name)],
-            )
+            i18n::tr_f("Remove torrent '{name}' from the list?", &[("name", &name)])
         };
         std::thread::spawn(move || {
             if super::install::ask_question(&sh, &title, &text, true) {
@@ -818,7 +801,10 @@ impl TorrentShareApp {
                 .map(|h| format!("http://{h}:{port}/{}", quote_path(&files[0])))
                 .collect()
         } else {
-            hosts.iter().map(|h| format!("http://{h}:{port}/")).collect()
+            hosts
+                .iter()
+                .map(|h| format!("http://{h}:{port}/"))
+                .collect()
         };
         match std::fs::read(&snap.torrent_path) {
             Ok(blob) => match torrent_with_url_list(&blob, &url_list) {
@@ -857,7 +843,10 @@ impl TorrentShareApp {
             Err(e) => {
                 crate::notify::notify(
                     &svc,
-                    &i18n::tr_f("Could not read the .torrent: {err}", &[("err", &e.to_string())]),
+                    &i18n::tr_f(
+                        "Could not read the .torrent: {err}",
+                        &[("err", &e.to_string())],
+                    ),
                 );
             }
         }
@@ -881,7 +870,7 @@ impl TorrentShareApp {
 
     /// Render the qBittorrent-style Torrents window.
     pub fn render(&mut self, ui: &mut Ui) {
-        if super::esc_pressed(ui) {
+        if !self.page_mode && super::esc_pressed(ui) {
             self.should_close = true;
             return;
         }
@@ -890,11 +879,12 @@ impl TorrentShareApp {
         }
         self.poll_channels();
         self.refresh(false);
-        ui.ctx().request_repaint_after(if self.snapshots.iter().any(|s| s.is_active()) {
-            Duration::from_millis(400)
-        } else {
-            Duration::from_millis(900)
-        });
+        ui.ctx()
+            .request_repaint_after(if self.snapshots.iter().any(|s| s.is_active()) {
+                Duration::from_millis(400)
+            } else {
+                Duration::from_millis(900)
+            });
 
         let pre_sel = self.selected_snapshot().cloned();
         let mut action: Option<UiAction> = None;
@@ -904,11 +894,18 @@ impl TorrentShareApp {
             ui.add_space(2.0);
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
-                let r = super::glyph_button(&self.shared, ui, "folder", i18n::tr("Open .torrent…"), true);
+                let r = super::glyph_button(
+                    &self.shared,
+                    ui,
+                    "folder",
+                    i18n::tr("Open .torrent…"),
+                    true,
+                );
                 if r.clicked() {
                     action = Some(UiAction::OpenTorrent);
                 }
-                let r = super::glyph_button(&self.shared, ui, "link", i18n::tr("Open address…"), true);
+                let r =
+                    super::glyph_button(&self.shared, ui, "link", i18n::tr("Open address…"), true);
                 if r.clicked() {
                     action = Some(UiAction::OpenAddress);
                 }
@@ -922,13 +919,23 @@ impl TorrentShareApp {
                 }
                 let sel_active = pre_sel
                     .as_ref()
-                    .map(|s| matches!(s.phase, TorrentPhase::Seeding | TorrentPhase::Downloading | TorrentPhase::Metadata | TorrentPhase::Checking | TorrentPhase::Completed))
+                    .map(|s| {
+                        matches!(
+                            s.phase,
+                            TorrentPhase::Seeding
+                                | TorrentPhase::Downloading
+                                | TorrentPhase::Metadata
+                                | TorrentPhase::Checking
+                                | TorrentPhase::Completed
+                        )
+                    })
                     .unwrap_or(false);
                 let sel_stopped = pre_sel
                     .as_ref()
                     .map(|s| matches!(s.phase, TorrentPhase::Stopped | TorrentPhase::Error))
                     .unwrap_or(false);
-                let r = super::glyph_button(&self.shared, ui, "start", i18n::tr("Start"), sel_stopped);
+                let r =
+                    super::glyph_button(&self.shared, ui, "start", i18n::tr("Start"), sel_stopped);
                 if r.clicked() {
                     if let Some(s) = pre_sel.clone() {
                         action = Some(UiAction::Start(s));
@@ -941,13 +948,25 @@ impl TorrentShareApp {
                     }
                 }
                 ui.add_space(6.0);
-                let r = super::glyph_button(&self.shared, ui, "folder", i18n::tr("Open folder"), has_sel);
+                let r = super::glyph_button(
+                    &self.shared,
+                    ui,
+                    "folder",
+                    i18n::tr("Open folder"),
+                    has_sel,
+                );
                 if r.clicked() {
                     if let Some(s) = pre_sel.clone() {
                         action = Some(UiAction::OpenFolder(s));
                     }
                 }
-                let r = super::glyph_button(&self.shared, ui, "torrent", i18n::tr("Create torrent…"), true);
+                let r = super::glyph_button(
+                    &self.shared,
+                    ui,
+                    "torrent",
+                    i18n::tr("Create torrent…"),
+                    true,
+                );
                 if r.clicked() {
                     action = Some(UiAction::CreateTorrent);
                 }
@@ -956,8 +975,14 @@ impl TorrentShareApp {
                     .as_ref()
                     .map(|s| !s.magnet.is_empty() && s.info_hash.len() == 40)
                     .unwrap_or(false);
-                let r = super::glyph_button(&self.shared, ui, "copy", i18n::tr("Copy magnet"), can_magnet)
-                    .on_hover_text(i18n::tr("Copy magnet link"));
+                let r = super::glyph_button(
+                    &self.shared,
+                    ui,
+                    "copy",
+                    i18n::tr("Copy magnet"),
+                    can_magnet,
+                )
+                .on_hover_text(i18n::tr("Copy magnet link"));
                 if r.clicked() {
                     if let Some(s) = pre_sel.clone() {
                         action = Some(UiAction::CopyMagnet(s));
@@ -967,15 +992,22 @@ impl TorrentShareApp {
                     .as_ref()
                     .map(|s| !s.torrent_path.is_empty() && PathBuf::from(&s.torrent_path).is_file())
                     .unwrap_or(false);
-                let r = super::glyph_button(&self.shared, ui, "save", i18n::tr("Save .torrent"), can_save)
-                    .on_hover_text(i18n::tr("Save .torrent with web seed"));
+                let r = super::glyph_button(
+                    &self.shared,
+                    ui,
+                    "save",
+                    i18n::tr("Save .torrent"),
+                    can_save,
+                )
+                .on_hover_text(i18n::tr("Save .torrent with web seed"));
                 if r.clicked() {
                     if let Some(s) = pre_sel.clone() {
                         action = Some(UiAction::SaveWebseed(s));
                     }
                 }
                 ui.add_space(6.0);
-                let r = super::glyph_button(&self.shared, ui, "settings", i18n::tr("Settings"), true);
+                let r =
+                    super::glyph_button(&self.shared, ui, "settings", i18n::tr("Settings"), true);
                 if r.clicked() {
                     action = Some(UiAction::Settings);
                 }
@@ -983,9 +1015,11 @@ impl TorrentShareApp {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
                 ui.label(i18n::tr("Filter:"));
-                ui.add(widgets::text_field(&mut self.filter_text).hint_text(
-                    i18n::tr("Filter torrents…"),
-                ).desired_width(220.0));
+                ui.add(
+                    widgets::text_field(&mut self.filter_text)
+                        .hint_text(i18n::tr("Filter torrents…"))
+                        .desired_width(220.0),
+                );
                 let labels = [
                     ("all", i18n::tr("All")),
                     ("seeding", i18n::tr("Seeding")),
@@ -1016,10 +1050,7 @@ impl TorrentShareApp {
                     ui.label(
                         egui::RichText::new(i18n::tr_f(
                             "{shown} of {total} torrents",
-                            &[
-                                ("shown", &total.to_string()),
-                                ("total", &total.to_string()),
-                            ],
+                            &[("shown", &total.to_string()), ("total", &total.to_string())],
                         ))
                         .weak(),
                     );
@@ -1153,12 +1184,7 @@ impl TorrentShareApp {
         if let Some(col) = self.sort_col {
             let desc = self.sort_desc;
             visible_idx.sort_by(|a, b| {
-                share_snapshot_cmp(
-                    col,
-                    desc,
-                    &self.snapshots[*a],
-                    &self.snapshots[*b],
-                )
+                share_snapshot_cmp(col, desc, &self.snapshots[*a], &self.snapshots[*b])
             });
         }
         let rows_view: Vec<(TorrentSnapshot, [String; 8])> = visible_idx
@@ -1220,13 +1246,11 @@ impl TorrentShareApp {
                 egui::ScrollArea::vertical()
                     .id_salt("ts_details_scroll")
                     .auto_shrink([false, false])
-                    .show(ui, |ui| {
-                        match &selected_snapshot {
-                            Some(snap) => render_detail_body(ui, detail_tab, snap),
-                            None => {
-                                ui.add_space(12.0);
-                                ui.label(egui::RichText::new(i18n::tr("No torrent selected")).weak());
-                            }
+                    .show(ui, |ui| match &selected_snapshot {
+                        Some(snap) => render_detail_body(ui, detail_tab, snap),
+                        None => {
+                            ui.add_space(12.0);
+                            ui.label(egui::RichText::new(i18n::tr("No torrent selected")).weak());
                         }
                     });
             });
@@ -1340,10 +1364,8 @@ impl TorrentShareApp {
                             self.col_w_override[col] = Some(natural[col]);
                         } else if sresp.dragged() {
                             if let Some(p) = ui.ctx().input(|i| i.pointer.interact_pos()) {
-                                let left = head_rect.left()
-                                    + widths[..col].iter().sum::<f32>();
-                                self.col_w_override[col] =
-                                    Some((p.x - left).clamp(60.0, 800.0));
+                                let left = head_rect.left() + widths[..col].iter().sum::<f32>();
+                                self.col_w_override[col] = Some((p.x - left).clamp(60.0, 800.0));
                             }
                         }
                         if sresp.hovered() || sresp.dragged() {
@@ -1355,18 +1377,14 @@ impl TorrentShareApp {
                             );
                         }
                         let arrow = if self.sort_col == Some(col) {
-                            if self.sort_desc {
-                                " ▼"
-                            } else {
-                                " ▲"
-                            }
+                            if self.sort_desc { " ▼" } else { " ▲" }
                         } else {
                             ""
                         };
                         let label = format!("{}{arrow}", headers[col]);
-                        let galley = ui.ctx().fonts_mut(|f| {
-                            f.layout_no_wrap(label, hfont.clone(), hcolor)
-                        });
+                        let galley = ui
+                            .ctx()
+                            .fonts_mut(|f| f.layout_no_wrap(label, hfont.clone(), hcolor));
                         let pos = if align_right[col] {
                             egui::pos2(
                                 hx + w - 8.0 - galley.size().x,
@@ -1483,83 +1501,68 @@ impl TorrentShareApp {
                                 // Context menu (flat native rows, closes on
                                 // click away / focus loss via shared helper).
                                 let mut ctx_kind: Option<RowActionKind> = None;
-                                widgets::context_menu_close_away(
-                                    &resp,
-                                    &mut menu_rect,
-                                    |ui| {
-                                        let active = matches!(
-                                            snap.phase,
-                                            TorrentPhase::Seeding
-                                                | TorrentPhase::Downloading
-                                                | TorrentPhase::Metadata
-                                                | TorrentPhase::Checking
-                                                | TorrentPhase::Completed
-                                        );
-                                        if active {
-                                            if widgets::menu_item(ui, &i18n::tr("Stop"), true) {
-                                                ctx_kind = Some(RowActionKind::Stop);
-                                                ui.close();
-                                            }
-                                        } else if widgets::menu_item(
-                                            ui,
-                                            &i18n::tr("Start"),
-                                            true,
-                                        ) {
-                                            ctx_kind = Some(RowActionKind::Start);
+                                widgets::context_menu_close_away(&resp, &mut menu_rect, |ui| {
+                                    let active = matches!(
+                                        snap.phase,
+                                        TorrentPhase::Seeding
+                                            | TorrentPhase::Downloading
+                                            | TorrentPhase::Metadata
+                                            | TorrentPhase::Checking
+                                            | TorrentPhase::Completed
+                                    );
+                                    if active {
+                                        if widgets::menu_item(ui, &i18n::tr("Stop"), true) {
+                                            ctx_kind = Some(RowActionKind::Stop);
                                             ui.close();
                                         }
-                                        if widgets::menu_item(ui, &i18n::tr("Open folder"), true) {
-                                            ctx_kind = Some(RowActionKind::OpenFolder);
-                                            ui.close();
-                                        }
-                                        ui.separator();
-                                        let can_mag = !snap.magnet.is_empty();
-                                        if widgets::menu_item(
-                                            ui,
-                                            &i18n::tr("Copy magnet link"),
-                                            can_mag,
-                                        ) {
-                                            ctx_kind = Some(RowActionKind::CopyMagnet);
-                                            ui.close();
-                                        }
-                                        let can_hash = !snap.info_hash.is_empty();
-                                        if widgets::menu_item(
-                                            ui,
-                                            &i18n::tr("Copy info hash"),
-                                            can_hash,
-                                        ) {
-                                            ctx_kind = Some(RowActionKind::CopyHash);
-                                            ui.close();
-                                        }
-                                        let can_save = !snap.torrent_path.is_empty()
-                                            && PathBuf::from(&snap.torrent_path).is_file();
-                                        if widgets::menu_item(
-                                            ui,
-                                            &i18n::tr("Save .torrent with web seed"),
-                                            can_save,
-                                        ) {
-                                            ctx_kind = Some(RowActionKind::SaveWebseed);
-                                            ui.close();
-                                        }
-                                        ui.separator();
-                                        if widgets::menu_item(
-                                            ui,
-                                            &i18n::tr("Remove torrent"),
-                                            true,
-                                        ) {
-                                            ctx_kind = Some(RowActionKind::Remove);
-                                            ui.close();
-                                        }
-                                        if widgets::menu_item(
-                                            ui,
-                                            &i18n::tr("Remove torrent and delete files"),
-                                            true,
-                                        ) {
-                                            ctx_kind = Some(RowActionKind::RemoveDelete);
-                                            ui.close();
-                                        }
-                                    },
-                                );
+                                    } else if widgets::menu_item(ui, &i18n::tr("Start"), true) {
+                                        ctx_kind = Some(RowActionKind::Start);
+                                        ui.close();
+                                    }
+                                    if widgets::menu_item(ui, &i18n::tr("Open folder"), true) {
+                                        ctx_kind = Some(RowActionKind::OpenFolder);
+                                        ui.close();
+                                    }
+                                    ui.separator();
+                                    let can_mag = !snap.magnet.is_empty();
+                                    if widgets::menu_item(
+                                        ui,
+                                        &i18n::tr("Copy magnet link"),
+                                        can_mag,
+                                    ) {
+                                        ctx_kind = Some(RowActionKind::CopyMagnet);
+                                        ui.close();
+                                    }
+                                    let can_hash = !snap.info_hash.is_empty();
+                                    if widgets::menu_item(ui, &i18n::tr("Copy info hash"), can_hash)
+                                    {
+                                        ctx_kind = Some(RowActionKind::CopyHash);
+                                        ui.close();
+                                    }
+                                    let can_save = !snap.torrent_path.is_empty()
+                                        && PathBuf::from(&snap.torrent_path).is_file();
+                                    if widgets::menu_item(
+                                        ui,
+                                        &i18n::tr("Save .torrent with web seed"),
+                                        can_save,
+                                    ) {
+                                        ctx_kind = Some(RowActionKind::SaveWebseed);
+                                        ui.close();
+                                    }
+                                    ui.separator();
+                                    if widgets::menu_item(ui, &i18n::tr("Remove torrent"), true) {
+                                        ctx_kind = Some(RowActionKind::Remove);
+                                        ui.close();
+                                    }
+                                    if widgets::menu_item(
+                                        ui,
+                                        &i18n::tr("Remove torrent and delete files"),
+                                        true,
+                                    ) {
+                                        ctx_kind = Some(RowActionKind::RemoveDelete);
+                                        ui.close();
+                                    }
+                                });
 
                                 if resp.clicked() || resp.secondary_clicked() {
                                     selected_click = Some(ri);
@@ -1567,9 +1570,7 @@ impl TorrentShareApp {
                                 if let Some(kind) = ctx_kind {
                                     selected_click = Some(ri);
                                     row_ui_action = Some(match kind {
-                                        RowActionKind::Start => {
-                                            UiAction::Start(snap.clone())
-                                        }
+                                        RowActionKind::Start => UiAction::Start(snap.clone()),
                                         RowActionKind::Stop => UiAction::Stop(snap.clone()),
                                         RowActionKind::OpenFolder => {
                                             UiAction::OpenFolder(snap.clone())
@@ -1577,9 +1578,7 @@ impl TorrentShareApp {
                                         RowActionKind::CopyMagnet => {
                                             UiAction::CopyMagnet(snap.clone())
                                         }
-                                        RowActionKind::CopyHash => {
-                                            UiAction::CopyHash(snap.clone())
-                                        }
+                                        RowActionKind::CopyHash => UiAction::CopyHash(snap.clone()),
                                         RowActionKind::SaveWebseed => {
                                             UiAction::SaveWebseed(snap.clone())
                                         }
@@ -1640,12 +1639,11 @@ enum UiAction {
 
 fn measure_text_width(ui: &Ui, text: &str) -> f32 {
     let font = egui::TextStyle::Body.resolve(ui.style());
-    ui.ctx()
-        .fonts_mut(|f| {
-            f.layout_no_wrap(text.to_string(), font, egui::Color32::WHITE)
-                .size()
-                .x
-        })
+    ui.ctx().fonts_mut(|f| {
+        f.layout_no_wrap(text.to_string(), font, egui::Color32::WHITE)
+            .size()
+            .x
+    })
 }
 
 /// Foreground colour on a highlighted (selected) row/tab: pick white on dark
@@ -1664,12 +1662,7 @@ fn text_on_selection(ui: &Ui) -> egui::Color32 {
 
 fn sidebar_group(ui: &mut Ui, label: &str) {
     ui.add_space(6.0);
-    ui.label(
-        egui::RichText::new(label)
-            .weak()
-            .size(11.0)
-            .strong(),
-    );
+    ui.label(egui::RichText::new(label).weak().size(11.0).strong());
     ui.add_space(2.0);
 }
 
@@ -1704,9 +1697,13 @@ fn sidebar_row(ui: &mut Ui, label: &str, count: usize, selected: bool) -> egui::
     );
     if count > 0 {
         let count_text = count.to_string();
-        let g_count = ui
-            .ctx()
-            .fonts_mut(|f| f.layout_no_wrap(count_text.clone(), font.clone(), ui.visuals().weak_text_color()));
+        let g_count = ui.ctx().fonts_mut(|f| {
+            f.layout_no_wrap(
+                count_text.clone(),
+                font.clone(),
+                ui.visuals().weak_text_color(),
+            )
+        });
         let ccolor = if selected {
             text_on_selection(ui)
         } else {
@@ -1747,9 +1744,9 @@ fn detail_tab_button(ui: &mut Ui, glyph: &str, label: &str, selected: bool) -> e
     // Lay the glyph out with the actual theme colour: laying it out WHITE
     // baked white sections into the galley, so fallback colour was ignored and
     // labels turned invisible on light themes.
-    let g_text = ui.ctx().fonts_mut(|f| {
-        f.layout_no_wrap(label.to_string(), font, color)
-    });
+    let g_text = ui
+        .ctx()
+        .fonts_mut(|f| f.layout_no_wrap(label.to_string(), font, color));
     let w = 14.0 + 6.0 + g_text.size().x + 24.0;
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, 28.0), egui::Sense::click());
     let painter = ui.painter().with_clip_rect(rect);
@@ -1826,11 +1823,7 @@ fn paint_progress_cell(
     let galley = ui
         .ctx()
         .fonts_mut(|f| f.layout_no_wrap(text.to_string(), font, text_color));
-    painter.galley(
-        cell_rect.center() - galley.size() * 0.5,
-        galley,
-        text_color,
-    );
+    painter.galley(cell_rect.center() - galley.size() * 0.5, galley, text_color);
 }
 
 fn draw_table_grid(ui: &mut Ui, id: &str, headers: &[&str], rows: &[Vec<String>]) {
@@ -1902,10 +1895,7 @@ fn render_detail_body(ui: &mut Ui, tab: usize, snap: &TorrentSnapshot) {
                     "Downloaded",
                     i18n::format_bytes(Some(snap.downloaded as i64)),
                 ),
-                (
-                    "Uploaded",
-                    i18n::format_bytes(Some(snap.uploaded as i64)),
-                ),
+                ("Uploaded", i18n::format_bytes(Some(snap.uploaded as i64))),
                 ("Download speed", speed(snap.dl_bps)),
                 ("Upload speed", speed(snap.up_bps)),
                 ("Pieces", pack),
@@ -1973,7 +1963,9 @@ fn render_detail_body(ui: &mut Ui, tab: usize, snap: &TorrentSnapshot) {
                         t.next_announce_secs
                             .map(|v| format!("{v} s"))
                             .unwrap_or_else(|| "—".to_string()),
-                        t.seeds.map(|v| v.to_string()).unwrap_or_else(|| "—".to_string()),
+                        t.seeds
+                            .map(|v| v.to_string())
+                            .unwrap_or_else(|| "—".to_string()),
                         t.leechers
                             .map(|v| v.to_string())
                             .unwrap_or_else(|| "—".to_string()),
@@ -2125,14 +2117,29 @@ mod tests {
             std::cmp::Ordering::Less
         );
         // Size, progress numeric
-        assert_eq!(share_snapshot_cmp(1, false, &a, &b), std::cmp::Ordering::Less);
-        assert_eq!(share_snapshot_cmp(2, false, &a, &b), std::cmp::Ordering::Less);
+        assert_eq!(
+            share_snapshot_cmp(1, false, &a, &b),
+            std::cmp::Ordering::Less
+        );
+        assert_eq!(
+            share_snapshot_cmp(2, false, &a, &b),
+            std::cmp::Ordering::Less
+        );
         // Speeds
-        assert_eq!(share_snapshot_cmp(6, false, &a, &b), std::cmp::Ordering::Less);
-        assert_eq!(share_snapshot_cmp(7, true, &a, &b), std::cmp::Ordering::Less);
+        assert_eq!(
+            share_snapshot_cmp(6, false, &a, &b),
+            std::cmp::Ordering::Less
+        );
+        assert_eq!(
+            share_snapshot_cmp(7, true, &a, &b),
+            std::cmp::Ordering::Less
+        );
         // Same name tie-breaks stably.
         let c = a.clone();
-        assert_eq!(share_snapshot_cmp(3, true, &a, &c), std::cmp::Ordering::Equal);
+        assert_eq!(
+            share_snapshot_cmp(3, true, &a, &c),
+            std::cmp::Ordering::Equal
+        );
     }
 
     #[test]
@@ -2191,10 +2198,7 @@ mod tests {
     fn pending_caption_never_hides_a_working_phase_or_an_error() {
         // Stopped row: the optimistic «Starting…» shows.
         let stopped = snap("m", 10, 0.0, TorrentPhase::Stopped);
-        assert_eq!(
-            pending_or_live(Some("Starting…"), &stopped),
-            "Starting…"
-        );
+        assert_eq!(pending_or_live(Some("Starting…"), &stopped), "Starting…");
         // A live Checking/Seeding phase wins over the stale pending text
         // (the old override froze «Starting…» for 5 s over a running start).
         let checking = snap("m", 10, 0.0, TorrentPhase::Checking);

@@ -9,19 +9,68 @@
 /// The six outer + center hexagon polygons in 64×64 SVG coordinates.
 const LOGO_POLYGONS: [[(f64, f64); 6]; 7] = [
     // h1 (top)
-    [(42.27, 3.70), (51.52, 9.04), (51.52, 19.72), (42.27, 25.06), (33.02, 19.72), (33.02, 9.04)],
+    [
+        (42.27, 3.70),
+        (51.52, 9.04),
+        (51.52, 19.72),
+        (42.27, 25.06),
+        (33.02, 19.72),
+        (33.02, 9.04),
+    ],
     // h2 (upper right)
-    [(52.55, 21.50), (61.80, 26.84), (61.80, 37.52), (52.55, 42.86), (43.30, 37.52), (43.30, 26.84)],
+    [
+        (52.55, 21.50),
+        (61.80, 26.84),
+        (61.80, 37.52),
+        (52.55, 42.86),
+        (43.30, 37.52),
+        (43.30, 26.84),
+    ],
     // h3 (lower right)
-    [(42.27, 39.30), (51.52, 44.64), (51.52, 55.32), (42.27, 60.66), (33.02, 55.32), (33.02, 44.64)],
+    [
+        (42.27, 39.30),
+        (51.52, 44.64),
+        (51.52, 55.32),
+        (42.27, 60.66),
+        (33.02, 55.32),
+        (33.02, 44.64),
+    ],
     // h4 (lower left)
-    [(21.73, 39.30), (30.98, 44.64), (30.98, 55.32), (21.73, 60.66), (12.48, 55.32), (12.48, 44.64)],
+    [
+        (21.73, 39.30),
+        (30.98, 44.64),
+        (30.98, 55.32),
+        (21.73, 60.66),
+        (12.48, 55.32),
+        (12.48, 44.64),
+    ],
     // h5 (upper left)
-    [(11.45, 21.50), (20.70, 26.84), (20.70, 37.52), (11.45, 42.86), (2.20, 37.52), (2.20, 26.84)],
+    [
+        (11.45, 21.50),
+        (20.70, 26.84),
+        (20.70, 37.52),
+        (11.45, 42.86),
+        (2.20, 37.52),
+        (2.20, 26.84),
+    ],
     // h6 (top left)
-    [(21.73, 3.70), (30.98, 9.04), (30.98, 19.72), (21.73, 25.06), (12.48, 19.72), (12.48, 9.04)],
+    [
+        (21.73, 3.70),
+        (30.98, 9.04),
+        (30.98, 19.72),
+        (21.73, 25.06),
+        (12.48, 19.72),
+        (12.48, 9.04),
+    ],
     // center
-    [(32.00, 21.50), (41.25, 26.84), (41.25, 37.52), (32.00, 42.86), (22.75, 37.52), (22.75, 26.84)],
+    [
+        (32.00, 21.50),
+        (41.25, 26.84),
+        (41.25, 37.52),
+        (32.00, 42.86),
+        (22.75, 37.52),
+        (22.75, 26.84),
+    ],
 ];
 
 /// Center fill: solid colour or the ember linear gradient (color theme idle).
@@ -31,36 +80,57 @@ pub(crate) enum CenterColor {
     Ember,
 }
 
+/// The seven SVG polygons above, for the vector sidebar logo
+/// (`ui::vector_icons`): same geometry, drawn as real polygons at any size.
+pub(crate) fn logo_polygon_grid() -> &'static [[(f64, f64); 6]; 7] {
+    &LOGO_POLYGONS
+}
+
 /// `_ring_colors`: (ring[6], idle_h2, center).
-pub(crate) fn ring_colors(theme: &str, active: bool) -> ([&'static str; 6], &'static str, CenterColor) {
+pub(crate) fn ring_colors(
+    theme: &str,
+    active: bool,
+) -> ([&'static str; 6], &'static str, CenterColor) {
     match (theme.trim().to_lowercase().as_str(), active) {
         ("dark", true) => (
-            ["#F8FAFC", "#CBD5E1", "#94A3B8", "#64748B", "#475569", "#94A3B8"],
+            [
+                "#F8FAFC", "#CBD5E1", "#94A3B8", "#64748B", "#475569", "#94A3B8",
+            ],
             "#94A3B8",
             CenterColor::Solid("#22C55E".into()),
         ),
         ("dark", false) => (
-            ["#F8FAFC", "#CBD5E1", "#94A3B8", "#64748B", "#475569", "#94A3B8"],
+            [
+                "#F8FAFC", "#CBD5E1", "#94A3B8", "#64748B", "#475569", "#94A3B8",
+            ],
             "#94A3B8",
             CenterColor::Solid("#F59E0B".into()),
         ),
         ("light", true) => (
-            ["#0F172A", "#334155", "#475569", "#64748B", "#94A3B8", "#334155"],
+            [
+                "#0F172A", "#334155", "#475569", "#64748B", "#94A3B8", "#334155",
+            ],
             "#1E293B",
             CenterColor::Solid("#22C55E".into()),
         ),
         ("light", false) => (
-            ["#0F172A", "#334155", "#475569", "#64748B", "#94A3B8", "#334155"],
+            [
+                "#0F172A", "#334155", "#475569", "#64748B", "#94A3B8", "#334155",
+            ],
             "#1E293B",
             CenterColor::Solid("#EA580C".into()),
         ),
         (_, true) => (
-            ["#FFC566", "#F59E0B", "#F2662B", "#C9461C", "#475569", "#2C353E"],
+            [
+                "#FFC566", "#F59E0B", "#F2662B", "#C9461C", "#475569", "#2C353E",
+            ],
             "#222A31",
             CenterColor::Solid("#22C55E".into()),
         ),
         _ => (
-            ["#FFC566", "#F59E0B", "#F2662B", "#C9461C", "#475569", "#2C353E"],
+            [
+                "#FFC566", "#F59E0B", "#F2662B", "#C9461C", "#475569", "#2C353E",
+            ],
             "#222A31",
             CenterColor::Ember,
         ),
@@ -69,12 +139,14 @@ pub(crate) fn ring_colors(theme: &str, active: bool) -> ([&'static str; 6], &'st
 
 /// Polygon fill colours h1..h6 + center (static/spinning palette rules from
 /// `build_svg_icon`). Exposed for unit tests.
-pub(crate) fn logo_palette(theme: &str, active: bool, spinning: bool, spin_step: u32) -> ([String; 6], CenterColor) {
+pub(crate) fn logo_palette(
+    theme: &str,
+    active: bool,
+    spinning: bool,
+    spin_step: u32,
+) -> ([String; 6], CenterColor) {
     let (ring, idle_h2, center) = ring_colors(theme, active);
-    let mode_color = matches!(
-        theme.trim().to_lowercase().as_str(),
-        "" | "color"
-    );
+    let mode_color = matches!(theme.trim().to_lowercase().as_str(), "" | "color");
     if spinning {
         let shift = (spin_step % 6) as usize;
         let mut rotated: [String; 6] = std::array::from_fn(|i| ring[(i + shift) % 6].to_string());
@@ -87,17 +159,47 @@ pub(crate) fn logo_palette(theme: &str, active: bool, spinning: bool, spin_step:
     let cols: [String; 6] = std::array::from_fn(|i| {
         let c = match i {
             // h1
-            0 => if mode_color { ring[4] } else { ring[1] },
+            0 => {
+                if mode_color {
+                    ring[4]
+                } else {
+                    ring[1]
+                }
+            }
             // h2 = idle_h2
             1 => idle_h2,
             // h3
-            2 => if mode_color { ring[4] } else { ring[1] },
+            2 => {
+                if mode_color {
+                    ring[4]
+                } else {
+                    ring[1]
+                }
+            }
             // h4
-            3 => if mode_color { ring[5] } else { ring[2] },
+            3 => {
+                if mode_color {
+                    ring[5]
+                } else {
+                    ring[2]
+                }
+            }
             // h5
-            4 => if mode_color { ring[3] } else { ring[0] },
+            4 => {
+                if mode_color {
+                    ring[3]
+                } else {
+                    ring[0]
+                }
+            }
             // h6
-            _ => if mode_color { ring[4] } else { ring[1] },
+            _ => {
+                if mode_color {
+                    ring[4]
+                } else {
+                    ring[1]
+                }
+            }
         }
         .to_string();
         c
@@ -108,7 +210,13 @@ pub(crate) fn logo_palette(theme: &str, active: bool, spinning: bool, spin_step:
 fn parse_hex(color: &str) -> (u8, u8, u8) {
     let c = color.trim().trim_start_matches('#');
     u32::from_str_radix(c, 16)
-        .map(|v| (((v >> 16) & 0xFF) as u8, ((v >> 8) & 0xFF) as u8, (v & 0xFF) as u8))
+        .map(|v| {
+            (
+                ((v >> 16) & 0xFF) as u8,
+                ((v >> 8) & 0xFF) as u8,
+                (v & 0xFF) as u8,
+            )
+        })
         .unwrap_or((128, 128, 128))
 }
 
@@ -165,7 +273,11 @@ fn ember_color(px: f64, py: f64) -> (f32, f32, f32) {
         hex_to_f32("#F2662B"),
         hex_to_f32("#C9461C"),
     ];
-    let (lo, hi) = if t <= stops[1] { (0usize, 1usize) } else { (1usize, 2usize) };
+    let (lo, hi) = if t <= stops[1] {
+        (0usize, 1usize)
+    } else {
+        (1usize, 2usize)
+    };
     let local = ((t - stops[lo]) / (stops[hi] - stops[lo])).clamp(0.0, 1.0) as f32;
     let lerp = |a: f32, b: f32| a + (b - a) * local;
     (
@@ -181,7 +293,13 @@ fn hex_to_f32(hex: &str) -> (f32, f32, f32) {
 }
 
 /// Rasterise the logo. `viewbox` coordinates are scaled by `size / 64`.
-pub(crate) fn render_logo(size: u32, active: bool, theme: &str, spinning: bool, spin_step: u32) -> Vec<u8> {
+pub(crate) fn render_logo(
+    size: u32,
+    active: bool,
+    theme: &str,
+    spinning: bool,
+    spin_step: u32,
+) -> Vec<u8> {
     let mut buf = vec![0u8; (size * size * 4) as usize];
     let scale = size as f64 / 64.0;
     let (palette, center) = logo_palette(theme, active, spinning, spin_step);
@@ -262,7 +380,15 @@ fn bounds(poly: &[(f64, f64)]) -> (f64, f64, f64, f64) {
 }
 
 fn paint_circle_stroke(
-    buf: &mut [u8], size: u32, scale: f64, cx: f64, cy: f64, r: f64, width: f64, opacity: f32, rgb: (f32, f32, f32),
+    buf: &mut [u8],
+    size: u32,
+    scale: f64,
+    cx: f64,
+    cy: f64,
+    r: f64,
+    width: f64,
+    opacity: f32,
+    rgb: (f32, f32, f32),
 ) {
     let half = width / 2.0;
     let cx_s = cx * scale;
@@ -287,8 +413,17 @@ fn paint_circle_stroke(
 
 #[allow(clippy::too_many_arguments)]
 fn paint_arc_stroke(
-    buf: &mut [u8], size: u32, scale: f64, cx: f64, cy: f64, r: f64, start_deg: f64, sweep_deg: f64,
-    width: f64, opacity: f32, rgb: (f32, f32, f32),
+    buf: &mut [u8],
+    size: u32,
+    scale: f64,
+    cx: f64,
+    cy: f64,
+    r: f64,
+    start_deg: f64,
+    sweep_deg: f64,
+    width: f64,
+    opacity: f32,
+    rgb: (f32, f32, f32),
 ) {
     let half = width / 2.0;
     let cx_s = cx * scale;
@@ -298,7 +433,10 @@ fn paint_arc_stroke(
     let a1 = start_deg.to_radians();
     let sweep = sweep_deg.to_radians();
     let p1 = (cx_s + r_s * a1.cos(), cy_s + r_s * a1.sin());
-    let p2 = (cx_s + r_s * (a1 + sweep).cos(), cy_s + r_s * (a1 + sweep).sin());
+    let p2 = (
+        cx_s + r_s * (a1 + sweep).cos(),
+        cy_s + r_s * (a1 + sweep).sin(),
+    );
     let pad = (r_s + half_s + 2.0).ceil() as u32;
     let x0 = (cx_s as u32).saturating_sub(pad);
     let x1 = ((cx_s as u32) + pad).min(size);
@@ -334,7 +472,13 @@ fn paint_arc_stroke(
 
 /// `make_tray_badge_icon`: app/tray round badge. `spinning` rotates the ring
 /// palette (6 steps) and overlays the faint circle + bright arc.
-pub fn make_tray_badge_icon(active: bool, theme: &str, spinning: bool, spin_step: u32, size: u32) -> Vec<u8> {
+pub fn make_tray_badge_icon(
+    active: bool,
+    theme: &str,
+    spinning: bool,
+    spin_step: u32,
+    size: u32,
+) -> Vec<u8> {
     render_logo(size, active, theme, spinning, spin_step)
 }
 
@@ -357,10 +501,7 @@ pub fn ensure_app_icon_entry(theme: &str) -> Option<std::path::PathBuf> {
     ensure_app_icon_entry_at(theme, &base)
 }
 
-fn ensure_app_icon_entry_at(
-    theme: &str,
-    base: &std::path::Path,
-) -> Option<std::path::PathBuf> {
+fn ensure_app_icon_entry_at(theme: &str, base: &std::path::Path) -> Option<std::path::PathBuf> {
     let desktop = base.join("applications").join("basalt-manager.desktop");
     let png = base.join("basalt-manager").join("app-icon.png");
     let marker = format!("# theme={theme}");
@@ -416,16 +557,15 @@ pub fn make_dot_icon(size: u32, color: &str) -> Vec<u8> {
 /// right when active and on the left when inactive. The colours come from
 /// the caller (theme palette / system accent — no hardcoded status palette
 /// inside): `track` paints the pill, `knob` the dot.
-pub fn make_toggle_icon(size: u32, active: bool, track: (u8, u8, u8), knob: (u8, u8, u8)) -> Vec<u8> {
+pub fn make_toggle_icon(
+    size: u32,
+    active: bool,
+    track: (u8, u8, u8),
+    knob: (u8, u8, u8),
+) -> Vec<u8> {
     let mut buf = vec![0u8; (size * size * 4) as usize];
     let s = size as f64;
-    let norm = |c: (u8, u8, u8)| {
-        (
-            c.0 as f32 / 255.0,
-            c.1 as f32 / 255.0,
-            c.2 as f32 / 255.0,
-        )
-    };
+    let norm = |c: (u8, u8, u8)| (c.0 as f32 / 255.0, c.1 as f32 / 255.0, c.2 as f32 / 255.0);
     let (tr, tg, tb) = norm(track);
     let (wr, wg, wb) = norm(knob);
     // Track: horizontally centered pill, 0.84×width, height 0.46×width.
@@ -456,9 +596,7 @@ pub fn make_toggle_icon(size: u32, active: bool, track: (u8, u8, u8), knob: (u8,
                     let y = py + (sy as f64 + 0.5) / 3.0;
                     let qx = (x - tcx).abs() - (tw / 2.0 - track_r);
                     let qy = (y - tcy).abs() - (th / 2.0 - track_r);
-                    let d = qx.max(0.0).hypot(qy.max(0.0))
-                        + qx.min(0.0).max(qy.min(0.0))
-                        - track_r;
+                    let d = qx.max(0.0).hypot(qy.max(0.0)) + qx.min(0.0).max(qy.min(0.0)) - track_r;
                     if d <= 0.0 {
                         track_hit += 1;
                     }
@@ -514,7 +652,11 @@ pub fn make_question_icon(size: u32) -> Vec<u8> {
         }
     }
     // Bold white question mark: top arc -> stem -> dot.
-    let mut g = Glyph { size, rgba: buf, color: (255, 255, 255) };
+    let mut g = Glyph {
+        size,
+        rgba: buf,
+        color: (255, 255, 255),
+    };
     question_mark(&mut g, s);
     g.rgba
 }
@@ -550,7 +692,11 @@ pub fn make_question_circle_icon(size: u32, color: (u8, u8, u8)) -> Vec<u8> {
             }
         }
     }
-    let mut g = Glyph { size, rgba: buf, color: (255, 255, 255) };
+    let mut g = Glyph {
+        size,
+        rgba: buf,
+        color: (255, 255, 255),
+    };
     question_mark(&mut g, s);
     g.rgba
 }
@@ -595,7 +741,11 @@ pub fn make_key_circle_icon(size: u32, color: (u8, u8, u8)) -> Vec<u8> {
             }
         }
     }
-    let mut g = Glyph { size, rgba: buf, color: (255, 255, 255) };
+    let mut g = Glyph {
+        size,
+        rgba: buf,
+        color: (255, 255, 255),
+    };
     key_mark(&mut g, s);
     g.rgba
 }
@@ -681,7 +831,11 @@ pub fn make_lock_circle_icon(size: u32, fill: (u8, u8, u8), glyph: (u8, u8, u8))
             }
         }
     }
-    let mut g = Glyph { size, rgba: buf, color: glyph };
+    let mut g = Glyph {
+        size,
+        rgba: buf,
+        color: glyph,
+    };
     lock_mark(&mut g, s);
     g.rgba
 }
@@ -748,12 +902,24 @@ struct Glyph {
 impl Glyph {
     fn new(size: u32, dark_bg: bool) -> Self {
         // Original: dark glyph on a light palette, light glyph on a dark one.
-        let color = if dark_bg { (0xF1, 0xF5, 0xF9) } else { (0x0F, 0x17, 0x2A) };
-        Self { size, rgba: vec![0u8; (size * size * 4) as usize], color }
+        let color = if dark_bg {
+            (0xF1, 0xF5, 0xF9)
+        } else {
+            (0x0F, 0x17, 0x2A)
+        };
+        Self {
+            size,
+            rgba: vec![0u8; (size * size * 4) as usize],
+            color,
+        }
     }
 
     fn with_color(size: u32, color: (u8, u8, u8)) -> Self {
-        Self { size, rgba: vec![0u8; (size * size * 4) as usize], color }
+        Self {
+            size,
+            rgba: vec![0u8; (size * size * 4) as usize],
+            color,
+        }
     }
 
     /// Alpha-blend `cov` (0..1) of the glyph colour into pixel (ix, iy).
@@ -922,8 +1088,7 @@ impl Glyph {
                         for i in 0..n {
                             let (xi, yi) = pts[i];
                             let (xj, yj) = pts[j];
-                            if (yi > py) != (yj > py)
-                                && px < (xj - xi) * (py - yi) / (yj - yi) + xi
+                            if (yi > py) != (yj > py) && px < (xj - xi) * (py - yi) / (yj - yi) + xi
                             {
                                 inside = !inside;
                             }
@@ -954,9 +1119,7 @@ static RGBA_CACHE: std::sync::OnceLock<
 > = std::sync::OnceLock::new();
 
 fn rgba_cache() -> &'static std::sync::Mutex<std::collections::HashMap<String, Vec<u8>>> {
-    RGBA_CACHE.get_or_init(|| {
-        std::sync::Mutex::new(std::collections::HashMap::new())
-    })
+    RGBA_CACHE.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
 }
 
 fn cached(key: String, make: impl FnOnce() -> Vec<u8>) -> Vec<u8> {
@@ -973,10 +1136,9 @@ fn cached(key: String, make: impl FnOnce() -> Vec<u8>) -> Vec<u8> {
 
 /// Cached [`make_mono_menu_icon`].
 pub fn cached_mono_menu_icon(kind: &str, size: u32, dark_bg: bool) -> Vec<u8> {
-    cached(
-        format!("mono|{kind}|{size}|{dark_bg}"),
-        || make_mono_menu_icon(kind, size, dark_bg),
-    )
+    cached(format!("mono|{kind}|{size}|{dark_bg}"), || {
+        make_mono_menu_icon(kind, size, dark_bg)
+    })
 }
 
 /// Cached [`make_mono_menu_icon_with_color`].
@@ -1000,17 +1162,20 @@ pub fn cached_lock_circle_icon(size: u32, fill: (u8, u8, u8), glyph: (u8, u8, u8
 
 /// Cached [`make_logo_icon`].
 pub fn cached_logo_icon(size: u32, active: bool, theme: &str) -> Vec<u8> {
-    cached(
-        format!("logo|{size}|{active}|{theme}"),
-        || make_logo_icon(size, active, theme),
-    )
+    cached(format!("logo|{size}|{active}|{theme}"), || {
+        make_logo_icon(size, active, theme)
+    })
 }
 
 /// Monochrome tray-menu glyph (parity with the original's `make_mono_menu_icon`):
 /// `kind` ∈ start/stop/logs/monitor/models/engine/settings/about/bolt/torrent/quit.
 pub fn make_mono_menu_icon(kind: &str, size: u32, dark_bg: bool) -> Vec<u8> {
     // Legacy palette kept for the tray/menu glyphs (original Qt palette).
-    let color = if dark_bg { (0xF1, 0xF5, 0xF9) } else { (0x0F, 0x17, 0x2A) };
+    let color = if dark_bg {
+        (0xF1, 0xF5, 0xF9)
+    } else {
+        (0x0F, 0x17, 0x2A)
+    };
     make_mono_menu_icon_with_color(kind, size, color)
 }
 
@@ -1075,7 +1240,11 @@ pub fn make_mono_menu_icon_with_color(kind: &str, size: u32, color: (u8, u8, u8)
         "engine" => {
             g.round_rect(s * 0.14, s * 0.22, s * 0.72, s * 0.56, 2.5, lw);
             g.polyline(
-                &[(s * 0.28, s * 0.40), (s * 0.40, s * 0.50), (s * 0.28, s * 0.60)],
+                &[
+                    (s * 0.28, s * 0.40),
+                    (s * 0.40, s * 0.50),
+                    (s * 0.28, s * 0.60),
+                ],
                 lw,
             );
             g.line(s * 0.48, s * 0.60, s * 0.66, s * 0.60, lw);
@@ -1114,7 +1283,11 @@ pub fn make_mono_menu_icon_with_color(kind: &str, size: u32, color: (u8, u8, u8)
         "torrent" => {
             g.line(s * 0.50, s * 0.12, s * 0.50, s * 0.50, lw);
             g.polyline(
-                &[(s * 0.36, s * 0.36), (s * 0.50, s * 0.52), (s * 0.64, s * 0.36)],
+                &[
+                    (s * 0.36, s * 0.36),
+                    (s * 0.50, s * 0.52),
+                    (s * 0.64, s * 0.36),
+                ],
                 lw,
             );
             for y_frac in [0.70, 0.85] {
@@ -1133,7 +1306,11 @@ pub fn make_mono_menu_icon_with_color(kind: &str, size: u32, color: (u8, u8, u8)
             g.round_rect(s * 0.22, s * 0.20, s * 0.42, s * 0.60, 2.0, lw);
             g.line(s * 0.44, s * 0.50, s * 0.78, s * 0.50, lw);
             g.polyline(
-                &[(s * 0.64, s * 0.36), (s * 0.78, s * 0.50), (s * 0.64, s * 0.64)],
+                &[
+                    (s * 0.64, s * 0.36),
+                    (s * 0.78, s * 0.50),
+                    (s * 0.64, s * 0.64),
+                ],
                 lw,
             );
         }
@@ -1156,7 +1333,11 @@ pub fn make_mono_menu_icon_with_color(kind: &str, size: u32, color: (u8, u8, u8)
         "download" => {
             g.line(s * 0.50, s * 0.16, s * 0.50, s * 0.60, lw);
             g.polyline(
-                &[(s * 0.32, s * 0.44), (s * 0.50, s * 0.62), (s * 0.68, s * 0.44)],
+                &[
+                    (s * 0.32, s * 0.44),
+                    (s * 0.50, s * 0.62),
+                    (s * 0.68, s * 0.44),
+                ],
                 lw,
             );
             g.line(s * 0.26, s * 0.80, s * 0.74, s * 0.80, lw);
@@ -1164,7 +1345,12 @@ pub fn make_mono_menu_icon_with_color(kind: &str, size: u32, color: (u8, u8, u8)
         "trash" => {
             g.line(s * 0.20, s * 0.26, s * 0.80, s * 0.26, lw);
             g.polyline(
-                &[(s * 0.40, s * 0.26), (s * 0.40, s * 0.18), (s * 0.60, s * 0.18), (s * 0.60, s * 0.26)],
+                &[
+                    (s * 0.40, s * 0.26),
+                    (s * 0.40, s * 0.18),
+                    (s * 0.60, s * 0.18),
+                    (s * 0.60, s * 0.26),
+                ],
                 lw,
             );
             g.round_rect(s * 0.30, s * 0.26, s * 0.40, s * 0.56, 1.5, lw);
@@ -1229,7 +1415,11 @@ pub fn make_mono_menu_icon_with_color(kind: &str, size: u32, color: (u8, u8, u8)
         "check" => {
             // Dialog button checkmark (Breeze-style affirmative icon).
             g.polyline(
-                &[(s * 0.28, s * 0.54), (s * 0.44, s * 0.70), (s * 0.74, s * 0.32)],
+                &[
+                    (s * 0.28, s * 0.54),
+                    (s * 0.44, s * 0.70),
+                    (s * 0.74, s * 0.32),
+                ],
                 lw,
             );
         }
@@ -1323,7 +1513,10 @@ mod tests {
         );
         // Inactive: knob on the left, track on the right.
         let l = px(&off, 5, 12);
-        assert!(l.0 > 240 && l.1 > 240 && l.2 > 240, "inactive knob left: {l:?}");
+        assert!(
+            l.0 > 240 && l.1 > 240 && l.2 > 240,
+            "inactive knob left: {l:?}"
+        );
         let r = px(&off, 18, 12);
         assert!(
             (r.0 as i32 - 0x71).abs() <= 12 && (r.2 as i32 - 0x7A).abs() <= 12,
@@ -1342,7 +1535,9 @@ mod tests {
             let opaque: Vec<&[u8]> = rgba.chunks(4).filter(|p| p[3] > 128).collect();
             assert!(opaque.len() > 10, "{kind} too faint: {}", opaque.len());
             assert!(
-                opaque.iter().any(|p| p[0] == 35 && p[1] == 38 && p[2] == 41),
+                opaque
+                    .iter()
+                    .any(|p| p[0] == 35 && p[1] == 38 && p[2] == 41),
                 "{kind} missing the requested colour"
             );
         }
@@ -1354,7 +1549,10 @@ mod tests {
         // Accent question circle: the disc carries the colour, corners stay clear.
         let rgba = make_question_circle_icon(40, (111, 68, 126));
         let i = ((20 * 40 + 8) * 4) as usize;
-        assert_eq!((rgba[i], rgba[i + 1], rgba[i + 2], rgba[i + 3]), (111, 68, 126, 255));
+        assert_eq!(
+            (rgba[i], rgba[i + 1], rgba[i + 2], rgba[i + 3]),
+            (111, 68, 126, 255)
+        );
         let c = ((2 * 40 + 2) * 4) as usize;
         assert_eq!(rgba[c], 0);
         // Lock badge: grey disc + white mark, corners clear.
@@ -1377,7 +1575,11 @@ mod tests {
         assert!(opaque.len() > 20, "glyph too faint: {}", opaque.len());
         // Covered pixels must carry the requested colour (the old composite
         // math clamped them to white — the light-theme invisibility bug).
-        assert!(opaque.iter().any(|p| p[0] == 35 && p[1] == 38 && p[2] == 41));
+        assert!(
+            opaque
+                .iter()
+                .any(|p| p[0] == 35 && p[1] == 38 && p[2] == 41)
+        );
     }
 
     #[test]
@@ -1425,8 +1627,14 @@ mod tests {
             let c = (size as f64 - 1.0) / 2.0;
             let cx = (minx + maxx) as f64 / 2.0;
             let cy = (miny + maxy) as f64 / 2.0;
-            assert!((cx - c).abs() <= 1.0, "copy glyph off-centre x: {cx} vs {c} (size {size})");
-            assert!((cy - c).abs() <= 1.0, "copy glyph off-centre y: {cy} vs {c} (size {size})");
+            assert!(
+                (cx - c).abs() <= 1.0,
+                "copy glyph off-centre x: {cx} vs {c} (size {size})"
+            );
+            assert!(
+                (cy - c).abs() <= 1.0,
+                "copy glyph off-centre y: {cy} vs {c} (size {size})"
+            );
         }
     }
 
@@ -1503,10 +1711,7 @@ mod tests {
         // desktop entry carries exactly that PNG so KWin's taskbar icon is the
         // same for every window (including modal dialogs whose title-bar
         // custom icon is transparent).
-        let base = std::env::temp_dir().join(format!(
-            "bm-app-icon-test-{}",
-            std::process::id()
-        ));
+        let base = std::env::temp_dir().join(format!("bm-app-icon-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
         let png = ensure_app_icon_entry_at("dark", &base).expect("icon entry");
         assert!(png.ends_with("basalt-manager/app-icon.png"));

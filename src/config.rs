@@ -98,7 +98,7 @@ impl Default for Config {
             monitor_url: paths::DEFAULT_MONITOR_URL.to_string(),
             autostart_on_launch: true,
             show_menu_icons: true,
-            click_left: "monitor".to_string(),
+            click_left: "window".to_string(),
             click_middle: "log".to_string(),
             update_check_interval_h: 24,
             keep_prev_versions: 0,
@@ -115,7 +115,10 @@ impl Default for Config {
             webseed_port: 8081,
             external_port: 0,
             dht_enabled: true,
-            torrent_sources: paths::TORRENT_SOURCES.iter().map(|s| s.to_string()).collect(),
+            torrent_sources: paths::TORRENT_SOURCES
+                .iter()
+                .map(|s| s.to_string())
+                .collect(),
             torrent_trackers: Vec::new(),
             engine_tuning: Map::new(),
             sudo_pass_salt: String::new(),
@@ -182,8 +185,6 @@ impl Config {
         let text = serde_json::to_string_pretty(self)?;
         std::fs::write(path, text)
     }
-
-
 
     /// True when a sudo password is stored (legacy hash pair or the
     /// encrypted entry).
@@ -279,7 +280,9 @@ fn detect_system_icon_theme() -> String {
         }
     }
     // GTK theme env var
-    let gtk_theme = std::env::var("GTK_THEME").unwrap_or_default().to_lowercase();
+    let gtk_theme = std::env::var("GTK_THEME")
+        .unwrap_or_default()
+        .to_lowercase();
     if gtk_theme.contains("dark") {
         return "dark".to_string();
     }
@@ -485,8 +488,10 @@ mod tests {
         let mut cfg = Config::default();
         cfg.service = "myservice".to_string();
         cfg.poll_ms = 1234;
-        cfg.extra.insert("custom_key".to_string(), serde_json::json!(42));
-        cfg.extra.insert("nested".to_string(), serde_json::json!({"a": [1, 2]}));
+        cfg.extra
+            .insert("custom_key".to_string(), serde_json::json!(42));
+        cfg.extra
+            .insert("nested".to_string(), serde_json::json!({"a": [1, 2]}));
 
         let text = serde_json::to_string_pretty(&cfg).unwrap();
         // Non-ASCII is not escaped (matches ensure_ascii=False).
@@ -494,7 +499,10 @@ mod tests {
         assert_eq!(loaded.service, "myservice");
         assert_eq!(loaded.poll_ms, 1234);
         assert_eq!(loaded.extra.get("custom_key"), Some(&serde_json::json!(42)));
-        assert_eq!(loaded.extra.get("nested"), Some(&serde_json::json!({"a": [1, 2]})));
+        assert_eq!(
+            loaded.extra.get("nested"),
+            Some(&serde_json::json!({"a": [1, 2]}))
+        );
     }
 
     #[test]
@@ -502,11 +510,16 @@ mod tests {
         let mut cfg = Config::default();
         // Size-only entry written by this port and a legacy PyQt X11
         // size+position entry preserved on round-trip.
-        cfg.window_sizes.insert("Models Manager".to_string(), vec![940, 580]);
-        cfg.window_sizes.insert("Settings".to_string(), vec![560, 620, 100, 50]);
+        cfg.window_sizes
+            .insert("Models Manager".to_string(), vec![940, 580]);
+        cfg.window_sizes
+            .insert("Settings".to_string(), vec![560, 620, 100, 50]);
         let text = serde_json::to_string_pretty(&cfg).unwrap();
         let loaded: Config = serde_json::from_str(&text).unwrap();
-        assert_eq!(loaded.window_sizes.get("Models Manager"), Some(&vec![940u32, 580]));
+        assert_eq!(
+            loaded.window_sizes.get("Models Manager"),
+            Some(&vec![940u32, 580])
+        );
         assert_eq!(
             loaded.window_sizes.get("Settings"),
             Some(&vec![560u32, 620, 100, 50])
@@ -516,8 +529,10 @@ mod tests {
     #[test]
     fn stale_engine_version_size_is_stripped_on_load() {
         let mut cfg = Config::default();
-        cfg.window_sizes.insert("engine_version".to_string(), vec![248, 458]);
-        cfg.window_sizes.insert("models".to_string(), vec![940, 580]);
+        cfg.window_sizes
+            .insert("engine_version".to_string(), vec![248, 458]);
+        cfg.window_sizes
+            .insert("models".to_string(), vec![940, 580]);
         Config::strip_stale_window_sizes(&mut cfg);
         assert!(cfg.window_sizes.get("engine_version").is_none());
         assert_eq!(cfg.window_sizes.get("models"), Some(&vec![940u32, 580]));
@@ -537,7 +552,10 @@ mod tests {
         assert_eq!(loaded.poll_ms, 999);
         // Defaults preserved for absent keys.
         assert_eq!(loaded.hf_owner, "jesdga");
-        assert_eq!(loaded.extra.get("future_key"), Some(&serde_json::json!("keep me")));
+        assert_eq!(
+            loaded.extra.get("future_key"),
+            Some(&serde_json::json!("keep me"))
+        );
     }
 
     #[test]
@@ -558,7 +576,8 @@ mod tests {
 
     #[test]
     fn kdeglobals_accent_falls_back_to_general_accent_color() {
-        let text = "[General]\nAccentColor=101,106,186\n[Colors:Window]\nBackgroundNormal=32,35,38\n";
+        let text =
+            "[General]\nAccentColor=101,106,186\n[Colors:Window]\nBackgroundNormal=32,35,38\n";
         assert_eq!(parse_accent_kdeglobals(text), Some([101, 106, 186]));
     }
 

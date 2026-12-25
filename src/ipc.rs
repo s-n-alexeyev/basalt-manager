@@ -79,6 +79,10 @@ pub enum Msg {
     /// Setup wizard accepted with a choice: controller applies settings and
     /// starts the fetch/install (or skip) flow.
     WizardChoice(Box<crate::ui::setup_wizard::WizardChoice>),
+    /// The main window entered (`true`) or left (`false`) the setup wizard
+    /// page: the daemon locks tray actions and defers update checks while it
+    /// is open, exactly like the old separate wizard child.
+    WizardOpen(bool),
     /// Local engine version learned by the Engine Version dialog.
     EngineVersionLocal(String),
     /// Answer to a prompt/question/message dialog opened by the controller.
@@ -551,6 +555,8 @@ mod tests {
             Msg::EngineGroup(42),
             Msg::ConfigChanged,
             Msg::OpenDialog(SpawnKind::About),
+            Msg::WizardOpen(true),
+            Msg::WizardOpen(false),
             Msg::SudoSet("pw".to_string()),
             Msg::NeedSudo,
             Msg::SudoGot(String::new()),

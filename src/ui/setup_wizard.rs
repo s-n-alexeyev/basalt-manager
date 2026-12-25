@@ -8,17 +8,16 @@
 
 use std::path::{Path, PathBuf};
 
-
 use egui::Ui;
 use serde_json::{Map, Value};
 
+use super::{engine_is_active, start_backend, stop_backend};
 use crate::config::Config;
 use crate::engine_update;
 use crate::i18n;
 use crate::paths;
 use crate::sudo::Sudo;
 use crate::ui::Shared;
-use super::{engine_is_active, start_backend, stop_backend};
 
 /// What the engine setup detection found.
 #[derive(Debug, Clone, Default)]
@@ -36,7 +35,9 @@ pub fn detect_engine_setup(cfg: &Config, sudo: &crate::sudo::Sudo) -> DetectedSe
     let target = {
         let d = cfg.engine_dir.trim();
         if d.is_empty() {
-            engine_update::engine_default_dir().to_string_lossy().into_owned()
+            engine_update::engine_default_dir()
+                .to_string_lossy()
+                .into_owned()
         } else {
             crate::util::expanduser(d).to_string_lossy().into_owned()
         }
@@ -50,7 +51,9 @@ pub fn detect_engine_setup(cfg: &Config, sudo: &crate::sudo::Sudo) -> DetectedSe
             if in_target.is_file() {
                 in_target.to_string_lossy().into_owned()
             } else {
-                paths::engine_default_config().to_string_lossy().into_owned()
+                paths::engine_default_config()
+                    .to_string_lossy()
+                    .into_owned()
             }
         }
     };
@@ -78,7 +81,8 @@ pub fn detect_engine_setup(cfg: &Config, sudo: &crate::sudo::Sudo) -> DetectedSe
             crate::util::expanduser(m).to_string_lossy().into_owned()
         }
     };
-    let port = crate::engine::resolve_monitor_port(cfg, sudo).unwrap_or(engine_update::ENGINE_DEFAULT_PORT);
+    let port = crate::engine::resolve_monitor_port(cfg, sudo)
+        .unwrap_or(engine_update::ENGINE_DEFAULT_PORT);
     let target_path = std::path::Path::new(&target);
     let engine_found = engine_update::engine_bin_path(target_path).is_file()
         || target_path.join("VERSION").is_file();
@@ -229,10 +233,7 @@ pub fn apply_wizard_choice(shared: &Shared, choice: &WizardChoice) -> Result<Vec
     #[cfg(not(unix))]
     let restart_needed = was_active && (moved || cfg_changed);
     #[cfg(unix)]
-    if moved
-        && launch_mode == crate::config::LAUNCH_MODE_DAEMON
-        && unit_exists(shared)
-    {
+    if moved && launch_mode == crate::config::LAUNCH_MODE_DAEMON && unit_exists(shared) {
         let svc = service_name(shared);
         match engine_update::rewrite_unit_config(&svc, &target, &config_path, lazy, &shared.sudo) {
             Ok(()) => {
@@ -346,7 +347,9 @@ pub(crate) fn offer_disable_leftover_service(shared: &Shared) {
     if !super::install::ensure_sudo_password(shared, false) {
         crate::notify::notify(
             &svc,
-            &i18n::tr("The systemd service was left enabled: the administrator password was not provided."),
+            &i18n::tr(
+                "The systemd service was left enabled: the administrator password was not provided.",
+            ),
         );
         return;
     }
@@ -360,7 +363,10 @@ pub(crate) fn offer_disable_leftover_service(shared: &Shared) {
         ),
         Err(err) => crate::notify::notify(
             &svc,
-            &i18n::tr_f("The systemd service could not be disabled: {err}", &[("err", &err)]),
+            &i18n::tr_f(
+                "The systemd service could not be disabled: {err}",
+                &[("err", &err)],
+            ),
         ),
     }
 }
@@ -374,7 +380,11 @@ fn disable_leftover_service(info: &LeftoverService, sudo: &Sudo) -> Result<(), S
     let mut errs: Vec<String> = Vec::new();
     if info.is_active {
         let res = sudo.run_sudo(
-            &["systemctl".to_string(), "stop".to_string(), info.unit.clone()],
+            &[
+                "systemctl".to_string(),
+                "stop".to_string(),
+                info.unit.clone(),
+            ],
             None,
         );
         if !res.success() {
@@ -388,7 +398,11 @@ fn disable_leftover_service(info: &LeftoverService, sudo: &Sudo) -> Result<(), S
     }
     if info.is_enabled {
         let res = sudo.run_sudo(
-            &["systemctl".to_string(), "disable".to_string(), info.unit.clone()],
+            &[
+                "systemctl".to_string(),
+                "disable".to_string(),
+                info.unit.clone(),
+            ],
             None,
         );
         if !res.success() {
@@ -408,7 +422,11 @@ fn disable_leftover_service(info: &LeftoverService, sudo: &Sudo) -> Result<(), S
 }
 
 /// Merge an `engine` tuning block into an existing config JSON (privileged).
-fn merge_tuning_into_config(config_path: &std::path::Path, tuning: &Map<String, Value>, sudo: &crate::sudo::Sudo) -> Result<(), String> {
+fn merge_tuning_into_config(
+    config_path: &std::path::Path,
+    tuning: &Map<String, Value>,
+    sudo: &crate::sudo::Sudo,
+) -> Result<(), String> {
     let (raw, err) = sudo.read_text_file(config_path);
     if !err.is_empty() && raw.trim().is_empty() {
         return Err(err);
@@ -438,15 +456,24 @@ fn migrate_engine_config(source: &Path, dest: &Path, sudo: &Sudo) -> Result<(), 
     if !err.is_empty() && text.trim().is_empty() {
         return Err(err);
     }
-    let mut data: Value = serde_json::from_str(&text)
-        .map_err(|_| i18n::tr_f("the file {path} is not valid JSON", &[("path", &source.to_string_lossy())]))?;
-    let obj = data
-        .as_object_mut()
-        .ok_or_else(|| i18n::tr_f("the engine config in {path} is not an object", &[("path", &source.to_string_lossy())]))?;
+    let mut data: Value = serde_json::from_str(&text).map_err(|_| {
+        i18n::tr_f(
+            "the file {path} is not valid JSON",
+            &[("path", &source.to_string_lossy())],
+        )
+    })?;
+    let obj = data.as_object_mut().ok_or_else(|| {
+        i18n::tr_f(
+            "the engine config in {path} is not an object",
+            &[("path", &source.to_string_lossy())],
+        )
+    })?;
     if let Some(Value::Array(models)) = obj.get_mut("models") {
         let base = source.parent().unwrap_or_else(|| Path::new("."));
         for entry in models.iter_mut() {
-            let Some(em) = entry.as_object_mut() else { continue };
+            let Some(em) = entry.as_object_mut() else {
+                continue;
+            };
             let relative = match em.get("model") {
                 Some(Value::String(raw)) => {
                     let raw = raw.trim();
@@ -459,7 +486,10 @@ fn migrate_engine_config(source: &Path, dest: &Path, sudo: &Sudo) -> Result<(), 
                     let expanded = crate::util::expanduser(raw.trim());
                     let joined = base.join(expanded);
                     let resolved = std::fs::canonicalize(&joined).unwrap_or(joined);
-                    em.insert("model".to_string(), Value::from(resolved.to_string_lossy().into_owned()));
+                    em.insert(
+                        "model".to_string(),
+                        Value::from(resolved.to_string_lossy().into_owned()),
+                    );
                 }
             }
         }
@@ -551,7 +581,12 @@ pub fn scan_unregistered_models(cfg: &Config, sudo: &Sudo) -> Option<AutoRegiste
     for item in &models_list {
         let mut value = String::new();
         if let Some(obj) = item.as_object() {
-            value = obj.get("model").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+            value = obj
+                .get("model")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_string();
         } else if let Some(s) = item.as_str() {
             value = s.trim().to_string();
         }
@@ -567,7 +602,10 @@ pub fn scan_unregistered_models(cfg: &Config, sudo: &Sudo) -> Option<AutoRegiste
         .into_iter()
         .filter(|f| {
             let rp = real_path(f);
-            let name = f.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+            let name = f
+                .file_name()
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_default();
             !listed.contains(&rp.to_string_lossy().into_owned()) && !listed.contains(&name)
         })
         .collect();
@@ -581,7 +619,10 @@ pub fn scan_unregistered_models(cfg: &Config, sudo: &Sudo) -> Option<AutoRegiste
                     .and_then(|v| v.as_str())
                     .map(|s| !s.trim().is_empty())
                     .unwrap_or(false);
-                has_model && !obj.contains_key("kv") && !obj.contains_key("max-context") && !obj.contains_key("gpu")
+                has_model
+                    && !obj.contains_key("kv")
+                    && !obj.contains_key("max-context")
+                    && !obj.contains_key("gpu")
             } else {
                 false
             }
@@ -602,7 +643,10 @@ pub fn scan_unregistered_models(cfg: &Config, sudo: &Sudo) -> Option<AutoRegiste
 
 /// Apply the auto-register: add the missing files (hardware-tuned entries) and
 /// tune the bare ones, then write the config back. Returns (added, tuned).
-pub fn execute_auto_register(sudo: &Sudo, scan: &AutoRegisterScan) -> Result<(usize, usize), String> {
+pub fn execute_auto_register(
+    sudo: &Sudo,
+    scan: &AutoRegisterScan,
+) -> Result<(usize, usize), String> {
     use crate::gguf;
     use crate::model_config;
 
@@ -634,7 +678,10 @@ pub fn execute_auto_register(sudo: &Sudo, scan: &AutoRegisterScan) -> Result<(us
         let pack_size = std::fs::metadata(f).map(|m| m.len() as i64).unwrap_or(0);
         let mut entry = Map::new();
         entry.insert("alias".into(), Value::from(alias.clone()));
-        entry.insert("model".into(), Value::from(f.to_string_lossy().into_owned()));
+        entry.insert(
+            "model".into(),
+            Value::from(f.to_string_lossy().into_owned()),
+        );
         if !arch.is_empty() && hw_known {
             for (k, v) in gguf::suggest_model_entry(&arch, &summary, &hw, pack_size) {
                 entry.entry(k).or_insert(v);
@@ -653,13 +700,18 @@ pub fn execute_auto_register(sudo: &Sudo, scan: &AutoRegisterScan) -> Result<(us
     // Tune existing bare entries in place.
     let mut tuned = 0usize;
     for item in models_list.iter_mut() {
-        let Some(obj) = item.as_object_mut() else { continue };
+        let Some(obj) = item.as_object_mut() else {
+            continue;
+        };
         let has_model = obj
             .get("model")
             .and_then(|v| v.as_str())
             .map(|s| !s.trim().is_empty())
             .unwrap_or(false);
-        let is_bare = has_model && !obj.contains_key("kv") && !obj.contains_key("max-context") && !obj.contains_key("gpu");
+        let is_bare = has_model
+            && !obj.contains_key("kv")
+            && !obj.contains_key("max-context")
+            && !obj.contains_key("gpu");
         if !is_bare {
             continue;
         }
@@ -676,7 +728,9 @@ pub fn execute_auto_register(sudo: &Sudo, scan: &AutoRegisterScan) -> Result<(us
         if arch.is_empty() || !hw_known {
             continue;
         }
-        let pack_size = std::fs::metadata(&path).map(|m| m.len() as i64).unwrap_or(0);
+        let pack_size = std::fs::metadata(&path)
+            .map(|m| m.len() as i64)
+            .unwrap_or(0);
         for (k, v) in gguf::suggest_model_entry(&arch, &summary, &hw, pack_size) {
             obj.entry(k).or_insert(v);
         }
@@ -750,6 +804,9 @@ pub struct SetupWizardApp {
     /// Set by the Cancel/Close buttons; the host closes the viewport (the
     /// legacy `eframe::App` wrapper translates it into a close command).
     pub should_close: bool,
+    /// Hosted as a unified main-window subpage: never resize the root window
+    /// to the standalone 620-px wizard dialog.
+    pub page_mode: bool,
 }
 
 fn tuning_int(tuning: &Map<String, Value>, key: &str, default: i64) -> i64 {
@@ -764,7 +821,10 @@ impl SetupWizardApp {
         if tuning.is_empty() {
             tuning = crate::gguf::suggest_engine_tuning(&crate::gguf::ensure_hardware());
         }
-        let resident_experts = tuning.get("resident-experts").and_then(|v| v.as_bool()).unwrap_or(true);
+        let resident_experts = tuning
+            .get("resident-experts")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(true);
         let budget = tuning_int(&tuning, "resident-budget-gib", 8);
         let prompt_cache = tuning_int(&tuning, "prompt-cache", 4);
         let vram_reserve = tuning_int(&tuning, "vram-reserve-mib", 1024);
@@ -799,6 +859,7 @@ impl SetupWizardApp {
             last_h: 0.0,
             last_found: None,
             should_close: false,
+            page_mode: false,
         };
         // Headless measure pass at the exact fixed wizard width: the live
         // window is created at this content height (runtime resizing is not
@@ -830,7 +891,10 @@ impl SetupWizardApp {
 
     fn current_tuning(&self) -> Map<String, Value> {
         let mut m = Map::new();
-        m.insert("resident-experts".into(), Value::from(self.resident_experts));
+        m.insert(
+            "resident-experts".into(),
+            Value::from(self.resident_experts),
+        );
         m.insert("resident-budget-gib".into(), Value::from(self.budget));
         m.insert("prompt-cache".into(), Value::from(self.prompt_cache));
         m.insert("vram-reserve-mib".into(), Value::from(self.vram_reserve));
@@ -1010,7 +1074,11 @@ impl SetupWizardApp {
         let move_dest_display = dest_path
             .as_ref()
             .map(|p| p.to_string_lossy().into_owned())
-            .unwrap_or_else(|| paths::engine_default_config().to_string_lossy().into_owned());
+            .unwrap_or_else(|| {
+                paths::engine_default_config()
+                    .to_string_lossy()
+                    .into_owned()
+            });
 
         // Labels measured for the right-aligned QGridLayout column 0.
         let mut labels: Vec<String> = vec![
@@ -1053,10 +1121,7 @@ impl SetupWizardApp {
         let bar_ir = egui::Panel::bottom("wizard_bar").show(ui, |ui| {
             ui.add_space(4.0);
             ui.horizontal(|ui| {
-                ui.add_enabled(
-                    skip_enabled,
-                    egui::Checkbox::new(&mut skip, skip_label),
-                );
+                ui.add_enabled(skip_enabled, egui::Checkbox::new(&mut skip, skip_label));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui.button(cancel_label).clicked() {
                         close = true;
@@ -1481,26 +1546,31 @@ impl SetupWizardApp {
 
         // Content-fit height refit (original `_refit` after `_sync`): height =
         // content + bottom bar + margins, no leftover slack.
-        self.desired_h = (content_h + bar_ir.response.rect.height() + WIZ_FORM_MARGIN * 2.0)
-            .max(320.0);
+        self.desired_h =
+            (content_h + bar_ir.response.rect.height() + WIZ_FORM_MARGIN * 2.0).max(320.0);
         self.desired_w = WIZARD_WIDTH;
         // Fixed-size dialog: re-assert the content-fit size against the
         // compositor (KWin's remember-window-position scripts may restore a
         // stale remembered size over the requested one right after mapping).
-        let actual = ui.ctx().input(|i| i.viewport_rect().size());
-        if self.last_h == 0.0 {
-            self.last_h = self.desired_h;
-        } else if crate::ui::fixed_size_refit_needed(
-            WIZARD_WIDTH,
-            self.desired_h,
-            self.last_h,
-            actual.x,
-            actual.y,
-        ) {
-            ui.ctx().send_viewport_cmd(egui::ViewportCommand::InnerSize(
-                egui::vec2(WIZARD_WIDTH, self.desired_h),
-            ));
-            self.last_h = self.desired_h;
+        // As a page of the unified main window the window keeps its own size.
+        if !self.page_mode {
+            let actual = ui.ctx().input(|i| i.viewport_rect().size());
+            if self.last_h == 0.0 {
+                self.last_h = self.desired_h;
+            } else if crate::ui::fixed_size_refit_needed(
+                WIZARD_WIDTH,
+                self.desired_h,
+                self.last_h,
+                actual.x,
+                actual.y,
+            ) {
+                ui.ctx()
+                    .send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(
+                        WIZARD_WIDTH,
+                        self.desired_h,
+                    )));
+                self.last_h = self.desired_h;
+            }
         }
 
         if accept_clicked {
@@ -1607,21 +1677,19 @@ fn wiz_path_row(
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = WIZ_PATH_BTN_GAP;
         let edit_w = (field_w - WIZ_PATH_BTN_W - WIZ_PATH_BTN_GAP).max(60.0);
-        ui.add(egui::TextEdit::singleline(value).desired_width(edit_w).align(egui::Align2::new(egui::Align::Min, egui::Align::Center)));
+        ui.add(
+            egui::TextEdit::singleline(value)
+                .desired_width(edit_w)
+                .align(egui::Align2::new(egui::Align::Min, egui::Align::Center)),
+        );
         if ui
-            .add(
-                egui::Button::new("…")
-                    .min_size(egui::vec2(WIZ_PATH_BTN_W, WIZ_ROW_HEIGHT)),
-            )
+            .add(egui::Button::new("…").min_size(egui::vec2(WIZ_PATH_BTN_W, WIZ_ROW_HEIGHT)))
             .clicked()
         {
             *request = Some((target, dir, title.to_string(), initial));
         }
     });
 }
-
-
-
 
 #[cfg(test)]
 mod tests {
@@ -1639,15 +1707,25 @@ mod tests {
         let dir = tmp_dir("bm_wiz_migrate");
         std::fs::create_dir_all(dir.join("sub")).unwrap();
         let source = dir.join("config.json");
-        std::fs::write(&source, r#"{"models": [{"model": "sub/m.basalt", "alias": "m"}]}"#).unwrap();
+        std::fs::write(
+            &source,
+            r#"{"models": [{"model": "sub/m.basalt", "alias": "m"}]}"#,
+        )
+        .unwrap();
         let dest = dir.join("new").join("config.json");
         let sudo = Sudo::new("");
         migrate_engine_config(&source, &dest, &sudo).unwrap();
 
         let dest_text = std::fs::read_to_string(&dest).unwrap();
         let dest_json: Value = serde_json::from_str(&dest_text).unwrap();
-        let model = dest_json["models"][0]["model"].as_str().unwrap().to_string();
-        assert!(Path::new(&model).is_absolute(), "model should be absolute: {model}");
+        let model = dest_json["models"][0]["model"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        assert!(
+            Path::new(&model).is_absolute(),
+            "model should be absolute: {model}"
+        );
         assert!(model.ends_with("sub/m.basalt"), "model: {model}");
         // The source is left untouched (still relative).
         let src_text = std::fs::read_to_string(&source).unwrap();

@@ -55,13 +55,13 @@ struct SseLine {
 #[derive(Deserialize)]
 struct SseLive {
     #[serde(default)]
-    state: String,
+    state: Option<String>,
     #[serde(default)]
-    phase: String,
+    phase: Option<String>,
     #[serde(default)]
-    tok_s: f64,
+    tok_s: Option<f64>,
     #[serde(default)]
-    prompt_tokens: i64,
+    prompt_tokens: Option<i64>,
 }
 
 #[derive(Deserialize)]
@@ -77,13 +77,13 @@ struct SseExperts {
 #[derive(Deserialize)]
 struct SseEngine {
     #[serde(default)]
-    model: String,
+    model: Option<String>,
     #[serde(default)]
-    expert_slots: i64,
+    expert_slots: Option<i64>,
     #[serde(default)]
-    expert_total: i64,
+    expert_total: Option<i64>,
     #[serde(default)]
-    ram_experts_mib: i64,
+    ram_experts_mib: Option<i64>,
     #[serde(default)]
     spill: Option<SseSpill>,
 }
@@ -91,13 +91,13 @@ struct SseEngine {
 #[derive(Deserialize)]
 struct SseSpill {
     #[serde(default)]
-    experts: i64,
+    experts: Option<i64>,
 }
 
 #[derive(Deserialize)]
 struct SseHardware {
     #[serde(default)]
-    disk_read_mb: f64,
+    disk_read_mb: Option<f64>,
 }
 
 /// Parse one SSE `data: {...}` line. Mirrors Go `parseActivity`: requires a
@@ -108,11 +108,18 @@ pub fn parse_activity_line(line: &str) -> Option<EngineActivity> {
     let msg: SseLine = serde_json::from_str(raw).ok()?;
     let live = msg.live.as_ref()?;
     let mut act = EngineActivity {
-        state: live.state.clone(),
-        phase: live.phase.clone(),
-        tokens_per_s: live.tok_s,
-        prompt_tokens: live.prompt_tokens,
-        disk_read_mb: msg.hardware.as_ref().map(|h| h.disk_read_mb).unwrap_or(0.0),
+        // The engine's idle snapshots send JSON nulls for these fields; plain
+        // defaults do NOT accept null (serde default only fills missing
+        // keys), which used to drop every idle telemetry event.
+        state: live.state.clone().unwrap_or_default(),
+        phase: live.phase.clone().unwrap_or_default(),
+        tokens_per_s: live.tok_s.unwrap_or(0.0),
+        prompt_tokens: live.prompt_tokens.unwrap_or(0),
+        disk_read_mb: msg
+            .hardware
+            .as_ref()
+            .and_then(|h| h.disk_read_mb)
+            .unwrap_or(0.0),
         ..Default::default()
     };
     if let Some(exp) = &msg.experts_map {
@@ -122,21 +129,26 @@ pub fn parse_activity_line(line: &str) -> Option<EngineActivity> {
         }
     }
     if let Some(eng) = &msg.engine {
-        if !eng.model.trim().is_empty() {
-            act.model = eng.model.clone();
+        if let Some(model) = &eng.model {
+            if !model.trim().is_empty() {
+                act.model = model.clone();
+            }
         }
-        if eng.expert_total > 0 && eng.expert_slots > 0 {
-            let total = eng.expert_total as u32;
-            let slots = eng.expert_slots as u32;
+        let expert_total = eng.expert_total.unwrap_or(0);
+        let expert_slots = eng.expert_slots.unwrap_or(0);
+        if expert_total > 0 && expert_slots > 0 {
+            let total = expert_total as u32;
+            let slots = expert_slots as u32;
             act.in_vram = slots.min(total);
             if let Some(spill) = &eng.spill {
                 let rest = total.saturating_sub(act.in_vram);
-                act.on_ssd = (spill.experts.max(0) as u32).min(rest);
+                act.on_ssd = (spill.experts.unwrap_or(0).max(0) as u32).min(rest);
             }
             act.in_ram = total.saturating_sub(act.in_vram).saturating_sub(act.on_ssd);
         }
-        if eng.ram_experts_mib > 0 {
-            act.ram_experts_mib = eng.ram_experts_mib as u32;
+        let ram_mib = eng.ram_experts_mib.unwrap_or(0);
+        if ram_mib > 0 {
+            act.ram_experts_mib = ram_mib as u32;
         }
     }
     Some(act)
@@ -172,7 +184,12 @@ pub fn spawn_activity_stream(shared: Shared) {
             .ok();
         loop {
             let active = if crate::ipc::is_child() {
-                crate::ipc::request_engine_active().unwrap_or(false)
+                // A daemon-spawned child asks the daemon; a standalone
+                // `--main-window`/`--dialog` test launch has no daemon and
+                // falls back to the local service/process check instead of
+                // never connecting.
+                crate::ipc::request_engine_active()
+                    .unwrap_or_else(|| crate::ui::engine_is_active(&shared))
             } else {
                 crate::ui::engine_is_active(&shared)
             };
@@ -262,6 +279,20 @@ pub fn activity_status_line(shared: &Shared) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn null_idle_snapshot_still_parses_model_and_hardware() {
+        let line = r#"data: {"live":{"state":"idle","prompt_tokens":null,"generated":null,"elapsed_s":null,"tok_s":null,"phase":null},"experts_map":{"kind":"experts","tier":[2,0],"routed":[0.64,1.0]},"engine":{"model":"Qwen4-35B-A3B","expert_slots":760,"expert_total":15360,"ram_experts_mib":8208,"spill":{"experts":14400}},"hardware":{"disk_read_mb":3954.65}}"#;
+        let act = parse_activity_line(line).unwrap();
+        assert_eq!(act.model, "Qwen4-35B-A3B");
+        assert_eq!(act.state, "idle");
+        assert_eq!(act.tokens_per_s, 0.0);
+        assert_eq!(act.in_vram, 760);
+        assert_eq!(act.on_ssd, 14400);
+        assert_eq!(act.in_ram, 200);
+        assert_eq!(act.ram_experts_mib, 8208);
+        assert!((act.disk_read_mb - 3954.65).abs() < 1e-3);
+    }
 
     #[test]
     fn parse_activity_matches_go_shape() {

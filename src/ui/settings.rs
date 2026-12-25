@@ -49,7 +49,7 @@ pub struct SettingsApp {
     /// Set after Save accepts the dialog (prevents Cancel's language rollback).
     committed: bool,
     /// The wizard button both accepts the settings and opens the wizard.
-    open_wizard_after: bool,
+    pub open_wizard_after: bool,
     /// Pending file-picker result channel + what it fills.
     picker: Option<(PickerTarget, std::sync::mpsc::Receiver<String>)>,
     /// Last content-fit window height (fixed 520-px width, content height).
@@ -60,14 +60,16 @@ pub struct SettingsApp {
     last_title: String,
     /// Set by the Cancel button; the host closes the viewport.
     pub should_close: bool,
+    /// Hosted as a main-window page: forms scroll inside the page and the
+    /// host stays open after save/cancel.
+    pub page_mode: bool,
 }
 
 impl SettingsApp {
     pub(crate) fn new(shared: Shared) -> Self {
         let draft = shared.config();
         let lang_choices = i18n::available_languages();
-        let model_aliases =
-            crate::engine::basalt_config_model_aliases(&draft, &shared.sudo);
+        let model_aliases = crate::engine::basalt_config_model_aliases(&draft, &shared.sudo);
         // Layout is derived at render time from the actual window width
         // (QGridLayout column-stretch parity), so nothing depends on the
         // config values here.
@@ -84,6 +86,7 @@ impl SettingsApp {
             last_h: 0.0,
             last_title: String::new(),
             should_close: false,
+            page_mode: false,
         };
         // Headless measure pass at the exact fixed window width (520): the
         // content height (= original's sizeHint().height()) defines the
@@ -255,10 +258,13 @@ impl SettingsApp {
         }
         if wizard_clicked {
             // Original `_on_wizard_btn`: accept the settings first, close the
-            // dialog, then open the setup wizard.
+            // dialog, then open the setup wizard. Route through the opener so
+            // legacy dialog hosts also open the wizard; an in-window main page
+            // additionally observes `open_wizard_after` and navigates at once.
             self.accept_settings();
             self.should_close = true;
             self.open_wizard_after = true;
+            self.shared.open_dialog(DialogKind::SetupWizard);
             return;
         }
 
@@ -276,7 +282,11 @@ impl SettingsApp {
                 // EVERYTHING that remains of the window width. Every field
                 // gets exactly that column width, so they are uniform and can
                 // never overflow to the right (the original's 520-px dialog).
-                let inner_w = ui.available_width();
+                let inner_w = if self.page_mode {
+                    ui.available_width().min(760.0)
+                } else {
+                    ui.available_width()
+                };
                 let labels = row_labels();
                 let label_meas = measure_labels(ui, &labels) + 1.0;
                 let (label_w, field_w) = column_widths(inner_w, label_meas);
@@ -287,7 +297,11 @@ impl SettingsApp {
                 let model_aliases = self.model_aliases.clone();
                 let lang_choices = self.lang_choices.clone();
 
-                let content_ir = ui.vertical(|ui| {
+                let content_ir = egui::ScrollArea::vertical()
+                    .id_salt("settings_form_scroll")
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = ROW_GAP;
 
                     // 1. service name
@@ -844,7 +858,9 @@ impl SettingsApp {
                             );
                         },
                     );
-                });
+                        })
+                    })
+                    .inner;
 
                 content_h = content_ir.response.rect.height();
             });
@@ -882,36 +898,34 @@ impl SettingsApp {
         // sizeHint().height())). The central frame contributes FORM_MARGIN on
         // top and bottom; the bottom bar owns its own 12-px bottom margin and
         // the controls height (no extra slack — equal top/bottom spacing).
-        self.desired_h = (content_h + bar_ir.response.rect.height() + FORM_MARGIN * 2.0)
-            .max(320.0);
+        self.desired_h = (content_h + bar_ir.response.rect.height() + FORM_MARGIN * 2.0).max(320.0);
         // Parity with retranslate(): the title follows the language, and a
-        // changed content height refits the fixed-size window (original calls
-        // setFixedSize again). The first pass already got its size at creation.
-        let title = DialogKind::Settings.title(&self.shared.config());
-        if !self.last_title.is_empty() && self.last_title != title {
-            ui.ctx()
-                .send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
-        }
-        self.last_title = title;
-        let actual = ui.ctx().input(|i| i.viewport_rect().size());
-        // Fixed-size dialog: re-assert the content-fit size against the
-        // compositor. Some Wayland window managers (KWin's remember-window-
-        // position script) restore a stale remembered size right after the
-        // toplevel maps; if the content height needs a different size, the
-        // dialog would otherwise lose its bottom rows behind the fixed bar.
-        if self.last_h == 0.0 {
-            self.last_h = self.desired_h;
-        } else if crate::ui::fixed_size_refit_needed(
-            SETTINGS_WIDTH,
-            self.desired_h,
-            self.last_h,
-            actual.x,
-            actual.y,
-        ) {
-            ui.ctx().send_viewport_cmd(egui::ViewportCommand::InnerSize(
-                egui::vec2(SETTINGS_WIDTH, self.desired_h),
-            ));
-            self.last_h = self.desired_h;
+        // changed content height refits the fixed-size window. As a page of
+        // the unified main window neither the title nor the size is touched.
+        if !self.page_mode {
+            let title = DialogKind::Settings.title(&self.shared.config());
+            if !self.last_title.is_empty() && self.last_title != title {
+                ui.ctx()
+                    .send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
+            }
+            self.last_title = title;
+            let actual = ui.ctx().input(|i| i.viewport_rect().size());
+            if self.last_h == 0.0 {
+                self.last_h = self.desired_h;
+            } else if crate::ui::fixed_size_refit_needed(
+                SETTINGS_WIDTH,
+                self.desired_h,
+                self.last_h,
+                actual.x,
+                actual.y,
+            ) {
+                ui.ctx()
+                    .send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(
+                        SETTINGS_WIDTH,
+                        self.desired_h,
+                    )));
+                self.last_h = self.desired_h;
+            }
         }
         if self.open_wizard_after {
             self.open_wizard_after = false;
@@ -1035,13 +1049,7 @@ fn form_row<R>(
 }
 
 /// A generic combo cell.
-fn combo(
-    ui: &mut Ui,
-    w: f32,
-    id: &str,
-    selected: impl AsRef<str>,
-    body: impl FnOnce(&mut Ui),
-) {
+fn combo(ui: &mut Ui, w: f32, id: &str, selected: impl AsRef<str>, body: impl FnOnce(&mut Ui)) {
     egui::ComboBox::from_id_salt(id)
         .selected_text(selected.as_ref())
         .width(w)
@@ -1096,7 +1104,11 @@ fn path_row(
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = PATH_BTN_GAP;
         let edit_w = (w - PATH_BTN_W - PATH_BTN_GAP).max(40.0);
-        ui.add(egui::TextEdit::singleline(value).desired_width(edit_w).align(egui::Align2::new(egui::Align::Min, egui::Align::Center)));
+        ui.add(
+            egui::TextEdit::singleline(value)
+                .desired_width(edit_w)
+                .align(egui::Align2::new(egui::Align::Min, egui::Align::Center)),
+        );
         if ui
             .add(egui::Button::new("…").min_size(egui::vec2(PATH_BTN_W, ROW_HEIGHT)))
             .clicked()
@@ -1133,7 +1145,8 @@ fn path_row_hint(
         ui.spacing_mut().item_spacing.x = PATH_BTN_GAP;
         let edit_w = (w - PATH_BTN_W - PATH_BTN_GAP).max(40.0);
         let resp = ui.add(
-            egui::TextEdit::singleline(value).align(egui::Align2::new(egui::Align::Min, egui::Align::Center))
+            egui::TextEdit::singleline(value)
+                .align(egui::Align2::new(egui::Align::Min, egui::Align::Center))
                 .hint_text(hint)
                 .desired_width(edit_w),
         );
@@ -1159,6 +1172,7 @@ fn path_row_hint(
 /// The tray click-behaviour combo (original's `_fill_click_combo`).
 fn click_combo(ui: &mut Ui, w: f32, id: &str, value: &mut String) {
     let items = [
+        ("window", i18n::tr("Main window")),
         ("monitor", i18n::tr("Monitoring")),
         ("log", i18n::tr("View Logs")),
         ("toggle", i18n::tr("Start / stop service")),

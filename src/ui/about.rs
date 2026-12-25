@@ -9,8 +9,8 @@
 use egui::text::{LayoutJob, TextFormat};
 use egui::{Color32, FontId, RichText, Ui};
 
-use crate::icon;
 use crate::i18n;
+use crate::icon;
 use crate::paths;
 use crate::ui::Shared;
 
@@ -75,6 +75,9 @@ fn focus_lost_close(
 pub struct AboutApp {
     /// Set by Escape / Ctrl+Q / lost focus; the host closes the viewport.
     pub should_close: bool,
+    /// Hosted as a main-window subpage: Esc/Ctrl+Q/focus-loss do NOT close
+    /// it (Back returns to the previous page).
+    pub page_mode: bool,
     /// Last observed `ViewportInfo::focused` (lost-focus close transitions).
     was_focused: bool,
     /// When the focus was last lost while held (debounce: the Wayland
@@ -146,7 +149,11 @@ fn parse_segs(html: &str) -> Vec<Seg> {
                 i += n;
             } else if let Some(n) = starts(i, "<br>") {
                 flush!();
-                segs.push(Seg { text: "\n".into(), strong: false, link: None });
+                segs.push(Seg {
+                    text: "\n".into(),
+                    strong: false,
+                    link: None,
+                });
                 i += n;
             } else if let Some(n) = starts(i, "<a href=\"") {
                 flush!();
@@ -226,11 +233,12 @@ fn about_paragraphs() -> std::sync::Arc<Vec<Vec<Seg>>> {
     static CACHE: std::sync::OnceLock<
         std::sync::Mutex<(Option<String>, std::sync::Arc<Vec<Vec<Seg>>>)>,
     > = std::sync::OnceLock::new();
-    let cache = CACHE.get_or_init(|| {
-        std::sync::Mutex::new((None, std::sync::Arc::new(Vec::new())))
-    });
+    let cache =
+        CACHE.get_or_init(|| std::sync::Mutex::new((None, std::sync::Arc::new(Vec::new()))));
     let lang = i18n::current_lang();
-    let mut guard = cache.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut guard = cache
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     if guard.0.as_deref() != Some(lang.as_str()) {
         guard.0 = Some(lang);
         guard.1 = std::sync::Arc::new(build_about_paragraphs());
@@ -275,7 +283,11 @@ fn layout_para(
     let mut links = Vec::new();
     let mut offset = 0usize;
     for seg in segs {
-        let mut fmt = if seg.strong { strong.clone() } else { normal.clone() };
+        let mut fmt = if seg.strong {
+            strong.clone()
+        } else {
+            normal.clone()
+        };
         if let Some(url) = &seg.link {
             fmt.color = link_color;
             if underline_url == Some(url.as_str()) {
@@ -310,6 +322,7 @@ impl AboutApp {
     pub(crate) fn new(_shared: Shared) -> Self {
         let mut app = Self {
             should_close: false,
+            page_mode: false,
             was_focused: false,
             focus_lost_at: None,
             focus_since: None,
@@ -356,7 +369,7 @@ impl AboutApp {
                 i.key_pressed(egui::Key::Q) && i.modifiers.ctrl,
             )
         });
-        if keys.0 || keys.1 {
+        if !self.page_mode && (keys.0 || keys.1) {
             self.should_close = true;
             return;
         }
@@ -370,13 +383,15 @@ impl AboutApp {
                 .get(&i.raw.viewport_id)
                 .and_then(|vi| vi.focused)
         });
-        if focus_lost_close(
-            &mut self.focus_since,
-            &mut self.focus_lost_at,
-            focused,
-            std::time::Duration::from_millis(250),
-            std::time::Duration::from_millis(400),
-        ) {
+        if !self.page_mode
+            && focus_lost_close(
+                &mut self.focus_since,
+                &mut self.focus_lost_at,
+                focused,
+                std::time::Duration::from_millis(250),
+                std::time::Duration::from_millis(400),
+            )
+        {
             self.should_close = true;
             return;
         }
@@ -395,13 +410,29 @@ impl AboutApp {
         if self.measured_lang != lang {
             let mut natural_w = 0.0f32;
             for segs in paras.iter() {
-                let (g, _) = layout_para(ui.ctx(), segs, f32::INFINITY, body_text, strong_color, lcolor, None);
+                let (g, _) = layout_para(
+                    ui.ctx(),
+                    segs,
+                    f32::INFINITY,
+                    body_text,
+                    strong_color,
+                    lcolor,
+                    None,
+                );
                 natural_w = natural_w.max(g.size().x);
             }
             let body_w = natural_w.clamp(MIN_BODY_WIDTH, MAX_BODY_WIDTH).ceil();
             let mut body_h = 0.0f32;
             for segs in paras.iter() {
-                let (g, _) = layout_para(ui.ctx(), segs, body_w, body_text, strong_color, lcolor, None);
+                let (g, _) = layout_para(
+                    ui.ctx(),
+                    segs,
+                    body_w,
+                    body_text,
+                    strong_color,
+                    lcolor,
+                    None,
+                );
                 body_h += g.size().y + PARA_MARGIN_BOTTOM;
             }
             self.desired_w = body_w + MARGIN_LEFT + MARGIN_RIGHT;
@@ -476,8 +507,15 @@ impl AboutApp {
             );
             ui.add_space(ROOT_SPACING);
             for segs in paras.iter() {
-                let (mut galley, links) =
-                    layout_para(ui.ctx(), segs, body_w, body_text, strong_color, lcolor, None);
+                let (mut galley, links) = layout_para(
+                    ui.ctx(),
+                    segs,
+                    body_w,
+                    body_text,
+                    strong_color,
+                    lcolor,
+                    None,
+                );
                 let size = galley.size();
                 let (rect, resp) = ui.allocate_exact_size(size, egui::Sense::click());
                 let pointer = ui.ctx().input(|i| i.pointer.hover_pos());
@@ -515,20 +553,25 @@ impl AboutApp {
 
         // Fixed-size dialog: re-assert the content-fit size against stale
         // sizes restored by the compositor (KWin remember-window-position).
-        let actual = ui.ctx().input(|i| i.viewport_rect().size());
-        if self.last_h == 0.0 {
-            self.last_h = self.desired_h;
-        } else if crate::ui::fixed_size_refit_needed(
-            self.desired_w,
-            self.desired_h,
-            self.last_h,
-            actual.x,
-            actual.y,
-        ) {
-            ui.ctx().send_viewport_cmd(egui::ViewportCommand::InnerSize(
-                egui::vec2(self.desired_w, self.desired_h),
-            ));
-            self.last_h = self.desired_h;
+        // As a page of the unified main window the window keeps its own size.
+        if !self.page_mode {
+            let actual = ui.ctx().input(|i| i.viewport_rect().size());
+            if self.last_h == 0.0 {
+                self.last_h = self.desired_h;
+            } else if crate::ui::fixed_size_refit_needed(
+                self.desired_w,
+                self.desired_h,
+                self.last_h,
+                actual.x,
+                actual.y,
+            ) {
+                ui.ctx()
+                    .send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(
+                        self.desired_w,
+                        self.desired_h,
+                    )));
+                self.last_h = self.desired_h;
+            }
         }
     }
 }
@@ -556,19 +599,55 @@ mod tests {
         assert!(since.is_none());
         // Map flicker: focused for one frame then lost — the hold is
         // forgotten (below hold-min) and later frames never close.
-        assert!(!focus_lost_close(&mut since, &mut lost, Some(true), hold_min, grace));
-        assert!(!focus_lost_close(&mut since, &mut lost, Some(false), hold_min, grace));
+        assert!(!focus_lost_close(
+            &mut since,
+            &mut lost,
+            Some(true),
+            hold_min,
+            grace
+        ));
+        assert!(!focus_lost_close(
+            &mut since,
+            &mut lost,
+            Some(false),
+            hold_min,
+            grace
+        ));
         assert!(lost.is_none());
         assert!(since.is_none());
         for _ in 0..5 {
-            assert!(!focus_lost_close(&mut since, &mut lost, Some(false), hold_min, grace));
+            assert!(!focus_lost_close(
+                &mut since,
+                &mut lost,
+                Some(false),
+                hold_min,
+                grace
+            ));
         }
         // Real deactivation: held past the hold-min, lost past the grace.
-        assert!(!focus_lost_close(&mut since, &mut lost, Some(true), hold_min, grace));
+        assert!(!focus_lost_close(
+            &mut since,
+            &mut lost,
+            Some(true),
+            hold_min,
+            grace
+        ));
         std::thread::sleep(hold_min + std::time::Duration::from_millis(20));
-        assert!(!focus_lost_close(&mut since, &mut lost, Some(false), hold_min, grace));
+        assert!(!focus_lost_close(
+            &mut since,
+            &mut lost,
+            Some(false),
+            hold_min,
+            grace
+        ));
         std::thread::sleep(grace + std::time::Duration::from_millis(20));
-        assert!(focus_lost_close(&mut since, &mut lost, Some(false), hold_min, grace));
+        assert!(focus_lost_close(
+            &mut since,
+            &mut lost,
+            Some(false),
+            hold_min,
+            grace
+        ));
     }
 
     #[test]
@@ -580,9 +659,10 @@ mod tests {
         assert!(plain.contains("Утилита"));
         assert!(plain.contains("репо"));
         assert!(segs.iter().any(|s| s.strong && s.text == "basalt"));
-        assert!(segs
-            .iter()
-            .any(|s| s.link.as_deref() == Some("https://x.ru")));
+        assert!(
+            segs.iter()
+                .any(|s| s.link.as_deref() == Some("https://x.ru"))
+        );
         assert!(segs.iter().any(|s| s.text == "\n"));
     }
 
@@ -594,10 +674,18 @@ mod tests {
 
     #[test]
     fn link_ranges_and_hover_detection() {
-        let segs = parse_segs("Licensed <a href=\"https://a\">A</a> and <a href=\"https://b\">B</a>.");
+        let segs =
+            parse_segs("Licensed <a href=\"https://a\">A</a> and <a href=\"https://b\">B</a>.");
         let ctx = egui::Context::default();
-        let (galley, links) =
-            layout_para(&ctx, &segs, f32::INFINITY, Color32::WHITE, Color32::WHITE, Color32::WHITE, None);
+        let (galley, links) = layout_para(
+            &ctx,
+            &segs,
+            f32::INFINITY,
+            Color32::WHITE,
+            Color32::WHITE,
+            Color32::WHITE,
+            None,
+        );
         assert_eq!(&segs[1].text, "A");
         assert_eq!(links.len(), 2);
         assert_eq!(links[0].2, "https://a");
@@ -606,7 +694,9 @@ mod tests {
         assert_eq!(links[0].0, "Licensed ".len());
         assert_eq!(links[0].1, "Licensed ".len() + 1);
         // A cursor over the link character resolves to that link.
-        let pos = galley.pos_from_cursor(egui::text::CCursor::new(links[0].0)).center();
+        let pos = galley
+            .pos_from_cursor(egui::text::CCursor::new(links[0].0))
+            .center();
         assert_eq!(
             hovered_link(&galley, &links, pos.to_vec2()).as_deref(),
             Some("https://a")
@@ -620,7 +710,10 @@ mod tests {
         // HTML parse is gone (user request 22.12.2026: efficiency).
         let a = about_paragraphs();
         let b = about_paragraphs();
-        assert!(std::sync::Arc::ptr_eq(&a, &b), "cache miss on same language");
+        assert!(
+            std::sync::Arc::ptr_eq(&a, &b),
+            "cache miss on same language"
+        );
         assert_eq!(a.len(), 3, "three rich paragraphs");
         assert!(a.iter().all(|p| !p.is_empty()));
     }

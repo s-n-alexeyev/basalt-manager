@@ -11,6 +11,7 @@ pub mod file_picker;
 pub mod host;
 pub mod install;
 pub mod logs;
+pub mod main_window;
 pub mod model_params;
 pub mod models;
 pub mod password;
@@ -23,6 +24,7 @@ pub mod torrent_runtime;
 pub mod torrent_search;
 pub mod torrent_share;
 pub mod update_check;
+pub mod vector_icons;
 pub mod widgets;
 
 pub use prompt::{MessageLevel, PromptAnswer, PromptSpec};
@@ -330,8 +332,7 @@ pub fn start_seeding(shared: Shared, spec: SeederSpec) {
         .unwrap_or("")
         .to_lowercase();
     let telemetry = Arc::new(crate::torrent::telemetry::TorrentTelemetry::new(
-        &name,
-        &info_hash,
+        &name, &info_hash,
     ));
     telemetry.set_name(&name);
     telemetry.set_source("local files");
@@ -373,8 +374,7 @@ pub fn start_seeding(shared: Shared, spec: SeederSpec) {
                     // Stopped while the build was finishing: tear it down as a
                     // plain stop (registry: seeding=false, paused=true).
                     seeder.stop();
-                    telemetry
-                        .set_phase(crate::torrent::telemetry::TorrentPhase::Stopped);
+                    telemetry.set_phase(crate::torrent::telemetry::TorrentPhase::Stopped);
                     return;
                 }
                 if let Ok(mut map) = shared2.seeders.lock() {
@@ -387,8 +387,7 @@ pub fn start_seeding(shared: Shared, spec: SeederSpec) {
                     // Cancelled start: registry back to stopped WITHOUT an
                     // error and no failure notification (the user asked).
                     mark_seeding_stopped(&name);
-                    telemetry
-                        .set_phase(crate::torrent::telemetry::TorrentPhase::Stopped);
+                    telemetry.set_phase(crate::torrent::telemetry::TorrentPhase::Stopped);
                 } else {
                     crate::util::warn(&format!("seeding failed: {e}"));
                     // A failed start must not leave the registry claiming that
@@ -541,16 +540,11 @@ pub fn resume_seeders(shared: Shared) {
             .get("downloading")
             .and_then(|v| v.as_bool())
             .unwrap_or(false);
-        let paused = obj
-            .get("paused")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false);
+        let paused = obj.get("paused").and_then(|v| v.as_bool()).unwrap_or(false);
         if downloading && !paused {
             if let Some(src_val) = obj.get("source") {
                 if let Ok(src) =
-                    serde_json::from_value::<crate::torrent::client::TorrentSource>(
-                        src_val.clone(),
-                    )
+                    serde_json::from_value::<crate::torrent::client::TorrentSource>(src_val.clone())
                 {
                     torrent_runtime::start_download(shared.clone(), src);
                     continue;
@@ -1313,7 +1307,10 @@ pub enum DialogKind {
     /// Modal progress dialog for model torrent creation (original
     /// `QProgressDialog`); progress travels through a file queue so the
     /// dialog can run as its own child process (blank modal title-bar icon).
-    TorrentCreate { queue: PathBuf, cancel: PathBuf },
+    TorrentCreate {
+        queue: PathBuf,
+        cancel: PathBuf,
+    },
     SetupWizard,
 }
 
@@ -1367,7 +1364,10 @@ impl DialogKind {
     /// per user request 23.12.2026 — NO icon in the title bar (the round
     /// question/key icons live in the dialog BODY only).
     pub fn is_modal_dialog(&self) -> bool {
-        matches!(self, DialogKind::Prompt { .. } | DialogKind::TorrentCreate { .. })
+        matches!(
+            self,
+            DialogKind::Prompt { .. } | DialogKind::TorrentCreate { .. }
+        )
     }
 
     /// Fixed inner size for modal dialogs: sent as BOTH min and max at window
@@ -1519,7 +1519,10 @@ impl DialogKind {
     /// channel (the answer arrives over IPC, which the daemon has no waiter
     /// for — the waiting thread would never be woken).
     pub fn is_channel_backed_dialog(&self) -> bool {
-        matches!(self, DialogKind::FilePicker { .. } | DialogKind::Prompt { .. })
+        matches!(
+            self,
+            DialogKind::FilePicker { .. } | DialogKind::Prompt { .. }
+        )
     }
 
     /// Serializable kind for a dialog child process (`None` for the picker,
@@ -1579,7 +1582,10 @@ pub enum SpawnKind {
         reply: Option<PathBuf>,
     },
     /// Modal torrent-creation progress dialog (file-based handle).
-    TorrentCreate { queue: PathBuf, cancel: PathBuf },
+    TorrentCreate {
+        queue: PathBuf,
+        cancel: PathBuf,
+    },
 }
 
 impl SpawnKind {
@@ -1622,7 +1628,11 @@ impl<F: Fn(DialogKind) + Send + Sync> DialogOpenerImpl for F {}
 pub fn spawn_modal_child(shared: &Shared, kind: DialogKind) -> bool {
     match kind {
         DialogKind::Prompt {
-            id, spec, tx, reply, ..
+            id,
+            spec,
+            tx,
+            reply,
+            ..
         } => {
             let path = reply.unwrap_or_else(|| prompt::reply_file_path(id));
             let _ = std::fs::remove_file(&path);
@@ -1643,20 +1653,11 @@ pub fn spawn_modal_child(shared: &Shared, kind: DialogKind) -> bool {
                     .unwrap_or_else(|| spec.cancel_answer());
                 // The password prompt process verified the password and saved
                 // it encrypted to the shared config; mirror it into THIS
-                // process's sudo cache (window mode has no daemon to relay
-                // `SudoSet`) and reload the freshly saved config.
+                // process's sudo cache and reload the freshly saved config.
                 if matches!(answer, PromptAnswer::Bool(true))
                     && matches!(spec, prompt::PromptSpec::Password { .. })
                 {
-                    let cfg = crate::config::Config::load();
-                    let pw = crate::sudo::initial_sudo_password(&cfg, "");
-                    if !pw.is_empty() {
-                        shared_for_bridge.sudo.set_password(&pw);
-                    }
-                    reload_config(&shared_for_bridge);
-                    shared_for_bridge
-                        .cfg_generation
-                        .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    adopt_saved_sudo_password(&shared_for_bridge);
                 }
                 let _ = tx.send(answer);
                 let _ = child.wait();
@@ -1672,6 +1673,23 @@ pub fn spawn_modal_child(shared: &Shared, kind: DialogKind) -> bool {
             spawn_dialog(&other).is_some()
         }
     }
+}
+
+/// Adopt the sudo password saved encrypted by a verified password prompt
+/// child: decrypt it from the shared config into this process's sudo cache
+/// and reload the freshly saved config. A prompt child is a separate process,
+/// so the caller's `Shared::sudo` cache would otherwise stay empty after the
+/// user typed the correct password.
+pub fn adopt_saved_sudo_password(shared: &Shared) {
+    let cfg = crate::config::Config::load();
+    let pw = crate::sudo::initial_sudo_password(&cfg, "");
+    if !pw.is_empty() {
+        shared.sudo.set_password(&pw);
+    }
+    reload_config(shared);
+    shared
+        .cfg_generation
+        .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
 }
 
 /// Spawn a dialog child process (hex-encoded JSON kind + child env marker).
@@ -1752,7 +1770,9 @@ pub fn measure_context() -> &'static egui::Context {
 /// the test suite and any future multi-threaded caller correct.
 pub fn measure_guard() -> std::sync::MutexGuard<'static, ()> {
     static MEASURE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    MEASURE_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    MEASURE_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 /// Button with a rasterised monochrome glyph before the text (the original's
@@ -1861,7 +1881,10 @@ mod tests {
         assert_eq!(entry["seeding"], serde_json::json!(true));
         assert_eq!(entry["paused"], serde_json::json!(false));
         assert_eq!(entry["downloading"], serde_json::json!(false));
-        assert!(entry.get("error").is_none(), "error must be cleared on start");
+        assert!(
+            entry.get("error").is_none(),
+            "error must be cleared on start"
+        );
         // Merge keeps unrelated fields (the full-replacement bug dropped them).
         assert_eq!(entry["files"], serde_json::json!(["m.basalt"]));
         // Stop: stopped state, no error.
@@ -1955,7 +1978,10 @@ mod tests {
         // Line order: running model, then live activity.
         let running_pos = tip.find("Qwen4-35B-A3B").expect("running line");
         let speed_pos = tip.find("57").expect("speed line");
-        assert!(running_pos < speed_pos, "running line must precede activity: {tip}");
+        assert!(
+            running_pos < speed_pos,
+            "running line must precede activity: {tip}"
+        );
         *shared.engine_activity.lock().unwrap() = Some(crate::engine_activity::EngineActivity {
             model: "Qwen4-35B-A3B".into(),
             state: "reading".into(),
@@ -1964,7 +1990,10 @@ mod tests {
             ..Default::default()
         });
         let tip = tray_tooltip(&shared, true);
-        assert!(tip.contains("12345"), "tooltip misses SSE reading line: {tip}");
+        assert!(
+            tip.contains("12345"),
+            "tooltip misses SSE reading line: {tip}"
+        );
         *shared.engine_activity.lock().unwrap() = Some(crate::engine_activity::EngineActivity {
             state: "idle".into(),
             ..Default::default()
@@ -1990,7 +2019,10 @@ mod tests {
         // With neither an SSE model nor a loaded model there is no model line.
         shared.loaded_models.lock().unwrap().clear();
         let none = tray_tooltip(&shared, true);
-        assert!(!none.contains("Running model"), "no model line when empty: {none}");
+        assert!(
+            !none.contains("Running model"),
+            "no model line when empty: {none}"
+        );
         // Activity and running model are not shown while the engine is inactive.
         *shared.engine_activity.lock().unwrap() = Some(crate::engine_activity::EngineActivity {
             model: "Qwen4-35B-A3B".into(),

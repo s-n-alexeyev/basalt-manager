@@ -10,7 +10,7 @@ use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::Ordering;
-use std::sync::mpsc::{channel, Receiver, TryRecvError};
+use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::time::{Duration, Instant};
 
 use egui::Ui;
@@ -50,6 +50,8 @@ pub struct LogsApp {
     cfg_gen: u64,
     /// Set by the Close button / Esc; the host closes the viewport.
     pub should_close: bool,
+    /// Embedded as a main-window page: Esc does not close the window.
+    pub page_mode: bool,
 }
 
 enum ApiReply {
@@ -61,8 +63,7 @@ enum ApiReply {
 impl LogsApp {
     pub(crate) fn new(shared: Shared) -> Self {
         let cfg = shared.config();
-        let command_mode =
-            !cfg.launch_mode_is_daemon() && !cfg.launch_command.trim().is_empty();
+        let command_mode = !cfg.launch_mode_is_daemon() && !cfg.launch_command.trim().is_empty();
         let log_path = if command_mode {
             Some(service::command_log_path(&cfg))
         } else {
@@ -97,6 +98,7 @@ impl LogsApp {
             follow_rx: None,
             cfg_gen,
             should_close: false,
+            page_mode: false,
         };
         if command_mode {
             app.placeholder = i18n::tr_f(
@@ -105,10 +107,7 @@ impl LogsApp {
             );
             app.poll_api();
         } else {
-            app.placeholder = i18n::tr_f(
-                "{service} Service Log",
-                &[("service", &app.service)],
-            );
+            app.placeholder = i18n::tr_f("{service} Service Log", &[("service", &app.service)]);
             app.start_journal_follow();
         }
         app
@@ -122,10 +121,7 @@ impl LogsApp {
         let limit = self.lines.clamp(1, 500);
         let mut url = format!("{}?limit={}", self.api_url, limit);
         if !self.api_initial && self.api_last_id > 0 {
-            url = format!(
-                "{}?after={}&limit=500",
-                self.api_url, self.api_last_id
-            );
+            url = format!("{}?after={}&limit=500", self.api_url, self.api_last_id);
         }
         let key = self.api_key.clone();
         let (tx, rx) = channel();
@@ -211,7 +207,9 @@ impl LogsApp {
 
                 let mut rows = Vec::new();
                 for line in &fresh {
-                    let Some(obj) = line.as_object() else { continue };
+                    let Some(obj) = line.as_object() else {
+                        continue;
+                    };
                     let message = obj
                         .get("msg")
                         .and_then(Value::as_str)
@@ -286,7 +284,11 @@ impl LogsApp {
         let lines = self.lines.max(1).to_string();
         let mut cmd = if password.is_empty() {
             let mut c = Command::new("journalctl");
-            c.arg("-u").arg(&self.service).arg("-n").arg(&lines).arg("-f");
+            c.arg("-u")
+                .arg(&self.service)
+                .arg("-n")
+                .arg(&lines)
+                .arg("-f");
             c
         } else {
             let mut c = Command::new("sudo");
@@ -328,8 +330,7 @@ impl LogsApp {
     /// tear the old follow source down and start from the new config.
     fn on_config_changed(&mut self) {
         let cfg = self.shared.config();
-        let command_mode =
-            !cfg.launch_mode_is_daemon() && !cfg.launch_command.trim().is_empty();
+        let command_mode = !cfg.launch_mode_is_daemon() && !cfg.launch_command.trim().is_empty();
         let log_path = if command_mode {
             Some(service::command_log_path(&cfg))
         } else {
@@ -366,10 +367,7 @@ impl LogsApp {
                 &[("url", &self.api_url)],
             )
         } else {
-            i18n::tr_f(
-                "{service} Service Log",
-                &[("service", &self.service)],
-            )
+            i18n::tr_f("{service} Service Log", &[("service", &self.service)])
         };
         if command_mode {
             self.poll_api();
@@ -417,8 +415,9 @@ impl LogsApp {
 
     /// Render the dialog into `ui` (host viewport).
     pub fn render(&mut self, ui: &mut Ui) {
-        // Escape closes the dialog (Qt QDialog reject parity).
-        if super::esc_pressed(ui) {
+        // Escape closes the dialog (Qt QDialog reject parity); hosted as a
+        // main-window page it is ignored.
+        if !self.page_mode && super::esc_pressed(ui) {
             self.cleanup();
             self.should_close = true;
             return;
@@ -467,9 +466,9 @@ impl LogsApp {
                         } else {
                             self.placeholder.clone()
                         };
-                        ui.add(
-                            egui::Label::new(egui::RichText::new(msg).monospace().weak()),
-                        );
+                        ui.add(egui::Label::new(
+                            egui::RichText::new(msg).monospace().weak(),
+                        ));
                     } else {
                         ui.add(
                             egui::Label::new(egui::RichText::new(&self.text).monospace())
