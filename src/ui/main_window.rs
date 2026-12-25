@@ -563,6 +563,16 @@ fn sidebar_row(
     resp.clicked()
 }
 
+/// Sidebar brand logo palette: on a light theme the `dark` palette is
+/// replaced with `light` so the hexagons stay visible on the white panel.
+fn brand_logo_theme(cfg_theme: &str, light: bool) -> String {
+    if light && cfg_theme.trim().eq_ignore_ascii_case("dark") {
+        "light".to_string()
+    } else {
+        cfg_theme.to_string()
+    }
+}
+
 /// Sidebar divider: a crisp 1 px line across the inner width in the theme
 /// separator colour (the stock `ui.separator()` is invisible — dark fill and
 /// border colour coincide).
@@ -2164,7 +2174,12 @@ impl MainWindowApp {
     ) -> Option<SidebarAction> {
         let mut action: Option<SidebarAction> = None;
         let width = ui.available_width();
-        let brand_theme = self.shared.with_config(|c| c.icon_theme.clone());
+        let cfg_theme = self.shared.with_config(|c| c.icon_theme.clone());
+        // On a light theme the configured `dark` palette (light-grey
+        // hexagons) melts into the white panel — switch the brand logo to
+        // the light palette (dark slate hexagons) instead (user request
+        // 25.12.2026). `color`/`light` stay as configured.
+        let brand_theme = brand_logo_theme(&cfg_theme, !ui.visuals().dark_mode);
 
         // Brand block: logo + `basalt-manager` (no version caption) + the
         // collapse toggle. Collapsed: the logo mark alone on top and the
@@ -2650,6 +2665,15 @@ mod tests {
         };
         let mut out = ctx.run_ui(input, |ui| app.render(ui));
         out.textures_delta.clear();
+    }
+
+    #[test]
+    fn brand_logo_theme_switches_dark_palette_on_light_theme() {
+        assert_eq!(brand_logo_theme("dark", true), "light");
+        assert_eq!(brand_logo_theme("dark", false), "dark");
+        assert_eq!(brand_logo_theme("color", true), "color");
+        assert_eq!(brand_logo_theme("light", true), "light");
+        assert_eq!(brand_logo_theme("LIGHT", false), "LIGHT");
     }
 
     #[test]
