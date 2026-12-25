@@ -72,6 +72,10 @@ regex = "1"
 chrono = "0.4"
 libc = "0.2"
 rand = "0.8"
+# SVG rasterizer for the vector icon resources (assets/icons/*.svg): parsed
+# and rendered to RGBA at the physical pixel size, then tinted. Default
+# features off — the icons are monochrome strokes, no text/fontdb needed.
+resvg = { version = "0.51", default-features = false }
 
 # Win32 APIs for the Windows port (named mutex, processes, job objects,
 # services, memory). Windows-only target — the Linux build is unaffected.

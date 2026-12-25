@@ -33,7 +33,7 @@ const SIDEBAR_W: f32 = 236.0;
 /// Collapsed sidebar: an icon rail (logo mark, page icons, footer icons).
 const SIDEBAR_COLLAPSED_W: f32 = 68.0;
 /// Self-drawn window top strip (the system title bar is off on this window).
-const TOPBAR_H: f32 = 36.0;
+const TOPBAR_H: f32 = 38.0;
 /// Gap between the window edges and the floating sidebar card.
 const CARD_GAP: f32 = 8.0;
 const CARD_MARGIN: Margin = Margin {
@@ -340,11 +340,11 @@ fn vbutton(
     let galley = ui
         .ctx()
         .fonts_mut(|f| f.layout_no_wrap(text.to_owned(), body_font.clone(), text_color));
-    let icon_sz = 16.0_f32;
-    let gap = 6.0_f32;
+    let icon_sz = 20.0_f32;
+    let gap = 8.0_f32;
     let pad_x = 12.0_f32;
     let content_w = galley.size().x + if icon.is_some() { icon_sz + gap } else { 0.0 };
-    let h = (galley.size().y + 14.0).max(32.0);
+    let h = (galley.size().y + 14.0).max(36.0);
     let w = content_w + pad_x * 2.0;
     let sense = if enabled {
         Sense::click()
@@ -370,7 +370,7 @@ fn vbutton(
             egui::pos2(x, rect.center().y - icon_sz / 2.0),
             egui::vec2(icon_sz, icon_sz),
         );
-        vector_icons::paint_icon(painter, ir, ic, text_color, 1.7);
+        vector_icons::paint_icon(ui, ir, ic, text_color);
         x += icon_sz + gap;
     }
     let text_pos = egui::pos2(x, rect.center().y - galley.size().y / 2.0);
@@ -405,7 +405,7 @@ fn button_icon_only(ui: &mut Ui, icon: VectorIcon, tip: &str, kind: BtnKind) -> 
             visuals.text_color(),
         ),
     };
-    let (rect, resp) = ui.allocate_exact_size(egui::vec2(32.0, 32.0), Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(38.0, 38.0), Sense::click());
     if resp.hovered() {
         fill = hover_fill;
     }
@@ -416,8 +416,8 @@ fn button_icon_only(ui: &mut Ui, icon: VectorIcon, tip: &str, kind: BtnKind) -> 
         stroke,
         egui::StrokeKind::Inside,
     );
-    let ir = egui::Rect::from_center_size(rect.center(), egui::vec2(18.0, 18.0));
-    vector_icons::paint_icon(ui.painter(), ir, icon, color, 1.7);
+    let ir = egui::Rect::from_center_size(rect.center(), egui::vec2(22.0, 22.0));
+    vector_icons::paint_icon(ui, ir, icon, color);
     let r = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
     if !tip.is_empty() {
         r.on_hover_text(tip)
@@ -427,11 +427,12 @@ fn button_icon_only(ui: &mut Ui, icon: VectorIcon, tip: &str, kind: BtnKind) -> 
 }
 
 fn card<R>(ui: &mut Ui, _id: &str, add: impl FnOnce(&mut Ui) -> R) -> R {
+    // No border lines between blocks (user request 25.12.2026): cards are
+    // separated by fill contrast and spacing alone, ComfyUI-style.
     let fill = widgets::pane_fill(ui);
-    let stroke = Stroke::new(1.0, widgets::border_color(ui));
     let frame = Frame::new()
         .fill(fill)
-        .stroke(stroke)
+        .stroke(Stroke::NONE)
         .corner_radius(CornerRadius::same(10))
         .inner_margin(CARD_MARGIN);
     frame.show(ui, add).inner
@@ -439,14 +440,8 @@ fn card<R>(ui: &mut Ui, _id: &str, add: impl FnOnce(&mut Ui) -> R) -> R {
 
 fn card_heading(ui: &mut Ui, icon: VectorIcon, title: &str) {
     ui.horizontal(|ui| {
-        let (rect, _) = ui.allocate_exact_size(egui::vec2(20.0, 20.0), Sense::hover());
-        vector_icons::paint_icon(
-            ui.painter(),
-            rect,
-            icon,
-            ui.visuals().selection.bg_fill,
-            1.8,
-        );
+        let (rect, _) = ui.allocate_exact_size(egui::vec2(24.0, 24.0), Sense::hover());
+        vector_icons::paint_icon(ui, rect, icon, ui.visuals().selection.bg_fill);
         ui.label(
             RichText::new(title)
                 .size(16.0)
@@ -498,8 +493,8 @@ fn status_dot(ui: &mut Ui, active: bool) {
     ui.painter().circle_filled(rect.center(), 4.5, color);
 }
 
-/// One sidebar entry (primary page, footer Settings or About): 40 px row,
-/// 22 px icon at the same offset in both states, label at 15 px when the
+/// One sidebar entry (primary page, footer Settings or About): 48 px row,
+/// 28 px icon at the same offset in both states, label at 16 px when the
 /// sidebar is expanded, tooltip when it is collapsed. Returns `clicked`.
 fn sidebar_row(
     ui: &mut Ui,
@@ -509,7 +504,7 @@ fn sidebar_row(
     label: &str,
     selected: bool,
 ) -> bool {
-    let (rect, resp) = ui.allocate_exact_size(egui::vec2(row_width, 40.0), Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(row_width, 48.0), Sense::click());
     let visuals = ui.visuals().clone();
     let accent = visuals.selection.bg_fill;
     // Foreground uses of the accent (icon, left bar) must stay readable on
@@ -535,8 +530,8 @@ fn sidebar_row(
     );
     if selected {
         let bar = egui::Rect::from_min_size(
-            egui::pos2(rect.left(), rect.center().y - 10.0),
-            egui::vec2(3.0, 20.0),
+            egui::pos2(rect.left(), rect.center().y - 12.0),
+            egui::vec2(3.0, 24.0),
         );
         ui.painter()
             .rect_filled(bar, CornerRadius::same(2), fg_accent);
@@ -547,14 +542,14 @@ fn sidebar_row(
         visuals.text_color()
     };
     let ir = if collapsed {
-        egui::Rect::from_center_size(rect.center(), egui::vec2(22.0, 22.0))
+        egui::Rect::from_center_size(rect.center(), egui::vec2(28.0, 28.0))
     } else {
         egui::Rect::from_min_size(
-            egui::pos2(rect.left() + 14.0, rect.center().y - 11.0),
-            egui::vec2(22.0, 22.0),
+            egui::pos2(rect.left() + 14.0, rect.center().y - 14.0),
+            egui::vec2(28.0, 28.0),
         )
     };
-    vector_icons::paint_icon(ui.painter(), ir, icon, icon_color, 1.8);
+    vector_icons::paint_icon(ui, ir, icon, icon_color);
     let mut resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
     if collapsed {
         resp = resp.on_hover_text(label);
@@ -565,10 +560,10 @@ fn sidebar_row(
             visuals.text_color()
         };
         ui.painter().text(
-            egui::pos2(rect.left() + 46.0, rect.center().y),
+            egui::pos2(rect.left() + 54.0, rect.center().y),
             Align2::LEFT_CENTER,
             label,
-            egui::FontId::proportional(15.0),
+            egui::FontId::proportional(16.0),
             text_color,
         );
     }
@@ -585,13 +580,13 @@ fn brand_logo_theme(cfg_theme: &str, light: bool) -> String {
     }
 }
 
-/// The sidebar collapse button (expanded state only): 26 px icon button
+/// The sidebar collapse button (expanded state only): 30 px icon button
 /// pinned to the right edge of the already-allocated brand row. On the
 /// collapsed rail there is no toggle — the logo click expands the menu.
 fn sidebar_collapse_button_in(ui: &mut Ui, row: egui::Rect) -> bool {
     let btn = egui::Rect::from_min_size(
-        egui::pos2(row.right() - 26.0, row.center().y - 13.0),
-        egui::vec2(26.0, 26.0),
+        egui::pos2(row.right() - 30.0, row.center().y - 15.0),
+        egui::vec2(30.0, 30.0),
     );
     let resp = ui.interact(btn, ui.scope_id().with("sidebar_toggle"), Sense::click());
     if resp.hovered() {
@@ -604,11 +599,10 @@ fn sidebar_collapse_button_in(ui: &mut Ui, row: egui::Rect) -> bool {
         );
     }
     vector_icons::paint_icon(
-        ui.painter(),
+        ui,
         btn.shrink(5.0),
         VectorIcon::SidebarCollapse,
         ui.visuals().text_color(),
-        1.7,
     );
     resp.on_hover_text(i18n::tr("Collapse menu"))
         .on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -2199,8 +2193,8 @@ impl MainWindowApp {
             // No toggle icon on the rail: the logo itself expands the menu
             // (user request 25.12.2026).
             ui.add_space(2.0);
-            let (rect, resp) = ui.allocate_exact_size(egui::vec2(width, 34.0), Sense::click());
-            let logo = egui::Rect::from_center_size(rect.center(), egui::vec2(32.0, 32.0));
+            let (rect, resp) = ui.allocate_exact_size(egui::vec2(width, 38.0), Sense::click());
+            let logo = egui::Rect::from_center_size(rect.center(), egui::vec2(34.0, 34.0));
             vector_icons::paint_logo(ui.painter(), logo, &brand_theme, active);
             if resp
                 .on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -2211,14 +2205,14 @@ impl MainWindowApp {
             }
         } else {
             ui.add_space(4.0);
-            let row_h = 38.0;
+            let row_h = 44.0;
             let (rect, _) = ui.allocate_exact_size(egui::vec2(width, row_h), Sense::hover());
             let logo = egui::Rect::from_min_size(
-                egui::pos2(rect.left(), rect.center().y - 17.0),
-                egui::vec2(34.0, 34.0),
+                egui::pos2(rect.left(), rect.center().y - 19.0),
+                egui::vec2(38.0, 38.0),
             );
             vector_icons::paint_logo(ui.painter(), logo, &brand_theme, active);
-            let toggle_w = 26.0;
+            let toggle_w = 30.0;
             let text_w = rect.right() - logo.right() - 10.0 - toggle_w - 8.0;
             let size = brand_font_size(ui, "basalt-manager", text_w);
             ui.painter().text(
@@ -2251,12 +2245,12 @@ impl MainWindowApp {
             ) {
                 action = Some(SidebarAction::Page(page));
             }
-            ui.add_space(2.0);
+            ui.add_space(4.0);
         }
 
         // Footer: Settings then About — the same row metrics as the primary
         // pages (user request 25.12.2026), the engine-status line is gone.
-        let footer_h = 2.0 * 40.0 + 2.0 + 14.0;
+        let footer_h = 2.0 * 48.0 + 4.0 + 14.0;
         let rem = ui.available_height();
         if rem > footer_h + 6.0 {
             ui.add_space(rem - footer_h - 4.0);
@@ -2274,7 +2268,7 @@ impl MainWindowApp {
         ) {
             action = Some(SidebarAction::Page(MainPage::Settings));
         }
-        ui.add_space(2.0);
+        ui.add_space(4.0);
         let about_selected = matches!(&self.current, MainTarget::Subpage(Subpage::About));
         if sidebar_row(
             ui,
@@ -2294,13 +2288,13 @@ impl MainWindowApp {
     /// (minimize / maximize-restore / close) sit on the right.
     fn render_top_bar(&mut self, ui: &mut Ui) -> WindowButtonAction {
         let mut action = WindowButtonAction::None;
-        let row_h = 28.0;
+        let row_h = 30.0;
         let total = ui.available_width();
         let (row, _) = ui.allocate_exact_size(egui::vec2(total, row_h), Sense::hover());
         // Drag-to-move region: winit's `drag_window` sends xdg_toplevel.move
         // with the press serial, which is what KWin validates for an
         // interactive move (same mechanism GTK/Qt use for CSD title bars).
-        let zone = 3.0 * 30.0 + 4.0;
+        let zone = 3.0 * 36.0 + 8.0;
         let drag =
             egui::Rect::from_min_size(row.left_top(), egui::vec2((total - zone).max(0.0), row_h));
         let drag_resp = ui.interact(drag, ui.scope_id().with("topbar_drag"), Sense::click());
@@ -2309,9 +2303,9 @@ impl MainWindowApp {
         if drag_resp.contains_pointer() && ui.input(|i| i.pointer.any_pressed()) {
             self.begin_window_drag();
         }
-        let mut x = row.right() - 30.0;
+        let mut x = row.right() - 36.0;
         let close_rect =
-            egui::Rect::from_min_size(egui::pos2(x, row.center().y - 13.0), egui::vec2(30.0, 26.0));
+            egui::Rect::from_min_size(egui::pos2(x, row.center().y - 15.0), egui::vec2(36.0, 30.0));
         if window_button_rect(
             ui,
             close_rect,
@@ -2321,9 +2315,9 @@ impl MainWindowApp {
         ) {
             action = WindowButtonAction::Close;
         }
-        x -= 30.0;
+        x -= 36.0;
         let max_rect =
-            egui::Rect::from_min_size(egui::pos2(x, row.center().y - 13.0), egui::vec2(30.0, 26.0));
+            egui::Rect::from_min_size(egui::pos2(x, row.center().y - 15.0), egui::vec2(36.0, 30.0));
         let max_label = if self.window_maximized {
             i18n::tr("Restore")
         } else {
@@ -2332,9 +2326,9 @@ impl MainWindowApp {
         if window_button_rect(ui, max_rect, VectorIcon::Maximize, "maximize", &max_label) {
             action = WindowButtonAction::ToggleMaximize;
         }
-        x -= 30.0;
+        x -= 36.0;
         let min_rect =
-            egui::Rect::from_min_size(egui::pos2(x, row.center().y - 13.0), egui::vec2(30.0, 26.0));
+            egui::Rect::from_min_size(egui::pos2(x, row.center().y - 15.0), egui::vec2(36.0, 30.0));
         if window_button_rect(
             ui,
             min_rect,
@@ -2656,7 +2650,7 @@ enum WindowButtonAction {
     ToggleMaximize,
 }
 
-/// One 30×26 icon button of the window top bar (hover fill + tooltip).
+/// One 36×30 icon button of the window top bar (hover fill + tooltip).
 fn window_button_rect(
     ui: &mut Ui,
     rect: egui::Rect,
@@ -2675,11 +2669,10 @@ fn window_button_rect(
         );
     }
     vector_icons::paint_icon(
-        ui.painter(),
-        rect.shrink(7.0),
+        ui,
+        egui::Rect::from_center_size(rect.center(), egui::vec2(18.0, 18.0)),
         icon,
         ui.visuals().text_color(),
-        1.6,
     );
     resp.on_hover_text(tooltip)
         .on_hover_cursor(egui::CursorIcon::PointingHand)
