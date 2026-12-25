@@ -76,7 +76,7 @@ fn password_body(
     subline: &str,
 ) -> (BodyOutcome, f32) {
     let light = crate::config::detect_system_theme_cached() == "light";
-    let accent = super::adjusted_accent(super::resolve_accent(crate::config::detect_accent_color_cached(), light), light);
+    let accent = super::accent_color(light);
 
     // Theme-derived palette (Breeze-ish): sunken field, grey badge disc.
     let visuals = ui.visuals();

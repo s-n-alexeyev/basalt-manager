@@ -999,12 +999,31 @@ pub fn adjusted_accent(accent: egui::Color32, light: bool) -> egui::Color32 {
     accent_for_bg(accent, accent_bg(light), light)
 }
 
+/// The adjusted system accent, computed ONCE per (raw accent, theme) pair
+/// and then simply read by every element (user request 25.12.2026: the
+/// correction is derived a single time, not re-computed per frame). The
+/// cache key is the raw system accent, so a system change re-derives once.
+pub fn adjusted_accent_cached(light: bool) -> egui::Color32 {
+    static CACHE: std::sync::Mutex<Option<(Option<[u8; 3]>, bool, egui::Color32)>> =
+        std::sync::Mutex::new(None);
+    let raw = crate::config::detect_accent_color_cached();
+    if let Ok(g) = CACHE.lock() {
+        if let Some((r, l, c)) = &*g {
+            if *r == raw && *l == light {
+                return *c;
+            }
+        }
+    }
+    let c = adjusted_accent(resolve_accent(raw, light), light);
+    if let Ok(mut g) = CACHE.lock() {
+        *g = Some((raw, light, c));
+    }
+    c
+}
+
 /// Accent color for the selected tab underline and selection fills.
 pub fn accent_color(light: bool) -> egui::Color32 {
-    adjusted_accent(
-        resolve_accent(crate::config::detect_accent_color_cached(), light),
-        light,
-    )
+    adjusted_accent_cached(light)
 }
 
 /// WCAG-style contrast ratio between two opaque colours (1.0..21.0).

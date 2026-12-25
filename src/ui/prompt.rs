@@ -537,7 +537,7 @@ fn paint_dialog_icon(ui: &mut Ui, show_icon: Option<MessageLevel>, question: boo
     let center = rect.center();
     let (fill, glyph, size) = if question {
         let light = crate::config::detect_system_theme_cached() == "light";
-        let accent = super::adjusted_accent(super::resolve_accent(crate::config::detect_accent_color_cached(), light), light);
+        let accent = super::accent_color(light);
         (accent, "?", 24.0)
     } else {
         let (color, glyph) = match show_icon.unwrap_or(MessageLevel::Info) {
@@ -604,7 +604,7 @@ pub(crate) fn dialog_button(ui: &mut Ui, glyph: &str, text: impl Into<String>, f
     btn = btn.min_size(egui::vec2(76.0, 28.0));
     if focused {
         let light = crate::config::detect_system_theme_cached() == "light";
-        let accent = super::adjusted_accent(super::resolve_accent(crate::config::detect_accent_color_cached(), light), light);
+        let accent = super::accent_color(light);
         btn = btn.stroke(Stroke::new(1.5, accent));
     }
     ui.add(btn)
