@@ -701,6 +701,9 @@
     "unknown": "nieznany",
     "local command": "polecenie lokalne",
     "Collapse menu": "Zwiń menu",
-    "Expand menu": "Rozwiń menu"
+    "Expand menu": "Rozwiń menu",
+    "Minimize": "Minimalizuj",
+    "Maximize": "Maksymalizuj",
+    "Restore": "Przywróć"
   }
 }

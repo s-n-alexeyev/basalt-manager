@@ -673,6 +673,9 @@
     "unknown": "bilinmiyor",
     "local command": "yerel komut",
     "Collapse menu": "Menüyü daralt",
-    "Expand menu": "Menüyü genişlet"
+    "Expand menu": "Menüyü genişlet",
+    "Minimize": "Küçült",
+    "Maximize": "Büyült",
+    "Restore": "Geri Yükle"
   }
 }

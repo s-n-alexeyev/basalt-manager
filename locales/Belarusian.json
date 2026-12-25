@@ -701,6 +701,9 @@
     "unknown": "невядома",
     "local command": "лакальная каманда",
     "Collapse menu": "Згарнуць меню",
-    "Expand menu": "Разгарнуць меню"
+    "Expand menu": "Разгарнуць меню",
+    "Minimize": "Сгарнуць",
+    "Maximize": "Разгарнуць",
+    "Restore": "Аднавіць"
   }
 }

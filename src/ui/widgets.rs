@@ -224,6 +224,17 @@ pub fn header_fill(ui: &Ui) -> Color32 {
     }
 }
 
+/// Page background around the floating sidebar card and the window top bar
+/// (ComfyUI-style chrome): near-black in the dark theme, the Breeze Window
+/// tone in the light theme. The card itself uses [`pane_fill`].
+pub fn page_fill(ui: &Ui) -> Color32 {
+    if ui.visuals().dark_mode {
+        Color32::from_rgb(0x0F, 0x10, 0x12)
+    } else {
+        Color32::from_rgb(0xEF, 0xF0, 0xF1)
+    }
+}
+
 /// Framed, rounded tab bar (Qt Fusion QTabBar look). Replaces the old flat
 /// underlined text buttons in Models and Benchmark.
 pub fn tab_bar(ui: &mut Ui, id_salt: &str, tabs: &[TabSpec], selected: usize) -> TabBarOutcome {

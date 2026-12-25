@@ -32,6 +32,10 @@ pub const MAIN_MIN_SIZE: [f32; 2] = [1040.0, 680.0];
 const SIDEBAR_W: f32 = 236.0;
 /// Collapsed sidebar: an icon rail (logo mark, page icons, footer icons).
 const SIDEBAR_COLLAPSED_W: f32 = 68.0;
+/// Self-drawn window top strip (the system title bar is off on this window).
+const TOPBAR_H: f32 = 36.0;
+/// Gap between the window edges and the floating sidebar card.
+const CARD_GAP: f32 = 8.0;
 const CARD_MARGIN: Margin = Margin {
     left: 16,
     right: 16,
@@ -1956,6 +1960,9 @@ pub struct MainWindowApp {
     wizard_notified: bool,
     /// Off-thread engine-status probe for the sidebar footer.
     sidebar_probe: EngineProbe,
+    /// Local mirror of the window state for the self-drawn maximize button
+    /// (winit does not report the maximized state back on Wayland).
+    window_maximized: bool,
 }
 
 impl MainWindowApp {
@@ -1980,6 +1987,7 @@ impl MainWindowApp {
             cmd_rx,
             wizard_notified: false,
             sidebar_probe: EngineProbe::default(),
+            window_maximized: false,
         };
         app.enter_current(true);
         app
@@ -2285,6 +2293,30 @@ impl MainWindowApp {
         action
     }
 
+    /// The self-drawn window top strip: empty on the left, the window
+    /// buttons (minimize / maximize-restore / close) on the right.
+    fn render_top_bar(&mut self, ui: &mut Ui) -> WindowButtonAction {
+        let mut action = WindowButtonAction::None;
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.add_space(0.0);
+            if window_button(ui, VectorIcon::Close, "close", &i18n::tr("Close")) {
+                action = WindowButtonAction::Close;
+            }
+            let max_label = if self.window_maximized {
+                i18n::tr("Restore")
+            } else {
+                i18n::tr("Maximize")
+            };
+            if window_button(ui, VectorIcon::Maximize, "maximize", &max_label) {
+                action = WindowButtonAction::ToggleMaximize;
+            }
+            if window_button(ui, VectorIcon::Minimize, "minimize", &i18n::tr("Minimize")) {
+                action = WindowButtonAction::Minimize;
+            }
+        });
+        action
+    }
+
     /// Persist the sidebar collapse toggle in the shared config.
     fn toggle_sidebar(&mut self) {
         {
@@ -2427,18 +2459,54 @@ impl MainWindowApp {
         let active_engine = self.sidebar_probe.active;
         let is_wizard = matches!(self.current, MainTarget::Subpage(Subpage::SetupWizard));
 
+        // Self-drawn window chrome: the system title bar is off on this
+        // window, so a thin top strip carries the window buttons on the
+        // right (ComfyUI-style chrome, user request 25.12.2026).
+        let mut top_action = WindowButtonAction::None;
+        egui::Panel::top("mw_topbar")
+            .exact_size(TOPBAR_H)
+            .frame(
+                egui::Frame::new()
+                    .fill(widgets::page_fill(ui))
+                    .inner_margin(Margin {
+                        left: 10,
+                        right: 10,
+                        top: 4,
+                        bottom: 4,
+                    })
+                    .stroke(Stroke::NONE),
+            )
+            .show(ui, |ui| {
+                top_action = self.render_top_bar(ui);
+            });
+
         let collapsed = self.shared.with_config(|c| c.sidebar_collapsed);
         let mut sidebar_action: Option<SidebarAction> = None;
         if !is_wizard {
+            // Floating rounded sidebar card over the page background.
             egui::Panel::left("mw_sidebar")
-                .exact_size(if collapsed {
-                    SIDEBAR_COLLAPSED_W
-                } else {
-                    SIDEBAR_W
-                })
+                .exact_size(
+                    if collapsed {
+                        SIDEBAR_COLLAPSED_W
+                    } else {
+                        SIDEBAR_W
+                    } + 2.0 * CARD_GAP,
+                )
                 .frame(
                     egui::Frame::new()
-                        .fill(widgets::header_fill(ui))
+                        .fill(widgets::page_fill(ui))
+                        .inner_margin(Margin {
+                            left: CARD_GAP as i8,
+                            right: CARD_GAP as i8,
+                            top: CARD_GAP as i8,
+                            bottom: CARD_GAP as i8,
+                        })
+                        .stroke(Stroke::NONE),
+                )
+                .show(ui, |ui| {
+                    let card = egui::Frame::new()
+                        .fill(widgets::pane_fill(ui))
+                        .corner_radius(12.0)
                         .inner_margin(if collapsed {
                             Margin {
                                 left: 8,
@@ -2454,10 +2522,10 @@ impl MainWindowApp {
                                 bottom: 10,
                             }
                         })
-                        .stroke(Stroke::NONE),
-                )
-                .show(ui, |ui| {
-                    sidebar_action = self.render_sidebar(ui, active_engine, collapsed);
+                        .stroke(Stroke::NONE);
+                    card.show(ui, |ui| {
+                        sidebar_action = self.render_sidebar(ui, active_engine, collapsed);
+                    });
                 });
         }
 
@@ -2465,20 +2533,35 @@ impl MainWindowApp {
             self.current,
             MainTarget::Page(MainPage::Home) | MainTarget::Page(MainPage::Monitoring)
         );
+        let frame = egui::Frame::new().fill(widgets::page_fill(ui));
         let frame = if visual_pad {
-            egui::Frame::new().inner_margin(Margin {
+            frame.inner_margin(Margin {
                 left: 20,
                 right: 20,
                 top: 14,
                 bottom: 12,
             })
         } else {
-            egui::Frame::new()
+            frame
         };
         let mut open_sub: Option<Subpage> = None;
         egui::CentralPanel::default().frame(frame).show(ui, |ui| {
             open_sub = self.render_page(ui);
         });
+
+        match top_action {
+            WindowButtonAction::None => {}
+            WindowButtonAction::Close => ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close),
+            WindowButtonAction::Minimize => {
+                ui.ctx()
+                    .send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+            }
+            WindowButtonAction::ToggleMaximize => {
+                self.window_maximized = !self.window_maximized;
+                ui.ctx()
+                    .send_viewport_cmd(egui::ViewportCommand::Maximized(self.window_maximized));
+            }
+        }
 
         if let Some(a) = sidebar_action {
             match a {
@@ -2515,6 +2598,39 @@ impl MainWindowApp {
             Duration::from_millis(1000)
         }
     }
+}
+
+/// Action requested from the self-drawn window top bar.
+enum WindowButtonAction {
+    None,
+    Close,
+    Minimize,
+    ToggleMaximize,
+}
+
+/// One 30×28 icon button of the window top bar (hover fill + tooltip).
+fn window_button(ui: &mut Ui, icon: VectorIcon, id: &str, tooltip: &str) -> bool {
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(30.0, 28.0), Sense::hover());
+    let resp = ui.interact(rect, ui.scope_id().with(id), Sense::click());
+    if resp.hovered() {
+        ui.painter().rect(
+            rect,
+            CornerRadius::same(6),
+            ui.visuals().widgets.hovered.bg_fill,
+            Stroke::NONE,
+            egui::StrokeKind::Inside,
+        );
+    }
+    vector_icons::paint_icon(
+        ui.painter(),
+        rect.shrink(7.0),
+        icon,
+        ui.visuals().text_color(),
+        1.6,
+    );
+    resp.on_hover_text(tooltip)
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .clicked()
 }
 
 enum SidebarAction {

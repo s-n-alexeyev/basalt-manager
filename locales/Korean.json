@@ -673,6 +673,9 @@
     "unknown": "알 수 없음",
     "local command": "로컬 명령",
     "Collapse menu": "메뉴 접기",
-    "Expand menu": "메뉴 펼치기"
+    "Expand menu": "메뉴 펼치기",
+    "Minimize": "최소화",
+    "Maximize": "최대화",
+    "Restore": "복원"
   }
 }

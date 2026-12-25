@@ -694,6 +694,9 @@
     "unknown": "inconnu",
     "local command": "commande locale",
     "Collapse menu": "Réduire le menu",
-    "Expand menu": "Déployer le menu"
+    "Expand menu": "Déployer le menu",
+    "Minimize": "Réduire",
+    "Maximize": "Agrandir",
+    "Restore": "Restaurer"
   }
 }

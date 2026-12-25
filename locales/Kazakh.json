@@ -673,6 +673,9 @@
     "unknown": "белгісіз",
     "local command": "жергілікті команда",
     "Collapse menu": "Мәзірді жинау",
-    "Expand menu": "Мәзірді жаяу"
+    "Expand menu": "Мәзірді жаяу",
+    "Minimize": "Кішірту",
+    "Maximize": "Үлкейту",
+    "Restore": "Қалпына келтіру"
   }
 }

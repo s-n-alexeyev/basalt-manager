@@ -673,6 +673,9 @@
     "unknown": "未知",
     "local command": "本地命令",
     "Collapse menu": "收起菜单",
-    "Expand menu": "展开菜单"
+    "Expand menu": "展开菜单",
+    "Minimize": "最小化",
+    "Maximize": "最大化",
+    "Restore": "还原"
   }
 }

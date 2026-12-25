@@ -715,6 +715,9 @@
     "unknown": "غير معروف",
     "local command": "أمر محلي",
     "Collapse menu": "طيّ القائمة",
-    "Expand menu": "توسيع القائمة"
+    "Expand menu": "توسيع القائمة",
+    "Minimize": "تصغير",
+    "Maximize": "تكبير",
+    "Restore": "استعادة"
   }
 }

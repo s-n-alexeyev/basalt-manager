@@ -500,6 +500,24 @@ mod tests {
     }
 
     #[test]
+    fn window_button_keys_present_in_every_locale() {
+        // Self-drawn window top bar buttons (user request 25.12.2026).
+        for (_stem, json) in BUILTIN_LOCALES {
+            let v: serde_json::Value = serde_json::from_str(json).unwrap();
+            let strings = v
+                .get("strings")
+                .and_then(|s| s.as_object())
+                .unwrap_or_else(|| panic!("{_stem}: no strings object"));
+            for key in ["Minimize", "Maximize", "Restore", "Close"] {
+                assert!(
+                    strings.contains_key(key),
+                    "{_stem} missing {key}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn diagnostics_startfail_hf_and_activity_keys_present_in_every_locale() {
         // Version 1.4.1 additions (Go-inspired diagnostics/startfail/HF/SSE
         // strings) must be translated in all 15 catalogs.

@@ -694,6 +694,9 @@
     "unknown": "desconocido",
     "local command": "comando local",
     "Collapse menu": "Contraer el menú",
-    "Expand menu": "Expandir el menú"
+    "Expand menu": "Expandir el menú",
+    "Minimize": "Minimizar",
+    "Maximize": "Maximizar",
+    "Restore": "Restaurar"
   }
 }

@@ -259,11 +259,14 @@ fn main() {
             .with_inner_size([1.0, 1.0])
             .with_decorations(false);
     } else if mode == ui::host::HostMode::Window {
+        // Self-drawn chrome (user request 25.12.2026): no system title bar —
+        // the app paints its own top strip with the window buttons.
         root_builder = root_builder
             .with_title(i18n::tr("Basalt Manager"))
             .with_inner_size(ui::main_window::initial_main_size(&shared))
             .with_min_inner_size(ui::main_window::MAIN_MIN_SIZE)
-            .with_resizable(true);
+            .with_resizable(true)
+            .with_decorations(false);
     }
     let mut options = eframe::NativeOptions {
         viewport: root_builder,
@@ -334,7 +337,9 @@ fn run_main_window_child(target: ui::main_window::MainTarget) -> ! {
         // Same Wayland fractional-scaling clamp caveat as other windows.
         .with_clamp_size_to_monitor_size(false)
         .with_inner_size(size)
-        .with_min_inner_size(ui::main_window::MAIN_MIN_SIZE);
+        .with_min_inner_size(ui::main_window::MAIN_MIN_SIZE)
+        // Self-drawn chrome: the main window paints its own top strip.
+        .with_decorations(false);
     let mut options = eframe::NativeOptions {
         viewport,
         ..Default::default()

@@ -712,6 +712,9 @@
     "unknown": "неизвестно",
     "local command": "локальная команда",
     "Collapse menu": "Свернуть меню",
-    "Expand menu": "Развернуть меню"
+    "Expand menu": "Развернуть меню",
+    "Minimize": "Свернуть",
+    "Maximize": "Развернуть",
+    "Restore": "Восстановить"
   }
 }

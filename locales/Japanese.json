@@ -673,6 +673,9 @@
     "unknown": "不明",
     "local command": "ローカルコマンド",
     "Collapse menu": "メニューを折りたたむ",
-    "Expand menu": "メニューを展開"
+    "Expand menu": "メニューを展開",
+    "Minimize": "最小化",
+    "Maximize": "最大化",
+    "Restore": "元に戻す"
   }
 }

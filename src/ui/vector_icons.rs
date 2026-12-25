@@ -52,6 +52,10 @@ pub enum VectorIcon {
     Info,
     /// Sidebar collapse toggle: panel with a chevron towards the edge.
     SidebarCollapse,
+    /// Window button: minimize (horizontal bar).
+    Minimize,
+    /// Window button: maximize (square outline).
+    Maximize,
 }
 
 impl VectorIcon {
@@ -372,6 +376,17 @@ pub fn paint_icon(painter: &Painter, rect: Rect, icon: VectorIcon, color: Color3
                 w,
             );
         }
+        VectorIcon::Minimize => {
+            line(painter, rect, &[(5.5, 12.0), (18.5, 12.0)], color, w);
+        }
+        VectorIcon::Maximize => {
+            painter.rect_stroke(
+                Rect::from_min_max(p(rect, 4.5, 4.5), p(rect, 19.5, 19.5)),
+                egui::CornerRadius::same(2),
+                Stroke::new(w, color),
+                egui::StrokeKind::Inside,
+            );
+        }
         VectorIcon::Gpu => {
             painter.rect_stroke(
                 Rect::from_min_max(p(rect, 6.0, 6.0), p(rect, 18.0, 18.0)),
@@ -499,7 +514,7 @@ pub fn icon_size_square(size: f32) -> Vec2 {
 mod tests {
     use super::*;
 
-    fn all_icons() -> [VectorIcon; 22] {
+    fn all_icons() -> [VectorIcon; 24] {
         [
             VectorIcon::Home,
             VectorIcon::Models,
@@ -523,6 +538,8 @@ mod tests {
             VectorIcon::Speed,
             VectorIcon::Info,
             VectorIcon::SidebarCollapse,
+            VectorIcon::Minimize,
+            VectorIcon::Maximize,
         ]
     }
 
