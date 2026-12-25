@@ -710,6 +710,8 @@
     "Update to {version}": "Обновить до {version}",
     "Updating…": "Обновление…",
     "unknown": "неизвестно",
-    "local command": "локальная команда"
+    "local command": "локальная команда",
+    "Collapse menu": "Свернуть меню",
+    "Expand menu": "Развернуть меню"
   }
 }

@@ -671,6 +671,8 @@
     "Update to {version}": "{version} に更新",
     "Updating…": "更新中…",
     "unknown": "不明",
-    "local command": "ローカルコマンド"
+    "local command": "ローカルコマンド",
+    "Collapse menu": "メニューを折りたたむ",
+    "Expand menu": "メニューを展開"
   }
 }

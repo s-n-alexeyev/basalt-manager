@@ -699,6 +699,8 @@
     "Update to {version}": "Оновити до {version}",
     "Updating…": "Оновлення…",
     "unknown": "невідомо",
-    "local command": "локальна команда"
+    "local command": "локальна команда",
+    "Collapse menu": "Згорнути меню",
+    "Expand menu": "Розгорнути меню"
   }
 }

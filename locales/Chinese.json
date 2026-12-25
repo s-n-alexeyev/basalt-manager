@@ -671,6 +671,8 @@
     "Update to {version}": "更新到 {version}",
     "Updating…": "正在更新…",
     "unknown": "未知",
-    "local command": "本地命令"
+    "local command": "本地命令",
+    "Collapse menu": "收起菜单",
+    "Expand menu": "展开菜单"
   }
 }

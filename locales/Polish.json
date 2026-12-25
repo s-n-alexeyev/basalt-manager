@@ -699,6 +699,8 @@
     "Update to {version}": "Zaktualizuj do {version}",
     "Updating…": "Aktualizowanie…",
     "unknown": "nieznany",
-    "local command": "polecenie lokalne"
+    "local command": "polecenie lokalne",
+    "Collapse menu": "Zwiń menu",
+    "Expand menu": "Rozwiń menu"
   }
 }

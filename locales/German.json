@@ -692,6 +692,8 @@
     "Update to {version}": "Auf {version} aktualisieren",
     "Updating…": "Wird aktualisiert…",
     "unknown": "unbekannt",
-    "local command": "lokaler Befehl"
+    "local command": "lokaler Befehl",
+    "Collapse menu": "Menü einklappen",
+    "Expand menu": "Menü ausklappen"
   }
 }

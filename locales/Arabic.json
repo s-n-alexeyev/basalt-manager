@@ -713,6 +713,8 @@
     "Update to {version}": "التحديث إلى {version}",
     "Updating…": "جارٍ التحديث…",
     "unknown": "غير معروف",
-    "local command": "أمر محلي"
+    "local command": "أمر محلي",
+    "Collapse menu": "طيّ القائمة",
+    "Expand menu": "توسيع القائمة"
   }
 }

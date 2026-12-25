@@ -50,6 +50,8 @@ pub enum VectorIcon {
     Speed,
     /// Info mark in a circle (same glyph as About, used at small sizes).
     Info,
+    /// Sidebar collapse toggle: panel with a chevron towards the edge.
+    SidebarCollapse,
 }
 
 impl VectorIcon {
@@ -352,6 +354,24 @@ pub fn paint_icon(painter: &Painter, rect: Rect, icon: VectorIcon, color: Color3
             line(painter, rect, &[(5.0, 5.0), (19.0, 19.0)], color, w);
             line(painter, rect, &[(19.0, 5.0), (5.0, 19.0)], color, w);
         }
+        VectorIcon::SidebarCollapse => {
+            // Sidebar panel: outline + divider, chevron pointing towards the
+            // sidebar edge (collapse).
+            painter.rect_stroke(
+                Rect::from_min_max(p(rect, 3.0, 3.5), p(rect, 21.0, 20.5)),
+                egui::CornerRadius::same(2),
+                Stroke::new(w, color),
+                egui::StrokeKind::Inside,
+            );
+            line(painter, rect, &[(9.5, 3.5), (9.5, 20.5)], color, w);
+            line(
+                painter,
+                rect,
+                &[(17.5, 9.0), (13.5, 12.0), (17.5, 15.0)],
+                color,
+                w,
+            );
+        }
         VectorIcon::Gpu => {
             painter.rect_stroke(
                 Rect::from_min_max(p(rect, 6.0, 6.0), p(rect, 18.0, 18.0)),
@@ -479,7 +499,7 @@ pub fn icon_size_square(size: f32) -> Vec2 {
 mod tests {
     use super::*;
 
-    fn all_icons() -> [VectorIcon; 21] {
+    fn all_icons() -> [VectorIcon; 22] {
         [
             VectorIcon::Home,
             VectorIcon::Models,
@@ -502,6 +522,7 @@ mod tests {
             VectorIcon::Download,
             VectorIcon::Speed,
             VectorIcon::Info,
+            VectorIcon::SidebarCollapse,
         ]
     }
 

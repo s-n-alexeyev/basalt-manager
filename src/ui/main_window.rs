@@ -21,6 +21,7 @@ use crate::engine_activity::EngineActivity;
 use crate::engine_update::{EngineRelease, InstallRequest};
 use crate::i18n;
 use crate::paths;
+#[cfg(unix)]
 use crate::platform;
 use crate::ui::vector_icons::{self, VectorIcon};
 use crate::ui::{DialogKind, Shared, widgets};
@@ -29,6 +30,8 @@ pub const MAIN_GEO_KEY: &str = "main";
 pub const MAIN_DEFAULT_SIZE: [f32; 2] = [1440.0, 860.0];
 pub const MAIN_MIN_SIZE: [f32; 2] = [1040.0, 680.0];
 const SIDEBAR_W: f32 = 236.0;
+/// Collapsed sidebar: an icon rail (logo mark, page icons, footer icons).
+const SIDEBAR_COLLAPSED_W: f32 = 68.0;
 const CARD_MARGIN: Margin = Margin {
     left: 16,
     right: 16,
@@ -55,6 +58,16 @@ impl MainPage {
         MainPage::Logs,
         MainPage::Torrents,
         MainPage::Settings,
+    ];
+
+    /// Pages listed in the main body of the sidebar. `Settings` lives in the
+    /// footer right before `About` (user request 25.12.2026).
+    pub const PRIMARY: [MainPage; 5] = [
+        MainPage::Home,
+        MainPage::Models,
+        MainPage::Monitoring,
+        MainPage::Logs,
+        MainPage::Torrents,
     ];
 
     pub fn label(self) -> String {
@@ -479,6 +492,122 @@ fn status_dot(ui: &mut Ui, active: bool) {
     };
     let (rect, _) = ui.allocate_exact_size(egui::vec2(10.0, 10.0), Sense::hover());
     ui.painter().circle_filled(rect.center(), 4.5, color);
+}
+
+/// One sidebar entry (primary page, footer Settings or About): 40 px row,
+/// 22 px icon at the same offset in both states, label at 15 px when the
+/// sidebar is expanded, tooltip when it is collapsed. Returns `clicked`.
+fn sidebar_row(
+    ui: &mut Ui,
+    collapsed: bool,
+    row_width: f32,
+    icon: VectorIcon,
+    label: &str,
+    selected: bool,
+) -> bool {
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(row_width, 40.0), Sense::click());
+    let visuals = ui.visuals().clone();
+    let accent = visuals.selection.bg_fill;
+    let fill = if selected {
+        Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 46)
+    } else if resp.hovered() {
+        visuals.widgets.hovered.bg_fill
+    } else {
+        Color32::TRANSPARENT
+    };
+    ui.painter().rect(
+        rect,
+        CornerRadius::same(7),
+        fill,
+        Stroke::NONE,
+        egui::StrokeKind::Inside,
+    );
+    if selected {
+        let bar = egui::Rect::from_min_size(
+            egui::pos2(rect.left(), rect.center().y - 10.0),
+            egui::vec2(3.0, 20.0),
+        );
+        ui.painter().rect_filled(bar, CornerRadius::same(2), accent);
+    }
+    let icon_color = if selected {
+        accent
+    } else {
+        visuals.text_color()
+    };
+    let ir = if collapsed {
+        egui::Rect::from_center_size(rect.center(), egui::vec2(22.0, 22.0))
+    } else {
+        egui::Rect::from_min_size(
+            egui::pos2(rect.left() + 14.0, rect.center().y - 11.0),
+            egui::vec2(22.0, 22.0),
+        )
+    };
+    vector_icons::paint_icon(ui.painter(), ir, icon, icon_color, 1.8);
+    let mut resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+    if collapsed {
+        resp = resp.on_hover_text(label);
+    } else {
+        let text_color = if selected {
+            visuals.strong_text_color()
+        } else {
+            visuals.text_color()
+        };
+        ui.painter().text(
+            egui::pos2(rect.left() + 46.0, rect.center().y),
+            Align2::LEFT_CENTER,
+            label,
+            egui::FontId::proportional(15.0),
+            text_color,
+        );
+    }
+    resp.clicked()
+}
+
+/// The sidebar collapse button (expanded state only): 26 px icon button
+/// pinned to the right edge of the already-allocated brand row. On the
+/// collapsed rail there is no toggle — the logo click expands the menu.
+fn sidebar_collapse_button_in(ui: &mut Ui, row: egui::Rect) -> bool {
+    let btn = egui::Rect::from_min_size(
+        egui::pos2(row.right() - 26.0, row.center().y - 13.0),
+        egui::vec2(26.0, 26.0),
+    );
+    let resp = ui.interact(btn, ui.scope_id().with("sidebar_toggle"), Sense::click());
+    if resp.hovered() {
+        ui.painter().rect(
+            btn,
+            CornerRadius::same(6),
+            ui.visuals().widgets.hovered.bg_fill,
+            Stroke::NONE,
+            egui::StrokeKind::Inside,
+        );
+    }
+    vector_icons::paint_icon(
+        ui.painter(),
+        btn.shrink(5.0),
+        VectorIcon::SidebarCollapse,
+        ui.visuals().text_color(),
+        1.7,
+    );
+    resp.on_hover_text(i18n::tr("Collapse menu"))
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .clicked()
+}
+
+/// Largest brand title size that fits `avail` logical pixels.
+fn brand_font_size(ui: &Ui, text: &str, avail: f32) -> f32 {
+    for size in [18.0, 17.0, 16.0, 15.0, 14.0] {
+        let galley = ui.ctx().fonts_mut(|f| {
+            f.layout_no_wrap(
+                text.to_string(),
+                egui::FontId::proportional(size),
+                egui::Color32::WHITE,
+            )
+        });
+        if galley.rect.width() <= avail {
+            return size;
+        }
+    }
+    14.0
 }
 
 fn page_heading(ui: &mut Ui, title: &str, subtitle: &str) {
@@ -2015,162 +2144,121 @@ impl MainWindowApp {
 
     // --- sidebar -----------------------------------------------------------
 
-    fn render_sidebar(&mut self, ui: &mut Ui, active: bool) -> Option<SidebarAction> {
+    fn render_sidebar(
+        &mut self,
+        ui: &mut Ui,
+        active: bool,
+        collapsed: bool,
+    ) -> Option<SidebarAction> {
         let mut action: Option<SidebarAction> = None;
-        let visuals = ui.visuals().clone();
         let width = ui.available_width();
         let brand_theme = self.shared.with_config(|c| c.icon_theme.clone());
 
-        // Brand block.
-        ui.add_space(6.0);
-        ui.horizontal(|ui| {
-            let (rect, _) = ui.allocate_exact_size(egui::vec2(40.0, 40.0), Sense::hover());
-            vector_icons::paint_logo(ui.painter(), rect, &brand_theme, active);
-            ui.vertical(|ui| {
-                ui.label(
-                    RichText::new("Basalt")
-                        .size(21.0)
-                        .strong()
-                        .color(visuals.strong_text_color()),
-                );
-                ui.label(
-                    RichText::new(format!("v{}", paths::APP_VERSION))
-                        .weak()
-                        .size(11.0)
-                        .monospace(),
-                );
-            });
-        });
-        ui.add_space(14.0);
+        // Brand block: logo + `basalt-manager` (no version caption) + the
+        // collapse toggle. Collapsed: the logo mark alone on top and the
+        // toggle right below it, so the rail stays expandable.
+        if collapsed {
+            // No toggle icon on the rail: the logo itself expands the menu
+            // (user request 25.12.2026).
+            ui.add_space(2.0);
+            let (rect, resp) = ui.allocate_exact_size(egui::vec2(width, 34.0), Sense::click());
+            let logo = egui::Rect::from_center_size(rect.center(), egui::vec2(32.0, 32.0));
+            vector_icons::paint_logo(ui.painter(), logo, &brand_theme, active);
+            if resp
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .on_hover_text(i18n::tr("Expand menu"))
+                .clicked()
+            {
+                action = Some(SidebarAction::ToggleSidebar);
+            }
+        } else {
+            ui.add_space(4.0);
+            let row_h = 38.0;
+            let (rect, _) = ui.allocate_exact_size(egui::vec2(width, row_h), Sense::hover());
+            let logo = egui::Rect::from_min_size(
+                egui::pos2(rect.left(), rect.center().y - 17.0),
+                egui::vec2(34.0, 34.0),
+            );
+            vector_icons::paint_logo(ui.painter(), logo, &brand_theme, active);
+            let toggle_w = 26.0;
+            let text_w = rect.right() - logo.right() - 10.0 - toggle_w - 8.0;
+            let size = brand_font_size(ui, "basalt-manager", text_w);
+            ui.painter().text(
+                egui::pos2(logo.right() + 10.0, rect.center().y),
+                Align2::LEFT_CENTER,
+                "basalt-manager",
+                egui::FontId::proportional(size),
+                ui.visuals().strong_text_color(),
+            );
+            // Collapse button on the same row as the title, pinned to the
+            // right edge (user request 25.12.2026).
+            if sidebar_collapse_button_in(ui, rect) {
+                action = Some(SidebarAction::ToggleSidebar);
+            }
+        }
+        ui.add_space(12.0);
         ui.separator();
         ui.add_space(8.0);
 
-        for page in MainPage::ALL {
+        // Primary pages.
+        for page in MainPage::PRIMARY {
             let selected = matches!(&self.current, MainTarget::Page(p) if *p == page);
-            let (rect, resp) = ui.allocate_exact_size(egui::vec2(width, 40.0), Sense::click());
-            let accent = ui.visuals().selection.bg_fill;
-            let painter = ui.painter();
-            let fill = if selected {
-                Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 46)
-            } else if resp.hovered() {
-                visuals.widgets.hovered.bg_fill
-            } else {
-                Color32::TRANSPARENT
-            };
-            painter.rect(
-                rect,
-                CornerRadius::same(7),
-                fill,
-                Stroke::NONE,
-                egui::StrokeKind::Inside,
-            );
-            if selected {
-                let bar = egui::Rect::from_min_size(
-                    egui::pos2(rect.left(), rect.center().y - 10.0),
-                    egui::vec2(3.0, 20.0),
-                );
-                painter.rect_filled(bar, CornerRadius::same(2), accent);
-            }
-            let icon_color = if selected {
-                accent
-            } else {
-                visuals.text_color()
-            };
-            let ir = egui::Rect::from_min_size(
-                egui::pos2(rect.left() + 14.0, rect.center().y - 11.0),
-                egui::vec2(22.0, 22.0),
-            );
-            vector_icons::paint_icon(painter, ir, VectorIcon::page_icon(page), icon_color, 1.8);
-            let text_pos = egui::pos2(rect.left() + 46.0, rect.center().y);
-            let font = egui::FontId::proportional(15.0);
-            let text_color = if selected {
-                visuals.strong_text_color()
-            } else {
-                visuals.text_color()
-            };
-            painter.text(
-                text_pos,
-                Align2::LEFT_CENTER,
-                page.label(),
-                font,
-                text_color,
-            );
-            let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
-            if resp.clicked() {
+            if sidebar_row(
+                ui,
+                collapsed,
+                width,
+                VectorIcon::page_icon(page),
+                &page.label(),
+                selected,
+            ) {
                 action = Some(SidebarAction::Page(page));
             }
             ui.add_space(2.0);
         }
 
-        // Footer: engine status + About.
-        let footer_h = 78.0;
+        // Footer: Settings then About — the same row metrics as the primary
+        // pages (user request 25.12.2026), the engine-status line is gone.
+        let footer_h = 2.0 * 40.0 + 2.0 + 14.0;
         let rem = ui.available_height();
         if rem > footer_h + 6.0 {
             ui.add_space(rem - footer_h - 4.0);
         }
         ui.separator();
         ui.add_space(6.0);
-        ui.horizontal(|ui| {
-            status_dot(ui, active);
-            let service = self.shared.with_config(|c| {
-                let s = c.service.trim().to_string();
-                if s.is_empty() {
-                    paths::DEFAULT_SERVICE.to_string()
-                } else {
-                    s
-                }
-            });
-            let text = if active {
-                i18n::tr_f("{service} started", &[("service", service.as_str())])
-            } else {
-                i18n::tr_f("{service} stopped", &[("service", service.as_str())])
-            };
-            ui.label(RichText::new(text).size(12.0));
-        });
+        let settings_selected =
+            matches!(&self.current, MainTarget::Page(p) if *p == MainPage::Settings);
+        if sidebar_row(
+            ui,
+            collapsed,
+            width,
+            VectorIcon::Settings,
+            &i18n::tr("Settings"),
+            settings_selected,
+        ) {
+            action = Some(SidebarAction::Page(MainPage::Settings));
+        }
         ui.add_space(2.0);
         let about_selected = matches!(&self.current, MainTarget::Subpage(Subpage::About));
-        let (r, resp) = ui.allocate_exact_size(egui::vec2(width, 34.0), Sense::click());
-        let painter = ui.painter();
-        let fill = if resp.hovered() {
-            visuals.widgets.hovered.bg_fill
-        } else {
-            Color32::TRANSPARENT
-        };
-        painter.rect(
-            r,
-            CornerRadius::same(7),
-            fill,
-            Stroke::NONE,
-            egui::StrokeKind::Inside,
-        );
-        let col = if about_selected {
-            ui.visuals().selection.bg_fill
-        } else {
-            visuals.weak_text_color()
-        };
-        let ir = egui::Rect::from_min_size(
-            egui::pos2(r.left() + 14.0, r.center().y - 9.0),
-            egui::vec2(18.0, 18.0),
-        );
-        vector_icons::paint_icon(painter, ir, VectorIcon::About, col, 1.7);
-        painter.text(
-            egui::pos2(r.left() + 46.0, r.center().y),
-            Align2::LEFT_CENTER,
-            i18n::tr("About"),
-            egui::FontId::proportional(14.0),
-            if about_selected {
-                visuals.strong_text_color()
-            } else {
-                visuals.text_color()
-            },
-        );
-        if resp
-            .on_hover_cursor(egui::CursorIcon::PointingHand)
-            .clicked()
-        {
+        if sidebar_row(
+            ui,
+            collapsed,
+            width,
+            VectorIcon::About,
+            &i18n::tr("About"),
+            about_selected,
+        ) {
             action = Some(SidebarAction::ToggleAbout);
         }
         action
+    }
+
+    /// Persist the sidebar collapse toggle in the shared config.
+    fn toggle_sidebar(&mut self) {
+        {
+            let mut cfg = self.shared.cfg.lock().unwrap();
+            cfg.sidebar_collapsed = !cfg.sidebar_collapsed;
+        }
+        self.shared.save_config();
     }
 
     fn render_page(&mut self, ui: &mut Ui) -> Option<Subpage> {
@@ -2306,23 +2394,37 @@ impl MainWindowApp {
         let active_engine = self.sidebar_probe.active;
         let is_wizard = matches!(self.current, MainTarget::Subpage(Subpage::SetupWizard));
 
+        let collapsed = self.shared.with_config(|c| c.sidebar_collapsed);
         let mut sidebar_action: Option<SidebarAction> = None;
         if !is_wizard {
             egui::Panel::left("mw_sidebar")
-                .exact_size(SIDEBAR_W)
+                .exact_size(if collapsed {
+                    SIDEBAR_COLLAPSED_W
+                } else {
+                    SIDEBAR_W
+                })
                 .frame(
                     egui::Frame::new()
                         .fill(widgets::header_fill(ui))
-                        .inner_margin(Margin {
-                            left: 12,
-                            right: 12,
-                            top: 8,
-                            bottom: 10,
+                        .inner_margin(if collapsed {
+                            Margin {
+                                left: 8,
+                                right: 8,
+                                top: 8,
+                                bottom: 10,
+                            }
+                        } else {
+                            Margin {
+                                left: 12,
+                                right: 12,
+                                top: 8,
+                                bottom: 10,
+                            }
                         })
                         .stroke(Stroke::NONE),
                 )
                 .show(ui, |ui| {
-                    sidebar_action = self.render_sidebar(ui, active_engine);
+                    sidebar_action = self.render_sidebar(ui, active_engine, collapsed);
                 });
         }
 
@@ -2348,6 +2450,10 @@ impl MainWindowApp {
         if let Some(a) = sidebar_action {
             match a {
                 SidebarAction::Page(p) => self.open_page(p),
+                SidebarAction::ToggleSidebar => {
+                    self.toggle_sidebar();
+                    ui.ctx().request_repaint();
+                }
                 SidebarAction::ToggleAbout => {
                     if matches!(&self.current, MainTarget::Subpage(Subpage::About)) {
                         self.go_back();
@@ -2380,6 +2486,7 @@ impl MainWindowApp {
 
 enum SidebarAction {
     Page(MainPage),
+    ToggleSidebar,
     ToggleAbout,
 }
 
@@ -2521,6 +2628,39 @@ mod tests {
         // Make sure heavy network/sudo work is never triggered synchronously
         // here: build the shell with an empty page set and render only the
         // sidebar through a full frame.
+        let mut app = MainWindowApp::new(shared, MainTarget::Page(MainPage::Home), None, None);
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1280.0, 820.0),
+            )),
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(input, |ui| app.render(ui));
+        out.textures_delta.clear();
+    }
+
+    #[test]
+    fn sidebar_collapsed_config_roundtrip_and_primary_pages() {
+        let cfg = Config::default();
+        assert!(!cfg.sidebar_collapsed);
+        let mut cfg2 = Config::default();
+        cfg2.sidebar_collapsed = true;
+        let json = serde_json::to_string(&cfg2).unwrap();
+        let back: Config = serde_json::from_str(&json).unwrap();
+        assert!(back.sidebar_collapsed);
+        // Settings moved to the footer before About; the primary list drops it.
+        assert_eq!(MainPage::PRIMARY.len(), 5);
+        assert!(!MainPage::PRIMARY.contains(&MainPage::Settings));
+        assert!(MainPage::ALL.contains(&MainPage::Settings));
+    }
+
+    #[test]
+    fn headless_collapsed_sidebar_render() {
+        let _guard = crate::ui::measure_guard();
+        let ctx = crate::ui::measure_context();
+        let (_rt, shared) = shared();
+        shared.cfg.lock().unwrap().sidebar_collapsed = true;
         let mut app = MainWindowApp::new(shared, MainTarget::Page(MainPage::Home), None, None);
         let input = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(

@@ -671,6 +671,8 @@
     "Update to {version}": "{version} sürümüne güncelle",
     "Updating…": "Güncelleniyor…",
     "unknown": "bilinmiyor",
-    "local command": "yerel komut"
+    "local command": "yerel komut",
+    "Collapse menu": "Menüyü daralt",
+    "Expand menu": "Menüyü genişlet"
   }
 }

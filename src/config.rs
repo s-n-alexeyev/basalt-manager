@@ -58,6 +58,9 @@ pub struct Config {
     /// on round-trip but ignored beyond size on open.
     pub window_sizes: HashMap<String, Vec<u32>>,
     pub split_sizes: HashMap<String, Vec<u32>>,
+    /// Main-window sidebar collapsed to the icon rail (user request
+    /// 25.12.2026): persisted so the choice survives a restart.
+    pub sidebar_collapsed: bool,
 
     // --- seeding / torrent ---
     pub seeding_port: u16,
@@ -111,6 +114,7 @@ impl Default for Config {
             icon_animation: true,
             window_sizes: default_window_sizes(),
             split_sizes: HashMap::new(),
+            sidebar_collapsed: false,
             seeding_port: 6881,
             webseed_port: 8081,
             external_port: 0,

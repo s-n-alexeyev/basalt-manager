@@ -671,6 +671,8 @@
     "Update to {version}": "{version} нұсқасына жаңарту",
     "Updating…": "Жаңартылуда…",
     "unknown": "белгісіз",
-    "local command": "жергілікті команда"
+    "local command": "жергілікті команда",
+    "Collapse menu": "Мәзірді жинау",
+    "Expand menu": "Мәзірді жаяу"
   }
 }

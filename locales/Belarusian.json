@@ -699,6 +699,8 @@
     "Update to {version}": "Абнавіць да {version}",
     "Updating…": "Абнаўленне…",
     "unknown": "невядома",
-    "local command": "лакальная каманда"
+    "local command": "лакальная каманда",
+    "Collapse menu": "Згарнуць меню",
+    "Expand menu": "Разгарнуць меню"
   }
 }
