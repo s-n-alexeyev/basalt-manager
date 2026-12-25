@@ -739,10 +739,6 @@ pub struct HostApp {
     window_icon: Option<crate::wayland_icon::WindowIcon>,
     #[cfg(target_os = "linux")]
     icon_attach_attempted: bool,
-    /// Root window carries the transparent (blank) modal icon: status sync
-    /// must not replace it with the logo later.
-    #[cfg(target_os = "linux")]
-    icon_blank: bool,
     /// KWin keep-above for modal dialogs (`org_kde_plasma_window_management`);
     /// attached on the first tick with a window, no-op off KWin.
     #[cfg(target_os = "linux")]
@@ -851,8 +847,6 @@ impl HostApp {
             #[cfg(target_os = "linux")]
             icon_attach_attempted: false,
             #[cfg(target_os = "linux")]
-            icon_blank: false,
-            #[cfg(target_os = "linux")]
             plasma_keep: None,
             mismatch_busy: Arc::new(AtomicBool::new(false)),
             mismatch_offered: None,
@@ -944,8 +938,6 @@ impl HostApp {
             #[cfg(target_os = "linux")]
             icon_attach_attempted: false,
             #[cfg(target_os = "linux")]
-            icon_blank: false,
-            #[cfg(target_os = "linux")]
             plasma_keep: None,
             mismatch_busy: Arc::new(AtomicBool::new(false)),
             mismatch_offered: None,
@@ -1034,8 +1026,6 @@ impl HostApp {
             #[cfg(target_os = "linux")]
             icon_attach_attempted: false,
             #[cfg(target_os = "linux")]
-            icon_blank: false,
-            #[cfg(target_os = "linux")]
             plasma_keep: None,
             mismatch_busy: Arc::new(AtomicBool::new(false)),
             mismatch_offered: None,
@@ -1055,30 +1045,13 @@ impl HostApp {
             return;
         }
         self.icon_attach_attempted = true;
-        // Modal dialogs carry NO title-bar icon (user request 23.12.2026):
-        // attach a transparent buffer so the decoration shows nothing instead
-        // of its generic fallback glyph; the round question/key/progress
-        // visuals live in the dialog body.
-        let modal = self.mode == HostMode::Dialog
-            && self.dialog_main.as_ref().is_some_and(|st| {
-                matches!(st, DialogState::Prompt(_) | DialogState::TorrentCreate(_))
-            });
-        self.icon_blank = modal;
-        let theme = self.shared.with_config(|c| c.icon_theme.clone());
-        // One static application logo for every non-modal window (taskbar
-        // icons must be identical across all manager windows, independent of
-        // engine status). Modal dialogs keep a transparent custom icon so
-        // their title bar shows no glyph; the panel icon then comes from the
-        // desktop entry (`basalt-manager.desktop`) for `app_id`.
-        let kind = if modal {
-            crate::wayland_icon::IconKind::Blank
-        } else {
-            crate::wayland_icon::IconKind::Logo {
-                active: false,
-                theme,
-            }
-        };
-        self.window_icon = crate::wayland_icon::WindowIcon::attach(frame, &kind);
+        // No title-bar icon anywhere (user request 25.12.2026): attach the
+        // transparent buffer to every window so the decoration shows nothing
+        // instead of the logo or its generic fallback glyph. The panel/taskbar
+        // icon still comes from the desktop entry (`basalt-manager.desktop`)
+        // for `app_id`; the tray icon and the sidebar logo stay as they are.
+        self.window_icon =
+            crate::wayland_icon::WindowIcon::attach(frame, &crate::wayland_icon::IconKind::Blank);
     }
 
     /// KWin keep-above for modal dialogs (user request 22.12.2026: modal

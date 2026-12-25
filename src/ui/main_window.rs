@@ -563,6 +563,18 @@ fn sidebar_row(
     resp.clicked()
 }
 
+/// Sidebar divider: a crisp 1 px line across the inner width in the theme
+/// separator colour (the stock `ui.separator()` is invisible — dark fill and
+/// border colour coincide).
+fn sidebar_separator(ui: &mut Ui, row_width: f32) {
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(row_width, 9.0), Sense::hover());
+    let y = rect.center().y.round();
+    ui.painter().line_segment(
+        [egui::pos2(rect.left(), y), egui::pos2(rect.right(), y)],
+        egui::Stroke::new(1.0, widgets::separator_color(ui)),
+    );
+}
+
 /// The sidebar collapse button (expanded state only): 26 px icon button
 /// pinned to the right edge of the already-allocated brand row. On the
 /// collapsed rail there is no toggle — the logo click expands the menu.
@@ -2197,7 +2209,7 @@ impl MainWindowApp {
             }
         }
         ui.add_space(12.0);
-        ui.separator();
+        sidebar_separator(ui, width);
         ui.add_space(8.0);
 
         // Primary pages.
@@ -2223,7 +2235,7 @@ impl MainWindowApp {
         if rem > footer_h + 6.0 {
             ui.add_space(rem - footer_h - 4.0);
         }
-        ui.separator();
+        sidebar_separator(ui, width);
         ui.add_space(6.0);
         let settings_selected =
             matches!(&self.current, MainTarget::Page(p) if *p == MainPage::Settings);
