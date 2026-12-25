@@ -516,7 +516,7 @@ fn sidebar_row(
     // the sidebar panel: a low-contrast system accent is nudged slightly
     // towards white/black (user request 25.12.2026). The row tint stays the
     // raw accent at low alpha — it is only a highlight.
-    let fg_accent = crate::ui::accent_for_bg(accent, widgets::header_fill(ui), !visuals.dark_mode);
+    let fg_accent = crate::ui::accent_for_bg(accent, widgets::pane_fill(ui), !visuals.dark_mode);
     let fill = if selected {
         Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 46)
     } else if resp.hovered() {

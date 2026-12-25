@@ -1643,7 +1643,11 @@ impl eframe::App for HostApp {
                 self.system_theme = theme.clone();
                 self.system_accent = accent;
                 let light = theme == "light";
-                let accent = super::resolve_accent(accent, light);
+                // The accent every element reads from the visuals: nudged
+                // for readability on the dark/light page (user request
+                // 25.12.2026), so a low-contrast system accent never melts
+                // into the background anywhere in the window.
+                let accent = super::adjusted_accent(super::resolve_accent(accent, light), light);
                 ctx.set_visuals(super::themed_visuals_with_accent(light, accent));
             }
         }

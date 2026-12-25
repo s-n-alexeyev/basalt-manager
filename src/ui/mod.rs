@@ -980,9 +980,31 @@ pub fn status_toggle_colors_live(active: bool) -> ([u8; 3], [u8; 3]) {
     status_toggle_colors(active, light, accent)
 }
 
+/// The page background the accent is validated against (the darkest common
+/// surface the accent is painted on: page strip, cards sit on top of it).
+pub fn accent_bg(light: bool) -> egui::Color32 {
+    if light {
+        egui::Color32::from_rgb(0xEF, 0xF0, 0xF1)
+    } else {
+        egui::Color32::from_rgb(0x0F, 0x10, 0x12)
+    }
+}
+
+/// Accent adjusted for readability on the app surfaces: a low-contrast
+/// system accent is nudged slightly towards white/black (see
+/// [`accent_for_bg`]) so EVERY element — buttons, tabs, selection, icons,
+/// dialogs — stays visible, not only the sidebar menu (user request
+/// 25.12.2026). A sufficiently contrasting accent passes through untouched.
+pub fn adjusted_accent(accent: egui::Color32, light: bool) -> egui::Color32 {
+    accent_for_bg(accent, accent_bg(light), light)
+}
+
 /// Accent color for the selected tab underline and selection fills.
 pub fn accent_color(light: bool) -> egui::Color32 {
-    resolve_accent(crate::config::detect_accent_color_cached(), light)
+    adjusted_accent(
+        resolve_accent(crate::config::detect_accent_color_cached(), light),
+        light,
+    )
 }
 
 /// WCAG-style contrast ratio between two opaque colours (1.0..21.0).
@@ -2117,6 +2139,26 @@ mod tests {
         );
         assert_eq!(themed_visuals(false).selection.bg_fill, accent_color(false));
         assert_eq!(themed_visuals(true).selection.bg_fill, accent_color(true));
+    }
+
+    #[test]
+    fn adjusted_accent_applies_to_every_element_surface() {
+        let c = |r: u8, g: u8, b: u8| egui::Color32::from_rgb(r, g, b);
+        // Low-contrast system accent on the dark page: adjusted once at the
+        // source so every element (visuals selection, tabs, icons) gets it.
+        let low = c(0x1A, 0x51, 0xA6);
+        assert!(contrast_ratio(low, accent_bg(false)) < 3.0);
+        let adjusted = adjusted_accent(low, false);
+        assert_ne!(adjusted, low);
+        assert!(contrast_ratio(adjusted, accent_bg(false)) >= 3.0);
+        // accent_color feeds themed visuals, so the window-wide selection
+        // fill carries the same adjusted color.
+        // (detect_accent_color_cached is system-dependent; only the pure
+        // helper is asserted here.)
+        let bright = c(0xF8, 0xFA, 0xFC);
+        assert_eq!(adjusted_accent(bright, false), bright);
+        let pale = c(0xFA, 0xCC, 0x15);
+        assert_ne!(adjusted_accent(pale, true), pale);
     }
 
     #[test]
