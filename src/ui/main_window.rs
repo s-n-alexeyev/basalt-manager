@@ -508,6 +508,11 @@ fn sidebar_row(
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(row_width, 40.0), Sense::click());
     let visuals = ui.visuals().clone();
     let accent = visuals.selection.bg_fill;
+    // Foreground uses of the accent (icon, left bar) must stay readable on
+    // the sidebar panel: a low-contrast system accent is nudged slightly
+    // towards white/black (user request 25.12.2026). The row tint stays the
+    // raw accent at low alpha — it is only a highlight.
+    let fg_accent = crate::ui::accent_for_bg(accent, widgets::header_fill(ui), !visuals.dark_mode);
     let fill = if selected {
         Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 46)
     } else if resp.hovered() {
@@ -527,10 +532,11 @@ fn sidebar_row(
             egui::pos2(rect.left(), rect.center().y - 10.0),
             egui::vec2(3.0, 20.0),
         );
-        ui.painter().rect_filled(bar, CornerRadius::same(2), accent);
+        ui.painter()
+            .rect_filled(bar, CornerRadius::same(2), fg_accent);
     }
     let icon_color = if selected {
-        accent
+        fg_accent
     } else {
         visuals.text_color()
     };

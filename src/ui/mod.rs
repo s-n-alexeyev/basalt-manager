@@ -985,6 +985,55 @@ pub fn accent_color(light: bool) -> egui::Color32 {
     resolve_accent(crate::config::detect_accent_color_cached(), light)
 }
 
+/// WCAG-style contrast ratio between two opaque colours (1.0..21.0).
+pub fn contrast_ratio(a: egui::Color32, b: egui::Color32) -> f32 {
+    let lum = |c: egui::Color32| {
+        let lin = |v: u8| {
+            let cs = v as f32 / 255.0;
+            if cs <= 0.04045 {
+                cs / 12.92
+            } else {
+                ((cs + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * lin(c.r()) + 0.7152 * lin(c.g()) + 0.0722 * lin(c.b())
+    };
+    let (l1, l2) = (lum(a), lum(b));
+    let (hi, lo) = if l1 >= l2 { (l1, l2) } else { (l2, l1) };
+    (hi + 0.05) / (lo + 0.05)
+}
+
+/// Nudge `accent` slightly so it stays readable on `bg`: when the contrast
+/// ratio is below 3.0 the colour is shifted towards white (dark theme) or
+/// black (light theme) in 15% steps (at most four), stopping at the first
+/// step that reaches the threshold. A sufficiently contrasting accent is
+/// returned unchanged (user request 25.12.2026: a dark accent on the dark
+/// panel must not melt into it).
+pub fn accent_for_bg(accent: egui::Color32, bg: egui::Color32, light: bool) -> egui::Color32 {
+    const MIN_RATIO: f32 = 3.0;
+    if contrast_ratio(accent, bg) >= MIN_RATIO {
+        return accent;
+    }
+    let target = if light {
+        egui::Color32::BLACK
+    } else {
+        egui::Color32::WHITE
+    };
+    let mut cur = accent;
+    for _ in 0..4 {
+        let blend = |c: u8, t: u8| -> u8 { (c as f32 * 0.85 + t as f32 * 0.15).round() as u8 };
+        cur = egui::Color32::from_rgb(
+            blend(cur.r(), target.r()),
+            blend(cur.g(), target.g()),
+            blend(cur.b(), target.b()),
+        );
+        if contrast_ratio(cur, bg) >= MIN_RATIO {
+            break;
+        }
+    }
+    cur
+}
+
 /// RGBA app logo for native window icons. `egui::ViewportBuilder::with_icon`
 /// feeds this to winit (implemented on Windows); on Wayland winit ignores it
 /// and [`crate::wayland_icon`] attaches the same logo through
@@ -2068,6 +2117,30 @@ mod tests {
         );
         assert_eq!(themed_visuals(false).selection.bg_fill, accent_color(false));
         assert_eq!(themed_visuals(true).selection.bg_fill, accent_color(true));
+    }
+
+    #[test]
+    fn accent_for_bg_shifts_only_low_contrast_pairs() {
+        let c = |r: u8, g: u8, b: u8| egui::Color32::from_rgb(r, g, b);
+        // Dark blue accent on the dark Breeze panel: low contrast, must be
+        // nudged towards white until readable.
+        let bg = c(0x31, 0x36, 0x3B);
+        let low = c(0x1D, 0x63, 0xED);
+        assert!(contrast_ratio(low, bg) < 3.0);
+        let shifted = accent_for_bg(low, bg, false);
+        assert_ne!(shifted, low);
+        assert!(contrast_ratio(shifted, bg) >= 3.0);
+        // Already-readable accent stays untouched.
+        let bright = c(0xFF, 0xFF, 0xFF);
+        assert_eq!(accent_for_bg(bright, bg, false), bright);
+        // Light theme: a pale accent on a light panel darkens.
+        let lbg = c(0xEF, 0xF0, 0xF1);
+        let pale = c(0xFA, 0xCC, 0x15);
+        assert!(contrast_ratio(pale, lbg) < 3.0);
+        let dark = accent_for_bg(pale, lbg, true);
+        assert!(contrast_ratio(dark, lbg) >= 3.0);
+        // The shift is slight: one or two steps, not a full rewrite.
+        assert!(contrast_ratio(shifted, bg) <= 6.0);
     }
 
     #[test]
