@@ -260,13 +260,16 @@ fn main() {
             .with_decorations(false);
     } else if mode == ui::host::HostMode::Window {
         // Self-drawn chrome (user request 25.12.2026): no system title bar —
-        // the app paints its own top strip with the window buttons.
+        // the app paints its own top strip with the window buttons. On
+        // Wayland the transparent viewport lets the rounded CSD corners stay
+        // transparent outside the window shape.
         root_builder = root_builder
             .with_title(i18n::tr("Basalt Manager"))
             .with_inner_size(ui::main_window::initial_main_size(&shared))
             .with_min_inner_size(ui::main_window::MAIN_MIN_SIZE)
             .with_resizable(true)
-            .with_decorations(false);
+            .with_decorations(false)
+            .with_transparent(cfg!(target_os = "linux"));
     }
     let mut options = eframe::NativeOptions {
         viewport: root_builder,
@@ -339,7 +342,9 @@ fn run_main_window_child(target: ui::main_window::MainTarget) -> ! {
         .with_inner_size(size)
         .with_min_inner_size(ui::main_window::MAIN_MIN_SIZE)
         // Self-drawn chrome: the main window paints its own top strip.
-        .with_decorations(false);
+        .with_decorations(false)
+        // Wayland: transparent viewport for the rounded CSD corner shape.
+        .with_transparent(cfg!(target_os = "linux"));
     let mut options = eframe::NativeOptions {
         viewport,
         ..Default::default()

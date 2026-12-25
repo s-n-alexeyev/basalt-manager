@@ -1618,7 +1618,7 @@ impl ModelsApp {
                 left_w.max(1.0).round() as u32,
                 right_w.max(1.0).round() as u32,
             ];
-            let mut sep_rect = egui::Rect::from_min_size(
+            let sep_rect = egui::Rect::from_min_size(
                 egui::pos2(avail.min.x + left_w, avail.min.y),
                 egui::vec2(SPLIT_HANDLE_W, avail.height()),
             );
@@ -1634,10 +1634,6 @@ impl ModelsApp {
                     frac = left_w / usable;
                     self.split_frac = frac;
                     self.last_split_px = [left_w.max(1.0) as u32, right_w.max(1.0) as u32];
-                    sep_rect = egui::Rect::from_min_size(
-                        egui::pos2(avail.min.x + left_w, avail.min.y),
-                        egui::vec2(SPLIT_HANDLE_W, avail.height()),
-                    );
                     self.split_dirty = true;
                 }
             }
@@ -1666,15 +1662,6 @@ impl ModelsApp {
                     self.ui_left_pane(ui, &rows, sel);
                 },
             );
-
-            // Splitter handle: a thin vertical divider, highlighted on hover/drag.
-            let stroke = if hovered {
-                egui::Stroke::new(2.0, ui.visuals().widgets.hovered.fg_stroke.color)
-            } else {
-                egui::Stroke::new(1.0, ui.visuals().widgets.noninteractive.bg_stroke.color)
-            };
-            ui.painter()
-                .vline(sep_rect.center().x, sep_rect.y_range(), stroke);
 
             ui.scope_builder(
                 egui::UiBuilder::new()
@@ -1715,7 +1702,8 @@ impl ModelsApp {
         let mut search_enter = false;
         let mut sort_changed = false;
         let sel_installed_search = self.view_search && sel.map(|r| r.local).unwrap_or(false);
-        egui::Panel::bottom("models_left_bar").show(ui, |ui| {
+        let bar = egui::Panel::bottom("models_left_bar").show_separator_line(false);
+        bar.show(ui, |ui| {
             widgets::control_row(ui, |ui| {
                 if super::glyph_button(
                     &self.shared,
@@ -2447,7 +2435,8 @@ impl ModelsApp {
                 false,
                 i18n::tr("Start the selected model in the running engine's memory"),
             ));
-        egui::Panel::bottom("models_right_bar").show(ui, |ui| {
+        let bar = egui::Panel::bottom("models_right_bar").show_separator_line(false);
+        bar.show(ui, |ui| {
             widgets::control_row(ui, |ui| {
                 if super::glyph_button(
                     &self.shared,
@@ -3476,9 +3465,7 @@ impl ModelsApp {
                 }
                 match readme {
                     Some(text) if !text.is_empty() => {
-                        ui.add_space(4.0);
-                        ui.separator();
-                        ui.add_space(4.0);
+                        ui.add_space(10.0);
                         // Already normalised at fetch time: no per-frame copy.
                         render_markdown_normalized(ui, text);
                     }

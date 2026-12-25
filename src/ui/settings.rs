@@ -204,6 +204,7 @@ impl SettingsApp {
         let mut cancel_clicked = false;
         let mut wizard_clicked = false;
         let bar_ir = egui::Panel::bottom("settings_bar")
+            .show_separator_line(false)
             .frame(egui::Frame::new().inner_margin(egui::Margin {
                 left: 12,
                 right: 12,

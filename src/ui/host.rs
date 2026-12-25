@@ -2014,9 +2014,18 @@ impl eframe::App for HostApp {
 
     fn clear_color(&self, visuals: &egui::Visuals) -> [f32; 4] {
         // eframe's default is a semi-transparent near-black; follow the
-        // applied visuals instead (system theme).
+        // applied visuals instead (system theme). The unified main window
+        // (Linux Wayland) paints its own rounded wallpapers/background: the
+        // clear must be fully transparent so the four corner pixels outside
+        // the rounded shape stay cut out. Maximized mode paints an opaque
+        // full-window background itself, so alpha 0 never shows through.
         let c = visuals.panel_fill;
-        egui::Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), 255).to_normalized_gamma_f32()
+        let alpha = if cfg!(target_os = "linux") && self.main_window.is_some() {
+            0
+        } else {
+            255
+        };
+        egui::Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), alpha).to_normalized_gamma_f32()
     }
 
     fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {

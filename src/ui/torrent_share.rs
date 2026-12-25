@@ -890,7 +890,8 @@ impl TorrentShareApp {
         let mut action: Option<UiAction> = None;
 
         // --- 1. Toolbar + filter row (top panel) -----------------------------
-        egui::Panel::top("ts_toolbar").show(ui, |ui| {
+        let toolbar = egui::Panel::top("ts_toolbar").show_separator_line(false);
+        toolbar.show(ui, |ui| {
             ui.add_space(2.0);
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
@@ -1088,12 +1089,8 @@ impl TorrentShareApp {
             egui::Panel::bottom("ts_status_bar")
                 .exact_size(STATUS_BAR_H)
                 .resizable(false)
+                .show_separator_line(false)
                 .show(ui, |ui| {
-                    ui.painter().hline(
-                        ui.max_rect().x_range(),
-                        ui.max_rect().top(),
-                        egui::Stroke::new(1.0, widgets::border_color(ui)),
-                    );
                     ui.horizontal_centered(|ui| {
                         ui.label(left);
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -1107,6 +1104,7 @@ impl TorrentShareApp {
         let mut side_action: Option<String> = None;
         egui::Panel::left("ts_sidebar")
             .resizable(false)
+            .show_separator_line(false)
             .exact_size(SIDEBAR_W)
             .show(ui, |ui| {
                 egui::ScrollArea::vertical()
@@ -1217,7 +1215,8 @@ impl TorrentShareApp {
         // --- 4. Details panel (bottom, above status bar, right of sidebar) ---
         let mut detail_tab = self.detail_tab;
         egui::Panel::bottom("ts_details")
-            .resizable(true)
+            .resizable(false)
+            .show_separator_line(false)
             .default_size(DETAILS_DEFAULT_H)
             .min_size(DETAILS_MIN_H)
             .show(ui, |ui| {
@@ -1237,11 +1236,6 @@ impl TorrentShareApp {
                         }
                     }
                 });
-                ui.painter().hline(
-                    ui.max_rect().x_range(),
-                    ui.cursor().min.y,
-                    egui::Stroke::new(1.0, widgets::border_color(ui)),
-                );
                 ui.add_space(2.0);
                 egui::ScrollArea::vertical()
                     .id_salt("ts_details_scroll")

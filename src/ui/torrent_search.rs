@@ -244,7 +244,8 @@ impl TorrentSearchApp {
         let mut row_action: Option<(usize, bool)> = None;
 
         // Bottom row: stretch + Close (original `btns`).
-        egui::Panel::bottom("search_bar").show(ui, |ui| {
+        let bar = egui::Panel::bottom("search_bar").show_separator_line(false);
+        bar.show(ui, |ui| {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui.button(i18n::tr("Close")).clicked() {
                     close = true;
@@ -362,7 +363,7 @@ impl TorrentSearchApp {
             if let Some(s) = status {
                 ui.add(egui::Label::new(egui::RichText::new(s)).wrap());
             }
-            ui.separator();
+            ui.add_space(6.0);
 
             // Results table (Name / Size / Seeds / Source).
             let rows = self.displayed();

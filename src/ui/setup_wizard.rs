@@ -1118,7 +1118,8 @@ impl SetupWizardApp {
         // Bottom bar: skip checkbox left, OK/Cancel right (original `buttons`
         // row). `right_to_left` lays widgets out from the right edge, so add
         // Cancel first to keep OK on the left of Cancel like the original.
-        let bar_ir = egui::Panel::bottom("wizard_bar").show(ui, |ui| {
+        let bar = egui::Panel::bottom("wizard_bar").show_separator_line(false);
+        let bar_ir = bar.show(ui, |ui| {
             ui.add_space(4.0);
             ui.horizontal(|ui| {
                 ui.add_enabled(skip_enabled, egui::Checkbox::new(&mut skip, skip_label));

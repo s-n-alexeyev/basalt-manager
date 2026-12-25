@@ -1359,6 +1359,7 @@ impl EngineConfigApp {
         // Save, Close (original button row). Panels must be declared bottom-
         // first so CentralPanel keeps only the remaining space.
         egui::Panel::bottom("engine_config_bar")
+            .show_separator_line(false)
             .frame(egui::Frame::new().inner_margin(egui::Margin {
                 left: 12,
                 right: 12,
@@ -1464,6 +1465,8 @@ impl EngineConfigApp {
 
         if self.keys_visible {
             egui::Panel::right("config_keys")
+                .resizable(false)
+                .show_separator_line(false)
                 .default_size(320.0)
                 .min_size(220.0)
                 .show(ui, |ui| {

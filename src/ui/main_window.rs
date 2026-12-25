@@ -34,6 +34,9 @@ const SIDEBAR_W: f32 = 236.0;
 const SIDEBAR_COLLAPSED_W: f32 = 68.0;
 /// Self-drawn window top strip (the system title bar is off on this window).
 const TOPBAR_H: f32 = 38.0;
+/// Rounded corner radius of the CSD main window (Wayland transparent
+/// viewport shape, user request 25.12.2026).
+const WINDOW_CORNER_R: f32 = 10.0;
 /// Gap between the window edges and the floating sidebar card.
 const CARD_GAP: f32 = 8.0;
 const CARD_MARGIN: Margin = Margin {
@@ -2347,6 +2350,57 @@ impl MainWindowApp {
         self.winit_window = w;
     }
 
+    /// Real maximized state reported by the native window (winit updates it
+    /// from the compositor configure), when a handle is available.
+    #[cfg(target_os = "linux")]
+    fn native_maximized(&self) -> Option<bool> {
+        self.winit_window.as_ref().map(|w| w.is_maximized())
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn native_maximized(&self) -> Option<bool> {
+        None
+    }
+
+    /// Invisible edge/corner resize zones of the CSD window (user report
+    /// 25.12.2026: pulling the window edge did nothing). The zones are added
+    /// after the content so they win the hit test along the window border;
+    /// the press frame starts the compositor's interactive resize with the
+    /// same press-serial path `drag_window` uses for the top strip.
+    fn render_resize_edges(&mut self, ui: &mut Ui, outer: egui::Rect) {
+        if !cfg!(target_os = "linux") || self.window_maximized {
+            return;
+        }
+        for edge in WindowResizeEdge::ALL {
+            let rect = resize_zone_rect(outer, edge, RESIZE_EDGE_PX, RESIZE_CORNER_PX);
+            ui.interact(
+                rect,
+                ui.scope_id().with(("mw_resize_zone", edge.id_tag())),
+                Sense::click(),
+            );
+        }
+        let Some(pos) = ui.input(|i| i.pointer.hover_pos()) else {
+            return;
+        };
+        let Some(edge) = resize_edge_at(pos, outer, RESIZE_EDGE_PX, RESIZE_CORNER_PX) else {
+            return;
+        };
+        ui.ctx().set_cursor_icon(edge.cursor());
+        if ui.input(|i| i.pointer.primary_pressed()) {
+            self.begin_window_resize(edge);
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn begin_window_resize(&self, edge: WindowResizeEdge) {
+        if let Some(w) = &self.winit_window {
+            let _ = w.drag_resize_window(edge.winit_direction());
+        }
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn begin_window_resize(&self, _edge: WindowResizeEdge) {}
+
     /// Start an interactive window move on Wayland (no-op elsewhere: there
     /// the system frame or the compositor handles dragging).
     #[cfg(target_os = "linux")]
@@ -2456,6 +2510,8 @@ impl MainWindowApp {
                 let title = subpage_title(&self.shared, &sub);
                 let mut back = false;
                 egui::Panel::top("mw_sub_header")
+                    .resizable(false)
+                    .show_separator_line(false)
                     .frame(egui::Frame::new().inner_margin(Margin {
                         left: 14,
                         right: 14,
@@ -2499,21 +2555,62 @@ impl MainWindowApp {
         self.logic(ui.ctx());
         self.sidebar_probe.poll(ui.ctx(), &self.shared);
         let active_engine = self.sidebar_probe.active;
+        let outer_rect = ui.max_rect();
+        if let Some(m) = self.native_maximized() {
+            self.window_maximized = m;
+        }
+
+        // Rounded CSD window shape (user request 25.12.2026: apply the
+        // system theme form when available). The main window runs with a
+        // transparent Wayland viewport so the four corner pixels outside the
+        // rounded rect stay transparent; the content is inset by the corner
+        // radius so no page/table background can paint square corners. When
+        // maximized (or off Linux) it fills the whole rectangle opaquely.
+        let shaped = cfg!(target_os = "linux") && !self.window_maximized;
+        if shaped {
+            let bg = widgets::page_fill(ui);
+            ui.painter()
+                .rect_filled(outer_rect, CornerRadius::same(WINDOW_CORNER_R as u8), bg);
+            let inner = outer_rect.shrink(WINDOW_CORNER_R);
+            let mut content = ui.new_child(
+                egui::UiBuilder::new()
+                    .max_rect(inner)
+                    .layout(egui::Layout::top_down(egui::Align::Min)),
+            );
+            content.set_clip_rect(inner);
+            let actions = self.render_shell(&mut content, active_engine, true);
+            self.apply_shell_actions(ui.ctx(), actions);
+        } else {
+            let actions = self.render_shell(ui, active_engine, false);
+            self.apply_shell_actions(ui.ctx(), actions);
+        }
+        // Edge/corner resize zones are registered on the root UI after all
+        // content so they are the topmost hit target on the window border,
+        // unclipped by the rounded-content inset.
+        self.render_resize_edges(ui, outer_rect);
+    }
+
+    fn render_shell(&mut self, ui: &mut Ui, active_engine: bool, shaped: bool) -> ShellActions {
         let is_wizard = matches!(self.current, MainTarget::Subpage(Subpage::SetupWizard));
+        let shape_pad = if shaped { WINDOW_CORNER_R } else { 0.0 };
 
         // Self-drawn window chrome: the system title bar is off on this
         // window, so a thin top strip carries the window buttons on the
-        // right (ComfyUI-style chrome, user request 25.12.2026).
+        // right (ComfyUI-style chrome, user request 25.12.2026). The margins
+        // compensate the rounded-content inset so the buttons keep sitting
+        // 10 px from the window edges.
         let mut top_action = WindowButtonAction::None;
         egui::Panel::top("mw_topbar")
             .exact_size(TOPBAR_H)
+            .resizable(false)
+            .show_separator_line(false)
             .frame(
                 egui::Frame::new()
                     .fill(widgets::page_fill(ui))
                     .inner_margin(Margin {
-                        left: 10,
-                        right: 10,
-                        top: 4,
+                        left: (10.0 - shape_pad).max(0.0) as i8,
+                        right: (10.0 - shape_pad).max(0.0) as i8,
+                        top: (4.0 - shape_pad).max(0.0) as i8,
                         bottom: 4,
                     })
                     .stroke(Stroke::NONE),
@@ -2527,6 +2624,8 @@ impl MainWindowApp {
         if !is_wizard {
             // Floating rounded sidebar card over the page background.
             egui::Panel::left("mw_sidebar")
+                .resizable(false)
+                .show_separator_line(false)
                 .exact_size(
                     if collapsed {
                         SIDEBAR_COLLAPSED_W
@@ -2590,27 +2689,32 @@ impl MainWindowApp {
         egui::CentralPanel::default().frame(frame).show(ui, |ui| {
             open_sub = self.render_page(ui);
         });
+        ShellActions {
+            top_action,
+            sidebar_action,
+            open_sub,
+        }
+    }
 
-        match top_action {
+    fn apply_shell_actions(&mut self, ctx: &egui::Context, actions: ShellActions) {
+        match actions.top_action {
             WindowButtonAction::None => {}
-            WindowButtonAction::Close => ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close),
+            WindowButtonAction::Close => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
             WindowButtonAction::Minimize => {
-                ui.ctx()
-                    .send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+                ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
             }
             WindowButtonAction::ToggleMaximize => {
-                self.window_maximized = !self.window_maximized;
-                ui.ctx()
-                    .send_viewport_cmd(egui::ViewportCommand::Maximized(self.window_maximized));
+                let current = self.native_maximized().unwrap_or(self.window_maximized);
+                self.window_maximized = !current;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(self.window_maximized));
             }
         }
-
-        if let Some(a) = sidebar_action {
+        if let Some(a) = actions.sidebar_action {
             match a {
                 SidebarAction::Page(p) => self.open_page(p),
                 SidebarAction::ToggleSidebar => {
                     self.toggle_sidebar();
-                    ui.ctx().request_repaint();
+                    ctx.request_repaint();
                 }
                 SidebarAction::ToggleAbout => {
                     if matches!(&self.current, MainTarget::Subpage(Subpage::About)) {
@@ -2621,10 +2725,10 @@ impl MainWindowApp {
                 }
             }
         }
-        if let Some(sub) = open_sub {
+        if let Some(sub) = actions.open_sub {
             self.navigate_subpage(sub);
         }
-        ui.ctx().request_repaint_after(self.idle_repaint());
+        ctx.request_repaint_after(self.idle_repaint());
     }
 
     /// Repaint cadence when idle: pages/animations request their own; the
@@ -2650,7 +2754,154 @@ enum WindowButtonAction {
     ToggleMaximize,
 }
 
+/// Outcomes of one shell pass, applied after rendering the content UI.
+struct ShellActions {
+    top_action: WindowButtonAction,
+    sidebar_action: Option<SidebarAction>,
+    open_sub: Option<Subpage>,
+}
+
+/// Resize zone thickness (logical px) along the window edges/corners. The
+/// corner square stays just under the rounded-content inset so no edge zone
+/// ever overlaps a content widget (topbar drag/buttons).
+const RESIZE_EDGE_PX: f32 = 5.0;
+const RESIZE_CORNER_PX: f32 = 9.0;
+
+/// The eight interactive resize edges of the CSD window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum WindowResizeEdge {
+    North,
+    South,
+    East,
+    West,
+    NorthEast,
+    NorthWest,
+    SouthEast,
+    SouthWest,
+}
+
+impl WindowResizeEdge {
+    const ALL: [Self; 8] = [
+        Self::North,
+        Self::South,
+        Self::East,
+        Self::West,
+        Self::NorthEast,
+        Self::NorthWest,
+        Self::SouthEast,
+        Self::SouthWest,
+    ];
+
+    fn id_tag(self) -> &'static str {
+        match self {
+            Self::North => "n",
+            Self::South => "s",
+            Self::East => "e",
+            Self::West => "w",
+            Self::NorthEast => "ne",
+            Self::NorthWest => "nw",
+            Self::SouthEast => "se",
+            Self::SouthWest => "sw",
+        }
+    }
+
+    fn cursor(self) -> egui::CursorIcon {
+        match self {
+            Self::North | Self::South => egui::CursorIcon::ResizeVertical,
+            Self::East | Self::West => egui::CursorIcon::ResizeHorizontal,
+            Self::NorthEast | Self::SouthWest => egui::CursorIcon::ResizeNeSw,
+            Self::NorthWest | Self::SouthEast => egui::CursorIcon::ResizeNwSe,
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn winit_direction(self) -> winit::window::ResizeDirection {
+        match self {
+            Self::North => winit::window::ResizeDirection::North,
+            Self::South => winit::window::ResizeDirection::South,
+            Self::East => winit::window::ResizeDirection::East,
+            Self::West => winit::window::ResizeDirection::West,
+            Self::NorthEast => winit::window::ResizeDirection::NorthEast,
+            Self::NorthWest => winit::window::ResizeDirection::NorthWest,
+            Self::SouthEast => winit::window::ResizeDirection::SouthEast,
+            Self::SouthWest => winit::window::ResizeDirection::SouthWest,
+        }
+    }
+}
+
+/// The interactive rect of one resize zone: thin strips along the four
+/// edges (corners cut out) plus the four corner squares.
+fn resize_zone_rect(
+    rect: egui::Rect,
+    edge: WindowResizeEdge,
+    edge_px: f32,
+    corner_px: f32,
+) -> egui::Rect {
+    let e = edge_px.min(rect.width() / 4.0).min(rect.height() / 4.0);
+    let c = corner_px.min(rect.width() / 3.0).min(rect.height() / 3.0);
+    match edge {
+        WindowResizeEdge::North => egui::Rect::from_min_max(
+            egui::pos2(rect.left() + c, rect.top()),
+            egui::pos2(rect.right() - c, rect.top() + e),
+        ),
+        WindowResizeEdge::South => egui::Rect::from_min_max(
+            egui::pos2(rect.left() + c, rect.bottom() - e),
+            egui::pos2(rect.right() - c, rect.bottom()),
+        ),
+        WindowResizeEdge::West => egui::Rect::from_min_max(
+            egui::pos2(rect.left(), rect.top() + c),
+            egui::pos2(rect.left() + e, rect.bottom() - c),
+        ),
+        WindowResizeEdge::East => egui::Rect::from_min_max(
+            egui::pos2(rect.right() - e, rect.top() + c),
+            egui::pos2(rect.right(), rect.bottom() - c),
+        ),
+        WindowResizeEdge::NorthWest => egui::Rect::from_min_size(rect.left_top(), egui::vec2(c, c)),
+        WindowResizeEdge::NorthEast => egui::Rect::from_min_max(
+            egui::pos2(rect.right() - c, rect.top()),
+            egui::pos2(rect.right(), rect.top() + c),
+        ),
+        WindowResizeEdge::SouthWest => egui::Rect::from_min_max(
+            egui::pos2(rect.left(), rect.bottom() - c),
+            egui::pos2(rect.left() + c, rect.bottom()),
+        ),
+        WindowResizeEdge::SouthEast => egui::Rect::from_min_max(
+            egui::pos2(rect.right() - c, rect.bottom() - c),
+            rect.right_bottom(),
+        ),
+    }
+}
+
+/// Which resize zone (if any) contains `pos`. Corners take precedence over the
+/// single-direction edge strips through the zone rects themselves.
+fn resize_edge_at(
+    pos: egui::Pos2,
+    rect: egui::Rect,
+    edge_px: f32,
+    corner_px: f32,
+) -> Option<WindowResizeEdge> {
+    for edge in [
+        WindowResizeEdge::NorthWest,
+        WindowResizeEdge::NorthEast,
+        WindowResizeEdge::SouthWest,
+        WindowResizeEdge::SouthEast,
+        WindowResizeEdge::North,
+        WindowResizeEdge::South,
+        WindowResizeEdge::East,
+        WindowResizeEdge::West,
+    ] {
+        if resize_zone_rect(rect, edge, edge_px, corner_px).contains(pos) {
+            return Some(edge);
+        }
+    }
+    None
+}
+
 /// One 36×30 icon button of the window top bar (hover fill + tooltip).
+///
+/// The highlight/tooltip/cursor use an immediate pointer test in addition to
+/// the prior-pass `hovered()` flag so the highlight never disappears when the
+/// hit test snapshot does not select this widget (user report 25.12.2026).
 fn window_button_rect(
     ui: &mut Ui,
     rect: egui::Rect,
@@ -2659,24 +2910,42 @@ fn window_button_rect(
     tooltip: &str,
 ) -> bool {
     let resp = ui.interact(rect, ui.scope_id().with(id), Sense::click());
-    if resp.hovered() {
+    let hovered = ui.rect_contains_pointer(rect) || resp.hovered();
+    let visuals = ui.visuals().clone();
+    if hovered {
+        let fill = if resp.is_pointer_button_down_on() {
+            visuals.widgets.active.bg_fill
+        } else {
+            visuals.widgets.hovered.bg_fill
+        };
         ui.painter().rect(
             rect,
             CornerRadius::same(6),
-            ui.visuals().widgets.hovered.bg_fill,
+            fill,
             Stroke::NONE,
             egui::StrokeKind::Inside,
         );
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
     vector_icons::paint_icon(
         ui,
         egui::Rect::from_center_size(rect.center(), egui::vec2(18.0, 18.0)),
         icon,
-        ui.visuals().text_color(),
+        visuals.text_color(),
     );
-    resp.on_hover_text(tooltip)
-        .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .clicked()
+    if resp.hovered() {
+        resp.on_hover_text(tooltip).clicked()
+    } else {
+        // Fallback tooltip when egui's hit-test snapshot did not register the
+        // widget as hovered (the immediate pointer test still drives it).
+        if hovered {
+            egui::Tooltip::for_widget(&resp).show(|ui| {
+                ui.set_max_width(ui.spacing().tooltip_width);
+                ui.add(egui::Label::new(tooltip));
+            });
+        }
+        resp.clicked()
+    }
 }
 
 enum SidebarAction {
@@ -2893,6 +3162,221 @@ mod tests {
         // Wizard button: Settings is gone while the wizard subpage takes over.
         app.reset_settings_page(true);
         assert!(app.settings.is_none());
+    }
+
+    fn render_frame(
+        ctx: &egui::Context,
+        app: &mut MainWindowApp,
+        input: egui::RawInput,
+    ) -> egui::FullOutput {
+        let mut out = ctx.run_ui(input, |ui| app.render(ui));
+        out.textures_delta.clear();
+        out
+    }
+
+    fn raw_input_with_pointer(size: egui::Vec2, at: Option<egui::Pos2>) -> egui::RawInput {
+        let mut input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+            ..Default::default()
+        };
+        if let Some(pos) = at {
+            input.events.push(egui::Event::PointerMoved(pos));
+        }
+        input
+    }
+
+    /// Window-control buttons must show the theme hover fill when the pointer
+    /// is over them (user report 25.12.2026).
+    #[test]
+    fn window_button_hover_highlight_paints_theme_fill() {
+        let _guard = crate::ui::measure_guard();
+        let ctx = crate::ui::measure_context();
+        let (_rt, shared) = shared();
+        let size = egui::vec2(1280.0, 820.0);
+        let mut app = MainWindowApp::new(shared, MainTarget::Page(MainPage::Home), None, None);
+        // Warm up widget geometry.
+        let _ = render_frame(&ctx, &mut app, raw_input_with_pointer(size, None));
+        let hover = crate::ui::themed_visuals(false).widgets.hovered.bg_fill;
+        // Close button: 36×30, 10 px from the right edge; 4 px from the top on
+        // the unshaped window, 10 px on the rounded shaped window (content
+        // inset by the corner radius, topbar margins compensate).
+        let shaped = cfg!(target_os = "linux");
+        let (top_pad, margin_top) = if shaped {
+            (WINDOW_CORNER_R, (4.0 - WINDOW_CORNER_R).max(0.0))
+        } else {
+            (0.0, 4.0)
+        };
+        let close_rect = egui::Rect::from_min_size(
+            egui::pos2(size.x - 10.0 - 36.0, top_pad + margin_top),
+            egui::vec2(36.0, 30.0),
+        );
+        let mut out = render_frame(
+            &ctx,
+            &mut app,
+            raw_input_with_pointer(size, Some(close_rect.center())),
+        );
+        let filled = out.shapes.iter().any(|sh| {
+            if let egui::epaint::Shape::Rect(r) = &sh.shape {
+                r.fill == hover
+                    && (r.rect.left() - close_rect.left()).abs() < 1.0
+                    && (r.rect.top() - close_rect.top()).abs() < 1.0
+                    && (r.rect.width() - 36.0).abs() < 2.0
+                    && (r.rect.height() - 30.0).abs() < 2.0
+            } else {
+                false
+            }
+        });
+        assert!(
+            filled,
+            "window button hover fill expected ({hover:?}) at {close_rect:?}"
+        );
+    }
+
+    #[test]
+    fn resize_zones_cover_all_edges_and_corners_only() {
+        let rect = egui::Rect::from_min_size(egui::pos2(100.0, 50.0), egui::vec2(800.0, 600.0));
+        let hit = |x: f32, y: f32| {
+            resize_edge_at(egui::pos2(x, y), rect, RESIZE_EDGE_PX, RESIZE_CORNER_PX)
+        };
+        // Four corner squares (corners must win over the single edge strips).
+        assert_eq!(hit(102.0, 52.0), Some(WindowResizeEdge::NorthWest));
+        assert_eq!(hit(898.0, 52.0), Some(WindowResizeEdge::NorthEast));
+        assert_eq!(hit(102.0, 648.0), Some(WindowResizeEdge::SouthWest));
+        assert_eq!(hit(898.0, 648.0), Some(WindowResizeEdge::SouthEast));
+        // Corner zone ends at 10 px; past it the 5 px edge strip continues.
+        assert_eq!(hit(112.0, 52.0), Some(WindowResizeEdge::North));
+        assert_eq!(hit(102.0, 62.0), Some(WindowResizeEdge::West));
+        assert_eq!(hit(112.0, 62.0), None);
+        // Four single-direction edges.
+        assert_eq!(hit(500.0, 52.0), Some(WindowResizeEdge::North));
+        assert_eq!(hit(500.0, 648.0), Some(WindowResizeEdge::South));
+        assert_eq!(hit(102.0, 350.0), Some(WindowResizeEdge::West));
+        assert_eq!(hit(898.0, 350.0), Some(WindowResizeEdge::East));
+        // 5 px strip thickness, interior and outside are not resize zones.
+        assert_eq!(hit(500.0, 56.0), None);
+        assert_eq!(hit(500.0, 350.0), None);
+        assert_eq!(hit(500.0, 49.0), None);
+        assert_eq!(hit(50.0, 350.0), None);
+    }
+
+    /// Shaped CSD window: rounded outer background at the full window rect,
+    /// no content painted to the very corners, maximized falls back to a
+    /// square full-bleed layout.
+    #[test]
+    fn shaped_window_paints_rounded_background_and_insets_content() {
+        let _guard = crate::ui::measure_guard();
+        let ctx = crate::ui::measure_context();
+        let (_rt, shared) = shared();
+        let size = egui::vec2(1280.0, 820.0);
+        let outer = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
+        let mut app = MainWindowApp::new(shared, MainTarget::Page(MainPage::Home), None, None);
+        let out = render_frame(&ctx, &mut app, raw_input_with_pointer(size, None));
+        let rounded_full = |out: &egui::FullOutput| {
+            out.shapes.iter().any(|sh| {
+                if let egui::epaint::Shape::Rect(r) = &sh.shape {
+                    (r.rect.left() - outer.left()).abs() < 0.5
+                        && (r.rect.top() - outer.top()).abs() < 0.5
+                        && (r.rect.width() - outer.width()).abs() < 0.5
+                        && (r.rect.height() - outer.height()).abs() < 0.5
+                        && r.corner_radius.nw > 0
+                        && r.fill.a() == 255
+                } else {
+                    false
+                }
+            })
+        };
+        #[cfg(target_os = "linux")]
+        {
+            assert!(rounded_full(&out), "rounded window background missing");
+            // Content must stay away from the outer corners.
+            let content_shapes = out.shapes.iter().filter(|sh| {
+                if let egui::epaint::Shape::Rect(r) = &sh.shape {
+                    r.fill.a() > 0 && r.rect != outer
+                } else {
+                    false
+                }
+            });
+            let mut saw_inset_content = false;
+            for sh in content_shapes {
+                if let egui::epaint::Shape::Rect(r) = &sh.shape {
+                    assert!(
+                        r.rect.top() >= WINDOW_CORNER_R - 0.5
+                            || r.rect.left() >= WINDOW_CORNER_R - 0.5
+                            || r.rect.right() <= outer.right() - WINDOW_CORNER_R + 0.5
+                            || r.rect.bottom() <= outer.bottom() - WINDOW_CORNER_R + 0.5,
+                        "content {r:?} reached the window corner"
+                    );
+                    saw_inset_content = true;
+                }
+            }
+            assert!(saw_inset_content, "inset content shapes expected");
+            // Maximized: square full-bleed (no rounded outer shape).
+            app.window_maximized = true;
+            let maxed = render_frame(&ctx, &mut app, raw_input_with_pointer(size, None));
+            assert!(
+                !rounded_full(&maxed),
+                "maximized window must not stay rounded"
+            );
+        }
+        #[cfg(not(target_os = "linux"))]
+        assert!(!rounded_full(&out));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn resize_edges_set_resize_cursor_and_stay_off_when_maximized() {
+        let _guard = crate::ui::measure_guard();
+        let ctx = crate::ui::measure_context();
+        let (_rt, shared) = shared();
+        let size = egui::vec2(1280.0, 820.0);
+        let mut app = MainWindowApp::new(shared, MainTarget::Page(MainPage::Home), None, None);
+        let _ = render_frame(&ctx, &mut app, raw_input_with_pointer(size, None));
+        let edge = render_frame(
+            &ctx,
+            &mut app,
+            raw_input_with_pointer(size, Some(egui::pos2(size.x - 2.0, 400.0))),
+        );
+        assert_eq!(
+            edge.platform_output.cursor_icon,
+            egui::CursorIcon::ResizeHorizontal,
+            "right edge must show the resize cursor"
+        );
+        let corner = render_frame(
+            &ctx,
+            &mut app,
+            raw_input_with_pointer(size, Some(egui::pos2(2.0, 2.0))),
+        );
+        assert_eq!(
+            corner.platform_output.cursor_icon,
+            egui::CursorIcon::ResizeNwSe,
+            "top-left corner must show the diagonal resize cursor"
+        );
+        let center = render_frame(
+            &ctx,
+            &mut app,
+            raw_input_with_pointer(size, Some(egui::pos2(size.x / 2.0, size.y / 2.0))),
+        );
+        assert!(
+            !matches!(
+                center.platform_output.cursor_icon,
+                egui::CursorIcon::ResizeHorizontal
+                    | egui::CursorIcon::ResizeVertical
+                    | egui::CursorIcon::ResizeNeSw
+                    | egui::CursorIcon::ResizeNwSe
+            ),
+            "interior must not request a resize cursor"
+        );
+        app.window_maximized = true;
+        let maxed_edge = render_frame(
+            &ctx,
+            &mut app,
+            raw_input_with_pointer(size, Some(egui::pos2(size.x - 2.0, 400.0))),
+        );
+        assert_ne!(
+            maxed_edge.platform_output.cursor_icon,
+            egui::CursorIcon::ResizeHorizontal,
+            "maximized window has no edge resize zones"
+        );
     }
 
     #[test]

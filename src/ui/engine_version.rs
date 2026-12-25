@@ -297,7 +297,8 @@ impl EngineVersionApp {
             ui.ctx().request_repaint();
         }
 
-        egui::Panel::bottom("engine_version_bar").show(ui, |ui| {
+        let bar = egui::Panel::bottom("engine_version_bar").show_separator_line(false);
+        bar.show(ui, |ui| {
             ui.add_space(4.0);
             let (label, enabled) = install_button_label(
                 &self.current,

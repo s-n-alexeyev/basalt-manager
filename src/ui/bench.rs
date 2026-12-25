@@ -916,6 +916,7 @@ impl BenchApp {
 
         // Bottom action row first (egui panels take remaining space order).
         egui::Panel::bottom("bench_action_bar")
+            .show_separator_line(false)
             .frame(egui::Frame::new().inner_margin(egui::Margin {
                 left: 12,
                 right: 12,
@@ -1260,6 +1261,7 @@ impl BenchApp {
         // History action row at the bottom of the pane (original left-aligned
         // Delete / Export button row, shared uniform control heights).
         egui::Panel::bottom("bench_history_bar")
+            .show_separator_line(false)
             .frame(egui::Frame::new().inner_margin(egui::Margin {
                 left: 6,
                 right: 6,
