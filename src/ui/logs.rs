@@ -452,9 +452,30 @@ impl LogsApp {
             ui.ctx().request_repaint_after(Duration::from_millis(150));
         }
 
+        // Page backdrop in the card tone (user request 26.12.2026: the
+        // Logs page gets the same styling as the other screens — «у логов
+        // тоже сделай такое же оформление»).
+        ui.painter().rect_filled(
+            ui.available_rect_before_wrap(),
+            egui::CornerRadius::same(crate::ui::widgets::CORNER_R as u8),
+            crate::ui::widgets::pane_fill(ui),
+        );
         // No bottom bar: the user asked to drop the Close-button section —
         // the text area fills the window; closing goes through Esc / window X.
         egui::CentralPanel::no_frame().show(ui, |ui| {
+            // The log text lives in a card-style bordered panel (same
+            // outline and corner radius as the cards and the menu pane).
+            let frame = egui::Frame::new()
+                .fill(crate::ui::widgets::pane_fill(ui))
+                .stroke(egui::Stroke::new(
+                    1.0,
+                    crate::ui::widgets::pane_border_color(ui),
+                ))
+                .corner_radius(egui::CornerRadius::same(
+                    crate::ui::widgets::CORNER_R as u8,
+                ))
+                .inner_margin(egui::Margin::same(8));
+            frame.show(ui, |ui| {
             egui::ScrollArea::both()
                 .id_salt("logs_scroll")
                 .stick_to_bottom(true)
@@ -476,6 +497,7 @@ impl LogsApp {
                         );
                     }
                 });
+            });
         });
     }
 }
@@ -642,6 +664,52 @@ fn parse_api_payload(body: &str) -> Option<(Vec<Value>, i64)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The Logs page carries the shared page styling: pane-tone backdrop
+    /// and a card-style bordered panel around the text (user request
+    /// 26.12.2026: «у логов тоже сделай такое же оформление»).
+    #[test]
+    fn logs_page_has_backdrop_and_bordered_panel() {
+        let _guard = crate::ui::measure_guard();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let shared = crate::ui::new_context(
+            crate::config::Config::default(),
+            crate::sudo::Sudo::new(""),
+            rt.handle().clone(),
+        );
+        let mut app = LogsApp::new(shared);
+        let ctx = egui::Context::default();
+        let size = egui::vec2(1000.0, 600.0);
+        let mut input = egui::RawInput::default();
+        input.screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size));
+        input.viewports = std::iter::once((
+            egui::ViewportId::ROOT,
+            egui::ViewportInfo {
+                inner_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                ..Default::default()
+            },
+        ))
+        .collect();
+        let mut out = ctx.run_ui(input, |ui| app.render(ui));
+        out.textures_delta.clear();
+        let pane = egui::Color32::from_rgb(0x1B, 0x1E, 0x20);
+        let border = egui::Color32::from_rgb(0x68, 0x6D, 0x77);
+        let cr4 = egui::CornerRadius::same(crate::ui::widgets::CORNER_R as u8);
+        let backdrop = out.shapes.iter().any(|sh| match &sh.shape {
+            egui::epaint::Shape::Rect(r) => {
+                r.fill == pane && r.rect.area() > 0.5 * (size.x * size.y) && r.corner_radius == cr4
+            }
+            _ => false,
+        });
+        assert!(backdrop, "logs page backdrop missing");
+        let panel = out.shapes.iter().any(|sh| match &sh.shape {
+            egui::epaint::Shape::Rect(r) => {
+                r.stroke.width > 0.0 && r.stroke.color == border && r.corner_radius == cr4
+            }
+            _ => false,
+        });
+        assert!(panel, "logs text panel border missing");
+    }
 
     #[test]
     fn api_url_normalises_origin() {
