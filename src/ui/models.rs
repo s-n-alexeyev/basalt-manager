@@ -62,6 +62,10 @@ pub struct ModelsApp {
     hf_error: String,
 
     search_query: String,
+    /// Name filter for the repository (search) view: rows whose name does
+    /// not contain the (case-insensitive) substring are hidden (user
+    /// request 26.12.2026: «фильтр по названию или части названия»).
+    repo_filter: String,
     /// HF-wide search sort order: `downloads` (Popular) or `lastModified`
     /// (Newest), mirroring the Go Add-model HF tab.
     hf_sort: String,
@@ -718,6 +722,7 @@ impl ModelsApp {
             remote_only: Vec::new(),
             hf_error: String::new(),
             search_query: String::new(),
+            repo_filter: String::new(),
             hf_sort: "downloads".to_string(),
             hf_direct_repo: String::new(),
             searching: false,
@@ -787,6 +792,7 @@ impl ModelsApp {
             remote_only: Vec::new(),
             hf_error: String::new(),
             search_query: String::new(),
+            repo_filter: String::new(),
             hf_sort: "downloads".to_string(),
             hf_direct_repo: String::new(),
             searching: false,
@@ -900,6 +906,7 @@ impl ModelsApp {
         self.searching = false;
         self.search_rx = None;
         self.search_results.clear();
+        self.repo_filter.clear();
         self.hf_direct_repo.clear();
         self.hf_error.clear();
         self.view_search = false;
@@ -1462,6 +1469,15 @@ impl ModelsApp {
                     }
                 })
                 .collect();
+            // Name filter (user request 26.12.2026): hide rows whose name /
+            // pack base does not contain the filter substring.
+            let filt = self.repo_filter.trim().to_lowercase();
+            if !filt.is_empty() {
+                rows.retain(|r| {
+                    r.name.to_lowercase().contains(&filt)
+                        || r.base.to_lowercase().contains(&filt)
+                });
+            }
             self.sort_rows(&mut rows);
             return rows;
         }
@@ -1800,7 +1816,7 @@ impl ModelsApp {
         // появляется при обновлении, его там не должно быть… когда данные
         // обновляются, сделай указатель мыши который ожидает»). Set after
         // every widget so hover cursors cannot override it.
-        if self.scanning {
+        if self.scanning || self.searching {
             // `Progress` = classic arrow pointer + busy ring; KDE's `Wait`
             // shape is a big arrowless two-colour spinner (user clarified
             // 26.12.2026: «надо не KDE Wait — классический wait-курсор,
@@ -1911,7 +1927,6 @@ impl ModelsApp {
             .as_ref()
             .map(|c| !c.load(Ordering::Relaxed))
             .unwrap_or(true);
-        let scanning = self.scanning;
         let searching = self.searching;
         let clear_visible =
             searching || self.view_search || !self.search_query.trim().is_empty();
@@ -2172,8 +2187,12 @@ impl ModelsApp {
                 // The community-model warning banner is intentionally gone
                 // (user request 26.12.2026: «предупреждающая надпись не
                 // нужна»); the sort selector stays for keyword searches.
-                if self.hf_direct_repo.is_empty() {
-                    ui.horizontal(|ui| {
+                // Filter + sort appear together once repository data is on
+                // screen (user request 26.12.2026: «там где сортировка, надо
+                // добавить фильтр по названию… фильтр и сортировка должны
+                // появлятся когда появляются данные с репозитория»).
+                ui.horizontal(|ui| {
+                    if self.hf_direct_repo.is_empty() {
                         ui.label(i18n::tr("Sort"));
                         let cur = if self.hf_sort == "lastModified" {
                             i18n::tr("Newest")
@@ -2207,9 +2226,15 @@ impl ModelsApp {
                                     sort_changed = true;
                                 }
                             });
-                    });
-                    ui.add_space(4.0);
-                }
+                        ui.add_space(10.0);
+                    }
+                    ui.label(i18n::tr("Filter"));
+                    ui.add_sized(
+                        egui::vec2(160.0, widgets::CTRL_H),
+                        widgets::text_field_sized(&mut self.repo_filter, &i18n::tr("Filter")),
+                    );
+                });
+                ui.add_space(4.0);
             }
             if rows.is_empty() {
                 ui.label(i18n::tr(if self.view_search {
@@ -2297,9 +2322,10 @@ impl ModelsApp {
                     if let Some(c) = base_color {
                         name_cell = name_cell.color(c);
                     }
-                    if loaded {
-                        name_cell = name_cell.tip_text(i18n::tr("Model loaded"));
-                    }
+                    // No explicit «Model loaded» tip (user request
+                    // 26.12.2026: the tooltip must carry the FULL model
+                    // name); the table's overflow tooltip shows the whole
+                    // cell text when the name is elided.
                     let mut size_cell =
                         UiCell::new(i18n::format_bytes(r.local_size.or(r.remote_size))).right();
                     if let Some(c) = base_color {
@@ -6747,6 +6773,73 @@ mod tests {
         assert!(app.hf_error.is_empty());
     }
 
+    /// The repository view carries a name filter next to the sort combo:
+    /// rows whose name does not contain the filter (case-insensitive) are
+    /// hidden, and the field + sort appear once repository data is on
+    /// screen (user request 26.12.2026).
+    #[test]
+    fn repo_filter_hides_non_matching_search_rows() {
+        let _guard = crate::ui::measure_guard();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let dir = std::env::temp_dir().join(format!("bm-repo-filter-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut cfg = crate::config::Config::default();
+        cfg.models_dir = dir.to_string_lossy().into_owned();
+        let shared = crate::ui::new_context(cfg, crate::sudo::Sudo::new(""), rt.handle().clone());
+        let mut app = ModelsApp::test_new(shared, dir);
+        let mk = |name: &str| crate::models::RemoteModel {
+            name: name.into(),
+            repo: "owner/repo".into(),
+            size: Some(1),
+            oid: String::new(),
+            download_url: String::new(),
+            official: false,
+        };
+        app.view_search = true;
+        app.search_results = vec![mk("Qwen.basalt"), mk("gemma.basalt"), mk("QWEN-2.basalt")];
+        app.repo_filter = "qwen".into();
+        let rows = app.view_rows();
+        let names: Vec<&str> = rows.iter().map(|r| r.name.as_str()).collect();
+        assert_eq!(names, vec!["Qwen.basalt", "QWEN-2.basalt"]);
+        // Empty filter shows everything again.
+        app.repo_filter.clear();
+        assert_eq!(app.view_rows().len(), 3);
+        // The filter field and the sort selector are on screen with the
+        // repository data.
+        let ctx = egui::Context::default();
+        let size = egui::vec2(1200.0, 720.0);
+        let mut input = egui::RawInput::default();
+        input.screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size));
+        input.viewports = std::iter::once((
+            egui::ViewportId::ROOT,
+            egui::ViewportInfo {
+                inner_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                ..Default::default()
+            },
+        ))
+        .collect();
+        let mut out = ctx.run_ui(input, |ui| app.render(ui));
+        out.textures_delta.clear();
+        let filter_label = i18n::tr("Filter");
+        let sort_label = i18n::tr("Sort");
+        let texts: Vec<String> = out
+            .shapes
+            .iter()
+            .filter_map(|sh| match &sh.shape {
+                egui::epaint::Shape::Text(t) => Some(t.galley.text().to_string()),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            texts.iter().any(|t| t == &filter_label),
+            "filter field missing from the repository view"
+        );
+        assert!(
+            texts.iter().any(|t| t == &sort_label),
+            "sort selector missing from the repository view"
+        );
+    }
+
     /// Data refresh must not draw the old inline toolbar spinner; it shows
     /// the waiting cursor instead (user request 26.12.2026: the spinner next
     /// to the search field must go, use the waiting mouse cursor).
@@ -6788,6 +6881,15 @@ mod tests {
         let mut out = ctx.run_ui(input(), |ui| app.render(ui));
         out.textures_delta.clear();
         assert_eq!(out.platform_output.cursor_icon, egui::CursorIcon::Progress);
+        // An in-flight HF search shows the same busy pointer (user request
+        // 26.12.2026: «когда идет поиск, указатель мыши тоже должен быть
+        // указатель стрелка с ожиданием»).
+        app.scanning = false;
+        app.searching = true;
+        let mut out = ctx.run_ui(input(), |ui| app.render(ui));
+        out.textures_delta.clear();
+        assert_eq!(out.platform_output.cursor_icon, egui::CursorIcon::Progress);
+        app.searching = false;
         let spinner_lines = out
             .shapes
             .iter()
