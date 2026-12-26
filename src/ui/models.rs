@@ -1801,7 +1801,11 @@ impl ModelsApp {
         // обновляются, сделай указатель мыши который ожидает»). Set after
         // every widget so hover cursors cannot override it.
         if self.scanning {
-            ui.ctx().set_cursor_icon(egui::CursorIcon::Wait);
+            // `Progress` = classic arrow pointer + busy ring; KDE's `Wait`
+            // shape is a big arrowless two-colour spinner (user clarified
+            // 26.12.2026: «надо не KDE Wait — классический wait-курсор,
+            // указатель с wait»).
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Progress);
         }
     }
 
@@ -6747,7 +6751,7 @@ mod tests {
     /// the waiting cursor instead (user request 26.12.2026: the spinner next
     /// to the search field must go, use the waiting mouse cursor).
     #[test]
-    fn refresh_uses_wait_cursor_without_toolbar_spinner() {
+    fn refresh_uses_busy_pointer_cursor_without_toolbar_spinner() {
         let _guard = crate::ui::measure_guard();
         let rt = tokio::runtime::Runtime::new().unwrap();
         let dir = std::env::temp_dir().join(format!("bm-wait-cursor-{}", std::process::id()));
@@ -6776,13 +6780,14 @@ mod tests {
         out.textures_delta.clear();
         let mut out = ctx.run_ui(input(), |ui| app.render(ui));
         out.textures_delta.clear();
-        assert_ne!(out.platform_output.cursor_icon, egui::CursorIcon::Wait);
-        // Refresh in progress: waiting cursor + no spinner arc (the old
-        // spinner drew a 3-px wide ring line).
+        assert_ne!(out.platform_output.cursor_icon, egui::CursorIcon::Progress);
+        // Refresh in progress: classic busy pointer (`Progress`, not KDE's
+        // arrowless `Wait` ring) + no spinner arc (the old spinner drew a
+        // 3-px wide ring line).
         app.scanning = true;
         let mut out = ctx.run_ui(input(), |ui| app.render(ui));
         out.textures_delta.clear();
-        assert_eq!(out.platform_output.cursor_icon, egui::CursorIcon::Wait);
+        assert_eq!(out.platform_output.cursor_icon, egui::CursorIcon::Progress);
         let spinner_lines = out
             .shapes
             .iter()
