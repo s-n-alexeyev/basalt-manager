@@ -225,6 +225,17 @@ pub fn page_fill(ui: &Ui) -> Color32 {
     }
 }
 
+/// Visible frame color around the CSD main window (user request 26.12.2026):
+/// the dark window on a dark desktop needs a readable outline; on light
+/// themes the Breeze border tone stays visible.
+pub fn window_frame_color(ui: &Ui) -> Color32 {
+    if ui.visuals().dark_mode {
+        Color32::from_rgb(0x68, 0x6D, 0x77)
+    } else {
+        Color32::from_rgb(0xB8, 0xBA, 0xBC)
+    }
+}
+
 /// Framed, rounded tab bar (Qt Fusion QTabBar look). Replaces the old flat
 /// underlined text buttons in Models and Benchmark.
 pub fn tab_bar(ui: &mut Ui, id_salt: &str, tabs: &[TabSpec], selected: usize) -> TabBarOutcome {

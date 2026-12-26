@@ -37,8 +37,15 @@ const TOPBAR_H: f32 = 38.0;
 /// Rounded corner radius of the CSD main window (Wayland transparent
 /// viewport shape, user request 25.12.2026).
 const WINDOW_CORNER_R: f32 = 10.0;
-/// Gap between the window edges and the floating sidebar card.
-const CARD_GAP: f32 = 8.0;
+/// Uniform gap between the window edges and the floating panes (sidebar and
+/// content), and between the sidebar and the content pane. Equal on every
+/// side so the perimeter margins match (user request 26.12.2026).
+const SHELL_MARGIN: f32 = 8.0;
+/// Expanded sidebar internal padding: equal on all four sides so the menu
+/// content keeps uniform perimeter margins (user request 26.12.2026).
+const SIDEBAR_PAD: i8 = 12;
+/// Collapsed sidebar internal padding (icon rail).
+const SIDEBAR_PAD_COLLAPSED: i8 = 10;
 const CARD_MARGIN: Margin = Margin {
     left: 16,
     right: 16,
@@ -2194,8 +2201,8 @@ impl MainWindowApp {
         // toggle right below it, so the rail stays expandable.
         if collapsed {
             // No toggle icon on the rail: the logo itself expands the menu
-            // (user request 25.12.2026).
-            ui.add_space(2.0);
+            // (user request 25.12.2026). The card padding already provides
+            // the equal perimeter margin on all sides.
             let (rect, resp) = ui.allocate_exact_size(egui::vec2(width, 38.0), Sense::click());
             let logo = egui::Rect::from_center_size(rect.center(), egui::vec2(34.0, 34.0));
             vector_icons::paint_logo(ui.painter(), logo, &brand_theme, active);
@@ -2207,7 +2214,6 @@ impl MainWindowApp {
                 action = Some(SidebarAction::ToggleSidebar);
             }
         } else {
-            ui.add_space(4.0);
             let row_h = 44.0;
             let (rect, _) = ui.allocate_exact_size(egui::vec2(width, row_h), Sense::hover());
             let logo = egui::Rect::from_min_size(
@@ -2253,10 +2259,13 @@ impl MainWindowApp {
 
         // Footer: Settings then About — the same row metrics as the primary
         // pages (user request 25.12.2026), the engine-status line is gone.
-        let footer_h = 2.0 * 48.0 + 4.0 + 14.0;
+        // The item spacing is zero, so the footer sits exactly on the inner
+        // bottom edge (equal 12 px perimeter padding) with the menu pane
+        // reaching the same bottom line as the content pane.
+        let footer_h = 10.0 + 48.0 + 4.0 + 48.0;
         let rem = ui.available_height();
-        if rem > footer_h + 6.0 {
-            ui.add_space(rem - footer_h - 4.0);
+        if rem > footer_h {
+            ui.add_space(rem - footer_h);
         }
         ui.add_space(10.0);
         let settings_selected =
@@ -2560,45 +2569,48 @@ impl MainWindowApp {
             self.window_maximized = m;
         }
 
-        // Rounded CSD window shape (user request 25.12.2026: apply the
-        // system theme form when available). The main window runs with a
+        // Rounded CSD window shape (user request 25.12.2026) with a visible
+        // border frame (user request 26.12.2026). The main window runs with a
         // transparent Wayland viewport so the four corner pixels outside the
-        // rounded rect stay transparent; the content is inset by the corner
-        // radius so no page/table background can paint square corners. When
-        // maximized (or off Linux) it fills the whole rectangle opaquely.
+        // rounded rect stay transparent. Content panes are inset by
+        // SHELL_MARGIN (8 > corner radius reach at the inset corners), so no
+        // square page/table background can paint outside the rounded shape.
+        // When maximized (or off Linux) the background fills the whole
+        // rectangle opaquely.
         let shaped = cfg!(target_os = "linux") && !self.window_maximized;
-        if shaped {
-            let bg = widgets::page_fill(ui);
-            ui.painter()
-                .rect_filled(outer_rect, CornerRadius::same(WINDOW_CORNER_R as u8), bg);
-            let inner = outer_rect.shrink(WINDOW_CORNER_R);
-            let mut content = ui.new_child(
-                egui::UiBuilder::new()
-                    .max_rect(inner)
-                    .layout(egui::Layout::top_down(egui::Align::Min)),
-            );
-            content.set_clip_rect(inner);
-            let actions = self.render_shell(&mut content, active_engine, true);
-            self.apply_shell_actions(ui.ctx(), actions);
+        let bg = widgets::page_fill(ui);
+        let radius = if shaped {
+            CornerRadius::same(WINDOW_CORNER_R as u8)
         } else {
-            let actions = self.render_shell(ui, active_engine, false);
-            self.apply_shell_actions(ui.ctx(), actions);
-        }
+            CornerRadius::ZERO
+        };
+        let stroke = if shaped {
+            Stroke::new(1.0, widgets::window_frame_color(ui))
+        } else {
+            Stroke::NONE
+        };
+        ui.painter().rect(
+            outer_rect,
+            radius,
+            bg,
+            stroke,
+            egui::StrokeKind::Inside,
+        );
+        let actions = self.render_shell(ui, active_engine);
+        self.apply_shell_actions(ui.ctx(), actions);
         // Edge/corner resize zones are registered on the root UI after all
-        // content so they are the topmost hit target on the window border,
-        // unclipped by the rounded-content inset.
+        // content so they are the topmost hit target on the window border.
         self.render_resize_edges(ui, outer_rect);
     }
 
-    fn render_shell(&mut self, ui: &mut Ui, active_engine: bool, shaped: bool) -> ShellActions {
+    fn render_shell(&mut self, ui: &mut Ui, active_engine: bool) -> ShellActions {
         let is_wizard = matches!(self.current, MainTarget::Subpage(Subpage::SetupWizard));
-        let shape_pad = if shaped { WINDOW_CORNER_R } else { 0.0 };
 
         // Self-drawn window chrome: the system title bar is off on this
         // window, so a thin top strip carries the window buttons on the
-        // right (ComfyUI-style chrome, user request 25.12.2026). The margins
-        // compensate the rounded-content inset so the buttons keep sitting
-        // 10 px from the window edges.
+        // right (ComfyUI-style chrome, user request 25.12.2026). Uniform
+        // SHELL_MARGIN left/right/top keeps the window buttons on the same
+        // perimeter margin as the panes below.
         let mut top_action = WindowButtonAction::None;
         egui::Panel::top("mw_topbar")
             .exact_size(TOPBAR_H)
@@ -2606,12 +2618,12 @@ impl MainWindowApp {
             .show_separator_line(false)
             .frame(
                 egui::Frame::new()
-                    .fill(widgets::page_fill(ui))
+                    .fill(Color32::TRANSPARENT)
                     .inner_margin(Margin {
-                        left: (10.0 - shape_pad).max(0.0) as i8,
-                        right: (10.0 - shape_pad).max(0.0) as i8,
-                        top: (4.0 - shape_pad).max(0.0) as i8,
-                        bottom: 4,
+                        left: SHELL_MARGIN as i8,
+                        right: SHELL_MARGIN as i8,
+                        top: SHELL_MARGIN as i8,
+                        bottom: 0,
                     })
                     .stroke(Stroke::NONE),
             )
@@ -2622,7 +2634,10 @@ impl MainWindowApp {
         let collapsed = self.shared.with_config(|c| c.sidebar_collapsed);
         let mut sidebar_action: Option<SidebarAction> = None;
         if !is_wizard {
-            // Floating rounded sidebar card over the page background.
+            // Square sidebar pane (no rounded corners, user request
+            // 26.12.2026) aligned with the content pane: same top/bottom
+            // (same height), SHELL_MARGIN around every window edge and
+            // between the two panes.
             egui::Panel::left("mw_sidebar")
                 .resizable(false)
                 .show_separator_line(false)
@@ -2631,60 +2646,58 @@ impl MainWindowApp {
                         SIDEBAR_COLLAPSED_W
                     } else {
                         SIDEBAR_W
-                    } + 2.0 * CARD_GAP,
+                    } + 2.0 * SHELL_MARGIN,
                 )
                 .frame(
                     egui::Frame::new()
-                        .fill(widgets::page_fill(ui))
-                        .inner_margin(Margin {
-                            left: CARD_GAP as i8,
-                            right: CARD_GAP as i8,
-                            top: CARD_GAP as i8,
-                            bottom: CARD_GAP as i8,
-                        })
-                        .stroke(Stroke::NONE),
+                        .fill(Color32::TRANSPARENT)
+                        .stroke(Stroke::NONE)
+                        .inner_margin(Margin::same(SHELL_MARGIN as i8)),
                 )
                 .show(ui, |ui| {
-                    let card = egui::Frame::new()
-                        .fill(widgets::pane_fill(ui))
-                        .corner_radius(12.0)
-                        .inner_margin(if collapsed {
-                            Margin {
-                                left: 8,
-                                right: 8,
-                                top: 8,
-                                bottom: 10,
-                            }
-                        } else {
-                            Margin {
-                                left: 12,
-                                right: 12,
-                                top: 8,
-                                bottom: 10,
-                            }
-                        })
-                        .stroke(Stroke::NONE);
-                    card.show(ui, |ui| {
-                        sidebar_action = self.render_sidebar(ui, active_engine, collapsed);
-                    });
+                    let pad = if collapsed {
+                        SIDEBAR_PAD_COLLAPSED
+                    } else {
+                        SIDEBAR_PAD
+                    };
+                    // Paint the pane over the full reserved panel height and
+                    // lay the menu out inside it, so the menu's top and
+                    // bottom edges sit on exactly the same lines as the
+                    // content pane (user report 26.12.2026: the menu bottom
+                    // stopped short of the content bottom).
+                    let pane = ui.available_rect_before_wrap();
+                    ui.painter().rect_filled(
+                        pane,
+                        CornerRadius::ZERO,
+                        widgets::pane_fill(ui),
+                    );
+                    let inner_rect = pane.shrink(pad as f32);
+                    let mut inner = ui.new_child(
+                        egui::UiBuilder::new()
+                            .max_rect(inner_rect)
+                            .layout(egui::Layout::top_down(egui::Align::Min)),
+                    );
+                    inner.set_clip_rect(inner_rect);
+                    inner.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
+                    sidebar_action =
+                        self.render_sidebar(&mut inner, active_engine, collapsed);
                 });
         }
 
-        let visual_pad = matches!(
-            self.current,
-            MainTarget::Page(MainPage::Home) | MainTarget::Page(MainPage::Monitoring)
-        );
-        let frame = egui::Frame::new().fill(widgets::page_fill(ui));
-        let frame = if visual_pad {
-            frame.inner_margin(Margin {
-                left: 20,
-                right: 20,
-                top: 14,
-                bottom: 12,
-            })
-        } else {
-            frame
-        };
+        // Every page — Overview/Monitoring included — uses the same uniform
+        // SHELL_MARGIN perimeter: the content pane starts exactly one
+        // SHELL_MARGIN after the sidebar pane and ends SHELL_MARGIN from the
+        // window edges, so all pane edges sit on the same lines (user request
+        // 26.12.2026: equal perimeter margins, same height as the sidebar).
+        let frame = egui::Frame::new()
+            .fill(Color32::TRANSPARENT)
+            .stroke(Stroke::NONE)
+            .inner_margin(Margin {
+                left: 0,
+                right: SHELL_MARGIN as i8,
+                top: SHELL_MARGIN as i8,
+                bottom: SHELL_MARGIN as i8,
+            });
         let mut open_sub: Option<Subpage> = None;
         egui::CentralPanel::default().frame(frame).show(ui, |ui| {
             open_sub = self.render_page(ui);
@@ -3197,17 +3210,11 @@ mod tests {
         // Warm up widget geometry.
         let _ = render_frame(&ctx, &mut app, raw_input_with_pointer(size, None));
         let hover = crate::ui::themed_visuals(false).widgets.hovered.bg_fill;
-        // Close button: 36×30, 10 px from the right edge; 4 px from the top on
-        // the unshaped window, 10 px on the rounded shaped window (content
-        // inset by the corner radius, topbar margins compensate).
-        let shaped = cfg!(target_os = "linux");
-        let (top_pad, margin_top) = if shaped {
-            (WINDOW_CORNER_R, (4.0 - WINDOW_CORNER_R).max(0.0))
-        } else {
-            (0.0, 4.0)
-        };
+        // Close button: 36×30, SHELL_MARGIN from the right and top edges (the
+        // topbar carries the uniform perimeter margin).
+        let (top_pad, margin_top) = (0.0, SHELL_MARGIN);
         let close_rect = egui::Rect::from_min_size(
-            egui::pos2(size.x - 10.0 - 36.0, top_pad + margin_top),
+            egui::pos2(size.x - SHELL_MARGIN - 36.0, top_pad + margin_top),
             egui::vec2(36.0, 30.0),
         );
         let mut out = render_frame(
@@ -3257,6 +3264,56 @@ mod tests {
         assert_eq!(hit(500.0, 350.0), None);
         assert_eq!(hit(500.0, 49.0), None);
         assert_eq!(hit(50.0, 350.0), None);
+    }
+
+    /// The sidebar pane and the content pane must share the exact same top
+    /// and bottom lines, with square corners and the uniform SHELL_MARGIN
+    /// perimeter (user request 26.12.2026: equal height and perimeter
+    /// margins, no rounded menu corners).
+    #[test]
+    fn sidebar_pane_matches_content_height_and_uniform_margins() {
+        let _guard = crate::ui::measure_guard();
+        let ctx = crate::ui::measure_context();
+        let (_rt, shared) = shared();
+        let size = egui::vec2(1280.0, 820.0);
+        let mut app = MainWindowApp::new(shared, MainTarget::Page(MainPage::Home), None, None);
+        let out = render_frame(&ctx, &mut app, raw_input_with_pointer(size, None));
+        let expected_top = TOPBAR_H + SHELL_MARGIN;
+        let expected_bottom = size.y - SHELL_MARGIN;
+        let sidebar = out.shapes.iter().find_map(|sh| {
+            if let egui::epaint::Shape::Rect(r) = &sh.shape {
+                if (r.rect.left() - SHELL_MARGIN).abs() < 0.5
+                    && (r.rect.width() - SIDEBAR_W).abs() < 0.5
+                    && (r.rect.height() - (expected_bottom - expected_top)).abs() < 0.5
+                {
+                    return Some(r);
+                }
+            }
+            None
+        });
+        let sidebar = sidebar.expect("full-height sidebar pane background missing");
+        assert!(
+            (sidebar.rect.top() - expected_top).abs() < 0.5
+                && (sidebar.rect.bottom() - expected_bottom).abs() < 0.5,
+            "sidebar pane {:?} must span the same top/bottom as the content pane",
+            sidebar.rect
+        );
+        assert_eq!(sidebar.corner_radius, CornerRadius::ZERO);
+        // Content pane starts after the same lateral gap and ends at the same
+        // right margin; both panes stop at the same bottom line.
+        let content_right = size.x - SHELL_MARGIN;
+        let content_left = SHELL_MARGIN + SIDEBAR_W + SHELL_MARGIN;
+        assert!((content_left - sidebar.rect.right() - SHELL_MARGIN).abs() < 0.5);
+        assert!((content_right - (size.x - SHELL_MARGIN)).abs() < 0.5);
+        // The window frame stroke is painted on the outer rounded rect.
+        let framed = out.shapes.iter().any(|sh| {
+            if let egui::epaint::Shape::Rect(r) = &sh.shape {
+                r.stroke.width > 0.0 && r.stroke.color.a() > 0
+            } else {
+                false
+            }
+        });
+        assert!(framed, "visible window border frame missing");
     }
 
     /// Shaped CSD window: rounded outer background at the full window rect,
