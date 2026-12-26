@@ -631,12 +631,23 @@ pub fn tool_field(
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
     let icon_clicked = icon_clickable && icon_resp.clicked();
-    // Compact input under the icon.
+    // Compact input under the icon. A child Ui is used instead of `ui.put`:
+    // `put` advances the parent wrapped-row cursor (scope_builder →
+    // advance_cursor_after_rect), which corrupts the row of `horizontal_wrapped`
+    // and shifts every button that follows the field down (user screenshot
+    // 26.12.2026: «другие кнопки съехали»). `new_child` allocates nothing in
+    // the parent.
     let field_rect = Rect::from_min_size(
         pos2(rect.left(), rect.bottom() - TOOL_CELL_PAD - FIELD_H),
         vec2(width, FIELD_H),
     );
-    let field = ui.put(field_rect, text_field_sized(text, hint));
+    let mut field_ui = ui.new_child(
+        egui::UiBuilder::new()
+            .id_salt(("tool_field", hint))
+            .max_rect(field_rect)
+            .layout(egui::Layout::centered_and_justified(egui::Direction::TopDown)),
+    );
+    let field = field_ui.add(text_field_sized(text, hint));
     ToolFieldOutcome {
         icon_clicked,
         field,
@@ -2599,6 +2610,62 @@ mod tests {
         frame(&ctx, Some((ic, true)), &mut None, &mut false);
         frame(&ctx, Some((ic, false)), &mut None, &mut clicked);
         assert!(clicked, "icon click must fire the search action");
+    }
+
+    /// The stacked field must not disturb the wrapped row cursor: the cells
+    /// before and after it stay on one line (user screenshot 26.12.2026:
+    /// «другие кнопки съехали» — the old `ui.put` advanced the parent
+    /// wrapped-row cursor like a new row).
+    #[test]
+    fn tool_field_does_not_shift_following_toolbar_cells() {
+        let _guard = crate::ui::measure_guard();
+        let ctx = crate::ui::measure_context();
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                vec2(1200.0, 400.0),
+            )),
+            ..Default::default()
+        };
+        let mut rects: Vec<egui::Rect> = Vec::new();
+        let mut field_rect = egui::Rect::NOTHING;
+        let mut out = ctx.run_ui(input, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                for _ in 0..3 {
+                    let r = tool_button(ui, VectorIcon::Refresh, "Первая строка", true);
+                    rects.push(r.rect);
+                }
+                let o = tool_field(
+                    ui,
+                    VectorIcon::Search,
+                    &mut String::new(),
+                    "Search on HF",
+                    FIELD_W,
+                    true,
+                );
+                field_rect = o.field_rect;
+                for _ in 0..2 {
+                    let r = tool_button(ui, VectorIcon::Pencil, "Вторая строка", true);
+                    rects.push(r.rect);
+                }
+            });
+        });
+        out.textures_delta.clear();
+        let first_top = rects[0].min.y;
+        assert!(
+            rects.iter().all(|r| (r.min.y - first_top).abs() < 0.5),
+            "all cells must share one row line: {rects:?}"
+        );
+        assert!(
+            rects.last().unwrap().min.x > field_rect.max.x,
+            "cells after the field keep flowing right of it: {:?}",
+            rects.last()
+        );
+        assert!(
+            field_rect.min.y > rects[0].min.y && field_rect.max.y < rects[0].max.y,
+            "field sits inside the row band"
+        );
     }
 
     /// The toolbar band keeps the shell-margin gap to the page content

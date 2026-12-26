@@ -1906,9 +1906,9 @@ impl ModelsApp {
             {
                 f.delete = true;
             }
-            widgets::tool_separator(ui);
             // Stacked compact search control (user request 26.12.2026):
             // magnifier above a narrow short field with the short hint.
+            // No group separators at its edges (user request 26.12.2026).
             let field = widgets::tool_field(
                 ui,
                 VectorIcon::Search,
@@ -1926,7 +1926,6 @@ impl ModelsApp {
             if scanning {
                 ui.spinner();
             }
-            widgets::tool_separator(ui);
             let mut load_resp =
                 widgets::tool_button(ui, tool_icon(btn_glyph), &i18n::tr(btn_label), btn_enabled);
             load_resp = load_resp.on_hover_text(btn_tip);
