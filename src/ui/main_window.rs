@@ -2574,22 +2574,26 @@ impl MainWindowApp {
                     return None;
                 }
                 // Subpage header row (the Back button is gone per user
-                // request 26.12.2026: «эта кнопка не нужна»).
-                let title = subpage_title(&self.shared, &sub);
-                egui::Panel::top("mw_sub_header")
-                    .resizable(false)
-                    .show_separator_line(false)
-                    .frame(egui::Frame::new().inner_margin(Margin {
-                        left: 14,
-                        right: 14,
-                        top: 8,
-                        bottom: 6,
-                    }))
-                    .show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            ui.label(RichText::new(title.as_str()).size(16.0).strong());
+                // request 26.12.2026: «эта кнопка не нужна»). About has no
+                // header at all (user request 26.12.2026: «это тоже не
+                // надо»): the page starts directly with its content.
+                if !matches!(sub, Subpage::About) {
+                    let title = subpage_title(&self.shared, &sub);
+                    egui::Panel::top("mw_sub_header")
+                        .resizable(false)
+                        .show_separator_line(false)
+                        .frame(egui::Frame::new().inner_margin(Margin {
+                            left: 14,
+                            right: 14,
+                            top: 8,
+                            bottom: 6,
+                        }))
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.label(RichText::new(title.as_str()).size(16.0).strong());
+                            });
                         });
-                    });
+                }
                 let mut close_sub = false;
                 if let Some(st) = self.sub_state.as_mut() {
                     st.render(ui);
@@ -3081,12 +3085,12 @@ mod tests {
         (rt, shared)
     }
 
-    /// The About subpage is styled like Overview (pane backdrop + bordered
-    /// card) and the card sits centered in the content area (user request
-    /// 26.12.2026: «оформи это окно так же как обзор, сам диалог сделай по
-    /// центру»); the subpage header has no Back button anymore.
+    /// The About subpage has no header band and no bordered card anymore
+    /// (user requests 26.12.2026: «это тоже не надо» + «обводка … самого
+    /// окна about»): the page is one framed panel — a border around the
+    /// whole content area — with the body centred inside it; no Back button.
     #[test]
-    fn about_subpage_card_centered_and_no_back_button() {
+    fn about_subpage_no_header_and_content_frame() {
         // No measure_guard here: `AboutApp::new` takes the shared guard
         // internally for its headless size measurement, so holding it in
         // this test deadlocks the suite (same trap as `SettingsApp::new`).
@@ -3098,13 +3102,13 @@ mod tests {
         let mut out = ctx.run_ui(raw_input_with_pointer(size, None), |ui| app.render(ui));
         out.textures_delta.clear();
         let border = Color32::from_rgb(0x68, 0x6D, 0x77);
-        // The window frame and the sidebar pane share the same stroke color;
-        // the About card is the radius-4 outlined rect inside the content
-        // area (right of the sidebar).
-        let card = out
+        // The content-area frame: the radius-4 outlined rect spanning most
+        // of the window (right of the sidebar) — the whole content area,
+        // not the old small centred card.
+        let frame = out
             .shapes
             .iter()
-            .find_map(|sh| match &sh.shape {
+            .filter_map(|sh| match &sh.shape {
                 egui::epaint::Shape::Rect(r) => {
                     if r.stroke.width > 0.0
                         && r.stroke.color == border
@@ -3118,27 +3122,15 @@ mod tests {
                 }
                 _ => None,
             })
-            .expect("about card outline missing");
-        // Horizontal: content area between the sidebar panel and the right
-        // window margin.
-        let left = SIDEBAR_W + 2.0 * SHELL_MARGIN + SHELL_MARGIN;
-        let right = size.x - SHELL_MARGIN;
-        let expect_x = (left + right) / 2.0;
+            .find(|r| r.width() > size.x * 0.6)
+            .expect("about content-area frame missing");
+        // The frame hugs the content area: its right edge sits near the
+        // window's right margin.
         assert!(
-            (card.center().x - expect_x).abs() < 6.0,
-            "about card not centered horizontally: {} vs {expect_x}",
-            card.center().x
+            frame.right() > size.x - 2.0 * SHELL_MARGIN,
+            "about frame does not span the content area: right={}",
+            frame.right()
         );
-        // Vertical: between the topbar and the bottom window margin.
-        let top = TOPBAR_H + 2.0 * SHELL_MARGIN;
-        let bottom = size.y - SHELL_MARGIN;
-        let expect_y = (top + bottom) / 2.0;
-        assert!(
-            (card.center().y - expect_y).abs() < 30.0,
-            "about card not centered vertically: {} vs {expect_y}",
-            card.center().y
-        );
-        // No Back button glyph/text in the subpage header.
         let texts: Vec<String> = out
             .shapes
             .iter()
@@ -3147,6 +3139,13 @@ mod tests {
                 _ => None,
             })
             .collect();
+        // The subpage header title is gone (About renders no header band).
+        let header_title = i18n::tr_f("About {app}", &[("app", crate::paths::APP_NAME)]);
+        assert!(
+            !texts.iter().any(|t| t == &header_title),
+            "About subpage header must be gone: {header_title}"
+        );
+        // No Back button glyph/text either.
         assert!(
             !texts.iter().any(|t| t == &i18n::tr("Back")),
             "subpage Back button must be gone"

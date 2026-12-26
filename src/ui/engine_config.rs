@@ -1628,7 +1628,7 @@ impl EngineConfigApp {
             }
             let avail_h = ui.available_height();
             let editor_max_h = (avail_h - 24.0).max(60.0);
-            egui::ScrollArea::vertical()
+            let editor_scroll_out = egui::ScrollArea::vertical()
                 .id_salt("engine_config_editor")
                 .max_height(editor_max_h)
                 .show(ui, |ui| {
@@ -1728,12 +1728,25 @@ impl EngineConfigApp {
                                     }
                                     ui.ctx().memory_mut(|mem| mem.request_focus(editor_id));
                                 }
+                                // The editor's own frame is drawn around the
+                                // FULL content and would scroll/clip at the
+                                // viewport edge (user: «не срезать рамку при
+                                // скролинге»); a static border around the
+                                // viewport is drawn after the ScrollArea
+                                // instead, so suppress the inner frame
+                                // strokes (unfocused + focused) here.
+                                let old_bg_stroke = ui.visuals().widgets.inactive.bg_stroke;
+                                let old_sel_stroke = ui.visuals().selection.stroke;
+                                ui.visuals_mut().widgets.inactive.bg_stroke = egui::Stroke::NONE;
+                                ui.visuals_mut().selection.stroke = egui::Stroke::NONE;
                                 let output = egui::TextEdit::multiline(&mut self.text)
                                     .id(editor_id)
                                     .font(egui::TextStyle::Monospace)
                                     .desired_width(f32::INFINITY)
                                     .layouter(&mut layouter)
                                     .show(ui);
+                                ui.visuals_mut().widgets.inactive.bg_stroke = old_bg_stroke;
+                                ui.visuals_mut().selection.stroke = old_sel_stroke;
                                 // Right-click opens the editing context menu
                                 // (Copy / Paste / Select all), like the Qt
                                 // editor's native menu. egui's TextEdit
@@ -1921,6 +1934,16 @@ impl EngineConfigApp {
                         }
                     });
                 });
+            // Static border around the editor viewport (user request
+            // 26.12.2026: «не срезать рамку при скролинге»): it stays put
+            // while the content scrolls inside; the TextEdit's own frame is
+            // suppressed above so nothing scrolls/clips.
+            ui.painter().rect_stroke(
+                editor_scroll_out.inner_rect,
+                egui::CornerRadius::same(crate::ui::widgets::CORNER_R as u8),
+                egui::Stroke::new(1.0, crate::ui::widgets::pane_border_color(ui)),
+                egui::StrokeKind::Inside,
+            );
             if let Some((line, col, reason)) = &self.json_err {
                 ui.add(
                     egui::Label::new(
@@ -2634,6 +2657,66 @@ mod tests {
         assert!(
             got.is_some(),
             "google 429 must fall back to MyMemory so the bubble has text"
+        );
+    }
+
+    /// The editor border is a static frame around the scroll VIEWPORT, not
+    /// around the full content — it must stay put while the content scrolls
+    /// inside (user request 26.12.2026: «не срезать рамку при скролинге»).
+    /// With 200 lines of content the frame's height stays viewport-sized
+    /// (far below the content height), proving it is drawn at the
+    /// ScrollArea's `inner_rect` rather than around the scrolling content
+    /// (which would be several thousand px tall and clip at the viewport).
+    #[test]
+    fn editor_frame_is_viewport_sized_not_content_sized() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let shared = crate::ui::new_context(
+            crate::config::Config::default(),
+            crate::sudo::Sudo::new(""),
+            rt.handle().clone(),
+        );
+        let mut app = EngineConfigApp::new(shared);
+        app.text = (0..200)
+            .map(|i| format!("  \"key_{i}\": {i},"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let size = egui::vec2(900.0, 700.0);
+        let ctx = egui::Context::default();
+        let border = Color32::from_rgb(0x68, 0x6D, 0x77); // dark-theme pane border
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), size)),
+                ..Default::default()
+            },
+            |ui| app.render(ui),
+        );
+        out.textures_delta.clear();
+        // The editor frame: the tallest radius-4 pane-bordered rect (the
+        // toolbar frame is short; the editor frame fills the rest).
+        let frame_h = out
+            .shapes
+            .iter()
+            .filter_map(|sh| match &sh.shape {
+                egui::epaint::Shape::Rect(r) => {
+                    if r.stroke.width > 0.0
+                        && r.stroke.color == border
+                        && r.corner_radius.nw == crate::ui::widgets::CORNER_R as u8
+                    {
+                        Some(r.rect.height())
+                    } else {
+                        None
+                    }
+                }
+                _ => None,
+            })
+            .max_by(|a, b| a.partial_cmp(b).unwrap())
+            .expect("editor frame outline missing");
+        // Viewport-sized (well under the window height), NOT content-sized
+        // (200 monospace lines would be several thousand px tall).
+        assert!(
+            frame_h < size.y,
+            "editor frame must be viewport-sized, got height {frame_h} for a {} px window",
+            size.y
         );
     }
 

@@ -440,27 +440,28 @@ impl AboutApp {
             self.body_w = body_w;
             self.measured_lang = lang;
         }
-        // Page mode: backdrop + centered card like the Overview page (user
-        // request 26.12.2026: «оформи это окно так же как обзор, сам
-        // диалог сделай по центру»).
+        // Page mode: pane-tone backdrop + a border around the WHOLE content
+        // area («обводка самого окна about», user request 26.12.2026) — the
+        // page reads as one framed panel like the sidebar, instead of a
+        // bordered card floating in the middle. The body stays centred.
         if self.page_mode {
+            let avail = ui.available_rect_before_wrap();
             ui.painter().rect_filled(
-                ui.available_rect_before_wrap(),
+                avail,
                 egui::CornerRadius::same(crate::ui::widgets::CORNER_R as u8),
                 crate::ui::widgets::pane_fill(ui),
             );
-            let avail = ui.available_rect_before_wrap();
+            ui.painter().rect_stroke(
+                avail,
+                egui::CornerRadius::same(crate::ui::widgets::CORNER_R as u8),
+                egui::Stroke::new(1.0, crate::ui::widgets::pane_border_color(ui)),
+                egui::StrokeKind::Inside,
+            );
+            // The (now borderless) card is only a centring container.
             let pad = 12.0;
             let card_w = (self.desired_w + 2.0 * pad).min(avail.width() - 2.0 * pad);
             let card_h = (self.desired_h + 2.0 * pad).min(avail.height() - 2.0 * pad);
             let card = egui::Rect::from_center_size(avail.center(), egui::vec2(card_w, card_h));
-            ui.painter().rect(
-                card,
-                egui::CornerRadius::same(crate::ui::widgets::CORNER_R as u8),
-                crate::ui::widgets::pane_fill(ui),
-                egui::Stroke::new(1.0, crate::ui::widgets::pane_border_color(ui)),
-                egui::StrokeKind::Inside,
-            );
             let inner = egui::Rect::from_center_size(
                 card.center(),
                 egui::vec2(card_w - 2.0 * pad, card_h - 2.0 * pad),
