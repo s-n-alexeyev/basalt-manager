@@ -1794,6 +1794,15 @@ impl ModelsApp {
             }
             paint_split_grip(ui, sep_rect, hovered || sep_resp.dragged());
         });
+
+        // Data refresh in progress: the waiting cursor replaces the inline
+        // toolbar spinner (user request 26.12.2026: «это что за значок
+        // появляется при обновлении, его там не должно быть… когда данные
+        // обновляются, сделай указатель мыши который ожидает»). Set after
+        // every widget so hover cursors cannot override it.
+        if self.scanning {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Wait);
+        }
     }
 
     /// Persist the current splitter widths (`split_sizes["models_main"]`),
@@ -2005,9 +2014,10 @@ impl ModelsApp {
                     f.clear_search = true;
                 }
             }
-            if scanning {
-                ui.spinner();
-            }
+            // No inline spinner next to the search field (user request
+            // 26.12.2026: «это что за значок появляется при обновлении, его
+            // там не должно быть»); the busy cursor marks the data refresh
+            // instead — see the end of `render`.
             let mut load_resp =
                 widgets::tool_button(ui, tool_icon(btn_glyph), &i18n::tr(btn_label), btn_enabled);
             load_resp = load_resp.on_hover_text(btn_tip);
@@ -6731,6 +6741,66 @@ mod tests {
         assert!(app.search_results.is_empty());
         assert!(app.hf_direct_repo.is_empty());
         assert!(app.hf_error.is_empty());
+    }
+
+    /// Data refresh must not draw the old inline toolbar spinner; it shows
+    /// the waiting cursor instead (user request 26.12.2026: the spinner next
+    /// to the search field must go, use the waiting mouse cursor).
+    #[test]
+    fn refresh_uses_wait_cursor_without_toolbar_spinner() {
+        let _guard = crate::ui::measure_guard();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let dir = std::env::temp_dir().join(format!("bm-wait-cursor-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut cfg = crate::config::Config::default();
+        cfg.models_dir = dir.to_string_lossy().into_owned();
+        let shared = crate::ui::new_context(cfg, crate::sudo::Sudo::new(""), rt.handle().clone());
+        let mut app = ModelsApp::test_new(shared, dir);
+        let ctx = egui::Context::default();
+        let size = egui::vec2(1200.0, 720.0);
+        let input = || {
+            let mut i = egui::RawInput::default();
+            i.screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size));
+            i.viewports = std::iter::once((
+                egui::ViewportId::ROOT,
+                egui::ViewportInfo {
+                    inner_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                    ..Default::default()
+                },
+            ))
+            .collect();
+            i
+        };
+        // Warm up, then idle (no refresh): not waiting.
+        let mut out = ctx.run_ui(input(), |ui| app.render(ui));
+        out.textures_delta.clear();
+        let mut out = ctx.run_ui(input(), |ui| app.render(ui));
+        out.textures_delta.clear();
+        assert_ne!(out.platform_output.cursor_icon, egui::CursorIcon::Wait);
+        // Refresh in progress: waiting cursor + no spinner arc (the old
+        // spinner drew a 3-px wide ring line).
+        app.scanning = true;
+        let mut out = ctx.run_ui(input(), |ui| app.render(ui));
+        out.textures_delta.clear();
+        assert_eq!(out.platform_output.cursor_icon, egui::CursorIcon::Wait);
+        let spinner_lines = out
+            .shapes
+            .iter()
+            .filter(|sh| match &sh.shape {
+                egui::epaint::Shape::Vec(v) => v.iter().any(|s| {
+                    matches!(
+                        s,
+                        egui::epaint::Shape::LineSegment { stroke, .. }
+                            if stroke.width >= 2.9
+                    )
+                }),
+                _ => false,
+            })
+            .count();
+        assert_eq!(
+            spinner_lines, 0,
+            "toolbar spinner must not be painted during refresh"
+        );
     }
 
     #[test]
