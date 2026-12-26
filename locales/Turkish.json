@@ -682,6 +682,7 @@
     "Filter": "Filtrele",
     "Clear search": "Aramayı temizle",
     "Clear filter": "Filtreyi temizle",
-    "Interface": "Arayüz"
+    "Interface": "Arayüz",
+    "systemd service": "systemd hizmeti"
   }
 }

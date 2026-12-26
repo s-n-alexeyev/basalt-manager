@@ -316,8 +316,8 @@ impl SettingsApp {
 
                 let tab_specs: Vec<crate::ui::widgets::TabSpec> = [
                     i18n::tr("Engine"),
-                    i18n::tr("Torrents"),
                     i18n::tr("Interface"),
+                    i18n::tr("Torrents"),
                 ]
                 .iter()
                 .map(|t| crate::ui::widgets::TabSpec::new(t.clone()))
@@ -334,52 +334,10 @@ impl SettingsApp {
                         .min(FIELD_MAX_W)
                         .max(40.0);
                     match tab {
+                        // Tab order: Engine, Interface, Torrents (user
+                        // request 26.12.2026: «интерфейс и торренты поменяй
+                        // местами»).
                         1 => {
-                    form_row(
-                        ui,
-                        label_w,
-                        field_w,
-                        &i18n::tr("Seeding port:"),
-                        Some(i18n::tr("Listening port for incoming torrent peers; applies to newly started seeders.")),
-                        |ui| {
-                            spin_u16(ui, SPIN_W, &mut draft.seeding_port, 1024);
-                        },
-                    );
-                    form_row(
-                        ui,
-                        label_w,
-                        field_w,
-                        &i18n::tr("Web seed port:"),
-                        Some(i18n::tr("Listen port of the built-in HTTP web seed server; the .torrent with web seed downloads straight from your machine.")),
-                        |ui| {
-                            spin_u16(ui, SPIN_W, &mut draft.webseed_port, 1024);
-                        },
-                    );
-                    form_row(
-                        ui,
-                        label_w,
-                        field_w,
-                        &i18n::tr("Advertised external port:"),
-                        Some(i18n::tr("Port announced to trackers and DHT when your router forwards an external port to this machine; 0 announces the listening port.")),
-                        |ui| {
-                            spin_u16(ui, SPIN_W, &mut draft.external_port, 0);
-                        },
-                    );
-
-                    // 14. DHT
-                    form_row(
-                        ui,
-                        label_w,
-                        field_w,
-                        &i18n::tr("Use DHT:"),
-                        Some(i18n::tr("Peer discovery and torrent indexing via the DHT network: seeders announce their torrents so DHT crawlers can index them.")),
-                        |ui| {
-                            ui.checkbox(&mut draft.dht_enabled, "");
-                        },
-                    );
-
-                        }
-                        2 => {
                     // 15. tray icon style
                     form_row(
                         ui,
@@ -539,6 +497,51 @@ impl SettingsApp {
                         },
                     );
                         }
+                        2 => {
+                    form_row(
+                        ui,
+                        label_w,
+                        field_w,
+                        &i18n::tr("Seeding port:"),
+                        Some(i18n::tr("Listening port for incoming torrent peers; applies to newly started seeders.")),
+                        |ui| {
+                            spin_u16(ui, SPIN_W, &mut draft.seeding_port, 1024);
+                        },
+                    );
+                    form_row(
+                        ui,
+                        label_w,
+                        field_w,
+                        &i18n::tr("Web seed port:"),
+                        Some(i18n::tr("Listen port of the built-in HTTP web seed server; the .torrent with web seed downloads straight from your machine.")),
+                        |ui| {
+                            spin_u16(ui, SPIN_W, &mut draft.webseed_port, 1024);
+                        },
+                    );
+                    form_row(
+                        ui,
+                        label_w,
+                        field_w,
+                        &i18n::tr("Advertised external port:"),
+                        Some(i18n::tr("Port announced to trackers and DHT when your router forwards an external port to this machine; 0 announces the listening port.")),
+                        |ui| {
+                            spin_u16(ui, SPIN_W, &mut draft.external_port, 0);
+                        },
+                    );
+
+                    // 14. DHT
+                    form_row(
+                        ui,
+                        label_w,
+                        field_w,
+                        &i18n::tr("Use DHT:"),
+                        Some(i18n::tr("Peer discovery and torrent indexing via the DHT network: seeders announce their torrents so DHT crawlers can index them.")),
+                        |ui| {
+                            ui.checkbox(&mut draft.dht_enabled, "");
+                        },
+                    );
+
+                        }
                         _ => {
                     // 1. service name
                     form_row(
@@ -652,9 +655,12 @@ impl SettingsApp {
                                 field_w,
                                 "launch_mode",
                                 if draft.launch_mode == LAUNCH_MODE_DAEMON {
-                                    daemon_label()
+                                    // Translated like the menu entries below
+                                    // (user request 26.12.2026: «режим
+                                    // запуска не переведен»).
+                                    i18n::tr(daemon_label())
                                 } else {
-                                    "local command"
+                                    i18n::tr("local command")
                                 },
                                 |ui| {
                                     ui.selectable_value(
@@ -1517,7 +1523,8 @@ mod tests {
             w0 <= FIELD_MAX_W + 2.0,
             "engine tab field stretched to {w0} (cap {FIELD_MAX_W})"
         );
-        app.settings_tab = 2;
+        // Tab 1 is the interface tab now (order Engine/Interface/Torrents).
+        app.settings_tab = 1;
         let mut out = ctx.run_ui(input(), |ui| app.render(ui));
         out.textures_delta.clear();
         let w2 = widest(&out);
@@ -1526,18 +1533,27 @@ mod tests {
             w2 <= FIELD_MAX_W + 2.0,
             "interface tab field stretched to {w2} (cap {FIELD_MAX_W})"
         );
-        // Switching tabs shows the other group's rows.
+        // Tab order: Engine, Interface, Torrents — tab 1 shows the
+        // interface rows, tab 2 the torrent ones.
         app.settings_tab = 1;
         let mut out = ctx.run_ui(input(), |ui| app.render(ui));
         out.textures_delta.clear();
         let t = texts(&out);
         assert!(
-            t.iter().any(|x| x == &i18n::tr("Seeding port:")),
-            "torrent rows missing on tab 1"
+            t.iter().any(|x| x == &i18n::tr("Tray icon style:")),
+            "interface rows missing on tab 1"
         );
         assert!(
-            !t.iter().any(|x| x == &i18n::tr("Systemd service name:")),
-            "engine rows must not show on the torrents tab"
+            !t.iter().any(|x| x == &i18n::tr("Seeding port:")),
+            "torrent rows must not show on the interface tab"
+        );
+        app.settings_tab = 2;
+        let mut out = ctx.run_ui(input(), |ui| app.render(ui));
+        out.textures_delta.clear();
+        let t = texts(&out);
+        assert!(
+            t.iter().any(|x| x == &i18n::tr("Seeding port:")),
+            "torrent rows missing on tab 2"
         );
     }
 

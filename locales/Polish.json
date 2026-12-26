@@ -5,7 +5,7 @@
     "Stop and disable": "Zatrzymaj i wyłącz",
     "Leave enabled": "Zostaw włączone",
     "Windows service (SCM)": "Usługa Windows (SCM)",
-    "Windows service": "Usługa Windows",
+    "Windows service": "usługa Windows",
     "Service name:": "Nazwa usługi:",
     "Authentication": "Uwierzytelnianie",
     "Authentication required": "Wymagane uwierzytelnienie",
@@ -710,6 +710,7 @@
     "Filter": "Filtruj",
     "Clear search": "Wyczyść wyszukiwanie",
     "Clear filter": "Wyczyść filtr",
-    "Interface": "Interfejs"
+    "Interface": "Interfejs",
+    "systemd service": "usługa systemd"
   }
 }

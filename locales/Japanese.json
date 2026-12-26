@@ -682,6 +682,7 @@
     "Filter": "フィルター",
     "Clear search": "検索をクリア",
     "Clear filter": "フィルターをクリア",
-    "Interface": "インターフェース"
+    "Interface": "インターフェース",
+    "systemd service": "systemd サービス"
   }
 }

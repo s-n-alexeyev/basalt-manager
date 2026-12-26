@@ -579,7 +579,15 @@ mod tests {
                 .get("strings")
                 .and_then(|s| s.as_object())
                 .unwrap_or_else(|| panic!("{_stem}: no strings object"));
-            for key in ["Search on HF", "Filter", "Clear search", "Clear filter", "Interface"] {
+            for key in [
+                "Search on HF",
+                "Filter",
+                "Clear search",
+                "Clear filter",
+                "Interface",
+                "systemd service",
+                "Windows service",
+            ] {
                 assert!(strings.contains_key(key), "{_stem} missing {key}");
             }
         }

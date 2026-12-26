@@ -682,6 +682,7 @@
     "Filter": "Сүзгі",
     "Clear search": "Іздеуді тазарту",
     "Clear filter": "Сүзгіні тазарту",
-    "Interface": "Интерфейс"
+    "Interface": "Интерфейс",
+    "systemd service": "systemd қызметі"
   }
 }

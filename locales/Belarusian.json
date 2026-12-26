@@ -5,7 +5,7 @@
     "Stop and disable": "Спыніць і адключыць",
     "Leave enabled": "Пакінуць уключанай",
     "Windows service (SCM)": "Сэрвіс Windows (SCM)",
-    "Windows service": "Сэрвіс Windows",
+    "Windows service": "служба Windows",
     "Service name:": "Назва сэрвісу:",
     "Authentication": "Аўтарызацыя",
     "Authentication required": "Патрабуеця аўтэнтыфікацыя",
@@ -710,6 +710,7 @@
     "Filter": "Фільтр",
     "Clear search": "Ачысціць пошук",
     "Clear filter": "Ачысціць фільтр",
-    "Interface": "Інтэрфэйс"
+    "Interface": "Інтэрфэйс",
+    "systemd service": "служба systemd"
   }
 }

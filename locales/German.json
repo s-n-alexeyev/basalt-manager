@@ -703,6 +703,7 @@
     "Filter": "Filtern",
     "Clear search": "Suche löschen",
     "Clear filter": "Filter löschen",
-    "Interface": "Oberfläche"
+    "Interface": "Oberfläche",
+    "systemd service": "System-Dienst"
   }
 }

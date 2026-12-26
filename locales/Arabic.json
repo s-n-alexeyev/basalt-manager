@@ -724,6 +724,7 @@
     "Filter": "تصفية",
     "Clear search": "مسح البحث",
     "Clear filter": "مسح الفلتر",
-    "Interface": "الواجهة"
+    "Interface": "الواجهة",
+    "systemd service": "خدمة systemd"
   }
 }
