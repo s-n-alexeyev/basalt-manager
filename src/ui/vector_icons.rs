@@ -94,11 +94,13 @@ pub enum VectorIcon {
     Eject,
     /// Sources / filter funnel.
     Filter,
+    /// Translation: Latin «A» beside CJK «文».
+    Translate,
 }
 
 impl VectorIcon {
     /// Every icon variant — used by tests and the asset rasteriser.
-    pub const ALL: [VectorIcon; 39] = [
+    pub const ALL: [VectorIcon; 40] = [
         VectorIcon::Home,
         VectorIcon::Models,
         VectorIcon::Monitoring,
@@ -138,6 +140,7 @@ impl VectorIcon {
         VectorIcon::Plus,
         VectorIcon::Eject,
         VectorIcon::Filter,
+        VectorIcon::Translate,
     ];
 
     pub fn page_icon(page: crate::ui::main_window::MainPage) -> Self {
@@ -198,6 +201,7 @@ impl VectorIcon {
             VectorIcon::Plus => include_str!("../../assets/icons/plus.svg"),
             VectorIcon::Eject => include_str!("../../assets/icons/eject.svg"),
             VectorIcon::Filter => include_str!("../../assets/icons/filter.svg"),
+            VectorIcon::Translate => include_str!("../../assets/icons/translate.svg"),
         }
     }
 }

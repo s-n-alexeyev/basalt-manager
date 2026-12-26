@@ -2,6 +2,7 @@
   "code": "zh",
   "name": "中文",
   "strings": {
+    "Translate": "翻译",
     "Stop and disable": "停止并禁用",
     "Leave enabled": "保持启用",
     "Windows service (SCM)": "Windows 服务 (SCM)",

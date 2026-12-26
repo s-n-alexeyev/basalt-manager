@@ -2,6 +2,7 @@
   "code": "tr",
   "name": "Türkçe",
   "strings": {
+    "Translate": "Çeviri",
     "Stop and disable": "Durdur ve devre dışı bırak",
     "Leave enabled": "Etkin bırak",
     "Windows service (SCM)": "Windows hizmeti (SCM)",

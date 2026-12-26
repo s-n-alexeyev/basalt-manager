@@ -2,6 +2,7 @@
   "code": "uk",
   "name": "Українська",
   "strings": {
+    "Translate": "Переклад",
     "Stop and disable": "Зупинити та вимкнути",
     "Leave enabled": "Залишити увімкненою",
     "Windows service (SCM)": "Сервіс Windows (SCM)",

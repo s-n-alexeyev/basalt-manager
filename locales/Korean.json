@@ -2,6 +2,7 @@
   "code": "ko",
   "name": "한국어",
   "strings": {
+    "Translate": "번역",
     "Stop and disable": "정지 및 사용 해제",
     "Leave enabled": "활성화 유지",
     "Windows service (SCM)": "Windows 서비스 (SCM)",

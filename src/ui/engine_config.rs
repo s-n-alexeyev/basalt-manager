@@ -261,6 +261,8 @@ pub struct EngineConfigApp {
     json_err: Option<(u64, u64, String)>,
     /// Translation method persisted in config `key_translate_source`.
     translate_source: String,
+    /// «Translate» toolbar popup (service list) open state.
+    tr_menu_open: bool,
     loaded_models: Vec<String>,
     loaded_rx: Option<Receiver<Vec<String>>>,
     monitor_url: String,
@@ -522,6 +524,7 @@ impl EngineConfigApp {
             copy_feedback: None,
             json_err: None,
             translate_source,
+            tr_menu_open: false,
             loaded_models: Vec::new(),
             loaded_rx: Some(loaded_rx),
             monitor_url,
@@ -1357,6 +1360,10 @@ impl EngineConfigApp {
         let mut check_clicked = false;
         let mut keys_toggle_clicked = false;
         let mut source_choice: Option<String> = None;
+        // Popup open state lives in a local copy so the menu closure can
+        // mutate it without borrowing `self` mutably (the toolbar closure
+        // only reads `self.translate_source` etc.); written back below.
+        let mut tr_menu_open = self.tr_menu_open;
 
         // Unified top toolbar (user request 26.12.2026): Check Models,
         // Launch keys, translation combo, Save and Close in one top panel —
@@ -1384,44 +1391,61 @@ impl EngineConfigApp {
                     // The «Launch keys» toolbar button is gone (user request
                     // 26.12.2026): a right-aligned arrow toggle now controls
                     // the keys panel — see the end of the toolbar.
-                    let tr_label = match self.translate_source.as_str() {
-                        "mymemory" => i18n::tr("MyMemory"),
-                        "model" => i18n::tr("Model translation"),
-                        "none" => i18n::tr("Don't translate"),
-                        _ => i18n::tr("Google Translate"),
-                    };
-                    let combo_resp = egui::ComboBox::from_id_salt("engine_tr_source")
-                        .selected_text(tr_label)
-                        .width(150.0)
-                        .show_ui(ui, |ui| {
-                            let options = [
-                                ("google", i18n::tr("Google Translate")),
-                                ("mymemory", i18n::tr("MyMemory")),
-                                ("model", i18n::tr("Model translation")),
-                                ("none", i18n::tr("Don't translate")),
-                            ];
-                            for (val, label) in options {
-                                if val == "model" && !has_model {
-                                    ui.add_enabled_ui(false, |ui| {
-                                        let _ = ui.selectable_label(
-                                            self.translate_source == val,
-                                            label,
-                                        );
-                                    });
-                                } else if ui
-                                    .selectable_label(self.translate_source == val, label)
-                                    .clicked()
-                                {
-                                    source_choice = Some(val.to_string());
-                                }
-                            }
-                        });
-                    combo_resp.response.on_hover_text(i18n::wrap_tip(
+                    // «Translate» toolbar button (user request 26.12.2026:
+                    // «сделай заголовок кнопки Перевод», not the selected
+                    // service name «Перевод Google»): a compact ribbon cell
+                    // whose popup lists the translation services. The Google
+                    // entry is the plain brand «Google» (user: «оставь просто
+                    // Google»). Standard Lucide «languages» glyph.
+                    let tr_btn = crate::ui::widgets::tool_button(
+                        ui,
+                        VectorIcon::Translate,
+                        &i18n::tr("Translate"),
+                        true,
+                    );
+                    // `on_hover_text` consumes the Response; rebind so the
+                    // same response still serves the click toggle and the
+                    // popup anchor below.
+                    let tr_btn = tr_btn.on_hover_text(i18n::wrap_tip(
                         &i18n::tr(
                             "Translation method for key descriptions on hover; the model option needs a model loaded in the engine",
                         ),
                         50,
                     ));
+                    if tr_btn.clicked() {
+                        tr_menu_open = !tr_menu_open;
+                    }
+                    let mut picked_source: Option<String> = None;
+                    egui::Popup::from_response(&tr_btn)
+                        .open_bool(&mut tr_menu_open)
+                        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                        .layout(egui::Layout::top_down_justified(egui::Align::Min))
+                        .show(|ui| {
+                            let options = [
+                                ("google", i18n::tr("Google")),
+                                ("mymemory", i18n::tr("MyMemory")),
+                                ("model", i18n::tr("Model translation")),
+                                ("none", i18n::tr("Don't translate")),
+                            ];
+                            for (val, label) in options {
+                                // «Model translation» needs a model loaded in
+                                // the engine (same guard as the old combo).
+                                let enabled = val != "model" || has_model;
+                                let mark =
+                                    if self.translate_source == val { "✓ " } else { "" };
+                                if crate::ui::widgets::menu_item(
+                                    ui,
+                                    &format!("{mark}{label}"),
+                                    enabled,
+                                ) {
+                                    picked_source = Some(val.to_string());
+                                }
+                            }
+                        });
+                    if let Some(src) = picked_source {
+                        source_choice = Some(src);
+                        tr_menu_open = false;
+                    }
                     crate::ui::widgets::tool_separator(ui);
                     // The Close button belongs to the dialog era; as a sidebar
                     // page there is nothing to close (user request 26.12.2026).
@@ -1450,7 +1474,8 @@ impl EngineConfigApp {
                     // (user request 26.12.2026: «справа на тулбаре, со
                     // стрелкой вправо … этой же кнопой закрываем»): › when
                     // the panel is hidden (click opens it), ‹ when shown
-                    // (click closes it). Icon-only, no caption.
+                    // (click closes it). Caption «Launch keys» added per
+                    // user request («сделай подпись, а не только стрелки»).
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.spacing_mut().item_spacing.x = 4.0;
                         let arrow_icon = if self.keys_visible {
@@ -1465,9 +1490,14 @@ impl EngineConfigApp {
                         } else {
                             i18n::tr("Launch keys")
                         };
-                        if crate::ui::widgets::tool_button(ui, arrow_icon, "", keys_enabled)
-                            .on_hover_text(i18n::wrap_tip(&tip, 50))
-                            .clicked()
+                        if crate::ui::widgets::tool_button(
+                            ui,
+                            arrow_icon,
+                            &i18n::tr("Launch keys"),
+                            keys_enabled,
+                        )
+                        .on_hover_text(i18n::wrap_tip(&tip, 50))
+                        .clicked()
                         {
                             keys_toggle_clicked = true;
                         }
@@ -1475,6 +1505,7 @@ impl EngineConfigApp {
                 });
             });
 
+        self.tr_menu_open = tr_menu_open;
         if keys_toggle_clicked {
             self.keys_visible = !self.keys_visible;
         }
@@ -1749,17 +1780,20 @@ impl EngineConfigApp {
                                     }
                                     ui.ctx().memory_mut(|mem| mem.request_focus(editor_id));
                                 }
-                                // The editor's own frame is drawn around the
-                                // FULL content and would scroll/clip at the
-                                // viewport edge (user: «не срезать рамку при
-                                // скролинге»); a static border around the
+                                // The editor's own unfocused frame is drawn
+                                // around the FULL content and would scroll/clip
+                                // at the viewport edge (user: «не срезать рамку
+                                // при скролинге»); a static border around the
                                 // viewport is drawn after the ScrollArea
-                                // instead, so suppress the inner frame
-                                // strokes (unfocused + focused) here.
+                                // instead, so suppress the inner unfocused
+                                // stroke here. NB: `selection.stroke` is NOT a
+                                // frame — in egui it is the *selected-text
+                                // colour* (`Selection::stroke`, used by
+                                // `paint_text_selection`), so zeroing it made
+                                // selected text invisible (user hit
+                                // 26.12.2026: «при выделении не видно текста»).
                                 let old_bg_stroke = ui.visuals().widgets.inactive.bg_stroke;
-                                let old_sel_stroke = ui.visuals().selection.stroke;
                                 ui.visuals_mut().widgets.inactive.bg_stroke = egui::Stroke::NONE;
-                                ui.visuals_mut().selection.stroke = egui::Stroke::NONE;
                                 let output = egui::TextEdit::multiline(&mut self.text)
                                     .id(editor_id)
                                     .font(egui::TextStyle::Monospace)
@@ -1767,7 +1801,6 @@ impl EngineConfigApp {
                                     .layouter(&mut layouter)
                                     .show(ui);
                                 ui.visuals_mut().widgets.inactive.bg_stroke = old_bg_stroke;
-                                ui.visuals_mut().selection.stroke = old_sel_stroke;
                                 // Right-click opens the editing context menu
                                 // (Copy / Paste / Select all), like the Qt
                                 // editor's native menu. egui's TextEdit

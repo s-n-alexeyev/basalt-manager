@@ -2,6 +2,7 @@
   "code": "ru",
   "name": "Русский",
   "strings": {
+    "Translate": "Перевод",
     "Stop and disable": "Остановить и отключить",
     "Leave enabled": "Оставить включённой",
     "Windows service (SCM)": "Служба Windows (SCM)",

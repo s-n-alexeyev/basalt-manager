@@ -2,6 +2,7 @@
   "code": "pl",
   "name": "Polski",
   "strings": {
+    "Translate": "Tłumaczenie",
     "Stop and disable": "Zatrzymaj i wyłącz",
     "Leave enabled": "Zostaw włączone",
     "Windows service (SCM)": "Usługa Windows (SCM)",

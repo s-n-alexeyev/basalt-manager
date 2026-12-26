@@ -2361,9 +2361,24 @@ impl MainWindowApp {
         let drag =
             egui::Rect::from_min_size(row.left_top(), egui::vec2((total - zone).max(0.0), row_h));
         let drag_resp = ui.interact(drag, ui.scope_id().with("topbar_drag"), Sense::click());
-        // Only the press frame starts the move (re-sending it per frame
-        // during the drag would restart the compositor interaction).
-        if drag_resp.contains_pointer() && ui.input(|i| i.pointer.any_pressed()) {
+        // Only the press frame starts the move. Re-sending `drag_window`
+        // every frame of the hold restarts the compositor interaction and
+        // (user hit 26.12.2026: «при клике по заголовку пункты меню не
+        // подсвечиваются») leaves the pointer grab stuck, so sidebar hover
+        // dies after a click on the title bar. Detect the press EVENT
+        // itself — not the held-button state, which is true every frame.
+        let press_now = ui.input(|i| {
+            i.events.iter().any(|e| {
+                matches!(
+                    e,
+                    egui::Event::PointerButton {
+                        pressed: true,
+                        ..
+                    }
+                )
+            })
+        });
+        if drag_resp.contains_pointer() && press_now {
             self.begin_window_drag();
         }
         let mut x = row.right() - 36.0;

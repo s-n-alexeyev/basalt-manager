@@ -517,6 +517,25 @@ mod tests {
     }
 
     #[test]
+    fn translate_button_key_present_in_every_locale() {
+        // The «Translate» toolbar button caption (user request 26.12.2026:
+        // «сделай заголовок кнопки Перевод»). The Google menu entry is the
+        // plain brand «Google», which falls back to the key itself, so it
+        // needs no catalog entry.
+        for (_stem, json) in BUILTIN_LOCALES {
+            let v: serde_json::Value = serde_json::from_str(json).unwrap();
+            let strings = v
+                .get("strings")
+                .and_then(|s| s.as_object())
+                .unwrap_or_else(|| panic!("{_stem}: no strings object"));
+            assert!(
+                strings.contains_key("Translate"),
+                "{_stem} missing Translate"
+            );
+        }
+    }
+
+    #[test]
     fn window_button_keys_present_in_every_locale() {
         // Self-drawn window top bar buttons (user request 25.12.2026).
         for (_stem, json) in BUILTIN_LOCALES {
