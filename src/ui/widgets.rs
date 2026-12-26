@@ -312,12 +312,18 @@ pub fn text_field<'t>(text: &'t mut String) -> egui::TextEdit<'t> {
 // one top panel per window, big SVG icon + caption)
 // ---------------------------------------------------------------------------
 
-/// Toolbar icon size / button height / caption font (logical px). Compact
-/// metrics (user request 26.12.2026: «шрифт на панели с кнопками должен быть
-/// меньше, чтобы кнопки не были такими большими»).
+/// Ribbon-cell metrics (user request 26.12.2026: «сделай квадратные кнопки
+/// чтобы занимали мало места, надписи мельче и в 2-3 ряда как на картинке» —
+/// ONLYOFFICE-style cell: icon on top, small caption wrapped below, so each
+/// button is as narrow as its widest caption line).
 pub const TOOL_ICON_PX: f32 = 18.0;
-pub const TOOL_H: f32 = 28.0;
-pub const TOOL_FONT_PX: f32 = 12.0;
+pub const TOOL_CAP_FONT_PX: f32 = 10.0;
+/// Caption wrap width; a cell is as narrow as its widest wrapped line.
+pub const TOOL_CAP_MAX_W: f32 = 76.0;
+pub const TOOL_CAP_GAP: f32 = 2.0;
+pub const TOOL_CELL_PAD: f32 = 4.0;
+/// Caption rows before an ellipsis kicks in (captions span 1-2 rows).
+pub const TOOL_CAP_MAX_ROWS: usize = 2;
 
 /// One toolbar button: big vector icon + caption, theme hover/active fills,
 /// dimmed when disabled. Clicks on disabled buttons never fire.
@@ -349,28 +355,31 @@ fn tool_button_state(
     selected: bool,
 ) -> Response {
     let visuals = ui.visuals().clone();
-    let font = FontId::proportional(TOOL_FONT_PX);
-    let galley = ui.ctx().fonts_mut(|f| {
-        f.layout_no_wrap(
-            label.to_string(),
-            font.clone(),
-            egui::Color32::WHITE,
-        )
+    let cap_font = FontId::proportional(TOOL_CAP_FONT_PX);
+    let lines = wrap_caption_lines(ui.ctx(), label, TOOL_CAP_MAX_W, TOOL_CAP_MAX_ROWS);
+    let line_h = ui.ctx().fonts_mut(|f| f.row_height(&cap_font));
+    let cap_w = ui.ctx().fonts_mut(|f| {
+        lines
+            .iter()
+            .map(|l| {
+                f.layout_no_wrap(l.clone(), cap_font.clone(), egui::Color32::WHITE)
+                    .size()
+                    .x
+            })
+            .fold(0.0f32, f32::max)
     });
-    let pad_x = 6.0;
-    let gap = 5.0;
-    let w = if label.is_empty() {
-        2.0 * pad_x + TOOL_ICON_PX
-    } else {
-        2.0 * pad_x + TOOL_ICON_PX + gap + galley.size().x
-    };
+    // Narrow cell: as wide as the widest caption line (or the icon), so the
+    // toolbar packs many actions per row instead of wide icon+text pills.
+    let cell_w = (TOOL_ICON_PX.max(cap_w) + 2.0 * TOOL_CELL_PAD).max(30.0);
+    let h = 2.0 * TOOL_CELL_PAD + TOOL_ICON_PX + TOOL_CAP_GAP
+        + TOOL_CAP_MAX_ROWS as f32 * line_h;
     // Disabled buttons must not register clicks: hover sense only.
     let sense = if enabled {
         Sense::click()
     } else {
         Sense::hover()
     };
-    let (rect, resp) = ui.allocate_at_least(vec2(w, TOOL_H), sense);
+    let (rect, resp) = ui.allocate_at_least(vec2(cell_w, h), sense);
     let hovered = enabled && (ui.rect_contains_pointer(rect) || resp.hovered());
     let pressed = enabled && resp.is_pointer_button_down_on();
     let fill = if selected {
@@ -391,27 +400,93 @@ fn tool_button_state(
     } else {
         visuals.weak_text_color()
     };
-    let mut x = rect.left() + pad_x;
+    // Icon top-centred, caption lines centred below it (ribbon cell).
+    let ix = rect.center().x - TOOL_ICON_PX / 2.0;
+    let iy = rect.top() + TOOL_CELL_PAD;
     crate::ui::vector_icons::paint_icon(
         ui,
-        Rect::from_min_size(pos2(x, rect.center().y - TOOL_ICON_PX / 2.0), vec2(TOOL_ICON_PX, TOOL_ICON_PX)),
+        Rect::from_min_size(pos2(ix, iy), vec2(TOOL_ICON_PX, TOOL_ICON_PX)),
         icon,
         color,
     );
-    x += TOOL_ICON_PX + gap;
-    if !label.is_empty() {
+    let mut y = iy + TOOL_ICON_PX + TOOL_CAP_GAP;
+    for l in &lines {
         ui.painter().text(
-            pos2(x, rect.center().y),
-            egui::Align2::LEFT_CENTER,
-            label,
-            font,
+            pos2(rect.center().x, y),
+            egui::Align2::CENTER_TOP,
+            l,
+            cap_font.clone(),
             color,
         );
+        y += line_h;
     }
     if enabled && hovered {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
     resp
+}
+
+/// Greedy word wrap of a toolbar caption into at most `max_rows` lines of
+/// at most `max_w` px each; over-long single words and the dropped tail are
+/// ellipsised. Pure layout helper (unit-tested).
+pub fn wrap_caption_lines(ctx: &egui::Context, text: &str, max_w: f32, max_rows: usize) -> Vec<String> {
+    let font = FontId::proportional(TOOL_CAP_FONT_PX);
+    let width = |s: &str| -> f32 {
+        ctx.fonts_mut(|f| {
+                f.layout_no_wrap(s.to_string(), font.clone(), egui::Color32::WHITE)
+                    .size()
+                    .x
+            })
+    };
+    let mut all: Vec<String> = Vec::new();
+    let mut cur = String::new();
+    for word in text.split_whitespace() {
+        if cur.is_empty() {
+            cur = word.to_string();
+        } else if width(&format!("{cur} {word}")) <= max_w {
+            cur.push(' ');
+            cur.push_str(word);
+        } else {
+            all.push(std::mem::take(&mut cur));
+            cur = word.to_string();
+        }
+    }
+    if !cur.is_empty() {
+        all.push(cur);
+    }
+    // Hard-truncate single words/lines that do not fit the wrap width.
+    for l in all.iter_mut() {
+        if width(l) > max_w {
+            let ell = width("…");
+            let mut t = String::new();
+            for ch in l.chars() {
+                if width(&format!("{t}{ch}")) + ell > max_w {
+                    break;
+                }
+                t.push(ch);
+            }
+            *l = format!("{t}…");
+        }
+    }
+    // Cap the row count: keep the first rows, ellipsis on the last one.
+    if all.len() > max_rows {
+        all.truncate(max_rows);
+        let last = all.last_mut().unwrap();
+        let ell = width("…");
+        if width(last) + ell > max_w {
+            let mut t = String::new();
+            for ch in last.chars() {
+                if width(&format!("{t}{ch}")) + ell > max_w {
+                    break;
+                }
+                t.push(ch);
+            }
+            *last = format!("{t}…");
+        } else {
+            last.push('…');
+        }
+    }
+    all
 }
 
 /// Linear RGB mix (t = 0 → `a`, t = 1 → `b`).
@@ -450,7 +525,7 @@ pub fn toolbar_frame(ui: &Ui) -> egui::Frame {
 /// style grouping, user request 26.12.2026). Allocates a small cell so the
 /// line sits centred between the neighbouring groups.
 pub fn tool_separator(ui: &mut Ui) {
-    let (rect, _) = ui.allocate_exact_size(vec2(6.0, TOOL_H), Sense::hover());
+    let (rect, _) = ui.allocate_exact_size(vec2(6.0, 18.0), Sense::hover());
     let x = rect.center().x;
     ui.painter().line_segment(
         [
@@ -2249,6 +2324,7 @@ mod tests {
             ..Default::default()
         };
         let mut btn_h = 0.0;
+        let mut btn_w = 0.0;
         let mut out = ctx.run_ui(input, |ui| {
             egui::Panel::top("tb_style_test")
                 .show_separator_line(false)
@@ -2257,6 +2333,7 @@ mod tests {
                     ui.horizontal(|ui| {
                         let r = tool_button(ui, VectorIcon::Refresh, "Refresh / Check", true);
                         btn_h = r.rect.height();
+                        btn_w = r.rect.width();
                         tool_separator(ui);
                         tool_button(ui, VectorIcon::Search, "Search", true);
                     });
@@ -2264,8 +2341,8 @@ mod tests {
         });
         out.textures_delta.clear();
         assert!(
-            (btn_h - TOOL_H).abs() < 0.5 && TOOL_H <= 30.0 && TOOL_FONT_PX <= 12.5,
-            "compact toolbar metrics: h={btn_h}"
+            btn_h >= 44.0 && btn_h <= 64.0 && btn_w <= 90.0 && TOOL_CAP_FONT_PX <= 10.5,
+            "ribbon-cell metrics: h={btn_h} w={btn_w}"
         );
         let band = Color32::from_rgb(0x31, 0x36, 0x3B); // header_fill (dark)
         let border = Color32::from_rgb(104, 109, 119); // pane_border_color (dark)
@@ -2311,6 +2388,43 @@ mod tests {
             )),
             "light toolbar band must paint the bright fill with the light border"
         );
+    }
+
+    /// Caption wrapping for the ribbon cells: greedy word wrap into at most
+    /// `max_rows` lines of at most `max_w` px, ellipsis on truncation.
+    #[test]
+    fn wrap_caption_lines_wraps_and_ellipsises() {
+        let _guard = crate::ui::measure_guard();
+        let ctx = crate::ui::measure_context();
+        let width = |s: &str| -> f32 {
+            ctx.fonts_mut(|f| {
+                f.layout_no_wrap(
+                    s.to_string(),
+                    egui::FontId::proportional(TOOL_CAP_FONT_PX),
+                    egui::Color32::WHITE,
+                )
+                .size()
+                .x
+            })
+        };
+        let lines =
+            wrap_caption_lines(&ctx, "Проверить актуальность", TOOL_CAP_MAX_W, TOOL_CAP_MAX_ROWS);
+        assert_eq!(lines.len(), 2, "caption must wrap into two rows: {lines:?}");
+        assert!(lines.iter().all(|l| width(l) <= TOOL_CAP_MAX_W + 0.5));
+        let lines = wrap_caption_lines(
+            &ctx,
+            "one two three four five six seven eight nine ten",
+            TOOL_CAP_MAX_W,
+            2,
+        );
+        assert_eq!(lines.len(), 2);
+        assert!(lines[1].ends_with('…'), "dropped tail gets an ellipsis");
+        assert!(width(&lines[1]) <= TOOL_CAP_MAX_W + 0.5);
+        assert!(wrap_caption_lines(&ctx, "", TOOL_CAP_MAX_W, 2).is_empty());
+        // A single over-long word is hard-truncated, not left overflowing.
+        let lines = wrap_caption_lines(&ctx, "Supercalifragilistic", TOOL_CAP_MAX_W, 2);
+        assert_eq!(lines.len(), 1);
+        assert!(width(&lines[0]) <= TOOL_CAP_MAX_W + 0.5);
     }
 
     #[test]
