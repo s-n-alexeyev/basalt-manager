@@ -63,6 +63,8 @@ pub struct SettingsApp {
     /// Hosted as a main-window page: forms scroll inside the page and the
     /// host stays open after save/cancel.
     pub page_mode: bool,
+    /// Active settings tab (0 engine, 1 torrents, 2 interface).
+    settings_tab: usize,
 }
 
 impl SettingsApp {
@@ -87,6 +89,7 @@ impl SettingsApp {
             last_title: String::new(),
             should_close: false,
             page_mode: false,
+            settings_tab: 0,
         };
         // Headless measure pass at the exact fixed window width (520): the
         // content height (= original's sizeHint().height()) defines the
@@ -201,7 +204,6 @@ impl SettingsApp {
         self.drain_picker();
         self.drain_password();
         let mut save_clicked = false;
-        let mut cancel_clicked = false;
         let mut wizard_clicked = false;
         // Unified top toolbar (user request 26.12.2026): wizard left,
         // Save/Cancel on the same row — the old bottom bar is gone.
@@ -228,7 +230,6 @@ impl SettingsApp {
                     {
                         wizard_clicked = true;
                     }
-                    crate::ui::widgets::tool_separator(ui);
                     if crate::ui::widgets::tool_button(
                         ui,
                         VectorIcon::Save,
@@ -239,23 +240,8 @@ impl SettingsApp {
                     {
                         save_clicked = true;
                     }
-                    if crate::ui::widgets::tool_button(
-                        ui,
-                        VectorIcon::Cancel,
-                        &i18n::tr("Cancel"),
-                        true,
-                    )
-                    .clicked()
-                    {
-                        cancel_clicked = true;
-                    }
                 });
             });
-        if cancel_clicked {
-            self.cancel_settings();
-            self.should_close = true;
-            return;
-        }
         if save_clicked {
             self.accept_settings();
             self.should_close = true;
@@ -285,6 +271,9 @@ impl SettingsApp {
             egui::CornerRadius::same(crate::ui::widgets::CORNER_R as u8),
             crate::ui::widgets::pane_fill(ui),
         );
+        // Tab selection lives outside the panel closure (the draft borrow
+        // inside forbids touching `self` there).
+        let mut tab_sel = self.settings_tab;
         egui::CentralPanel::default()
             .frame(egui::Frame::new().inner_margin(FORM_MARGIN))
             .show(ui, |ui| {
@@ -318,16 +307,230 @@ impl SettingsApp {
                         ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = ROW_GAP;
 
-crate::ui::main_window::card(ui, "grp_engine", |ui| {
-                            crate::ui::main_window::card_heading(
+                let tab_specs: Vec<crate::ui::widgets::TabSpec> = [
+                    i18n::tr("Engine"),
+                    i18n::tr("Torrents"),
+                    i18n::tr("Interface"),
+                ]
+                .iter()
+                .map(|t| crate::ui::widgets::TabSpec::new(t.clone()))
+                .collect();
+                let bar =
+                    crate::ui::widgets::tab_bar(ui, "settings_tabs", &tab_specs, tab_sel);
+                if let Some(i) = bar.clicked {
+                    tab_sel = i.min(2);
+                }
+                let tab = tab_sel;
+                crate::ui::widgets::tab_pane(ui, &bar, |ui| {
+                    ui.spacing_mut().item_spacing.y = ROW_GAP;
+                    let field_w = (ui.available_width() - label_w).max(40.0);
+                    match tab {
+                        1 => {
+                    form_row(
+                        ui,
+                        label_w,
+                        field_w,
+                        &i18n::tr("Seeding port:"),
+                        Some(i18n::tr("Listening port for incoming torrent peers; applies to newly started seeders.")),
+                        |ui| {
+                            spin_u16(ui, SPIN_W, &mut draft.seeding_port, 1024);
+                        },
+                    );
+                    form_row(
+                        ui,
+                        label_w,
+                        field_w,
+                        &i18n::tr("Web seed port:"),
+                        Some(i18n::tr("Listen port of the built-in HTTP web seed server; the .torrent with web seed downloads straight from your machine.")),
+                        |ui| {
+                            spin_u16(ui, SPIN_W, &mut draft.webseed_port, 1024);
+                        },
+                    );
+                    form_row(
+                        ui,
+                        label_w,
+                        field_w,
+                        &i18n::tr("Advertised external port:"),
+                        Some(i18n::tr("Port announced to trackers and DHT when your router forwards an external port to this machine; 0 announces the listening port.")),
+                        |ui| {
+                            spin_u16(ui, SPIN_W, &mut draft.external_port, 0);
+                        },
+                    );
+
+                    // 14. DHT
+                    form_row(
+                        ui,
+                        label_w,
+                        field_w,
+                        &i18n::tr("Use DHT:"),
+                        Some(i18n::tr("Peer discovery and torrent indexing via the DHT network: seeders announce their torrents so DHT crawlers can index them.")),
+                        |ui| {
+                            ui.checkbox(&mut draft.dht_enabled, "");
+                        },
+                    );
+
+                        }
+                        2 => {
+                    // 15. tray icon style
+                    form_row(
+                        ui,
+                        label_w,
+                        field_w,
+                        &i18n::tr("Tray icon style:"),
+                        None,
+                        |ui| {
+                            combo(
                                 ui,
-                                crate::ui::vector_icons::VectorIcon::Engine,
-                                &i18n::tr("Engine"),
+                                field_w,
+                                "icon_theme",
+                                i18n::tr(match draft.icon_theme.as_str() {
+                                    "dark" => "Dark theme",
+                                    "light" => "Light theme",
+                                    _ => "Color",
+                                }),
+                                |ui| {
+                                    ui.selectable_value(
+                                        &mut draft.icon_theme,
+                                        "color".to_string(),
+                                        i18n::tr("Color"),
+                                    );
+                                    ui.selectable_value(
+                                        &mut draft.icon_theme,
+                                        "dark".to_string(),
+                                        i18n::tr("Dark theme"),
+                                    );
+                                    ui.selectable_value(
+                                        &mut draft.icon_theme,
+                                        "light".to_string(),
+                                        i18n::tr("Light theme"),
+                                    );
+                                },
                             );
-                            ui.add_space(6.0);
-                            ui.spacing_mut().item_spacing.y = ROW_GAP;
-                            let field_w =
-                                (ui.available_width() - label_w).max(40.0);
+                        },
+                    );
+
+                    // 16-17. icon animation / menu icons
+                    form_row(
+                        ui,
+                        label_w,
+                        field_w,
+                        &i18n::tr("Icon animation:"),
+                        Some(i18n::tr("Show a spinning progress badge on the tray icon during downloads, engine install or start and model load/unload; turn off to keep the icon static.")),
+                        |ui| {
+                            ui.checkbox(&mut draft.icon_animation, "");
+                        },
+                    );
+                    form_row(
+                        ui,
+                        label_w,
+                        field_w,
+                        &i18n::tr("Show menu item icons:"),
+                        None,
+                        |ui| {
+                            ui.checkbox(&mut draft.show_menu_icons, "");
+                        },
+                    );
+
+                    // 18-19. tray click behaviour
+                    form_row(
+                        ui,
+                        label_w,
+                        field_w,
+                        &i18n::tr("Left mouse button click:"),
+                        None,
+                        |ui| {
+                            click_combo(ui, field_w, "click_left", &mut draft.click_left);
+                        },
+                    );
+                    form_row(
+                        ui,
+                        label_w,
+                        field_w,
+                        &i18n::tr("Middle mouse button click:"),
+                        None,
+                        |ui| {
+                            click_combo(ui, field_w, "click_middle", &mut draft.click_middle);
+                        },
+                    );
+
+                    // 22. interface language (applied immediately)
+                    form_row(
+                        ui,
+                        label_w,
+                        field_w,
+                        &i18n::tr("Interface language:"),
+                        None,
+                        |ui| {
+                            let lang_before = draft.lang.clone();
+                            combo(
+                                ui,
+                                field_w,
+                                "lang",
+                                lang_choices
+                                    .iter()
+                                    .find(|(c, _)| *c == draft.lang)
+                                    .map(|(_, n)| n.clone())
+                                    .unwrap_or_else(|| {
+                                        if draft.lang == "auto" {
+                                            i18n::tr("Auto-detect")
+                                        } else {
+                                            draft.lang.clone()
+                                        }
+                                    }),
+                                |ui| {
+                                    ui.selectable_value(
+                                        &mut draft.lang,
+                                        "auto".to_string(),
+                                        i18n::tr("Auto-detect"),
+                                    );
+                                    for (code, name) in &lang_choices {
+                                        if code == "en" {
+                                            continue;
+                                        }
+                                        ui.selectable_value(
+                                            &mut draft.lang,
+                                            code.clone(),
+                                            name.clone(),
+                                        );
+                                    }
+                                },
+                            );
+                            if draft.lang != lang_before {
+                                // The original retranslates immediately on change.
+                                let preview = draft.clone();
+                                i18n::set_language(&draft.lang, Some(&preview));
+                            }
+                        },
+                    );
+
+                    // 23. translations folder (+ browse)
+                    form_row(
+                        ui,
+                        label_w,
+                        field_w,
+                        &i18n::tr("Translations folder:"),
+                        None,
+                        |ui| {
+                            let initial = draft.locales_dir.clone();
+                            path_row_hint(
+                                ui,
+                                field_w,
+                                &mut draft.locales_dir,
+                                i18n::tr("Built into the executable").as_str(),
+                                shared,
+                                PickerTarget::Locales,
+                                true,
+                                i18n::tr("Translations folder:").as_str(),
+                                initial,
+                                picker,
+                                Some(i18n::tr(
+                                    "If set, <lang>.json files from this folder override built-in translations key by key (edit a language without rebuilding); invalid files are ignored. Env BASALT_LOCALES takes priority.",
+                                )),
+                            );
+                        },
+                    );
+                        }
+                        _ => {
                     // 1. service name
                     form_row(
                         ui,
@@ -681,236 +884,16 @@ crate::ui::main_window::card(ui, "grp_engine", |ui| {
                         },
                     );
 
-                        });
-crate::ui::main_window::card(ui, "grp_torrents", |ui| {
-                            crate::ui::main_window::card_heading(
-                                ui,
-                                crate::ui::vector_icons::VectorIcon::Torrents,
-                                &i18n::tr("Torrents"),
-                            );
-                            ui.add_space(6.0);
-                            ui.spacing_mut().item_spacing.y = ROW_GAP;
-                            let field_w =
-                                (ui.available_width() - label_w).max(40.0);
-                    form_row(
-                        ui,
-                        label_w,
-                        field_w,
-                        &i18n::tr("Seeding port:"),
-                        Some(i18n::tr("Listening port for incoming torrent peers; applies to newly started seeders.")),
-                        |ui| {
-                            spin_u16(ui, SPIN_W, &mut draft.seeding_port, 1024);
-                        },
-                    );
-                    form_row(
-                        ui,
-                        label_w,
-                        field_w,
-                        &i18n::tr("Web seed port:"),
-                        Some(i18n::tr("Listen port of the built-in HTTP web seed server; the .torrent with web seed downloads straight from your machine.")),
-                        |ui| {
-                            spin_u16(ui, SPIN_W, &mut draft.webseed_port, 1024);
-                        },
-                    );
-                    form_row(
-                        ui,
-                        label_w,
-                        field_w,
-                        &i18n::tr("Advertised external port:"),
-                        Some(i18n::tr("Port announced to trackers and DHT when your router forwards an external port to this machine; 0 announces the listening port.")),
-                        |ui| {
-                            spin_u16(ui, SPIN_W, &mut draft.external_port, 0);
-                        },
-                    );
-
-                    // 14. DHT
-                    form_row(
-                        ui,
-                        label_w,
-                        field_w,
-                        &i18n::tr("Use DHT:"),
-                        Some(i18n::tr("Peer discovery and torrent indexing via the DHT network: seeders announce their torrents so DHT crawlers can index them.")),
-                        |ui| {
-                            ui.checkbox(&mut draft.dht_enabled, "");
-                        },
-                    );
-
-                        });
-crate::ui::main_window::card(ui, "grp_interface", |ui| {
-                            crate::ui::main_window::card_heading(
-                                ui,
-                                crate::ui::vector_icons::VectorIcon::Settings,
-                                &i18n::tr("Interface"),
-                            );
-                            ui.add_space(6.0);
-                            ui.spacing_mut().item_spacing.y = ROW_GAP;
-                            let field_w =
-                                (ui.available_width() - label_w).max(40.0);
-                    // 15. tray icon style
-                    form_row(
-                        ui,
-                        label_w,
-                        field_w,
-                        &i18n::tr("Tray icon style:"),
-                        None,
-                        |ui| {
-                            combo(
-                                ui,
-                                field_w,
-                                "icon_theme",
-                                i18n::tr(match draft.icon_theme.as_str() {
-                                    "dark" => "Dark theme",
-                                    "light" => "Light theme",
-                                    _ => "Color",
-                                }),
-                                |ui| {
-                                    ui.selectable_value(
-                                        &mut draft.icon_theme,
-                                        "color".to_string(),
-                                        i18n::tr("Color"),
-                                    );
-                                    ui.selectable_value(
-                                        &mut draft.icon_theme,
-                                        "dark".to_string(),
-                                        i18n::tr("Dark theme"),
-                                    );
-                                    ui.selectable_value(
-                                        &mut draft.icon_theme,
-                                        "light".to_string(),
-                                        i18n::tr("Light theme"),
-                                    );
-                                },
-                            );
-                        },
-                    );
-
-                    // 16-17. icon animation / menu icons
-                    form_row(
-                        ui,
-                        label_w,
-                        field_w,
-                        &i18n::tr("Icon animation:"),
-                        Some(i18n::tr("Show a spinning progress badge on the tray icon during downloads, engine install or start and model load/unload; turn off to keep the icon static.")),
-                        |ui| {
-                            ui.checkbox(&mut draft.icon_animation, "");
-                        },
-                    );
-                    form_row(
-                        ui,
-                        label_w,
-                        field_w,
-                        &i18n::tr("Show menu item icons:"),
-                        None,
-                        |ui| {
-                            ui.checkbox(&mut draft.show_menu_icons, "");
-                        },
-                    );
-
-                    // 18-19. tray click behaviour
-                    form_row(
-                        ui,
-                        label_w,
-                        field_w,
-                        &i18n::tr("Left mouse button click:"),
-                        None,
-                        |ui| {
-                            click_combo(ui, field_w, "click_left", &mut draft.click_left);
-                        },
-                    );
-                    form_row(
-                        ui,
-                        label_w,
-                        field_w,
-                        &i18n::tr("Middle mouse button click:"),
-                        None,
-                        |ui| {
-                            click_combo(ui, field_w, "click_middle", &mut draft.click_middle);
-                        },
-                    );
-
-                    // 22. interface language (applied immediately)
-                    form_row(
-                        ui,
-                        label_w,
-                        field_w,
-                        &i18n::tr("Interface language:"),
-                        None,
-                        |ui| {
-                            let lang_before = draft.lang.clone();
-                            combo(
-                                ui,
-                                field_w,
-                                "lang",
-                                lang_choices
-                                    .iter()
-                                    .find(|(c, _)| *c == draft.lang)
-                                    .map(|(_, n)| n.clone())
-                                    .unwrap_or_else(|| {
-                                        if draft.lang == "auto" {
-                                            i18n::tr("Auto-detect")
-                                        } else {
-                                            draft.lang.clone()
-                                        }
-                                    }),
-                                |ui| {
-                                    ui.selectable_value(
-                                        &mut draft.lang,
-                                        "auto".to_string(),
-                                        i18n::tr("Auto-detect"),
-                                    );
-                                    for (code, name) in &lang_choices {
-                                        if code == "en" {
-                                            continue;
-                                        }
-                                        ui.selectable_value(
-                                            &mut draft.lang,
-                                            code.clone(),
-                                            name.clone(),
-                                        );
-                                    }
-                                },
-                            );
-                            if draft.lang != lang_before {
-                                // The original retranslates immediately on change.
-                                let preview = draft.clone();
-                                i18n::set_language(&draft.lang, Some(&preview));
-                            }
-                        },
-                    );
-
-                    // 23. translations folder (+ browse)
-                    form_row(
-                        ui,
-                        label_w,
-                        field_w,
-                        &i18n::tr("Translations folder:"),
-                        None,
-                        |ui| {
-                            let initial = draft.locales_dir.clone();
-                            path_row_hint(
-                                ui,
-                                field_w,
-                                &mut draft.locales_dir,
-                                i18n::tr("Built into the executable").as_str(),
-                                shared,
-                                PickerTarget::Locales,
-                                true,
-                                i18n::tr("Translations folder:").as_str(),
-                                initial,
-                                picker,
-                                Some(i18n::tr(
-                                    "If set, <lang>.json files from this folder override built-in translations key by key (edit a language without rebuilding); invalid files are ignored. Env BASALT_LOCALES takes priority.",
-                                )),
-                            );
-                        },
-                    );
-                        });
+                        }
+                    }
+                });
                         })
                     })
                     .inner;
 
                 content_h = content_ir.response.rect.height();
             });
+        self.settings_tab = tab_sel;
 
         if forget_sudo {
             {
@@ -1435,23 +1418,35 @@ mod tests {
         app.page_mode = true;
         let ctx = egui::Context::default();
         // Tall viewport: egui culls shapes below the scroll fold, so a short
-        // frame would miss the lower group headings.
+        // frame would miss the lower tab content.
         let size = egui::vec2(1000.0, 2400.0);
-        let mut input = egui::RawInput::default();
-        input.screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size));
-        input.viewports = std::iter::once((
-            egui::ViewportId::ROOT,
-            egui::ViewportInfo {
-                inner_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
-                ..Default::default()
-            },
-        ))
-        .collect();
-        let mut out = ctx.run_ui(input, |ui| app.render(ui));
-        out.textures_delta.clear();
+        let input = || {
+            let mut i = egui::RawInput::default();
+            i.screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size));
+            i.viewports = std::iter::once((
+                egui::ViewportId::ROOT,
+                egui::ViewportInfo {
+                    inner_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                    ..Default::default()
+                },
+            ))
+            .collect();
+            i
+        };
+        let texts = |out: &egui::FullOutput| -> Vec<String> {
+            out.shapes
+                .iter()
+                .filter_map(|sh| match &sh.shape {
+                    egui::epaint::Shape::Text(t) => Some(t.galley.text().to_string()),
+                    _ => None,
+                })
+                .collect()
+        };
         let pane = egui::Color32::from_rgb(0x1B, 0x1E, 0x20);
         let border = egui::Color32::from_rgb(0x68, 0x6D, 0x77);
         let cr4 = egui::CornerRadius::same(crate::ui::widgets::CORNER_R as u8);
+        let mut out = ctx.run_ui(input(), |ui| app.render(ui));
+        out.textures_delta.clear();
         let backdrop = out.shapes.iter().any(|sh| match &sh.shape {
             egui::epaint::Shape::Rect(r) => {
                 r.fill == pane && r.rect.area() > 0.5 * (size.x * size.y) && r.corner_radius == cr4
@@ -1459,39 +1454,48 @@ mod tests {
             _ => false,
         });
         assert!(backdrop, "settings page backdrop missing");
-        let cards = out
-            .shapes
-            .iter()
-            .filter(|sh| match &sh.shape {
-                egui::epaint::Shape::Rect(r) => {
-                    r.stroke.width > 0.0 && r.stroke.color == border && r.corner_radius == cr4
-                }
-                _ => false,
-            })
-            .count();
-        assert!(cards >= 3, "expected 3 group cards, got {cards}");
-        let texts: Vec<String> = out
-            .shapes
-            .iter()
-            .filter_map(|sh| match &sh.shape {
-                egui::epaint::Shape::Text(t) => Some(t.galley.text().to_string()),
-                _ => None,
-            })
-            .collect();
-        let all: Vec<String> = out
-            .shapes
-            .iter()
-            .filter_map(|sh| match &sh.shape {
-                egui::epaint::Shape::Text(t) => Some(t.galley.text().to_string()),
-                _ => None,
-            })
-            .collect();
+        let pane_border = out.shapes.iter().any(|sh| match &sh.shape {
+            egui::epaint::Shape::Rect(r) => {
+                r.stroke.width > 0.0 && r.stroke.color == border && r.corner_radius == cr4
+            }
+            _ => false,
+        });
+        assert!(pane_border, "tab pane outline missing");
+        // The three groups live as tabs.
+        let t = texts(&out);
         for key in ["Engine", "Torrents", "Interface"] {
             assert!(
-                texts.iter().any(|t| t == &i18n::tr(key)),
-                "group heading {key} missing"
+                t.iter().any(|x| x == &i18n::tr(key)),
+                "tab {key} missing"
             );
         }
+        // No Cancel button any more (user request 26.12.2026).
+        assert!(
+            !t.iter().any(|x| x == &i18n::tr("Cancel")),
+            "cancel button must be gone"
+        );
+        // Default tab shows the engine rows, not the torrent ones.
+        assert!(
+            t.iter().any(|x| x == &i18n::tr("Systemd service name:")),
+            "engine rows missing on the default tab"
+        );
+        assert!(
+            !t.iter().any(|x| x == &i18n::tr("Seeding port:")),
+            "torrent rows must not show on the engine tab"
+        );
+        // Switching tabs shows the other group's rows.
+        app.settings_tab = 1;
+        let mut out = ctx.run_ui(input(), |ui| app.render(ui));
+        out.textures_delta.clear();
+        let t = texts(&out);
+        assert!(
+            t.iter().any(|x| x == &i18n::tr("Seeding port:")),
+            "torrent rows missing on tab 1"
+        );
+        assert!(
+            !t.iter().any(|x| x == &i18n::tr("Systemd service name:")),
+            "engine rows must not show on the torrents tab"
+        );
     }
 
     #[test]
