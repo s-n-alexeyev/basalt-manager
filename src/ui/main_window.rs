@@ -447,7 +447,7 @@ fn button_icon_only(ui: &mut Ui, icon: VectorIcon, tip: &str, kind: BtnKind) -> 
     }
 }
 
-fn card<R>(ui: &mut Ui, _id: &str, add: impl FnOnce(&mut Ui) -> R) -> R {
+pub(crate) fn card<R>(ui: &mut Ui, _id: &str, add: impl FnOnce(&mut Ui) -> R) -> R {
     // Cards sit on the pane-tone page backdrop (user request 26.12.2026:
     // «фоновая подложка … чтобы не было пустых чёрных пространств»), so a
     // thin border keeps their structure on the uniform surface.
@@ -460,7 +460,7 @@ fn card<R>(ui: &mut Ui, _id: &str, add: impl FnOnce(&mut Ui) -> R) -> R {
     frame.show(ui, add).inner
 }
 
-fn card_heading(ui: &mut Ui, icon: VectorIcon, title: &str) {
+pub(crate) fn card_heading(ui: &mut Ui, icon: VectorIcon, title: &str) {
     ui.horizontal(|ui| {
         let (rect, _) = ui.allocate_exact_size(egui::vec2(24.0, 24.0), Sense::hover());
         vector_icons::paint_icon(ui, rect, icon, ui.visuals().selection.bg_fill);

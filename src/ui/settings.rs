@@ -278,6 +278,13 @@ impl SettingsApp {
         let mut set_sudo = false;
         let mut new_pwd_rx: Option<std::sync::mpsc::Receiver<super::prompt::PromptAnswer>> = None;
         let sudo_status = self.sudo_status();
+        // Page backdrop in the card tone (user request 26.12.2026: the
+        // settings page gets the shared page styling).
+        ui.painter().rect_filled(
+            ui.available_rect_before_wrap(),
+            egui::CornerRadius::same(crate::ui::widgets::CORNER_R as u8),
+            crate::ui::widgets::pane_fill(ui),
+        );
         egui::CentralPanel::default()
             .frame(egui::Frame::new().inner_margin(FORM_MARGIN))
             .show(ui, |ui| {
@@ -294,7 +301,9 @@ impl SettingsApp {
                 };
                 let labels = row_labels();
                 let label_meas = measure_labels(ui, &labels) + 1.0;
-                let (label_w, field_w) = column_widths(inner_w, label_meas);
+                // field_w is derived per group card (inner width minus the
+                // shared label column); the outer tuple keeps only label_w.
+                let (label_w, _) = column_widths(inner_w, label_meas);
 
                 let shared = &self.shared;
                 let draft = &mut self.draft;
@@ -309,6 +318,16 @@ impl SettingsApp {
                         ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = ROW_GAP;
 
+crate::ui::main_window::card(ui, "grp_engine", |ui| {
+                            crate::ui::main_window::card_heading(
+                                ui,
+                                crate::ui::vector_icons::VectorIcon::Engine,
+                                &i18n::tr("Engine"),
+                            );
+                            ui.add_space(6.0);
+                            ui.spacing_mut().item_spacing.y = ROW_GAP;
+                            let field_w =
+                                (ui.available_width() - label_w).max(40.0);
                     // 1. service name
                     form_row(
                         ui,
@@ -598,6 +617,81 @@ impl SettingsApp {
                     );
 
                     // 11-13. ports
+                    // 20. basalt update interval
+                    form_row(
+                        ui,
+                        label_w,
+                        field_w,
+                        &i18n::tr("Basalt update:"),
+                        Some(i18n::tr(
+                            "How often the app checks for a newer engine version (Never disables all checks).",
+                        )),
+                        |ui| {
+                            combo(
+                                ui,
+                                field_w,
+                                "update_interval",
+                                i18n::tr(update_interval_label(draft.update_check_interval_h)),
+                                |ui| {
+                                    for hours in [0i64, 6, 12, 24, 72, 168] {
+                                        ui.selectable_value(
+                                            &mut draft.update_check_interval_h,
+                                            hours,
+                                            i18n::tr(update_interval_label(hours)),
+                                        );
+                                    }
+                                },
+                            );
+                        },
+                    );
+
+                    // 21. keep old versions
+                    form_row(
+                        ui,
+                        label_w,
+                        field_w,
+                        &i18n::tr("Keep old versions:"),
+                        Some(i18n::tr(
+                            "How many copies of the previous model version to keep after an update (0 = keep none, saves disk space)",
+                        )),
+                        |ui| {
+                            combo(
+                                ui,
+                                field_w,
+                                "keep_prev",
+                                i18n::tr(keep_prev_label(draft.keep_prev_versions)),
+                                |ui| {
+                                    ui.selectable_value(
+                                        &mut draft.keep_prev_versions,
+                                        0,
+                                        i18n::tr("None (no backups)"),
+                                    );
+                                    ui.selectable_value(
+                                        &mut draft.keep_prev_versions,
+                                        1,
+                                        i18n::tr("Last version (1)"),
+                                    );
+                                    ui.selectable_value(
+                                        &mut draft.keep_prev_versions,
+                                        2,
+                                        i18n::tr("Last 2 versions"),
+                                    );
+                                },
+                            );
+                        },
+                    );
+
+                        });
+crate::ui::main_window::card(ui, "grp_torrents", |ui| {
+                            crate::ui::main_window::card_heading(
+                                ui,
+                                crate::ui::vector_icons::VectorIcon::Torrents,
+                                &i18n::tr("Torrents"),
+                            );
+                            ui.add_space(6.0);
+                            ui.spacing_mut().item_spacing.y = ROW_GAP;
+                            let field_w =
+                                (ui.available_width() - label_w).max(40.0);
                     form_row(
                         ui,
                         label_w,
@@ -641,6 +735,17 @@ impl SettingsApp {
                         },
                     );
 
+                        });
+crate::ui::main_window::card(ui, "grp_interface", |ui| {
+                            crate::ui::main_window::card_heading(
+                                ui,
+                                crate::ui::vector_icons::VectorIcon::Settings,
+                                &i18n::tr("Interface"),
+                            );
+                            ui.add_space(6.0);
+                            ui.spacing_mut().item_spacing.y = ROW_GAP;
+                            let field_w =
+                                (ui.available_width() - label_w).max(40.0);
                     // 15. tray icon style
                     form_row(
                         ui,
@@ -723,70 +828,6 @@ impl SettingsApp {
                         },
                     );
 
-                    // 20. basalt update interval
-                    form_row(
-                        ui,
-                        label_w,
-                        field_w,
-                        &i18n::tr("Basalt update:"),
-                        Some(i18n::tr(
-                            "How often the app checks for a newer engine version (Never disables all checks).",
-                        )),
-                        |ui| {
-                            combo(
-                                ui,
-                                field_w,
-                                "update_interval",
-                                i18n::tr(update_interval_label(draft.update_check_interval_h)),
-                                |ui| {
-                                    for hours in [0i64, 6, 12, 24, 72, 168] {
-                                        ui.selectable_value(
-                                            &mut draft.update_check_interval_h,
-                                            hours,
-                                            i18n::tr(update_interval_label(hours)),
-                                        );
-                                    }
-                                },
-                            );
-                        },
-                    );
-
-                    // 21. keep old versions
-                    form_row(
-                        ui,
-                        label_w,
-                        field_w,
-                        &i18n::tr("Keep old versions:"),
-                        Some(i18n::tr(
-                            "How many copies of the previous model version to keep after an update (0 = keep none, saves disk space)",
-                        )),
-                        |ui| {
-                            combo(
-                                ui,
-                                field_w,
-                                "keep_prev",
-                                i18n::tr(keep_prev_label(draft.keep_prev_versions)),
-                                |ui| {
-                                    ui.selectable_value(
-                                        &mut draft.keep_prev_versions,
-                                        0,
-                                        i18n::tr("None (no backups)"),
-                                    );
-                                    ui.selectable_value(
-                                        &mut draft.keep_prev_versions,
-                                        1,
-                                        i18n::tr("Last version (1)"),
-                                    );
-                                    ui.selectable_value(
-                                        &mut draft.keep_prev_versions,
-                                        2,
-                                        i18n::tr("Last 2 versions"),
-                                    );
-                                },
-                            );
-                        },
-                    );
-
                     // 22. interface language (applied immediately)
                     form_row(
                         ui,
@@ -863,6 +904,7 @@ impl SettingsApp {
                             );
                         },
                     );
+                        });
                         })
                     })
                     .inner;
@@ -1374,6 +1416,84 @@ mod tests {
     }
 
     /// The measured label list covers every form row (service + 22 keys).
+    /// The settings page carries the shared page styling: pane-tone
+    /// backdrop and bordered group cards with headings (user request
+    /// 26.12.2026: «в настройки тоже примени такое оформление … логические
+    /// группы»).
+    #[test]
+    fn settings_page_has_backdrop_and_group_cards() {
+        // No measure_guard here: `SettingsApp::new` takes the guard itself
+        // for its headless measure pass (non-reentrant mutex — taking it in
+        // the test deadlocks the run).
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let shared = crate::ui::new_context(
+            crate::config::Config::default(),
+            crate::sudo::Sudo::new(""),
+            rt.handle().clone(),
+        );
+        let mut app = SettingsApp::new(shared);
+        app.page_mode = true;
+        let ctx = egui::Context::default();
+        // Tall viewport: egui culls shapes below the scroll fold, so a short
+        // frame would miss the lower group headings.
+        let size = egui::vec2(1000.0, 2400.0);
+        let mut input = egui::RawInput::default();
+        input.screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size));
+        input.viewports = std::iter::once((
+            egui::ViewportId::ROOT,
+            egui::ViewportInfo {
+                inner_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                ..Default::default()
+            },
+        ))
+        .collect();
+        let mut out = ctx.run_ui(input, |ui| app.render(ui));
+        out.textures_delta.clear();
+        let pane = egui::Color32::from_rgb(0x1B, 0x1E, 0x20);
+        let border = egui::Color32::from_rgb(0x68, 0x6D, 0x77);
+        let cr4 = egui::CornerRadius::same(crate::ui::widgets::CORNER_R as u8);
+        let backdrop = out.shapes.iter().any(|sh| match &sh.shape {
+            egui::epaint::Shape::Rect(r) => {
+                r.fill == pane && r.rect.area() > 0.5 * (size.x * size.y) && r.corner_radius == cr4
+            }
+            _ => false,
+        });
+        assert!(backdrop, "settings page backdrop missing");
+        let cards = out
+            .shapes
+            .iter()
+            .filter(|sh| match &sh.shape {
+                egui::epaint::Shape::Rect(r) => {
+                    r.stroke.width > 0.0 && r.stroke.color == border && r.corner_radius == cr4
+                }
+                _ => false,
+            })
+            .count();
+        assert!(cards >= 3, "expected 3 group cards, got {cards}");
+        let texts: Vec<String> = out
+            .shapes
+            .iter()
+            .filter_map(|sh| match &sh.shape {
+                egui::epaint::Shape::Text(t) => Some(t.galley.text().to_string()),
+                _ => None,
+            })
+            .collect();
+        let all: Vec<String> = out
+            .shapes
+            .iter()
+            .filter_map(|sh| match &sh.shape {
+                egui::epaint::Shape::Text(t) => Some(t.galley.text().to_string()),
+                _ => None,
+            })
+            .collect();
+        for key in ["Engine", "Torrents", "Interface"] {
+            assert!(
+                texts.iter().any(|t| t == &i18n::tr(key)),
+                "group heading {key} missing"
+            );
+        }
+    }
+
     #[test]
     fn row_labels_match_form_rows() {
         assert_eq!(row_labels().len(), 23);
