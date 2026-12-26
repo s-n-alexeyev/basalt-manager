@@ -611,8 +611,24 @@ impl LogsApp {
                             .and_then(|s| s.cursor.char_range());
                         // A primary press while the menu is open = a click on
                         // a menu item (or away to close it): keep the
-                        // selection through egui's press-frame collapse.
-                        let menu_click = primary_down && self.ctx_menu_open;
+                        // selection through egui's press-frame collapse. A
+                        // fast click delivers press and release in ONE frame
+                        // (`primary_down` already false by the end of it), so
+                        // the press EVENT must drive the restore too.
+                        let primary_press = ui.ctx().input(|i| {
+                            i.events.iter().any(|e| {
+                                matches!(
+                                    e,
+                                    egui::Event::PointerButton {
+                                        button: egui::PointerButton::Primary,
+                                        pressed: true,
+                                        ..
+                                    }
+                                )
+                            })
+                        });
+                        let menu_click =
+                            (primary_down || primary_press) && self.ctx_menu_open;
                         let restore =
                             crate::ui::engine_config::ctx_menu_selection_transition(
                                 &mut self.sel_snapshot,
@@ -1080,11 +1096,31 @@ mod tests {
         frame(vec![pb(p2, egui::PointerButton::Secondary, false)]);
         frame(Vec::new()); // sizing pass: the popup opens
         frame(vec![pb(p2, egui::PointerButton::Primary, true)]);
+        // NB: headless cannot reproduce the popup geometry faithfully (the
+        // menu leg below guards that the selection survives any press while
+        // the editor keeps focus); the exact snapshot-restore semantics are
+        // unit-tested in `ctx_menu_selection_snapshot_survives_right_click`.
         let after_menu_click = egui::widgets::text_edit::TextEditState::load(&ctx, log_id)
             .and_then(|s| s.cursor.char_range());
         assert!(
             after_menu_click.map(|r| !r.is_empty()).unwrap_or(false),
             "selection must survive a context-menu item click"
+        );
+        // Fast click: press and release in ONE frame (coalesced by the
+        // event loop) — `primary_down` is false by the end of that frame,
+        // so the press EVENT must drive the restore too.
+        frame(vec![pb(p2, egui::PointerButton::Secondary, true)]);
+        frame(vec![pb(p2, egui::PointerButton::Secondary, false)]);
+        frame(Vec::new()); // sizing pass: the popup opens
+        frame(vec![
+            pb(p2, egui::PointerButton::Primary, true),
+            pb(p2, egui::PointerButton::Primary, false),
+        ]);
+        let after_fast_click = egui::widgets::text_edit::TextEditState::load(&ctx, log_id)
+            .and_then(|s| s.cursor.char_range());
+        assert!(
+            after_fast_click.map(|r| !r.is_empty()).unwrap_or(false),
+            "selection must survive a fast (same-frame) menu click"
         );
     }
 }

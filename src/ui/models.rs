@@ -1879,7 +1879,9 @@ struct ToolFlags {
 fn tool_icon(glyph: &str) -> VectorIcon {
     match glyph {
         "eject" => VectorIcon::Eject,
-        _ => VectorIcon::Play,
+        // «Загрузить в движок» с стрелкой вниз (заказчик 26.12.2026:
+        // «загрузить в движок логичней чтобы была стрелка вниз»).
+        _ => VectorIcon::Download,
     }
 }
 

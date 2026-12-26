@@ -1907,7 +1907,24 @@ impl EngineConfigApp {
                                 // A primary press while the menu is open = a
                                 // click on a menu item (or away to close it):
                                 // keep the selection through the collapse.
-                                let menu_click = primary_down && self.ctx_menu_open;
+                                // A fast click delivers press and release in
+                                // ONE frame, so `primary_down` is already
+                                // false by the end of it — the press EVENT
+                                // must drive the restore too.
+                                let primary_press = ui.ctx().input(|i| {
+                                    i.events.iter().any(|e| {
+                                        matches!(
+                                            e,
+                                            egui::Event::PointerButton {
+                                                button: egui::PointerButton::Primary,
+                                                pressed: true,
+                                                ..
+                                            }
+                                        )
+                                    })
+                                });
+                                let menu_click =
+                                    (primary_down || primary_press) && self.ctx_menu_open;
                                 let restore = ctx_menu_selection_transition(
                                     &mut self.sel_snapshot,
                                     cur_range,
@@ -3202,8 +3219,20 @@ mod tests {
                                                     ed_id,
                                                 )
                                                 .and_then(|s| s.cursor.char_range());
-                                            let menu_click =
-                                                primary_down && ctx_menu_open.get();
+                                            let primary_press = ui.ctx().input(|i| {
+                                                i.events.iter().any(|e| {
+                                                    matches!(
+                                                        e,
+                                                        egui::Event::PointerButton {
+                                                            button: egui::PointerButton::Primary,
+                                                            pressed: true,
+                                                            ..
+                                                        }
+                                                    )
+                                                })
+                                            });
+                                            let menu_click = (primary_down || primary_press)
+                                                && ctx_menu_open.get();
                                             let restore = ctx_menu_selection_transition(
                                                 &mut snapshot,
                                                 cur_range,
