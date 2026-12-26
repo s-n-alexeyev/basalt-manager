@@ -3085,12 +3085,12 @@ mod tests {
         (rt, shared)
     }
 
-    /// The About subpage has no header band and no bordered card anymore
-    /// (user requests 26.12.2026: «это тоже не надо» + «обводка … самого
-    /// окна about»): the page is one framed panel — a border around the
-    /// whole content area — with the body centred inside it; no Back button.
+    /// The About subpage has no header band. It carries TWO borders: one
+    /// around the whole content area and one around the centred content card
+    /// (user requests 26.12.2026: «вокруг всего окна тоже остваь» + рамка
+    /// вокруг карточки с контентом); no Back button.
     #[test]
-    fn about_subpage_no_header_and_content_frame() {
+    fn about_subpage_no_header_area_and_card_frames() {
         // No measure_guard here: `AboutApp::new` takes the shared guard
         // internally for its headless size measurement, so holding it in
         // this test deadlocks the suite (same trap as `SettingsApp::new`).
@@ -3102,10 +3102,10 @@ mod tests {
         let mut out = ctx.run_ui(raw_input_with_pointer(size, None), |ui| app.render(ui));
         out.textures_delta.clear();
         let border = Color32::from_rgb(0x68, 0x6D, 0x77);
-        // The content-area frame: the radius-4 outlined rect spanning most
-        // of the window (right of the sidebar) — the whole content area,
-        // not the old small centred card.
-        let frame = out
+        // Two radius-4 pane-bordered rects inside the content area (right of
+        // the sidebar): the content-area frame (wide) and the centred About
+        // card (narrow).
+        let frames: Vec<egui::Rect> = out
             .shapes
             .iter()
             .filter_map(|sh| match &sh.shape {
@@ -3122,14 +3122,37 @@ mod tests {
                 }
                 _ => None,
             })
-            .find(|r| r.width() > size.x * 0.6)
-            .expect("about content-area frame missing");
-        // The frame hugs the content area: its right edge sits near the
-        // window's right margin.
+            .collect();
         assert!(
-            frame.right() > size.x - 2.0 * SHELL_MARGIN,
-            "about frame does not span the content area: right={}",
-            frame.right()
+            frames.len() >= 2,
+            "expected content-area + card frames, got {}",
+            frames.len()
+        );
+        let area = frames
+            .iter()
+            .max_by(|a, b| a.width().partial_cmp(&b.width()).unwrap())
+            .copied()
+            .expect("content-area frame");
+        let card = frames
+            .iter()
+            .min_by(|a, b| a.width().partial_cmp(&b.width()).unwrap())
+            .copied()
+            .expect("card frame");
+        // The content-area frame spans the content area (right edge near the
+        // window's right margin).
+        assert!(
+            area.right() > size.x - 2.0 * SHELL_MARGIN,
+            "content-area frame does not span the content area: right={}",
+            area.right()
+        );
+        // The card is centred in the content area (right of the sidebar).
+        let left = SIDEBAR_W + 2.0 * SHELL_MARGIN + SHELL_MARGIN;
+        let right = size.x - SHELL_MARGIN;
+        let expect_x = (left + right) / 2.0;
+        assert!(
+            (card.center().x - expect_x).abs() < 6.0,
+            "about card not centred horizontally: {} vs {expect_x}",
+            card.center().x
         );
         let texts: Vec<String> = out
             .shapes
