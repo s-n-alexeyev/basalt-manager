@@ -354,7 +354,10 @@ impl EngineVersionApp {
             let dark = ui.visuals().dark_mode;
             let text_color = ui.visuals().text_color();
             let weak_color = ui.visuals().weak_text_color();
-            let row_h = 26.0;
+            // Global table zoom (Ctrl+wheel, 26.12.2026).
+            let zoom = super::widgets::table_zoom();
+            let row_h = 26.0 * zoom;
+            super::widgets::wheel_zoom(ui, ui.available_rect_before_wrap());
             let full_w = ui.available_width().max(200.0);
             let max_tag_chars = self
                 .releases
@@ -367,8 +370,11 @@ impl EngineVersionApp {
             let col0 = self
                 .col0_override
                 .unwrap_or_else(|| {
-                    ((max_tag_chars.max(hdr_version.chars().count() + 2) as f32) * 8.4 + 26.0)
-                        .clamp(120.0, 240.0)
+                    ((max_tag_chars.max(hdr_version.chars().count() + 2) as f32)
+                        * 8.4
+                        * super::widgets::table_font_scale()
+                        + 26.0 * zoom)
+                        .clamp(120.0 * zoom, 240.0 * zoom)
                         .min(full_w - 60.0)
                 });
             let col1 = (full_w - col0).max(60.0);
@@ -398,7 +404,7 @@ impl EngineVersionApp {
                         rect.left_center() + egui::vec2(8.0, 0.0),
                         Align2::LEFT_CENTER,
                         label,
-                        egui::TextStyle::Body.resolve(ui.style()),
+                        super::widgets::scale_font(&egui::TextStyle::Body.resolve(ui.style())),
                         text_color,
                     );
                     if !arrow.is_empty() {
@@ -406,7 +412,7 @@ impl EngineVersionApp {
                             rect.right_center() - egui::vec2(8.0, 0.0),
                             Align2::RIGHT_CENTER,
                             arrow,
-                            egui::TextStyle::Body.resolve(ui.style()),
+                            super::widgets::scale_font(&egui::TextStyle::Body.resolve(ui.style())),
                             weak_color,
                         );
                     }
@@ -469,7 +475,8 @@ impl EngineVersionApp {
                         } else {
                             text_color
                         };
-                        let font = egui::TextStyle::Body.resolve(ui.style());
+                        let font =
+                            super::widgets::scale_font(&egui::TextStyle::Body.resolve(ui.style()));
                         painter.text(
                             rect.left_center() + egui::vec2(8.0, 0.0),
                             Align2::LEFT_CENTER,

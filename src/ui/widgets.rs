@@ -8,6 +8,7 @@ use egui::{
     Align, Color32, CornerRadius, FontId, FontSelection, Rect, Response, RichText, Sense, Stroke,
     StrokeKind, TextStyle, Ui, pos2, vec2,
 };
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use crate::i18n;
 
@@ -15,6 +16,88 @@ use crate::i18n;
 pub const CTRL_H: f32 = 28.0;
 /// Height of a tab in the shared framed tab bar.
 pub const TAB_H: f32 = 26.0;
+
+// ---------------------------------------------------------------------------
+// Global table zoom + base font scale (user request 26.12.2026: «шрифт
+// таблицы чут-чуть меньше» + «масштабировать таблицу через ctrl+колесо»,
+// решение заказчика: все таблицы приложения)
+// ---------------------------------------------------------------------------
+
+/// Base font scale for table text: the user asked for a slightly smaller
+/// table font; the zoom factor multiplies on top of it.
+pub const TABLE_FONT_BASE_SCALE: f32 = 0.92;
+/// Allowed range and step of the Ctrl+wheel zoom.
+pub const TABLE_ZOOM_MIN: f32 = 0.7;
+pub const TABLE_ZOOM_MAX: f32 = 1.5;
+pub const TABLE_ZOOM_STEP: f32 = 0.05;
+
+/// Current zoom factor (milli-units in the atomic so every table/window of
+/// the process reads one value; persisted through `config.table_zoom`).
+static TABLE_ZOOM_MILLI: AtomicU32 = AtomicU32::new(1000);
+/// Set when a Ctrl+wheel gesture changed the zoom: the host loop drains it,
+/// writes the config and keeps other windows in sync.
+static ZOOM_PENDING: AtomicBool = AtomicBool::new(false);
+
+pub fn table_zoom() -> f32 {
+    TABLE_ZOOM_MILLI.load(Ordering::Relaxed) as f32 / 1000.0
+}
+
+pub fn set_table_zoom(v: f32) {
+    TABLE_ZOOM_MILLI.store(
+        (v.clamp(TABLE_ZOOM_MIN, TABLE_ZOOM_MAX) * 1000.0).round() as u32,
+        Ordering::Relaxed,
+    );
+}
+
+/// Font scale every table text uses: base * zoom.
+pub fn table_font_scale() -> f32 {
+    TABLE_FONT_BASE_SCALE * table_zoom()
+}
+
+/// Scale a resolved font id by the table font scale (size only).
+pub fn scale_font(font: &FontId) -> FontId {
+    FontId::new(font.size * table_font_scale(), font.family.clone())
+}
+
+/// Drain the zoom a Ctrl+wheel gesture requested (host loop persists it).
+pub fn take_table_zoom() -> Option<f32> {
+    if ZOOM_PENDING.swap(false, Ordering::Relaxed) {
+        Some(table_zoom())
+    } else {
+        None
+    }
+}
+
+pub fn adjust_table_zoom(dir: f32) {
+    set_table_zoom(table_zoom() + dir * TABLE_ZOOM_STEP);
+    ZOOM_PENDING.store(true, Ordering::Relaxed);
+}
+
+/// Ctrl+0 reset back to the default geometry (host loop hotkey).
+pub fn reset_table_zoom() {
+    set_table_zoom(1.0);
+    ZOOM_PENDING.store(true, Ordering::Relaxed);
+}
+
+/// Ctrl+wheel over `rect` scales the global table zoom (egui routes
+/// ctrl+scroll to zoom deltas, so the table never scrolls on it). Returns
+/// true when the zoom changed. Every table renderer (shared widget + custom
+/// tables) calls this with its own rect.
+pub fn wheel_zoom(ui: &Ui, rect: Rect) -> bool {
+    // With the zoom modifier (CTRL/CMD by egui default) wheel events arrive
+    // as zoom deltas and never scroll, so swallowing is not needed.
+    let (hover, zoom) = ui.input(|i| (i.pointer.hover_pos(), i.zoom_delta()));
+    if (zoom - 1.0).abs() < f32::EPSILON {
+        return false;
+    }
+    if !hover.map(|p| rect.contains(p)).unwrap_or(false) {
+        return false;
+    }
+    // Zoom-in factor (> 1) enlarges, zoom-out shrinks the tables.
+    adjust_table_zoom(if zoom > 1.0 { 1.0 } else { -1.0 });
+    ui.ctx().request_repaint();
+    true
+}
 
 /// One horizontal bar row: all controls centred vertically on a uniform
 /// `CTRL_H` line (no mixed top-aligned groups).
@@ -631,11 +714,24 @@ impl UiCell {
 
 pub struct UiRow {
     pub cells: Vec<UiCell>,
+    /// Group header row (Models: the repository title above its models):
+    /// a full-width band on the header tint, not selectable, without
+    /// hover/context menu/tooltip/overlay (user request 26.12.2026).
+    pub group: Option<String>,
 }
 
 impl UiRow {
     pub fn new(cells: Vec<UiCell>) -> Self {
-        Self { cells }
+        Self {
+            cells,
+            group: None,
+        }
+    }
+    pub fn group_header(label: impl Into<String>) -> Self {
+        Self {
+            cells: Vec::new(),
+            group: Some(label.into()),
+        }
     }
 }
 
@@ -775,15 +871,16 @@ const CELL_PAD_X: f32 = 7.0;
 
 fn cell_font(ui: &Ui, cell: &UiCell) -> FontId {
     let style = ui.style();
-    if cell.mono {
+    let font = if cell.mono {
         TextStyle::Monospace.resolve(style)
     } else {
         TextStyle::Body.resolve(style)
-    }
+    };
+    scale_font(&font)
 }
 
 fn header_font(ui: &Ui) -> FontId {
-    TextStyle::Body.resolve(ui.style())
+    scale_font(&TextStyle::Body.resolve(ui.style()))
 }
 
 fn header_color(ui: &Ui) -> Color32 {
@@ -855,21 +952,26 @@ pub(crate) fn elide_galley(
 
 fn natural_col_width(ui: &Ui, cfg: &TableConfig<'_>, col: usize) -> f32 {
     let hfont = header_font(ui);
+    let zoom = table_zoom();
     let mut w = measure_text(
         ui,
         cfg.headers.get(col).map(|s| s.as_str()).unwrap_or(""),
         &hfont,
     );
     if cfg.sortable {
-        w += 18.0; // space for the sort arrow
+        w += 18.0 * zoom; // space for the sort arrow
     }
     for row in cfg.rows {
+        if row.group.is_some() {
+            // Group headers span all columns; they never drive a width.
+            continue;
+        }
         if let Some(cell) = row.cells.get(col) {
             let font = cell_font(ui, cell);
             w = w.max(cell.indent + measure_text(ui, &cell.text, &font));
         }
     }
-    (w + 2.0 * CELL_PAD_X + 4.0).max(cfg.min_col_w)
+    (w + 2.0 * CELL_PAD_X * zoom + 4.0).max(cfg.min_col_w)
 }
 
 /// Shared QTableWidget-style grid table: frames, header, row-number header,
@@ -884,6 +986,10 @@ pub fn table(ui: &mut Ui, state: &mut TableState, cfg: TableConfig<'_>) -> Table
     let view_w = ui.available_width().max(1.0);
     let row_hw = if cfg.row_header { 42.0 } else { 0.0 };
     let fitted_col = cfg.stretch_col.filter(|c| *c < ncols);
+    // Global zoom (Ctrl+wheel): scales row/header heights and cell padding;
+    // fonts scale inside `cell_font`/`header_font`.
+    let zoom = table_zoom();
+    let pad_x = CELL_PAD_X * zoom;
 
     if !state.fitted || state.widths.len() != ncols {
         state.widths = (0..ncols).map(|c| natural_col_width(ui, &cfg, c)).collect();
@@ -929,8 +1035,8 @@ pub fn table(ui: &mut Ui, state: &mut TableState, cfg: TableConfig<'_>) -> Table
     recompute_stretch(&mut effective);
 
     let mut out = TableOutcome::default();
-    let row_h = cfg.row_h;
-    let head_h = cfg.header_h;
+    let row_h = cfg.row_h * zoom;
+    let head_h = cfg.header_h * zoom;
     // View rect: the table fills the available area; the header band is
     // drawn as a fixed overlay AFTER the body so it never scrolls away
     // (Qt: the viewport scrolls under a stationary header).
@@ -942,6 +1048,8 @@ pub fn table(ui: &mut Ui, state: &mut TableState, cfg: TableConfig<'_>) -> Table
     };
     let view_rect = Rect::from_min_size(top_left, vec2(view_w, view_h));
     ui.painter().rect_filled(view_rect, 0, base_fill);
+    // Ctrl+wheel over the table zooms every table (and must not scroll it).
+    wheel_zoom(ui, view_rect);
     let pointer_pos = ui.ctx().input(|i| i.pointer.hover_pos());
     let content_w = row_hw + effective.iter().sum::<f32>();
 
@@ -971,6 +1079,31 @@ pub fn table(ui: &mut Ui, state: &mut TableState, cfg: TableConfig<'_>) -> Table
                 pos2(origin.x, origin.y + head_h + ri as f32 * row_h),
                 vec2(content_w.max(1.0), row_h),
             );
+            if let Some(label) = row.group.as_ref() {
+                // Group header band (repository title above its models):
+                // spans every column on the header tint, bold-ish strong
+                // text, no selection/hover/context/tooltip/overlay.
+                painter.rect_filled(row_rect, 0, head_bg);
+                let font = header_font(ui);
+                let galley = elide_galley(
+                    ui,
+                    label,
+                    &font,
+                    visuals.strong_text_color(),
+                    (content_w - 2.0 * pad_x).max(0.0),
+                );
+                painter.galley(
+                    pos2(origin.x + pad_x, row_rect.center().y - galley.size().y * 0.5),
+                    galley,
+                    visuals.strong_text_color(),
+                );
+                painter.hline(
+                    row_rect.x_range(),
+                    row_rect.bottom() - 0.5,
+                    line_stroke,
+                );
+                continue;
+            }
             let selected = cfg.selected_row == Some(ri);
             let resp = ui.interact(
                 row_rect,
@@ -992,7 +1125,7 @@ pub fn table(ui: &mut Ui, state: &mut TableState, cfg: TableConfig<'_>) -> Table
                 let rr = Rect::from_min_size(pos2(x, row_rect.top()), vec2(row_hw, row_h));
                 painter.rect_filled(rr, 0, head_bg);
                 let text = (ri + 1).to_string();
-                let font = TextStyle::Body.resolve(ui.style());
+                let font = header_font(ui);
                 let color = visuals.text_color();
                 let galley = ui.ctx().fonts_mut(|f| f.layout_no_wrap(text, font, color));
                 let pos = pos2(
@@ -1027,11 +1160,7 @@ pub fn table(ui: &mut Ui, state: &mut TableState, cfg: TableConfig<'_>) -> Table
                             let mark = Rect::from_center_size(box_rect.center(), vec2(10.0, 10.0));
                             let color = visuals.text_color();
                             let galley = ui.ctx().fonts_mut(|f| {
-                                f.layout_no_wrap(
-                                    "✓".to_owned(),
-                                    TextStyle::Body.resolve(ui.style()),
-                                    color,
-                                )
+                                f.layout_no_wrap("✓".to_owned(), header_font(ui), color)
                             });
                             painter.galley(mark.center() - galley.size() * 0.5, galley, color);
                         }
@@ -1045,12 +1174,12 @@ pub fn table(ui: &mut Ui, state: &mut TableState, cfg: TableConfig<'_>) -> Table
                         } else {
                             text_color(ui, cell)
                         };
-                        let avail = (w - 2.0 * CELL_PAD_X - cell.indent).max(0.0);
+                        let avail = (w - 2.0 * pad_x - cell.indent).max(0.0);
                         let galley = elide_galley(ui, &cell.text, &font, color, avail);
                         let tx = if cell.align_right {
-                            cell_rect.right() - CELL_PAD_X - galley.size().x
+                            cell_rect.right() - pad_x - galley.size().x
                         } else {
-                            cell_rect.left() + CELL_PAD_X + cell.indent
+                            cell_rect.left() + pad_x + cell.indent
                         };
                         let ty = cell_rect.center().y - galley.size().y * 0.5;
                         painter
@@ -1186,9 +1315,9 @@ pub fn table(ui: &mut Ui, state: &mut TableState, cfg: TableConfig<'_>) -> Table
             cfg.headers.get(col).map(|s| s.as_str()).unwrap_or(""),
             arrow
         );
-        let galley = elide_galley(ui, &label, &hfont, hcolor, (w - 2.0 * CELL_PAD_X).max(0.0));
+        let galley = elide_galley(ui, &label, &hfont, hcolor, (w - 2.0 * pad_x).max(0.0));
         let text_pos = pos2(
-            cell_rect.left() + CELL_PAD_X,
+            cell_rect.left() + pad_x,
             cell_rect.center().y - galley.size().y * 0.5,
         );
         painter
@@ -1378,8 +1507,11 @@ pub fn auto_table(ui: &mut Ui, cfg: AutoTableConfig<'_>) -> AutoTableOutcome {
         return AutoTableOutcome::default();
     }
     let style = ui.style().clone();
-    let base_font = TextStyle::Body.resolve(&style);
-    let mono_font = TextStyle::Monospace.resolve(&style);
+    let base_font = scale_font(&TextStyle::Body.resolve(&style));
+    let mono_font = scale_font(&TextStyle::Monospace.resolve(&style));
+    let azoom = table_zoom();
+    let pad_x = AUTO_PAD_X * azoom;
+    let pad_y = AUTO_PAD_Y * azoom;
     let visuals = ui.visuals().clone();
     let dark = visuals.dark_mode;
     let text_normal = visuals.text_color();
@@ -1389,6 +1521,8 @@ pub fn auto_table(ui: &mut Ui, cfg: AutoTableConfig<'_>) -> AutoTableOutcome {
     let line_color = border_color(ui);
     let line_stroke = Stroke::new(1.0, line_color);
     let max_width = cfg.max_width.max(1.0);
+    // Ctrl+wheel over the table zooms every table (must not scroll it).
+    wheel_zoom(ui, ui.available_rect_before_wrap());
 
     // Natural (unwrapped) widths.
     let mut natural = vec![0.0f32; ncols];
@@ -1410,7 +1544,7 @@ pub fn auto_table(ui: &mut Ui, cfg: AutoTableConfig<'_>) -> AutoTableOutcome {
         }
     }
     for w in &mut natural {
-        *w += 2.0 * AUTO_PAD_X + 2.0;
+        *w += 2.0 * pad_x + 2.0;
     }
     let mut widths = fit_auto_widths(&natural, cfg.min_col_w, max_width);
     if cfg.stretch_last && widths.len() == ncols {
@@ -1436,7 +1570,7 @@ pub fn auto_table(ui: &mut Ui, cfg: AutoTableConfig<'_>) -> AutoTableOutcome {
                 one_links.push(Vec::new());
                 continue;
             };
-            let wrap_w = (widths[c] - 2.0 * AUTO_PAD_X - cell.indent).max(8.0);
+            let wrap_w = (widths[c] - 2.0 * pad_x - cell.indent).max(8.0);
             let mut job = LayoutJob::default();
             job.wrap.max_width = wrap_w;
             let mut links = Vec::new();
@@ -1492,7 +1626,7 @@ pub fn auto_table(ui: &mut Ui, cfg: AutoTableConfig<'_>) -> AutoTableOutcome {
                 }
             }
             let galley = ui.ctx().fonts_mut(|f| f.layout_job(job));
-            max_h = max_h.max(galley.size().y + 2.0 * AUTO_PAD_Y);
+            max_h = max_h.max(galley.size().y + 2.0 * pad_y);
             one_row.push(Some(galley));
             one_links.push(links);
         }
@@ -1523,8 +1657,8 @@ pub fn auto_table(ui: &mut Ui, cfg: AutoTableConfig<'_>) -> AutoTableOutcome {
                 let indent = row.cells.get(c).map(|c| c.indent).unwrap_or(0.0);
                 painter.with_clip_rect(cell_rect).galley(
                     pos2(
-                        cell_rect.left() + AUTO_PAD_X + indent,
-                        cell_rect.top() + AUTO_PAD_Y,
+                        cell_rect.left() + pad_x + indent,
+                        cell_rect.top() + pad_y,
                     ),
                     galley.clone(),
                     text_normal,
@@ -1606,6 +1740,73 @@ pub fn label_value_rows(rows: &[(String, UiCell)]) -> Vec<UiRow> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn table_zoom_setters_clamp_and_scale_font_multiplies() {
+        let old = table_zoom();
+        set_table_zoom(0.1);
+        assert!((table_zoom() - TABLE_ZOOM_MIN).abs() < 1e-6);
+        set_table_zoom(9.0);
+        assert!((table_zoom() - TABLE_ZOOM_MAX).abs() < 1e-6);
+        // The base scale makes the default table font slightly smaller and
+        // the zoom multiplies on top of it.
+        set_table_zoom(1.0);
+        let f = FontId::new(10.0, egui::FontFamily::Proportional);
+        let s = scale_font(&f);
+        assert!((s.size - 10.0 * TABLE_FONT_BASE_SCALE).abs() < 1e-4);
+        set_table_zoom(1.2);
+        let s = scale_font(&f);
+        assert!((s.size - 10.0 * TABLE_FONT_BASE_SCALE * 1.2).abs() < 1e-4);
+        // A pending adjustment is drained exactly once.
+        adjust_table_zoom(1.0);
+        assert!(take_table_zoom().is_some());
+        assert!(take_table_zoom().is_none());
+        set_table_zoom(old);
+    }
+
+    #[test]
+    fn wheel_zoom_over_table_scales_the_global_zoom() {
+        let _guard = crate::ui::measure_guard();
+        let ctx = crate::ui::measure_context();
+        let old = table_zoom();
+        let pos = egui::pos2(100.0, 100.0);
+        let mut input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(800.0, 600.0),
+            )),
+            ..Default::default()
+        };
+        input.events.push(egui::Event::PointerMoved(pos));
+        input.events.push(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Line,
+            // Positive Y moves the content down = wheel up = zoom in.
+            delta: egui::vec2(0.0, 3.0),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Unknown,
+            modifiers: egui::Modifiers::CTRL,
+        });
+        let mut changed = false;
+        let mut outside = false;
+        let mut out = ctx.run_ui(input, |ui| {
+            let inside =
+                egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400.0, 300.0));
+            changed = wheel_zoom(ui, inside);
+            // The same frame outside the rect must not react.
+            outside = wheel_zoom(
+                ui,
+                egui::Rect::from_min_size(egui::pos2(600.0, 400.0), egui::vec2(100.0, 100.0)),
+            );
+        });
+        out.textures_delta.clear();
+        assert!(changed, "ctrl+wheel over the table must zoom");
+        assert!(!outside, "ctrl+wheel outside the table must not zoom");
+        assert!(table_zoom() > old);
+        // The gesture is queued for the host loop exactly once.
+        assert!(take_table_zoom().is_some());
+        assert!(take_table_zoom().is_none());
+        set_table_zoom(old);
+    }
 
     #[test]
     fn top_border_cut_keeps_side_borders_and_clears_the_tab_span() {
@@ -1701,12 +1902,8 @@ mod tests {
             .map(|s| s.to_string())
             .collect();
         let rows = vec![
-            UiRow {
-                cells: vec![UiCell::new("value one"), UiCell::new("value two")],
-            },
-            UiRow {
-                cells: vec![UiCell::new("another value"), UiCell::new("x")],
-            },
+            UiRow::new(vec![UiCell::new("value one"), UiCell::new("value two")]),
+            UiRow::new(vec![UiCell::new("another value"), UiCell::new("x")]),
         ];
         let mut state = TableState::default();
         let ctx = egui::Context::default();

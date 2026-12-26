@@ -61,6 +61,10 @@ pub struct Config {
     /// Main-window sidebar collapsed to the icon rail (user request
     /// 25.12.2026): persisted so the choice survives a restart.
     pub sidebar_collapsed: bool,
+    /// Global table zoom factor (user request 26.12.2026: Ctrl+wheel scales
+    /// every table): 1.0 = default geometry; clamped to 0.7..=1.5 at use.
+    #[serde(default = "default_table_zoom")]
+    pub table_zoom: f64,
 
     // --- seeding / torrent ---
     pub seeding_port: u16,
@@ -115,6 +119,7 @@ impl Default for Config {
             window_sizes: default_window_sizes(),
             split_sizes: HashMap::new(),
             sidebar_collapsed: false,
+            table_zoom: 1.0,
             seeding_port: 6881,
             webseed_port: 8081,
             external_port: 0,
@@ -131,6 +136,10 @@ impl Default for Config {
             extra: Map::new(),
         }
     }
+}
+
+fn default_table_zoom() -> f64 {
+    1.0
 }
 
 fn default_window_sizes() -> HashMap<String, Vec<u32>> {

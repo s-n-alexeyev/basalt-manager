@@ -1651,6 +1651,20 @@ impl eframe::App for HostApp {
                 ctx.set_visuals(super::themed_visuals_with_accent(light, accent));
             }
         }
+        // Global table zoom (user request 26.12.2026): persist the Ctrl+wheel
+        // changes (config.table_zoom, merged-safe) and follow config edits
+        // made by other processes; Ctrl+0 resets to the default.
+        if let Some(z) = super::widgets::take_table_zoom() {
+            self.shared.cfg.lock().unwrap().table_zoom = z as f64;
+            self.shared.save_config();
+        }
+        let cfg_zoom = self.shared.config().table_zoom as f32;
+        if (cfg_zoom - super::widgets::table_zoom()).abs() > 0.001 {
+            super::widgets::set_table_zoom(cfg_zoom);
+        }
+        if ctx.input(|i| i.modifiers.ctrl && i.key_pressed(egui::Key::Num0)) {
+            super::widgets::reset_table_zoom();
+        }
         if let Some(slot) = &self.main_cmd_ctx {
             if let Ok(mut g) = slot.lock() {
                 if g.is_none() {

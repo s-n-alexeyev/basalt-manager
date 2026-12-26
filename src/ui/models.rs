@@ -592,8 +592,57 @@ fn spawn_server_state_poll(shared: Shared) -> mpsc::Receiver<(bool, HashMap<Stri
 enum SortCol {
     Name,
     Size,
-    Repo,
     Status,
+}
+
+/// A row of the models table as displayed: a repository group title or a
+/// model row (user request 26.12.2026: the Repository column left the table
+/// and became group header rows).
+#[derive(PartialEq, Debug)]
+enum DispRow {
+    Group(String),
+    Model(usize),
+}
+
+/// Display rows for the models table (user request 26.12.2026): one group
+/// title per repository (first-appearance order; empty repositories read
+/// `local_group`) with its models below in the given (already sorted) order,
+/// plus the display→model and model→display mappings used by selection,
+/// context menus and the progress overlay.
+fn build_model_display(
+    rows: &[ViewRow],
+    local_group: &str,
+) -> (Vec<DispRow>, Vec<usize>, Vec<usize>) {
+    let row_group_key = |r: &ViewRow| -> String {
+        if r.repo.trim().is_empty() {
+            local_group.to_string()
+        } else {
+            r.repo.clone()
+        }
+    };
+    let mut group_keys: Vec<String> = Vec::new();
+    for r in rows {
+        let key = row_group_key(r);
+        if !group_keys.contains(&key) {
+            group_keys.push(key);
+        }
+    }
+    let mut disp_rows: Vec<DispRow> = Vec::new();
+    let mut model_to_disp: Vec<usize> = vec![usize::MAX; rows.len()];
+    // display index → model index (usize::MAX for group rows).
+    let mut disp_to_model: Vec<usize> = Vec::new();
+    for key in &group_keys {
+        disp_rows.push(DispRow::Group(key.clone()));
+        disp_to_model.push(usize::MAX);
+        for (mi, r) in rows.iter().enumerate() {
+            if &row_group_key(r) == key {
+                model_to_disp[mi] = disp_rows.len();
+                disp_rows.push(DispRow::Model(mi));
+                disp_to_model.push(mi);
+            }
+        }
+    }
+    (disp_rows, model_to_disp, disp_to_model)
 }
 
 impl ModelsApp {
@@ -1510,7 +1559,6 @@ impl ModelsApp {
             match col {
                 SortCol::Name => r.name.to_lowercase(),
                 SortCol::Size => format!("{:020}", r.local_size.or(r.remote_size).unwrap_or(0)),
-                SortCol::Repo => r.repo.to_lowercase(),
                 SortCol::Status => r.status.clone().unwrap_or_default(),
             }
         };
@@ -1915,10 +1963,9 @@ impl ModelsApp {
             }
             let up_to_date = i18n::tr("Up to date");
             let update_avail = i18n::tr("Update available");
-            let headers: [String; 4] = [
+            let headers: [String; 3] = [
                 i18n::tr("Model"),
                 i18n::tr("Size"),
-                i18n::tr("Repository"),
                 i18n::tr("Status"),
             ];
             // Colors mirror the original `ROW_COLOR_SCHEME` / `_apply_row_colors`:
@@ -1965,10 +2012,20 @@ impl ModelsApp {
                     self.sha_pct.unwrap_or(0.0),
                 )
             });
-            let ui_rows: Vec<UiRow> = rows
+            // Repository group headers (user request 26.12.2026): the
+            // Repository column left the table — models sit under a title
+            // row per repository; an empty repo group reads «Local».
+            // Groups keep the first-appearance order; members follow the
+            // active sort.
+            let (disp_rows, model_to_disp, disp_to_model) =
+                build_model_display(&rows, &i18n::tr("Local"));
+            let ui_rows: Vec<UiRow> = disp_rows
                 .iter()
-                .enumerate()
-                .map(|(idx, r)| {
+                .map(|d| match d {
+                    DispRow::Group(label) => UiRow::group_header(label.clone()),
+                    DispRow::Model(idx) => {
+                    let idx = *idx;
+                    let r = &rows[idx];
                     let loaded = loaded_flags[idx];
                     let installed = r.local;
                     let base_color = if !installed {
@@ -1989,15 +2046,6 @@ impl ModelsApp {
                         UiCell::new(i18n::format_bytes(r.local_size.or(r.remote_size))).right();
                     if let Some(c) = base_color {
                         size_cell = size_cell.color(c);
-                    }
-                    let repo_text = if r.repo.is_empty() {
-                        "—".to_string()
-                    } else {
-                        r.repo.clone()
-                    };
-                    let mut repo_cell = UiCell::new(repo_text);
-                    if let Some(c) = base_color {
-                        repo_cell = repo_cell.color(c);
                     }
                     let mut status_text = r.status.clone().unwrap_or_default();
                     let mut status_color = if loaded {
@@ -2071,15 +2119,15 @@ impl ModelsApp {
                     if let Some(t) = status_tip {
                         status_cell = status_cell.tip_text(t);
                     }
-                    UiRow::new(vec![name_cell, size_cell, repo_cell, status_cell])
+                    UiRow::new(vec![name_cell, size_cell, status_cell])
+                    }
                 })
                 .collect();
             let sort = self.sort.map(|(col, asc)| {
                 let idx = match col {
                     SortCol::Name => 0,
                     SortCol::Size => 1,
-                    SortCol::Repo => 2,
-                    SortCol::Status => 3,
+                    SortCol::Status => 2,
                 };
                 // Widget table sort tuple is (column, descending).
                 (idx, !asc)
@@ -2104,10 +2152,8 @@ impl ModelsApp {
                 .iter()
                 .map(|r| row_animating_flag(&self.row_server_state(r)))
                 .collect();
-            // The row-number column (original vertical header) is never
-            // painted by `RowProgressDelegate`: the bar starts at the first
-            // data column.
-            const ROW_NUM_W: f32 = 42.0;
+            // The row-number column is gone (user request 26.12.2026): the
+            // progress bar spans the full table width.
             let view_w = ui.available_width().max(1.0);
             let phase = (ui.input(|i| i.time) % 2.4) / 2.4;
             let dl_active: HashSet<String> = self.downloads.keys().cloned().collect();
@@ -2118,10 +2164,12 @@ impl ModelsApp {
             };
             let sha_pct = self.sha_pct.unwrap_or(0.0);
             let overlay = |ri: usize, rect: egui::Rect, p: &egui::Painter, ph: f64| {
-                let Some(row_names) = names_per_row.get(ri) else { return };
+                // `ri` is a DISPLAY row: group headers carry no progress.
+                let Some(&mi) = disp_to_model.get(ri) else { return };
+                let Some(row_names) = names_per_row.get(mi) else { return };
                 // The SHA job matches the row's pack base, not part names.
                 let sha_here = !sha_row.is_empty()
-                    && bases_per_row.get(ri).map(|b| b == &sha_row).unwrap_or(false);
+                    && bases_per_row.get(mi).map(|b| b == &sha_row).unwrap_or(false);
                 let vals: Vec<f64> = row_names
                     .iter()
                     .filter_map(|n| dl_snapshot.get(n).map(|(p, _)| *p))
@@ -2133,12 +2181,10 @@ impl ModelsApp {
                 } else {
                     0.0
                 };
-                // Bar and sweep start at the first data column: the row-number
-                // header is never painted (original delegate), and the
-                // percentage denominator is the data-area width (Qt viewport
-                // excludes the vertical header), not the whole panel.
-                let start_x = rect.left() + ROW_NUM_W;
-                let data_w = (view_w - ROW_NUM_W).max(1.0);
+                // The row-number column is gone: the bar spans the full
+                // table width from its left edge.
+                let start_x = rect.left();
+                let data_w = view_w.max(1.0);
                 if pct > 0.0 {
                     let filled = progress_bar_fill(data_w as f64, pct) as f32;
                     let w = filled.min(rect.right() + 1.0 - start_x);
@@ -2165,7 +2211,7 @@ impl ModelsApp {
                     }
                 } else if dl_active.iter().any(|n| row_names.contains(n))
                     || sha_here
-                    || animating_per_row.get(ri).copied().unwrap_or(false)
+                    || animating_per_row.get(mi).copied().unwrap_or(false)
                 {
                     let (left, band) = sweep_band(data_w as f64, ph);
                     let left_abs = start_x + left as f32;
@@ -2226,7 +2272,9 @@ impl ModelsApp {
                 .collect();
             let sha_busy_local = self.sha_busy;
             let row_ctx = |ri: usize, items: &mut Vec<(String, String, bool)>| {
-                let Some(info) = per_row.get(ri) else { return };
+                // DISPLAY row → model row (group headers have no menu).
+                let Some(&mi) = disp_to_model.get(ri) else { return };
+                let Some(info) = per_row.get(mi) else { return };
                 let dl = info.names.iter().any(|n| dl_active.contains(n));
                 let sha_here = sha_busy_local && sha_row == info.base;
                 items.append(&mut models_row_menu_items(info, dl, sha_here));
@@ -2235,11 +2283,14 @@ impl ModelsApp {
                 ui,
                 &mut self.main_table,
                 TableConfig::new("models_main", &headers, &ui_rows)
-                    .row_header(true)
-                    .selected(self.selected)
+                    .selected(
+                        self.selected
+                            .and_then(|mi| model_to_disp.get(mi).copied())
+                            .filter(|&d| d != usize::MAX),
+                    )
                     .sort(sort)
                     .sortable(true)
-                    .stretch(Some(3))
+                    .stretch(Some(2))
                     .stretch_min_content(true)
                     .selectable(true)
                     .row_height(24.0)
@@ -2249,10 +2300,13 @@ impl ModelsApp {
                     .row_context(&row_ctx),
             );
             if let Some(ri) = outcome.right_clicked_row {
-                self.selected = Some(ri);
+                if let Some(&mi) = disp_to_model.get(ri) {
+                    self.selected = Some(mi);
+                }
             }
             if let Some((ri, id)) = outcome.context_action {
-                if let Some(r) = rows.get(ri) {
+                let mi = disp_to_model.get(ri).copied().unwrap_or(usize::MAX);
+                if let Some(r) = rows.get(mi) {
                     let names: Vec<String> = {
                         let mut v = vec![r.name.clone()];
                         v.extend(r.parts.iter().map(|p| p.name.clone()));
@@ -2357,7 +2411,6 @@ impl ModelsApp {
                 let mapped = match col {
                     0 => SortCol::Name,
                     1 => SortCol::Size,
-                    2 => SortCol::Repo,
                     _ => SortCol::Status,
                 };
                 self.sort = match self.sort {
@@ -2367,9 +2420,11 @@ impl ModelsApp {
                 self.main_table.refit();
             }
             if let Some(ri) = outcome.clicked_row {
-                self.selected = Some(ri);
-                self.params_for = None;
-                self.meta_expanded.clear();
+                if let Some(&mi) = disp_to_model.get(ri) {
+                    self.selected = Some(mi);
+                    self.params_for = None;
+                    self.meta_expanded.clear();
+                }
             }
         });
         if sort_changed {
@@ -3763,8 +3818,8 @@ fn meta_filter_expansion(groups: &[MetaGroup], needle: &str) -> HashSet<String> 
 /// the Stretch Value column keeps useful room.
 fn meta_col0_width(ui: &Ui, groups: &[MetaGroup], headers: &[String; 2], avail_w: f32) -> f32 {
     let style = ui.style().clone();
-    let mono = egui::TextStyle::Monospace.resolve(&style);
-    let body = egui::TextStyle::Body.resolve(&style);
+    let mono = widgets::scale_font(&egui::TextStyle::Monospace.resolve(&style));
+    let body = widgets::scale_font(&egui::TextStyle::Body.resolve(&style));
     let header_w = ui.ctx().fonts_mut(|f| {
         f.layout_no_wrap(headers[0].clone(), body, Color32::WHITE)
             .size()
@@ -3789,8 +3844,11 @@ fn meta_col0_width(ui: &Ui, groups: &[MetaGroup], headers: &[String; 2], avail_w
 /// Paint the unbordered QTreeWidget header row ("Parameter" / "Value") and
 /// return its rect.
 fn paint_meta_header(ui: &mut Ui, headers: &[String; 2], avail_w: f32, col0_w: f32) -> egui::Rect {
-    let (rect, _) =
-        ui.allocate_exact_size(egui::vec2(avail_w, META_HEADER_H), egui::Sense::hover());
+    let zoom = widgets::table_zoom();
+    let (rect, _) = ui.allocate_exact_size(
+        egui::vec2(avail_w, META_HEADER_H * zoom),
+        egui::Sense::hover(),
+    );
     let painter = ui.painter().with_clip_rect(rect);
     painter.rect_filled(rect, 0, widgets::header_fill(ui));
     painter.hline(
@@ -3799,7 +3857,7 @@ fn paint_meta_header(ui: &mut Ui, headers: &[String; 2], avail_w: f32, col0_w: f
         egui::Stroke::new(1.0, widgets::border_color(ui)),
     );
     let style = ui.style().clone();
-    let font = egui::TextStyle::Body.resolve(&style);
+    let font = widgets::scale_font(&egui::TextStyle::Body.resolve(&style));
     let color = ui.visuals().strong_text_color();
     let cols = [col0_w.max(0.0), (avail_w - col0_w).max(0.0)];
     let mut x = rect.left();
@@ -3830,9 +3888,12 @@ fn paint_meta_placeholder(ui: &mut Ui, message: &str) {
     let avail_w = ui.available_width().max(40.0);
     let col0_w = meta_col0_width(ui, &[], &headers, avail_w);
     paint_meta_header(ui, &headers, avail_w, col0_w);
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(avail_w, META_ROW_H), egui::Sense::hover());
+    let (rect, _) = ui.allocate_exact_size(
+        egui::vec2(avail_w, META_ROW_H * widgets::table_zoom()),
+        egui::Sense::hover(),
+    );
     let style = ui.style().clone();
-    let font = egui::TextStyle::Monospace.resolve(&style);
+    let font = widgets::scale_font(&egui::TextStyle::Monospace.resolve(&style));
     let color = ui.visuals().weak_text_color();
     let galley = widgets::elide_galley(
         ui,
@@ -3860,6 +3921,10 @@ fn render_meta_tree(
 ) -> Option<String> {
     let headers: [String; 2] = [i18n::tr("Parameter"), i18n::tr("Value")];
     let avail_w = ui.available_width().max(40.0);
+    // Ctrl+wheel over the tree zooms every table (26.12.2026).
+    widgets::wheel_zoom(ui, ui.available_rect_before_wrap());
+    let zoom = widgets::table_zoom();
+    let row_h = META_ROW_H * zoom;
     let col0_w = meta_col0_width(ui, groups, &headers, avail_w);
     paint_meta_header(ui, &headers, avail_w, col0_w);
 
@@ -3883,7 +3948,7 @@ fn render_meta_tree(
         .show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
             let style = ui.style().clone();
-            let mono = egui::TextStyle::Monospace.resolve(&style);
+            let mono = widgets::scale_font(&egui::TextStyle::Monospace.resolve(&style));
             let row_w = ui.available_width().max(40.0);
             for g in groups {
                 if !meta_group_visible(g, needle) {
@@ -3899,8 +3964,7 @@ fn render_meta_tree(
                 };
                 let is_expanded = expanded.contains(&g.name);
                 // Top-level group row: arrow + bold group name + item count.
-                let (rect, resp) =
-                    ui.allocate_exact_size(egui::vec2(row_w, META_ROW_H), egui::Sense::click());
+                let (rect, resp) = ui.allocate_exact_size(egui::vec2(row_w, row_h), egui::Sense::click());
                 if resp.hovered() {
                     ui.painter().rect_filled(rect, 0, hover_bg);
                 }
@@ -3945,7 +4009,7 @@ fn render_meta_tree(
                         let name_w = (col0_w - META_INDENT).max(20.0);
                         let value_w = (row_w - col0_w).max(20.0);
                         let (name_rect, name_resp) = ui.allocate_exact_size(
-                            egui::vec2(name_w, META_ROW_H),
+                            egui::vec2(name_w, row_h),
                             egui::Sense::hover(),
                         );
                         let ng = widgets::elide_galley(
@@ -3965,7 +4029,7 @@ fn render_meta_tree(
                         let _ = name_resp.on_hover_text(i18n::wrap_tip(&r.full, 50));
 
                         let (value_rect, value_resp) = ui.allocate_exact_size(
-                            egui::vec2(value_w, META_ROW_H),
+                            egui::vec2(value_w, row_h),
                             egui::Sense::hover(),
                         );
                         let vg = widgets::elide_galley(
@@ -5360,6 +5424,51 @@ mod tests {
 
     fn texts(segs: &[MdSeg]) -> String {
         segs.iter().map(|s| s.text.as_str()).collect::<String>()
+    }
+
+    #[test]
+    fn model_display_groups_by_repository_with_mappings() {
+        let mk = |name: &str, repo: &str| ViewRow {
+            name: name.to_string(),
+            base: base_pack_name(name),
+            repo: repo.to_string(),
+            local: false,
+            url: String::new(),
+            oid: String::new(),
+            parts: Vec::new(),
+            local_size: None,
+            remote_size: None,
+            mtime: String::new(),
+            status: None,
+            path: std::path::PathBuf::from(name),
+            official: false,
+        };
+        let rows = vec![
+            mk("a.basalt", "owner/x"),
+            mk("b.basalt", ""),
+            mk("c.basalt", "owner/x"),
+            mk("d.basalt", "other/y"),
+        ];
+        let (disp, m2d, d2m) = build_model_display(&rows, "Local");
+        // Groups in first-appearance order; empty repos read «Local».
+        assert_eq!(
+            disp,
+            vec![
+                DispRow::Group("owner/x".into()),
+                DispRow::Model(0),
+                DispRow::Model(2),
+                DispRow::Group("Local".into()),
+                DispRow::Model(1),
+                DispRow::Group("other/y".into()),
+                DispRow::Model(3),
+            ]
+        );
+        // Mappings round-trip every model row; group rows map to MAX.
+        assert_eq!(m2d, vec![1, 4, 2, 6]);
+        assert_eq!(d2m, vec![usize::MAX, 0, 2, usize::MAX, 1, usize::MAX, 3]);
+        for (mi, d) in m2d.iter().enumerate() {
+            assert_eq!(d2m[*d], mi);
+        }
     }
 
     #[test]

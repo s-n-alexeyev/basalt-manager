@@ -1282,6 +1282,12 @@ impl TorrentShareApp {
             let header_fill = widgets::header_fill(ui);
             let border = widgets::border_color(ui);
             let stroke = egui::Stroke::new(1.0, border);
+            // Global table zoom (Ctrl+wheel, 26.12.2026): scales the row and
+            // header heights; fonts scale inside their own lookups.
+            let zoom = widgets::table_zoom();
+            let head_h = HEAD_H * zoom;
+            let row_h = ROW_H * zoom;
+            widgets::wheel_zoom(ui, ui.available_rect_before_wrap());
             // Natural widths for double-click autosize (header + widest cell).
             let natural: [f32; 8] = {
                 let mut nat = [0.0f32; 8];
@@ -1305,21 +1311,21 @@ impl TorrentShareApp {
                     let head_pos = ui.cursor().min;
                     let head_rect = ui
                         .allocate_rect(
-                            Rect::from_min_size(head_pos, egui::vec2(total_w, HEAD_H)),
+                            Rect::from_min_size(head_pos, egui::vec2(total_w, head_h)),
                             egui::Sense::hover(),
                         )
                         .rect;
                     let hp = ui.painter();
                     hp.rect_filled(head_rect, 0.0, header_fill);
                     hp.hline(head_rect.x_range(), head_rect.bottom() - 0.5, stroke);
-                    let hfont = egui::TextStyle::Body.resolve(ui.style());
+                    let hfont = widgets::scale_font(&egui::TextStyle::Body.resolve(ui.style()));
                     let hcolor = ui.visuals().strong_text_color();
                     let mut hx = head_rect.left();
                     for col in 0..8 {
                         let w = widths[col];
                         let cell_rect = Rect::from_min_size(
                             egui::pos2(hx, head_rect.top()),
-                            egui::vec2(w, HEAD_H),
+                            egui::vec2(w, head_h),
                         );
                         let sort_rect = Rect::from_min_max(
                             egui::pos2(cell_rect.left() + 4.0, cell_rect.top()),
@@ -1352,7 +1358,7 @@ impl TorrentShareApp {
                         }
                         let sep = Rect::from_center_size(
                             egui::pos2(cell_rect.right(), cell_rect.center().y),
-                            egui::vec2(7.0, HEAD_H),
+                            egui::vec2(7.0, head_h),
                         );
                         let sresp = ui.interact(
                             sep,
@@ -1406,11 +1412,11 @@ impl TorrentShareApp {
                         .max_height(body_h)
                         .show(ui, |ui| {
                             ui.set_min_width(total_w);
-                            let body_font = egui::TextStyle::Body.resolve(ui.style());
+                            let body_font = widgets::scale_font(&egui::TextStyle::Body.resolve(ui.style()));
                             for (ri, (snap, cells)) in rows_view.iter().enumerate() {
                                 let row_pos = ui.cursor().min;
                                 let resp = ui.allocate_rect(
-                                    Rect::from_min_size(row_pos, egui::vec2(total_w, ROW_H)),
+                                    Rect::from_min_size(row_pos, egui::vec2(total_w, row_h)),
                                     egui::Sense::click(),
                                 );
                                 let row_rect = resp.rect;
@@ -1446,7 +1452,7 @@ impl TorrentShareApp {
                                     let w = widths[col];
                                     let cell_rect = Rect::from_min_size(
                                         egui::pos2(cx, row_rect.top()),
-                                        egui::vec2(w, ROW_H),
+                                        egui::vec2(w, row_h),
                                     );
                                     let ccolor = if selected {
                                         // Qt HighlightedText paints every cell
@@ -1637,7 +1643,7 @@ enum UiAction {
 }
 
 fn measure_text_width(ui: &Ui, text: &str) -> f32 {
-    let font = egui::TextStyle::Body.resolve(ui.style());
+    let font = widgets::scale_font(&egui::TextStyle::Body.resolve(ui.style()));
     ui.ctx().fonts_mut(|f| {
         f.layout_no_wrap(text.to_string(), font, egui::Color32::WHITE)
             .size()
@@ -1826,6 +1832,10 @@ fn paint_progress_cell(
 }
 
 fn draw_table_grid(ui: &mut Ui, id: &str, headers: &[&str], rows: &[Vec<String>]) {
+    // Global table zoom scales the grid text too (26.12.2026).
+    let fs = widgets::table_font_scale();
+    let body_size = egui::TextStyle::Body.resolve(ui.style()).size * fs;
+    widgets::wheel_zoom(ui, ui.available_rect_before_wrap());
     egui::ScrollArea::horizontal()
         .id_salt(format!("{id}_hscroll"))
         .auto_shrink([false, false])
@@ -1836,12 +1846,12 @@ fn draw_table_grid(ui: &mut Ui, id: &str, headers: &[&str], rows: &[Vec<String>]
                 .spacing([18.0, 4.0])
                 .show(ui, |ui| {
                     for h in headers {
-                        ui.label(egui::RichText::new(*h).strong());
+                        ui.label(egui::RichText::new(*h).strong().size(body_size));
                     }
                     ui.end_row();
                     for row in rows {
                         for c in row {
-                            ui.label(c);
+                            ui.label(egui::RichText::new(c.clone()).size(body_size));
                         }
                         ui.end_row();
                     }
