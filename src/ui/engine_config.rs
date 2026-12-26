@@ -1416,7 +1416,12 @@ impl EngineConfigApp {
                     // source under the «Перевод» caption.
                     let tr_sub = match self.translate_source.as_str() {
                         "mymemory" => i18n::tr("MyMemory"),
-                        "model" => i18n::tr("Model"),
+                        // Same key as the menu item: the caption must read
+                        // «Моделью», not the bare noun «Модель» (user hit
+                        // 26.12.2026: «почему по русски перевод модель,
+                        // должно быть перевод моделью»). The bare-noun key
+                        // «Model» belongs to Bench/Models headers.
+                        "model" => i18n::tr("Model translation"),
                         "none" => i18n::tr("Off"),
                         _ => i18n::tr("Google"),
                     };
