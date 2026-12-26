@@ -218,6 +218,18 @@ impl SettingsApp {
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing.x = 4.0;
                     use crate::ui::vector_icons::VectorIcon;
+                    // Save first, wizard second (user request 26.12.2026:
+                    // «сохранить и мастер настройки поменяй местами»).
+                    if crate::ui::widgets::tool_button(
+                        ui,
+                        VectorIcon::Save,
+                        &i18n::tr("Save"),
+                        true,
+                    )
+                    .clicked()
+                    {
+                        save_clicked = true;
+                    }
                     if crate::ui::widgets::tool_button(
                         ui,
                         VectorIcon::Wand,
@@ -233,16 +245,6 @@ impl SettingsApp {
                     .clicked()
                     {
                         wizard_clicked = true;
-                    }
-                    if crate::ui::widgets::tool_button(
-                        ui,
-                        VectorIcon::Save,
-                        &i18n::tr("Save"),
-                        true,
-                    )
-                    .clicked()
-                    {
-                        save_clicked = true;
                     }
                 });
             });
