@@ -677,6 +677,8 @@
     "Expand menu": "展开菜单",
     "Minimize": "最小化",
     "Maximize": "最大化",
-    "Restore": "还原"
+    "Restore": "还原",
+    "Search on HF": "在 HF 上搜索",
+    "Filter": "筛选"
   }
 }

@@ -1907,18 +1907,20 @@ impl ModelsApp {
                 f.delete = true;
             }
             widgets::tool_separator(ui);
-            // Fixed-width search field (compact toolbar, user request
-            // 26.12.2026): the row wraps between groups instead of the
-            // field stretching over a whole line.
-            let resp = ui.add(
-                widgets::text_field(&mut self.search_query)
-                    .hint_text(i18n::tr("Search on HF or enter owner/repo / URL"))
-                    .desired_width(240.0),
+            // Stacked compact search control (user request 26.12.2026):
+            // magnifier above a narrow short field with the short hint.
+            let field = widgets::tool_field(
+                ui,
+                VectorIcon::Search,
+                &mut self.search_query,
+                &i18n::tr("Search on HF"),
+                widgets::FIELD_W,
+                true,
             );
-            if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+            if field.field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                 f.search_enter = true;
             }
-            if widgets::tool_button(ui, VectorIcon::Search, "", true).clicked() {
+            if field.icon_clicked {
                 f.search = true;
             }
             if scanning {

@@ -2977,9 +2977,17 @@ fn window_button_rect_kind(
             visuals.widgets.hovered.bg_fill
         };
         if danger {
-            let radius = (rect.height() / 2.0 - 1.0).round().max(8.0);
-            ui.painter()
-                .circle(rect.center(), radius, fill, Stroke::NONE);
+            // Same rounded-rect hover as the Min/Max buttons (user request
+            // 26.12.2026: «выделение на закрытие окна сделай такое же как на
+            // остальных кнопках, только подсвеченное красным»), only the
+            // fill is red instead of the theme hover tone.
+            ui.painter().rect(
+                rect,
+                CornerRadius::same(6),
+                fill,
+                Stroke::NONE,
+                egui::StrokeKind::Inside,
+            );
         } else {
             ui.painter().rect(
                 rect,
@@ -3255,8 +3263,10 @@ mod tests {
     }
 
     /// Window-control buttons must highlight on hover (user report
-    /// 25.12.2026), and the close button with the Breeze-style red circle
-    /// (user request 26.12.2026).
+    /// 25.12.2026), and the close button with the red hover rect shaped like
+    /// the Min/Max buttons (user request 26.12.2026: «выделение на закрытие
+    /// окна сделай такое же как на остальных кнопках, только подсвеченное
+    /// красным» — rounded rect, not the old circle).
     #[test]
     fn window_button_hover_highlight_paints_theme_fill() {
         let _guard = crate::ui::measure_guard();
@@ -3280,16 +3290,28 @@ mod tests {
             &mut app,
             raw_input_with_pointer(size, Some(close_rect.center())),
         );
-        let circle = out.shapes.iter().any(|sh| {
-            if let egui::epaint::Shape::Circle(c) = &sh.shape {
-                c.fill == close_red && c.center.distance(close_rect.center()) < 1.0
+        let red_rect = out.shapes.iter().any(|sh| {
+            if let egui::epaint::Shape::Rect(r) = &sh.shape {
+                r.fill == close_red
+                    && r.corner_radius == CornerRadius::same(6)
+                    && (r.rect.left() - close_rect.left()).abs() < 1.0
+                    && (r.rect.top() - close_rect.top()).abs() < 1.0
+                    && (r.rect.width() - 36.0).abs() < 2.0
+                    && (r.rect.height() - 30.0).abs() < 2.0
             } else {
                 false
             }
         });
         assert!(
-            circle,
-            "close button hover must paint the red circle ({close_red:?})"
+            red_rect,
+            "close button hover must paint the red rounded rect ({close_red:?}) at {close_rect:?}"
+        );
+        assert!(
+            !out
+                .shapes
+                .iter()
+                .any(|sh| matches!(&sh.shape, egui::epaint::Shape::Circle(c) if c.fill == close_red)),
+            "the close hover circle is gone (rect shape now)"
         );
         // Min/max keep the plain theme hover rect.
         let max_rect = egui::Rect::from_min_size(

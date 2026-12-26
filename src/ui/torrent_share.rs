@@ -1034,11 +1034,16 @@ impl TorrentShareApp {
             });
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
-                ui.label(i18n::tr("Filter:"));
-                ui.add(
-                    widgets::text_field(&mut self.filter_text)
-                        .hint_text(i18n::tr("Filter torrents…"))
-                        .desired_width(220.0),
+                // Stacked compact filter control (user request 26.12.2026:
+                // the same styling as the Models search — icon above a
+                // narrow short field with a short hint).
+                let _field = widgets::tool_field(
+                    ui,
+                    crate::ui::vector_icons::VectorIcon::Filter,
+                    &mut self.filter_text,
+                    &i18n::tr("Filter"),
+                    widgets::FIELD_W,
+                    false,
                 );
                 let labels = [
                     ("all", i18n::tr("All")),

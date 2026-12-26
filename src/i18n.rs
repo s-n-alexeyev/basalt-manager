@@ -569,6 +569,22 @@ mod tests {
         }
     }
 
+    /// The compact toolbar field hints (user request 26.12.2026) must be
+    /// translated in every catalog.
+    #[test]
+    fn toolbar_field_keys_present_in_every_locale() {
+        for (_stem, json) in BUILTIN_LOCALES {
+            let v: serde_json::Value = serde_json::from_str(json).unwrap();
+            let strings = v
+                .get("strings")
+                .and_then(|s| s.as_object())
+                .unwrap_or_else(|| panic!("{_stem}: no strings object"));
+            for key in ["Search on HF", "Filter"] {
+                assert!(strings.contains_key(key), "{_stem} missing {key}");
+            }
+        }
+    }
+
     #[test]
     fn checking_key_present_in_every_locale() {
         // The `Checking` phase of a seeding start (hash-build progress) needs

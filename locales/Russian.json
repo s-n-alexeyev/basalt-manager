@@ -716,6 +716,8 @@
     "Expand menu": "Развернуть меню",
     "Minimize": "Свернуть",
     "Maximize": "Развернуть",
-    "Restore": "Восстановить"
+    "Restore": "Восстановить",
+    "Search on HF": "Поиск на HF",
+    "Filter": "Фильтр"
   }
 }

@@ -698,6 +698,8 @@
     "Expand menu": "Déployer le menu",
     "Minimize": "Réduire",
     "Maximize": "Agrandir",
-    "Restore": "Restaurer"
+    "Restore": "Restaurer",
+    "Search on HF": "Rechercher sur HF",
+    "Filter": "Filtrer"
   }
 }

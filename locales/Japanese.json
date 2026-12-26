@@ -677,6 +677,8 @@
     "Expand menu": "メニューを展開",
     "Minimize": "最小化",
     "Maximize": "最大化",
-    "Restore": "元に戻す"
+    "Restore": "元に戻す",
+    "Search on HF": "HF を検索",
+    "Filter": "フィルター"
   }
 }

@@ -677,6 +677,8 @@
     "Expand menu": "메뉴 펼치기",
     "Minimize": "최소화",
     "Maximize": "최대화",
-    "Restore": "복원"
+    "Restore": "복원",
+    "Search on HF": "HF 검색",
+    "Filter": "필터"
   }
 }

@@ -513,12 +513,20 @@ pub fn toolbar_fill(ui: &Ui) -> Color32 {
 /// Styled top-bar frame for the unified toolbars (user request 26.12.2026:
 /// «сама панель должна выглядеть как панель» — a visible band with a
 /// border and rounded corners instead of buttons floating on the page).
+/// The bottom outer margin keeps the gap to the page content equal to the
+/// shell margin between the window edge and the panels.
 pub fn toolbar_frame(ui: &Ui) -> egui::Frame {
     egui::Frame::new()
         .fill(toolbar_fill(ui))
         .inner_margin(egui::Margin::symmetric(10, 5))
         .corner_radius(CornerRadius::same(4))
         .stroke(Stroke::new(1.0, pane_border_color(ui)))
+        .outer_margin(egui::Margin {
+            left: 0,
+            right: 0,
+            top: 0,
+            bottom: TOOLBAR_GAP as i8,
+        })
 }
 
 /// Thin vertical separator between toolbar button groups (ONLYOFFICE-ribbon
@@ -534,6 +542,117 @@ pub fn tool_separator(ui: &mut Ui) {
         ],
         Stroke::new(1.0, pane_border_color(ui)),
     );
+}
+
+// ---------------------------------------------------------------------------
+// Compact stacked field (icon above a narrow input)
+// ---------------------------------------------------------------------------
+
+/// Gap kept below every toolbar panel before the page content: the same
+/// distance as the shell margin between the window edge and the panels
+/// (user request 26.12.2026: «расстояние между панелью с кнопками и
+/// содержимым такое же как отступ от края окна и самой панелью»).
+pub const TOOLBAR_GAP: f32 = 8.0;
+
+/// Compact field metrics (user request 26.12.2026: «поле сделай уже и
+/// меньше»): narrow short input under the action icon.
+pub const FIELD_H: f32 = 22.0;
+pub const FIELD_FONT_PX: f32 = 12.0;
+pub const FIELD_W: f32 = 150.0;
+
+pub struct ToolFieldOutcome {
+    /// Click on the icon above the field (search action; `false` when the
+    /// icon is decorative).
+    pub icon_clicked: bool,
+    /// The `TextEdit` response (caller handles Enter / lost focus).
+    pub field: Response,
+    /// Geometry of the stacked parts (tests / debugging).
+    pub icon_rect: Rect,
+    pub field_rect: Rect,
+}
+
+/// Stacked toolbar control: the icon sits above a narrow input, so the
+/// control reads like a ribbon cell instead of a wide field with a stray
+/// icon beside it (Models search, Torrents filter — user request
+/// 26.12.2026). The block has the height of a ribbon cell so the row
+/// baseline stays aligned.
+pub fn tool_field(
+    ui: &mut Ui,
+    icon: VectorIcon,
+    text: &mut String,
+    hint: &str,
+    width: f32,
+    icon_clickable: bool,
+) -> ToolFieldOutcome {
+    let visuals = ui.visuals().clone();
+    let line_h = ui
+        .ctx()
+        .fonts_mut(|f| f.row_height(&FontId::proportional(TOOL_CAP_FONT_PX)));
+    let h = 2.0 * TOOL_CELL_PAD
+        + TOOL_ICON_PX
+        + TOOL_CAP_GAP
+        + TOOL_CAP_MAX_ROWS as f32 * line_h;
+    let (rect, _) = ui.allocate_at_least(vec2(width, h), Sense::hover());
+    // Icon on top, centred like the ribbon-cell icons.
+    let icon_rect = Rect::from_min_size(
+        pos2(rect.center().x - TOOL_ICON_PX / 2.0, rect.top() + TOOL_CELL_PAD),
+        vec2(TOOL_ICON_PX, TOOL_ICON_PX),
+    );
+    let icon_sense = if icon_clickable {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
+    let icon_resp = ui.interact(
+        icon_rect,
+        ui.id().with(("tool_field_icon", hint)),
+        icon_sense,
+    );
+    let icon_hovered =
+        icon_clickable && (ui.rect_contains_pointer(icon_rect) || icon_resp.hovered());
+    let icon_pressed = icon_clickable && icon_resp.is_pointer_button_down_on();
+    if icon_hovered || icon_pressed {
+        let fill = if icon_pressed {
+            visuals.widgets.active.bg_fill
+        } else {
+            visuals.widgets.hovered.bg_fill
+        };
+        ui.painter().rect(
+            icon_rect.expand(4.0),
+            CornerRadius::same(4),
+            fill,
+            Stroke::NONE,
+            StrokeKind::Inside,
+        );
+    }
+    let icon_color = visuals.text_color();
+    crate::ui::vector_icons::paint_icon(ui, icon_rect, icon, icon_color);
+    if icon_hovered {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    let icon_clicked = icon_clickable && icon_resp.clicked();
+    // Compact input under the icon.
+    let field_rect = Rect::from_min_size(
+        pos2(rect.left(), rect.bottom() - TOOL_CELL_PAD - FIELD_H),
+        vec2(width, FIELD_H),
+    );
+    let field = ui.put(field_rect, text_field_sized(text, hint));
+    ToolFieldOutcome {
+        icon_clicked,
+        field,
+        icon_rect,
+        field_rect,
+    }
+}
+
+/// Single-line field with the compact toolbar metrics (height `FIELD_H`,
+/// font `FIELD_FONT_PX`, vertically centred text).
+pub fn text_field_sized<'t>(text: &'t mut String, hint: &str) -> egui::TextEdit<'t> {
+    egui::TextEdit::singleline(text)
+        .font(FontId::proportional(FIELD_FONT_PX))
+        .hint_text(hint)
+        .min_size(vec2(0.0, FIELD_H))
+        .align(egui::Align2::new(egui::Align::Min, egui::Align::Center))
 }
 
 // ---------------------------------------------------------------------------
@@ -2425,6 +2544,99 @@ mod tests {
         let lines = wrap_caption_lines(&ctx, "Supercalifragilistic", TOOL_CAP_MAX_W, 2);
         assert_eq!(lines.len(), 1);
         assert!(width(&lines[0]) <= TOOL_CAP_MAX_W + 0.5);
+    }
+
+    /// The stacked field control: icon above a narrow compact input, and the
+    /// icon click fires (user request 26.12.2026).
+    #[test]
+    fn tool_field_stacks_icon_above_compact_field() {
+        let _guard = crate::ui::measure_guard();
+        let ctx = crate::ui::measure_context();
+        let size = egui::vec2(800.0, 600.0);
+        let input = |at: Option<(egui::Pos2, bool)>| {
+            let mut i = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                ..Default::default()
+            };
+            if let Some((p, pressed)) = at {
+                i.events.push(egui::Event::PointerMoved(p));
+                i.events.push(egui::Event::PointerButton {
+                    pos: p,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::default(),
+                });
+            }
+            i
+        };
+        let frame = |ctx: &egui::Context,
+                     at: Option<(egui::Pos2, bool)>,
+                     out_geo: &mut Option<(egui::Rect, egui::Rect)>,
+                     clicked: &mut bool| {
+            let mut out = ctx.run_ui(input(at), |ui| {
+                let mut t = String::new();
+                let o = tool_field(ui, VectorIcon::Search, &mut t, "Search on HF", FIELD_W, true);
+                *out_geo = Some((o.icon_rect, o.field_rect));
+                *clicked = o.icon_clicked;
+            });
+            out.textures_delta.clear();
+        };
+        // Warm up the widget geometry first.
+        frame(&ctx, None, &mut None, &mut false);
+        let mut geo = None;
+        let mut clicked = false;
+        frame(&ctx, None, &mut geo, &mut clicked);
+        let (icon_rect, field_rect) = geo.expect("geometry");
+        assert!(
+            icon_rect.bottom() <= field_rect.top(),
+            "icon must sit above the field: {icon_rect:?} / {field_rect:?}"
+        );
+        assert!((field_rect.height() - FIELD_H).abs() < 0.5);
+        assert!((field_rect.width() - FIELD_W).abs() < 0.5);
+        assert!(!clicked);
+        // Click on the icon fires (press and release in separate frames).
+        let ic = icon_rect.center();
+        frame(&ctx, Some((ic, true)), &mut None, &mut false);
+        frame(&ctx, Some((ic, false)), &mut None, &mut clicked);
+        assert!(clicked, "icon click must fire the search action");
+    }
+
+    /// The toolbar band keeps the shell-margin gap to the page content
+    /// (user request 26.12.2026: same distance as window edge to panel).
+    #[test]
+    fn toolbar_frame_leaves_shell_gap_below() {
+        let _guard = crate::ui::measure_guard();
+        let ctx = crate::ui::measure_context();
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(800.0, 600.0))),
+            ..Default::default()
+        };
+        let mut rest_top = 0.0;
+        let mut out = ctx.run_ui(input, |ui| {
+            egui::Panel::top("tb_gap_test")
+                .show_separator_line(false)
+                .frame(toolbar_frame(ui))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        tool_button(ui, VectorIcon::Refresh, "Refresh / Check", true);
+                    });
+                });
+            rest_top = ui.cursor().min.y;
+        });
+        out.textures_delta.clear();
+        let band = Color32::from_rgb(0x31, 0x36, 0x3B);
+        let band_bottom = out
+            .shapes
+            .iter()
+            .filter_map(|sh| match &sh.shape {
+                egui::epaint::Shape::Rect(r) if r.fill == band => Some(r.rect.bottom()),
+                _ => None,
+            })
+            .fold(f32::NEG_INFINITY, f32::max);
+        assert!(
+            (rest_top - band_bottom - TOOLBAR_GAP).abs() < 0.5,
+            "gap below the toolbar band must be {TOOLBAR_GAP}: rest={rest_top} band={band_bottom}"
+        );
     }
 
     #[test]
