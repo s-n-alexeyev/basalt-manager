@@ -20,6 +20,10 @@ const LABEL_FIELD_GAP: f32 = 10.0;
 const ROW_HEIGHT: f32 = 26.0;
 /// Vertical gap between rows.
 const ROW_GAP: f32 = 6.0;
+/// Moderate cap for the field column (user request 26.12.2026: fields must
+/// not stretch across a wide pane — keep the form compact like the narrow
+/// window view); applies to every tab and every row type.
+const FIELD_MAX_W: f32 = 480.0;
 /// Natural width of a spin box (original QSpinBox is ~65-80 px, never the
 /// full field column).
 const SPIN_W: f32 = 72.0;
@@ -323,7 +327,9 @@ impl SettingsApp {
                 let tab = tab_sel;
                 crate::ui::widgets::tab_pane(ui, &bar, |ui| {
                     ui.spacing_mut().item_spacing.y = ROW_GAP;
-                    let field_w = (ui.available_width() - label_w).max(40.0);
+                    let field_w = (ui.available_width() - label_w)
+                        .min(FIELD_MAX_W)
+                        .max(40.0);
                     match tab {
                         1 => {
                     form_row(
@@ -1482,6 +1488,39 @@ mod tests {
         assert!(
             !t.iter().any(|x| x == &i18n::tr("Seeding port:")),
             "torrent rows must not show on the engine tab"
+        );
+        // Fields stay moderate-width: no text-edit fill wider than the cap
+        // (user request 26.12.2026: «не надо так растягивать поля»).
+        let field_bg = ctx.global_style().visuals.extreme_bg_color;
+        let widest = |out: &egui::FullOutput| -> f32 {
+            out.shapes
+                .iter()
+                .filter_map(|sh| match &sh.shape {
+                    egui::epaint::Shape::Rect(r) => {
+                        if r.fill == field_bg && r.rect.width() > 60.0 {
+                            Some(r.rect.width())
+                        } else {
+                            None
+                        }
+                    }
+                    _ => None,
+                })
+                .fold(0.0, f32::max)
+        };
+        let w0 = widest(&out);
+        assert!(w0 > 60.0, "engine tab must show a field");
+        assert!(
+            w0 <= FIELD_MAX_W + 2.0,
+            "engine tab field stretched to {w0} (cap {FIELD_MAX_W})"
+        );
+        app.settings_tab = 2;
+        let mut out = ctx.run_ui(input(), |ui| app.render(ui));
+        out.textures_delta.clear();
+        let w2 = widest(&out);
+        assert!(w2 > 60.0, "interface tab must show a field");
+        assert!(
+            w2 <= FIELD_MAX_W + 2.0,
+            "interface tab field stretched to {w2} (cap {FIELD_MAX_W})"
         );
         // Switching tabs shows the other group's rows.
         app.settings_tab = 1;
