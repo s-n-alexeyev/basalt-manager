@@ -379,7 +379,7 @@ fn vbutton(
     }
     painter.rect(
         rect,
-        CornerRadius::same(6),
+        CornerRadius::same(widgets::CORNER_R as u8),
         fill,
         stroke,
         egui::StrokeKind::Inside,
@@ -432,7 +432,7 @@ fn button_icon_only(ui: &mut Ui, icon: VectorIcon, tip: &str, kind: BtnKind) -> 
     }
     ui.painter().rect(
         rect,
-        CornerRadius::same(6),
+        CornerRadius::same(widgets::CORNER_R as u8),
         fill,
         stroke,
         egui::StrokeKind::Inside,
@@ -455,7 +455,7 @@ fn card<R>(ui: &mut Ui, _id: &str, add: impl FnOnce(&mut Ui) -> R) -> R {
     let frame = Frame::new()
         .fill(fill)
         .stroke(Stroke::new(1.0, widgets::pane_border_color(ui)))
-        .corner_radius(CornerRadius::same(10))
+        .corner_radius(CornerRadius::same(widgets::CORNER_R as u8))
         .inner_margin(CARD_MARGIN);
     frame.show(ui, add).inner
 }
@@ -487,12 +487,12 @@ fn metric_bar(ui: &mut Ui, label: &str, value: &str, frac: f32) {
     );
     let track = widgets::header_fill(ui);
     let accent = ui.visuals().selection.bg_fill;
-    ui.painter().rect_filled(rect, CornerRadius::same(4), track);
+    ui.painter().rect_filled(rect, CornerRadius::same(widgets::CORNER_R as u8), track);
     let fw = (rect.width() * frac.clamp(0.0, 1.0)).max(0.0);
     if fw > 0.5 {
         let fill = egui::Rect::from_min_size(rect.min, egui::vec2(fw, rect.height()));
         ui.painter()
-            .rect_filled(fill, CornerRadius::same(4), accent);
+            .rect_filled(fill, CornerRadius::same(widgets::CORNER_R as u8), accent);
     }
 }
 
@@ -545,7 +545,7 @@ fn sidebar_row(
     };
     ui.painter().rect(
         rect,
-        CornerRadius::same(7),
+        CornerRadius::same(widgets::CORNER_R as u8),
         fill,
         Stroke::NONE,
         egui::StrokeKind::Inside,
@@ -556,7 +556,7 @@ fn sidebar_row(
             egui::vec2(3.0, 24.0),
         );
         ui.painter()
-            .rect_filled(bar, CornerRadius::same(2), fg_accent);
+            .rect_filled(bar, CornerRadius::same(widgets::CORNER_R as u8), fg_accent);
     }
     let icon_color = if selected {
         fg_accent
@@ -616,7 +616,7 @@ fn sidebar_collapse_button_in(ui: &mut Ui, row: egui::Rect) -> bool {
     if resp.hovered() {
         ui.painter().rect(
             btn,
-            CornerRadius::same(6),
+            CornerRadius::same(widgets::CORNER_R as u8),
             ui.visuals().widgets.hovered.bg_fill,
             Stroke::NONE,
             egui::StrokeKind::Inside,
@@ -1416,7 +1416,7 @@ impl HomePage {
         // Overview screen must not show empty black areas).
         ui.painter().rect_filled(
             ui.available_rect_before_wrap(),
-            0,
+            CornerRadius::same(widgets::CORNER_R as u8),
             widgets::pane_fill(ui),
         );
         let ctx = ui.ctx().clone();
@@ -1699,7 +1699,7 @@ impl MonitorPage {
         // Monitoring screen must not show empty black areas).
         ui.painter().rect_filled(
             ui.available_rect_before_wrap(),
-            0,
+            CornerRadius::same(widgets::CORNER_R as u8),
             widgets::pane_fill(ui),
         );
         let ctx = ui.ctx().clone();
@@ -2682,7 +2682,7 @@ impl MainWindowApp {
                     let pane = ui.available_rect_before_wrap();
                     ui.painter().rect_filled(
                         pane,
-                        CornerRadius::ZERO,
+                        CornerRadius::same(widgets::CORNER_R as u8),
                         widgets::pane_fill(ui),
                     );
                     let inner_rect = pane.shrink(pad as f32);
@@ -2983,7 +2983,7 @@ fn window_button_rect_kind(
             // fill is red instead of the theme hover tone.
             ui.painter().rect(
                 rect,
-                CornerRadius::same(6),
+                CornerRadius::same(widgets::CORNER_R as u8),
                 fill,
                 Stroke::NONE,
                 egui::StrokeKind::Inside,
@@ -2991,7 +2991,7 @@ fn window_button_rect_kind(
         } else {
             ui.painter().rect(
                 rect,
-                CornerRadius::same(6),
+                CornerRadius::same(widgets::CORNER_R as u8),
                 fill,
                 Stroke::NONE,
                 egui::StrokeKind::Inside,
@@ -3069,16 +3069,21 @@ mod tests {
         let pane = Color32::from_rgb(0x1B, 0x1E, 0x20);
         let border = Color32::from_rgb(0x68, 0x6D, 0x77);
         let check = |out: &egui::FullOutput, what: &str| {
+            let cr4 = CornerRadius::same(widgets::CORNER_R as u8);
             let backdrop = out.shapes.iter().any(|sh| match &sh.shape {
                 egui::epaint::Shape::Rect(r) => {
-                    r.fill == pane && r.rect.area() > 0.5 * (size.x * size.y)
+                    r.fill == pane
+                        && r.rect.area() > 0.5 * (size.x * size.y)
+                        && r.corner_radius == cr4
                 }
                 _ => false,
             });
             assert!(backdrop, "{what}: pane-tone backdrop missing");
             let card_stroke = out.shapes.iter().any(|sh| match &sh.shape {
                 egui::epaint::Shape::Rect(r) => {
-                    r.stroke.width > 0.0 && r.stroke.color == border
+                    r.stroke.width > 0.0
+                        && r.stroke.color == border
+                        && r.corner_radius == cr4
                 }
                 _ => false,
             });
@@ -3376,7 +3381,7 @@ mod tests {
         let red_rect = out.shapes.iter().any(|sh| {
             if let egui::epaint::Shape::Rect(r) = &sh.shape {
                 r.fill == close_red
-                    && r.corner_radius == CornerRadius::same(6)
+                    && r.corner_radius == CornerRadius::same(widgets::CORNER_R as u8)
                     && (r.rect.left() - close_rect.left()).abs() < 1.0
                     && (r.rect.top() - close_rect.top()).abs() < 1.0
                     && (r.rect.width() - 36.0).abs() < 2.0
@@ -3496,7 +3501,10 @@ mod tests {
             "sidebar pane {:?} must span the same top/bottom as the content pane",
             sidebar.rect
         );
-        assert_eq!(sidebar.corner_radius, CornerRadius::ZERO);
+        assert_eq!(
+            sidebar.corner_radius,
+            CornerRadius::same(widgets::CORNER_R as u8)
+        );
         // Content pane starts after the same lateral gap and ends at the same
         // right margin; both panes stop at the same bottom line.
         let content_right = size.x - SHELL_MARGIN;

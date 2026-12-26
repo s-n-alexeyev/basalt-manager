@@ -46,7 +46,10 @@ pub const TABLE_ZOOM_WHEEL_SENS: f32 = 0.1;
 const TABLE_ZOOM_MAX_FRAME_STEP: f32 = 0.05;
 /// Corner radius of the rounded pane-style table frame (user request
 /// 26.12.2026: table outlines/rounding match the right «Parameters» pane).
-pub const TABLE_FRAME_RADIUS: f32 = 4.0;
+/// Single corner-radius token for every UI surface (user request
+/// 26.12.2026: «скругления везде одинаковые»).
+pub const CORNER_R: f32 = 4.0;
+pub const TABLE_FRAME_RADIUS: f32 = CORNER_R;
 
 /// Current zoom factor (milli-units in the atomic so every table/window of
 /// the process reads one value; persisted through `config.table_zoom`).
@@ -393,7 +396,7 @@ fn tool_button_state(
     };
     if fill != Color32::TRANSPARENT {
         ui.painter()
-            .rect(rect, CornerRadius::same(4), fill, Stroke::NONE, StrokeKind::Inside);
+            .rect(rect, CornerRadius::same(CORNER_R as u8), fill, Stroke::NONE, StrokeKind::Inside);
     }
     let color = if enabled {
         visuals.text_color()
@@ -519,7 +522,7 @@ pub fn toolbar_frame(ui: &Ui) -> egui::Frame {
     egui::Frame::new()
         .fill(toolbar_fill(ui))
         .inner_margin(egui::Margin::symmetric(10, 5))
-        .corner_radius(CornerRadius::same(4))
+        .corner_radius(CornerRadius::same(CORNER_R as u8))
         .stroke(Stroke::new(1.0, pane_border_color(ui)))
         .outer_margin(egui::Margin {
             left: 0,
@@ -554,7 +557,7 @@ pub fn field_clear_button(ui: &Ui, field_rect: Rect, visible: bool, tip: &str) -
         };
         ui.painter().rect(
             xr,
-            CornerRadius::same(4),
+            CornerRadius::same(CORNER_R as u8),
             fill,
             Stroke::NONE,
             StrokeKind::Inside,
@@ -687,7 +690,7 @@ pub fn tool_field(
         };
         ui.painter().rect(
             icon_rect.expand(4.0),
-            CornerRadius::same(4),
+            CornerRadius::same(CORNER_R as u8),
             fill,
             Stroke::NONE,
             StrokeKind::Inside,
@@ -1012,21 +1015,13 @@ pub fn tab_bar(ui: &mut Ui, id_salt: &str, tabs: &[TabSpec], selected: usize) ->
                 // old half-pixel inset offset them into a smudge where the
                 // tab merges into the pane).
                 let tab_rect = rect;
-                let cr = if is_sel {
-                    CornerRadius {
-                        nw: 5,
-                        ne: 5,
-                        sw: 0,
-                        se: 0,
-                    }
-                } else {
-                    CornerRadius {
-                        nw: 4,
-                        ne: 4,
-                        sw: 0,
-                        se: 0,
-                    }
+                let cr = CornerRadius {
+                    nw: CORNER_R as u8,
+                    ne: CORNER_R as u8,
+                    sw: 0,
+                    se: 0,
                 };
+                let _ = is_sel;
                 let painter = ui.painter().with_clip_rect(rect);
                 painter.rect_filled(tab_rect, cr, fill);
                 painter.rect_stroke(tab_rect, cr, stroke, StrokeKind::Inside);
@@ -1110,8 +1105,8 @@ pub fn tab_pane<R>(ui: &mut Ui, bar: &TabBarOutcome, add: impl FnOnce(&mut Ui) -
     let cr = CornerRadius {
         nw: 0,
         ne: 0,
-        sw: 4,
-        se: 4,
+        sw: CORNER_R as u8,
+        se: CORNER_R as u8,
     };
     ui.painter().rect_filled(frame_rect, cr, fill);
     ui.painter().rect(
