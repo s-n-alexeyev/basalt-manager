@@ -2003,45 +2003,16 @@ impl ModelsApp {
                     .icon_resp
                     .on_hover_text(i18n::tr("Searching Hugging Face…"));
             }
-            // Clear-search button (X) at the top-right of the search block,
-            // shown while there is something to clear (user request
-            // 26.12.2026: «добавь к кнопке поиска еще очистку поиска»).
-            if clear_visible {
-                let vis = ui.visuals().clone();
-                let xr = egui::Rect::from_center_size(
-                    egui::pos2(field.field_rect.right() - 10.0, field.icon_rect.center().y),
-                    egui::vec2(18.0, 18.0),
-                );
-                let xr_resp = ui.interact(
-                    xr,
-                    ui.scope_id().with("models_search_clear"),
-                    egui::Sense::click(),
-                );
-                let xhov = ui.rect_contains_pointer(xr) || xr_resp.hovered();
-                if xhov {
-                    let fill = if xr_resp.is_pointer_button_down_on() {
-                        vis.widgets.active.bg_fill
-                    } else {
-                        vis.widgets.hovered.bg_fill
-                    };
-                    ui.painter().rect(
-                        xr,
-                        egui::CornerRadius::same(4),
-                        fill,
-                        egui::Stroke::NONE,
-                        egui::StrokeKind::Inside,
-                    );
-                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                }
-                crate::ui::vector_icons::paint_icon(
-                    ui,
-                    egui::Rect::from_center_size(xr.center(), egui::vec2(14.0, 14.0)),
-                    VectorIcon::Close,
-                    vis.text_color(),
-                );
-                if xr_resp.on_hover_text(i18n::tr("Clear search")).clicked() {
-                    f.clear_search = true;
-                }
+            // Clear-search button inside the field's right corner (user
+            // request 26.12.2026: «очистку поиска и фильтра … в поле с
+            // набором в правом углу»).
+            if widgets::field_clear_button(
+                ui,
+                field.field_rect,
+                clear_visible,
+                &i18n::tr("Clear search"),
+            ) {
+                f.clear_search = true;
             }
             // No inline spinner next to the search field (user request
             // 26.12.2026: «это что за значок появляется при обновлении, его
@@ -2261,10 +2232,20 @@ impl ModelsApp {
                     });
                 child.add_space(10.0);
                 child.label(i18n::tr("Filter"));
-                child.add_sized(
-                    egui::vec2(200.0, widgets::CTRL_H),
+                // Same height as the search field (user request 26.12.2026:
+                // «высотой фильтр стелай такой же как и поиск»).
+                let filt_resp = child.add_sized(
+                    egui::vec2(200.0, widgets::FIELD_H),
                     widgets::text_field_sized(&mut self.repo_filter, &i18n::tr("Filter")),
                 );
+                if widgets::field_clear_button(
+                    &child,
+                    filt_resp.rect,
+                    !self.repo_filter.trim().is_empty(),
+                    &i18n::tr("Clear filter"),
+                ) {
+                    self.repo_filter.clear();
+                }
             }
             if rows.is_empty() {
                 ui.label(if self.view_search {

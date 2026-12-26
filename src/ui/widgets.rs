@@ -529,6 +529,47 @@ pub fn toolbar_frame(ui: &Ui) -> egui::Frame {
         })
 }
 
+/// Clear («×») button inside the right corner of a text field (user request
+/// 26.12.2026: «добавь очистку поиска и фильтра, но в поле с набором в
+/// правом углу»). Hover-backed cross icon at the field's right edge; returns
+/// `true` when clicked.
+pub fn field_clear_button(ui: &Ui, field_rect: Rect, visible: bool, tip: &str) -> bool {
+    if !visible {
+        return false;
+    }
+    let center = egui::pos2(field_rect.right() - 11.0, field_rect.center().y);
+    let xr = Rect::from_center_size(center, vec2(18.0, 18.0));
+    let xr_resp = ui.interact(
+        xr,
+        ui.scope_id().with("field_clear"),
+        Sense::click(),
+    );
+    let vis = ui.visuals().clone();
+    let xhov = ui.rect_contains_pointer(xr) || xr_resp.hovered();
+    if xhov {
+        let fill = if xr_resp.is_pointer_button_down_on() {
+            vis.widgets.active.bg_fill
+        } else {
+            vis.widgets.hovered.bg_fill
+        };
+        ui.painter().rect(
+            xr,
+            CornerRadius::same(4),
+            fill,
+            Stroke::NONE,
+            StrokeKind::Inside,
+        );
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    crate::ui::vector_icons::paint_icon(
+        ui,
+        Rect::from_center_size(xr.center(), vec2(14.0, 14.0)),
+        VectorIcon::Close,
+        vis.text_color(),
+    );
+    xr_resp.on_hover_text(tip).clicked()
+}
+
 /// Thin vertical separator between toolbar button groups (ONLYOFFICE-ribbon
 /// style grouping, user request 26.12.2026). Allocates a small cell so the
 /// line sits centred between the neighbouring groups.
@@ -2763,6 +2804,92 @@ mod tests {
             field_rect.min.y > rects[0].min.y && field_rect.max.y < rects[0].max.y,
             "field sits inside the row band"
         );
+    }
+
+    /// The in-field clear button lives inside the field rect and fires on
+    /// click (user request 26.12.2026: clear buttons inside the input).
+    #[test]
+    fn field_clear_button_clicks_inside_the_field() {
+        // Own context: the shared measure context leaks pointer/interaction
+        // state between tests (it broke the overflow-tooltip test).
+        let ctx = egui::Context::default();
+        let field = Rect::from_min_size(egui::pos2(10.0, 10.0), egui::vec2(150.0, 22.0));
+        let corner = egui::pos2(field.right() - 11.0, field.center().y);
+        let frame = |events: Vec<egui::Event>, clicked: &mut bool| {
+            let mut i = egui::RawInput::default();
+            let size = egui::vec2(300.0, 100.0);
+            i.screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size));
+            i.viewports = std::iter::once((
+                egui::ViewportId::ROOT,
+                egui::ViewportInfo {
+                    inner_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                    ..Default::default()
+                },
+            ))
+            .collect();
+            i.events = events;
+            let mut out = ctx.run_ui(i, |ui| {
+                *clicked = field_clear_button(ui, field, true, "tip");
+            });
+            out.textures_delta.clear();
+        };
+        let mut clicked = false;
+        let press = |pos: egui::Pos2, pressed: bool| {
+            vec![egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::default(),
+            }]
+        };
+        frame(vec![egui::Event::PointerMoved(corner)], &mut clicked);
+        frame(vec![egui::Event::PointerMoved(corner)], &mut clicked);
+        frame(press(corner, true), &mut clicked);
+        frame(press(corner, false), &mut clicked);
+        assert!(clicked, "click on the in-field clear zone must fire");
+        // Invisible button never fires.
+        let mut clicked2 = true;
+        frame(
+            vec![egui::Event::PointerMoved(corner)],
+            &mut clicked2,
+        );
+        frame(
+            vec![
+                egui::Event::PointerButton {
+                    pos: corner,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::default(),
+                },
+                egui::Event::PointerButton {
+                    pos: corner,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::default(),
+                },
+            ],
+            &mut clicked2,
+        );
+        // (visibility is decided by the caller; here the helper is on, so
+        // re-check with visible=false explicitly)
+        let mut out = ctx.run_ui(
+            {
+                let mut i = egui::RawInput::default();
+                i.screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(300.0, 100.0)));
+                i.events = vec![egui::Event::PointerButton {
+                    pos: corner,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::default(),
+                }];
+                i
+            },
+            |ui| {
+                clicked2 = field_clear_button(ui, field, false, "tip");
+            },
+        );
+        out.textures_delta.clear();
+        assert!(!clicked2, "hidden clear button must not fire");
     }
 
     /// The busy ring rotates: points follow the phase and stay on the
