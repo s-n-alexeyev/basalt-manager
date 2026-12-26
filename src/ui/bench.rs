@@ -1314,6 +1314,10 @@ impl BenchApp {
                         .header_height(26.0)
                         .min_col(60.0)
                         .max_height(Some(ui.available_height().max(70.0)))
+                        // The history table sits inside the tab pane: mask
+                        // the rounded corners with the pane fill, not the
+                        // page background.
+                        .corner_bg(widgets::pane_fill(ui))
                         .context(&ctx_actions),
                 );
                 if let Some(col) = outcome.sort_click {

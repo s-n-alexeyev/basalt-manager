@@ -20,7 +20,9 @@ use crate::ui::widgets::{self, AutoTableConfig, TableConfig, TableState, UiCell,
 
 /// Horizontal splitter handle width and minimum pane width (the original
 /// QSplitter never collapses its children: `setChildrenCollapsible(False)`).
-const SPLIT_HANDLE_W: f32 = 6.0;
+/// The handle is wide enough to grab and carries a visible grip (user
+/// request 26.12.2026: the invisible 6 px strip could not be grabbed).
+const SPLIT_HANDLE_W: f32 = 10.0;
 const SPLIT_MIN_SIDE: f32 = 220.0;
 /// Default split sizes `[640, 400]` (original `splitter.setSizes([640, 400])`).
 const SPLIT_DEFAULT: (f32, f32) = (640.0, 400.0);
@@ -595,29 +597,34 @@ enum SortCol {
     Status,
 }
 
-/// A row of the models table as displayed: a repository group title or a
+/// A row of the models table as displayed: an owner group title or a
 /// model row (user request 26.12.2026: the Repository column left the table
-/// and became group header rows).
+/// and became group header rows; grouping is per HF owner).
 #[derive(PartialEq, Debug)]
 enum DispRow {
     Group(String),
     Model(usize),
 }
 
-/// Display rows for the models table (user request 26.12.2026): one group
-/// title per repository (first-appearance order; empty repositories read
-/// `local_group`) with its models below in the given (already sorted) order,
-/// plus the display→model and model→display mappings used by selection,
-/// context menus and the progress overlay.
+/// Display rows for the models table (user request 26.12.2026, follow-up
+/// «эти все модели относятся к одному репозиторию» → решение заказчика:
+/// «по владельцу»): ONE group per HF owner (the part before the first `/`
+/// of the repository id; empty repositories read `local_group`) with its
+/// models below in the given (already sorted) order, plus the
+/// display→model and model→display mappings used by selection, context menus
+/// and the progress overlay.
 fn build_model_display(
     rows: &[ViewRow],
     local_group: &str,
 ) -> (Vec<DispRow>, Vec<usize>, Vec<usize>) {
     let row_group_key = |r: &ViewRow| -> String {
-        if r.repo.trim().is_empty() {
-            local_group.to_string()
-        } else {
-            r.repo.clone()
+        let repo = r.repo.trim();
+        if repo.is_empty() {
+            return local_group.to_string();
+        }
+        match repo.find('/') {
+            Some(i) if i > 0 => repo[..i].to_string(),
+            _ => repo.to_string(),
         }
     };
     let mut group_keys: Vec<String> = Vec::new();
@@ -643,6 +650,26 @@ fn build_model_display(
         }
     }
     (disp_rows, model_to_disp, disp_to_model)
+}
+
+/// Visible grip handle for the model/parameters splitter (user request
+/// 26.12.2026: «нарисуй подсказку-хэндл»): a rounded pill with three grip
+/// dots centred in the divider — accent-coloured while hovered/dragged,
+/// theme border tone at rest.
+fn paint_split_grip(ui: &Ui, rect: Rect, active: bool) {
+    let center = rect.center();
+    let pill = Rect::from_center_size(center, egui::vec2(6.0, 34.0));
+    let fill = if active {
+        crate::ui::accent_color(!ui.visuals().dark_mode)
+    } else {
+        widgets::pane_border_color(ui)
+    };
+    ui.painter().rect_filled(pill, 3.0, fill);
+    let dot_color = widgets::page_fill(ui);
+    for dy in [-6.0, 0.0, 6.0] {
+        ui.painter()
+            .circle_filled(egui::pos2(center.x, center.y + dy), 1.2, dot_color);
+    }
 }
 
 impl ModelsApp {
@@ -1660,10 +1687,10 @@ impl ModelsApp {
             let avail = ui.available_rect_before_wrap();
             let usable = (avail.width() - SPLIT_HANDLE_W).max(1.0);
             let min_frac = (SPLIT_MIN_SIDE / usable).min(0.45);
-            let mut frac = self.split_frac.clamp(min_frac, 1.0 - min_frac);
+            let frac = self.split_frac.clamp(min_frac, 1.0 - min_frac);
             self.split_frac = frac;
-            let mut left_w = (usable * frac).round();
-            let mut right_w = usable - left_w;
+            let left_w = (usable * frac).round();
+            let right_w = usable - left_w;
             self.last_split_px = [
                 left_w.max(1.0).round() as u32,
                 right_w.max(1.0).round() as u32,
@@ -1672,29 +1699,6 @@ impl ModelsApp {
                 egui::pos2(avail.min.x + left_w, avail.min.y),
                 egui::vec2(SPLIT_HANDLE_W, avail.height()),
             );
-            let handle_id = ui.scope_id().with("models_split_handle");
-            let sep_resp = ui.interact(sep_rect, handle_id, egui::Sense::click_and_drag());
-            if sep_resp.dragged() {
-                if let Some(px) = ui.input(|i| i.pointer.interact_pos().map(|p| p.x)) {
-                    let wanted = px - avail.min.x - SPLIT_HANDLE_W / 2.0;
-                    let lo = usable * min_frac;
-                    let hi = usable * (1.0 - min_frac);
-                    left_w = wanted.clamp(lo, hi).round();
-                    right_w = usable - left_w;
-                    frac = left_w / usable;
-                    self.split_frac = frac;
-                    self.last_split_px = [left_w.max(1.0) as u32, right_w.max(1.0) as u32];
-                    self.split_dirty = true;
-                }
-            }
-            if sep_resp.drag_stopped() && self.split_dirty {
-                self.persist_split();
-            }
-            let hovered = sep_resp.hovered() || sep_resp.dragged();
-            if hovered {
-                ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
-            }
-
             let left_rect =
                 egui::Rect::from_min_size(avail.min, egui::vec2(left_w, avail.height()));
             let right_rect = egui::Rect::from_min_size(
@@ -1722,6 +1726,37 @@ impl ModelsApp {
                     self.ui_right_pane(ui, sel);
                 },
             );
+
+            // Splitter handle LAST: registered after both panes so no widget
+            // inside them steals the hover/drag (egui hit-tests the latest
+            // overlapping widget first), and painted on top with a visible
+            // grip (user request 26.12.2026: «нарисуй подсказку-хэндл»).
+            let handle_id = ui.scope_id().with("models_split_handle");
+            let sep_resp = ui.interact(sep_rect, handle_id, egui::Sense::click_and_drag());
+            if sep_resp.dragged() {
+                if let Some(px) = ui.input(|i| i.pointer.interact_pos().map(|p| p.x)) {
+                    let wanted = px - avail.min.x - SPLIT_HANDLE_W / 2.0;
+                    let lo = usable * min_frac;
+                    let hi = usable * (1.0 - min_frac);
+                    let new_left = wanted.clamp(lo, hi).round();
+                    let new_frac = new_left / usable;
+                    self.split_frac = new_frac;
+                    self.last_split_px = [
+                        new_left.max(1.0) as u32,
+                        (usable - new_left).max(1.0) as u32,
+                    ];
+                    self.split_dirty = true;
+                    ui.ctx().request_repaint();
+                }
+            }
+            if sep_resp.drag_stopped() && self.split_dirty {
+                self.persist_split();
+            }
+            let hovered = sep_resp.hovered() || sep_resp.dragged();
+            if hovered {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+            }
+            paint_split_grip(ui, sep_rect, hovered || sep_resp.dragged());
         });
     }
 
@@ -2989,6 +3024,11 @@ impl ModelsApp {
                 self.params_tab = *ptab;
             }
         }
+        // Tables inside the right «Parameters» pane never scale with the
+        // global Ctrl+wheel zoom (user request 26.12.2026): suppress it for
+        // the whole pane content (Overview/Sections/Meta/HF tables, the
+        // metadata tree and its header/placeholder rows).
+        let _zoom_guard = widgets::ZoomSuppressGuard::enter();
         widgets::tab_pane(ui, &bar, |ui| {
             let h = ui.available_height().max(40.0);
             // Pack Metadata is a QTreeWidget-style tree with its own filter
@@ -5450,16 +5490,17 @@ mod tests {
             mk("d.basalt", "other/y"),
         ];
         let (disp, m2d, d2m) = build_model_display(&rows, "Local");
-        // Groups in first-appearance order; empty repos read «Local».
+        // One group per OWNER (first-appearance order; empty repos read
+        // «Local») — user decision 26.12.2026: «по владельцу (одна группа)».
         assert_eq!(
             disp,
             vec![
-                DispRow::Group("owner/x".into()),
+                DispRow::Group("owner".into()),
                 DispRow::Model(0),
                 DispRow::Model(2),
                 DispRow::Group("Local".into()),
                 DispRow::Model(1),
-                DispRow::Group("other/y".into()),
+                DispRow::Group("other".into()),
                 DispRow::Model(3),
             ]
         );
@@ -5469,6 +5510,135 @@ mod tests {
         for (mi, d) in m2d.iter().enumerate() {
             assert_eq!(d2m[*d], mi);
         }
+    }
+
+    #[test]
+    fn model_display_groups_merge_repos_of_the_same_owner() {
+        let mk = |name: &str, repo: &str| ViewRow {
+            name: name.to_string(),
+            base: base_pack_name(name),
+            repo: repo.to_string(),
+            local: false,
+            url: String::new(),
+            oid: String::new(),
+            parts: Vec::new(),
+            local_size: None,
+            remote_size: None,
+            mtime: String::new(),
+            status: None,
+            path: std::path::PathBuf::from(name),
+            official: false,
+        };
+        let rows = vec![
+            mk("a.basalt", "alice/same"),
+            mk("b.basalt", "bob/other"),
+            mk("c.basalt", "alice/unique"),
+        ];
+        let (disp, _, _) = build_model_display(&rows, "Local");
+        // Both alice repos merge into ONE «alice» group; bob stays separate.
+        assert_eq!(
+            disp,
+            vec![
+                DispRow::Group("alice".into()),
+                DispRow::Model(0),
+                DispRow::Model(2),
+                DispRow::Group("bob".into()),
+                DispRow::Model(1),
+            ]
+        );
+    }
+
+    #[test]
+    fn split_handle_drag_resizes_panes() {
+        let _guard = crate::ui::measure_guard();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let dir = std::env::temp_dir().join(format!("bm-split-drag-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut cfg = crate::config::Config::default();
+        cfg.models_dir = dir.to_string_lossy().into_owned();
+        let shared = crate::ui::new_context(
+            cfg,
+            crate::sudo::Sudo::new(""),
+            rt.handle().clone(),
+        );
+        let mut app = ModelsApp::test_new(shared, dir);
+        let ctx = egui::Context::default();
+        let _ = ctx.fonts_mut(|f| {
+            f.layout_no_wrap(
+                "warm".to_owned(),
+                egui::FontId::proportional(14.0),
+                egui::Color32::WHITE,
+            )
+        });
+        let size = egui::vec2(1200.0, 720.0);
+        let mut input = egui::RawInput::default();
+        input.screen_rect = Some(egui::Rect::from_min_size(egui::pos2(0.0, 0.0), size));
+        input.viewports = std::iter::once((
+            egui::ViewportId::ROOT,
+            egui::ViewportInfo {
+                inner_rect: Some(egui::Rect::from_min_size(egui::pos2(0.0, 0.0), size)),
+                ..Default::default()
+            },
+        ))
+        .collect();
+
+        // Frame 1 registers the widgets (the handle strip geometry).
+        let mut out = ctx.run_ui(input.clone(), |ui| app.render(ui));
+        out.textures_delta.clear();
+
+        // Handle centre: the divider sits at `usable * split_frac` from the
+        // left edge of the full-width central panel.
+        let usable = size.x - SPLIT_HANDLE_W;
+        let hx = (usable * app.split_frac).round() + SPLIT_HANDLE_W / 2.0;
+        let hy = size.y / 2.0;
+        let frac0 = app.split_frac;
+
+        // Frame 2: press on the handle.
+        input.events.push(egui::Event::PointerMoved(egui::pos2(hx, hy)));
+        input.events.push(egui::Event::PointerButton {
+            pos: egui::pos2(hx, hy),
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::default(),
+        });
+        let mut out = ctx.run_ui(input.clone(), |ui| app.render(ui));
+        out.textures_delta.clear();
+
+        // Frame 3: drag 100 px to the right, then release.
+        input.events.push(egui::Event::PointerMoved(egui::pos2(hx + 100.0, hy)));
+        let mut out = ctx.run_ui(input.clone(), |ui| app.render(ui));
+        out.textures_delta.clear();
+        input.events.push(egui::Event::PointerButton {
+            pos: egui::pos2(hx + 100.0, hy),
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::default(),
+        });
+        let mut out = ctx.run_ui(input, |ui| app.render(ui));
+        out.textures_delta.clear();
+
+        assert!(
+            app.split_frac > frac0 + 0.05,
+            "dragging the splitter handle must widen the left pane: {} -> {}",
+            frac0,
+            app.split_frac
+        );
+        // The dragged widths are persisted for the next open.
+        let saved = app
+            .shared
+            .config()
+            .split_sizes
+            .get("models_main")
+            .cloned();
+        let persisted = saved
+            .as_ref()
+            .map(|v| v.len() == 2 && v[0] > 0)
+            .unwrap_or(false);
+        assert!(
+            persisted,
+            "split sizes must be persisted after the drag: {:?}",
+            saved
+        );
     }
 
     #[test]

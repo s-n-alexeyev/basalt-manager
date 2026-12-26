@@ -1263,32 +1263,34 @@ impl TorrentShareApp {
 
         egui::CentralPanel::no_frame().show(ui, |ui| {
             let panel_w = ui.available_width().max(320.0);
+            // Global table zoom (Ctrl+wheel, 26.12.2026): stored column
+            // widths are base-scale and rendered scaled by the zoom
+            // (proportional table scaling — user: «масштабирование очень
+            // резкое»); the trailing column absorbs the remaining viewport
+            // width in SCREEN space.
+            let zoom = widgets::table_zoom();
             // Size the trailing column to the ACTUAL central viewport (after
             // the sidebar took its width); measuring from the root UI made the
             // table wider than the panel and clipped the last columns.
-            let widths: Vec<f32> = {
-                let mut w: Vec<f32> = (0..8)
-                    .map(|c| self.col_w_override[c].unwrap_or(DEFAULT_COL_W[c]))
-                    .collect();
-                if self.col_w_override[7].is_none() {
-                    let sum: f32 = w.iter().sum();
-                    if sum < panel_w {
-                        w[7] += panel_w - sum;
-                    }
+            let base_widths: Vec<f32> = (0..8)
+                .map(|c| self.col_w_override[c].unwrap_or(DEFAULT_COL_W[c]))
+                .collect();
+            let mut widths: Vec<f32> = base_widths.iter().map(|w| w * zoom).collect();
+            if self.col_w_override[7].is_none() {
+                let sum: f32 = widths.iter().sum();
+                if sum < panel_w {
+                    widths[7] += panel_w - sum;
                 }
-                w
-            };
+            }
             let total_w: f32 = widths.iter().sum::<f32>().max(panel_w);
             let header_fill = widgets::header_fill(ui);
             let border = widgets::border_color(ui);
             let stroke = egui::Stroke::new(1.0, border);
-            // Global table zoom (Ctrl+wheel, 26.12.2026): scales the row and
-            // header heights; fonts scale inside their own lookups.
-            let zoom = widgets::table_zoom();
             let head_h = HEAD_H * zoom;
             let row_h = ROW_H * zoom;
             widgets::wheel_zoom(ui, ui.available_rect_before_wrap());
-            // Natural widths for double-click autosize (header + widest cell).
+            // Natural widths for double-click autosize (header + widest
+            // cell), converted back to base scale (fonts are zoom-scaled).
             let natural: [f32; 8] = {
                 let mut nat = [0.0f32; 8];
                 for col in 0..8 {
@@ -1297,7 +1299,8 @@ impl TorrentShareApp {
                     for (_, cells) in &rows_view {
                         max_w = max_w.max(measure_text_width(ui, &cells[col]));
                     }
-                    nat[col] = (max_w + 16.0).clamp(60.0, 800.0);
+                    nat[col] =
+                        ((max_w + 16.0).clamp(60.0, 800.0)) / zoom.max(f32::EPSILON);
                 }
                 nat
             };
@@ -1370,7 +1373,11 @@ impl TorrentShareApp {
                         } else if sresp.dragged() {
                             if let Some(p) = ui.ctx().input(|i| i.pointer.interact_pos()) {
                                 let left = head_rect.left() + widths[..col].iter().sum::<f32>();
-                                self.col_w_override[col] = Some((p.x - left).clamp(60.0, 800.0));
+                                let new_w = (p.x - left).clamp(60.0, 800.0);
+                                // Stored overrides are base-scale so the zoom
+                                // keeps scaling them proportionally.
+                                self.col_w_override[col] =
+                                    Some(new_w / zoom.max(f32::EPSILON));
                             }
                         }
                         if sresp.hovered() || sresp.dragged() {

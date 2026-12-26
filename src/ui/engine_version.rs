@@ -354,7 +354,9 @@ impl EngineVersionApp {
             let dark = ui.visuals().dark_mode;
             let text_color = ui.visuals().text_color();
             let weak_color = ui.visuals().weak_text_color();
-            // Global table zoom (Ctrl+wheel, 26.12.2026).
+            // Global table zoom (Ctrl+wheel, 26.12.2026): stored column
+            // widths are base-scale, rendered scaled by the zoom
+            // (proportional table scaling).
             let zoom = super::widgets::table_zoom();
             let row_h = 26.0 * zoom;
             super::widgets::wheel_zoom(ui, ui.available_rect_before_wrap());
@@ -367,16 +369,14 @@ impl EngineVersionApp {
                 .unwrap_or(0);
             let hdr_version = i18n::tr("Version");
             let hdr_date = i18n::tr("Date");
-            let col0 = self
-                .col0_override
-                .unwrap_or_else(|| {
-                    ((max_tag_chars.max(hdr_version.chars().count() + 2) as f32)
-                        * 8.4
-                        * super::widgets::table_font_scale()
-                        + 26.0 * zoom)
-                        .clamp(120.0 * zoom, 240.0 * zoom)
-                        .min(full_w - 60.0)
-                });
+            let col0_base = self.col0_override.unwrap_or_else(|| {
+                ((max_tag_chars.max(hdr_version.chars().count() + 2) as f32)
+                    * 8.4
+                    * super::widgets::TABLE_FONT_BASE_SCALE
+                    + 26.0)
+                    .clamp(120.0, 240.0)
+            });
+            let col0 = (col0_base * zoom).min((full_w - 60.0).max(60.0));
             let col1 = (full_w - col0).max(60.0);
 
             // Header (clickable columns for sorting; arrow indicator shown).
@@ -438,7 +438,10 @@ impl EngineVersionApp {
                 self.col0_override = None;
             } else if sep_resp.dragged() {
                 if let Some(p) = ui.ctx().input(|i| i.pointer.interact_pos()) {
-                    self.col0_override = Some((p.x - hdr0_rect.left()).clamp(80.0, full_w - 60.0));
+                    let new_w = (p.x - hdr0_rect.left()).clamp(80.0, full_w - 60.0);
+                    // Stored override is base-scale so the zoom keeps
+                    // scaling it proportionally.
+                    self.col0_override = Some(new_w / zoom.max(f32::EPSILON));
                 }
             }
 

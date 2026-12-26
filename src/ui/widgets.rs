@@ -8,6 +8,7 @@ use egui::{
     Align, Color32, CornerRadius, FontId, FontSelection, Rect, Response, RichText, Sense, Stroke,
     StrokeKind, TextStyle, Ui, pos2, vec2,
 };
+use std::cell::Cell;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use crate::i18n;
@@ -23,13 +24,26 @@ pub const TAB_H: f32 = 26.0;
 // решение заказчика: все таблицы приложения)
 // ---------------------------------------------------------------------------
 
-/// Base font scale for table text: the user asked for a slightly smaller
-/// table font; the zoom factor multiplies on top of it.
-pub const TABLE_FONT_BASE_SCALE: f32 = 0.92;
-/// Allowed range and step of the Ctrl+wheel zoom.
+/// Base font scale for table text: the zoom factor multiplies on top of it.
+/// (The user first asked for a slightly smaller table font — 0.92; when the
+/// default looked «совсем мелкий» (26.12.2026, combined with a saved zoom of
+/// 0.7) the base scale went back to 1.0: table text equals the regular app
+/// font.)
+pub const TABLE_FONT_BASE_SCALE: f32 = 1.0;
+/// Allowed range of the Ctrl+wheel zoom.
 pub const TABLE_ZOOM_MIN: f32 = 0.7;
 pub const TABLE_ZOOM_MAX: f32 = 1.5;
-pub const TABLE_ZOOM_STEP: f32 = 0.05;
+/// Log sensitivity of the wheel zoom: the fractional step per frame is
+/// `ln(zoom_delta) * SENS`. One standard wheel notch (egui Line delta 1 →
+/// zoom delta ≈ e^(40/200) ≈ 1.22) moves the zoom ≈ 2 % — the old fixed
+/// ±5 % per notch read as «масштабирование очень резкое» (user request
+/// 26.12.2026). Touchpad/pixel deltas scale proportionally.
+pub const TABLE_ZOOM_WHEEL_SENS: f32 = 0.1;
+/// Per-frame clamp so a fast fling cannot run away.
+const TABLE_ZOOM_MAX_FRAME_STEP: f32 = 0.05;
+/// Corner radius of the rounded pane-style table frame (user request
+/// 26.12.2026: table outlines/rounding match the right «Parameters» pane).
+pub const TABLE_FRAME_RADIUS: f32 = 4.0;
 
 /// Current zoom factor (milli-units in the atomic so every table/window of
 /// the process reads one value; persisted through `config.table_zoom`).
@@ -38,7 +52,41 @@ static TABLE_ZOOM_MILLI: AtomicU32 = AtomicU32::new(1000);
 /// writes the config and keeps other windows in sync.
 static ZOOM_PENDING: AtomicBool = AtomicBool::new(false);
 
+thread_local! {
+    /// Nesting counter of [`ZoomSuppressGuard`]: while > 0 the global zoom
+    /// reads as 1.0 inside the scope (right-pane tables must not scale).
+    static ZOOM_SUPPRESSED: Cell<u32> = const { Cell::new(0) };
+}
+
+fn zoom_suppressed() -> bool {
+    ZOOM_SUPPRESSED.with(|c| c.get() > 0)
+}
+
+/// RAII guard suppressing the global table zoom for a scope (user request
+/// 26.12.2026: the tables inside the Models right «Parameters» pane must not
+/// scale with Ctrl+wheel). Nestable: the zoom returns when the outermost
+/// guard drops.
+#[must_use = "bind the guard: dropping it re-enables the zoom"]
+pub struct ZoomSuppressGuard;
+
+impl ZoomSuppressGuard {
+    /// Enter a suppressed-zoom scope; pair with the returned value's drop.
+    pub fn enter() -> Self {
+        ZOOM_SUPPRESSED.with(|c| c.set(c.get().saturating_add(1)));
+        Self
+    }
+}
+
+impl Drop for ZoomSuppressGuard {
+    fn drop(&mut self) {
+        ZOOM_SUPPRESSED.with(|c| c.set(c.get().saturating_sub(1)));
+    }
+}
+
 pub fn table_zoom() -> f32 {
+    if zoom_suppressed() {
+        return 1.0;
+    }
     TABLE_ZOOM_MILLI.load(Ordering::Relaxed) as f32 / 1000.0
 }
 
@@ -59,6 +107,13 @@ pub fn scale_font(font: &FontId) -> FontId {
     FontId::new(font.size * table_font_scale(), font.family.clone())
 }
 
+/// Font scaled by the table base scale only (zoom-independent): used for
+/// measuring the stored column widths so a zoom change rescales them
+/// proportionally instead of clipping text.
+fn base_scale_font(font: &FontId) -> FontId {
+    FontId::new(font.size * TABLE_FONT_BASE_SCALE, font.family.clone())
+}
+
 /// Drain the zoom a Ctrl+wheel gesture requested (host loop persists it).
 pub fn take_table_zoom() -> Option<f32> {
     if ZOOM_PENDING.swap(false, Ordering::Relaxed) {
@@ -68,9 +123,22 @@ pub fn take_table_zoom() -> Option<f32> {
     }
 }
 
+/// Multiplicative zoom step (`dir` is a fraction, e.g. ±0.02 per wheel
+/// notch); queues the pending persist for the host loop.
 pub fn adjust_table_zoom(dir: f32) {
-    set_table_zoom(table_zoom() + dir * TABLE_ZOOM_STEP);
+    set_table_zoom(table_zoom() * (1.0 + dir));
     ZOOM_PENDING.store(true, Ordering::Relaxed);
+}
+
+/// Apply a Ctrl+wheel `zoom_delta` (> 1 = zoom in): proportional, per-frame
+/// clamped step (see [`TABLE_ZOOM_WHEEL_SENS`]).
+pub fn apply_wheel_zoom(zoom_delta: f32) {
+    if !zoom_delta.is_finite() || zoom_delta <= 0.0 {
+        return;
+    }
+    let step = (zoom_delta.ln() * TABLE_ZOOM_WHEEL_SENS)
+        .clamp(-TABLE_ZOOM_MAX_FRAME_STEP, TABLE_ZOOM_MAX_FRAME_STEP);
+    adjust_table_zoom(step);
 }
 
 /// Ctrl+0 reset back to the default geometry (host loop hotkey).
@@ -82,8 +150,12 @@ pub fn reset_table_zoom() {
 /// Ctrl+wheel over `rect` scales the global table zoom (egui routes
 /// ctrl+scroll to zoom deltas, so the table never scrolls on it). Returns
 /// true when the zoom changed. Every table renderer (shared widget + custom
-/// tables) calls this with its own rect.
+/// tables) calls this with its own rect. Inside a [`ZoomSuppressGuard`] it
+/// is a no-op.
 pub fn wheel_zoom(ui: &Ui, rect: Rect) -> bool {
+    if zoom_suppressed() {
+        return false;
+    }
     // With the zoom modifier (CTRL/CMD by egui default) wheel events arrive
     // as zoom deltas and never scroll, so swallowing is not needed.
     let (hover, zoom) = ui.input(|i| (i.pointer.hover_pos(), i.zoom_delta()));
@@ -93,8 +165,7 @@ pub fn wheel_zoom(ui: &Ui, rect: Rect) -> bool {
     if !hover.map(|p| rect.contains(p)).unwrap_or(false) {
         return false;
     }
-    // Zoom-in factor (> 1) enlarges, zoom-out shrinks the tables.
-    adjust_table_zoom(if zoom > 1.0 { 1.0 } else { -1.0 });
+    apply_wheel_zoom(zoom);
     ui.ctx().request_repaint();
     true
 }
@@ -279,6 +350,41 @@ pub fn border_color(ui: &Ui) -> Color32 {
     }
 }
 
+/// Frame colour of the framed tab bar/pane and of the rounded table frames
+/// (user request 26.12.2026: the main tables must carry the same outline as
+/// the right «Parameters» section so they do not stand out).
+pub fn pane_border_color(ui: &Ui) -> Color32 {
+    if ui.visuals().dark_mode {
+        Color32::from_rgb(104, 109, 119) // #686D77
+    } else {
+        Color32::from_rgb(165, 170, 180) // #A5AAB4
+    }
+}
+
+/// Mask the four corner squares of `rect` with the surface colour behind a
+/// table so its rounded frame reads cleanly (table content paints square
+/// rects that would otherwise bleed over the rounded corners).
+pub fn paint_rounded_corner_mask(
+    painter: &egui::Painter,
+    rect: Rect,
+    radius: f32,
+    bg: Color32,
+) {
+    let r = radius.max(0.0);
+    if r <= 0.0 {
+        return;
+    }
+    let corners = [
+        rect.left_top(),
+        pos2(rect.right() - r, rect.top()),
+        pos2(rect.left(), rect.bottom() - r),
+        pos2(rect.right() - r, rect.bottom() - r),
+    ];
+    for min in corners {
+        painter.rect_filled(Rect::from_min_size(min, vec2(r, r)), 0.0, bg);
+    }
+}
+
 
 
 pub fn pane_fill(ui: &Ui) -> Color32 {
@@ -337,11 +443,7 @@ pub fn tab_bar(ui: &mut Ui, id_salt: &str, tabs: &[TabSpec], selected: usize) ->
     let style = ui.style().clone();
     let font_id = TextStyle::Button.resolve(&style);
     let base_fill = pane_fill(ui);
-    let border = if visuals.dark_mode {
-        Color32::from_rgb(104, 109, 119)
-    } else {
-        Color32::from_rgb(165, 170, 180)
-    };
+    let border = pane_border_color(ui);
     let stroke = Stroke::new(1.0, border);
     let inactive_fill = if visuals.dark_mode {
         Color32::from_rgb(47, 50, 57)
@@ -714,7 +816,7 @@ impl UiCell {
 
 pub struct UiRow {
     pub cells: Vec<UiCell>,
-    /// Group header row (Models: the repository title above its models):
+    /// Group header row (Models: the owner title above its models):
     /// a full-width band on the header tint, not selectable, without
     /// hover/context menu/tooltip/overlay (user request 26.12.2026).
     pub group: Option<String>,
@@ -765,6 +867,10 @@ pub struct TableConfig<'a> {
     pub row_overlay: Option<&'a (dyn Fn(usize, Rect, &egui::Painter, f64) + 'a)>,
     /// Animation phase (0..1) handed to [`Self::row_overlay`].
     pub overlay_phase: f64,
+    /// Surface colour painted behind the rounded corner masks of the table
+    /// frame (defaults to the page background; pass `pane_fill` for tables
+    /// sitting directly on a pane).
+    pub corner_bg: Option<Color32>,
 }
 
 impl<'a> TableConfig<'a> {
@@ -788,7 +894,12 @@ impl<'a> TableConfig<'a> {
             row_context: None,
             row_overlay: None,
             overlay_phase: 0.0,
+            corner_bg: None,
         }
+    }
+    pub fn corner_bg(mut self, v: Color32) -> Self {
+        self.corner_bg = Some(v);
+        self
     }
     pub fn row_context(
         mut self,
@@ -951,15 +1062,18 @@ pub(crate) fn elide_galley(
 }
 
 fn natural_col_width(ui: &Ui, cfg: &TableConfig<'_>, col: usize) -> f32 {
-    let hfont = header_font(ui);
-    let zoom = table_zoom();
+    // Measured at the BASE font scale: stored widths are zoom-independent,
+    // rendering multiplies them by the current zoom (user request
+    // 26.12.2026: «масштабирование таблицы очень резкое» — widths must scale
+    // with the zoom instead of clipping text).
+    let hfont = base_scale_font(&header_font(ui));
     let mut w = measure_text(
         ui,
         cfg.headers.get(col).map(|s| s.as_str()).unwrap_or(""),
         &hfont,
     );
     if cfg.sortable {
-        w += 18.0 * zoom; // space for the sort arrow
+        w += 18.0; // space for the sort arrow
     }
     for row in cfg.rows {
         if row.group.is_some() {
@@ -967,11 +1081,11 @@ fn natural_col_width(ui: &Ui, cfg: &TableConfig<'_>, col: usize) -> f32 {
             continue;
         }
         if let Some(cell) = row.cells.get(col) {
-            let font = cell_font(ui, cell);
+            let font = base_scale_font(&cell_font(ui, cell));
             w = w.max(cell.indent + measure_text(ui, &cell.text, &font));
         }
     }
-    (w + 2.0 * CELL_PAD_X * zoom + 4.0).max(cfg.min_col_w)
+    (w + 2.0 * CELL_PAD_X + 4.0).max(cfg.min_col_w)
 }
 
 /// Shared QTableWidget-style grid table: frames, header, row-number header,
@@ -1014,8 +1128,8 @@ pub fn table(ui: &mut Ui, state: &mut TableState, cfg: TableConfig<'_>) -> Table
     };
     let resize_highlight = Stroke::new(2.0, visuals.weak_text_color());
 
-    let mut effective = state.widths.clone();
-    let natural = state.widths.clone();
+    let mut effective: Vec<f32> = state.widths.iter().map(|w| w * zoom).collect();
+    let natural: Vec<f32> = state.widths.iter().map(|w| w * zoom).collect();
     let recompute_stretch = |eff: &mut Vec<f32>| {
         if let Some(sc) = fitted_col {
             let other: f32 = eff
@@ -1047,7 +1161,8 @@ pub fn table(ui: &mut Ui, state: &mut TableState, cfg: TableConfig<'_>) -> Table
         None => avail_h,
     };
     let view_rect = Rect::from_min_size(top_left, vec2(view_w, view_h));
-    ui.painter().rect_filled(view_rect, 0, base_fill);
+    let frame_cr = CornerRadius::same(TABLE_FRAME_RADIUS as u8);
+    ui.painter().rect_filled(view_rect, frame_cr, base_fill);
     // Ctrl+wheel over the table zooms every table (and must not scroll it).
     wheel_zoom(ui, view_rect);
     let pointer_pos = ui.ctx().input(|i| i.pointer.hover_pos());
@@ -1080,7 +1195,7 @@ pub fn table(ui: &mut Ui, state: &mut TableState, cfg: TableConfig<'_>) -> Table
                 vec2(content_w.max(1.0), row_h),
             );
             if let Some(label) = row.group.as_ref() {
-                // Group header band (repository title above its models):
+                // Group header band (owner title above its models):
                 // spans every column on the header tint, bold-ish strong
                 // text, no selection/hover/context/tooltip/overlay.
                 painter.rect_filled(row_rect, 0, head_bg);
@@ -1373,13 +1488,15 @@ pub fn table(ui: &mut Ui, state: &mut TableState, cfg: TableConfig<'_>) -> Table
             if resp.double_clicked() {
                 let nat = natural_col_width(ui, &cfg, col);
                 state.widths[col] = nat;
-                effective[col] = nat;
+                effective[col] = nat * zoom;
                 recompute_stretch(&mut effective);
             } else if resp.dragged() {
                 if let Some(p) = ui.ctx().input(|i| i.pointer.interact_pos()) {
                     let left = ox + row_hw + effective[..col].iter().sum::<f32>();
                     let new_w = (p.x - left).clamp(cfg.min_col_w, 1200.0);
-                    state.widths[col] = new_w;
+                    // Stored widths are base-scale: convert the dragged
+                    // screen width back so the zoom keeps scaling it.
+                    state.widths[col] = new_w / zoom.max(f32::EPSILON);
                     effective[col] = new_w;
                     state.fitted = true;
                     recompute_stretch(&mut effective);
@@ -1406,8 +1523,17 @@ pub fn table(ui: &mut Ui, state: &mut TableState, cfg: TableConfig<'_>) -> Table
         x += w;
     }
     painter.hline(head_rect.x_range(), head_rect.bottom() - 0.5, line_stroke);
-    ui.painter()
-        .rect_stroke(view_rect, 0, line_stroke, StrokeKind::Inside);
+    // Rounded pane-style frame (user request 26.12.2026): mask the square
+    // corner bleed of the content with the surface behind the table, then
+    // stroke the rounded outline in the tab-pane border colour.
+    let corner_bg = cfg.corner_bg.unwrap_or_else(|| page_fill(ui));
+    paint_rounded_corner_mask(ui.painter(), view_rect, TABLE_FRAME_RADIUS, corner_bg);
+    ui.painter().rect_stroke(
+        view_rect,
+        frame_cr,
+        Stroke::new(1.0, pane_border_color(ui)),
+        StrokeKind::Inside,
+    );
     out
 }
 
@@ -1805,6 +1931,119 @@ mod tests {
         // The gesture is queued for the host loop exactly once.
         assert!(take_table_zoom().is_some());
         assert!(take_table_zoom().is_none());
+        set_table_zoom(old);
+    }
+
+    #[test]
+    fn zoom_suppress_guard_hides_zoom_and_wheel_inside_scope() {
+        let old = table_zoom();
+        set_table_zoom(1.3);
+        assert!((table_zoom() - 1.3).abs() < 1e-6);
+        {
+            let _guard = ZoomSuppressGuard::enter();
+            // Inside the scope every table reads the zoom as 1.0 …
+            assert!((table_zoom() - 1.0).abs() < 1e-6);
+            let f = FontId::new(10.0, egui::FontFamily::Proportional);
+            assert!((scale_font(&f).size - 10.0 * TABLE_FONT_BASE_SCALE).abs() < 1e-4);
+            // … and the guards nest: the inner drop must not re-enable it.
+            {
+                let _inner = ZoomSuppressGuard::enter();
+                assert!((table_zoom() - 1.0).abs() < 1e-6);
+            }
+            assert!((table_zoom() - 1.0).abs() < 1e-6);
+        }
+        // After the scope the global zoom is restored.
+        assert!((table_zoom() - 1.3).abs() < 1e-6);
+        set_table_zoom(old);
+    }
+
+    #[test]
+    fn apply_wheel_zoom_step_is_small_and_clamped() {
+        let old = table_zoom();
+        // One standard wheel notch (Line delta 1 → e^(40/200)) ≈ +2 %, not
+        // the old fixed 5 % (user: «масштабирование очень резкое»).
+        set_table_zoom(1.0);
+        apply_wheel_zoom((40.0f32 / 200.0).exp());
+        assert!(
+            table_zoom() > 1.015 && table_zoom() < 1.025,
+            "one wheel notch must move the zoom ≈ 2 %, got {}",
+            table_zoom()
+        );
+        // A fast fling is clamped per frame.
+        set_table_zoom(1.0);
+        apply_wheel_zoom(10.0);
+        assert!(table_zoom() <= 1.0 + TABLE_ZOOM_MAX_FRAME_STEP + 1e-6);
+        // Nonsense deltas are ignored.
+        set_table_zoom(1.0);
+        apply_wheel_zoom(-1.0);
+        assert!((table_zoom() - 1.0).abs() < 1e-6);
+        assert!(take_table_zoom().is_some());
+        set_table_zoom(old);
+    }
+
+    #[test]
+    fn table_geometry_scales_proportionally_with_zoom() {
+        let _guard = crate::ui::measure_guard();
+        let ctx = crate::ui::measure_context();
+        let old = table_zoom();
+        let headers = vec!["A".to_string(), "B".to_string()];
+        let rows = vec![UiRow::new(vec![UiCell::new("x"), UiCell::new("y")])];
+        let mut state = TableState::default();
+
+        // (header band height, body content width) for a zoom value.
+        let mut measure = |zoom: f32| -> (f32, f32) {
+            set_table_zoom(zoom);
+            state.refit();
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(800.0, 600.0),
+                )),
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| {
+                table(
+                    ui,
+                    &mut state,
+                    TableConfig::new("zoom_scale_test", &headers, &rows)
+                        .row_height(24.0)
+                        .header_height(26.0),
+                );
+            });
+            out.textures_delta.clear();
+            // Default (dark) visuals of the measure context.
+            let head_bg = Color32::from_rgb(0x31, 0x36, 0x3B);
+            let pane_bg = Color32::from_rgb(0x1B, 0x1E, 0x20);
+            let head = out
+                .shapes
+                .iter()
+                .find_map(|sh| match &sh.shape {
+                    egui::epaint::Shape::Rect(r) if r.fill == head_bg => Some(r.rect.height()),
+                    _ => None,
+                })
+                .expect("header band rect");
+            let body = out
+                .shapes
+                .iter()
+                .filter_map(|sh| match &sh.shape {
+                    egui::epaint::Shape::Rect(r) if r.fill == pane_bg => Some(r.rect),
+                    _ => None,
+                })
+                .filter(|r| r.height() < 200.0)
+                .map(|r| r.width())
+                .fold(0.0f32, f32::max);
+            (head, body)
+        };
+        let (h1, w1) = measure(1.0);
+        let (h2, w2) = measure(1.3);
+        assert!(
+            (h2 - h1 * 1.3).abs() < 0.5,
+            "header band must scale with the zoom: {h1} -> {h2}"
+        );
+        assert!(
+            (w2 - w1 * 1.3).abs() < 1.0,
+            "column widths must scale proportionally (no clipping): {w1} -> {w2}"
+        );
         set_table_zoom(old);
     }
 
