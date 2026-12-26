@@ -323,7 +323,7 @@ impl ModelParamsApp {
         }
 
         let mut close = false;
-        egui::CentralPanel::default().show(ui, |ui| {
+        egui::CentralPanel::no_frame().show(ui, |ui| {
             egui::ScrollArea::vertical().show(ui, |ui| {
                 ui.heading(i18n::tr_f("Launch parameters — {name}", &[("name", &self.model_name)]));
                 ui.add_space(4.0);

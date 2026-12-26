@@ -236,6 +236,17 @@ pub fn window_frame_color(ui: &Ui) -> Color32 {
     }
 }
 
+/// Transparent frame for page-level bars/panels (user request 26.12.2026:
+/// no extra backing rectangle around the data area). Keeps the default
+/// panel inner margin so layouts do not shift, but drops the `panel_fill`
+/// background: page content sits directly on the window background.
+pub fn bar_frame() -> egui::Frame {
+    egui::Frame::new()
+        .fill(Color32::TRANSPARENT)
+        .inner_margin(egui::Margin::symmetric(8, 2))
+        .stroke(egui::Stroke::NONE)
+}
+
 /// Framed, rounded tab bar (Qt Fusion QTabBar look). Replaces the old flat
 /// underlined text buttons in Models and Benchmark.
 pub fn tab_bar(ui: &mut Ui, id_salt: &str, tabs: &[TabSpec], selected: usize) -> TabBarOutcome {

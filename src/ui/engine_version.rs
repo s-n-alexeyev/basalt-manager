@@ -297,7 +297,9 @@ impl EngineVersionApp {
             ui.ctx().request_repaint();
         }
 
-        let bar = egui::Panel::bottom("engine_version_bar").show_separator_line(false);
+        let bar = egui::Panel::bottom("engine_version_bar")
+            .show_separator_line(false)
+            .frame(super::widgets::bar_frame());
         bar.show(ui, |ui| {
             ui.add_space(4.0);
             let (label, enabled) = install_button_label(
@@ -326,7 +328,7 @@ impl EngineVersionApp {
 
         let mut header_click: Option<usize> = None;
         let mut row_click: Option<usize> = None;
-        egui::CentralPanel::default().show(ui, |ui| {
+        egui::CentralPanel::no_frame().show(ui, |ui| {
             ui.add_space(8.0);
             let cur = if self.current.is_empty() {
                 i18n::tr("unknown")

@@ -244,7 +244,9 @@ impl TorrentSearchApp {
         let mut row_action: Option<(usize, bool)> = None;
 
         // Bottom row: stretch + Close (original `btns`).
-        let bar = egui::Panel::bottom("search_bar").show_separator_line(false);
+        let bar = egui::Panel::bottom("search_bar")
+            .show_separator_line(false)
+            .frame(crate::ui::widgets::bar_frame());
         bar.show(ui, |ui| {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui.button(i18n::tr("Close")).clicked() {
@@ -253,7 +255,7 @@ impl TorrentSearchApp {
             });
         });
 
-        egui::CentralPanel::default().show(ui, |ui| {
+        egui::CentralPanel::no_frame().show(ui, |ui| {
             // Top row: sources menu, Show all, search field, Search/Stop.
             ui.horizontal(|ui| {
                 let enabled = self.sources.len();

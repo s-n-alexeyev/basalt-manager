@@ -1469,6 +1469,7 @@ impl EngineConfigApp {
                 .show_separator_line(false)
                 .default_size(320.0)
                 .min_size(220.0)
+                .frame(super::widgets::bar_frame())
                 .show(ui, |ui| {
                     super::widgets::control_row(ui, |ui| {
                         let title = match &self.copy_feedback {
@@ -1598,7 +1599,7 @@ impl EngineConfigApp {
 
         let mut editor_detected: Option<EditorDetect> = None;
         // Central editor pane: editor fills the pane, JSON status sits below.
-        egui::CentralPanel::default().show(ui, |ui| {
+        egui::CentralPanel::no_frame().show(ui, |ui| {
             if !self.load_error.is_empty() {
                 ui.colored_label(Color32::RED, &self.load_error);
             }

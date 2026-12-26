@@ -890,7 +890,9 @@ impl TorrentShareApp {
         let mut action: Option<UiAction> = None;
 
         // --- 1. Toolbar + filter row (top panel) -----------------------------
-        let toolbar = egui::Panel::top("ts_toolbar").show_separator_line(false);
+        let toolbar = egui::Panel::top("ts_toolbar")
+            .show_separator_line(false)
+            .frame(widgets::bar_frame());
         toolbar.show(ui, |ui| {
             ui.add_space(2.0);
             ui.horizontal_wrapped(|ui| {
@@ -1090,6 +1092,7 @@ impl TorrentShareApp {
                 .exact_size(STATUS_BAR_H)
                 .resizable(false)
                 .show_separator_line(false)
+                .frame(widgets::bar_frame())
                 .show(ui, |ui| {
                     ui.horizontal_centered(|ui| {
                         ui.label(left);
@@ -1106,6 +1109,7 @@ impl TorrentShareApp {
             .resizable(false)
             .show_separator_line(false)
             .exact_size(SIDEBAR_W)
+            .frame(widgets::bar_frame())
             .show(ui, |ui| {
                 egui::ScrollArea::vertical()
                     .id_salt("ts_sidebar_scroll")
@@ -1218,6 +1222,7 @@ impl TorrentShareApp {
             .resizable(false)
             .show_separator_line(false)
             .default_size(DETAILS_DEFAULT_H)
+            .frame(widgets::bar_frame())
             .min_size(DETAILS_MIN_H)
             .show(ui, |ui| {
                 ui.add_space(2.0);
@@ -1256,7 +1261,7 @@ impl TorrentShareApp {
         let mut menu_rect = self.ctx_menu_rect;
         let align_right = [false, true, true, false, true, true, true, true];
 
-        egui::CentralPanel::default().show(ui, |ui| {
+        egui::CentralPanel::no_frame().show(ui, |ui| {
             let panel_w = ui.available_width().max(320.0);
             // Size the trailing column to the ACTUAL central viewport (after
             // the sidebar took its width); measuring from the root UI made the

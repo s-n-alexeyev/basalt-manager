@@ -1606,7 +1606,9 @@ impl ModelsApp {
         // --- two-pane horizontal splitter (original QSplitter: stable pane
         // widths from `split_sizes["models_main"]` or the default 640:400;
         // children never collapse; content cannot resize the splitter) ---
-        egui::CentralPanel::default().show(ui, |ui| {
+        // Transparent, margin-free panels (user request 26.12.2026): the
+        // data area must not carry its own `panel_fill` backing rectangle.
+        egui::CentralPanel::no_frame().show(ui, |ui| {
             let avail = ui.available_rect_before_wrap();
             let usable = (avail.width() - SPLIT_HANDLE_W).max(1.0);
             let min_frac = (SPLIT_MIN_SIDE / usable).min(0.45);
@@ -1702,7 +1704,9 @@ impl ModelsApp {
         let mut search_enter = false;
         let mut sort_changed = false;
         let sel_installed_search = self.view_search && sel.map(|r| r.local).unwrap_or(false);
-        let bar = egui::Panel::bottom("models_left_bar").show_separator_line(false);
+        let bar = egui::Panel::bottom("models_left_bar")
+            .show_separator_line(false)
+            .frame(widgets::bar_frame());
         bar.show(ui, |ui| {
             widgets::control_row(ui, |ui| {
                 if super::glyph_button(
@@ -1831,7 +1835,7 @@ impl ModelsApp {
             self.start_search();
         }
 
-        egui::CentralPanel::default().show(ui, |ui| {
+        egui::CentralPanel::no_frame().show(ui, |ui| {
             // The old directory heading ("/run/media/...") is intentionally
             // omitted (user request: no window caption / path heading).
             if !self.hf_error.is_empty() {
@@ -2435,7 +2439,9 @@ impl ModelsApp {
                 false,
                 i18n::tr("Start the selected model in the running engine's memory"),
             ));
-        let bar = egui::Panel::bottom("models_right_bar").show_separator_line(false);
+        let bar = egui::Panel::bottom("models_right_bar")
+            .show_separator_line(false)
+            .frame(widgets::bar_frame());
         bar.show(ui, |ui| {
             widgets::control_row(ui, |ui| {
                 if super::glyph_button(
@@ -2540,7 +2546,7 @@ impl ModelsApp {
         if edit_config_clicked {
             self.shared.open_dialog(crate::ui::DialogKind::EngineConfig);
         }
-        egui::CentralPanel::default().show(ui, |ui| {
+        egui::CentralPanel::no_frame().show(ui, |ui| {
             self.ui_params(ui, sel);
         });
     }

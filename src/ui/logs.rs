@@ -454,7 +454,7 @@ impl LogsApp {
 
         // No bottom bar: the user asked to drop the Close-button section —
         // the text area fills the window; closing goes through Esc / window X.
-        egui::CentralPanel::default().show(ui, |ui| {
+        egui::CentralPanel::no_frame().show(ui, |ui| {
             egui::ScrollArea::both()
                 .id_salt("logs_scroll")
                 .stick_to_bottom(true)

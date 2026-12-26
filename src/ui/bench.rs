@@ -968,7 +968,7 @@ impl BenchApp {
 
         let tab_clicked = std::cell::Cell::new(None::<BenchTab>);
         let preset_clicked = std::cell::Cell::new(None::<usize>);
-        egui::CentralPanel::default().show(ui, |ui| {
+        egui::CentralPanel::no_frame().show(ui, |ui| {
             ui.label(RichText::new(head_text).strong());
 
             // Run mode group (QGroupBox "Run mode").

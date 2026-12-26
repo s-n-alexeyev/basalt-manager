@@ -569,11 +569,13 @@ fn sidebar_row(
         } else {
             visuals.text_color()
         };
+        // Smaller menu font (user request 26.12.2026); the icon size and the
+        // row metrics stay unchanged.
         ui.painter().text(
             egui::pos2(rect.left() + 54.0, rect.center().y),
             Align2::LEFT_CENTER,
             label,
-            egui::FontId::proportional(16.0),
+            egui::FontId::proportional(14.0),
             text_color,
         );
     }
