@@ -1324,6 +1324,12 @@ pub struct TableConfig<'a> {
     /// frame (defaults to the page background; pass `pane_fill` for tables
     /// sitting directly on a pane).
     pub corner_bg: Option<Color32>,
+    /// The table sits directly under a control strip that forms the top of
+    /// the shared block: square top corners and no corner masks on top (the
+    /// strip above paints its own rounded top); the table's top border then
+    /// acts as the shared line between strip and header (user request
+    /// 26.12.2026: «смотрелось как часть таблицы»).
+    pub flush_top: bool,
 }
 
 impl<'a> TableConfig<'a> {
@@ -1348,7 +1354,12 @@ impl<'a> TableConfig<'a> {
             row_overlay: None,
             overlay_phase: 0.0,
             corner_bg: None,
+            flush_top: false,
         }
+    }
+    pub fn flush_top(mut self, v: bool) -> Self {
+        self.flush_top = v;
+        self
     }
     pub fn corner_bg(mut self, v: Color32) -> Self {
         self.corner_bg = Some(v);
@@ -1645,7 +1656,12 @@ pub fn table(ui: &mut Ui, state: &mut TableState, cfg: TableConfig<'_>) -> Table
         None => avail_h,
     };
     let view_rect = Rect::from_min_size(top_left, vec2(view_w, view_h));
-    let frame_cr = CornerRadius::same(TABLE_FRAME_RADIUS as u8);
+    let r = TABLE_FRAME_RADIUS as u8;
+    let frame_cr = if cfg.flush_top {
+        CornerRadius { nw: 0, ne: 0, sw: r, se: r }
+    } else {
+        CornerRadius::same(TABLE_FRAME_RADIUS as u8)
+    };
     ui.painter().rect_filled(view_rect, frame_cr, base_fill);
     // Ctrl+wheel over the table zooms every table (and must not scroll it).
     wheel_zoom(ui, view_rect);
@@ -2029,7 +2045,23 @@ pub fn table(ui: &mut Ui, state: &mut TableState, cfg: TableConfig<'_>) -> Table
     // corner bleed of the content with the surface behind the table, then
     // stroke the rounded outline in the tab-pane border colour.
     let corner_bg = cfg.corner_bg.unwrap_or_else(|| page_fill(ui));
-    paint_rounded_corner_mask(ui.painter(), view_rect, TABLE_FRAME_RADIUS, corner_bg);
+    if cfg.flush_top {
+        // Top corners are square (the control strip above owns the rounded
+        // top); mask only the bottom ones.
+        let rr = TABLE_FRAME_RADIUS;
+        for min in [
+            pos2(view_rect.left(), view_rect.bottom() - rr),
+            pos2(view_rect.right() - rr, view_rect.bottom() - rr),
+        ] {
+            ui.painter().rect_filled(
+                Rect::from_min_size(min, vec2(rr, rr)),
+                0.0,
+                corner_bg,
+            );
+        }
+    } else {
+        paint_rounded_corner_mask(ui.painter(), view_rect, TABLE_FRAME_RADIUS, corner_bg);
+    }
     ui.painter().rect_stroke(
         view_rect,
         frame_cr,

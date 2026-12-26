@@ -66,11 +66,6 @@ pub struct ModelsApp {
     /// not contain the (case-insensitive) substring are hidden (user
     /// request 26.12.2026: «фильтр по названию или части названия»).
     repo_filter: String,
-    /// Toolbar dropdown states of the repository view (sort menu / filter
-    /// popup open flags; user request 26.12.2026: sort and filter as
-    /// ribbon cells with menus).
-    sort_menu_open: bool,
-    filter_popup_open: bool,
     /// HF-wide search sort order: `downloads` (Popular) or `lastModified`
     /// (Newest), mirroring the Go Add-model HF tab.
     hf_sort: String,
@@ -728,8 +723,6 @@ impl ModelsApp {
             hf_error: String::new(),
             search_query: String::new(),
             repo_filter: String::new(),
-            sort_menu_open: false,
-            filter_popup_open: false,
             hf_sort: "downloads".to_string(),
             hf_direct_repo: String::new(),
             searching: false,
@@ -800,8 +793,6 @@ impl ModelsApp {
             hf_error: String::new(),
             search_query: String::new(),
             repo_filter: String::new(),
-            sort_menu_open: false,
-            filter_popup_open: false,
             hf_sort: "downloads".to_string(),
             hf_direct_repo: String::new(),
             searching: false,
@@ -916,22 +907,11 @@ impl ModelsApp {
         self.search_rx = None;
         self.search_results.clear();
         self.repo_filter.clear();
-        self.sort_menu_open = false;
-        self.filter_popup_open = false;
         self.hf_direct_repo.clear();
         self.hf_error.clear();
         self.view_search = false;
         self.search_query.clear();
         self.refresh_scan();
-    }
-
-    /// Re-run the repository search after a sort change so the order shown
-    /// matches the chosen sort (user request 26.12.2026).
-    fn refilter_search(&mut self) {
-        if !self.hf_direct_repo.is_empty() || self.searching {
-            return;
-        }
-        self.start_search();
     }
 
     fn start_search(&mut self) {
@@ -1461,8 +1441,18 @@ impl ModelsApp {
     /// returned (original: installed rows first, then "He установлена").
     fn view_rows(&self) -> Vec<ViewRow> {
         if self.view_search {
-            let mut rows: Vec<ViewRow> = self
-                .search_results
+            // Client-side re-sorting (user request 26.12.2026: switching
+            // Popular/Newest must NOT re-read the repository): the HF
+            // metrics live on the fetched results, so the order follows the
+            // selected key without any network call. Stable sort keeps the
+            // server order for ties.
+            let mut results = self.search_results.clone();
+            if self.hf_sort == "lastModified" {
+                results.sort_by(|a, b| b.last_modified.cmp(&a.last_modified));
+            } else {
+                results.sort_by(|a, b| b.downloads.cmp(&a.downloads));
+            }
+            let mut rows: Vec<ViewRow> = results
                 .iter()
                 .map(|m| {
                     // Installed files show as Installed in search results
@@ -2053,68 +2043,6 @@ impl ModelsApp {
                     f.clear_search = true;
                 }
             }
-            // Sort + filter as ribbon cells with dropdown menus (user
-            // request 26.12.2026: «сделай чтобы это были нормальные кнопки
-            // как в меню»); only for a repository-wide search — the direct
-            // repository view has no sort/filter (user request 26.12.2026:
-            // «должны быть только если был поиск по репозиториям»).
-            if self.view_search && self.hf_direct_repo.is_empty() {
-                let sort_resp =
-                    widgets::tool_button(ui, VectorIcon::Sort, &i18n::tr("Sort"), true);
-                if sort_resp.clicked() {
-                    self.sort_menu_open = !self.sort_menu_open;
-                    self.filter_popup_open = false;
-                }
-                let mut picked: Option<String> = None;
-                egui::Popup::from_response(&sort_resp)
-                    .open_bool(&mut self.sort_menu_open)
-                    .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-                    .layout(egui::Layout::top_down_justified(egui::Align::Min))
-                    .show(|ui| {
-                        let mark_pop = if self.hf_sort == "downloads" { "✓ " } else { "" };
-                        let mark_new = if self.hf_sort == "lastModified" { "✓ " } else { "" };
-                        if widgets::menu_item(
-                            ui,
-                            &format!("{mark_pop}{}", i18n::tr("Popular")),
-                            true,
-                        ) && self.hf_sort != "downloads"
-                        {
-                            picked = Some("downloads".to_string());
-                        }
-                        if widgets::menu_item(
-                            ui,
-                            &format!("{mark_new}{}", i18n::tr("Newest")),
-                            true,
-                        ) && self.hf_sort != "lastModified"
-                        {
-                            picked = Some("lastModified".to_string());
-                        }
-                    });
-                if let Some(sort) = picked {
-                    self.hf_sort = sort;
-                    self.sort_menu_open = false;
-                    self.refilter_search();
-                }
-                let filt_resp =
-                    widgets::tool_button(ui, VectorIcon::Filter, &i18n::tr("Filter"), true);
-                if filt_resp.clicked() {
-                    self.filter_popup_open = !self.filter_popup_open;
-                    self.sort_menu_open = false;
-                }
-                egui::Popup::from_response(&filt_resp)
-                    .open_bool(&mut self.filter_popup_open)
-                    .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-                    .width(240.0)
-                    .show(|ui| {
-                        ui.add_sized(
-                            egui::vec2(220.0, widgets::CTRL_H),
-                            widgets::text_field_sized(&mut self.repo_filter, &i18n::tr("Filter")),
-                        );
-                    });
-            } else {
-                self.sort_menu_open = false;
-                self.filter_popup_open = false;
-            }
             // No inline spinner next to the search field (user request
             // 26.12.2026: «это что за значок появляется при обновлении, его
             // там не должно быть»); the busy cursor marks the data refresh
@@ -2263,10 +2191,81 @@ impl ModelsApp {
             if !self.hf_error.is_empty() {
                 ui.colored_label(egui::Color32::YELLOW, format!("HF: {}", self.hf_error));
             }
-            // The community-model warning banner and the sort/filter row are
-            // intentionally gone from here (user requests 26.12.2026):
-            // sort + filter live as ribbon cells in the top toolbar once
-            // repository data is on screen.
+            // Sort + filter strip as the top segment of the table block
+            // (user requests 26.12.2026: «верни как было … сделай всё
+            // аккуратно чтобы смотрелось как часть таблицы»; only for a
+            // repository-wide search — the direct repository view and the
+            // default view have no strip).
+            let strip = self.view_search && self.hf_direct_repo.is_empty();
+            if strip {
+                let strip_h = widgets::CTRL_H + 10.0;
+                let (rect, _) = ui.allocate_exact_size(
+                    egui::vec2(ui.available_width(), strip_h),
+                    egui::Sense::hover(),
+                );
+                let r = widgets::TABLE_FRAME_RADIUS;
+                let fill = widgets::header_fill(ui);
+                let cr = egui::CornerRadius {
+                    nw: r as u8,
+                    ne: r as u8,
+                    sw: 0,
+                    se: 0,
+                };
+                ui.painter().rect_filled(rect, cr, fill);
+                ui.painter().rect_stroke(
+                    rect,
+                    cr,
+                    egui::Stroke::new(1.0, widgets::pane_border_color(ui)),
+                    egui::StrokeKind::Inside,
+                );
+                // The table below draws its own top border as the shared
+                // line; erase the strip's bottom edge so the fills merge.
+                ui.painter().rect_filled(
+                    egui::Rect::from_min_size(
+                        egui::pos2(rect.left(), rect.bottom() - 1.0),
+                        egui::vec2(rect.width(), 1.0),
+                    ),
+                    0.0,
+                    fill,
+                );
+                let mut child = ui.new_child(
+                    egui::UiBuilder::new()
+                        .id_salt("models_sort_filter_strip")
+                        .max_rect(rect.shrink2(egui::vec2(8.0, 4.0)))
+                        .layout(egui::Layout::left_to_right(egui::Align::Center)),
+                );
+                child.label(i18n::tr("Sort"));
+                let cur = if self.hf_sort == "lastModified" {
+                    i18n::tr("Newest")
+                } else {
+                    i18n::tr("Popular")
+                };
+                egui::ComboBox::from_id_salt("models_hf_sort")
+                    .selected_text(cur)
+                    .width(120.0)
+                    .show_ui(&mut child, |ui| {
+                        if ui
+                            .selectable_label(self.hf_sort == "downloads", i18n::tr("Popular"))
+                            .clicked()
+                            && self.hf_sort != "downloads"
+                        {
+                            self.hf_sort = "downloads".to_string();
+                        }
+                        if ui
+                            .selectable_label(self.hf_sort == "lastModified", i18n::tr("Newest"))
+                            .clicked()
+                            && self.hf_sort != "lastModified"
+                        {
+                            self.hf_sort = "lastModified".to_string();
+                        }
+                    });
+                child.add_space(10.0);
+                child.label(i18n::tr("Filter"));
+                child.add_sized(
+                    egui::vec2(200.0, widgets::CTRL_H),
+                    widgets::text_field_sized(&mut self.repo_filter, &i18n::tr("Filter")),
+                );
+            }
             if rows.is_empty() {
                 ui.label(if self.view_search {
                     i18n::tr_f(
@@ -2601,6 +2600,7 @@ impl ModelsApp {
                 ui,
                 &mut self.main_table,
                 TableConfig::new("models_main", &headers, &ui_rows)
+                    .flush_top(strip)
                     .selected(
                         self.selected
                             .and_then(|mi| model_to_disp.get(mi).copied())
@@ -6645,6 +6645,8 @@ mod tests {
             oid: String::new(),
             download_url: "https://huggingface.co/jesdga/Qwen4-35B-A3B-Basalt/resolve/main/Qwen4-35B-A3B-NVFP4.basalt".into(),
             official: false,
+            downloads: 0,
+            last_modified: String::new(),
         }];
         let ctx = egui::Context::default();
         let _ = ctx.fonts_mut(|f| {
@@ -6690,37 +6692,19 @@ mod tests {
             !texts.iter().any(|t| t.contains(&warning_head)),
             "community warning banner must be gone from the search view"
         );
-        // Sort + filter live as ribbon cells in the top toolbar now.
+        // Sort + filter live in the strip above the table (single block).
         assert!(
             texts.iter().any(|t| t == &i18n::tr("Sort")),
-            "sort cell missing from the toolbar"
+            "sort label missing from the strip"
         );
         assert!(
             texts.iter().any(|t| t == &i18n::tr("Filter")),
-            "filter cell missing from the toolbar"
+            "filter label missing from the strip"
         );
+        // The combo shows the selected sort (test set `lastModified`).
         assert!(
-            !texts.iter().any(|t| t.starts_with('✓')),
-            "sort menu must stay closed by default"
-        );
-        // Opening the sort menu shows both options with the current one
-        // marked.
-        app.sort_menu_open = true;
-        // First open frame runs the popup in sizing pass (content measured,
-        // not painted); the second frame paints it.
-        let mut out = ctx.run_ui(input.clone(), |ui| app.render(ui));
-        out.textures_delta.clear();
-        let mut out = ctx.run_ui(input, |ui| app.render(ui));
-        let texts = galley_texts(&out);
-        out.textures_delta.clear();
-        let marked = format!("✓ {}", i18n::tr("Newest"));
-        assert!(
-            texts.iter().any(|t| t == &marked),
-            "sort menu must mark the current sort"
-        );
-        assert!(
-            texts.iter().any(|t| t == &i18n::tr("Popular")),
-            "sort menu must offer Popular"
+            texts.iter().any(|t| t == &i18n::tr("Newest")),
+            "sort combo must show the selected sort"
         );
     }
 
@@ -6786,6 +6770,8 @@ mod tests {
             oid: String::new(),
             download_url: String::new(),
             official: false,
+            downloads: 0,
+            last_modified: String::new(),
         }]);
         app.poll_results();
         assert!(app.view_search);
@@ -6821,6 +6807,8 @@ mod tests {
             oid: String::new(),
             download_url: String::new(),
             official: false,
+            downloads: 0,
+            last_modified: String::new(),
         }];
         // Pre-set `scanning` so refresh_scan does not spawn the network scan.
         app.scanning = true;
@@ -6855,6 +6843,8 @@ mod tests {
             oid: String::new(),
             download_url: String::new(),
             official: false,
+            downloads: 0,
+            last_modified: String::new(),
         };
         app.view_search = true;
         app.search_results = vec![mk("Qwen.basalt"), mk("gemma.basalt"), mk("QWEN-2.basalt")];
@@ -6920,6 +6910,44 @@ mod tests {
             !texts.iter().any(|t| t == &i18n::tr("Filter")),
             "filter cell must not appear in the direct repository view"
         );
+    }
+
+    /// Popular/Newest re-sorting is client-side over the fetched results:
+    /// no HF re-read, no search restart (user request 26.12.2026: «при
+    /// применении фильтра не надо перечитывать репозиторий»).
+    #[test]
+    fn client_side_sort_follows_hf_sort_without_refetch() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let dir = std::env::temp_dir().join(format!("bm-client-sort-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut cfg = crate::config::Config::default();
+        cfg.models_dir = dir.to_string_lossy().into_owned();
+        let shared = crate::ui::new_context(cfg, crate::sudo::Sudo::new(""), rt.handle().clone());
+        let mut app = ModelsApp::test_new(shared, dir);
+        let mk = |name: &str, downloads: i64, last: &str| crate::models::RemoteModel {
+            name: name.into(),
+            repo: "owner/repo".into(),
+            size: Some(1),
+            oid: String::new(),
+            download_url: String::new(),
+            official: false,
+            downloads,
+            last_modified: last.into(),
+        };
+        app.view_search = true;
+        app.search_results = vec![
+            mk("a.basalt", 10, "2026-01-01"),
+            mk("b.basalt", 100, "2025-01-01"),
+            mk("c.basalt", 50, "2026-06-01"),
+        ];
+        app.hf_sort = "downloads".to_string();
+        let names: Vec<String> = app.view_rows().iter().map(|r| r.name.clone()).collect();
+        assert_eq!(names, vec!["b.basalt", "c.basalt", "a.basalt"]);
+        app.hf_sort = "lastModified".to_string();
+        let names: Vec<String> = app.view_rows().iter().map(|r| r.name.clone()).collect();
+        assert_eq!(names, vec!["c.basalt", "a.basalt", "b.basalt"]);
+        assert!(!app.searching, "re-sorting must not start a search");
+        assert!(app.search_rx.is_none(), "re-sorting must not refetch");
     }
 
     /// Data refresh must not draw the old inline toolbar spinner; it shows

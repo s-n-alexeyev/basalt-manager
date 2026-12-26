@@ -60,6 +60,12 @@ pub struct RemoteModel {
     pub oid: String,
     pub download_url: String,
     pub official: bool,
+    /// Repository download count from the HF search response (client-side
+    /// «Popular» re-sorting; 0 when unknown).
+    pub downloads: i64,
+    /// Repository last-modified date (ISO string) from the HF search
+    /// response (client-side «Newest» re-sorting; empty when unknown).
+    pub last_modified: String,
 }
 
 /// A locally present model with update status.
@@ -129,6 +135,10 @@ pub async fn fetch_catalog(owner: &str) -> Result<Vec<(String, Vec<TreeEntry>)>,
 struct HfRepo {
     #[serde(default)]
     id: String,
+    #[serde(default)]
+    downloads: u64,
+    #[serde(default, rename = "lastModified")]
+    last_modified: String,
 }
 
 /// Scan the local models dir and merge with the HF catalog.
@@ -279,6 +289,8 @@ pub async fn scan_updates(models_dir: &Path, owner: &str, current: &[LocalModel]
             oid: entry.oid(),
             download_url: dl.clone(),
             official: repo.starts_with(&format!("{owner}/")),
+            downloads: 0,
+            last_modified: String::new(),
         });
     }
     result
@@ -400,6 +412,8 @@ pub fn repo_files_from_entries(repo: &str, entries: Vec<TreeEntry>) -> Vec<Remot
             oid: entry.oid(),
             download_url: dl,
             official: false,
+            downloads: 0,
+            last_modified: String::new(),
         });
     }
     out
@@ -436,12 +450,21 @@ pub async fn search_sorted(query: &str, sort: &str) -> Result<Vec<RemoteModel>, 
             sources.push(format!("search={}", urlencoding(t)));
         }
     }
+    // Repository popularity metrics for client-side re-sorting (user
+    // request 26.12.2026: switching Popular/Newest must NOT re-read the
+    // repository).
+    let mut metrics: std::collections::HashMap<String, (i64, String)> =
+        std::collections::HashMap::new();
     for src in sources {
         let url = format!("{HF_API}/models?{src}&sort={sort_param}&direction=-1&limit=100");
         if let Ok(resp) = client.get(&url).send().await {
             if let Ok(items) = resp.json::<Vec<HfRepo>>().await {
                 for item in items {
                     if !item.id.is_empty() && seen.insert(item.id.clone()) {
+                        metrics.insert(
+                            item.id.clone(),
+                            (item.downloads as i64, item.last_modified.clone()),
+                        );
                         repos.push(item.id);
                     }
                 }
@@ -480,6 +503,10 @@ pub async fn search_sorted(query: &str, sort: &str) -> Result<Vec<RemoteModel>, 
                 "https://huggingface.co/{repo}/resolve/main/{}",
                 hf_quote_path(&entry.path)
             );
+            let (downloads, last_modified) = metrics
+                .get(&repo)
+                .cloned()
+                .unwrap_or((0, String::new()));
             out.push(RemoteModel {
                 name: entry.path.clone(),
                 repo: repo.clone(),
@@ -487,6 +514,8 @@ pub async fn search_sorted(query: &str, sort: &str) -> Result<Vec<RemoteModel>, 
                 oid: entry.oid(),
                 download_url: dl,
                 official: false,
+                downloads,
+                last_modified,
             });
         }
     }
