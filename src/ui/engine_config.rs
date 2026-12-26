@@ -386,7 +386,7 @@ fn saved_translate_source(cfg: &crate::config::Config) -> String {
 /// restored on both frames (`secondary_active` = press or release); frames
 /// without buttons refresh the snapshot instead. Returns `None` when there is
 /// nothing to restore.
-fn ctx_menu_selection_transition(
+pub(crate) fn ctx_menu_selection_transition(
     snapshot: &mut Option<egui::text::CCursorRange>,
     current: Option<egui::text::CCursorRange>,
     secondary_active: bool,

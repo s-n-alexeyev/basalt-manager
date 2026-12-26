@@ -28,6 +28,14 @@ pub struct LogsApp {
     lines: i64,
     command_mode: bool,
     text: String,
+    /// Read-only selection protection (engine_config pattern): snapshot of
+    /// the selection taken before a right-click, the restore-window start
+    /// and the popup/close state of the log context menu.
+    sel_snapshot: Option<egui::text::CCursorRange>,
+    right_click_at: Option<Instant>,
+    ctx_menu_open: bool,
+    menu_rect: Option<egui::Rect>,
+    log_rect: Option<egui::Rect>,
     /// Placeholder shown while the log is empty (waiting for API / API key
     /// required), like the original's QPlainTextEdit placeholder.
     placeholder: String,
@@ -83,6 +91,11 @@ impl LogsApp {
             lines,
             command_mode,
             text: String::new(),
+            sel_snapshot: None,
+            right_click_at: None,
+            ctx_menu_open: false,
+            menu_rect: None,
+            log_rect: None,
             placeholder: String::new(),
             api_url,
             api_key,
@@ -452,21 +465,18 @@ impl LogsApp {
             ui.ctx().request_repaint_after(Duration::from_millis(150));
         }
 
-        // Page backdrop in the card tone (user request 26.12.2026: the
-        // Logs page gets the same styling as the other screens — «у логов
-        // тоже сделай такое же оформление»).
-        ui.painter().rect_filled(
-            ui.available_rect_before_wrap(),
-            egui::CornerRadius::same(crate::ui::widgets::CORNER_R as u8),
-            crate::ui::widgets::pane_fill(ui),
-        );
+        // No page backdrop of its own (user request 26.12.2026: «у журнала
+        // фон сделай такой же как у редактора конфига»): the editor page has
+        // no backdrop either — the shell `page_fill` shows through around the
+        // bordered text card, exactly like around the config editor.
         // No bottom bar: the user asked to drop the Close-button section —
         // the text area fills the window; closing goes through Esc / window X.
         egui::CentralPanel::no_frame().show(ui, |ui| {
-            // The log text lives in a card-style bordered panel (same
-            // outline and corner radius as the cards and the menu pane).
+            // The log text lives in a card-style bordered panel; its fill is
+            // the very colour the config editor's TextEdit paints
+            // (`text_edit_bg_color`), so both screens share one background.
             let frame = egui::Frame::new()
-                .fill(crate::ui::widgets::pane_fill(ui))
+                .fill(ui.visuals().text_edit_bg_color())
                 .stroke(egui::Stroke::new(
                     1.0,
                     crate::ui::widgets::pane_border_color(ui),
@@ -491,15 +501,241 @@ impl LogsApp {
                             egui::RichText::new(msg).monospace().weak(),
                         ));
                     } else {
-                        ui.add(
-                            egui::Label::new(egui::RichText::new(&self.text).monospace())
-                                .wrap_mode(egui::TextWrapMode::Extend),
+                        // The log is a read-only multiline TextEdit (user
+                        // request 26.12.2026: «в журнале добавь контекстное
+                        // меню выделить все и копировать»): selection, drag
+                        // and the context menu work, edits are blocked by
+                        // `ReadOnlyLogBuf`. Same selection-protection and
+                        // flat-menu machinery as the config editor.
+                        let log_id = egui::Id::unique("logs_editor_text");
+                        // A right press over the log starts the restore
+                        // window immediately (egui collapses the selection
+                        // on the press frame); the rect is from the
+                        // previous frame (the widget is not shown yet).
+                        let press_origin = ui.ctx().input(|i| {
+                            if i.pointer.secondary_pressed() {
+                                i.pointer
+                                    .press_origin()
+                                    .or_else(|| i.pointer.interact_pos())
+                            } else {
+                                None
+                            }
+                        });
+                        if let (Some(p), Some(r)) = (press_origin, self.log_rect) {
+                            if r.contains(p) {
+                                self.right_click_at = Some(Instant::now());
+                            }
+                        }
+                        let protect_before = self
+                            .right_click_at
+                            .map(|t| {
+                                t.elapsed() < Duration::from_millis(600)
+                                    || self.ctx_menu_open
+                            })
+                            .unwrap_or(false);
+                        if protect_before {
+                            if let Some(mut state) =
+                                egui::widgets::text_edit::TextEditState::load(
+                                    ui.ctx(),
+                                    log_id,
+                                )
+                            {
+                                if let Some(range) = self.sel_snapshot {
+                                    state.cursor.set_char_range(Some(range));
+                                    state.store(ui.ctx(), log_id);
+                                }
+                            }
+                            ui.ctx().memory_mut(|mem| mem.request_focus(log_id));
+                        }
+                        let old_bg_stroke = ui.visuals().widgets.inactive.bg_stroke;
+                        ui.visuals_mut().widgets.inactive.bg_stroke = egui::Stroke::NONE;
+                        let output = {
+                            let mut buf = ReadOnlyLogBuf(&mut self.text);
+                            let out = egui::TextEdit::multiline(&mut buf)
+                                .id(log_id)
+                                .font(egui::TextStyle::Monospace)
+                                .desired_width(f32::INFINITY)
+                                .show(ui);
+                            out
+                        };
+                        ui.visuals_mut().widgets.inactive.bg_stroke = old_bg_stroke;
+                        let resp = &output.response.response;
+                        let secondary = resp.secondary_clicked();
+                        let secondary_pressed =
+                            ui.ctx().input(|i| i.pointer.secondary_pressed());
+                        let secondary_down = ui.ctx().input(|i| i.pointer.secondary_down());
+                        let primary_down = ui.ctx().input(|i| i.pointer.primary_down());
+                        if primary_down {
+                            // New primary interaction: never fight it with
+                            // the old snapshot.
+                            self.right_click_at = None;
+                        }
+                        let keyboard_input = ui.ctx().input(|i| {
+                            i.events.iter().any(|e| {
+                                matches!(
+                                    e,
+                                    egui::Event::Key { pressed: true, .. }
+                                        | egui::Event::Text(_)
+                                        | egui::Event::Paste(_)
+                                )
+                            })
+                        });
+                        if keyboard_input {
+                            self.right_click_at = None;
+                        }
+                        if secondary
+                            || (secondary_pressed
+                                && press_origin
+                                    .map(|p| resp.rect.contains(p))
+                                    .unwrap_or(false))
+                        {
+                            self.right_click_at = Some(Instant::now());
+                        }
+                        // egui collapses the selection on the press AND on
+                        // the release frame of a right click; restore the
+                        // snapshot on both and while the button stays held.
+                        let secondary_active =
+                            secondary || secondary_pressed || secondary_down;
+                        let force_window = self
+                            .right_click_at
+                            .map(|t| {
+                                t.elapsed() < Duration::from_millis(600)
+                                    || self.ctx_menu_open
+                            })
+                            .unwrap_or(false);
+                        let cur_range =
+                            egui::widgets::text_edit::TextEditState::load(
+                                ui.ctx(),
+                                log_id,
+                            )
+                            .and_then(|s| s.cursor.char_range());
+                        let restore =
+                            crate::ui::engine_config::ctx_menu_selection_transition(
+                                &mut self.sel_snapshot,
+                                cur_range,
+                                secondary_active,
+                                force_window,
+                                ui.ctx().input(|i| !i.pointer.any_down()),
+                            );
+                        if secondary_active || force_window {
+                            ui.memory_mut(|mem| mem.request_focus(log_id));
+                        }
+                        if let Some(range) = restore {
+                            if let Some(mut state) =
+                                egui::widgets::text_edit::TextEditState::load(
+                                    ui.ctx(),
+                                    log_id,
+                                )
+                            {
+                                state.cursor.set_char_range(Some(range));
+                                state.store(ui.ctx(), log_id);
+                                ui.ctx().request_repaint();
+                            }
+                        }
+                        // Same flat context menu as the models table and
+                        // the config editor (user: «меню сделай такое же,
+                        // как в выборе модели, не делай разнобой»): Copy +
+                        // Select all (no Paste — the log is read-only).
+                        let mut menu_action: Option<&'static str> = None;
+                        super::widgets::context_menu_close_away(
+                            resp,
+                            &mut self.menu_rect,
+                            |ui| {
+                                if super::widgets::menu_item(
+                                    ui,
+                                    &i18n::tr("Copy"),
+                                    true,
+                                ) {
+                                    menu_action = Some("copy");
+                                    ui.close();
+                                }
+                                if super::widgets::menu_item(
+                                    ui,
+                                    &i18n::tr("Select all"),
+                                    true,
+                                ) {
+                                    menu_action = Some("select_all");
+                                    ui.close();
+                                }
+                            },
                         );
+                        self.ctx_menu_open = resp.context_menu_opened();
+                        self.log_rect = Some(resp.rect);
+                        if !self.ctx_menu_open && !secondary_down && !secondary_active {
+                            self.right_click_at = None;
+                        }
+                        if let Some(action) = menu_action {
+                            use egui::text::{CCursor, CCursorRange};
+                            match action {
+                                "copy" => {
+                                    let range = egui::widgets::text_edit::TextEditState::load(
+                                        ui.ctx(),
+                                        log_id,
+                                    )
+                                    .and_then(|s| s.cursor.char_range())
+                                    .filter(|r| !r.is_empty());
+                                    let text = match range {
+                                        Some(r) => r.slice_str(&self.text).to_string(),
+                                        None => self.text.clone(),
+                                    };
+                                    if !text.is_empty() {
+                                        ui.ctx().copy_text(text);
+                                    }
+                                }
+                                "select_all" => {
+                                    let n = self.text.chars().count();
+                                    if let Some(mut state) =
+                                        egui::widgets::text_edit::TextEditState::load(
+                                            ui.ctx(),
+                                            log_id,
+                                        )
+                                    {
+                                        state.cursor.set_char_range(Some(
+                                            CCursorRange::two(
+                                                CCursor::new(0),
+                                                CCursor::new(n),
+                                            ),
+                                        ));
+                                        state.store(ui.ctx(), log_id);
+                                    }
+                                    ui.ctx().request_repaint();
+                                }
+                                _ => {}
+                            }
+                            // The popup click may have cleared focus; egui
+                            // collapses the selection at the START of
+                            // `show` without focus, so re-focus right after.
+                            ui.ctx().memory_mut(|mem| mem.request_focus(log_id));
+                        }
                     }
                 });
             });
         });
     }
+}
+
+/// Read-only [`egui::widgets::text_edit::TextBuffer`] for the log viewer:
+/// selection and copying work, but the user must not edit the log (user
+/// request 26.12.2026: context menu with select/copy only). egui honours
+/// `is_mutable() == false`, and the mutators are no-ops on top of that.
+struct ReadOnlyLogBuf<'a>(&'a mut String);
+
+impl egui::widgets::text_edit::TextBuffer for ReadOnlyLogBuf<'_> {
+    fn type_id(&self) -> core::any::TypeId {
+        // `TypeId` erases lifetimes; the 'static form sidesteps the
+        // `Self: 'static` bound on `TypeId::of::<Self>()`.
+        core::any::TypeId::of::<ReadOnlyLogBuf<'static>>()
+    }
+    fn is_mutable(&self) -> bool {
+        false
+    }
+    fn as_str(&self) -> &str {
+        &self.0
+    }
+    fn insert_text(&mut self, _text: &str, _char_index: egui::text::CharIndex) -> usize {
+        0
+    }
+    fn delete_char_range(&mut self, _char_range: std::ops::Range<egui::text::CharIndex>) {}
 }
 
 impl Drop for LogsApp {
@@ -669,7 +905,7 @@ mod tests {
     /// and a card-style bordered panel around the text (user request
     /// 26.12.2026: «у логов тоже сделай такое же оформление»).
     #[test]
-    fn logs_page_has_backdrop_and_bordered_panel() {
+    fn logs_page_editor_tone_card_without_backdrop() {
         let _guard = crate::ui::measure_guard();
         let rt = tokio::runtime::Runtime::new().unwrap();
         let shared = crate::ui::new_context(
@@ -695,20 +931,29 @@ mod tests {
         let pane = egui::Color32::from_rgb(0x1B, 0x1E, 0x20);
         let border = egui::Color32::from_rgb(0x68, 0x6D, 0x77);
         let cr4 = egui::CornerRadius::same(crate::ui::widgets::CORNER_R as u8);
+        // No pane-tone page backdrop anymore: the config editor page has none
+        // either, the shell `page_fill` shows through (user request
+        // 26.12.2026: «у журнала фон сделай такой же как у редактора конфига»).
         let backdrop = out.shapes.iter().any(|sh| match &sh.shape {
             egui::epaint::Shape::Rect(r) => {
-                r.fill == pane && r.rect.area() > 0.5 * (size.x * size.y) && r.corner_radius == cr4
+                r.fill == pane && r.rect.area() > 0.5 * (size.x * size.y)
             }
             _ => false,
         });
-        assert!(backdrop, "logs page backdrop missing");
+        assert!(!backdrop, "logs page must not paint a pane-tone backdrop");
+        // The text card carries the editor TextEdit background colour plus
+        // the usual pane border and corner radius.
+        let card_fill = ctx.global_style().visuals.text_edit_bg_color();
         let panel = out.shapes.iter().any(|sh| match &sh.shape {
             egui::epaint::Shape::Rect(r) => {
-                r.stroke.width > 0.0 && r.stroke.color == border && r.corner_radius == cr4
+                r.fill == card_fill
+                    && r.stroke.width > 0.0
+                    && r.stroke.color == border
+                    && r.corner_radius == cr4
             }
             _ => false,
         });
-        assert!(panel, "logs text panel border missing");
+        assert!(panel, "logs text panel with editor-tone fill missing");
     }
 
     #[test]
@@ -747,5 +992,79 @@ mod tests {
         assert!(parse_api_payload(r#"{"lines":"x","last":1}"#).is_none());
         assert!(parse_api_payload(r#"{"lines":[],"last":"oops"}"#).is_none());
         assert!(format_log_timestamp(log_timestamp(Some(&serde_json::json!("bad")))).is_empty());
+    }
+
+    /// Drag selection in the log survives a right-click press and hold
+    /// (user request 26.12.2026: context menu select/copy — the menu must
+    /// see the selection the user made, engine_config protection pattern).
+    #[test]
+    fn logs_right_click_keeps_selection_headless() {
+        let _guard = crate::ui::measure_guard();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let shared = crate::ui::new_context(
+            crate::config::Config::default(),
+            crate::sudo::Sudo::new(""),
+            rt.handle().clone(),
+        );
+        let mut app = LogsApp::new(shared);
+        app.text = (0..30)
+            .map(|i| format!("line {i}: some log content with words"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let ctx = egui::Context::default();
+        let size = egui::vec2(900.0, 600.0);
+        let mut input = egui::RawInput::default();
+        input.screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size));
+        input.viewports = std::iter::once((
+            egui::ViewportId::ROOT,
+            egui::ViewportInfo {
+                inner_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                ..Default::default()
+            },
+        ))
+        .collect();
+        let pb = |pos: egui::Pos2, button: egui::PointerButton, pressed: bool| {
+            egui::Event::PointerButton {
+                pos,
+                button,
+                pressed,
+                modifiers: egui::Modifiers::default(),
+            }
+        };
+        let mut frame = |evts: Vec<egui::Event>| {
+            input.events = evts;
+            let mut out = ctx.run_ui(input.clone(), |ui| app.render(ui));
+            out.textures_delta.clear();
+        };
+        let p1 = egui::pos2(30.0, 30.0);
+        let p2 = egui::pos2(200.0, 30.0);
+        frame(vec![egui::Event::PointerMoved(p1)]);
+        frame(vec![pb(p1, egui::PointerButton::Primary, true)]);
+        frame(vec![egui::Event::PointerMoved(p2)]);
+        frame(vec![pb(p2, egui::PointerButton::Primary, false)]);
+        frame(Vec::new());
+        let log_id = egui::Id::unique("logs_editor_text");
+        let sel_before = egui::widgets::text_edit::TextEditState::load(&ctx, log_id)
+            .and_then(|s| s.cursor.char_range())
+            .expect("selection after drag");
+        assert!(!sel_before.is_empty(), "drag selection expected");
+        // Right press, keep the button held, then release: the snapshot
+        // protection must keep the selection alive through all of it.
+        frame(vec![pb(p2, egui::PointerButton::Secondary, true)]);
+        frame(Vec::new());
+        let held = egui::widgets::text_edit::TextEditState::load(&ctx, log_id)
+            .and_then(|s| s.cursor.char_range());
+        assert!(
+            held.map(|r| !r.is_empty()).unwrap_or(false),
+            "selection must survive the right-click press"
+        );
+        frame(vec![pb(p2, egui::PointerButton::Secondary, false)]);
+        frame(Vec::new());
+        let post = egui::widgets::text_edit::TextEditState::load(&ctx, log_id)
+            .and_then(|s| s.cursor.char_range());
+        assert!(
+            post.map(|r| !r.is_empty()).unwrap_or(false),
+            "selection must survive the right-click release"
+        );
     }
 }
