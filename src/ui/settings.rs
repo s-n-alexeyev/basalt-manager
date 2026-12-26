@@ -12,8 +12,10 @@ use crate::ui::{DialogKind, Shared};
 /// Fixed window width — parity with the original's
 /// `setFixedSize(520, sizeHint().height())` (`SettingsDialog` + `_SettingsSizeGuard`).
 pub const SETTINGS_WIDTH: f32 = 520.0;
-/// Central-panel frame margin (all sides).
-const FORM_MARGIN: f32 = 12.0;
+/// Central-panel frame margin: zero — the content aligns with the other
+/// pages' margins (user request 26.12.2026: no empty bands between the tab
+/// card and the window edges, like on Monitoring).
+const FORM_MARGIN: f32 = 0.0;
 /// Gap between the label column and the field column (QGridLayout spacing).
 const LABEL_FIELD_GAP: f32 = 10.0;
 /// Height of one form row (original Qt rows are ~25-26 px tall).
@@ -1087,6 +1089,10 @@ fn form_row<R>(
 
 /// A generic combo cell.
 fn combo(ui: &mut Ui, w: f32, id: &str, selected: impl AsRef<str>, body: impl FnOnce(&mut Ui)) {
+    // Choice fields take about a third of the field column (user request
+    // 26.12.2026: «поля с выбором … не нужны такие длинные! оставь где-то
+    // треть»).
+    let w = (w / 3.0).max(120.0);
     egui::ComboBox::from_id_salt(id)
         .selected_text(selected.as_ref())
         .width(w)
@@ -1385,7 +1391,9 @@ mod tests {
     #[test]
     fn settings_columns_fill_fixed_width() {
         let inner = SETTINGS_WIDTH - FORM_MARGIN * 2.0;
-        assert!((inner - 496.0).abs() < 1e-3);
+        // FORM_MARGIN is 0 now (content aligns with the other pages), so the
+        // inner width equals the fixed window width.
+        assert!((inner - 520.0).abs() < 1e-3);
 
         // Short labels (English/Russian): fields get the wide remainder.
         let (l, f) = column_widths(inner, 200.0);
