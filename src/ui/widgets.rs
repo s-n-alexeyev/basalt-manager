@@ -530,11 +530,10 @@ pub fn mix_color(a: Color32, b: Color32, t: f32) -> Color32 {
 /// as a distinct band over the near-black page; the light theme needs the
 /// brighter `pane_fill` (page and header fills coincide there).
 pub fn toolbar_fill(ui: &Ui) -> Color32 {
-    if ui.visuals().dark_mode {
-        header_fill(ui)
-    } else {
-        pane_fill(ui)
-    }
+    // User decision 26.12.2026 (second round): the horizontal menus take the
+    // color the vertical menu had — `pane_fill` in both themes (#1B1E20
+    // dark, #FCFCFC light) instead of the lighter `header_fill` band.
+    pane_fill(ui)
 }
 
 /// Styled top-bar frame for the unified toolbars (user request 26.12.2026:
@@ -2645,7 +2644,7 @@ mod tests {
             btn_h >= 44.0 && btn_h <= 64.0 && btn_w <= 90.0 && TOOL_CAP_FONT_PX <= 10.5,
             "ribbon-cell metrics: h={btn_h} w={btn_w}"
         );
-        let band = Color32::from_rgb(0x31, 0x36, 0x3B); // header_fill (dark)
+        let band = Color32::from_rgb(0x1B, 0x1E, 0x20); // pane_fill (dark)
         let border = Color32::from_rgb(104, 109, 119); // pane_border_color (dark)
         assert!(
             out.shapes.iter().any(|sh| matches!(
@@ -3203,7 +3202,7 @@ mod tests {
             rest_top = ui.cursor().min.y;
         });
         out.textures_delta.clear();
-        let band = Color32::from_rgb(0x31, 0x36, 0x3B);
+        let band = Color32::from_rgb(0x1B, 0x1E, 0x20); // pane_fill (dark)
         let band_bottom = out
             .shapes
             .iter()
