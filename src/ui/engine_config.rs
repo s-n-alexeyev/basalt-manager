@@ -1484,18 +1484,19 @@ impl EngineConfigApp {
                     {
                         close_clicked = true;
                     }
-                    // Right-aligned arrow toggle for the launch-keys panel
-                    // (user request 26.12.2026: «справа на тулбаре, со
-                    // стрелкой вправо … этой же кнопой закрываем»): › when
-                    // the panel is hidden (click opens it), ‹ when shown
-                    // (click closes it). Caption «Launch keys» added per
-                    // user request («сделай подпись, а не только стрелки»).
+                    // Right-aligned arrow toggle for the launch-keys panel.
+                    // The arrow points where the panel travels (user request
+                    // 26.12.2026: «стрелки для действий поменяй местами»):
+                    // hidden → ‹ (click opens, panel slides in from the
+                    // right edge), shown → › (click collapses toward the
+                    // edge). Caption «Launch keys» added per user request
+                    // («сделай подпись, а не только стрелки»).
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.spacing_mut().item_spacing.x = 4.0;
                         let arrow_icon = if self.keys_visible {
-                            VectorIcon::Back
-                        } else {
                             VectorIcon::Forward
+                        } else {
+                            VectorIcon::Back
                         };
                         let tip = if !keys_enabled {
                             i18n::tr("Engine help is not available")
