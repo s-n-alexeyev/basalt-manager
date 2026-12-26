@@ -3,6 +3,7 @@
   "name": "Українська",
   "strings": {
     "Translate": "Переклад",
+    "Off": "Вимк.",
     "Stop and disable": "Зупинити та вимкнути",
     "Leave enabled": "Залишити увімкненою",
     "Windows service (SCM)": "Сервіс Windows (SCM)",

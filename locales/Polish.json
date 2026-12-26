@@ -3,6 +3,7 @@
   "name": "Polski",
   "strings": {
     "Translate": "Tłumaczenie",
+    "Off": "Wyłączone",
     "Stop and disable": "Zatrzymaj i wyłącz",
     "Leave enabled": "Zostaw włączone",
     "Windows service (SCM)": "Usługa Windows (SCM)",

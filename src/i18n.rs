@@ -528,10 +528,12 @@ mod tests {
                 .get("strings")
                 .and_then(|s| s.as_object())
                 .unwrap_or_else(|| panic!("{_stem}: no strings object"));
-            assert!(
-                strings.contains_key("Translate"),
-                "{_stem} missing Translate"
-            );
+            for key in ["Translate", "Off"] {
+                assert!(
+                    strings.contains_key(key),
+                    "{_stem} missing {key}"
+                );
+            }
         }
     }
 

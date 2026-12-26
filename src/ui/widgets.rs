@@ -336,7 +336,7 @@ pub fn tool_button(
     label: &str,
     enabled: bool,
 ) -> Response {
-    tool_button_state(ui, icon, label, enabled, false)
+    tool_button_state(ui, icon, label, None, enabled, false)
 }
 
 /// Toolbar button in a toggle/selected state (e.g. Launch keys panel).
@@ -347,35 +347,59 @@ pub fn tool_toggle(
     selected: bool,
     enabled: bool,
 ) -> Response {
-    tool_button_state(ui, icon, label, enabled, selected)
+    tool_button_state(ui, icon, label, None, enabled, selected)
+}
+
+/// Toolbar cell with an extra caption line under the label (sublabel), e.g.
+/// the active translation service shown under «Перевод» (user request
+/// 26.12.2026: «чтобы было видно чем осуществляется перевод»). The cell keeps
+/// the usual two caption rows when label+sub fit them; a 2-line label plus a
+/// sublabel grows the cell by one row.
+pub fn tool_button_sub(
+    ui: &mut Ui,
+    icon: VectorIcon,
+    label: &str,
+    sub: &str,
+    enabled: bool,
+) -> Response {
+    tool_button_state(ui, icon, label, Some(sub), enabled, false)
 }
 
 fn tool_button_state(
     ui: &mut Ui,
     icon: VectorIcon,
     label: &str,
+    sub: Option<&str>,
     enabled: bool,
     selected: bool,
 ) -> Response {
     let visuals = ui.visuals().clone();
     let cap_font = FontId::proportional(TOOL_CAP_FONT_PX);
     let lines = wrap_caption_lines(ui.ctx(), label, TOOL_CAP_MAX_W, TOOL_CAP_MAX_ROWS);
+    let sub_lines: Vec<String> = match sub {
+        Some(s) if !s.is_empty() => wrap_caption_lines(ui.ctx(), s, TOOL_CAP_MAX_W, 1),
+        _ => Vec::new(),
+    };
     let line_h = ui.ctx().fonts_mut(|f| f.row_height(&cap_font));
-    let cap_w = ui.ctx().fonts_mut(|f| {
-        lines
-            .iter()
-            .map(|l| {
-                f.layout_no_wrap(l.clone(), cap_font.clone(), egui::Color32::WHITE)
-                    .size()
-                    .x
-            })
-            .fold(0.0f32, f32::max)
-    });
+    let measure = |ls: &Vec<String>| -> f32 {
+        ui.ctx().fonts_mut(|f| {
+            ls.iter()
+                .map(|l| {
+                    f.layout_no_wrap(l.clone(), cap_font.clone(), egui::Color32::WHITE)
+                        .size()
+                        .x
+                })
+                .fold(0.0f32, f32::max)
+        })
+    };
+    let cap_w = measure(&lines).max(measure(&sub_lines));
     // Narrow cell: as wide as the widest caption line (or the icon), so the
     // toolbar packs many actions per row instead of wide icon+text pills.
     let cell_w = (TOOL_ICON_PX.max(cap_w) + 2.0 * TOOL_CELL_PAD).max(30.0);
-    let h = 2.0 * TOOL_CELL_PAD + TOOL_ICON_PX + TOOL_CAP_GAP
-        + TOOL_CAP_MAX_ROWS as f32 * line_h;
+    // Rows: label lines + sublabel lines, never fewer than the usual two so
+    // every cell keeps the same height when captions fit.
+    let rows = (lines.len() + sub_lines.len()).max(TOOL_CAP_MAX_ROWS);
+    let h = 2.0 * TOOL_CELL_PAD + TOOL_ICON_PX + TOOL_CAP_GAP + rows as f32 * line_h;
     // Disabled buttons must not register clicks: hover sense only.
     let sense = if enabled {
         Sense::click()
@@ -413,7 +437,7 @@ fn tool_button_state(
         color,
     );
     let mut y = iy + TOOL_ICON_PX + TOOL_CAP_GAP;
-    for l in &lines {
+    for l in lines.iter().chain(sub_lines.iter()) {
         ui.painter().text(
             pos2(rect.center().x, y),
             egui::Align2::CENTER_TOP,
@@ -2702,6 +2726,55 @@ mod tests {
         let lines = wrap_caption_lines(&ctx, "Supercalifragilistic", TOOL_CAP_MAX_W, 2);
         assert_eq!(lines.len(), 1);
         assert!(width(&lines[0]) <= TOOL_CAP_MAX_W + 0.5);
+    }
+
+    /// The sublabel line fits the usual two caption rows when the label is a
+    /// single line, and grows the cell by exactly one row on top of a 2-line
+    /// caption (user request 26.12.2026: active service visible under
+    /// «Перевод» without breaking the toolbar cell height).
+    #[test]
+    fn tool_button_sub_grows_only_when_caption_rows_are_used_up() {
+        let _guard = crate::ui::measure_guard();
+        let ctx = crate::ui::measure_context();
+        let two_line = "alpha beta gamma delta";
+        let mut h = [0.0f32; 4];
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(
+                    pos2(0.0, 0.0),
+                    egui::vec2(600.0, 400.0),
+                )),
+                ..Default::default()
+            },
+            |ui| {
+                h[0] = tool_button(ui, VectorIcon::Close, "Save", true).rect.height();
+                h[1] = tool_button_sub(ui, VectorIcon::Close, "Save", "Google", true)
+                    .rect
+                    .height();
+                h[2] = tool_button(ui, VectorIcon::Close, two_line, true).rect.height();
+                h[3] = tool_button_sub(ui, VectorIcon::Close, two_line, "sub", true)
+                    .rect
+                    .height();
+            },
+        );
+        out.textures_delta.clear();
+        let line_h = ctx
+            .fonts_mut(|f| f.row_height(&FontId::proportional(TOOL_CAP_FONT_PX)));
+        // 1-line label + sublabel: same height as the plain cell (two rows).
+        assert!(
+            (h[1] - h[0]).abs() < 0.5,
+            "sublabel must fit the usual rows: {} vs {}",
+            h[0],
+            h[1]
+        );
+        // 2-line label + sublabel: exactly one extra row.
+        assert!(
+            (h[3] - h[2] - line_h).abs() < 0.5,
+            "2-line caption + sublabel adds one row: {} vs {} (line_h {})",
+            h[2],
+            h[3],
+            line_h
+        );
     }
 
     /// The stacked field control: icon above a narrow compact input, and the

@@ -3,6 +3,7 @@
   "name": "العربية",
   "strings": {
     "Translate": "ترجمة",
+    "Off": "إيقاف",
     "Stop and disable": "إيقاف وتعطيل",
     "Leave enabled": "إبقاء مفعلاً",
     "Windows service (SCM)": "خدمة Windows (SCM)",

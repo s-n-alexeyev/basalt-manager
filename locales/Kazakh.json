@@ -3,6 +3,7 @@
   "name": "Қазақша",
   "strings": {
     "Translate": "Аударма",
+    "Off": "Өшіру",
     "Stop and disable": "Тоқтату және өшіру",
     "Leave enabled": "Қосулы қалдыру",
     "Windows service (SCM)": "Windows қызметі (SCM)",

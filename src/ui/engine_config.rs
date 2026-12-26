@@ -1376,6 +1376,19 @@ impl EngineConfigApp {
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing.x = 4.0;
                     use crate::ui::vector_icons::VectorIcon;
+                    // «Save» is always the leftmost cell (user request
+                    // 26.12.2026: «сохранить всегда и везде крайняя левая
+                    // кнопка»).
+                    if crate::ui::widgets::tool_button(
+                        ui,
+                        VectorIcon::Save,
+                        &i18n::tr("Save"),
+                        true,
+                    )
+                    .clicked()
+                    {
+                        save_clicked = true;
+                    }
                     if models_enabled {
                         if crate::ui::widgets::tool_button(
                             ui,
@@ -1397,10 +1410,21 @@ impl EngineConfigApp {
                     // whose popup lists the translation services. The Google
                     // entry is the plain brand «Google» (user: «оставь просто
                     // Google»). Standard Lucide «languages» glyph.
-                    let tr_btn = crate::ui::widgets::tool_button(
+                    // Active service always visible on a second caption line
+                    // (user request 26.12.2026: «чтобы было видно чем
+                    // осуществляется перевод»): short name of the current
+                    // source under the «Перевод» caption.
+                    let tr_sub = match self.translate_source.as_str() {
+                        "mymemory" => i18n::tr("MyMemory"),
+                        "model" => i18n::tr("Model"),
+                        "none" => i18n::tr("Off"),
+                        _ => i18n::tr("Google"),
+                    };
+                    let tr_btn = crate::ui::widgets::tool_button_sub(
                         ui,
                         VectorIcon::Translate,
                         &i18n::tr("Translate"),
+                        &tr_sub,
                         true,
                     );
                     // `on_hover_text` consumes the Response; rebind so the
@@ -1459,16 +1483,6 @@ impl EngineConfigApp {
                         .clicked()
                     {
                         close_clicked = true;
-                    }
-                    if crate::ui::widgets::tool_button(
-                        ui,
-                        VectorIcon::Save,
-                        &i18n::tr("Save"),
-                        true,
-                    )
-                    .clicked()
-                    {
-                        save_clicked = true;
                     }
                     // Right-aligned arrow toggle for the launch-keys panel
                     // (user request 26.12.2026: «справа на тулбаре, со
@@ -1535,6 +1549,10 @@ impl EngineConfigApp {
                 // Bordered panel like the sidebar (user request 26.12.2026:
                 // «само окно тоже сделай с рамкой»). The X close button is
                 // gone — the toolbar arrow toggle closes the panel now.
+                // The outer left margin keeps the uniform 8 px gap to the
+                // content area (user hit 26.12.2026: «зачем прилипил 2 окна
+                // вместе, я же говорил про промежутки») — same mechanism as
+                // the toolbar band's outer bottom gap.
                 .frame({
                     let fill = crate::ui::widgets::pane_fill(ui);
                     let border = crate::ui::widgets::pane_border_color(ui);
@@ -1545,6 +1563,12 @@ impl EngineConfigApp {
                             crate::ui::widgets::CORNER_R as u8,
                         ))
                         .inner_margin(egui::Margin::symmetric(8, 6))
+                        .outer_margin(egui::Margin {
+                            left: crate::ui::widgets::TOOLBAR_GAP as i8,
+                            right: 0,
+                            top: 0,
+                            bottom: 0,
+                        })
                 })
                 .show(ui, |ui| {
                     super::widgets::control_row(ui, |ui| {

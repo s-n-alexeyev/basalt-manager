@@ -3,6 +3,7 @@
   "name": "Français",
   "strings": {
     "Translate": "Traduction",
+    "Off": "Désactivé",
     "Stop and disable": "Arrêter et désactiver",
     "Leave enabled": "Laisser activé",
     "Windows service (SCM)": "Service Windows (SCM)",

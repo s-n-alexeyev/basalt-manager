@@ -3,6 +3,7 @@
   "name": "Беларуская",
   "strings": {
     "Translate": "Пераклад",
+    "Off": "Выкл.",
     "Stop and disable": "Спыніць і адключыць",
     "Leave enabled": "Пакінуць уключанай",
     "Windows service (SCM)": "Сэрвіс Windows (SCM)",

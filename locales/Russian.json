@@ -3,6 +3,7 @@
   "name": "Русский",
   "strings": {
     "Translate": "Перевод",
+    "Off": "Выкл.",
     "Stop and disable": "Остановить и отключить",
     "Leave enabled": "Оставить включённой",
     "Windows service (SCM)": "Служба Windows (SCM)",

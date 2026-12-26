@@ -3,6 +3,7 @@
   "name": "日本語",
   "strings": {
     "Translate": "翻訳",
+    "Off": "オフ",
     "Stop and disable": "停止して無効化",
     "Leave enabled": "有効のままにする",
     "Windows service (SCM)": "Windows サービス (SCM)",
