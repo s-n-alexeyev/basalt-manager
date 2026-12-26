@@ -1627,7 +1627,15 @@ impl EngineConfigApp {
                 let _ = p;
             }
             let avail_h = ui.available_height();
-            let editor_max_h = (avail_h - 24.0).max(60.0);
+            // Reserve room for the JSON status line only when there is an
+            // error; otherwise the editor fills the pane so its frame bottom
+            // aligns with the content/sidebar bottom (identical margins, user
+            // request 26.12.2026: «зачем снизу такой отступ??»).
+            let editor_max_h = if self.json_err.is_some() {
+                (avail_h - 24.0).max(60.0)
+            } else {
+                avail_h.max(60.0)
+            };
             let editor_scroll_out = egui::ScrollArea::vertical()
                 .id_salt("engine_config_editor")
                 .max_height(editor_max_h)
@@ -2716,6 +2724,69 @@ mod tests {
         assert!(
             frame_h < size.y,
             "editor frame must be viewport-sized, got height {frame_h} for a {} px window",
+            size.y
+        );
+    }
+
+    /// With a valid (error-free) config the editor fills the pane all the way
+    /// to the bottom, so its frame bottom aligns with the content/sidebar
+    /// bottom (identical margins, user request 26.12.2026: «зачем снизу такой
+    /// отступ??»). The 24 px for the JSON status line is reserved only when
+    /// there is an error.
+    #[test]
+    fn editor_fills_to_bottom_when_json_valid() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let shared = crate::ui::new_context(
+            crate::config::Config::default(),
+            crate::sudo::Sudo::new(""),
+            rt.handle().clone(),
+        );
+        let mut app = EngineConfigApp::new(shared);
+        // Tall VALID json: no error line, content taller than the viewport.
+        let mut lines = vec!["{".to_string()];
+        for i in 0..198 {
+            lines.push(format!("  \"key_{i}\": {i},"));
+        }
+        lines.push("  \"last\": 0".to_string());
+        lines.push("}".to_string());
+        app.text = lines.join("\n");
+        let size = egui::vec2(900.0, 700.0);
+        let ctx = egui::Context::default();
+        let border = Color32::from_rgb(0x68, 0x6D, 0x77); // dark-theme pane border
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), size)),
+                ..Default::default()
+            },
+            |ui| app.render(ui),
+        );
+        out.textures_delta.clear();
+        assert!(app.json_err.is_none(), "test json must be valid");
+        // The editor frame: the lowest radius-4 pane-bordered rect (the
+        // toolbar frame is short and sits at the top).
+        let frame_bottom = out
+            .shapes
+            .iter()
+            .filter_map(|sh| match &sh.shape {
+                egui::epaint::Shape::Rect(r) => {
+                    if r.stroke.width > 0.0
+                        && r.stroke.color == border
+                        && r.corner_radius.nw == crate::ui::widgets::CORNER_R as u8
+                    {
+                        Some(r.rect.bottom())
+                    } else {
+                        None
+                    }
+                }
+                _ => None,
+            })
+            .max_by(|a, b| a.partial_cmp(b).unwrap())
+            .expect("editor frame outline missing");
+        // The frame bottom sits at the content bottom (size.y - 8), NOT 24 px
+        // higher (the old unconditional reservation).
+        assert!(
+            frame_bottom > size.y - 20.0,
+            "editor must fill to the bottom when json is valid, got bottom {frame_bottom} for a {} px window",
             size.y
         );
     }
