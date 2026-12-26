@@ -319,6 +319,59 @@ pub fn config_value_facts(key: &str, facts: Option<&ValueFacts>) -> Vec<String> 
     out
 }
 
+/// Providers with a per-request query limit: MyMemory answers
+/// `403 QUERY LENGTH LIMIT EXCEEDED. MAX ALLOWED QUERY : 500 CHARS`, and
+/// long Google requests get throttled. Hover-translation of long help
+/// blocks (user hit 26.12.2026: «почему этот длинный фрагмент текста при
+/// наведении через гугул не переводится, хотя более короткие фрагменты
+/// переводятся») therefore goes through chunks of at most this size.
+pub const TR_CHUNK_MAX: usize = 450;
+
+/// Split `text` into segments of at most `max` chars for the translation
+/// providers with a per-request limit. Newlines are the preferred cut
+/// points (each segment keeps its terminating `'\n'`), an over-long line is
+/// split greedily at spaces, an over-long single word is hard-cut at a char
+/// boundary. Concatenating the chunks restores `text` exactly. Pure layout
+/// helper (unit-tested).
+pub fn split_translation_chunks(text: &str, max: usize) -> Vec<String> {
+    let mut chunks: Vec<String> = Vec::new();
+    let mut cur = String::new();
+    for line in text.split_inclusive('\n') {
+        if !cur.is_empty() && cur.chars().count() + line.chars().count() > max {
+            chunks.push(std::mem::take(&mut cur));
+        }
+        if line.chars().count() > max {
+            // Greedy word split inside the over-long line.
+            let mut wcur = String::new();
+            for word in line.split_inclusive(' ') {
+                if !wcur.is_empty() && wcur.chars().count() + word.chars().count() > max {
+                    chunks.push(std::mem::take(&mut wcur));
+                }
+                let mut w = word;
+                while w.chars().count() > max {
+                    let idx = w
+                        .char_indices()
+                        .nth(max)
+                        .map(|(i, _)| i)
+                        .unwrap_or(w.len());
+                    chunks.push(w[..idx].to_string());
+                    w = &w[idx..];
+                }
+                wcur.push_str(w);
+            }
+            if !wcur.is_empty() {
+                chunks.push(wcur);
+            }
+            continue;
+        }
+        cur.push_str(line);
+    }
+    if !cur.is_empty() {
+        chunks.push(cur);
+    }
+    chunks
+}
+
 /// Fetch Google Translate (`fetch_google_translation`), 6 s timeout.
 pub async fn fetch_google_translation(text: &str, lang: &str) -> Option<String> {
     // Google's translate endpoint rejects HTTP/2 requests from this client
@@ -362,6 +415,22 @@ pub async fn fetch_translation_with_fallback(
     lang: &str,
     primary: &str,
 ) -> Option<String> {
+    if text.chars().count() <= TR_CHUNK_MAX {
+        return fetch_one_provider(text, lang, primary).await;
+    }
+    // Long text: a provider that rejects the whole query (MyMemory's 500-char
+    // limit) or throttles long requests still translates short chunks —
+    // translate chunk by chunk and concatenate.
+    let chunks = split_translation_chunks(text, TR_CHUNK_MAX);
+    let mut out = String::new();
+    for chunk in &chunks {
+        out.push_str(&fetch_one_provider(chunk, lang, primary).await?);
+    }
+    Some(out)
+}
+
+/// Primary provider first, the other one as fallback (single request).
+async fn fetch_one_provider(text: &str, lang: &str, primary: &str) -> Option<String> {
     if primary == "mymemory" {
         match fetch_mymemory_translation(text, lang).await {
             Some(t) => Some(t),
@@ -448,6 +517,36 @@ mod tests {
         for k in CONFIG_KEY_HELP_KEYS {
             assert!(config_key_help(k).is_some(), "missing help for {k}");
         }
+    }
+
+    #[test]
+    fn split_translation_chunks_keeps_concat_and_bounds() {
+        // Multi-line help block (the long --kv description shape): chunks
+        // stay within the limit and concatenate back to the original.
+        let text = "line one\nline two\n".repeat(30);
+        for max in [100usize, TR_CHUNK_MAX] {
+            let chunks = split_translation_chunks(&text, max);
+            assert!(
+                chunks.iter().all(|c| c.chars().count() <= max),
+                "chunk over limit at max {max}"
+            );
+            assert_eq!(chunks.concat(), text, "concat must restore text");
+        }
+        // Short text stays a single chunk.
+        assert_eq!(
+            split_translation_chunks("hello", TR_CHUNK_MAX),
+            vec!["hello".to_string()]
+        );
+        // Over-long single word: hard-cut at char boundaries.
+        let word = "x".repeat(1000);
+        let chunks = split_translation_chunks(&word, TR_CHUNK_MAX);
+        assert_eq!(chunks.concat(), word);
+        assert!(chunks.iter().all(|c| c.chars().count() <= TR_CHUNK_MAX));
+        // Over-long single line: greedy word split.
+        let line: String = (0..60).map(|i| format!("word{i} ")).collect();
+        let chunks = split_translation_chunks(&line, 100);
+        assert_eq!(chunks.concat(), line);
+        assert!(chunks.iter().all(|c| c.chars().count() <= 100));
     }
 
     #[test]
