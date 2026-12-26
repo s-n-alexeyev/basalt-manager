@@ -2685,6 +2685,14 @@ impl MainWindowApp {
                         CornerRadius::same(widgets::CORNER_R as u8),
                         widgets::pane_fill(ui),
                     );
+                    // Same outline as the cards (user request 26.12.2026:
+                    // «у меню тогда тоже сделай обводку»).
+                    ui.painter().rect_stroke(
+                        pane,
+                        CornerRadius::same(widgets::CORNER_R as u8),
+                        Stroke::new(1.0, widgets::pane_border_color(ui)),
+                        egui::StrokeKind::Inside,
+                    );
                     let inner_rect = pane.shrink(pad as f32);
                     let mut inner = ui.new_child(
                         egui::UiBuilder::new()
@@ -3505,6 +3513,24 @@ mod tests {
             sidebar.corner_radius,
             CornerRadius::same(widgets::CORNER_R as u8)
         );
+        // The menu pane carries the same outline as the cards.
+        let dark = ctx.global_style().visuals.dark_mode;
+        let border = if dark {
+            Color32::from_rgb(104, 109, 119)
+        } else {
+            Color32::from_rgb(165, 170, 180)
+        };
+        let outlined = out.shapes.iter().any(|sh| {
+            if let egui::epaint::Shape::Rect(r) = &sh.shape {
+                (r.rect.left() - SHELL_MARGIN).abs() < 0.5
+                    && (r.rect.width() - SIDEBAR_W).abs() < 0.5
+                    && r.stroke.width > 0.0
+                    && r.stroke.color == border
+            } else {
+                false
+            }
+        });
+        assert!(outlined, "sidebar pane must carry the card-style outline");
         // Content pane starts after the same lateral gap and ends at the same
         // right margin; both panes stop at the same bottom line.
         let content_right = size.x - SHELL_MARGIN;
