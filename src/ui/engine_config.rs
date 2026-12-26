@@ -392,6 +392,7 @@ pub(crate) fn ctx_menu_selection_transition(
     secondary_active: bool,
     force_window: bool,
     no_buttons_down: bool,
+    menu_click: bool,
 ) -> Option<egui::text::CCursorRange> {
     // While the right button is down (`secondary_active`), and on button-free
     // frames of the restore window, the snapshot is authoritative.
@@ -403,7 +404,17 @@ pub(crate) fn ctx_menu_selection_transition(
     // button-free and refreshed the snapshot from the collapsed cursor egui
     // draws on the press frame — destroying the real selection before the
     // release restored it. That was the persistent selection loss.
-    if secondary_active || (force_window && no_buttons_down) {
+    //
+    // `menu_click`: a primary press while the context menu is open (clicking
+    // a menu item, or clicking away to close it). egui collapses the
+    // selection on ANY primary press (`pointer_interaction` reacts to
+    // `any_pressed`), and on such a frame `no_buttons_down` is false (the
+    // button is held), so the two conditions above never fire — without this
+    // third one the selection died on the menu click (user hit
+    // 26.12.2026: «почему после выбора контестного пункта меню в редакторе
+    // или логе, выделение слетает»). Restoring here keeps the highlight and
+    // makes «Copy» copy the real selection, like a native editor.
+    if secondary_active || (force_window && no_buttons_down) || menu_click {
         return snapshot.clone();
     }
     if no_buttons_down {
@@ -1893,12 +1904,17 @@ impl EngineConfigApp {
                                 let cur_range =
                                     egui::widgets::text_edit::TextEditState::load(ui.ctx(), ed_id)
                                         .and_then(|s| s.cursor.char_range());
+                                // A primary press while the menu is open = a
+                                // click on a menu item (or away to close it):
+                                // keep the selection through the collapse.
+                                let menu_click = primary_down && self.ctx_menu_open;
                                 let restore = ctx_menu_selection_transition(
                                     &mut self.sel_snapshot,
                                     cur_range,
                                     secondary_active,
                                     force_window,
                                     ui.ctx().input(|i| !i.pointer.any_down()),
+                                    menu_click,
                                 );
                                 // egui ALSO collapses the selection at the START
                                 // of `show` when the widget lacks focus
@@ -2636,14 +2652,14 @@ mod tests {
         // Button-free frame (menu closed): the snapshot picks up the live
         // selection.
         assert_eq!(
-            ctx_menu_selection_transition(&mut snap, Some(range), false, false, true),
+            ctx_menu_selection_transition(&mut snap, Some(range), false, false, true, false),
             None
         );
         assert_eq!(ids(&snap), expected);
         // Right-click press: egui already collapsed the selection — restore
         // the snapshot so Copy/Paste still see it.
         assert_eq!(
-            ctx_menu_selection_transition(&mut snap, Some(mk(5, 5)), true, false, false),
+            ctx_menu_selection_transition(&mut snap, Some(mk(5, 5)), true, false, false, false),
             Some(range)
         );
         // HELD right button, next frame: no new press event, the cursor is
@@ -2652,46 +2668,55 @@ mod tests {
         // collapsed state (this is what permanently destroyed the selection:
         // with `any_pressed()` the held frame looked button-free).
         assert_eq!(
-            ctx_menu_selection_transition(&mut snap, Some(mk(5, 5)), true, true, false),
+            ctx_menu_selection_transition(&mut snap, Some(mk(5, 5)), true, true, false, false),
             Some(range)
         );
         assert_eq!(ids(&snap), expected);
         // Right-click RELEASE frame (egui collapses again here) — restore too.
         assert_eq!(
-            ctx_menu_selection_transition(&mut snap, Some(mk(5, 5)), true, true, true),
+            ctx_menu_selection_transition(&mut snap, Some(mk(5, 5)), true, true, true, false),
             Some(range)
         );
         assert_eq!(ids(&snap), expected);
         // Button-free frame of the restore window (menu open).
         assert_eq!(
-            ctx_menu_selection_transition(&mut snap, Some(mk(5, 5)), false, true, true),
+            ctx_menu_selection_transition(&mut snap, Some(mk(5, 5)), false, true, true, false),
             Some(range)
         );
         assert_eq!(ids(&snap), expected);
         // Force window with a button held (e.g. primary drag): no restore and
         // no snapshot refresh.
         assert_eq!(
-            ctx_menu_selection_transition(&mut snap, Some(mk(5, 5)), false, true, false),
+            ctx_menu_selection_transition(&mut snap, Some(mk(5, 5)), false, true, false, false),
             None
+        );
+        assert_eq!(ids(&snap), expected);
+        // Menu item click (primary press while the menu is open, button
+        // held): egui collapses on the press frame and `no_buttons_down` is
+        // false — the `menu_click` leg still restores the snapshot so the
+        // highlight survives and Copy copies the real selection.
+        assert_eq!(
+            ctx_menu_selection_transition(&mut snap, Some(mk(5, 5)), false, true, false, true),
+            Some(range)
         );
         assert_eq!(ids(&snap), expected);
         // A plain (non-secondary) button held: no restore, no refresh.
         assert_eq!(
-            ctx_menu_selection_transition(&mut snap, None, false, false, false),
+            ctx_menu_selection_transition(&mut snap, None, false, false, false, false),
             None
         );
         assert_eq!(ids(&snap), expected);
         // Menu closed again: button-free frames refresh the snapshot with
         // the live (restored) selection.
         assert_eq!(
-            ctx_menu_selection_transition(&mut snap, Some(range), false, false, true),
+            ctx_menu_selection_transition(&mut snap, Some(range), false, false, true, false),
             None
         );
         assert_eq!(ids(&snap), expected);
         // Empty snapshot: nothing to restore.
         let mut empty: Option<egui::text::CCursorRange> = None;
         assert_eq!(
-            ctx_menu_selection_transition(&mut empty, None, true, true, false),
+            ctx_menu_selection_transition(&mut empty, None, true, true, false, false),
             None
         );
     }
@@ -3177,12 +3202,15 @@ mod tests {
                                                     ed_id,
                                                 )
                                                 .and_then(|s| s.cursor.char_range());
+                                            let menu_click =
+                                                primary_down && ctx_menu_open.get();
                                             let restore = ctx_menu_selection_transition(
                                                 &mut snapshot,
                                                 cur_range,
                                                 secondary_active,
                                                 force_window,
                                                 ui.ctx().input(|i| !i.pointer.any_down()),
+                                                menu_click,
                                             );
                                             if secondary_active || force_window {
                                                 ui.ctx().memory_mut(|mem| mem.request_focus(ed_id));

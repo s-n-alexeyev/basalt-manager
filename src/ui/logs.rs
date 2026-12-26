@@ -609,6 +609,10 @@ impl LogsApp {
                                 log_id,
                             )
                             .and_then(|s| s.cursor.char_range());
+                        // A primary press while the menu is open = a click on
+                        // a menu item (or away to close it): keep the
+                        // selection through egui's press-frame collapse.
+                        let menu_click = primary_down && self.ctx_menu_open;
                         let restore =
                             crate::ui::engine_config::ctx_menu_selection_transition(
                                 &mut self.sel_snapshot,
@@ -616,6 +620,7 @@ impl LogsApp {
                                 secondary_active,
                                 force_window,
                                 ui.ctx().input(|i| !i.pointer.any_down()),
+                                menu_click,
                             );
                         if secondary_active || force_window {
                             ui.memory_mut(|mem| mem.request_focus(log_id));
@@ -1065,6 +1070,21 @@ mod tests {
         assert!(
             post.map(|r| !r.is_empty()).unwrap_or(false),
             "selection must survive the right-click release"
+        );
+        // Re-open the menu and click a menu item (primary press while the
+        // menu is open): egui collapses on the press frame, the `menu_click`
+        // leg must restore the selection (user hit 26.12.2026: «почему после
+        // выбора контестного пункта меню в редакторе или логе, выделение
+        // слетает»).
+        frame(vec![pb(p2, egui::PointerButton::Secondary, true)]);
+        frame(vec![pb(p2, egui::PointerButton::Secondary, false)]);
+        frame(Vec::new()); // sizing pass: the popup opens
+        frame(vec![pb(p2, egui::PointerButton::Primary, true)]);
+        let after_menu_click = egui::widgets::text_edit::TextEditState::load(&ctx, log_id)
+            .and_then(|s| s.cursor.char_range());
+        assert!(
+            after_menu_click.map(|r| !r.is_empty()).unwrap_or(false),
+            "selection must survive a context-menu item click"
         );
     }
 }
