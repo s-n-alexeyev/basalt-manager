@@ -497,6 +497,9 @@ mod tests {
 
     #[test]
     fn relevance_filter_and_status_text_follow_original() {
+        // Asserts default-language strings: serialized against the
+        // language-switch test via the shared i18n lock.
+        let _lang = crate::ui::lang_test_guard();
         let rows = vec![row("ubuntu 24.04 iso", 100, 5), row("something else", 200, 1)];
         let shown = displayed_rows("ubuntu", &rows, false);
         assert_eq!(shown.len(), 1);

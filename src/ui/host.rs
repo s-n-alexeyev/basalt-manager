@@ -2617,7 +2617,14 @@ pub fn run_tray_daemon(shared: Shared, tray: TrayIcon, wizard_needed: bool) -> !
                         *a = act;
                     }
                 }
-                crate::ipc::Msg::ConfigChanged => super::reload_config(&shared),
+                crate::ipc::Msg::ConfigChanged => {
+                    super::reload_config(&shared);
+                    // Push menu/icon/tooltip refresh on the next loop pass
+                    // instead of waiting for the poll tick (user hit: tray
+                    // tooltip lingered in the previous language after a
+                    // settings save, 26.12.2026).
+                    force_poll = true;
+                }
                 crate::ipc::Msg::OpenDialog(spawn) => {
                     daemon_spawn(&mut children, spawn.to_dialog_kind())
                 }
@@ -2761,6 +2768,9 @@ pub fn run_tray_daemon(shared: Shared, tray: TrayIcon, wizard_needed: bool) -> !
                 last_lang = lg;
                 last_show_icons = si;
                 last_theme = th.clone();
+                // Force the tooltip push below even if the string happens
+                // to compare equal (language switch changed it anyway).
+                last_tooltip = String::new();
                 let active = last_active.unwrap_or(false);
                 tray.set_menu(Some(Box::new(build_menu(
                     &shared,

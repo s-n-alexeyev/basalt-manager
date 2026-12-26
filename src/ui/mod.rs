@@ -1865,6 +1865,18 @@ pub fn measure_guard() -> std::sync::MutexGuard<'static, ()> {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
+/// Serialises tests that mutate the global i18n language or assert
+/// translated strings: the i18n state is process-global, so a test that
+/// switches the language races with parallel tests asserting the
+/// default-language text (observed 26.12.2026: the language-switch
+/// tooltip test failed the SSE/relevance tests mid-switch).
+pub fn lang_test_guard() -> std::sync::MutexGuard<'static, ()> {
+    static LANG_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    LANG_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
 /// Button with a rasterised monochrome glyph before the text (the original's
 /// buttons carry icons). `text` may be empty for an icon-only button.
 pub fn glyph_button(
@@ -2037,8 +2049,48 @@ mod tests {
         assert!(tray_tooltip(&shared, true).contains("starting engine"));
     }
 
+    /// The tray tooltip follows a language switch (user hit 26.12.2026:
+    /// tooltips lingered in the previous language after a settings save —
+    /// the daemon now forces a poll + tooltip push on ConfigChanged and
+    /// clears the cached tooltip on language change; see host.rs).
+    /// Holds [`lang_test_guard`]: the switch mutates process-global i18n.
+    #[test]
+    fn tray_tooltip_follows_language_switch() {
+        let _lang = crate::ui::lang_test_guard();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let shared = new_context(Config::default(), Sudo::new(""), rt.handle().clone());
+        // The plain active/inactive caption is gone (25.12.2026): drive the
+        // translated "starting engine" status line so both languages emit
+        // text instead of an empty tooltip.
+        shared.engine_starting.store(true, Ordering::SeqCst);
+        let orig = crate::i18n::current_lang();
+        crate::i18n::set_language("ru", None);
+        let tip_ru = tray_tooltip(&shared, false);
+        crate::i18n::set_language("pl", None);
+        let tip_pl = tray_tooltip(&shared, false);
+        crate::i18n::set_language(&orig, None);
+        // Assert only AFTER the restore: a failure must never leave the
+        // language switched for the rest of the suite.
+        assert!(
+            tip_ru != tip_pl && !tip_ru.is_empty(),
+            "tooltip must differ across languages: {tip_ru:?} vs {tip_pl:?}"
+        );
+        // Translated lines, not raw English keys.
+        assert!(
+            !tip_ru.contains("starting engine"),
+            "ru tooltip must be translated: {tip_ru}"
+        );
+        assert!(
+            !tip_pl.contains("starting engine"),
+            "pl tooltip must be translated: {tip_pl}"
+        );
+    }
+
     #[test]
     fn tray_tooltip_shows_sse_activity_phase_and_speed() {
+        // Asserts default-language strings: serialized against the
+        // language-switch test via the shared i18n lock.
+        let _lang = crate::ui::lang_test_guard();
         let rt = tokio::runtime::Runtime::new().unwrap();
         let shared = new_context(Config::default(), Sudo::new(""), rt.handle().clone());
         shared
