@@ -248,10 +248,10 @@ impl TorrentSearchApp {
         // Close in one top panel — the old bottom Close row is gone.
         let bar = egui::Panel::top("search_toolbar")
             .show_separator_line(false)
-            .frame(crate::ui::widgets::toolbar_frame());
+            .frame(crate::ui::widgets::toolbar_frame(ui));
         bar.show(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing.x = 8.0;
+                ui.spacing_mut().item_spacing.x = 4.0;
                 let enabled = self.sources.len();
                 let total = TORRENT_SOURCES.len();
                 let label = i18n::tr_f(
@@ -278,10 +278,11 @@ impl TorrentSearchApp {
                 ui.checkbox(&mut self.show_all, i18n::tr("Show all")).on_hover_text(i18n::tr(
                     "Show every returned row, including results that share no words with the query.",
                 ));
+                crate::ui::widgets::tool_separator(ui);
                 let resp = ui.add(
                     crate::ui::widgets::text_field(&mut self.query)
                         .hint_text(i18n::tr("Search torrents…"))
-                        .desired_width(260.0),
+                        .desired_width(200.0),
                 );
                 if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                     self.start_search();
@@ -311,10 +312,11 @@ impl TorrentSearchApp {
                         self.start_search();
                     }
                 }
+                crate::ui::widgets::tool_separator(ui);
                 let mresp = ui.add(
                     crate::ui::widgets::text_field(&mut self.magnet_input)
                         .hint_text(i18n::tr("Paste magnet link…"))
-                        .desired_width(260.0),
+                        .desired_width(200.0),
                 );
                 let magnet_enter =
                     mresp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
@@ -330,6 +332,7 @@ impl TorrentSearchApp {
                     let text = self.magnet_input.clone();
                     self.open_magnet(&text);
                 }
+                crate::ui::widgets::tool_separator(ui);
                 if crate::ui::widgets::tool_button(
                     ui,
                     crate::ui::vector_icons::VectorIcon::Close,

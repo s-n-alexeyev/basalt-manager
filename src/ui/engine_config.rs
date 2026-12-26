@@ -1360,10 +1360,10 @@ impl EngineConfigApp {
         // CentralPanel so it keeps only the remaining space.
         egui::Panel::top("engine_config_toolbar")
             .show_separator_line(false)
-            .frame(crate::ui::widgets::toolbar_frame())
+            .frame(crate::ui::widgets::toolbar_frame(ui))
             .show(ui, |ui| {
                 ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing.x = 8.0;
+                    ui.spacing_mut().item_spacing.x = 4.0;
                     use crate::ui::vector_icons::VectorIcon;
                     if models_enabled {
                         if crate::ui::widgets::tool_button(
@@ -1399,7 +1399,7 @@ impl EngineConfigApp {
                     };
                     let combo_resp = egui::ComboBox::from_id_salt("engine_tr_source")
                         .selected_text(tr_label)
-                        .width(190.0)
+                        .width(150.0)
                         .show_ui(ui, |ui| {
                             let options = [
                                 ("google", i18n::tr("Google Translate")),
@@ -1429,6 +1429,7 @@ impl EngineConfigApp {
                         ),
                         50,
                     ));
+                    crate::ui::widgets::tool_separator(ui);
                     if crate::ui::widgets::tool_button(
                         ui,
                         VectorIcon::Close,

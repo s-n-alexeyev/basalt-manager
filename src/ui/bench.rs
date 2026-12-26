@@ -920,10 +920,10 @@ impl BenchApp {
         let history_tab_active = self.tab == BenchTab::History;
         egui::Panel::top("bench_toolbar")
             .show_separator_line(false)
-            .frame(widgets::toolbar_frame())
+            .frame(widgets::toolbar_frame(ui))
             .show(ui, |ui| {
                 ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing.x = 8.0;
+                    ui.spacing_mut().item_spacing.x = 4.0;
                     let run_label = if running {
                         i18n::tr("Stop")
                     } else {
@@ -954,6 +954,7 @@ impl BenchApp {
                     }
                     // Export routes to the selected history record on the
                     // History tab, otherwise to the last result.
+                    widgets::tool_separator(ui);
                     let export_enabled = can_export || (history_tab_active && selected_exists);
                     if widgets::tool_button(
                         ui,

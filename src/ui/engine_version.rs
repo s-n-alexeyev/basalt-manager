@@ -310,10 +310,10 @@ impl EngineVersionApp {
         let mut cancel_clicked = false;
         egui::Panel::top("engine_version_toolbar")
             .show_separator_line(false)
-            .frame(super::widgets::toolbar_frame())
+            .frame(super::widgets::toolbar_frame(ui))
             .show(ui, |ui| {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.spacing_mut().item_spacing.x = 8.0;
+                    ui.spacing_mut().item_spacing.x = 4.0;
                     use crate::ui::vector_icons::VectorIcon;
                     if super::widgets::tool_button(
                         ui,

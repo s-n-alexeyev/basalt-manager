@@ -914,10 +914,10 @@ impl TorrentShareApp {
         // --- 1. Toolbar + filter row (top panel) -----------------------------
         let toolbar = egui::Panel::top("ts_toolbar")
             .show_separator_line(false)
-            .frame(widgets::toolbar_frame());
+            .frame(widgets::toolbar_frame(ui));
         toolbar.show(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing.x = 8.0;
+                ui.spacing_mut().item_spacing.x = 4.0;
                 use crate::ui::vector_icons::VectorIcon;
                 if widgets::tool_button(
                     ui,
@@ -934,6 +934,7 @@ impl TorrentShareApp {
                 {
                     action = Some(UiAction::OpenAddress);
                 }
+                widgets::tool_separator(ui);
                 let has_sel = pre_sel.is_some();
                 if widgets::tool_button(ui, VectorIcon::Trash, &i18n::tr("Delete"), has_sel)
                     .clicked()
@@ -973,6 +974,7 @@ impl TorrentShareApp {
                         action = Some(UiAction::Stop(s));
                     }
                 }
+                widgets::tool_separator(ui);
                 if widgets::tool_button(
                     ui,
                     VectorIcon::Folder,
@@ -990,6 +992,7 @@ impl TorrentShareApp {
                 {
                     action = Some(UiAction::CreateTorrent);
                 }
+                widgets::tool_separator(ui);
                 let can_magnet = pre_sel
                     .as_ref()
                     .map(|s| !s.magnet.is_empty() && s.info_hash.len() == 40)
@@ -1022,6 +1025,7 @@ impl TorrentShareApp {
                         action = Some(UiAction::SaveWebseed(s));
                     }
                 }
+                widgets::tool_separator(ui);
                 if widgets::tool_button(ui, VectorIcon::Settings, &i18n::tr("Settings"), true)
                     .clicked()
                 {

@@ -312,9 +312,12 @@ pub fn text_field<'t>(text: &'t mut String) -> egui::TextEdit<'t> {
 // one top panel per window, big SVG icon + caption)
 // ---------------------------------------------------------------------------
 
-/// Toolbar icon size / button height (logical px).
-pub const TOOL_ICON_PX: f32 = 22.0;
-pub const TOOL_H: f32 = 36.0;
+/// Toolbar icon size / button height / caption font (logical px). Compact
+/// metrics (user request 26.12.2026: «шрифт на панели с кнопками должен быть
+/// меньше, чтобы кнопки не были такими большими»).
+pub const TOOL_ICON_PX: f32 = 18.0;
+pub const TOOL_H: f32 = 28.0;
+pub const TOOL_FONT_PX: f32 = 12.0;
 
 /// One toolbar button: big vector icon + caption, theme hover/active fills,
 /// dimmed when disabled. Clicks on disabled buttons never fire.
@@ -346,7 +349,7 @@ fn tool_button_state(
     selected: bool,
 ) -> Response {
     let visuals = ui.visuals().clone();
-    let font = FontId::proportional(14.0);
+    let font = FontId::proportional(TOOL_FONT_PX);
     let galley = ui.ctx().fonts_mut(|f| {
         f.layout_no_wrap(
             label.to_string(),
@@ -354,8 +357,8 @@ fn tool_button_state(
             egui::Color32::WHITE,
         )
     });
-    let pad_x = 10.0;
-    let gap = 8.0;
+    let pad_x = 6.0;
+    let gap = 5.0;
     let w = if label.is_empty() {
         2.0 * pad_x + TOOL_ICON_PX
     } else {
@@ -371,7 +374,7 @@ fn tool_button_state(
     let hovered = enabled && (ui.rect_contains_pointer(rect) || resp.hovered());
     let pressed = enabled && resp.is_pointer_button_down_on();
     let fill = if selected {
-        mix_color(visuals.selection.bg_fill, visuals.panel_fill, 0.35)
+        mix_color(visuals.selection.bg_fill, toolbar_fill(ui), 0.35)
     } else if pressed {
         visuals.widgets.active.bg_fill
     } else if hovered {
@@ -381,7 +384,7 @@ fn tool_button_state(
     };
     if fill != Color32::TRANSPARENT {
         ui.painter()
-            .rect(rect, CornerRadius::same(6), fill, Stroke::NONE, StrokeKind::Inside);
+            .rect(rect, CornerRadius::same(4), fill, Stroke::NONE, StrokeKind::Inside);
     }
     let color = if enabled {
         visuals.text_color()
@@ -421,13 +424,41 @@ pub fn mix_color(a: Color32, b: Color32, t: f32) -> Color32 {
     )
 }
 
-/// Transparent top-bar frame for the unified toolbars (same geometry as
-/// [`bar_frame`] so pane heights stay consistent).
-pub fn toolbar_frame() -> egui::Frame {
+/// Fill of the unified toolbar panel: the dark theme's `header_fill` reads
+/// as a distinct band over the near-black page; the light theme needs the
+/// brighter `pane_fill` (page and header fills coincide there).
+pub fn toolbar_fill(ui: &Ui) -> Color32 {
+    if ui.visuals().dark_mode {
+        header_fill(ui)
+    } else {
+        pane_fill(ui)
+    }
+}
+
+/// Styled top-bar frame for the unified toolbars (user request 26.12.2026:
+/// «сама панель должна выглядеть как панель» — a visible band with a
+/// border and rounded corners instead of buttons floating on the page).
+pub fn toolbar_frame(ui: &Ui) -> egui::Frame {
     egui::Frame::new()
-        .fill(Color32::TRANSPARENT)
-        .inner_margin(egui::Margin::symmetric(12, 6))
-        .stroke(Stroke::NONE)
+        .fill(toolbar_fill(ui))
+        .inner_margin(egui::Margin::symmetric(10, 5))
+        .corner_radius(CornerRadius::same(4))
+        .stroke(Stroke::new(1.0, pane_border_color(ui)))
+}
+
+/// Thin vertical separator between toolbar button groups (ONLYOFFICE-ribbon
+/// style grouping, user request 26.12.2026). Allocates a small cell so the
+/// line sits centred between the neighbouring groups.
+pub fn tool_separator(ui: &mut Ui) {
+    let (rect, _) = ui.allocate_exact_size(vec2(6.0, TOOL_H), Sense::hover());
+    let x = rect.center().x;
+    ui.painter().line_segment(
+        [
+            pos2(x, rect.center().y - 9.0),
+            pos2(x, rect.center().y + 9.0),
+        ],
+        Stroke::new(1.0, pane_border_color(ui)),
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -2203,6 +2234,83 @@ mod tests {
         });
         out.textures_delta.clear();
         assert!(!disabled_clicked, "disabled buttons must not click");
+    }
+
+    /// The unified toolbar is a visible band (user request 26.12.2026:
+    /// «сама панель должна выглядеть как панель»): theme fill + border +
+    /// rounded corners, compact button metrics and a vertical group
+    /// separator line.
+    #[test]
+    fn toolbar_panel_is_styled_band_with_group_separator() {
+        let _guard = crate::ui::measure_guard();
+        let ctx = crate::ui::measure_context();
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(800.0, 600.0))),
+            ..Default::default()
+        };
+        let mut btn_h = 0.0;
+        let mut out = ctx.run_ui(input, |ui| {
+            egui::Panel::top("tb_style_test")
+                .show_separator_line(false)
+                .frame(toolbar_frame(ui))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        let r = tool_button(ui, VectorIcon::Refresh, "Refresh / Check", true);
+                        btn_h = r.rect.height();
+                        tool_separator(ui);
+                        tool_button(ui, VectorIcon::Search, "Search", true);
+                    });
+                });
+        });
+        out.textures_delta.clear();
+        assert!(
+            (btn_h - TOOL_H).abs() < 0.5 && TOOL_H <= 30.0 && TOOL_FONT_PX <= 12.5,
+            "compact toolbar metrics: h={btn_h}"
+        );
+        let band = Color32::from_rgb(0x31, 0x36, 0x3B); // header_fill (dark)
+        let border = Color32::from_rgb(104, 109, 119); // pane_border_color (dark)
+        assert!(
+            out.shapes.iter().any(|sh| matches!(
+                &sh.shape,
+                egui::epaint::Shape::Rect(r) if r.fill == band && r.stroke.color == border
+            )),
+            "toolbar band must paint the theme fill with the border"
+        );
+        assert!(
+            out.shapes.iter().any(|sh| matches!(
+                &sh.shape,
+                egui::epaint::Shape::LineSegment { stroke, .. } if stroke.color == border
+            )),
+            "group separator must paint a vertical line"
+        );
+        // Light theme: the band switches to the bright `pane_fill` (the
+        // page and header fills coincide there) with the light border.
+        let lctx = egui::Context::default();
+        lctx.set_visuals(crate::ui::themed_visuals(true));
+        let linput = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(800.0, 600.0))),
+            ..Default::default()
+        };
+        let mut out = lctx.run_ui(linput, |ui| {
+            egui::Panel::top("tb_style_test_light")
+                .show_separator_line(false)
+                .frame(toolbar_frame(ui))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        tool_button(ui, VectorIcon::Refresh, "Refresh / Check", true);
+                    });
+                });
+        });
+        out.textures_delta.clear();
+        let lband = Color32::from_rgb(0xFC, 0xFC, 0xFC); // pane_fill (light)
+        let lborder = Color32::from_rgb(165, 170, 180); // pane_border_color (light)
+        assert!(
+            out.shapes.iter().any(|sh| matches!(
+                &sh.shape,
+                egui::epaint::Shape::Rect(r) if r.fill == lband && r.stroke.color == lborder
+            )),
+            "light toolbar band must paint the bright fill with the light border"
+        );
     }
 
     #[test]

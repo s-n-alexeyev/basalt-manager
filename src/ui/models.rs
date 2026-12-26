@@ -1687,7 +1687,7 @@ impl ModelsApp {
         let flags = {
             let bar = egui::Panel::top("models_toolbar")
                 .show_separator_line(false)
-                .frame(widgets::toolbar_frame());
+                .frame(widgets::toolbar_frame(ui));
             bar.show(ui, |ui| self.render_top_toolbar(ui, sel)).inner
         };
         self.handle_toolbar_flags(&flags, sel);
@@ -1877,7 +1877,7 @@ impl ModelsApp {
             .unwrap_or(true);
         let scanning = self.scanning;
         ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing.x = 8.0;
+            ui.spacing_mut().item_spacing.x = 4.0;
             if widgets::tool_button(
                 ui,
                 VectorIcon::Refresh,
@@ -1906,13 +1906,14 @@ impl ModelsApp {
             {
                 f.delete = true;
             }
-            // Search box takes the remaining row width (original QLineEdit
-            // with stretch=1 and a trailing search action).
-            let field_w = (ui.available_width() - 44.0).max(96.0);
+            widgets::tool_separator(ui);
+            // Fixed-width search field (compact toolbar, user request
+            // 26.12.2026): the row wraps between groups instead of the
+            // field stretching over a whole line.
             let resp = ui.add(
                 widgets::text_field(&mut self.search_query)
                     .hint_text(i18n::tr("Search on HF or enter owner/repo / URL"))
-                    .desired_width(field_w),
+                    .desired_width(240.0),
             );
             if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                 f.search_enter = true;
@@ -1923,6 +1924,7 @@ impl ModelsApp {
             if scanning {
                 ui.spinner();
             }
+            widgets::tool_separator(ui);
             let mut load_resp =
                 widgets::tool_button(ui, tool_icon(btn_glyph), &i18n::tr(btn_label), btn_enabled);
             load_resp = load_resp.on_hover_text(btn_tip);

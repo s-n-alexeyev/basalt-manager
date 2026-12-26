@@ -3275,7 +3275,7 @@ mod tests {
             egui::vec2(36.0, 30.0),
         );
         let close_red = close_hover_colors(false).0;
-        let mut out = render_frame(
+        let out = render_frame(
             &ctx,
             &mut app,
             raw_input_with_pointer(size, Some(close_rect.center())),
@@ -3296,7 +3296,7 @@ mod tests {
             egui::pos2(close_rect.left() - 36.0, top_pad + margin_top),
             egui::vec2(36.0, 30.0),
         );
-        let mut out = render_frame(
+        let out = render_frame(
             &ctx,
             &mut app,
             raw_input_with_pointer(size, Some(max_rect.center())),

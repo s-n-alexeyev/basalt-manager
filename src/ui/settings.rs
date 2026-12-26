@@ -207,10 +207,10 @@ impl SettingsApp {
         // Save/Cancel on the same row — the old bottom bar is gone.
         let bar_ir = egui::Panel::top("settings_toolbar")
             .show_separator_line(false)
-            .frame(crate::ui::widgets::toolbar_frame())
+            .frame(crate::ui::widgets::toolbar_frame(ui))
             .show(ui, |ui| {
                 ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing.x = 8.0;
+                    ui.spacing_mut().item_spacing.x = 4.0;
                     use crate::ui::vector_icons::VectorIcon;
                     if crate::ui::widgets::tool_button(
                         ui,
@@ -228,6 +228,7 @@ impl SettingsApp {
                     {
                         wizard_clicked = true;
                     }
+                    crate::ui::widgets::tool_separator(ui);
                     if crate::ui::widgets::tool_button(
                         ui,
                         VectorIcon::Save,
