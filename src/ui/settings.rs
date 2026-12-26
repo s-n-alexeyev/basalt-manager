@@ -17,9 +17,12 @@ const FORM_MARGIN: f32 = 12.0;
 /// Gap between the label column and the field column (QGridLayout spacing).
 const LABEL_FIELD_GAP: f32 = 10.0;
 /// Height of one form row (original Qt rows are ~25-26 px tall).
-const ROW_HEIGHT: f32 = 26.0;
+/// Row height matches the models table rows (user request 26.12.2026:
+/// «компактные строки как в таблице»).
+const ROW_HEIGHT: f32 = 24.0;
 /// Vertical gap between rows.
-const ROW_GAP: f32 = 6.0;
+/// No gap between rows: rows run edge-to-edge like table rows.
+const ROW_GAP: f32 = 0.0;
 /// Moderate cap for the field column (user request 26.12.2026: fields must
 /// not stretch across a wide pane — keep the form compact like the narrow
 /// window view); applies to every tab and every row type.
