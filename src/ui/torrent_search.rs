@@ -435,7 +435,7 @@ impl TorrentSearchApp {
                     .sortable(true)
                     .sort(sort)
                     .stretch(Some(0))
-                    .stretch_min_content(true)
+                    .stretch_min_content(false)
                     .context(&[
                         ("open", i18n::tr("Open magnet").as_str()),
                         ("copy", i18n::tr("Copy magnet").as_str()),
@@ -450,7 +450,9 @@ impl TorrentSearchApp {
                     self.sort_col = Some(col);
                     self.sort_desc = false;
                 }
-                self.table_state.refit();
+                // Sorting reorders rows only: no refit, so the columns keep
+                // their widths instead of stretching to the longest result
+                // value (user request 26.12.2026).
             }
             if let Some(ri) = outcome.clicked_row {
                 self.selected = Some(ri);

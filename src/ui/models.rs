@@ -893,6 +893,20 @@ impl ModelsApp {
         self.partials = crate::transfer::find_partial_downloads(&self.models_dir);
     }
 
+    /// Clear the search and return to the default repository listing (user
+    /// request 26.12.2026): stop the in-flight search, drop results /
+    /// direct-repo state and rescan the configured owner's catalog.
+    fn clear_search(&mut self) {
+        self.searching = false;
+        self.search_rx = None;
+        self.search_results.clear();
+        self.hf_direct_repo.clear();
+        self.hf_error.clear();
+        self.view_search = false;
+        self.search_query.clear();
+        self.refresh_scan();
+    }
+
     fn start_search(&mut self) {
         let raw = self.search_query.trim().to_string();
         if self.searching || raw.is_empty() {
@@ -1248,7 +1262,13 @@ impl ModelsApp {
             if let Ok(result) = rx.try_recv() {
                 self.local = result.local;
                 self.remote_only = result.remote_only;
-                self.main_table.refit();
+                // Refit only in the default repository view: refitting while
+                // the search view is up would stretch columns to the search
+                // result values (user request 26.12.2026: «при поиске не надо
+                // растягивать поля под размер значений»).
+                if !self.view_search {
+                    self.main_table.refit();
+                }
                 if !result.hf_error.is_empty() {
                     let title = self.shared.with_config(|c| c.service.clone());
                     crate::notify::notify(
@@ -1346,7 +1366,9 @@ impl ModelsApp {
                 );
                 self.view_search = !results.is_empty() || !self.hf_direct_repo.is_empty();
                 self.search_results = results;
-                self.main_table.refit();
+                // No refit here: the table keeps the column widths it had
+                // before the search instead of stretching them to the
+                // result values (user request 26.12.2026).
                 self.searching = false;
                 self.search_rx = None;
             }
@@ -1800,6 +1822,7 @@ struct ToolFlags {
     stop: bool,
     search: bool,
     search_enter: bool,
+    clear_search: bool,
     load: bool,
     edit: bool,
     sha: bool,
@@ -1876,6 +1899,9 @@ impl ModelsApp {
             .map(|c| !c.load(Ordering::Relaxed))
             .unwrap_or(true);
         let scanning = self.scanning;
+        let searching = self.searching;
+        let clear_visible =
+            searching || self.view_search || !self.search_query.trim().is_empty();
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
             if widgets::tool_button(
@@ -1922,6 +1948,62 @@ impl ModelsApp {
             }
             if field.icon_clicked {
                 f.search = true;
+            }
+            if searching {
+                // Busy ring rotating on the search icon itself (user
+                // request 26.12.2026: the search progress is visible on
+                // the icon; the 60 ms repaint tick below keeps it moving).
+                let phase = (ui.input(|i| i.time) as f32 * 1.3).fract();
+                widgets::paint_busy_arc(
+                    ui,
+                    field.icon_rect.center(),
+                    12.5,
+                    phase,
+                    super::accent_color(!ui.visuals().dark_mode),
+                );
+                field
+                    .icon_resp
+                    .on_hover_text(i18n::tr("Searching Hugging Face…"));
+            }
+            // Clear-search button (X) at the top-right of the search block,
+            // shown while there is something to clear (user request
+            // 26.12.2026: «добавь к кнопке поиска еще очистку поиска»).
+            if clear_visible {
+                let vis = ui.visuals().clone();
+                let xr = egui::Rect::from_center_size(
+                    egui::pos2(field.field_rect.right() - 10.0, field.icon_rect.center().y),
+                    egui::vec2(18.0, 18.0),
+                );
+                let xr_resp = ui.interact(
+                    xr,
+                    ui.scope_id().with("models_search_clear"),
+                    egui::Sense::click(),
+                );
+                let xhov = ui.rect_contains_pointer(xr) || xr_resp.hovered();
+                if xhov {
+                    let fill = if xr_resp.is_pointer_button_down_on() {
+                        vis.widgets.active.bg_fill
+                    } else {
+                        vis.widgets.hovered.bg_fill
+                    };
+                    ui.painter().rect(
+                        xr,
+                        egui::CornerRadius::same(4),
+                        fill,
+                        egui::Stroke::NONE,
+                        egui::StrokeKind::Inside,
+                    );
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                }
+                crate::ui::vector_icons::paint_icon(
+                    ui,
+                    egui::Rect::from_center_size(xr.center(), egui::vec2(14.0, 14.0)),
+                    VectorIcon::Close,
+                    vis.text_color(),
+                );
+                if xr_resp.on_hover_text(i18n::tr("Clear search")).clicked() {
+                    f.clear_search = true;
+                }
             }
             if scanning {
                 ui.spinner();
@@ -1984,6 +2066,9 @@ impl ModelsApp {
         if f.refresh {
             self.view_search = false;
             self.refresh_scan();
+        }
+        if f.clear_search {
+            self.clear_search();
         }
         if f.update {
             if let Some(r) = sel {
@@ -2070,30 +2155,9 @@ impl ModelsApp {
                 ui.colored_label(egui::Color32::YELLOW, format!("HF: {}", self.hf_error));
             }
             if self.view_search {
-                // Go Add-model HF tab parity: community-model warning banner
-                // and Popular/Newest sort selector (keyword searches only).
-                let warn = i18n::tr(
-                    "Third-party uploads: Hugging Face results are community models and are not vetted by Basalt or Basalt Manager. Only download packs from authors you trust — unofficial files may not load or may behave unexpectedly.",
-                );
-                egui::Frame::new()
-                    .fill(egui::Color32::from_rgba_unmultiplied(245, 158, 11, 18))
-                    .inner_margin(egui::Margin {
-                        left: 8,
-                        right: 8,
-                        top: 6,
-                        bottom: 6,
-                    })
-                    .show(ui, |ui| {
-                        ui.add(
-                            egui::Label::new(
-                                egui::RichText::new(warn).color(egui::Color32::from_rgb(
-                                    245, 158, 11,
-                                )),
-                            )
-                            .wrap(),
-                        );
-                    });
-                ui.add_space(4.0);
+                // The community-model warning banner is intentionally gone
+                // (user request 26.12.2026: «предупреждающая надпись не
+                // нужна»); the sort selector stays for keyword searches.
                 if self.hf_direct_repo.is_empty() {
                     ui.horizontal(|ui| {
                         ui.label(i18n::tr("Sort"));
@@ -2597,7 +2661,12 @@ impl ModelsApp {
                     Some((c, a)) if c == mapped => Some((c, !a)),
                     _ => Some((mapped, true)),
                 };
-                self.main_table.refit();
+                // Sorting reorders rows only; refitting in the search view
+                // would stretch columns to the result values (user request
+                // 26.12.2026).
+                if !self.view_search {
+                    self.main_table.refit();
+                }
             }
             if let Some(ri) = outcome.clicked_row {
                 if let Some(&mi) = disp_to_model.get(ri) {
@@ -6487,7 +6556,7 @@ mod tests {
     }
 
     #[test]
-    fn search_view_renders_community_warning_and_sort_selector() {
+    fn search_view_has_no_community_warning_and_keeps_sort_selector() {
         let rt = tokio::runtime::Runtime::new().unwrap();
         let shared = crate::ui::new_context(
             crate::config::Config::default(),
@@ -6548,10 +6617,120 @@ mod tests {
         }
         out.textures_delta.clear();
         assert!(
-            saw_warning,
-            "community warning banner missing from search view"
+            !saw_warning,
+            "community warning banner must be gone from the search view"
         );
         assert!(saw_newest, "Newest sort selector missing from search view");
+    }
+
+    /// Search results must NOT refit the table columns: the widths stay the
+    /// ones the default view had (user request 26.12.2026: «при поиске не
+    /// надо растягивать поля под размер значений»).
+    #[test]
+    fn search_results_do_not_refit_table_columns() {
+        let _guard = crate::ui::measure_guard();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let dir = std::env::temp_dir().join(format!("bm-search-norefit-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::create_dir_all(&dir);
+        let mut cfg = crate::config::Config::default();
+        cfg.models_dir = dir.to_string_lossy().into_owned();
+        let shared = crate::ui::new_context(cfg, crate::sudo::Sudo::new(""), rt.handle().clone());
+        let mut app = ModelsApp::test_new(shared, dir.clone());
+        let model_path = dir.join("Short.basalt");
+        app.local = vec![crate::models::LocalModel {
+            name: "Short.basalt".into(),
+            path: model_path,
+            repo: "owner/Repo".into(),
+            status: "up_to_date".into(),
+            has_update: false,
+            local_size: 10,
+            remote_size: Some(10),
+            download_url: String::new(),
+            oid: String::new(),
+            mtime: String::new(),
+            arch: String::new(),
+            experts: 0,
+            expert_used: 0,
+            context: 0,
+            advice: Vec::new(),
+        }];
+        let ctx = egui::Context::default();
+        let size = egui::vec2(900.0, 600.0);
+        let input = || {
+            let mut i = egui::RawInput::default();
+            i.screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size));
+            i.viewports = std::iter::once((
+                egui::ViewportId::ROOT,
+                egui::ViewportInfo {
+                    inner_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                    ..Default::default()
+                },
+            ))
+            .collect();
+            i
+        };
+        let mut out = ctx.run_ui(input(), |ui| app.render(ui));
+        out.textures_delta.clear();
+        let before = app.main_table.widths().to_vec();
+        assert!(!before.is_empty(), "table must have fitted widths");
+        // Deliver a search result with much longer names through the channel.
+        let (tx, rx) = mpsc::channel();
+        app.search_rx = Some(rx);
+        app.searching = true;
+        let _ = tx.send(vec![crate::models::RemoteModel {
+            name: "A-very-long-search-result-model-name-that-would-never-fit.basalt".into(),
+            repo: "owner/repo".into(),
+            size: Some(1),
+            oid: String::new(),
+            download_url: String::new(),
+            official: false,
+        }]);
+        app.poll_results();
+        assert!(app.view_search);
+        let mut out = ctx.run_ui(input(), |ui| app.render(ui));
+        out.textures_delta.clear();
+        assert_eq!(
+            app.main_table.widths(),
+            before.as_slice(),
+            "column widths must stay as they were before the search"
+        );
+    }
+
+    /// The clear-search button resets the search state and returns to the
+    /// default repository listing (user request 26.12.2026).
+    #[test]
+    fn clear_search_returns_to_default_repository_view() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let dir = std::env::temp_dir().join(format!("bm-clear-search-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut cfg = crate::config::Config::default();
+        cfg.models_dir = dir.to_string_lossy().into_owned();
+        let shared = crate::ui::new_context(cfg, crate::sudo::Sudo::new(""), rt.handle().clone());
+        let mut app = ModelsApp::test_new(shared, dir);
+        app.search_query = "basalt".into();
+        app.view_search = true;
+        app.searching = true;
+        app.hf_direct_repo = "jesdga/x".into();
+        app.hf_error = "boom".into();
+        app.search_results = vec![crate::models::RemoteModel {
+            name: "x".into(),
+            repo: "a/b".into(),
+            size: None,
+            oid: String::new(),
+            download_url: String::new(),
+            official: false,
+        }];
+        // Pre-set `scanning` so refresh_scan does not spawn the network scan.
+        app.scanning = true;
+        app.clear_search();
+        assert!(app.search_query.is_empty());
+        assert!(!app.view_search);
+        assert!(!app.searching);
+        assert!(app.search_rx.is_none());
+        assert!(app.search_results.is_empty());
+        assert!(app.hf_direct_repo.is_empty());
+        assert!(app.hf_error.is_empty());
     }
 
     #[test]

@@ -5,8 +5,8 @@
 
 use egui::text::{LayoutJob, TextFormat};
 use egui::{
-    Align, Color32, CornerRadius, FontId, FontSelection, Rect, Response, RichText, Sense, Stroke,
-    StrokeKind, TextStyle, Ui, pos2, vec2,
+    Align, Color32, CornerRadius, FontId, FontSelection, Pos2, Rect, Response, RichText, Sense,
+    Stroke, StrokeKind, TextStyle, Ui, pos2, vec2,
 };
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
@@ -544,6 +544,31 @@ pub fn tool_separator(ui: &mut Ui) {
     );
 }
 
+/// Points of a rotating busy ring (broken circle) around `center`: a 270°
+/// arc whose start angle follows `phase` (0..1 of a full turn). Pure helper
+/// so the rotation is unit-testable.
+pub fn busy_arc_points(center: Pos2, radius: f32, phase: f32, segments: usize) -> Vec<Pos2> {
+    let span = 0.75 * std::f32::consts::TAU;
+    let start = phase * std::f32::consts::TAU;
+    (0..=segments)
+        .map(|i| {
+            let a = start + span * i as f32 / segments as f32;
+            pos2(
+                center.x + radius * a.cos(),
+                center.y + radius * a.sin(),
+            )
+        })
+        .collect()
+}
+
+/// Rotating busy ring painted over a toolbar icon to show a running action
+/// on the icon itself (user request 26.12.2026: search in progress).
+pub fn paint_busy_arc(ui: &Ui, center: Pos2, radius: f32, phase: f32, color: Color32) {
+    let pts = busy_arc_points(center, radius, phase, 28);
+    ui.painter()
+        .add(egui::epaint::Shape::line(pts, Stroke::new(2.0, color)));
+}
+
 // ---------------------------------------------------------------------------
 // Compact stacked field (icon above a narrow input)
 // ---------------------------------------------------------------------------
@@ -564,6 +589,8 @@ pub struct ToolFieldOutcome {
     /// Click on the icon above the field (search action; `false` when the
     /// icon is decorative).
     pub icon_clicked: bool,
+    /// The icon's interaction response (callers attach tooltips etc.).
+    pub icon_resp: Response,
     /// The `TextEdit` response (caller handles Enter / lost focus).
     pub field: Response,
     /// Geometry of the stacked parts (tests / debugging).
@@ -605,7 +632,7 @@ pub fn tool_field(
     };
     let icon_resp = ui.interact(
         icon_rect,
-        ui.id().with(("tool_field_icon", hint)),
+        ui.scope_id().with(("tool_field_icon", hint)),
         icon_sense,
     );
     let icon_hovered =
@@ -650,6 +677,7 @@ pub fn tool_field(
     let field = field_ui.add(text_field_sized(text, hint));
     ToolFieldOutcome {
         icon_clicked,
+        icon_resp,
         field,
         icon_rect,
         field_rect,
@@ -1104,6 +1132,11 @@ impl TableState {
         self
     }
 
+    /// Current base-scale column widths (tests / debugging).
+    pub fn widths(&self) -> &[f32] {
+        &self.widths
+    }
+
     /// Recompute automatic widths from the current content on the next pass
     /// (called after a list refresh / reload, like QTableWidget re-fit).
     /// Keyed tables prefer the persisted widths when the column count
@@ -1446,16 +1479,30 @@ pub(crate) fn elide_galley(
     color: Color32,
     max_w: f32,
 ) -> std::sync::Arc<egui::Galley> {
+    elide_galley_flag(ui, text, font, color, max_w).0
+}
+
+/// [`elide_galley`] plus whether the text was truncated (the cell overflow
+/// tooltip needs the flag: user request 26.12.2026 — a value that does not
+/// fit the cell gets a tooltip with its full text).
+pub(crate) fn elide_galley_flag(
+    ui: &Ui,
+    text: &str,
+    font: &FontId,
+    color: Color32,
+    max_w: f32,
+) -> (std::sync::Arc<egui::Galley>, bool) {
     let full = ui
         .ctx()
         .fonts_mut(|f| f.layout_no_wrap(text.to_owned(), font.clone(), color));
     if full.size().x <= max_w || max_w <= 0.0 {
         if full.size().x > max_w && max_w <= 0.0 {
-            return ui
+            let g = ui
                 .ctx()
                 .fonts_mut(|f| f.layout_no_wrap("…".to_owned(), font.clone(), color));
+            return (g, !text.is_empty());
         }
-        return full;
+        return (full, false);
     }
     let chars: Vec<char> = text.chars().collect();
     let mut lo = 0usize;
@@ -1477,8 +1524,10 @@ pub(crate) fn elide_galley(
     }
     let mut candidate: String = chars[..lo].iter().collect();
     candidate.push('…');
-    ui.ctx()
-        .fonts_mut(|f| f.layout_no_wrap(candidate, font.clone(), color))
+    let g = ui
+        .ctx()
+        .fonts_mut(|f| f.layout_no_wrap(candidate, font.clone(), color));
+    (g, true)
 }
 
 fn natural_col_width(ui: &Ui, cfg: &TableConfig<'_>, col: usize) -> f32 {
@@ -1670,6 +1719,7 @@ pub fn table(ui: &mut Ui, state: &mut TableState, cfg: TableConfig<'_>) -> Table
                 painter.rect_filled(row_rect, 0, hover_bg);
             }
 
+            let mut elided: Vec<Option<String>> = vec![None; ncols];
             let mut x = origin.x;
             if cfg.row_header {
                 let rr = Rect::from_min_size(pos2(x, row_rect.top()), vec2(row_hw, row_h));
@@ -1725,7 +1775,13 @@ pub fn table(ui: &mut Ui, state: &mut TableState, cfg: TableConfig<'_>) -> Table
                             text_color(ui, cell)
                         };
                         let avail = (w - 2.0 * pad_x - cell.indent).max(0.0);
-                        let galley = elide_galley(ui, &cell.text, &font, color, avail);
+                        let (galley, truncated) =
+                            elide_galley_flag(ui, &cell.text, &font, color, avail);
+                        if truncated {
+                            // Overflow tooltip: the cell did not fit its
+                            // column; the row tooltip shows the full value.
+                            elided[col] = Some(cell.text.clone());
+                        }
                         let tx = if cell.align_right {
                             cell_rect.right() - pad_x - galley.size().x
                         } else {
@@ -1766,7 +1822,16 @@ pub fn table(ui: &mut Ui, state: &mut TableState, cfg: TableConfig<'_>) -> Table
                                 .cells
                                 .get(col)
                                 .and_then(|c| c.tip.clone())
-                                .filter(|s| !s.is_empty());
+                                .filter(|s| !s.is_empty())
+                                .or_else(|| {
+                                    // Elided cell: tooltip carries the full
+                                    // value (user request 26.12.2026).
+                                    elided
+                                        .get(col)
+                                        .cloned()
+                                        .flatten()
+                                        .filter(|s| !s.is_empty())
+                                });
                             break;
                         }
                         cx += w;
@@ -2666,6 +2731,139 @@ mod tests {
             field_rect.min.y > rects[0].min.y && field_rect.max.y < rects[0].max.y,
             "field sits inside the row band"
         );
+    }
+
+    /// The busy ring rotates: points follow the phase and stay on the
+    /// circle (user request 26.12.2026: search animation on the icon).
+    #[test]
+    fn busy_arc_points_rotate_on_the_circle() {
+        let center = egui::pos2(100.0, 50.0);
+        let a = busy_arc_points(center, 12.5, 0.0, 8);
+        let b = busy_arc_points(center, 12.5, 0.25, 8);
+        assert_ne!(a, b, "phase must rotate the arc");
+        assert_eq!(a.len(), 9);
+        for p in &a {
+            let dx = p.x - center.x;
+            let dy = p.y - center.y;
+            assert!((dx.hypot(dy) - 12.5).abs() < 0.01);
+        }
+        // 270° span: the last point trails the first by three quarters of
+        // a turn (angles measured counter-clockwise from +X).
+        let a0 = (a[0].y - center.y).atan2(a[0].x - center.x).rem_euclid(std::f32::consts::TAU);
+        let a1 = (a[8].y - center.y).atan2(a[8].x - center.x).rem_euclid(std::f32::consts::TAU);
+        let delta = (a1 - a0).rem_euclid(std::f32::consts::TAU);
+        assert!((delta - 0.75 * std::f32::consts::TAU).abs() < 0.05, "delta={delta}");
+    }
+
+    /// An elided cell reports the truncation flag (overflow tooltip source).
+    #[test]
+    fn elide_galley_flag_reports_truncation() {
+        let _guard = crate::ui::measure_guard();
+        let ctx = crate::ui::measure_context();
+        let font = egui::FontId::proportional(12.0);
+        let mut res: Option<(std::sync::Arc<egui::Galley>, bool)> = None;
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            res = Some(elide_galley_flag(
+                ui,
+                "очень длинное значение ячейки",
+                &font,
+                Color32::WHITE,
+                40.0,
+            ));
+        });
+        out.textures_delta.clear();
+        let (g, trunc) = res.expect("flag");
+        assert!(trunc);
+        assert!(g.text().ends_with('…'));
+        let mut res2: Option<(std::sync::Arc<egui::Galley>, bool)> = None;
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            res2 = Some(elide_galley_flag(ui, "ok", &font, Color32::WHITE, 40.0));
+        });
+        out.textures_delta.clear();
+        assert!(!res2.expect("flag").1);
+    }
+
+    /// A cell whose text does not fit shows a tooltip with the FULL value
+    /// (user request 26.12.2026: «те что не помещаются в ячейку, то делай
+    /// тултип с полным значением ячейки»).
+    #[test]
+    fn table_cell_overflow_shows_full_value_tooltip() {
+        let _guard = crate::ui::measure_guard();
+        let ctx = crate::ui::measure_context();
+        // No tooltip delay so a single hovered frame shows the tooltip.
+        let old_delay = ctx.style_of(egui::Theme::Dark).interaction.tooltip_delay;
+        let old_still = ctx.style_of(egui::Theme::Dark).interaction.show_tooltips_only_when_still;
+        ctx.all_styles_mut(|s| {
+            s.interaction.tooltip_delay = 0.0;
+            s.interaction.show_tooltips_only_when_still = false;
+        });
+        let size = egui::vec2(300.0, 200.0);
+        let input = |at: Option<egui::Pos2>| {
+            let mut i = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                ..Default::default()
+            };
+            i.viewports = std::iter::once((
+                egui::ViewportId::ROOT,
+                egui::ViewportInfo {
+                    inner_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                    ..Default::default()
+                },
+            ))
+            .collect();
+            if let Some(p) = at {
+                i.events.push(egui::Event::PointerMoved(p));
+            }
+            i
+        };
+        let long = "длинное-значение-ячейки-которое-не-помещается-тут";
+        let headers = vec!["A".to_string(), "B".to_string()];
+        let rows = vec![UiRow::new(vec![UiCell::new(long), UiCell::new("b")])];
+        // Narrow persisted columns so the first cell overflows its cell.
+        let old_widths = saved_column_widths();
+        set_saved_column_widths(&HashMap::from([(
+            "ovf_tip".to_string(),
+            vec![40.0, 40.0],
+        )]));
+        let mut state = TableState::default().with_key("ovf_tip");
+        // Force a narrow first column: the stretch column takes the rest,
+        // the first column stays at its minimum width.
+        let mut frame = |at: Option<egui::Pos2>| {
+            let mut out = ctx.run_ui(input(at), |ui| {
+                let mut cfg = TableConfig::new("ovf_tip", &headers, &rows)
+                    .selectable(true)
+                    .stretch(Some(1))
+                    .stretch_min_content(false);
+                cfg.min_col_w = 40.0;
+                crate::ui::widgets::table(ui, &mut state, cfg);
+            });
+            out.textures_delta.clear();
+            out
+        };
+        let _ = frame(None);
+        // Hover the narrow first column (inside the row band).
+        let _ = frame(Some(egui::pos2(20.0, 30.0)));
+        // One more frame with the pointer resting on the cell.
+        let out = frame(None);
+        let texts: Vec<String> = out
+            .shapes
+            .iter()
+            .filter_map(|sh| match &sh.shape {
+                egui::epaint::Shape::Text(t) => Some(t.galley.text().to_string()),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            texts.iter().any(|t| t.contains(long)),
+            "overflow tooltip must carry the full cell value; have {texts:?}"
+        );
+        let d = old_delay;
+        let st = old_still;
+        ctx.all_styles_mut(|s| {
+            s.interaction.tooltip_delay = d;
+            s.interaction.show_tooltips_only_when_still = st;
+        });
+        set_saved_column_widths(&old_widths);
     }
 
     /// The toolbar band keeps the shell-margin gap to the page content

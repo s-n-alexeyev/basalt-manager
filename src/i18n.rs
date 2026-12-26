@@ -579,7 +579,7 @@ mod tests {
                 .get("strings")
                 .and_then(|s| s.as_object())
                 .unwrap_or_else(|| panic!("{_stem}: no strings object"));
-            for key in ["Search on HF", "Filter"] {
+            for key in ["Search on HF", "Filter", "Clear search"] {
                 assert!(strings.contains_key(key), "{_stem} missing {key}");
             }
         }
