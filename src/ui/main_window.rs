@@ -650,14 +650,6 @@ fn brand_font_size(ui: &Ui, text: &str, avail: f32) -> f32 {
     14.0
 }
 
-fn page_heading(ui: &mut Ui, title: &str, subtitle: &str) {
-    ui.label(RichText::new(title).size(23.0).strong());
-    if !subtitle.is_empty() {
-        ui.label(RichText::new(subtitle).weak().size(13.0));
-    }
-    ui.add_space(10.0);
-}
-
 fn fmt_gb_bytes(bytes: f64) -> String {
     format!("{:.1} GB", bytes.max(0.0) / (1024.0 * 1024.0 * 1024.0))
 }
@@ -1447,11 +1439,8 @@ impl HomePage {
             .id_salt("home_scroll")
             .auto_shrink([false, false])
             .show(ui, |ui| {
-                page_heading(
-                    ui,
-                    &i18n::tr("Overview"),
-                    &i18n::tr("Engine, version and system resources"),
-                );
+                // Page heading removed (user request 26.12.2026: «надпись
+                // подпись обзо не нужна»); cards start the page directly.
                 self.engine_card
                     .draw(ui, &shared, &activity, &service, true, &mut self.copied);
                 ui.add_space(12.0);
@@ -1734,11 +1723,7 @@ impl MonitorPage {
             .id_salt("monitor_scroll")
             .auto_shrink([false, false])
             .show(ui, |ui| {
-                page_heading(
-                    ui,
-                    &i18n::tr("Monitoring"),
-                    &i18n::tr("Live engine and hardware status"),
-                );
+                // Page heading removed (user request 26.12.2026).
                 card(ui, "monitor_engine", |ui| {
                     card_heading(ui, VectorIcon::Monitoring, &i18n::tr("Engine"));
                     ui.horizontal(|ui| {
@@ -3099,16 +3084,46 @@ mod tests {
             });
             assert!(card_stroke, "{what}: card border missing");
         };
+        let texts = |out: &egui::FullOutput| -> Vec<String> {
+            out.shapes
+                .iter()
+                .filter_map(|sh| match &sh.shape {
+                    egui::epaint::Shape::Text(t) => Some(t.galley.text().to_string()),
+                    _ => None,
+                })
+                .collect()
+        };
         let mut home = HomePage::new(shared.clone());
         let mut out = ctx.run_ui(input(), |ui| {
             let _ = home.render(ui);
         });
         out.textures_delta.clear();
         check(&out, "home");
+        // Page heading + subtitle are gone (user request 26.12.2026).
+        let t = texts(&out);
+        assert!(
+            !t.iter().any(|x| x == &i18n::tr("Overview")),
+            "home page heading must be gone"
+        );
+        assert!(
+            !t.iter()
+                .any(|x| x == &i18n::tr("Engine, version and system resources")),
+            "home page subtitle must be gone"
+        );
         let mut mon = MonitorPage::new(shared.clone());
         let mut out = ctx.run_ui(input(), |ui| mon.render(ui));
         out.textures_delta.clear();
         check(&out, "monitoring");
+        let t = texts(&out);
+        assert!(
+            !t.iter().any(|x| x == &i18n::tr("Monitoring")),
+            "monitoring page heading must be gone"
+        );
+        assert!(
+            !t.iter()
+                .any(|x| x == &i18n::tr("Live engine and hardware status")),
+            "monitoring page subtitle must be gone"
+        );
     }
 
     #[test]
