@@ -2729,10 +2729,16 @@ impl MainWindowApp {
                     // content pane (user report 26.12.2026: the menu bottom
                     // stopped short of the content bottom).
                     let pane = ui.available_rect_before_wrap();
+                    // Same fill as the horizontal toolbars (user request
+                    // 26.12.2026: «фон вертикального меню сделай такого же
+                    // цвета как и горизонтальные меню»): toolbar_fill is
+                    // header_fill in dark and pane_fill in light, so the
+                    // vertical menu matches the toolbar bands in both
+                    // themes instead of the darker pane tone.
                     ui.painter().rect_filled(
                         pane,
                         CornerRadius::same(widgets::CORNER_R as u8),
-                        widgets::pane_fill(ui),
+                        widgets::toolbar_fill(ui),
                     );
                     // Same outline as the cards (user request 26.12.2026:
                     // «у меню тогда тоже сделай обводку»).
