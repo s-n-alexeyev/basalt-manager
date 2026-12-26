@@ -1513,9 +1513,9 @@ impl EngineConfigApp {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.spacing_mut().item_spacing.x = 4.0;
                         let arrow_icon = if self.keys_visible {
-                            VectorIcon::Forward
+                            VectorIcon::TriangleRight
                         } else {
-                            VectorIcon::Back
+                            VectorIcon::TriangleLeft
                         };
                         let tip = if !keys_enabled {
                             i18n::tr("Engine help is not available")

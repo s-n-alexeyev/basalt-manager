@@ -42,10 +42,12 @@ pub enum VectorIcon {
     Copy,
     /// Check mark.
     Check,
-    /// Back: chevron left.
-    Back,
-    /// Forward: chevron right (mirror of Back).
-    Forward,
+    /// Back: outlined triangle pointing left — pure (no bar), same stroke
+    /// family as `TriangleUp`/`TriangleDown` (user choice 26.12.2026:
+    /// «такие же треугольники для лево право», чистые без полосы).
+    TriangleLeft,
+    /// Forward: outlined triangle pointing right (mirror of TriangleLeft).
+    TriangleRight,
     /// Close: cross.
     Close,
     /// GPU chip.
@@ -118,8 +120,8 @@ impl VectorIcon {
         VectorIcon::Search,
         VectorIcon::Copy,
         VectorIcon::Check,
-        VectorIcon::Back,
-        VectorIcon::Forward,
+        VectorIcon::TriangleLeft,
+        VectorIcon::TriangleRight,
         VectorIcon::Close,
         VectorIcon::Gpu,
         VectorIcon::Ram,
@@ -178,8 +180,8 @@ impl VectorIcon {
             VectorIcon::Search => include_str!("../../assets/icons/search.svg"),
             VectorIcon::Copy => include_str!("../../assets/icons/copy.svg"),
             VectorIcon::Check => include_str!("../../assets/icons/check.svg"),
-            VectorIcon::Back => include_str!("../../assets/icons/back.svg"),
-            VectorIcon::Forward => include_str!("../../assets/icons/forward.svg"),
+            VectorIcon::TriangleLeft => include_str!("../../assets/icons/triangle_left.svg"),
+            VectorIcon::TriangleRight => include_str!("../../assets/icons/triangle_right.svg"),
             VectorIcon::Close => include_str!("../../assets/icons/close.svg"),
             VectorIcon::Gpu => include_str!("../../assets/icons/gpu.svg"),
             VectorIcon::Ram => include_str!("../../assets/icons/ram.svg"),
