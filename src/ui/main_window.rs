@@ -448,12 +448,13 @@ fn button_icon_only(ui: &mut Ui, icon: VectorIcon, tip: &str, kind: BtnKind) -> 
 }
 
 fn card<R>(ui: &mut Ui, _id: &str, add: impl FnOnce(&mut Ui) -> R) -> R {
-    // No border lines between blocks (user request 25.12.2026): cards are
-    // separated by fill contrast and spacing alone, ComfyUI-style.
+    // Cards sit on the pane-tone page backdrop (user request 26.12.2026:
+    // «фоновая подложка … чтобы не было пустых чёрных пространств»), so a
+    // thin border keeps their structure on the uniform surface.
     let fill = widgets::pane_fill(ui);
     let frame = Frame::new()
         .fill(fill)
-        .stroke(Stroke::NONE)
+        .stroke(Stroke::new(1.0, widgets::pane_border_color(ui)))
         .corner_radius(CornerRadius::same(10))
         .inner_margin(CARD_MARGIN);
     frame.show(ui, add).inner
@@ -1419,6 +1420,13 @@ impl HomePage {
     }
 
     pub fn render(&mut self, ui: &mut Ui) -> Option<HomeAction> {
+        // Page backdrop in the card tone (user request 26.12.2026: the
+        // Overview screen must not show empty black areas).
+        ui.painter().rect_filled(
+            ui.available_rect_before_wrap(),
+            0,
+            widgets::pane_fill(ui),
+        );
         let ctx = ui.ctx().clone();
         self.poll_async(&ctx);
         let shared = self.shared.clone();
@@ -1698,6 +1706,13 @@ impl MonitorPage {
     }
 
     pub fn render(&mut self, ui: &mut Ui) {
+        // Page backdrop in the card tone (user request 26.12.2026: the
+        // Monitoring screen must not show empty black areas).
+        ui.painter().rect_filled(
+            ui.available_rect_before_wrap(),
+            0,
+            widgets::pane_fill(ui),
+        );
         let ctx = ui.ctx().clone();
         self.resources.poll(&ctx, &self.shared);
         self.engine_probe.poll(&ctx, &self.shared);
@@ -3041,6 +3056,59 @@ mod tests {
         let rt = tokio::runtime::Runtime::new().unwrap();
         let shared = crate::ui::new_context(Config::default(), Sudo::new(""), rt.handle().clone());
         (rt, shared)
+    }
+
+    /// The Overview and Monitoring pages paint a pane-tone backdrop (no
+    /// empty black areas) and their cards keep a thin border on it
+    /// (user request 26.12.2026: «фоновая подложка … чтобы не было пустых
+    /// чёрных пространств»).
+    #[test]
+    fn home_and_monitoring_have_pane_backdrop_and_card_border() {
+        let _guard = crate::ui::measure_guard();
+        let (_rt, shared) = shared();
+        let ctx = egui::Context::default();
+        let size = egui::vec2(1200.0, 800.0);
+        let input = || {
+            let mut i = egui::RawInput::default();
+            i.screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size));
+            i.viewports = std::iter::once((
+                egui::ViewportId::ROOT,
+                egui::ViewportInfo {
+                    inner_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                    ..Default::default()
+                },
+            ))
+            .collect();
+            i
+        };
+        let pane = Color32::from_rgb(0x1B, 0x1E, 0x20);
+        let border = Color32::from_rgb(0x68, 0x6D, 0x77);
+        let check = |out: &egui::FullOutput, what: &str| {
+            let backdrop = out.shapes.iter().any(|sh| match &sh.shape {
+                egui::epaint::Shape::Rect(r) => {
+                    r.fill == pane && r.rect.area() > 0.5 * (size.x * size.y)
+                }
+                _ => false,
+            });
+            assert!(backdrop, "{what}: pane-tone backdrop missing");
+            let card_stroke = out.shapes.iter().any(|sh| match &sh.shape {
+                egui::epaint::Shape::Rect(r) => {
+                    r.stroke.width > 0.0 && r.stroke.color == border
+                }
+                _ => false,
+            });
+            assert!(card_stroke, "{what}: card border missing");
+        };
+        let mut home = HomePage::new(shared.clone());
+        let mut out = ctx.run_ui(input(), |ui| {
+            let _ = home.render(ui);
+        });
+        out.textures_delta.clear();
+        check(&out, "home");
+        let mut mon = MonitorPage::new(shared.clone());
+        let mut out = ctx.run_ui(input(), |ui| mon.render(ui));
+        out.textures_delta.clear();
+        check(&out, "monitoring");
     }
 
     #[test]
