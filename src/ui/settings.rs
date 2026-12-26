@@ -268,13 +268,9 @@ impl SettingsApp {
         let mut set_sudo = false;
         let mut new_pwd_rx: Option<std::sync::mpsc::Receiver<super::prompt::PromptAnswer>> = None;
         let sudo_status = self.sudo_status();
-        // Page backdrop in the card tone (user request 26.12.2026: the
-        // settings page gets the shared page styling).
-        ui.painter().rect_filled(
-            ui.available_rect_before_wrap(),
-            egui::CornerRadius::same(crate::ui::widgets::CORNER_R as u8),
-            crate::ui::widgets::pane_fill(ui),
-        );
+        // No page backdrop on settings (user request 26.12.2026:
+        // «подложка не нужна в настройки») — the tabs and rows sit on the
+        // plain page background.
         // Tab selection lives outside the panel closure (the draft borrow
         // inside forbids touching `self` there).
         let mut tab_sel = self.settings_tab;
@@ -1410,7 +1406,7 @@ mod tests {
     /// 26.12.2026: «в настройки тоже примени такое оформление … логические
     /// группы»).
     #[test]
-    fn settings_page_has_backdrop_and_group_cards() {
+    fn settings_page_tabs_and_rows() {
         // No measure_guard here: `SettingsApp::new` takes the guard itself
         // for its headless measure pass (non-reentrant mutex — taking it in
         // the test deadlocks the run).
@@ -1448,18 +1444,13 @@ mod tests {
                 })
                 .collect()
         };
-        let pane = egui::Color32::from_rgb(0x1B, 0x1E, 0x20);
         let border = egui::Color32::from_rgb(0x68, 0x6D, 0x77);
         let cr4 = egui::CornerRadius::same(crate::ui::widgets::CORNER_R as u8);
         let mut out = ctx.run_ui(input(), |ui| app.render(ui));
         out.textures_delta.clear();
-        let backdrop = out.shapes.iter().any(|sh| match &sh.shape {
-            egui::epaint::Shape::Rect(r) => {
-                r.fill == pane && r.rect.area() > 0.5 * (size.x * size.y) && r.corner_radius == cr4
-            }
-            _ => false,
-        });
-        assert!(backdrop, "settings page backdrop missing");
+        // The page backdrop is gone (user request 26.12.2026); the only
+        // pane-tone rectangle left is the tab pane itself, checked below
+        // through its outline.
         let pane_border = out.shapes.iter().any(|sh| match &sh.shape {
             egui::epaint::Shape::Rect(r) => {
                 r.stroke.width > 0.0 && r.stroke.color == border && r.corner_radius == cr4
