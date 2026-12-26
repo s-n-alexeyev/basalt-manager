@@ -1869,7 +1869,6 @@ struct ToolFlags {
     search_enter: bool,
     clear_search: bool,
     load: bool,
-    edit: bool,
     sha: bool,
     sha_cancel: bool,
     bench: bool,
@@ -2032,11 +2031,10 @@ impl ModelsApp {
             if load_resp.clicked() {
                 f.load = true;
             }
-            if widgets::tool_button(ui, VectorIcon::Pencil, &i18n::tr("Edit Config"), true)
-                .clicked()
-            {
-                f.edit = true;
-            }
+            // The «Edit Config» toolbar button is gone (user request
+            // 26.12.2026): the engine config is a dedicated sidebar item
+            // («Конфигурация») now, so editing it from the Models toolbar
+            // is redundant. The right-click context menu keeps its entry.
             if sha_busy {
                 // Python parity: the compute button becomes Stop while the
                 // verification runs.
@@ -2154,9 +2152,6 @@ impl ModelsApp {
                 self.shared
                     .open_dialog(crate::ui::DialogKind::TorrentSearch(Some(r.name.clone())));
             }
-        }
-        if f.edit {
-            self.shared.open_dialog(crate::ui::DialogKind::EngineConfig);
         }
     }
 
@@ -2824,9 +2819,10 @@ impl ModelsApp {
     }
 
     /// Right pane: scrollable model parameters (Overview/Sections/Meta/HF);
-    /// the Load into Engine / Edit Config / SHA-256 / Benchmark / Find in
-    /// torrents row moved to the unified top toolbar (user request
-    /// 26.12.2026).
+    /// the Load into Engine / SHA-256 / Benchmark / Find in torrents row
+    /// moved to the unified top toolbar (user request 26.12.2026). The
+    /// «Edit Config» action left the toolbar — the config is a dedicated
+    /// sidebar item now (26.12.2026).
     fn ui_right_pane(&mut self, ui: &mut Ui, sel: Option<&ViewRow>) {
         egui::CentralPanel::no_frame().show(ui, |ui| {
             self.ui_params(ui, sel);
