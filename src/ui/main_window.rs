@@ -564,13 +564,13 @@ fn sidebar_row(
         visuals.text_color()
     };
     // Smaller menu glyphs (user request 26.12.2026: «значки в вертикальном
-    // меню сделай поменьше»).
+    // меню сделай поменьше» → подтверждённый размер 24 px).
     let ir = if collapsed {
-        egui::Rect::from_center_size(rect.center(), egui::vec2(20.0, 20.0))
+        egui::Rect::from_center_size(rect.center(), egui::vec2(24.0, 24.0))
     } else {
         egui::Rect::from_min_size(
-            egui::pos2(rect.left() + 14.0, rect.center().y - 10.0),
-            egui::vec2(20.0, 20.0),
+            egui::pos2(rect.left() + 14.0, rect.center().y - 12.0),
+            egui::vec2(24.0, 24.0),
         )
     };
     vector_icons::paint_icon(ui, ir, icon, icon_color);
@@ -586,7 +586,7 @@ fn sidebar_row(
         // Smaller menu font (user request 26.12.2026); the icon size and the
         // row metrics stay unchanged.
         ui.painter().text(
-            egui::pos2(rect.left() + 46.0, rect.center().y),
+            egui::pos2(rect.left() + 50.0, rect.center().y),
             Align2::LEFT_CENTER,
             label,
             egui::FontId::proportional(14.0),
