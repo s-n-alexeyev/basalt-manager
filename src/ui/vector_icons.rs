@@ -44,6 +44,8 @@ pub enum VectorIcon {
     Check,
     /// Back: chevron left.
     Back,
+    /// Forward: chevron right (mirror of Back).
+    Forward,
     /// Close: cross.
     Close,
     /// GPU chip.
@@ -96,7 +98,7 @@ pub enum VectorIcon {
 
 impl VectorIcon {
     /// Every icon variant — used by tests and the asset rasteriser.
-    pub const ALL: [VectorIcon; 38] = [
+    pub const ALL: [VectorIcon; 39] = [
         VectorIcon::Home,
         VectorIcon::Models,
         VectorIcon::Monitoring,
@@ -111,6 +113,7 @@ impl VectorIcon {
         VectorIcon::Copy,
         VectorIcon::Check,
         VectorIcon::Back,
+        VectorIcon::Forward,
         VectorIcon::Close,
         VectorIcon::Gpu,
         VectorIcon::Ram,
@@ -168,6 +171,7 @@ impl VectorIcon {
             VectorIcon::Copy => include_str!("../../assets/icons/copy.svg"),
             VectorIcon::Check => include_str!("../../assets/icons/check.svg"),
             VectorIcon::Back => include_str!("../../assets/icons/back.svg"),
+            VectorIcon::Forward => include_str!("../../assets/icons/forward.svg"),
             VectorIcon::Close => include_str!("../../assets/icons/close.svg"),
             VectorIcon::Gpu => include_str!("../../assets/icons/gpu.svg"),
             VectorIcon::Ram => include_str!("../../assets/icons/ram.svg"),

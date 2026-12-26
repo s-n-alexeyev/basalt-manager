@@ -1351,7 +1351,6 @@ impl EngineConfigApp {
             .unwrap_or(false);
         let has_model = !self.loaded_models.is_empty();
         let keys_enabled = self.engine_bin.is_some();
-        let keys_button_active = self.keys_visible;
 
         let mut close_clicked = false;
         let mut save_clicked = false;
@@ -1382,20 +1381,9 @@ impl EngineConfigApp {
                             check_clicked = true;
                         }
                     }
-                    let keys_resp = crate::ui::widgets::tool_toggle(
-                        ui,
-                        VectorIcon::Logs,
-                        &i18n::tr("Launch keys"),
-                        keys_button_active,
-                        keys_enabled,
-                    )
-                    .on_hover_text(i18n::wrap_tip(
-                        &i18n::tr("Engine help is not available"),
-                        50,
-                    ));
-                    if keys_resp.clicked() {
-                        keys_toggle_clicked = true;
-                    }
+                    // The «Launch keys» toolbar button is gone (user request
+                    // 26.12.2026): a right-aligned arrow toggle now controls
+                    // the keys panel — see the end of the toolbar.
                     let tr_label = match self.translate_source.as_str() {
                         "mymemory" => i18n::tr("MyMemory"),
                         "model" => i18n::tr("Model translation"),
@@ -1458,6 +1446,32 @@ impl EngineConfigApp {
                     {
                         save_clicked = true;
                     }
+                    // Right-aligned arrow toggle for the launch-keys panel
+                    // (user request 26.12.2026: «справа на тулбаре, со
+                    // стрелкой вправо … этой же кнопой закрываем»): › when
+                    // the panel is hidden (click opens it), ‹ when shown
+                    // (click closes it). Icon-only, no caption.
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.spacing_mut().item_spacing.x = 4.0;
+                        let arrow_icon = if self.keys_visible {
+                            VectorIcon::Back
+                        } else {
+                            VectorIcon::Forward
+                        };
+                        let tip = if !keys_enabled {
+                            i18n::tr("Engine help is not available")
+                        } else if self.keys_visible {
+                            i18n::tr("Hide keys")
+                        } else {
+                            i18n::tr("Launch keys")
+                        };
+                        if crate::ui::widgets::tool_button(ui, arrow_icon, "", keys_enabled)
+                            .on_hover_text(i18n::wrap_tip(&tip, 50))
+                            .clicked()
+                        {
+                            keys_toggle_clicked = true;
+                        }
+                    });
                 });
             });
 
@@ -1477,11 +1491,9 @@ impl EngineConfigApp {
             self.should_close = true;
         }
 
-        let mut hide_keys = false;
         let mut copied_key: Option<String> = None;
         let mut key_detected: Option<KeyDetect> = None;
         let mut keys_scroll_offset: Option<egui::Vec2> = None;
-        let shared = self.shared.clone();
 
         if self.keys_visible {
             egui::Panel::right("config_keys")
@@ -1489,7 +1501,20 @@ impl EngineConfigApp {
                 .show_separator_line(false)
                 .default_size(320.0)
                 .min_size(220.0)
-                .frame(super::widgets::bar_frame())
+                // Bordered panel like the sidebar (user request 26.12.2026:
+                // «само окно тоже сделай с рамкой»). The X close button is
+                // gone — the toolbar arrow toggle closes the panel now.
+                .frame({
+                    let fill = crate::ui::widgets::pane_fill(ui);
+                    let border = crate::ui::widgets::pane_border_color(ui);
+                    egui::Frame::new()
+                        .fill(fill)
+                        .stroke(egui::Stroke::new(1.0, border))
+                        .corner_radius(egui::CornerRadius::same(
+                            crate::ui::widgets::CORNER_R as u8,
+                        ))
+                        .inner_margin(egui::Margin::symmetric(8, 6))
+                })
                 .show(ui, |ui| {
                     super::widgets::control_row(ui, |ui| {
                         let title = match &self.copy_feedback {
@@ -1497,15 +1522,6 @@ impl EngineConfigApp {
                             None => i18n::tr("Launch keys"),
                         };
                         ui.label(RichText::new(title).strong());
-                        super::widgets::right_in_row(ui, |ui| {
-                            let resp = super::glyph_button(&shared, ui, "cancel", "", true);
-                            if resp
-                                .on_hover_text(i18n::wrap_tip(&i18n::tr("Hide keys"), 50))
-                                .clicked()
-                            {
-                                hide_keys = true;
-                            }
-                        });
                     });
                     ui.add(
                         super::widgets::text_field(&mut self.keys_filter)
@@ -1600,9 +1616,6 @@ impl EngineConfigApp {
                 });
         }
 
-        if hide_keys {
-            self.keys_visible = false;
-        }
         if let Some(key) = copied_key {
             // `_copy_key`: hide the bubble immediately, copy, show feedback.
             self.hide_tr_now();
