@@ -420,7 +420,7 @@ impl SettingsApp {
                         },
                     );
 
-                    // 22. interface language (applied immediately)
+                    // 22. interface language (applied on Save only)
                     form_row(
                         ui,
                         label_w,
@@ -428,7 +428,6 @@ impl SettingsApp {
                         &i18n::tr("Interface language:"),
                         None,
                         |ui| {
-                            let lang_before = draft.lang.clone();
                             combo(
                                 ui,
                                 field_w,
@@ -462,11 +461,10 @@ impl SettingsApp {
                                     }
                                 },
                             );
-                            if draft.lang != lang_before {
-                                // The original retranslates immediately on change.
-                                let preview = draft.clone();
-                                i18n::set_language(&draft.lang, Some(&preview));
-                            }
+                            // No live retranslation any more (user request
+                            // 26.12.2026: «в настройках не применяй язык
+                            // сразу, только после того как нажать сохранить»):
+                            // the draft language lands on Save only.
                         },
                     );
 
