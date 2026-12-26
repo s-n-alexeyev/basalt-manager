@@ -1656,6 +1656,17 @@ pub fn table(ui: &mut Ui, state: &mut TableState, cfg: TableConfig<'_>) -> Table
     let head_bg = header_fill(ui);
     let line_color = border_color(ui);
     let line_stroke = Stroke::new(1.0, line_color);
+    // Column separators inside the header band need contrast against the
+    // header fill (in the dark theme `border_color` equals `header_fill`,
+    // which made the separators invisible — user request 26.12.2026).
+    let header_line = Stroke::new(
+        1.0,
+        if dark {
+            Color32::from_rgb(0x68, 0x6D, 0x77)
+        } else {
+            line_color
+        },
+    );
     let selected_bg = visuals.selection.bg_fill;
     let hover_bg = if dark {
         Color32::from_rgb(43, 46, 53)
@@ -2077,7 +2088,7 @@ pub fn table(ui: &mut Ui, state: &mut TableState, cfg: TableConfig<'_>) -> Table
         }
         // Grid line at the right boundary (outer border drawn later).
         if col + 1 < ncols {
-            painter.vline(cell_rect.right(), cell_rect.y_range(), line_stroke);
+            painter.vline(cell_rect.right(), cell_rect.y_range(), header_line);
         }
         x += w;
     }
@@ -2890,6 +2901,65 @@ mod tests {
         );
         out.textures_delta.clear();
         assert!(!clicked2, "hidden clear button must not fire");
+    }
+
+    /// The header column separators are visible against the header fill
+    /// (user request 26.12.2026: «в заголовке таблицы не видно разделений
+    /// по колонкам» — the old stroke equalled the header fill in dark).
+    #[test]
+    fn header_column_separators_have_contrast_against_header_fill() {
+        let _guard = crate::ui::measure_guard();
+        let ctx = egui::Context::default();
+        let dark = ctx.global_style().visuals.dark_mode;
+        let headers = vec!["A".to_string(), "B".to_string(), "C".to_string()];
+        let rows = vec![UiRow::new(vec![
+            UiCell::new("1"),
+            UiCell::new("2"),
+            UiCell::new("3"),
+        ])];
+        let size = egui::vec2(400.0, 200.0);
+        let input = {
+            let mut i = egui::RawInput::default();
+            i.screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size));
+            i.viewports = std::iter::once((
+                egui::ViewportId::ROOT,
+                egui::ViewportInfo {
+                    inner_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                    ..Default::default()
+                },
+            ))
+            .collect();
+            i
+        };
+        let mut expected = Color32::BLACK;
+        let mut out = ctx.run_ui(input, |ui| {
+            expected = if dark {
+                Color32::from_rgb(0x68, 0x6D, 0x77)
+            } else {
+                border_color(ui)
+            };
+            let mut state = TableState::default();
+            table(
+                ui,
+                &mut state,
+                TableConfig::new("hdr_sep", &headers, &rows).selectable(true),
+            );
+        });
+        out.textures_delta.clear();
+        let segs = out
+            .shapes
+            .iter()
+            .filter(|sh| match &sh.shape {
+                egui::epaint::Shape::LineSegment { stroke, .. } => {
+                    stroke.width == 1.0 && stroke.color == expected
+                }
+                _ => false,
+            })
+            .count();
+        assert!(
+            segs >= 2,
+            "header must paint column separators ({segs} found)"
+        );
     }
 
     /// The busy ring rotates: points follow the phase and stay on the

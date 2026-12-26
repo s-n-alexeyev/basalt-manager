@@ -137,7 +137,10 @@ struct HfRepo {
     id: String,
     #[serde(default)]
     downloads: u64,
-    #[serde(default, rename = "lastModified")]
+    /// The HF search response carries `createdAt` (no `lastModified` —
+    /// checked live 26.12.2026), so the client-side «Newest» sort keys on
+    /// it; `lastModified` stays as an alias for other endpoints.
+    #[serde(default, rename = "createdAt", alias = "lastModified")]
     last_modified: String,
 }
 
@@ -543,6 +546,24 @@ fn urlencoding(s: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    /// The HF search response carries `createdAt` (not `lastModified`);
+    /// both names must land in `last_modified` for the client-side
+    /// «Newest» sort (user request 26.12.2026: sort did not work).
+    #[test]
+    fn hf_repo_parses_created_at_and_last_modified_alias() {
+        let r: HfRepo = serde_json::from_str(
+            r#"{"id":"a/b","downloads":5,"createdAt":"2026-01-02T03:04:05Z"}"#,
+        )
+        .unwrap();
+        assert_eq!(r.last_modified, "2026-01-02T03:04:05Z");
+        assert_eq!(r.downloads, 5);
+        let r2: HfRepo =
+            serde_json::from_str(r#"{"id":"a/b","lastModified":"2026-02-01"}"#).unwrap();
+        assert_eq!(r2.last_modified, "2026-02-01");
+        let r3: HfRepo = serde_json::from_str(r#"{"id":"a/b"}"#).unwrap();
+        assert_eq!(r3.last_modified, "");
+    }
+
     use super::*;
 
     #[test]

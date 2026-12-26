@@ -66,6 +66,10 @@ pub struct ModelsApp {
     /// not contain the (case-insensitive) substring are hidden (user
     /// request 26.12.2026: «фильтр по названию или части названия»).
     repo_filter: String,
+    /// Sort dropdown open flag (the control is a custom field-styled
+    /// button; user request 26.12.2026: its background must not blend
+    /// into the strip).
+    sort_menu_open: bool,
     /// HF-wide search sort order: `downloads` (Popular) or `lastModified`
     /// (Newest), mirroring the Go Add-model HF tab.
     hf_sort: String,
@@ -723,6 +727,7 @@ impl ModelsApp {
             hf_error: String::new(),
             search_query: String::new(),
             repo_filter: String::new(),
+            sort_menu_open: false,
             hf_sort: "downloads".to_string(),
             hf_direct_repo: String::new(),
             searching: false,
@@ -793,6 +798,7 @@ impl ModelsApp {
             hf_error: String::new(),
             search_query: String::new(),
             repo_filter: String::new(),
+            sort_menu_open: false,
             hf_sort: "downloads".to_string(),
             hf_direct_repo: String::new(),
             searching: false,
@@ -2206,42 +2212,100 @@ impl ModelsApp {
                         .layout(egui::Layout::left_to_right(egui::Align::Center)),
                 );
                 child.label(i18n::tr("Sort"));
+                // Sort control styled as a field: the stock ComboBox button
+                // background equalled the strip fill and vanished into it
+                // (user request 26.12.2026: «само поле не должно сливаться
+                // с цветом бара»). Black field background + chevron, click
+                // opens a flat menu.
                 let cur = if self.hf_sort == "lastModified" {
                     i18n::tr("Newest")
                 } else {
                     i18n::tr("Popular")
                 };
-                egui::ComboBox::from_id_salt("models_hf_sort")
-                    .selected_text(cur)
-                    .width(120.0)
-                    .show_ui(&mut child, |ui| {
-                        if ui
-                            .selectable_label(self.hf_sort == "downloads", i18n::tr("Popular"))
-                            .clicked()
-                            && self.hf_sort != "downloads"
+                let (combo_rect, combo_resp) = child.allocate_exact_size(
+                    egui::vec2(120.0, widgets::FIELD_H),
+                    egui::Sense::click(),
+                );
+                let field_bg = child.visuals().extreme_bg_color;
+                child.painter().rect(
+                    combo_rect,
+                    egui::CornerRadius::same(4),
+                    field_bg,
+                    egui::Stroke::NONE,
+                    egui::StrokeKind::Inside,
+                );
+                let cap_font =
+                    egui::FontId::proportional(widgets::FIELD_FONT_PX);
+                let galley = child.ctx().fonts_mut(|f| {
+                    f.layout_no_wrap(cur.clone(), cap_font.clone(), child.visuals().text_color())
+                });
+                child.painter().galley(
+                    egui::pos2(
+                        combo_rect.left() + 8.0,
+                        combo_rect.center().y - galley.size().y * 0.5,
+                    ),
+                    galley,
+                    child.visuals().text_color(),
+                );
+                // Down chevron at the right edge.
+                let ax = combo_rect.right() - 14.0;
+                let ay = combo_rect.center().y - 2.0;
+                child.painter().add(egui::epaint::Shape::line(
+                    vec![
+                        egui::pos2(ax, ay),
+                        egui::pos2(ax + 4.0, ay + 4.0),
+                        egui::pos2(ax + 8.0, ay),
+                    ],
+                    egui::Stroke::new(1.5, child.visuals().text_color()),
+                ));
+                if combo_resp.clicked() {
+                    self.sort_menu_open = !self.sort_menu_open;
+                }
+                let mut picked: Option<String> = None;
+                egui::Popup::from_response(&combo_resp)
+                    .open_bool(&mut self.sort_menu_open)
+                    .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                    .layout(egui::Layout::top_down_justified(egui::Align::Min))
+                    .show(|ui| {
+                        let mark_pop = if self.hf_sort == "downloads" { "✓ " } else { "" };
+                        let mark_new = if self.hf_sort == "lastModified" { "✓ " } else { "" };
+                        if widgets::menu_item(
+                            ui,
+                            &format!("{mark_pop}{}", i18n::tr("Popular")),
+                            true,
+                        ) && self.hf_sort != "downloads"
                         {
-                            self.hf_sort = "downloads".to_string();
+                            picked = Some("downloads".to_string());
                         }
-                        if ui
-                            .selectable_label(self.hf_sort == "lastModified", i18n::tr("Newest"))
-                            .clicked()
-                            && self.hf_sort != "lastModified"
+                        if widgets::menu_item(
+                            ui,
+                            &format!("{mark_new}{}", i18n::tr("Newest")),
+                            true,
+                        ) && self.hf_sort != "lastModified"
                         {
-                            self.hf_sort = "lastModified".to_string();
+                            picked = Some("lastModified".to_string());
                         }
                     });
+                if let Some(sort) = picked {
+                    self.hf_sort = sort;
+                    self.sort_menu_open = false;
+                }
                 child.add_space(10.0);
                 child.label(i18n::tr("Filter"));
-                // Same height as the search field (user request 26.12.2026:
-                // «высотой фильтр стелай такой же как и поиск»).
+                // Same size as the search field (user request 26.12.2026:
+                // «размер поля сделай такого же размера как и поиск»); no
+                // hint inside (the label next to it says «Фильтр»).
                 let filt_resp = child.add_sized(
-                    egui::vec2(200.0, widgets::FIELD_H),
-                    widgets::text_field_sized(&mut self.repo_filter, &i18n::tr("Filter")),
+                    egui::vec2(widgets::FIELD_W, widgets::FIELD_H),
+                    widgets::text_field_sized(&mut self.repo_filter, ""),
                 );
+                // Clear button always visible while the strip is up, like
+                // the search field's (user request 26.12.2026: «сделай
+                // такое же поведение очистки и в поиске»).
                 if widgets::field_clear_button(
                     &child,
                     filt_resp.rect,
-                    !self.repo_filter.trim().is_empty(),
+                    true,
                     &i18n::tr("Clear filter"),
                 ) {
                     self.repo_filter.clear();
@@ -6891,6 +6955,64 @@ mod tests {
             !texts.iter().any(|t| t == &i18n::tr("Filter")),
             "filter cell must not appear in the direct repository view"
         );
+    }
+
+    /// The sort control opens its menu on click and the menu marks the
+    /// current sort (custom field-styled control; user request 26.12.2026).
+    #[test]
+    fn sort_menu_marks_current_and_offers_both() {
+        let _guard = crate::ui::measure_guard();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let dir = std::env::temp_dir().join(format!("bm-sort-menu-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut cfg = crate::config::Config::default();
+        cfg.models_dir = dir.to_string_lossy().into_owned();
+        let shared = crate::ui::new_context(cfg, crate::sudo::Sudo::new(""), rt.handle().clone());
+        let mut app = ModelsApp::test_new(shared, dir);
+        app.view_search = true;
+        app.hf_sort = "lastModified".to_string();
+        let ctx = egui::Context::default();
+        let size = egui::vec2(1200.0, 720.0);
+        let input = || {
+            let mut i = egui::RawInput::default();
+            i.screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size));
+            i.viewports = std::iter::once((
+                egui::ViewportId::ROOT,
+                egui::ViewportInfo {
+                    inner_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                    ..Default::default()
+                },
+            ))
+            .collect();
+            i
+        };
+        let texts = |out: &egui::FullOutput| -> Vec<String> {
+            out.shapes
+                .iter()
+                .filter_map(|sh| match &sh.shape {
+                    egui::epaint::Shape::Text(t) => Some(t.galley.text().to_string()),
+                    _ => None,
+                })
+                .collect()
+        };
+        // Closed: control shows the current sort, no menu marks.
+        let mut out = ctx.run_ui(input(), |ui| app.render(ui));
+        let t = texts(&out);
+        out.textures_delta.clear();
+        assert!(t.iter().any(|x| x == &i18n::tr("Newest")));
+        assert!(!t.iter().any(|x| x.starts_with('✓')));
+        // Open (first frame is the sizing pass, second paints).
+        app.sort_menu_open = true;
+        let mut out = ctx.run_ui(input(), |ui| app.render(ui));
+        out.textures_delta.clear();
+        let mut out = ctx.run_ui(input(), |ui| app.render(ui));
+        let t = texts(&out);
+        out.textures_delta.clear();
+        assert!(
+            t.iter().any(|x| x == &format!("✓ {}", i18n::tr("Newest"))),
+            "menu must mark the current sort"
+        );
+        assert!(t.iter().any(|x| x == &i18n::tr("Popular")));
     }
 
     /// Popular/Newest re-sorting is client-side over the fetched results:
