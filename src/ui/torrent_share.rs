@@ -401,6 +401,28 @@ pub fn source_from_text(text: &str) -> Result<crate::torrent::client::TorrentSou
     Err(i18n::tr("Unsupported torrent address"))
 }
 
+/// Persisted column widths of the distribution table
+/// (`config.table_columns["torrent_share.main"]`, base scale).
+fn saved_share_widths() -> [Option<f32>; 8] {
+    let mut out = [None; 8];
+    if let Some(w) = widgets::saved_column_widths().get("torrent_share.main") {
+        if w.len() == 8 {
+            for (i, o) in out.iter_mut().enumerate() {
+                *o = Some(w[i]);
+            }
+        }
+    }
+    out
+}
+
+/// Record the current column widths of the distribution table.
+fn persist_share_widths(overrides: &[Option<f32>; 8]) {
+    let base: Vec<f32> = (0..8)
+        .map(|c| overrides[c].unwrap_or(DEFAULT_COL_W[c]))
+        .collect();
+    widgets::remember_column_widths(Some("torrent_share.main"), &base);
+}
+
 impl TorrentShareApp {
     pub(crate) fn new(shared: Shared) -> Self {
         Self {
@@ -412,7 +434,7 @@ impl TorrentShareApp {
             filter_text: String::new(),
             sort_col: None,
             sort_desc: false,
-            col_w_override: [None; 8],
+            col_w_override: saved_share_widths(),
             detail_tab: 0,
             last_refresh: Instant::now() - Duration::from_secs(5),
             pending_status: HashMap::new(),
@@ -892,30 +914,30 @@ impl TorrentShareApp {
         // --- 1. Toolbar + filter row (top panel) -----------------------------
         let toolbar = egui::Panel::top("ts_toolbar")
             .show_separator_line(false)
-            .frame(widgets::bar_frame());
+            .frame(widgets::toolbar_frame());
         toolbar.show(ui, |ui| {
-            ui.add_space(2.0);
             ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing.x = 4.0;
-                let r = super::glyph_button(
-                    &self.shared,
+                ui.spacing_mut().item_spacing.x = 8.0;
+                use crate::ui::vector_icons::VectorIcon;
+                if widgets::tool_button(
                     ui,
-                    "folder",
-                    i18n::tr("Open .torrent…"),
+                    VectorIcon::Folder,
+                    &i18n::tr("Open .torrent…"),
                     true,
-                );
-                if r.clicked() {
+                )
+                .clicked()
+                {
                     action = Some(UiAction::OpenTorrent);
                 }
-                let r =
-                    super::glyph_button(&self.shared, ui, "link", i18n::tr("Open address…"), true);
-                if r.clicked() {
+                if widgets::tool_button(ui, VectorIcon::Link, &i18n::tr("Open address…"), true)
+                    .clicked()
+                {
                     action = Some(UiAction::OpenAddress);
                 }
-                ui.add_space(6.0);
                 let has_sel = pre_sel.is_some();
-                let r = super::glyph_button(&self.shared, ui, "trash", i18n::tr("Delete"), has_sel);
-                if r.clicked() {
+                if widgets::tool_button(ui, VectorIcon::Trash, &i18n::tr("Delete"), has_sel)
+                    .clicked()
+                {
                     if let Some(s) = pre_sel.clone() {
                         action = Some(UiAction::Remove(s, false));
                     }
@@ -937,52 +959,45 @@ impl TorrentShareApp {
                     .as_ref()
                     .map(|s| matches!(s.phase, TorrentPhase::Stopped | TorrentPhase::Error))
                     .unwrap_or(false);
-                let r =
-                    super::glyph_button(&self.shared, ui, "start", i18n::tr("Start"), sel_stopped);
-                if r.clicked() {
+                if widgets::tool_button(ui, VectorIcon::Play, &i18n::tr("Start"), sel_stopped)
+                    .clicked()
+                {
                     if let Some(s) = pre_sel.clone() {
                         action = Some(UiAction::Start(s));
                     }
                 }
-                let r = super::glyph_button(&self.shared, ui, "stop", i18n::tr("Stop"), sel_active);
-                if r.clicked() {
+                if widgets::tool_button(ui, VectorIcon::Stop, &i18n::tr("Stop"), sel_active)
+                    .clicked()
+                {
                     if let Some(s) = pre_sel.clone() {
                         action = Some(UiAction::Stop(s));
                     }
                 }
-                ui.add_space(6.0);
-                let r = super::glyph_button(
-                    &self.shared,
+                if widgets::tool_button(
                     ui,
-                    "folder",
-                    i18n::tr("Open folder"),
+                    VectorIcon::Folder,
+                    &i18n::tr("Open folder"),
                     has_sel,
-                );
-                if r.clicked() {
+                )
+                .clicked()
+                {
                     if let Some(s) = pre_sel.clone() {
                         action = Some(UiAction::OpenFolder(s));
                     }
                 }
-                let r = super::glyph_button(
-                    &self.shared,
-                    ui,
-                    "torrent",
-                    i18n::tr("Create torrent…"),
-                    true,
-                );
-                if r.clicked() {
+                if widgets::tool_button(ui, VectorIcon::Plus, &i18n::tr("Create torrent…"), true)
+                    .clicked()
+                {
                     action = Some(UiAction::CreateTorrent);
                 }
-                ui.add_space(6.0);
                 let can_magnet = pre_sel
                     .as_ref()
                     .map(|s| !s.magnet.is_empty() && s.info_hash.len() == 40)
                     .unwrap_or(false);
-                let r = super::glyph_button(
-                    &self.shared,
+                let r = widgets::tool_button(
                     ui,
-                    "copy",
-                    i18n::tr("Copy magnet"),
+                    VectorIcon::Copy,
+                    &i18n::tr("Copy magnet"),
                     can_magnet,
                 )
                 .on_hover_text(i18n::tr("Copy magnet link"));
@@ -995,11 +1010,10 @@ impl TorrentShareApp {
                     .as_ref()
                     .map(|s| !s.torrent_path.is_empty() && PathBuf::from(&s.torrent_path).is_file())
                     .unwrap_or(false);
-                let r = super::glyph_button(
-                    &self.shared,
+                let r = widgets::tool_button(
                     ui,
-                    "save",
-                    i18n::tr("Save .torrent"),
+                    VectorIcon::Save,
+                    &i18n::tr("Save .torrent"),
                     can_save,
                 )
                 .on_hover_text(i18n::tr("Save .torrent with web seed"));
@@ -1008,10 +1022,9 @@ impl TorrentShareApp {
                         action = Some(UiAction::SaveWebseed(s));
                     }
                 }
-                ui.add_space(6.0);
-                let r =
-                    super::glyph_button(&self.shared, ui, "settings", i18n::tr("Settings"), true);
-                if r.clicked() {
+                if widgets::tool_button(ui, VectorIcon::Settings, &i18n::tr("Settings"), true)
+                    .clicked()
+                {
                     action = Some(UiAction::Settings);
                 }
             });
@@ -1370,6 +1383,7 @@ impl TorrentShareApp {
                         );
                         if sresp.double_clicked() {
                             self.col_w_override[col] = Some(natural[col]);
+                            persist_share_widths(&self.col_w_override);
                         } else if sresp.dragged() {
                             if let Some(p) = ui.ctx().input(|i| i.pointer.interact_pos()) {
                                 let left = head_rect.left() + widths[..col].iter().sum::<f32>();
@@ -1378,6 +1392,7 @@ impl TorrentShareApp {
                                 // keeps scaling them proportionally.
                                 self.col_w_override[col] =
                                     Some(new_w / zoom.max(f32::EPSILON));
+                                persist_share_widths(&self.col_w_override);
                             }
                         }
                         if sresp.hovered() || sresp.dragged() {

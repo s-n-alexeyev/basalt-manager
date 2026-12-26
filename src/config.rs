@@ -65,6 +65,12 @@ pub struct Config {
     /// every table): 1.0 = default geometry; clamped to 0.7..=1.5 at use.
     #[serde(default = "default_table_zoom")]
     pub table_zoom: f64,
+    /// Persisted table column widths per table key (user request 26.12.2026:
+    /// «размеры сохранять как и масштаб страницы»): base-scale (zoom-
+    /// independent) widths, written when the user resizes/auto-fits a
+    /// column. Empty = every table fits to content as before.
+    #[serde(default)]
+    pub table_columns: HashMap<String, Vec<f32>>,
 
     // --- seeding / torrent ---
     pub seeding_port: u16,
@@ -120,6 +126,7 @@ impl Default for Config {
             split_sizes: HashMap::new(),
             sidebar_collapsed: false,
             table_zoom: 1.0,
+            table_columns: HashMap::new(),
             seeding_port: 6881,
             webseed_port: 8081,
             external_port: 0,

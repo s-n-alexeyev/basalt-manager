@@ -187,7 +187,7 @@ impl BenchApp {
             last_run: None,
             view_result: None,
             history: Vec::new(),
-            history_table: TableState::default(),
+            history_table: TableState::default().with_key("bench.history"),
             hist_sort_col: None,
             hist_sort_desc: false,
             selected_history_key: None,
@@ -878,7 +878,6 @@ impl BenchApp {
             return;
         }
 
-        let shared = self.shared.clone();
         let presets = self.presets.clone();
         let selected = self.selected;
         let running = self.running;
@@ -914,26 +913,29 @@ impl BenchApp {
         let mut args_buf = self.args_text.clone();
         let mut submitter_buf = self.submitter.clone();
 
-        // Bottom action row first (egui panels take remaining space order).
-        egui::Panel::bottom("bench_action_bar")
+        // Unified top toolbar (user request 26.12.2026): Run/Stop + elapsed
+        // and the history actions (Export / Delete) in one top panel — the
+        // old bottom action and history rows are gone.
+        let selected_exists = self.selected_history_record().is_some();
+        let history_tab_active = self.tab == BenchTab::History;
+        egui::Panel::top("bench_toolbar")
             .show_separator_line(false)
-            .frame(egui::Frame::new().inner_margin(egui::Margin {
-                left: 12,
-                right: 12,
-                top: 0,
-                bottom: 12,
-            }))
+            .frame(widgets::toolbar_frame())
             .show(ui, |ui| {
-                widgets::control_row(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
                     let run_label = if running {
                         i18n::tr("Stop")
                     } else {
                         i18n::tr("Run")
                     };
-                    let icon = if running { "stop" } else { "start" };
+                    let run_icon = if running {
+                        crate::ui::vector_icons::VectorIcon::Stop
+                    } else {
+                        crate::ui::vector_icons::VectorIcon::Play
+                    };
                     let enabled = running || any_available;
-                    let resp =
-                        super::glyph_button(&shared, ui, icon, run_label, enabled);
+                    let resp = widgets::tool_button(ui, run_icon, &run_label, enabled);
                     let resp = if !running && !any_available {
                         resp.on_hover_text(i18n::wrap_tip(
                             &i18n::tr(
@@ -950,19 +952,33 @@ impl BenchApp {
                     if !elapsed_text.is_empty() {
                         ui.label(&elapsed_text);
                     }
-                    widgets::right_in_row(ui, |ui| {
-                        if super::glyph_button(
-                            &shared,
-                            ui,
-                            "save",
-                            i18n::tr("Export"),
-                            can_export,
-                        )
-                        .clicked()
-                        {
+                    // Export routes to the selected history record on the
+                    // History tab, otherwise to the last result.
+                    let export_enabled = can_export || (history_tab_active && selected_exists);
+                    if widgets::tool_button(
+                        ui,
+                        crate::ui::vector_icons::VectorIcon::Save,
+                        &i18n::tr("Export"),
+                        export_enabled,
+                    )
+                    .clicked()
+                    {
+                        if history_tab_active && selected_exists {
+                            actions.history_exp_clicked = true;
+                        } else {
                             actions.export_last = true;
                         }
-                    });
+                    }
+                    if widgets::tool_button(
+                        ui,
+                        crate::ui::vector_icons::VectorIcon::Trash,
+                        &i18n::tr("Delete"),
+                        selected_exists,
+                    )
+                    .clicked()
+                    {
+                        actions.history_del_clicked = true;
+                    }
                 });
             });
 
@@ -1256,32 +1272,8 @@ impl BenchApp {
             })
             .collect();
 
-        let shared = self.shared.clone();
-        let selected_exists = self.selected_history_record().is_some();
-        // History action row at the bottom of the pane (original left-aligned
-        // Delete / Export button row, shared uniform control heights).
-        egui::Panel::bottom("bench_history_bar")
-            .show_separator_line(false)
-            .frame(egui::Frame::new().inner_margin(egui::Margin {
-                left: 6,
-                right: 6,
-                top: 6,
-                bottom: 4,
-            }))
-            .show(ui, |ui| {
-                widgets::control_row(ui, |ui| {
-                    if super::glyph_button(&shared, ui, "trash", i18n::tr("Delete"), selected_exists)
-                        .clicked()
-                    {
-                        actions.history_del_clicked = true;
-                    }
-                    if super::glyph_button(&shared, ui, "save", i18n::tr("Export"), selected_exists)
-                        .clicked()
-                    {
-                        actions.history_exp_clicked = true;
-                    }
-                });
-            });
+        // The Delete/Export row moved to the unified top toolbar
+        // (user request 26.12.2026).
 
         let selected_idx = selected_key.as_ref().and_then(|key| {
             history
@@ -1527,7 +1519,7 @@ mod tests {
             last_run: None,
             view_result: None,
             history: Vec::new(),
-            history_table: TableState::default(),
+            history_table: TableState::default().with_key("bench.history"),
             hist_sort_col: None,
             hist_sort_desc: false,
             selected_history_key: None,

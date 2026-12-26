@@ -135,7 +135,9 @@ impl EngineVersionApp {
             selected: None,
             sort_col: None,
             sort_desc: false,
-            col0_override: None,
+            col0_override: super::widgets::saved_column_widths()
+                .get("engine_version.col0")
+                .and_then(|w| w.first().copied()),
             should_close: false,
         };
         app.load();
@@ -297,34 +299,50 @@ impl EngineVersionApp {
             ui.ctx().request_repaint();
         }
 
-        let bar = egui::Panel::bottom("engine_version_bar")
+        // Unified top toolbar (user request 26.12.2026): Install/Reinstall
+        // and Cancel on top, right-aligned; the old bottom row is gone.
+        let (install_label, install_enabled) = install_button_label(
+            &self.current,
+            self.selected.and_then(|i| self.releases.get(i)),
+        );
+        let loading = self.loading;
+        let mut install_clicked = false;
+        let mut cancel_clicked = false;
+        egui::Panel::top("engine_version_toolbar")
             .show_separator_line(false)
-            .frame(super::widgets::bar_frame());
-        bar.show(ui, |ui| {
-            ui.add_space(4.0);
-            let (label, enabled) = install_button_label(
-                &self.current,
-                self.selected.and_then(|i| self.releases.get(i)),
-            );
-            super::widgets::right_in_row(ui, |ui| {
-                let install_clicked = ui
-                    .add_enabled(
-                        enabled && !self.loading,
-                        egui::Button::new(label.as_str()).min_size(egui::vec2(110.0, super::widgets::CTRL_H)),
+            .frame(super::widgets::toolbar_frame())
+            .show(ui, |ui| {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    use crate::ui::vector_icons::VectorIcon;
+                    if super::widgets::tool_button(
+                        ui,
+                        VectorIcon::Cancel,
+                        &i18n::tr("Cancel"),
+                        true,
                     )
-                    .clicked();
-                if install_clicked {
-                    self.submit_install();
-                }
-                if ui
-                    .add(egui::Button::new(i18n::tr("Cancel")).min_size(egui::vec2(84.0, super::widgets::CTRL_H)))
                     .clicked()
-                {
-                    self.should_close = true;
-                }
+                    {
+                        cancel_clicked = true;
+                    }
+                    if super::widgets::tool_button(
+                        ui,
+                        VectorIcon::Download,
+                        &install_label,
+                        install_enabled && !loading,
+                    )
+                    .clicked()
+                    {
+                        install_clicked = true;
+                    }
+                });
             });
-            ui.add_space(2.0);
-        });
+        if install_clicked {
+            self.submit_install();
+        }
+        if cancel_clicked {
+            self.should_close = true;
+        }
 
         let mut header_click: Option<usize> = None;
         let mut row_click: Option<usize> = None;
@@ -436,12 +454,20 @@ impl EngineVersionApp {
                 ui.interact(sep, egui::Id::unique("ev_hdr_sep"), Sense::click_and_drag());
             if sep_resp.double_clicked() {
                 self.col0_override = None;
+                super::widgets::remember_column_widths(
+                    Some("engine_version.col0"),
+                    &self.col0_override.into_iter().collect::<Vec<f32>>(),
+                );
             } else if sep_resp.dragged() {
                 if let Some(p) = ui.ctx().input(|i| i.pointer.interact_pos()) {
                     let new_w = (p.x - hdr0_rect.left()).clamp(80.0, full_w - 60.0);
                     // Stored override is base-scale so the zoom keeps
                     // scaling it proportionally.
                     self.col0_override = Some(new_w / zoom.max(f32::EPSILON));
+                    super::widgets::remember_column_widths(
+                        Some("engine_version.col0"),
+                        &self.col0_override.into_iter().collect::<Vec<f32>>(),
+                    );
                 }
             }
 

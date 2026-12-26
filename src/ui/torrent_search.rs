@@ -104,7 +104,7 @@ impl TorrentSearchApp {
             magnet_input: String::new(),
             sort_col: None,
             sort_desc: false,
-            table_state: TableState::default(),
+            table_state: TableState::default().with_key("torrent_search.results"),
             selected: None,
             pending_copy: None,
             should_close: false,
@@ -243,21 +243,15 @@ impl TorrentSearchApp {
         let mut close = false;
         let mut row_action: Option<(usize, bool)> = None;
 
-        // Bottom row: stretch + Close (original `btns`).
-        let bar = egui::Panel::bottom("search_bar")
+        // Unified top toolbar (user request 26.12.2026): sources menu, Show
+        // all, search field + Search/Stop, magnet field + Open magnet and
+        // Close in one top panel — the old bottom Close row is gone.
+        let bar = egui::Panel::top("search_toolbar")
             .show_separator_line(false)
-            .frame(crate::ui::widgets::bar_frame());
+            .frame(crate::ui::widgets::toolbar_frame());
         bar.show(ui, |ui| {
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.button(i18n::tr("Close")).clicked() {
-                    close = true;
-                }
-            });
-        });
-
-        egui::CentralPanel::no_frame().show(ui, |ui| {
-            // Top row: sources menu, Show all, search field, Search/Stop.
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
                 let enabled = self.sources.len();
                 let total = TORRENT_SOURCES.len();
                 let label = i18n::tr_f(
@@ -287,45 +281,69 @@ impl TorrentSearchApp {
                 let resp = ui.add(
                     crate::ui::widgets::text_field(&mut self.query)
                         .hint_text(i18n::tr("Search torrents…"))
-                        .desired_width(f32::INFINITY),
+                        .desired_width(260.0),
                 );
                 if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                     self.start_search();
                 }
                 if self.searching {
-                    if ui.button(i18n::tr("Stop")).clicked() {
+                    if crate::ui::widgets::tool_button(
+                        ui,
+                        crate::ui::vector_icons::VectorIcon::Stop,
+                        &i18n::tr("Stop"),
+                        true,
+                    )
+                    .clicked()
+                    {
                         self.searching = false;
                         self.search_rx = None;
                     }
                 } else {
                     let can = !self.query.trim().is_empty() && !self.sources.is_empty();
-                    if ui.add_enabled(can, egui::Button::new(i18n::tr("Search"))).clicked() {
+                    if crate::ui::widgets::tool_button(
+                        ui,
+                        crate::ui::vector_icons::VectorIcon::Search,
+                        &i18n::tr("Search"),
+                        can,
+                    )
+                    .clicked()
+                    {
                         self.start_search();
                     }
                 }
-            });
-
-            // Magnet row: paste field + Open magnet.
-            ui.horizontal(|ui| {
-                let resp = ui.add(
+                let mresp = ui.add(
                     crate::ui::widgets::text_field(&mut self.magnet_input)
                         .hint_text(i18n::tr("Paste magnet link…"))
-                        .desired_width(f32::INFINITY),
+                        .desired_width(260.0),
                 );
-                if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                let magnet_enter =
+                    mresp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                let can_open = !search::normalize_magnet(&self.magnet_input).is_empty();
+                let open_clicked = crate::ui::widgets::tool_button(
+                    ui,
+                    crate::ui::vector_icons::VectorIcon::Link,
+                    &i18n::tr("Open magnet"),
+                    can_open,
+                )
+                .clicked();
+                if magnet_enter || open_clicked {
                     let text = self.magnet_input.clone();
                     self.open_magnet(&text);
                 }
-                let can = !search::normalize_magnet(&self.magnet_input).is_empty();
-                if ui
-                    .add_enabled(can, egui::Button::new(i18n::tr("Open magnet")))
-                    .clicked()
+                if crate::ui::widgets::tool_button(
+                    ui,
+                    crate::ui::vector_icons::VectorIcon::Close,
+                    &i18n::tr("Close"),
+                    true,
+                )
+                .clicked()
                 {
-                    let text = self.magnet_input.clone();
-                    self.open_magnet(&text);
+                    close = true;
                 }
             });
+        });
 
+        egui::CentralPanel::no_frame().show(ui, |ui| {
             // Hint label (gray, word wrap) + status label.
             ui.add(
                 egui::Label::new(

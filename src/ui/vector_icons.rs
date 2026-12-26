@@ -64,11 +64,39 @@ pub enum VectorIcon {
     Minimize,
     /// Window button: maximize (square outline).
     Maximize,
+    /// Refresh / re-check: two circular arrows.
+    Refresh,
+    /// Delete: trash can.
+    Trash,
+    /// Edit: pencil.
+    Pencil,
+    /// Compute hash / bench math: calculator.
+    Calculator,
+    /// Start / load into engine: play triangle.
+    Play,
+    /// Stop / cancel an active action: square.
+    Stop,
+    /// Cancel / reject: circle with a slash.
+    Cancel,
+    /// Save (floppy disk).
+    Save,
+    /// Setup wizard: magic wand.
+    Wand,
+    /// Open folder / open .torrent.
+    Folder,
+    /// Open address / magnet link.
+    Link,
+    /// Create: plus.
+    Plus,
+    /// Unload from engine: eject (triangle over a bar).
+    Eject,
+    /// Sources / filter funnel.
+    Filter,
 }
 
 impl VectorIcon {
     /// Every icon variant — used by tests and the asset rasteriser.
-    pub const ALL: [VectorIcon; 24] = [
+    pub const ALL: [VectorIcon; 38] = [
         VectorIcon::Home,
         VectorIcon::Models,
         VectorIcon::Monitoring,
@@ -93,6 +121,20 @@ impl VectorIcon {
         VectorIcon::SidebarCollapse,
         VectorIcon::Minimize,
         VectorIcon::Maximize,
+        VectorIcon::Refresh,
+        VectorIcon::Trash,
+        VectorIcon::Pencil,
+        VectorIcon::Calculator,
+        VectorIcon::Play,
+        VectorIcon::Stop,
+        VectorIcon::Cancel,
+        VectorIcon::Save,
+        VectorIcon::Wand,
+        VectorIcon::Folder,
+        VectorIcon::Link,
+        VectorIcon::Plus,
+        VectorIcon::Eject,
+        VectorIcon::Filter,
     ];
 
     pub fn page_icon(page: crate::ui::main_window::MainPage) -> Self {
@@ -137,6 +179,20 @@ impl VectorIcon {
             }
             VectorIcon::Minimize => include_str!("../../assets/icons/minimize.svg"),
             VectorIcon::Maximize => include_str!("../../assets/icons/maximize.svg"),
+            VectorIcon::Refresh => include_str!("../../assets/icons/refresh.svg"),
+            VectorIcon::Trash => include_str!("../../assets/icons/trash.svg"),
+            VectorIcon::Pencil => include_str!("../../assets/icons/pencil.svg"),
+            VectorIcon::Calculator => include_str!("../../assets/icons/calculator.svg"),
+            VectorIcon::Play => include_str!("../../assets/icons/play.svg"),
+            VectorIcon::Stop => include_str!("../../assets/icons/stop.svg"),
+            VectorIcon::Cancel => include_str!("../../assets/icons/cancel.svg"),
+            VectorIcon::Save => include_str!("../../assets/icons/save.svg"),
+            VectorIcon::Wand => include_str!("../../assets/icons/wand.svg"),
+            VectorIcon::Folder => include_str!("../../assets/icons/folder.svg"),
+            VectorIcon::Link => include_str!("../../assets/icons/link.svg"),
+            VectorIcon::Plus => include_str!("../../assets/icons/plus.svg"),
+            VectorIcon::Eject => include_str!("../../assets/icons/eject.svg"),
+            VectorIcon::Filter => include_str!("../../assets/icons/filter.svg"),
         }
     }
 }

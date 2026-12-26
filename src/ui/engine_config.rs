@@ -1339,7 +1339,6 @@ impl EngineConfigApp {
             }
         }
 
-        let shared = self.shared.clone();
         let models_enabled = self
             .models_dir
             .as_ref()
@@ -1355,37 +1354,40 @@ impl EngineConfigApp {
         let mut keys_toggle_clicked = false;
         let mut source_choice: Option<String> = None;
 
-        // Bottom bar: Check Models, Launch keys, translation combo, stretch,
-        // Save, Close (original button row). Panels must be declared bottom-
-        // first so CentralPanel keeps only the remaining space.
-        egui::Panel::bottom("engine_config_bar")
+        // Unified top toolbar (user request 26.12.2026): Check Models,
+        // Launch keys, translation combo, Save and Close in one top panel —
+        // the old bottom row is gone. Panels must be declared before the
+        // CentralPanel so it keeps only the remaining space.
+        egui::Panel::top("engine_config_toolbar")
             .show_separator_line(false)
-            .frame(egui::Frame::new().inner_margin(egui::Margin {
-                left: 12,
-                right: 12,
-                top: 0,
-                bottom: 8,
-            }))
+            .frame(crate::ui::widgets::toolbar_frame())
             .show(ui, |ui| {
-                super::widgets::control_row(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    use crate::ui::vector_icons::VectorIcon;
                     if models_enabled {
-                        if super::glyph_button(&shared, ui, "search", i18n::tr("Check Models"), true)
-                            .clicked()
+                        if crate::ui::widgets::tool_button(
+                            ui,
+                            VectorIcon::Search,
+                            &i18n::tr("Check Models"),
+                            true,
+                        )
+                        .clicked()
                         {
                             check_clicked = true;
                         }
                     }
-                    let keys_resp = ui
-                        .add_enabled(
-                            keys_enabled,
-                            egui::Button::new(i18n::tr("Launch keys"))
-                                .selected(keys_button_active)
-                                .min_size(egui::vec2(0.0, super::widgets::CTRL_H)),
-                        )
-                        .on_hover_text(i18n::wrap_tip(
-                            &i18n::tr("Engine help is not available"),
-                            50,
-                        ));
+                    let keys_resp = crate::ui::widgets::tool_toggle(
+                        ui,
+                        VectorIcon::Logs,
+                        &i18n::tr("Launch keys"),
+                        keys_button_active,
+                        keys_enabled,
+                    )
+                    .on_hover_text(i18n::wrap_tip(
+                        &i18n::tr("Engine help is not available"),
+                        50,
+                    ));
                     if keys_resp.clicked() {
                         keys_toggle_clicked = true;
                     }
@@ -1427,18 +1429,26 @@ impl EngineConfigApp {
                         ),
                         50,
                     ));
-                    super::widgets::right_in_row(ui, |ui| {
-                        if super::glyph_button(&shared, ui, "cancel", i18n::tr("Close"), true)
-                            .clicked()
-                        {
-                            close_clicked = true;
-                        }
-                        if super::glyph_button(&shared, ui, "save", i18n::tr("Save"), true)
-                            .clicked()
-                        {
-                            save_clicked = true;
-                        }
-                    });
+                    if crate::ui::widgets::tool_button(
+                        ui,
+                        VectorIcon::Close,
+                        &i18n::tr("Close"),
+                        true,
+                    )
+                    .clicked()
+                    {
+                        close_clicked = true;
+                    }
+                    if crate::ui::widgets::tool_button(
+                        ui,
+                        VectorIcon::Save,
+                        &i18n::tr("Save"),
+                        true,
+                    )
+                    .clicked()
+                    {
+                        save_clicked = true;
+                    }
                 });
             });
 
@@ -1462,6 +1472,7 @@ impl EngineConfigApp {
         let mut copied_key: Option<String> = None;
         let mut key_detected: Option<KeyDetect> = None;
         let mut keys_scroll_offset: Option<egui::Vec2> = None;
+        let shared = self.shared.clone();
 
         if self.keys_visible {
             egui::Panel::right("config_keys")

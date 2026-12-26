@@ -203,24 +203,19 @@ impl SettingsApp {
         let mut save_clicked = false;
         let mut cancel_clicked = false;
         let mut wizard_clicked = false;
-        let bar_ir = egui::Panel::bottom("settings_bar")
+        // Unified top toolbar (user request 26.12.2026): wizard left,
+        // Save/Cancel on the same row — the old bottom bar is gone.
+        let bar_ir = egui::Panel::top("settings_toolbar")
             .show_separator_line(false)
-            .frame(egui::Frame::new().inner_margin(egui::Margin {
-                left: 12,
-                right: 12,
-                top: 0,
-                bottom: 12,
-            }))
+            .frame(crate::ui::widgets::toolbar_frame())
             .show(ui, |ui| {
-                // Fixed bottom bar (always visible): wizard left, Save/Cancel
-                // right — like the original's button row. Symmetric outer
-                // margins with the form above (top 12 / bottom 12).
-                super::widgets::control_row(ui, |ui| {
-                    if super::glyph_button(
-                        &self.shared,
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    use crate::ui::vector_icons::VectorIcon;
+                    if crate::ui::widgets::tool_button(
                         ui,
-                        "wand",
-                        i18n::tr("Engine setup wizard…"),
+                        VectorIcon::Wand,
+                        &i18n::tr("Engine setup wizard…"),
                         true,
                     )
                     .on_hover_text(i18n::wrap_tip(
@@ -233,18 +228,26 @@ impl SettingsApp {
                     {
                         wizard_clicked = true;
                     }
-                    super::widgets::right_in_row(ui, |ui| {
-                        if super::glyph_button(&self.shared, ui, "cancel", i18n::tr("Cancel"), true)
-                            .clicked()
-                        {
-                            cancel_clicked = true;
-                        }
-                        if super::glyph_button(&self.shared, ui, "save", i18n::tr("Save"), true)
-                            .clicked()
-                        {
-                            save_clicked = true;
-                        }
-                    });
+                    if crate::ui::widgets::tool_button(
+                        ui,
+                        VectorIcon::Save,
+                        &i18n::tr("Save"),
+                        true,
+                    )
+                    .clicked()
+                    {
+                        save_clicked = true;
+                    }
+                    if crate::ui::widgets::tool_button(
+                        ui,
+                        VectorIcon::Cancel,
+                        &i18n::tr("Cancel"),
+                        true,
+                    )
+                    .clicked()
+                    {
+                        cancel_clicked = true;
+                    }
                 });
             });
         if cancel_clicked {

@@ -711,6 +711,13 @@ pub struct HostApp {
 
     /// Last tracked geometry of the dialog-mode root window.
     root_geo: Arc<Mutex<Vec<u32>>>,
+    /// Main-window size debounce (user request 26.12.2026): size waits this
+    /// long after the last change before it is written to the config, so a
+    /// drag-resize does not spam the file.
+    geo_pending: Option<[u32; 2]>,
+    geo_pending_at: Option<Instant>,
+    /// Last size written to `window_sizes["main"]` (the debounce baseline).
+    geo_saved: [u32; 2],
     /// Last tray-menu/icon config values we built with (rebuild on change).
     last_show_icons: bool,
     last_theme: String,
@@ -809,6 +816,7 @@ impl HostApp {
         let (last_show_icons, last_theme) =
             shared.with_config(|c| (c.show_menu_icons, c.icon_theme.clone()));
         let model_rx = Some(super::spawn_global_model_poll(shared.clone()));
+        let geo_saved = main_window::saved_main_size(&shared);
         crate::engine_activity::spawn_activity_stream(shared.clone());
         // Startup update-check scheduler (first check 4000 ms after start,
         // warm local version 1200 ms; deferred while the setup wizard is open).
@@ -830,6 +838,9 @@ impl HostApp {
             dialog_main: None,
             root_title: i18n::tr("Basalt Manager"),
             root_geo: Arc::new(Mutex::new(Vec::new())),
+            geo_pending: None,
+            geo_pending_at: None,
+            geo_saved,
             last_show_icons,
             last_theme,
             last_wizard_open: false,
@@ -892,6 +903,7 @@ impl HostApp {
         let (last_show_icons, last_theme) =
             shared.with_config(|c| (c.show_menu_icons, c.icon_theme.clone()));
         let root_title = kind.title(&shared.config());
+        let geo_saved = main_window::saved_main_size(&shared);
         let state = match &kind {
             DialogKind::Prompt {
                 id, spec, reply, ..
@@ -922,6 +934,9 @@ impl HostApp {
             dialog_main: Some(state),
             root_title,
             root_geo: Arc::new(Mutex::new(Vec::new())),
+            geo_pending: None,
+            geo_pending_at: None,
+            geo_saved,
             last_show_icons,
             last_theme,
             last_wizard_open: false,
@@ -986,6 +1001,7 @@ impl HostApp {
         let (last_show_icons, last_theme) =
             shared.with_config(|c| (c.show_menu_icons, c.icon_theme.clone()));
         let root_title = i18n::tr("Basalt Manager");
+        let geo_saved = main_window::saved_main_size(&shared);
         let last_active = Some(engine_is_active(&shared));
         let main_window = Some(MainWindowApp::new(
             shared.clone(),
@@ -1010,6 +1026,9 @@ impl HostApp {
             dialog_main: None,
             root_title,
             root_geo: Arc::new(Mutex::new(Vec::new())),
+            geo_pending: None,
+            geo_pending_at: None,
+            geo_saved,
             last_show_icons,
             last_theme,
             last_wizard_open: false,
@@ -1665,6 +1684,42 @@ impl eframe::App for HostApp {
         if ctx.input(|i| i.modifiers.ctrl && i.key_pressed(egui::Key::Num0)) {
             super::widgets::reset_table_zoom();
         }
+        // Persisted table column widths (user request 26.12.2026): drain the
+        // dirty per-table widths into the config and follow config edits made
+        // by other processes, same round-trip as the table zoom.
+        if let Some(map) = super::widgets::take_column_width_changes() {
+            {
+                let mut cfg = self.shared.cfg.lock().unwrap();
+                for (k, v) in map {
+                    cfg.table_columns.insert(k, v);
+                }
+            }
+            self.shared.save_config();
+        }
+        let cfg_cols = self.shared.config().table_columns.clone();
+        if cfg_cols != super::widgets::saved_column_widths() {
+            super::widgets::set_saved_column_widths(&cfg_cols);
+        }
+        // Main-window geometry: remember the size while the user resizes
+        // (debounced), not only when the process exits — a killed or crashed
+        // window must not lose the layout (user request 26.12.2026).
+        if let (Some(pending), Some(at)) = (self.geo_pending, self.geo_pending_at) {
+            if at.elapsed() >= Duration::from_millis(600) {
+                self.geo_pending = None;
+                self.geo_pending_at = None;
+                if pending[0] >= crate::ui::MIN_GEO_W && pending[1] >= crate::ui::MIN_GEO_H {
+                    {
+                        let mut cfg = self.shared.cfg.lock().unwrap();
+                        cfg.window_sizes.insert(
+                            crate::ui::main_window::MAIN_GEO_KEY.to_string(),
+                            vec![pending[0], pending[1]],
+                        );
+                    }
+                    self.shared.save_config();
+                    self.geo_saved = pending;
+                }
+            }
+        }
         if let Some(slot) = &self.main_cmd_ctx {
             if let Ok(mut g) = slot.lock() {
                 if g.is_none() {
@@ -2086,6 +2141,23 @@ impl eframe::App for HostApp {
         if w >= MIN_GEO_W && h >= MIN_GEO_H {
             if let Ok(mut g) = self.root_geo.lock() {
                 *g = vec![w, h];
+            }
+            // Main-window resize debounce (user request 26.12.2026): the
+            // size is remembered while the window lives, not only when the
+            // process exits. Maximized states never overwrite the normal
+            // layout size.
+            if self.main_window.is_some() {
+                #[cfg(target_os = "linux")]
+                let maximized = frame
+                    .winit_window()
+                    .map(|w| w.is_maximized())
+                    .unwrap_or(false);
+                #[cfg(not(target_os = "linux"))]
+                let maximized = false;
+                if !maximized && [w, h] != self.geo_saved {
+                    self.geo_pending = Some([w, h]);
+                    self.geo_pending_at = Some(Instant::now());
+                }
             }
         }
         if let Some(mw) = self.main_window.as_mut() {

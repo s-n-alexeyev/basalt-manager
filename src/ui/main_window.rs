@@ -154,6 +154,17 @@ pub fn decode_target(arg: &str) -> Option<MainTarget> {
     serde_json::from_slice::<MainTarget>(&bytes).ok()
 }
 
+/// Last persisted main-window size (debounce baseline for the resize
+/// persistence in `HostApp`; `[0, 0]` when nothing was saved yet).
+pub fn saved_main_size(shared: &Shared) -> [u32; 2] {
+    shared.with_config(|c| {
+        c.window_sizes
+            .get(MAIN_GEO_KEY)
+            .map(|g| [g.first().copied().unwrap_or(0), g.get(1).copied().unwrap_or(0)])
+            .unwrap_or([0, 0])
+    })
+}
+
 /// Saved geometry for the main window (`window_sizes["main"]`) or defaults.
 pub fn initial_main_size(shared: &Shared) -> [f32; 2] {
     if let Some(g) = shared.with_config(|c| c.window_sizes.get(MAIN_GEO_KEY).cloned()) {
@@ -2320,12 +2331,13 @@ impl MainWindowApp {
         let mut x = row.right() - 36.0;
         let close_rect =
             egui::Rect::from_min_size(egui::pos2(x, row.center().y - 15.0), egui::vec2(36.0, 30.0));
-        if window_button_rect(
+        if window_button_rect_kind(
             ui,
             close_rect,
             VectorIcon::Close,
             "close",
             &i18n::tr("Close"),
+            true,
         ) {
             action = WindowButtonAction::Close;
         }
@@ -2924,29 +2936,71 @@ fn window_button_rect(
     id: &str,
     tooltip: &str,
 ) -> bool {
+    window_button_rect_kind(ui, rect, icon, id, tooltip, false)
+}
+
+/// Close button hover background (user request 26.12.2026, KDE Breeze
+/// parity): a red circle under the cross, dark glyph on the light red of
+/// the dark theme, white glyph on the saturated red of the light theme.
+fn close_hover_colors(light: bool) -> (Color32, Color32) {
+    if light {
+        (Color32::from_rgb(218, 68, 83), Color32::WHITE)
+    } else {
+        (Color32::from_rgb(240, 138, 138), Color32::from_rgb(27, 27, 27))
+    }
+}
+
+fn window_button_rect_kind(
+    ui: &mut Ui,
+    rect: egui::Rect,
+    icon: VectorIcon,
+    id: &str,
+    tooltip: &str,
+    danger: bool,
+) -> bool {
     let resp = ui.interact(rect, ui.scope_id().with(id), Sense::click());
     let hovered = ui.rect_contains_pointer(rect) || resp.hovered();
+    let pressed = resp.is_pointer_button_down_on();
     let visuals = ui.visuals().clone();
+    let light = !visuals.dark_mode;
     if hovered {
-        let fill = if resp.is_pointer_button_down_on() {
+        let fill = if danger {
+            let (base, _) = close_hover_colors(light);
+            if pressed {
+                base.gamma_multiply(0.85)
+            } else {
+                base
+            }
+        } else if pressed {
             visuals.widgets.active.bg_fill
         } else {
             visuals.widgets.hovered.bg_fill
         };
-        ui.painter().rect(
-            rect,
-            CornerRadius::same(6),
-            fill,
-            Stroke::NONE,
-            egui::StrokeKind::Inside,
-        );
+        if danger {
+            let radius = (rect.height() / 2.0 - 1.0).round().max(8.0);
+            ui.painter()
+                .circle(rect.center(), radius, fill, Stroke::NONE);
+        } else {
+            ui.painter().rect(
+                rect,
+                CornerRadius::same(6),
+                fill,
+                Stroke::NONE,
+                egui::StrokeKind::Inside,
+            );
+        }
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
+    let icon_color = if hovered && danger {
+        close_hover_colors(light).1
+    } else {
+        visuals.text_color()
+    };
     vector_icons::paint_icon(
         ui,
         egui::Rect::from_center_size(rect.center(), egui::vec2(18.0, 18.0)),
         icon,
-        visuals.text_color(),
+        icon_color,
     );
     if resp.hovered() {
         resp.on_hover_text(tooltip).clicked()
@@ -3200,8 +3254,9 @@ mod tests {
         input
     }
 
-    /// Window-control buttons must show the theme hover fill when the pointer
-    /// is over them (user report 25.12.2026).
+    /// Window-control buttons must highlight on hover (user report
+    /// 25.12.2026), and the close button with the Breeze-style red circle
+    /// (user request 26.12.2026).
     #[test]
     fn window_button_hover_highlight_paints_theme_fill() {
         let _guard = crate::ui::measure_guard();
@@ -3219,16 +3274,38 @@ mod tests {
             egui::pos2(size.x - SHELL_MARGIN - 36.0, top_pad + margin_top),
             egui::vec2(36.0, 30.0),
         );
+        let close_red = close_hover_colors(false).0;
         let mut out = render_frame(
             &ctx,
             &mut app,
             raw_input_with_pointer(size, Some(close_rect.center())),
         );
+        let circle = out.shapes.iter().any(|sh| {
+            if let egui::epaint::Shape::Circle(c) = &sh.shape {
+                c.fill == close_red && c.center.distance(close_rect.center()) < 1.0
+            } else {
+                false
+            }
+        });
+        assert!(
+            circle,
+            "close button hover must paint the red circle ({close_red:?})"
+        );
+        // Min/max keep the plain theme hover rect.
+        let max_rect = egui::Rect::from_min_size(
+            egui::pos2(close_rect.left() - 36.0, top_pad + margin_top),
+            egui::vec2(36.0, 30.0),
+        );
+        let mut out = render_frame(
+            &ctx,
+            &mut app,
+            raw_input_with_pointer(size, Some(max_rect.center())),
+        );
         let filled = out.shapes.iter().any(|sh| {
             if let egui::epaint::Shape::Rect(r) = &sh.shape {
                 r.fill == hover
-                    && (r.rect.left() - close_rect.left()).abs() < 1.0
-                    && (r.rect.top() - close_rect.top()).abs() < 1.0
+                    && (r.rect.left() - max_rect.left()).abs() < 1.0
+                    && (r.rect.top() - max_rect.top()).abs() < 1.0
                     && (r.rect.width() - 36.0).abs() < 2.0
                     && (r.rect.height() - 30.0).abs() < 2.0
             } else {
@@ -3237,8 +3314,22 @@ mod tests {
         });
         assert!(
             filled,
-            "window button hover fill expected ({hover:?}) at {close_rect:?}"
+            "window button hover fill expected ({hover:?}) at {max_rect:?}"
         );
+    }
+
+    /// The resize debounce baseline reads `window_sizes["main"]`.
+    #[test]
+    fn saved_main_size_reads_window_sizes() {
+        let (_rt, shared) = shared();
+        assert_eq!(saved_main_size(&shared), [0, 0]);
+        shared
+            .cfg
+            .lock()
+            .unwrap()
+            .window_sizes
+            .insert(MAIN_GEO_KEY.into(), vec![1200, 760]);
+        assert_eq!(saved_main_size(&shared), [1200, 760]);
     }
 
     #[test]

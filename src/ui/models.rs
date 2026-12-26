@@ -16,6 +16,7 @@ use crate::i18n;
 use crate::models::{self, LocalModel, RemoteModel, ScanResult};
 use crate::transfer::{self, TransferPhase, TransferSpec, TransferState};
 use crate::ui::Shared;
+use crate::ui::vector_icons::VectorIcon;
 use crate::ui::widgets::{self, AutoTableConfig, TableConfig, TableState, UiCell, UiRow, UiSpan};
 
 /// Horizontal splitter handle width and minimum pane width (the original
@@ -24,8 +25,10 @@ use crate::ui::widgets::{self, AutoTableConfig, TableConfig, TableState, UiCell,
 /// request 26.12.2026: the invisible 6 px strip could not be grabbed).
 const SPLIT_HANDLE_W: f32 = 10.0;
 const SPLIT_MIN_SIDE: f32 = 220.0;
-/// Default split sizes `[640, 400]` (original `splitter.setSizes([640, 400])`).
-const SPLIT_DEFAULT: (f32, f32) = (640.0, 400.0);
+/// Default split ratio (user screenshot 26.12.2026): the table pane takes
+/// ~31% and the parameters pane ~69%; a saved `split_sizes["models_main"]`
+/// still wins over this default.
+const SPLIT_DEFAULT_FRAC: f32 = 0.307;
 
 /// Original `ROW_COLOR_SCHEME`: `(dark-theme, light-theme)` hex pairs.
 pub(crate) fn theme_row_color(key: &str, dark: bool) -> Option<Color32> {
@@ -689,7 +692,7 @@ impl ModelsApp {
             cfg.hf_owner.trim().to_string()
         };
         // Restore the persisted QSplitter sizes (`split_sizes["models_main"]`);
-        // fall back to the original default 640:400.
+        // fall back to the ~31/69 default ratio.
         let split_frac = {
             let saved = cfg
                 .split_sizes
@@ -699,7 +702,7 @@ impl ModelsApp {
             if saved.len() >= 2 && saved[0] > 0 && saved[1] > 0 {
                 saved[0] as f32 / (saved[0] as f32 + saved[1] as f32)
             } else {
-                SPLIT_DEFAULT.0 / (SPLIT_DEFAULT.0 + SPLIT_DEFAULT.1)
+                SPLIT_DEFAULT_FRAC
             }
         };
         let model_ids = engine::basalt_config_model_ids(&cfg, &shared.sudo);
@@ -755,8 +758,8 @@ impl ModelsApp {
             split_frac,
             split_dirty: false,
             last_split_px: [0, 0],
-            main_table: TableState::default(),
-            sections_table: TableState::default(),
+            main_table: TableState::default().with_key("models.main"),
+            sections_table: TableState::default().with_key("models.sections"),
             meta_expanded: HashSet::new(),
             meta_filter_applied: String::new(),
             model_ids,
@@ -821,11 +824,11 @@ impl ModelsApp {
             engine_reg: None,
             hf_loading: None,
             hf_rx: None,
-            split_frac: SPLIT_DEFAULT.0 / (SPLIT_DEFAULT.0 + SPLIT_DEFAULT.1),
+            split_frac: SPLIT_DEFAULT_FRAC,
             split_dirty: false,
             last_split_px: [0, 0],
-            main_table: TableState::default(),
-            sections_table: TableState::default(),
+            main_table: TableState::default().with_key("models.main"),
+            sections_table: TableState::default().with_key("models.sections"),
             meta_expanded: HashSet::new(),
             meta_filter_applied: String::new(),
             model_ids: HashMap::new(),
@@ -1678,8 +1681,19 @@ impl ModelsApp {
 
         let sel = self.selected.and_then(|i| rows.get(i));
 
+        // Unified top toolbar (user request 26.12.2026): the former bottom
+        // action rows of both panes live here — one panel across the whole
+        // page, big SVG icon + caption per action.
+        let flags = {
+            let bar = egui::Panel::top("models_toolbar")
+                .show_separator_line(false)
+                .frame(widgets::toolbar_frame());
+            bar.show(ui, |ui| self.render_top_toolbar(ui, sel)).inner
+        };
+        self.handle_toolbar_flags(&flags, sel);
+
         // --- two-pane horizontal splitter (original QSplitter: stable pane
-        // widths from `split_sizes["models_main"]` or the default 640:400;
+        // widths from `split_sizes["models_main"]` or the ~31/69 default;
         // children never collapse; content cannot resize the splitter) ---
         // Transparent, margin-free panels (user request 26.12.2026): the
         // data area must not carry its own `panel_fill` backing rectangle.
@@ -1775,116 +1789,200 @@ impl ModelsApp {
         self.split_dirty = false;
     }
 
-    /// Left pane: directory group, models table (both scrollbars) with the
-    /// original's Refresh/Update/Delete + HF search action row underneath,
-    /// plus active download progress.
-    fn ui_left_pane(&mut self, ui: &mut Ui, rows: &[ViewRow], sel: Option<&ViewRow>) {
-        let mut refresh_clicked = false;
-        let mut update_clicked = false;
-        let mut delete_clicked = false;
-        let mut stop_clicked = false;
-        let mut search_clicked = false;
-        let mut search_enter = false;
-        let mut sort_changed = false;
+}
+
+/// Actions requested by the unified top toolbar in one pass.
+#[derive(Default)]
+struct ToolFlags {
+    refresh: bool,
+    update: bool,
+    delete: bool,
+    stop: bool,
+    search: bool,
+    search_enter: bool,
+    load: bool,
+    edit: bool,
+    sha: bool,
+    sha_cancel: bool,
+    bench: bool,
+    torrents: bool,
+}
+
+/// Glyph string of [`ModelsApp::engine_btn_state`] → toolbar vector icon.
+fn tool_icon(glyph: &str) -> VectorIcon {
+    match glyph {
+        "eject" => VectorIcon::Eject,
+        _ => VectorIcon::Play,
+    }
+}
+
+impl ModelsApp {
+    /// One top toolbar across the page (user request 26.12.2026): table
+    /// actions + HF search on the left, model actions on the right; the
+    /// row wraps instead of clipping on narrow windows.
+    fn render_top_toolbar(&mut self, ui: &mut Ui, sel: Option<&ViewRow>) -> ToolFlags {
+        let mut f = ToolFlags::default();
+        // Precomputed outside the closure: the row only mutates the search
+        // field; every other flag derives from immutable state.
+        let sel_downloading = sel
+            .map(|r| {
+                self.downloads.contains_key(&r.name)
+                    || r.parts.iter().any(|p| self.downloads.contains_key(&p.name))
+            })
+            .unwrap_or(false);
         let sel_installed_search = self.view_search && sel.map(|r| r.local).unwrap_or(false);
-        let bar = egui::Panel::bottom("models_left_bar")
-            .show_separator_line(false)
-            .frame(widgets::bar_frame());
-        bar.show(ui, |ui| {
-            widgets::control_row(ui, |ui| {
-                if super::glyph_button(
-                    &self.shared,
-                    ui,
-                    "refresh",
-                    i18n::tr("Refresh / Check"),
-                    true,
-                )
-                .clicked()
-                {
-                    refresh_clicked = true;
-                }
-                let sel_downloading = sel
-                    .map(|r| {
-                        self.downloads.contains_key(&r.name)
-                            || r.parts.iter().any(|p| self.downloads.contains_key(&p.name))
-                    })
-                    .unwrap_or(false);
-                if sel_downloading {
-                    // Python parity: while the selected row downloads, the
-                    // same button stops the download ("Stop Download").
-                    if super::glyph_button(
-                        &self.shared,
-                        ui,
-                        "cancel",
-                        i18n::tr("Stop Download"),
-                        true,
-                    )
-                    .clicked()
-                    {
-                        stop_clicked = true;
-                    }
-                } else if super::glyph_button(
-                    &self.shared,
-                    ui,
-                    "download",
-                    if sel_installed_search {
-                        i18n::tr("Installed")
-                    } else {
-                        i18n::tr(if sel.map(|r| r.local).unwrap_or(false) {
-                            "Update Selected"
-                        } else {
-                            "Download Model"
-                        })
-                    },
-                    sel.is_some() && !sel_installed_search,
-                )
-                .clicked()
-                {
-                    update_clicked = true;
-                }
-                // Original delete enable: `(installed or partial_del or
-                // has_files) and not sel_downloading` — a row with a
-                // `.part`/sha-bad file (and no active download) is
-                // deletable even when the model is not installed.
-                let delete_enabled = sel
-                    .map(|r| self.delete_enabled_for(r, sel_downloading) && !self.deleting)
-                    .unwrap_or(false);
-                if super::glyph_button(
-                    &self.shared,
-                    ui,
-                    "trash",
-                    i18n::tr("Delete Selected"),
-                    delete_enabled,
-                )
-                .clicked()
-                {
-                    delete_clicked = true;
-                }
-                // Search box takes the remaining row width (original QLineEdit
-                // with stretch=1 and a trailing search action; here a compact
-                // search glyph button sits beside it).
-                let field_w = (ui.available_width() - 32.0).max(96.0);
-                let resp = ui.add(
-                    widgets::text_field(&mut self.search_query)
-                        .hint_text(i18n::tr("Search on HF or enter owner/repo / URL"))
-                        .desired_width(field_w),
+        let download_enabled = sel.is_some() && !sel_installed_search;
+        let download_label = if sel_installed_search {
+            i18n::tr("Installed")
+        } else {
+            i18n::tr(if sel.map(|r| r.local).unwrap_or(false) {
+                "Update Selected"
+            } else {
+                "Download Model"
+            })
+        };
+        // Original delete enable: `(installed or partial_del or has_files)
+        // and not sel_downloading`.
+        let delete_enabled = sel
+            .map(|r| self.delete_enabled_for(r, sel_downloading) && !self.deleting)
+            .unwrap_or(false);
+        let local_sel = sel.map(|r| r.local).unwrap_or(false);
+        // Original `_apply_model_action_state`: the load button mirrors the
+        // selected model's load state (label, eject/run glyph, enabled).
+        let (btn_label, btn_glyph, btn_enabled, btn_tip) = sel
+            .map(|r| {
+                let (label, glyph, enabled) = Self::engine_btn_state(
+                    self.row_is_loaded(r),
+                    &self.row_server_state(r),
+                    r.local,
                 );
-                if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                    search_enter = true;
+                let tip = if self.row_is_loaded(r) {
+                    i18n::tr("Remove the selected model from the engine's memory")
+                } else {
+                    i18n::tr("Start the selected model in the running engine's memory")
+                };
+                (label, glyph, enabled, tip)
+            })
+            .unwrap_or((
+                "Load into Engine",
+                "start",
+                false,
+                i18n::tr("Start the selected model in the running engine's memory"),
+            ));
+        let sha_busy = self.sha_busy;
+        let can_cancel = self
+            .sha_cancel
+            .as_ref()
+            .map(|c| !c.load(Ordering::Relaxed))
+            .unwrap_or(true);
+        let scanning = self.scanning;
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            if widgets::tool_button(
+                ui,
+                VectorIcon::Refresh,
+                &i18n::tr("Refresh / Check"),
+                true,
+            )
+            .clicked()
+            {
+                f.refresh = true;
+            }
+            if sel_downloading {
+                // Python parity: while the selected row downloads, the same
+                // button stops the download ("Stop Download").
+                if widgets::tool_button(ui, VectorIcon::Stop, &i18n::tr("Stop Download"), true)
+                    .clicked()
+                {
+                    f.stop = true;
                 }
-                if super::glyph_button(&self.shared, ui, "search", "", true).clicked() {
-                    search_clicked = true;
+            } else if widgets::tool_button(ui, VectorIcon::Download, &download_label, download_enabled)
+                .clicked()
+            {
+                f.update = true;
+            }
+            if widgets::tool_button(ui, VectorIcon::Trash, &i18n::tr("Delete Selected"), delete_enabled)
+                .clicked()
+            {
+                f.delete = true;
+            }
+            // Search box takes the remaining row width (original QLineEdit
+            // with stretch=1 and a trailing search action).
+            let field_w = (ui.available_width() - 44.0).max(96.0);
+            let resp = ui.add(
+                widgets::text_field(&mut self.search_query)
+                    .hint_text(i18n::tr("Search on HF or enter owner/repo / URL"))
+                    .desired_width(field_w),
+            );
+            if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                f.search_enter = true;
+            }
+            if widgets::tool_button(ui, VectorIcon::Search, "", true).clicked() {
+                f.search = true;
+            }
+            if scanning {
+                ui.spinner();
+            }
+            let mut load_resp =
+                widgets::tool_button(ui, tool_icon(btn_glyph), &i18n::tr(btn_label), btn_enabled);
+            load_resp = load_resp.on_hover_text(btn_tip);
+            if load_resp.clicked() {
+                f.load = true;
+            }
+            if widgets::tool_button(ui, VectorIcon::Pencil, &i18n::tr("Edit Config"), true)
+                .clicked()
+            {
+                f.edit = true;
+            }
+            if sha_busy {
+                // Python parity: the compute button becomes Stop while the
+                // verification runs.
+                if widgets::tool_button(
+                    ui,
+                    VectorIcon::Cancel,
+                    &i18n::tr("Cancel verification"),
+                    can_cancel,
+                )
+                .clicked()
+                {
+                    f.sha_cancel = true;
                 }
-                if self.scanning {
-                    ui.spinner();
-                }
-            });
+            } else if widgets::tool_button(
+                ui,
+                VectorIcon::Calculator,
+                &i18n::tr("Compute SHA-256"),
+                local_sel,
+            )
+            .clicked()
+            {
+                f.sha = true;
+            }
+            if widgets::tool_button(ui, VectorIcon::Speed, &i18n::tr("Benchmark"), local_sel)
+                .clicked()
+            {
+                f.bench = true;
+            }
+            if widgets::tool_button(
+                ui,
+                VectorIcon::Torrents,
+                &i18n::tr("Find in torrents…"),
+                local_sel,
+            )
+            .clicked()
+            {
+                f.torrents = true;
+            }
         });
-        if refresh_clicked {
+        f
+    }
+
+    /// Apply one toolbar pass (left-table + right-model actions).
+    fn handle_toolbar_flags(&mut self, f: &ToolFlags, sel: Option<&ViewRow>) {
+        if f.refresh {
             self.view_search = false;
             self.refresh_scan();
         }
-        if update_clicked {
+        if f.update {
             if let Some(r) = sel {
                 // Original: one transfer per part name of the pack (the row
                 // percentage is the average of the active parts).
@@ -1897,7 +1995,7 @@ impl ModelsApp {
                 }
             }
         }
-        if stop_clicked {
+        if f.stop {
             if let Some(r) = sel {
                 let names: Vec<String> = if r.parts.is_empty() {
                     vec![r.name.clone()]
@@ -1909,14 +2007,58 @@ impl ModelsApp {
             // The `.part` stays on disk for resume: refresh the partial status.
             self.refresh_partials();
         }
-        if delete_clicked {
+        if f.delete {
             if let Some(r) = sel {
                 self.request_delete(r);
             }
         }
-        if search_clicked || search_enter {
+        if f.search || f.search_enter {
             self.start_search();
         }
+        if let Some(r) = sel {
+            if f.load {
+                // Toggle like the context menu (original `engine_toggle`):
+                // a loaded model unloads, otherwise it loads.
+                if self.row_is_loaded(r) {
+                    self.unload_into_engine(&r.config_name());
+                } else {
+                    self.load_into_engine(&r.name);
+                }
+            }
+            if f.sha {
+                let names: Vec<String> = if r.parts.is_empty() {
+                    vec![r.name.clone()]
+                } else {
+                    r.parts.iter().map(|p| p.name.clone()).collect()
+                };
+                self.compute_sha(r.base.clone(), names);
+            }
+            if f.sha_cancel {
+                if let Some(c) = &self.sha_cancel {
+                    c.store(true, Ordering::Relaxed);
+                }
+            }
+            if f.bench {
+                let path = self.models_dir.join(&r.name);
+                let name = r.name.clone();
+                self.shared
+                    .open_dialog(crate::ui::DialogKind::Bench(name, path));
+            }
+            if f.torrents {
+                self.shared
+                    .open_dialog(crate::ui::DialogKind::TorrentSearch(Some(r.name.clone())));
+            }
+        }
+        if f.edit {
+            self.shared.open_dialog(crate::ui::DialogKind::EngineConfig);
+        }
+    }
+
+    /// Left pane: directory group, models table (both scrollbars) plus
+    /// active download progress; the action row moved to the unified top
+    /// toolbar (user request 26.12.2026).
+    fn ui_left_pane(&mut self, ui: &mut Ui, rows: &[ViewRow], _sel: Option<&ViewRow>) {
+        let mut sort_changed = false;
 
         egui::CentralPanel::no_frame().show(ui, |ui| {
             // The old directory heading ("/run/media/...") is intentionally
@@ -2491,151 +2633,11 @@ impl ModelsApp {
         }
     }
 
-    /// Right pane: scrollable model parameters (Overview/Sections/Meta/HF) with
-    /// the original's Load into Engine / Edit Config / SHA-256 / Benchmark /
-    /// Find in torrents action row underneath.
+    /// Right pane: scrollable model parameters (Overview/Sections/Meta/HF);
+    /// the Load into Engine / Edit Config / SHA-256 / Benchmark / Find in
+    /// torrents row moved to the unified top toolbar (user request
+    /// 26.12.2026).
     fn ui_right_pane(&mut self, ui: &mut Ui, sel: Option<&ViewRow>) {
-        let mut load_clicked = false;
-        let mut edit_config_clicked = false;
-        let mut sha_clicked = false;
-        let mut sha_cancel_clicked = false;
-        let mut bench_clicked = false;
-        let mut torrents_clicked = false;
-        let local_sel = sel.map(|r| r.local).unwrap_or(false);
-        // No dialog-level SHA caption: the original shows SHA progress only
-        // in the row status/bar and the "Cancel verification" button.
-        // No dialog-level status line either (user request 23.12.2026): the
-        // original has none; action feedback lives in notifications, live
-        // activity in the tray tooltip only.
-        // Original `_apply_model_action_state`: the button mirrors the
-        // selected model's load state (label, eject/run glyph, enabled).
-        let (btn_label, btn_glyph, btn_enabled, btn_tip) = sel
-            .map(|r| {
-                let (label, glyph, enabled) = Self::engine_btn_state(
-                    self.row_is_loaded(r),
-                    &self.row_server_state(r),
-                    r.local,
-                );
-                let tip = if self.row_is_loaded(r) {
-                    i18n::tr("Remove the selected model from the engine's memory")
-                } else {
-                    i18n::tr("Start the selected model in the running engine's memory")
-                };
-                (label, glyph, enabled, tip)
-            })
-            .unwrap_or((
-                "Load into Engine",
-                "start",
-                false,
-                i18n::tr("Start the selected model in the running engine's memory"),
-            ));
-        let bar = egui::Panel::bottom("models_right_bar")
-            .show_separator_line(false)
-            .frame(widgets::bar_frame());
-        bar.show(ui, |ui| {
-            widgets::control_row(ui, |ui| {
-                if super::glyph_button(
-                    &self.shared,
-                    ui,
-                    btn_glyph,
-                    i18n::tr(btn_label),
-                    btn_enabled,
-                )
-                .on_hover_text(btn_tip)
-                .clicked()
-                {
-                    load_clicked = true;
-                }
-                if super::glyph_button(&self.shared, ui, "pencil", i18n::tr("Edit Config"), true)
-                    .clicked()
-                {
-                    edit_config_clicked = true;
-                }
-                if self.sha_busy {
-                    // Python parity: the compute button becomes Stop while the
-                    // verification runs.
-                    let can_cancel = self
-                        .sha_cancel
-                        .as_ref()
-                        .map(|c| !c.load(Ordering::Relaxed))
-                        .unwrap_or(true);
-                    if super::glyph_button(
-                        &self.shared,
-                        ui,
-                        "cancel",
-                        i18n::tr("Cancel verification"),
-                        can_cancel,
-                    )
-                    .clicked()
-                    {
-                        sha_cancel_clicked = true;
-                    }
-                } else if super::glyph_button(
-                    &self.shared,
-                    ui,
-                    "calculator",
-                    i18n::tr("Compute SHA-256"),
-                    local_sel,
-                )
-                .clicked()
-                {
-                    sha_clicked = true;
-                }
-                if super::glyph_button(&self.shared, ui, "gauge", i18n::tr("Benchmark"), local_sel)
-                    .clicked()
-                {
-                    bench_clicked = true;
-                }
-                if super::glyph_button(
-                    &self.shared,
-                    ui,
-                    "torrent",
-                    i18n::tr("Find in torrents…"),
-                    local_sel,
-                )
-                .clicked()
-                {
-                    torrents_clicked = true;
-                }
-            });
-        });
-        if let Some(r) = sel {
-            if load_clicked {
-                // Toggle like the context menu (original `engine_toggle`):
-                // a loaded model unloads, otherwise it loads.
-                if self.row_is_loaded(r) {
-                    self.unload_into_engine(&r.config_name());
-                } else {
-                    self.load_into_engine(&r.name);
-                }
-            }
-            if sha_clicked {
-                let names: Vec<String> = if r.parts.is_empty() {
-                    vec![r.name.clone()]
-                } else {
-                    r.parts.iter().map(|p| p.name.clone()).collect()
-                };
-                self.compute_sha(r.base.clone(), names);
-            }
-            if sha_cancel_clicked {
-                if let Some(c) = &self.sha_cancel {
-                    c.store(true, Ordering::Relaxed);
-                }
-            }
-            if bench_clicked {
-                let path = self.models_dir.join(&r.name);
-                let name = r.name.clone();
-                self.shared
-                    .open_dialog(crate::ui::DialogKind::Bench(name, path));
-            }
-            if torrents_clicked {
-                self.shared
-                    .open_dialog(crate::ui::DialogKind::TorrentSearch(Some(r.name.clone())));
-            }
-        }
-        if edit_config_clicked {
-            self.shared.open_dialog(crate::ui::DialogKind::EngineConfig);
-        }
         egui::CentralPanel::no_frame().show(ui, |ui| {
             self.ui_params(ui, sel);
         });
@@ -5545,6 +5547,29 @@ mod tests {
                 DispRow::Group("bob".into()),
                 DispRow::Model(1),
             ]
+        );
+    }
+
+    #[test]
+    fn split_default_is_the_screenshot_ratio() {
+        // User screenshot 26.12.2026: table pane ~31%, parameters pane ~69%.
+        assert!((SPLIT_DEFAULT_FRAC - 0.307).abs() < 0.01);
+        let _guard = crate::ui::measure_guard();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let dir = std::env::temp_dir().join(format!("bm-split-default-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut cfg = crate::config::Config::default();
+        cfg.models_dir = dir.to_string_lossy().into_owned();
+        let shared = crate::ui::new_context(
+            cfg,
+            crate::sudo::Sudo::new(""),
+            rt.handle().clone(),
+        );
+        let app = ModelsApp::test_new(shared, dir);
+        assert!(
+            (app.split_frac - SPLIT_DEFAULT_FRAC).abs() < 1e-6,
+            "fresh config must open at the ~31/69 default: {}",
+            app.split_frac
         );
     }
 

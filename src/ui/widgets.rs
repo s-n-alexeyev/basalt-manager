@@ -9,9 +9,12 @@ use egui::{
     StrokeKind, TextStyle, Ui, pos2, vec2,
 };
 use std::cell::Cell;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::Mutex;
 
 use crate::i18n;
+use crate::ui::vector_icons::VectorIcon;
 
 /// Uniform height of labelled/icon buttons and single-line fields in bars.
 pub const CTRL_H: f32 = 28.0;
@@ -302,6 +305,176 @@ pub fn text_field<'t>(text: &'t mut String) -> egui::TextEdit<'t> {
     egui::TextEdit::singleline(text)
         .min_size(vec2(0.0, CTRL_H))
         .align(egui::Align2::new(egui::Align::Min, egui::Align::Center))
+}
+
+// ---------------------------------------------------------------------------
+// Unified top toolbar (user request 26.12.2026: bottom action bars moved to
+// one top panel per window, big SVG icon + caption)
+// ---------------------------------------------------------------------------
+
+/// Toolbar icon size / button height (logical px).
+pub const TOOL_ICON_PX: f32 = 22.0;
+pub const TOOL_H: f32 = 36.0;
+
+/// One toolbar button: big vector icon + caption, theme hover/active fills,
+/// dimmed when disabled. Clicks on disabled buttons never fire.
+pub fn tool_button(
+    ui: &mut Ui,
+    icon: VectorIcon,
+    label: &str,
+    enabled: bool,
+) -> Response {
+    tool_button_state(ui, icon, label, enabled, false)
+}
+
+/// Toolbar button in a toggle/selected state (e.g. Launch keys panel).
+pub fn tool_toggle(
+    ui: &mut Ui,
+    icon: VectorIcon,
+    label: &str,
+    selected: bool,
+    enabled: bool,
+) -> Response {
+    tool_button_state(ui, icon, label, enabled, selected)
+}
+
+fn tool_button_state(
+    ui: &mut Ui,
+    icon: VectorIcon,
+    label: &str,
+    enabled: bool,
+    selected: bool,
+) -> Response {
+    let visuals = ui.visuals().clone();
+    let font = FontId::proportional(14.0);
+    let galley = ui.ctx().fonts_mut(|f| {
+        f.layout_no_wrap(
+            label.to_string(),
+            font.clone(),
+            egui::Color32::WHITE,
+        )
+    });
+    let pad_x = 10.0;
+    let gap = 8.0;
+    let w = if label.is_empty() {
+        2.0 * pad_x + TOOL_ICON_PX
+    } else {
+        2.0 * pad_x + TOOL_ICON_PX + gap + galley.size().x
+    };
+    // Disabled buttons must not register clicks: hover sense only.
+    let sense = if enabled {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
+    let (rect, resp) = ui.allocate_at_least(vec2(w, TOOL_H), sense);
+    let hovered = enabled && (ui.rect_contains_pointer(rect) || resp.hovered());
+    let pressed = enabled && resp.is_pointer_button_down_on();
+    let fill = if selected {
+        mix_color(visuals.selection.bg_fill, visuals.panel_fill, 0.35)
+    } else if pressed {
+        visuals.widgets.active.bg_fill
+    } else if hovered {
+        visuals.widgets.hovered.bg_fill
+    } else {
+        Color32::TRANSPARENT
+    };
+    if fill != Color32::TRANSPARENT {
+        ui.painter()
+            .rect(rect, CornerRadius::same(6), fill, Stroke::NONE, StrokeKind::Inside);
+    }
+    let color = if enabled {
+        visuals.text_color()
+    } else {
+        visuals.weak_text_color()
+    };
+    let mut x = rect.left() + pad_x;
+    crate::ui::vector_icons::paint_icon(
+        ui,
+        Rect::from_min_size(pos2(x, rect.center().y - TOOL_ICON_PX / 2.0), vec2(TOOL_ICON_PX, TOOL_ICON_PX)),
+        icon,
+        color,
+    );
+    x += TOOL_ICON_PX + gap;
+    if !label.is_empty() {
+        ui.painter().text(
+            pos2(x, rect.center().y),
+            egui::Align2::LEFT_CENTER,
+            label,
+            font,
+            color,
+        );
+    }
+    if enabled && hovered {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    resp
+}
+
+/// Linear RGB mix (t = 0 → `a`, t = 1 → `b`).
+pub fn mix_color(a: Color32, b: Color32, t: f32) -> Color32 {
+    let t = t.clamp(0.0, 1.0);
+    Color32::from_rgb(
+        (a.r() as f32 + (b.r() as f32 - a.r() as f32) * t).round() as u8,
+        (a.g() as f32 + (b.g() as f32 - a.g() as f32) * t).round() as u8,
+        (a.b() as f32 + (b.b() as f32 - a.b() as f32) * t).round() as u8,
+    )
+}
+
+/// Transparent top-bar frame for the unified toolbars (same geometry as
+/// [`bar_frame`] so pane heights stay consistent).
+pub fn toolbar_frame() -> egui::Frame {
+    egui::Frame::new()
+        .fill(Color32::TRANSPARENT)
+        .inner_margin(egui::Margin::symmetric(12, 6))
+        .stroke(Stroke::NONE)
+}
+
+// ---------------------------------------------------------------------------
+// Persisted table column widths (user request 26.12.2026: «размеры сохранять
+// как и масштаб страницы» — the same config-backed round-trip as the zoom)
+// ---------------------------------------------------------------------------
+
+static COLUMN_WIDTHS: std::sync::LazyLock<Mutex<HashMap<String, Vec<f32>>>> =
+    std::sync::LazyLock::new(|| Mutex::new(HashMap::new()));
+static COLUMN_DIRTY: std::sync::LazyLock<Mutex<HashSet<String>>> =
+    std::sync::LazyLock::new(|| Mutex::new(HashSet::new()));
+
+/// Load the persisted widths (base scale) from the config at startup.
+pub fn set_saved_column_widths(map: &HashMap<String, Vec<f32>>) {
+    *COLUMN_WIDTHS.lock().unwrap() = map.clone();
+}
+
+pub fn saved_column_widths() -> HashMap<String, Vec<f32>> {
+    COLUMN_WIDTHS.lock().unwrap().clone()
+}
+
+/// Record the (base-scale) widths of a keyed table after a user resize /
+/// auto-fit; the host loop drains dirty keys into the config.
+pub fn remember_column_widths(key: Option<&str>, widths: &[f32]) {
+    if let Some(k) = key {
+        COLUMN_WIDTHS
+            .lock()
+            .unwrap()
+            .insert(k.to_string(), widths.to_vec());
+        COLUMN_DIRTY.lock().unwrap().insert(k.to_string());
+    }
+}
+
+/// Dirty (changed this frame) entries for the host loop to persist; None
+/// when nothing changed.
+pub fn take_column_width_changes() -> Option<HashMap<String, Vec<f32>>> {
+    let dirty = std::mem::take(&mut *COLUMN_DIRTY.lock().unwrap());
+    if dirty.is_empty() {
+        return None;
+    }
+    let all = COLUMN_WIDTHS.lock().unwrap();
+    Some(
+        dirty
+            .iter()
+            .filter_map(|k| all.get(k).map(|v| (k.clone(), v.clone())))
+            .collect(),
+    )
 }
 
 // ---------------------------------------------------------------------------
@@ -683,11 +856,22 @@ pub struct TableState {
     /// Rect of the context menu shown last frame (see
     /// [`context_menu_close_away`]).
     menu_rect: Option<Rect>,
+    /// Config key the column widths persist under (`config.table_columns`);
+    /// None keeps the old in-memory-only behaviour.
+    key: Option<&'static str>,
 }
 
 impl TableState {
+    /// Attach a persistence key so user-set column widths survive restarts.
+    pub fn with_key(mut self, key: &'static str) -> Self {
+        self.key = Some(key);
+        self
+    }
+
     /// Recompute automatic widths from the current content on the next pass
     /// (called after a list refresh / reload, like QTableWidget re-fit).
+    /// Keyed tables prefer the persisted widths when the column count
+    /// matches, so a manual resize is sticky across refreshes.
     pub fn refit(&mut self) {
         self.fitted = false;
     }
@@ -1106,7 +1290,22 @@ pub fn table(ui: &mut Ui, state: &mut TableState, cfg: TableConfig<'_>) -> Table
     let pad_x = CELL_PAD_X * zoom;
 
     if !state.fitted || state.widths.len() != ncols {
-        state.widths = (0..ncols).map(|c| natural_col_width(ui, &cfg, c)).collect();
+        // Keyed tables restore the persisted widths when the column count
+        // still matches; otherwise fit to content like before.
+        let saved = state
+            .key
+            .and_then(|k| {
+                COLUMN_WIDTHS
+                    .lock()
+                    .unwrap()
+                    .get(k)
+                    .cloned()
+                    .filter(|w| w.len() == ncols)
+            });
+        state.widths = match saved {
+            Some(w) => w,
+            None => (0..ncols).map(|c| natural_col_width(ui, &cfg, c)).collect(),
+        };
         state.fitted = true;
     }
     // Adapt widths vector length defensively.
@@ -1489,6 +1688,7 @@ pub fn table(ui: &mut Ui, state: &mut TableState, cfg: TableConfig<'_>) -> Table
                 let nat = natural_col_width(ui, &cfg, col);
                 state.widths[col] = nat;
                 effective[col] = nat * zoom;
+                remember_column_widths(state.key, &state.widths);
                 recompute_stretch(&mut effective);
             } else if resp.dragged() {
                 if let Some(p) = ui.ctx().input(|i| i.pointer.interact_pos()) {
@@ -1499,6 +1699,7 @@ pub fn table(ui: &mut Ui, state: &mut TableState, cfg: TableConfig<'_>) -> Table
                     state.widths[col] = new_w / zoom.max(f32::EPSILON);
                     effective[col] = new_w;
                     state.fitted = true;
+                    remember_column_widths(state.key, &state.widths);
                     recompute_stretch(&mut effective);
                 }
             }
@@ -1869,6 +2070,9 @@ mod tests {
 
     #[test]
     fn table_zoom_setters_clamp_and_scale_font_multiplies() {
+        // Serialize against the other zoom tests: TABLE_ZOOM_MILLI is a
+        // process-wide global.
+        let _guard = crate::ui::measure_guard();
         let old = table_zoom();
         set_table_zoom(0.1);
         assert!((table_zoom() - TABLE_ZOOM_MIN).abs() < 1e-6);
@@ -1888,6 +2092,117 @@ mod tests {
         assert!(take_table_zoom().is_some());
         assert!(take_table_zoom().is_none());
         set_table_zoom(old);
+    }
+
+    /// Column widths round-trip through the global registry (the config
+    /// mirror of the zoom): remember → dirty drain → saved map.
+    #[test]
+    fn column_width_roundtrip_and_dirty_drain() {
+        let _guard = crate::ui::measure_guard();
+        let old = saved_column_widths();
+        set_saved_column_widths(&HashMap::new());
+        assert!(take_column_width_changes().is_none());
+        remember_column_widths(Some("t1"), &[10.0, 20.5]);
+        remember_column_widths(None, &[1.0]);
+        let changed = take_column_width_changes().expect("dirty entry");
+        assert_eq!(changed.get("t1").map(|v| v.as_slice()), Some(&[10.0f32, 20.5][..]));
+        assert_eq!(changed.len(), 1, "keyless remember must not dirty");
+        assert!(take_column_width_changes().is_none(), "dirty drains once");
+        set_saved_column_widths(&old);
+    }
+
+    /// The unified toolbar button paints icon + caption and never clicks
+    /// while disabled (user request 26.12.2026).
+    #[test]
+    fn tool_button_paints_and_respects_disabled() {
+        let _guard = crate::ui::measure_guard();
+        let ctx = crate::ui::measure_context();
+        let size = egui::vec2(800.0, 600.0);
+        let input = |at: Option<egui::Pos2>| {
+            let mut i = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                ..Default::default()
+            };
+            i.viewports = std::iter::once((
+                egui::ViewportId::ROOT,
+                egui::ViewportInfo {
+                    inner_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                    ..Default::default()
+                },
+            ))
+            .collect();
+            if let Some(p) = at {
+                i.events.push(egui::Event::PointerMoved(p));
+                i.events.push(egui::Event::PointerButton {
+                    pos: p,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::default(),
+                });
+                i.events.push(egui::Event::PointerButton {
+                    pos: p,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::default(),
+                });
+            }
+            i
+        };
+        // Cross-frame press/release (headless egui completes a click only
+        // across frames, same as the other interaction tests).
+        let press = |p: egui::Pos2| {
+            let mut i = input(None);
+            i.events.push(egui::Event::PointerMoved(p));
+            i.events.push(egui::Event::PointerButton {
+                pos: p,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::default(),
+            });
+            i
+        };
+        let release = |p: egui::Pos2| {
+            let mut i = input(None);
+            i.events.push(egui::Event::PointerMoved(p));
+            i.events.push(egui::Event::PointerButton {
+                pos: p,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::default(),
+            });
+            i
+        };
+        let at = egui::pos2(30.0, 18.0);
+        let mut enabled_clicked = false;
+        let mut disabled_clicked = false;
+        // Warm-up frame: egui needs one frame without pointer events so the
+        // widget id exists before press/release are evaluated.
+        let mut out = ctx.run_ui(input(None), |ui| {
+            tool_button(ui, VectorIcon::Refresh, "Refresh / Check", true);
+        });
+        out.textures_delta.clear();
+        let mut out = ctx.run_ui(press(at), |ui| {
+            tool_button(ui, VectorIcon::Refresh, "Refresh / Check", true);
+        });
+        out.textures_delta.clear();
+        let mut out = ctx.run_ui(release(at), |ui| {
+            if tool_button(ui, VectorIcon::Refresh, "Refresh / Check", true).clicked() {
+                enabled_clicked = true;
+            }
+        });
+        out.textures_delta.clear();
+        assert!(enabled_clicked, "click on the button must fire");
+        let mut out = ctx.run_ui(press(at), |ui| {
+            tool_button(ui, VectorIcon::Refresh, "Refresh / Check", false);
+        });
+        out.textures_delta.clear();
+        let mut out = ctx.run_ui(release(at), |ui| {
+            if tool_button(ui, VectorIcon::Refresh, "Refresh / Check", false).clicked() {
+                disabled_clicked = true;
+            }
+        });
+        out.textures_delta.clear();
+        assert!(!disabled_clicked, "disabled buttons must not click");
     }
 
     #[test]
@@ -2022,15 +2337,21 @@ mod tests {
                     _ => None,
                 })
                 .expect("header band rect");
+            // The row band (header + one row) is the pane_bg rect with the
+            // expected zoom-scaled height; other pane_bg rects (view/scroll
+            // backdrops) must not leak into the width measurement.
+            let want_h = (26.0 + 24.0) * zoom;
             let body = out
                 .shapes
                 .iter()
                 .filter_map(|sh| match &sh.shape {
-                    egui::epaint::Shape::Rect(r) if r.fill == pane_bg => Some(r.rect),
+                    egui::epaint::Shape::Rect(r)
+                        if r.fill == pane_bg && (r.rect.height() - want_h).abs() < 1.0 =>
+                    {
+                        Some(r.rect.width())
+                    }
                     _ => None,
                 })
-                .filter(|r| r.height() < 200.0)
-                .map(|r| r.width())
                 .fold(0.0f32, f32::max);
             (head, body)
         };
@@ -2136,6 +2457,9 @@ mod tests {
     /// parity), a drag resizes it.
     #[test]
     fn header_separator_and_cell_click_zones() {
+        // The drag math scales with the global table zoom — serialize
+        // against the zoom tests (process-wide global).
+        let _guard = crate::ui::measure_guard();
         let headers: Vec<String> = ["Alpha column header", "Beta column header"]
             .iter()
             .map(|s| s.to_string())
