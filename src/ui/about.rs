@@ -440,6 +440,48 @@ impl AboutApp {
             self.body_w = body_w;
             self.measured_lang = lang;
         }
+        // Page mode: backdrop + centered card like the Overview page (user
+        // request 26.12.2026: «оформи это окно так же как обзор, сам
+        // диалог сделай по центру»).
+        if self.page_mode {
+            ui.painter().rect_filled(
+                ui.available_rect_before_wrap(),
+                egui::CornerRadius::same(crate::ui::widgets::CORNER_R as u8),
+                crate::ui::widgets::pane_fill(ui),
+            );
+            let avail = ui.available_rect_before_wrap();
+            let pad = 12.0;
+            let card_w = (self.desired_w + 2.0 * pad).min(avail.width() - 2.0 * pad);
+            let card_h = (self.desired_h + 2.0 * pad).min(avail.height() - 2.0 * pad);
+            let card = egui::Rect::from_center_size(avail.center(), egui::vec2(card_w, card_h));
+            ui.painter().rect(
+                card,
+                egui::CornerRadius::same(crate::ui::widgets::CORNER_R as u8),
+                crate::ui::widgets::pane_fill(ui),
+                egui::Stroke::new(1.0, crate::ui::widgets::pane_border_color(ui)),
+                egui::StrokeKind::Inside,
+            );
+            let inner = egui::Rect::from_center_size(
+                card.center(),
+                egui::vec2(card_w - 2.0 * pad, card_h - 2.0 * pad),
+            );
+            let mut child = ui.new_child(
+                egui::UiBuilder::new()
+                    .id_salt("about_page_card")
+                    .max_rect(inner),
+            );
+            self.render_body(&mut child);
+            return;
+        }
+        self.render_body(ui);
+    }
+
+    fn render_body(&mut self, ui: &mut Ui) {
+        let paras = about_paragraphs();
+        let dark = ui.visuals().dark_mode;
+        let body_text = ui.visuals().text_color();
+        let lcolor = link_color(dark);
+        let strong_color = ui.visuals().strong_text_color();
         let body_w = self.body_w;
 
         let frame = egui::Frame::new().inner_margin(egui::Margin {

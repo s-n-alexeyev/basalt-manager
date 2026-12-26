@@ -2531,9 +2531,9 @@ impl MainWindowApp {
                     }
                     return None;
                 }
-                // Subpage header row with Back.
+                // Subpage header row (the Back button is gone per user
+                // request 26.12.2026: «эта кнопка не нужна»).
                 let title = subpage_title(&self.shared, &sub);
-                let mut back = false;
                 egui::Panel::top("mw_sub_header")
                     .resizable(false)
                     .show_separator_line(false)
@@ -2545,23 +2545,9 @@ impl MainWindowApp {
                     }))
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
-                            if button_icon_only(
-                                ui,
-                                VectorIcon::Back,
-                                &i18n::tr("Back"),
-                                BtnKind::Ghost,
-                            )
-                            .clicked()
-                            {
-                                back = true;
-                            }
                             ui.label(RichText::new(title.as_str()).size(16.0).strong());
                         });
                     });
-                if back {
-                    self.go_back();
-                    return None;
-                }
                 let mut close_sub = false;
                 if let Some(st) = self.sub_state.as_mut() {
                     st.render(ui);
@@ -3051,6 +3037,78 @@ mod tests {
         let rt = tokio::runtime::Runtime::new().unwrap();
         let shared = crate::ui::new_context(Config::default(), Sudo::new(""), rt.handle().clone());
         (rt, shared)
+    }
+
+    /// The About subpage is styled like Overview (pane backdrop + bordered
+    /// card) and the card sits centered in the content area (user request
+    /// 26.12.2026: «оформи это окно так же как обзор, сам диалог сделай по
+    /// центру»); the subpage header has no Back button anymore.
+    #[test]
+    fn about_subpage_card_centered_and_no_back_button() {
+        // No measure_guard here: `AboutApp::new` takes the shared guard
+        // internally for its headless size measurement, so holding it in
+        // this test deadlocks the suite (same trap as `SettingsApp::new`).
+        // The render below uses a private context, so no guard is needed.
+        let (_rt, shared) = shared();
+        let size = egui::vec2(1280.0, 820.0);
+        let mut app = MainWindowApp::new(shared, MainTarget::Subpage(Subpage::About), None, None);
+        let ctx = egui::Context::default();
+        let mut out = ctx.run_ui(raw_input_with_pointer(size, None), |ui| app.render(ui));
+        out.textures_delta.clear();
+        let border = Color32::from_rgb(0x68, 0x6D, 0x77);
+        // The window frame and the sidebar pane share the same stroke color;
+        // the About card is the radius-4 outlined rect inside the content
+        // area (right of the sidebar).
+        let card = out
+            .shapes
+            .iter()
+            .find_map(|sh| match &sh.shape {
+                egui::epaint::Shape::Rect(r) => {
+                    if r.stroke.width > 0.0
+                        && r.stroke.color == border
+                        && r.corner_radius.nw == crate::ui::widgets::CORNER_R as u8
+                        && r.rect.left() >= SIDEBAR_W
+                    {
+                        Some(r.rect)
+                    } else {
+                        None
+                    }
+                }
+                _ => None,
+            })
+            .expect("about card outline missing");
+        // Horizontal: content area between the sidebar panel and the right
+        // window margin.
+        let left = SIDEBAR_W + 2.0 * SHELL_MARGIN + SHELL_MARGIN;
+        let right = size.x - SHELL_MARGIN;
+        let expect_x = (left + right) / 2.0;
+        assert!(
+            (card.center().x - expect_x).abs() < 6.0,
+            "about card not centered horizontally: {} vs {expect_x}",
+            card.center().x
+        );
+        // Vertical: between the topbar and the bottom window margin.
+        let top = TOPBAR_H + 2.0 * SHELL_MARGIN;
+        let bottom = size.y - SHELL_MARGIN;
+        let expect_y = (top + bottom) / 2.0;
+        assert!(
+            (card.center().y - expect_y).abs() < 30.0,
+            "about card not centered vertically: {} vs {expect_y}",
+            card.center().y
+        );
+        // No Back button glyph/text in the subpage header.
+        let texts: Vec<String> = out
+            .shapes
+            .iter()
+            .filter_map(|sh| match &sh.shape {
+                egui::epaint::Shape::Text(t) => Some(t.galley.text().to_string()),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            !texts.iter().any(|t| t == &i18n::tr("Back")),
+            "subpage Back button must be gone"
+        );
     }
 
     /// The Overview and Monitoring pages paint a pane-tone backdrop (no
