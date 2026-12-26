@@ -1944,8 +1944,10 @@ impl ModelsApp {
             .map(|c| !c.load(Ordering::Relaxed))
             .unwrap_or(true);
         let searching = self.searching;
-        let clear_visible =
-            searching || self.view_search || !self.search_query.trim().is_empty();
+        // Clear symbol shows only when something is typed (user request
+        // 26.12.2026: «наоборот! символ очистки появляется если что-то
+        // набрано»).
+        let clear_visible = searching || !self.search_query.trim().is_empty();
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
             if widgets::tool_button(
@@ -2305,7 +2307,7 @@ impl ModelsApp {
                 if widgets::field_clear_button(
                     &child,
                     filt_resp.rect,
-                    true,
+                    !self.repo_filter.trim().is_empty(),
                     &i18n::tr("Clear filter"),
                 ) {
                     self.repo_filter.clear();
