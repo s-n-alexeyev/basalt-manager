@@ -2092,7 +2092,10 @@ pub fn table(ui: &mut Ui, state: &mut TableState, cfg: TableConfig<'_>) -> Table
         }
         x += w;
     }
-    painter.hline(head_rect.x_range(), head_rect.bottom() - 0.5, line_stroke);
+    // Bottom border of the header band: same colour as the column
+    // separators (user request 26.12.2026: «сделай такого цвета нижнюю
+    // границу шапки»).
+    painter.hline(head_rect.x_range(), head_rect.bottom() - 0.5, header_line);
     // Rounded pane-style frame (user request 26.12.2026): mask the square
     // corner bleed of the content with the surface behind the table, then
     // stroke the rounded outline in the tab-pane border colour.
@@ -2960,6 +2963,20 @@ mod tests {
             segs >= 2,
             "header must paint column separators ({segs} found)"
         );
+        // The header bottom border uses the same colour (horizontal segment).
+        let horiz = out
+            .shapes
+            .iter()
+            .filter(|sh| match &sh.shape {
+                egui::epaint::Shape::LineSegment { stroke, points } => {
+                    stroke.width == 1.0
+                        && stroke.color == expected
+                        && (points[0].y - points[1].y).abs() < 0.01
+                }
+                _ => false,
+            })
+            .count();
+        assert!(horiz >= 1, "header bottom border must share the colour");
     }
 
     /// The busy ring rotates: points follow the phase and stay on the
