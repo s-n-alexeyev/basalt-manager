@@ -1878,10 +1878,11 @@ struct ToolFlags {
 /// Glyph string of [`ModelsApp::engine_btn_state`] → toolbar vector icon.
 fn tool_icon(glyph: &str) -> VectorIcon {
     match glyph {
-        "eject" => VectorIcon::Eject,
-        // «Загрузить в движок» с стрелкой вниз (заказчик 26.12.2026:
-        // «загрузить в движок логичней чтобы была стрелка вниз»).
-        _ => VectorIcon::Download,
+        // Unload: outlined up-triangle over a bar (the old eject glyph).
+        "upload" => VectorIcon::TriangleUp,
+        // Load: its vertical mirror (user request 26.12.2026: «используй
+        // треугольные» — one style family for the pair).
+        _ => VectorIcon::TriangleDown,
     }
 }
 
@@ -1969,7 +1970,7 @@ impl ModelsApp {
                 {
                     f.stop = true;
                 }
-            } else if widgets::tool_button(ui, VectorIcon::Download, &download_label, download_enabled)
+            } else if widgets::tool_button(ui, VectorIcon::TriangleDown, &download_label, download_enabled)
                 .clicked()
             {
                 f.update = true;
@@ -2811,10 +2812,10 @@ impl ModelsApp {
             return ("Loading…", "start", false);
         }
         if st == "unloading" {
-            return ("Unloading…", "eject", false);
+            return ("Unloading…", "upload", false);
         }
         if loaded {
-            ("Unload from Engine", "eject", true)
+            ("Unload from Engine", "upload", true)
         } else {
             ("Load into Engine", "start", installed)
         }
@@ -6647,7 +6648,9 @@ mod tests {
     fn engine_btn_state_mirrors_original_action_state() {
         // Original `_apply_model_action_state` (basalt-manager.py): pending
         // loading/unloading → disabled state label; loaded → "Unload from
-        // Engine" with the eject glyph; otherwise "Load into Engine", enabled
+        // Engine" with the up-triangle glyph; otherwise "Load into
+        // Engine" with its down-triangle mirror — one style family,
+        // enabled
         // only for installed models.
         assert_eq!(
             ModelsApp::engine_btn_state(false, "loading", true),
@@ -6655,11 +6658,11 @@ mod tests {
         );
         assert_eq!(
             ModelsApp::engine_btn_state(true, "Unloading", true),
-            ("Unloading…", "eject", false)
+            ("Unloading…", "upload", false)
         );
         assert_eq!(
             ModelsApp::engine_btn_state(true, "", true),
-            ("Unload from Engine", "eject", true)
+            ("Unload from Engine", "upload", true)
         );
         assert_eq!(
             ModelsApp::engine_btn_state(false, "", true),

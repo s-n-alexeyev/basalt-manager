@@ -1563,7 +1563,7 @@ impl HomePage {
                                 };
                                 if vbutton(
                                     ui,
-                                    Some(VectorIcon::Download),
+                                    Some(VectorIcon::TriangleDown),
                                     &label,
                                     BtnKind::Primary,
                                     can_install,

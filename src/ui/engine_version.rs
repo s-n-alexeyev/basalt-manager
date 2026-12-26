@@ -327,7 +327,7 @@ impl EngineVersionApp {
                     }
                     if super::widgets::tool_button(
                         ui,
-                        VectorIcon::Download,
+                        VectorIcon::TriangleDown,
                         &install_label,
                         install_enabled && !loading,
                     )

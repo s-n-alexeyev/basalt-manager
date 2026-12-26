@@ -54,8 +54,7 @@ pub enum VectorIcon {
     Ram,
     /// Disk drive.
     Disk,
-    /// Download: arrow down into a tray.
-    Download,
+
     /// Speed / throughput gauge.
     Speed,
     /// Info mark in a circle (same glyph as About, used at small sizes).
@@ -90,8 +89,13 @@ pub enum VectorIcon {
     Link,
     /// Create: plus.
     Plus,
-    /// Unload from engine: eject (triangle over a bar).
-    Eject,
+    /// Unload from engine: outlined up-triangle over a bar (the old eject
+    /// glyph). Pair of `TriangleDown` (user request 26.12.2026: «используй
+    /// треугольные», выбор стиля — как старый eject + зеркало).
+    TriangleUp,
+    /// Load into engine: outlined down-triangle over a bar — the vertical
+    /// mirror of `TriangleUp`, same stroke family.
+    TriangleDown,
     /// Sources / filter funnel.
     Filter,
     /// Translation: Latin «A» beside CJK «文».
@@ -120,7 +124,7 @@ impl VectorIcon {
         VectorIcon::Gpu,
         VectorIcon::Ram,
         VectorIcon::Disk,
-        VectorIcon::Download,
+
         VectorIcon::Speed,
         VectorIcon::Info,
         VectorIcon::SidebarCollapse,
@@ -138,7 +142,8 @@ impl VectorIcon {
         VectorIcon::Folder,
         VectorIcon::Link,
         VectorIcon::Plus,
-        VectorIcon::Eject,
+        VectorIcon::TriangleUp,
+        VectorIcon::TriangleDown,
         VectorIcon::Filter,
         VectorIcon::Translate,
     ];
@@ -179,7 +184,7 @@ impl VectorIcon {
             VectorIcon::Gpu => include_str!("../../assets/icons/gpu.svg"),
             VectorIcon::Ram => include_str!("../../assets/icons/ram.svg"),
             VectorIcon::Disk => include_str!("../../assets/icons/disk.svg"),
-            VectorIcon::Download => include_str!("../../assets/icons/download.svg"),
+
             VectorIcon::Speed => include_str!("../../assets/icons/speed.svg"),
             VectorIcon::Info => include_str!("../../assets/icons/info.svg"),
             VectorIcon::SidebarCollapse => {
@@ -199,7 +204,8 @@ impl VectorIcon {
             VectorIcon::Folder => include_str!("../../assets/icons/folder.svg"),
             VectorIcon::Link => include_str!("../../assets/icons/link.svg"),
             VectorIcon::Plus => include_str!("../../assets/icons/plus.svg"),
-            VectorIcon::Eject => include_str!("../../assets/icons/eject.svg"),
+            VectorIcon::TriangleUp => include_str!("../../assets/icons/triangle_up.svg"),
+            VectorIcon::TriangleDown => include_str!("../../assets/icons/triangle_down.svg"),
             VectorIcon::Filter => include_str!("../../assets/icons/filter.svg"),
             VectorIcon::Translate => include_str!("../../assets/icons/translate.svg"),
         }
