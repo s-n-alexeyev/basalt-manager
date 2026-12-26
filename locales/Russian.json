@@ -418,7 +418,7 @@
     "Vision is not supported by this model's architecture.": "Эта архитектура модели не поддерживает vision.",
     "Peer GPU mode is supported by this model's architecture.": "Режим GPU peer поддерживается этой архитектурой.",
     "Peer GPU mode is not supported by this model's architecture.": "Режим GPU peer не поддерживается этой архитектурой.",
-    "Model translation": "Перевод моделью",
+    "Model translation": "Моделью",
     "MyMemory": "MyMemory",
     "Don't translate": "Не переводить",
     "Saved": "Сохранён",

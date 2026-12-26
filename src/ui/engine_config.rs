@@ -1470,7 +1470,10 @@ impl EngineConfigApp {
                         source_choice = Some(src);
                         tr_menu_open = false;
                     }
-                    crate::ui::widgets::tool_separator(ui);
+                    // No group separator after the Translate cell (user
+                    // request 26.12.2026: «зачем этот разделитель, я не
+                    // просил его!») — in page mode nothing follows it on the
+                    // left (Close is hidden), so the line dangles in emptiness.
                     // The Close button belongs to the dialog era; as a sidebar
                     // page there is nothing to close (user request 26.12.2026).
                     if !self.page_mode
