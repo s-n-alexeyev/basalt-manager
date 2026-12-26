@@ -238,6 +238,7 @@
     "Enter the sudo password (the saved one):": "Wprowadź hasło sudo (zapisane):",
     "Edit Config": "Edytuj konfigurację",
     "Engine config — {path}": "Konfiguracja silnika — {path}",
+    "Engine config": "Konfiguracja silnika",
     "Engine config file was not found": "Nie znaleziono pliku konfiguracji silnika",
     "Cannot read {path}: {err}": "Nie można odczytać {path}: {err}",
     "Saved to {path}": "Zapisano do {path}",

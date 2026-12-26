@@ -238,6 +238,7 @@
     "Enter the sudo password (the saved one):": "sudo паролін енгізіңіз (сақталған):",
     "Edit Config": "Конфигті өңдеу",
     "Engine config — {path}": "Қозғалтқыш конфигурациясы — {path}",
+    "Engine config": "Қозғалтқыш конфигурациясы",
     "Engine config file was not found": "Қозғалтқыш конфигурация файлы табылмады",
     "Cannot read {path}: {err}": "{path} оқылмады: {err}",
     "Saved to {path}": "{path} файлына сақталды",

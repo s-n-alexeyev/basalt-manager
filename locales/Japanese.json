@@ -238,6 +238,7 @@
     "Enter the sudo password (the saved one):": "sudo パスワードを入力してください (保存済み):",
     "Edit Config": "設定を編集",
     "Engine config — {path}": "エンジン設定 — {path}",
+    "Engine config": "エンジン設定",
     "Engine config file was not found": "エンジン設定ファイルが見つかりません",
     "Cannot read {path}: {err}": "{path} を読み込めません: {err}",
     "Saved to {path}": "{path} に保存しました",

@@ -245,6 +245,7 @@
     "Enter the sudo password (the saved one):": "Введите пароль sudo (сохранённый):",
     "Edit Config": "Править конфиг",
     "Engine config — {path}": "Конфиг движка — {path}",
+    "Engine config": "Конфиг движка",
     "Engine config file was not found": "Файл конфига движка не найден",
     "Cannot read {path}: {err}": "Не удалось прочитать {path}: {err}",
     "Saved to {path}": "Сохранено в {path}",

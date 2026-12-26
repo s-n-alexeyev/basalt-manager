@@ -238,6 +238,7 @@
     "Enter the sudo password (the saved one):": "请输入 sudo 密码（已保存的）：",
     "Edit Config": "编辑配置",
     "Engine config — {path}": "引擎配置 — {path}",
+    "Engine config": "引擎配置",
     "Engine config file was not found": "未找到引擎配置文件",
     "Cannot read {path}: {err}": "无法读取 {path}：{err}",
     "Saved to {path}": "已保存到 {path}",

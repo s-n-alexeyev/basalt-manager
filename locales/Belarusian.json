@@ -238,6 +238,7 @@
     "Enter the sudo password (the saved one):": "Увядзіце пароль sudo (захаваны):",
     "Edit Config": "Рэдагаваць канфіг",
     "Engine config — {path}": "Канфігурацыя рухавіка — {path}",
+    "Engine config": "Канфігурацыя рухавіка",
     "Engine config file was not found": "Файл канфігурацыі рухавіка не знойдзены",
     "Cannot read {path}: {err}": "Не атрымалася прачытаць {path}: {err}",
     "Saved to {path}": "Захавана ў {path}",

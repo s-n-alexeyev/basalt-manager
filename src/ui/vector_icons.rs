@@ -145,6 +145,7 @@ impl VectorIcon {
             MainPage::Monitoring => VectorIcon::Monitoring,
             MainPage::Logs => VectorIcon::Logs,
             MainPage::Torrents => VectorIcon::Torrents,
+            MainPage::EngineConfig => VectorIcon::Pencil,
             MainPage::Settings => VectorIcon::Settings,
         }
     }

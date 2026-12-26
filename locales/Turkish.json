@@ -238,6 +238,7 @@
     "Enter the sudo password (the saved one):": "sudo parolasını girin (kayıtlı olan):",
     "Edit Config": "Yapılandırmayı Düzenle",
     "Engine config — {path}": "Motor yapılandırması — {path}",
+    "Engine config": "Motor yapılandırması",
     "Engine config file was not found": "Motor yapılandırma dosyası bulunamadı",
     "Cannot read {path}: {err}": "{path} okunamıyor: {err}",
     "Saved to {path}": "{path} içine kaydedildi",

@@ -238,6 +238,7 @@
     "Enter the sudo password (the saved one):": "sudo-Passwort eingeben (gespeichertes):",
     "Edit Config": "Config bearbeiten",
     "Engine config — {path}": "Engine-Config — {path}",
+    "Engine config": "Engine-Config",
     "Engine config file was not found": "Config-Datei der Engine nicht gefunden",
     "Cannot read {path}: {err}": "{path} kann nicht gelesen werden: {err}",
     "Saved to {path}": "In {path} gespeichert",

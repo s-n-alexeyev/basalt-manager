@@ -238,6 +238,7 @@
     "Enter the sudo password (the saved one):": "sudo 비밀번호를 입력하세요 (저장된 것):",
     "Edit Config": "설정 편집",
     "Engine config — {path}": "엔진 설정 — {path}",
+    "Engine config": "엔진 설정",
     "Engine config file was not found": "엔진 설정 파일을 찾을 수 없습니다",
     "Cannot read {path}: {err}": "{path} 읽을 수 없음: {err}",
     "Saved to {path}": "{path}에 저장됨",

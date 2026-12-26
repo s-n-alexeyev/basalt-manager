@@ -238,6 +238,7 @@
     "Enter the sudo password (the saved one):": "أدخل كلمة مرور sudo (المحفوظة):",
     "Edit Config": "تحرير الإعدادات",
     "Engine config — {path}": "إعدادات المحرك — {path}",
+    "Engine config": "إعدادات المحرك",
     "Engine config file was not found": "لم يُعثر على ملف إعدادات المحرك",
     "Cannot read {path}: {err}": "تعذّرت قراءة {path}: {err}",
     "Saved to {path}": "حُفظ في {path}",

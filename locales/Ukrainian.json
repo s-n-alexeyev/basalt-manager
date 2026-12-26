@@ -238,6 +238,7 @@
     "Enter the sudo password (the saved one):": "Введіть пароль sudo (збережений):",
     "Edit Config": "Редагувати конфіг",
     "Engine config — {path}": "Конфігурація рушія — {path}",
+    "Engine config": "Конфігурація рушія",
     "Engine config file was not found": "Файл конфігурації рушія не знайдено",
     "Cannot read {path}: {err}": "Не вдалося прочитати {path}: {err}",
     "Saved to {path}": "Збережено до {path}",

@@ -238,6 +238,7 @@
     "Enter the sudo password (the saved one):": "Inserisci la password sudo (quella salvata):",
     "Edit Config": "Modifica config",
     "Engine config — {path}": "Configurazione del motore — {path}",
+    "Engine config": "Configurazione del motore",
     "Engine config file was not found": "File di configurazione del motore non trovato",
     "Cannot read {path}: {err}": "Impossibile leggere {path}: {err}",
     "Saved to {path}": "Salvato in {path}",

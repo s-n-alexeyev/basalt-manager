@@ -53,7 +53,7 @@ const CARD_MARGIN: Margin = Margin {
     bottom: 14,
 };
 
-/// The six primary pages of the sidebar.
+/// The seven primary pages of the sidebar.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum MainPage {
     Home,
@@ -61,21 +61,26 @@ pub enum MainPage {
     Monitoring,
     Logs,
     Torrents,
+    /// Engine config editor — a footer page above `Settings` (user request
+    /// 26.12.2026: «конфиг вынеси отдельным пунктом меню, выше настроек»).
+    EngineConfig,
     Settings,
 }
 
 impl MainPage {
-    pub const ALL: [MainPage; 6] = [
+    pub const ALL: [MainPage; 7] = [
         MainPage::Home,
         MainPage::Models,
         MainPage::Monitoring,
         MainPage::Logs,
         MainPage::Torrents,
+        MainPage::EngineConfig,
         MainPage::Settings,
     ];
 
-    /// Pages listed in the main body of the sidebar. `Settings` lives in the
-    /// footer right before `About` (user request 25.12.2026).
+    /// Pages listed in the main body of the sidebar. `EngineConfig` and
+    /// `Settings` live in the footer (EngineConfig above Settings, user
+    /// request 26.12.2026; Settings before About since 25.12.2026).
     pub const PRIMARY: [MainPage; 5] = [
         MainPage::Home,
         MainPage::Models,
@@ -91,6 +96,7 @@ impl MainPage {
             MainPage::Monitoring => i18n::tr("Monitoring"),
             MainPage::Logs => i18n::tr("Logs"),
             MainPage::Torrents => i18n::tr("Torrents"),
+            MainPage::EngineConfig => i18n::tr("Engine config"),
             MainPage::Settings => i18n::tr("Settings"),
         }
     }
@@ -132,7 +138,7 @@ pub fn target_from_dialog(kind: &DialogKind) -> Option<MainTarget> {
         DialogKind::Models => MainTarget::Page(MainPage::Models),
         DialogKind::TorrentShare => MainTarget::Page(MainPage::Torrents),
         DialogKind::EngineVersion => MainTarget::Subpage(Subpage::EngineVersion),
-        DialogKind::EngineConfig => MainTarget::Subpage(Subpage::EngineConfig),
+        DialogKind::EngineConfig => MainTarget::Page(MainPage::EngineConfig),
         DialogKind::TorrentSearch(p) => MainTarget::Subpage(Subpage::TorrentSearch(p.clone())),
         DialogKind::Bench(n, p) => MainTarget::Subpage(Subpage::Bench(n.clone(), p.clone())),
         DialogKind::ModelParams(p) => MainTarget::Subpage(Subpage::ModelParams(p.clone())),
@@ -1959,6 +1965,7 @@ pub struct MainWindowApp {
     models: Option<crate::ui::models::ModelsApp>,
     logs: Option<crate::ui::logs::LogsApp>,
     torrents: Option<crate::ui::torrent_share::TorrentShareApp>,
+    engine_config: Option<crate::ui::engine_config::EngineConfigApp>,
     settings: Option<crate::ui::settings::SettingsApp>,
 
     /// In-process host opener queue (non-modal dialogs navigate in-window).
@@ -1996,6 +2003,7 @@ impl MainWindowApp {
             models: None,
             logs: None,
             torrents: None,
+            engine_config: None,
             settings: None,
             open_rx,
             cmd_rx,
@@ -2071,6 +2079,11 @@ impl MainWindowApp {
         if matches!(self.current, MainTarget::Page(MainPage::Logs)) {
             self.logs = None;
         }
+        if matches!(self.current, MainTarget::Page(MainPage::EngineConfig)) {
+            // Drop the editor state so every entry reloads the config file
+            // from disk (same lifecycle as Settings/Logs).
+            self.engine_config = None;
+        }
         if matches!(self.current, MainTarget::Page(MainPage::Settings)) {
             self.settings = None;
         }
@@ -2109,6 +2122,14 @@ impl MainWindowApp {
                         crate::ui::torrent_share::TorrentShareApp::new(self.shared.clone());
                     app.page_mode = true;
                     self.torrents = Some(app);
+                }
+            }
+            MainTarget::Page(MainPage::EngineConfig) => {
+                if self.engine_config.is_none() {
+                    let mut app =
+                        crate::ui::engine_config::EngineConfigApp::new(self.shared.clone());
+                    app.page_mode = true;
+                    self.engine_config = Some(app);
                 }
             }
             MainTarget::Page(MainPage::Settings) => {
@@ -2272,17 +2293,32 @@ impl MainWindowApp {
             ui.add_space(4.0);
         }
 
-        // Footer: Settings then About — the same row metrics as the primary
-        // pages (user request 25.12.2026), the engine-status line is gone.
+        // Footer: Engine Config, Settings, About — the same row metrics as
+        // the primary pages (user request 25.12.2026), the engine-status line
+        // is gone. Engine Config sits above Settings (user request
+        // 26.12.2026: «конфиг вынеси отдельным пунктом меню, выше настроек»).
         // The item spacing is zero, so the footer sits exactly on the inner
         // bottom edge (equal 12 px perimeter padding) with the menu pane
         // reaching the same bottom line as the content pane.
-        let footer_h = 10.0 + 48.0 + 4.0 + 48.0;
+        let footer_h = 10.0 + 48.0 * 3.0 + 4.0 * 2.0;
         let rem = ui.available_height();
         if rem > footer_h {
             ui.add_space(rem - footer_h);
         }
         ui.add_space(10.0);
+        let ec_selected =
+            matches!(&self.current, MainTarget::Page(p) if *p == MainPage::EngineConfig);
+        if sidebar_row(
+            ui,
+            collapsed,
+            width,
+            VectorIcon::Pencil,
+            &i18n::tr("Engine config"),
+            ec_selected,
+        ) {
+            action = Some(SidebarAction::Page(MainPage::EngineConfig));
+        }
+        ui.add_space(4.0);
         let settings_selected =
             matches!(&self.current, MainTarget::Page(p) if *p == MainPage::Settings);
         if sidebar_row(
@@ -2476,6 +2512,12 @@ impl MainWindowApp {
             }
             MainTarget::Page(MainPage::Torrents) => {
                 if let Some(a) = self.torrents.as_mut() {
+                    a.render(ui);
+                }
+                None
+            }
+            MainTarget::Page(MainPage::EngineConfig) => {
+                if let Some(a) = self.engine_config.as_mut() {
                     a.render(ui);
                 }
                 None
@@ -3359,6 +3401,59 @@ mod tests {
         assert_eq!(MainPage::PRIMARY.len(), 5);
         assert!(!MainPage::PRIMARY.contains(&MainPage::Settings));
         assert!(MainPage::ALL.contains(&MainPage::Settings));
+        // Engine Config is a footer page above Settings (26.12.2026).
+        assert!(!MainPage::PRIMARY.contains(&MainPage::EngineConfig));
+        assert!(MainPage::ALL.contains(&MainPage::EngineConfig));
+    }
+
+    /// The sidebar footer lists Engine Config above Settings (user request
+    /// 26.12.2026: «конфиг вынеси отдельным пунктом меню, выше настроек»),
+    /// and About stays below Settings.
+    #[test]
+    fn sidebar_footer_engine_config_above_settings() {
+        let _guard = crate::ui::measure_guard();
+        let ctx = crate::ui::measure_context();
+        let (_rt, shared) = shared();
+        let mut app = MainWindowApp::new(shared, MainTarget::Page(MainPage::Home), None, None);
+        let size = egui::vec2(1280.0, 820.0);
+        let out = render_frame(&ctx, &mut app, raw_input_with_pointer(size, None));
+        let label_y = |needle: &str| -> Option<f32> {
+            out.shapes.iter().find_map(|sh| match &sh.shape {
+                egui::epaint::Shape::Text(t) => {
+                    if t.galley.text().to_string() == needle && t.pos.x < SIDEBAR_W {
+                        Some(t.pos.y)
+                    } else {
+                        None
+                    }
+                }
+                _ => None,
+            })
+        };
+        let ec = label_y(&i18n::tr("Engine config")).expect("Engine config footer row");
+        let st = label_y(&i18n::tr("Settings")).expect("Settings footer row");
+        let ab = label_y(&i18n::tr("About")).expect("About footer row");
+        assert!(
+            ec < st && st < ab,
+            "footer order must be Engine config < Settings < About: {ec} / {st} / {ab}"
+        );
+    }
+
+    /// «Конфиг движка» is a sidebar page now: the former dialog kind routes
+    /// to the page, the page state is created on entry and dropped on leave
+    /// (the config file reloads from disk on every entry).
+    #[test]
+    fn engine_config_page_routing_and_state_lifecycle() {
+        assert_eq!(
+            target_from_dialog(&DialogKind::EngineConfig),
+            Some(MainTarget::Page(MainPage::EngineConfig))
+        );
+        let (_rt, shared) = shared();
+        let mut app = MainWindowApp::new(shared, MainTarget::Page(MainPage::Home), None, None);
+        app.open_page(MainPage::EngineConfig);
+        assert_eq!(app.current, MainTarget::Page(MainPage::EngineConfig));
+        assert!(app.engine_config.is_some());
+        app.open_page(MainPage::Home);
+        assert!(app.engine_config.is_none());
     }
 
     #[test]
@@ -3638,27 +3733,33 @@ mod tests {
         {
             assert!(rounded_full(&out), "rounded window background missing");
             // Content must stay away from the outer corners.
-            let content_shapes = out.shapes.iter().filter(|sh| {
-                if let egui::epaint::Shape::Rect(r) = &sh.shape {
-                    r.fill.a() > 0 && r.rect != outer
-                } else {
-                    false
+            let check_corners = |out: &egui::FullOutput| {
+                let mut saw_inset_content = false;
+                for sh in out.shapes.iter() {
+                    if let egui::epaint::Shape::Rect(r) = &sh.shape {
+                        if r.fill.a() > 0 && r.rect != outer {
+                            assert!(
+                                r.rect.top() >= WINDOW_CORNER_R - 0.5
+                                    || r.rect.left() >= WINDOW_CORNER_R - 0.5
+                                    || r.rect.right() <= outer.right() - WINDOW_CORNER_R + 0.5
+                                    || r.rect.bottom() <= outer.bottom() - WINDOW_CORNER_R + 0.5,
+                                "content {r:?} reached the window corner"
+                            );
+                            saw_inset_content = true;
+                        }
+                    }
                 }
-            });
-            let mut saw_inset_content = false;
-            for sh in content_shapes {
-                if let egui::epaint::Shape::Rect(r) = &sh.shape {
-                    assert!(
-                        r.rect.top() >= WINDOW_CORNER_R - 0.5
-                            || r.rect.left() >= WINDOW_CORNER_R - 0.5
-                            || r.rect.right() <= outer.right() - WINDOW_CORNER_R + 0.5
-                            || r.rect.bottom() <= outer.bottom() - WINDOW_CORNER_R + 0.5,
-                        "content {r:?} reached the window corner"
-                    );
-                    saw_inset_content = true;
-                }
-            }
-            assert!(saw_inset_content, "inset content shapes expected");
+                saw_inset_content
+            };
+            assert!(check_corners(&out), "inset content shapes expected");
+            // The Engine Config sidebar page keeps the same corner inset
+            // (corner audit extended to the new page, user hit 26.12.2026).
+            app.open_page(MainPage::EngineConfig);
+            let out_ec = render_frame(&ctx, &mut app, raw_input_with_pointer(size, None));
+            assert!(
+                check_corners(&out_ec),
+                "engine config page: inset content shapes expected"
+            );
             // Maximized: square full-bleed (no rounded outer shape).
             app.window_maximized = true;
             let maxed = render_frame(&ctx, &mut app, raw_input_with_pointer(size, None));

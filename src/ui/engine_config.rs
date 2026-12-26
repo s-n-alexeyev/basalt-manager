@@ -321,6 +321,9 @@ pub struct EngineConfigApp {
     pending_diag: Option<crate::engine_diag::PreflightReport>,
     models_dir: Option<PathBuf>,
     auto_checked: bool,
+    /// Rendered as a sidebar page of the main window (user request
+    /// 26.12.2026): Esc does not close, the toolbar drops the Close button.
+    pub page_mode: bool,
     /// Set by the Close button; the host closes the viewport.
     pub should_close: bool,
 }
@@ -550,6 +553,7 @@ impl EngineConfigApp {
             pending_diag: None,
             models_dir,
             auto_checked: false,
+            page_mode: false,
             should_close: false,
         };
         let _ = &mut app.keys_rx;
@@ -1307,8 +1311,9 @@ impl EngineConfigApp {
         }
 
         // Escape closes the dialog (Qt QDialog reject); prompt dialogs are
-        // separate windows and close themselves.
-        if super::esc_pressed(ui) {
+        // separate windows and close themselves. As a sidebar page Esc is
+        // inert (user request 26.12.2026: the config is a page now).
+        if !self.page_mode && super::esc_pressed(ui) {
             self.should_close = true;
             return;
         }
@@ -1430,13 +1435,16 @@ impl EngineConfigApp {
                         50,
                     ));
                     crate::ui::widgets::tool_separator(ui);
-                    if crate::ui::widgets::tool_button(
-                        ui,
-                        VectorIcon::Close,
-                        &i18n::tr("Close"),
-                        true,
-                    )
-                    .clicked()
+                    // The Close button belongs to the dialog era; as a sidebar
+                    // page there is nothing to close (user request 26.12.2026).
+                    if !self.page_mode
+                        && crate::ui::widgets::tool_button(
+                            ui,
+                            VectorIcon::Close,
+                            &i18n::tr("Close"),
+                            true,
+                        )
+                        .clicked()
                     {
                         close_clicked = true;
                     }

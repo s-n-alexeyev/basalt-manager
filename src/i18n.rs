@@ -500,6 +500,23 @@ mod tests {
     }
 
     #[test]
+    fn engine_config_menu_key_present_in_every_locale() {
+        // The sidebar footer page label (user request 26.12.2026: the engine
+        // config became a separate menu item above Settings).
+        for (_stem, json) in BUILTIN_LOCALES {
+            let v: serde_json::Value = serde_json::from_str(json).unwrap();
+            let strings = v
+                .get("strings")
+                .and_then(|s| s.as_object())
+                .unwrap_or_else(|| panic!("{_stem}: no strings object"));
+            assert!(
+                strings.contains_key("Engine config"),
+                "{_stem} missing Engine config"
+            );
+        }
+    }
+
+    #[test]
     fn window_button_keys_present_in_every_locale() {
         // Self-drawn window top bar buttons (user request 25.12.2026).
         for (_stem, json) in BUILTIN_LOCALES {
