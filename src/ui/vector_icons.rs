@@ -92,11 +92,13 @@ pub enum VectorIcon {
     Eject,
     /// Sources / filter funnel.
     Filter,
+    /// Sort: decreasing bars with a down arrow.
+    Sort,
 }
 
 impl VectorIcon {
     /// Every icon variant — used by tests and the asset rasteriser.
-    pub const ALL: [VectorIcon; 38] = [
+    pub const ALL: [VectorIcon; 39] = [
         VectorIcon::Home,
         VectorIcon::Models,
         VectorIcon::Monitoring,
@@ -135,6 +137,7 @@ impl VectorIcon {
         VectorIcon::Plus,
         VectorIcon::Eject,
         VectorIcon::Filter,
+        VectorIcon::Sort,
     ];
 
     pub fn page_icon(page: crate::ui::main_window::MainPage) -> Self {
@@ -193,6 +196,7 @@ impl VectorIcon {
             VectorIcon::Plus => include_str!("../../assets/icons/plus.svg"),
             VectorIcon::Eject => include_str!("../../assets/icons/eject.svg"),
             VectorIcon::Filter => include_str!("../../assets/icons/filter.svg"),
+            VectorIcon::Sort => include_str!("../../assets/icons/sort.svg"),
         }
     }
 }
@@ -412,3 +416,4 @@ mod tests {
         ctx.set_pixels_per_point(1.0);
     }
 }
+

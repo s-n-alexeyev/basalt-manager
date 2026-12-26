@@ -66,6 +66,11 @@ pub struct ModelsApp {
     /// not contain the (case-insensitive) substring are hidden (user
     /// request 26.12.2026: «фильтр по названию или части названия»).
     repo_filter: String,
+    /// Toolbar dropdown states of the repository view (sort menu / filter
+    /// popup open flags; user request 26.12.2026: sort and filter as
+    /// ribbon cells with menus).
+    sort_menu_open: bool,
+    filter_popup_open: bool,
     /// HF-wide search sort order: `downloads` (Popular) or `lastModified`
     /// (Newest), mirroring the Go Add-model HF tab.
     hf_sort: String,
@@ -723,6 +728,8 @@ impl ModelsApp {
             hf_error: String::new(),
             search_query: String::new(),
             repo_filter: String::new(),
+            sort_menu_open: false,
+            filter_popup_open: false,
             hf_sort: "downloads".to_string(),
             hf_direct_repo: String::new(),
             searching: false,
@@ -793,6 +800,8 @@ impl ModelsApp {
             hf_error: String::new(),
             search_query: String::new(),
             repo_filter: String::new(),
+            sort_menu_open: false,
+            filter_popup_open: false,
             hf_sort: "downloads".to_string(),
             hf_direct_repo: String::new(),
             searching: false,
@@ -907,11 +916,22 @@ impl ModelsApp {
         self.search_rx = None;
         self.search_results.clear();
         self.repo_filter.clear();
+        self.sort_menu_open = false;
+        self.filter_popup_open = false;
         self.hf_direct_repo.clear();
         self.hf_error.clear();
         self.view_search = false;
         self.search_query.clear();
         self.refresh_scan();
+    }
+
+    /// Re-run the repository search after a sort change so the order shown
+    /// matches the chosen sort (user request 26.12.2026).
+    fn refilter_search(&mut self) {
+        if !self.hf_direct_repo.is_empty() || self.searching {
+            return;
+        }
+        self.start_search();
     }
 
     fn start_search(&mut self) {
@@ -2033,6 +2053,68 @@ impl ModelsApp {
                     f.clear_search = true;
                 }
             }
+            // Sort + filter as ribbon cells with dropdown menus (user
+            // request 26.12.2026: «сделай чтобы это были нормальные кнопки
+            // как в меню»); only for a repository-wide search — the direct
+            // repository view has no sort/filter (user request 26.12.2026:
+            // «должны быть только если был поиск по репозиториям»).
+            if self.view_search && self.hf_direct_repo.is_empty() {
+                let sort_resp =
+                    widgets::tool_button(ui, VectorIcon::Sort, &i18n::tr("Sort"), true);
+                if sort_resp.clicked() {
+                    self.sort_menu_open = !self.sort_menu_open;
+                    self.filter_popup_open = false;
+                }
+                let mut picked: Option<String> = None;
+                egui::Popup::from_response(&sort_resp)
+                    .open_bool(&mut self.sort_menu_open)
+                    .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                    .layout(egui::Layout::top_down_justified(egui::Align::Min))
+                    .show(|ui| {
+                        let mark_pop = if self.hf_sort == "downloads" { "✓ " } else { "" };
+                        let mark_new = if self.hf_sort == "lastModified" { "✓ " } else { "" };
+                        if widgets::menu_item(
+                            ui,
+                            &format!("{mark_pop}{}", i18n::tr("Popular")),
+                            true,
+                        ) && self.hf_sort != "downloads"
+                        {
+                            picked = Some("downloads".to_string());
+                        }
+                        if widgets::menu_item(
+                            ui,
+                            &format!("{mark_new}{}", i18n::tr("Newest")),
+                            true,
+                        ) && self.hf_sort != "lastModified"
+                        {
+                            picked = Some("lastModified".to_string());
+                        }
+                    });
+                if let Some(sort) = picked {
+                    self.hf_sort = sort;
+                    self.sort_menu_open = false;
+                    self.refilter_search();
+                }
+                let filt_resp =
+                    widgets::tool_button(ui, VectorIcon::Filter, &i18n::tr("Filter"), true);
+                if filt_resp.clicked() {
+                    self.filter_popup_open = !self.filter_popup_open;
+                    self.sort_menu_open = false;
+                }
+                egui::Popup::from_response(&filt_resp)
+                    .open_bool(&mut self.filter_popup_open)
+                    .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                    .width(240.0)
+                    .show(|ui| {
+                        ui.add_sized(
+                            egui::vec2(220.0, widgets::CTRL_H),
+                            widgets::text_field_sized(&mut self.repo_filter, &i18n::tr("Filter")),
+                        );
+                    });
+            } else {
+                self.sort_menu_open = false;
+                self.filter_popup_open = false;
+            }
             // No inline spinner next to the search field (user request
             // 26.12.2026: «это что за значок появляется при обновлении, его
             // там не должно быть»); the busy cursor marks the data refresh
@@ -2175,73 +2257,25 @@ impl ModelsApp {
     /// active download progress; the action row moved to the unified top
     /// toolbar (user request 26.12.2026).
     fn ui_left_pane(&mut self, ui: &mut Ui, rows: &[ViewRow], _sel: Option<&ViewRow>) {
-        let mut sort_changed = false;
-
         egui::CentralPanel::no_frame().show(ui, |ui| {
             // The old directory heading ("/run/media/...") is intentionally
             // omitted (user request: no window caption / path heading).
             if !self.hf_error.is_empty() {
                 ui.colored_label(egui::Color32::YELLOW, format!("HF: {}", self.hf_error));
             }
-            if self.view_search {
-                // The community-model warning banner is intentionally gone
-                // (user request 26.12.2026: «предупреждающая надпись не
-                // нужна»); the sort selector stays for keyword searches.
-                // Filter + sort appear together once repository data is on
-                // screen (user request 26.12.2026: «там где сортировка, надо
-                // добавить фильтр по названию… фильтр и сортировка должны
-                // появлятся когда появляются данные с репозитория»).
-                ui.horizontal(|ui| {
-                    if self.hf_direct_repo.is_empty() {
-                        ui.label(i18n::tr("Sort"));
-                        let cur = if self.hf_sort == "lastModified" {
-                            i18n::tr("Newest")
-                        } else {
-                            i18n::tr("Popular")
-                        };
-                        egui::ComboBox::from_id_salt("models_hf_sort")
-                            .selected_text(cur)
-                            .width(120.0)
-                            .show_ui(ui, |ui| {
-                                if ui
-                                    .selectable_label(
-                                        self.hf_sort == "downloads",
-                                        i18n::tr("Popular"),
-                                    )
-                                    .clicked()
-                                    && self.hf_sort != "downloads"
-                                {
-                                    self.hf_sort = "downloads".to_string();
-                                    sort_changed = true;
-                                }
-                                if ui
-                                    .selectable_label(
-                                        self.hf_sort == "lastModified",
-                                        i18n::tr("Newest"),
-                                    )
-                                    .clicked()
-                                    && self.hf_sort != "lastModified"
-                                {
-                                    self.hf_sort = "lastModified".to_string();
-                                    sort_changed = true;
-                                }
-                            });
-                        ui.add_space(10.0);
-                    }
-                    ui.label(i18n::tr("Filter"));
-                    ui.add_sized(
-                        egui::vec2(160.0, widgets::CTRL_H),
-                        widgets::text_field_sized(&mut self.repo_filter, &i18n::tr("Filter")),
-                    );
-                });
-                ui.add_space(4.0);
-            }
+            // The community-model warning banner and the sort/filter row are
+            // intentionally gone from here (user requests 26.12.2026):
+            // sort + filter live as ribbon cells in the top toolbar once
+            // repository data is on screen.
             if rows.is_empty() {
-                ui.label(i18n::tr(if self.view_search {
-                    "No relevant matches for {query}."
+                ui.label(if self.view_search {
+                    i18n::tr_f(
+                        "No relevant matches for {query}.",
+                        &[("query", &self.search_query)],
+                    )
                 } else {
-                    "No local models."
-                }));
+                    i18n::tr("No local models.")
+                });
                 return;
             }
             let up_to_date = i18n::tr("Up to date");
@@ -2716,9 +2750,6 @@ impl ModelsApp {
                 }
             }
         });
-        if sort_changed {
-            self.start_search();
-        }
     }
 
     /// State of the engine load/unload button at the bottom of the window
@@ -6623,44 +6654,74 @@ mod tests {
                 egui::Color32::WHITE,
             )
         });
-        let mut input = egui::RawInput::default();
-        let size = egui::vec2(1200.0, 720.0);
-        input.screen_rect = Some(egui::Rect::from_min_size(egui::pos2(0.0, 0.0), size));
-        input.viewports = std::iter::once((
-            egui::ViewportId::ROOT,
-            egui::ViewportInfo {
-                inner_rect: Some(egui::Rect::from_min_size(egui::pos2(0.0, 0.0), size)),
-                ..Default::default()
-            },
-        ))
-        .collect();
-        let mut out = ctx.run_ui(input, |ui| app.render(ui));
+        let input = {
+            let mut i = egui::RawInput::default();
+            let size = egui::vec2(1200.0, 720.0);
+            i.screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size));
+            i.viewports = std::iter::once((
+                egui::ViewportId::ROOT,
+                egui::ViewportInfo {
+                    inner_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                    ..Default::default()
+                },
+            ))
+            .collect();
+            i
+        };
+        let galley_texts = |out: &egui::FullOutput| -> Vec<String> {
+            out.shapes
+                .iter()
+                .filter_map(|sh| match &sh.shape {
+                    egui::epaint::Shape::Text(t) => Some(t.galley.text().to_string()),
+                    _ => None,
+                })
+                .collect()
+        };
+        let mut out = ctx.run_ui(input.clone(), |ui| app.render(ui));
         let warning_head: String = i18n::tr(
             "Third-party uploads: Hugging Face results are community models and are not vetted by Basalt or Basalt Manager. Only download packs from authors you trust — unofficial files may not load or may behave unexpectedly.",
         )
         .chars()
         .take(18)
         .collect();
-        let newest = i18n::tr("Newest");
-        let mut saw_warning = false;
-        let mut saw_newest = false;
-        for shape in out.shapes.iter() {
-            if let egui::epaint::Shape::Text(t) = &shape.shape {
-                let text = t.galley.text();
-                if !warning_head.is_empty() && text.contains(&warning_head) {
-                    saw_warning = true;
-                }
-                if text == newest {
-                    saw_newest = true;
-                }
-            }
-        }
+        let texts = galley_texts(&out);
         out.textures_delta.clear();
         assert!(
-            !saw_warning,
+            !texts.iter().any(|t| t.contains(&warning_head)),
             "community warning banner must be gone from the search view"
         );
-        assert!(saw_newest, "Newest sort selector missing from search view");
+        // Sort + filter live as ribbon cells in the top toolbar now.
+        assert!(
+            texts.iter().any(|t| t == &i18n::tr("Sort")),
+            "sort cell missing from the toolbar"
+        );
+        assert!(
+            texts.iter().any(|t| t == &i18n::tr("Filter")),
+            "filter cell missing from the toolbar"
+        );
+        assert!(
+            !texts.iter().any(|t| t.starts_with('✓')),
+            "sort menu must stay closed by default"
+        );
+        // Opening the sort menu shows both options with the current one
+        // marked.
+        app.sort_menu_open = true;
+        // First open frame runs the popup in sizing pass (content measured,
+        // not painted); the second frame paints it.
+        let mut out = ctx.run_ui(input.clone(), |ui| app.render(ui));
+        out.textures_delta.clear();
+        let mut out = ctx.run_ui(input, |ui| app.render(ui));
+        let texts = galley_texts(&out);
+        out.textures_delta.clear();
+        let marked = format!("✓ {}", i18n::tr("Newest"));
+        assert!(
+            texts.iter().any(|t| t == &marked),
+            "sort menu must mark the current sort"
+        );
+        assert!(
+            texts.iter().any(|t| t == &i18n::tr("Popular")),
+            "sort menu must offer Popular"
+        );
     }
 
     /// Search results must NOT refit the table columns: the widths stay the
@@ -6818,7 +6879,7 @@ mod tests {
             },
         ))
         .collect();
-        let mut out = ctx.run_ui(input, |ui| app.render(ui));
+        let mut out = ctx.run_ui(input.clone(), |ui| app.render(ui));
         out.textures_delta.clear();
         let filter_label = i18n::tr("Filter");
         let sort_label = i18n::tr("Sort");
@@ -6837,6 +6898,27 @@ mod tests {
         assert!(
             texts.iter().any(|t| t == &sort_label),
             "sort selector missing from the repository view"
+        );
+        // Direct repository view: no sort/filter cells (user request
+        // 26.12.2026: «должны быть только если был поиск по репозиториям»).
+        app.hf_direct_repo = "owner/repo".into();
+        let mut out = ctx.run_ui(input, |ui| app.render(ui));
+        out.textures_delta.clear();
+        let texts: Vec<String> = out
+            .shapes
+            .iter()
+            .filter_map(|sh| match &sh.shape {
+                egui::epaint::Shape::Text(t) => Some(t.galley.text().to_string()),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            !texts.iter().any(|t| t == &i18n::tr("Sort")),
+            "sort cell must not appear in the direct repository view"
+        );
+        assert!(
+            !texts.iter().any(|t| t == &i18n::tr("Filter")),
+            "filter cell must not appear in the direct repository view"
         );
     }
 
