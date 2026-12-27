@@ -1390,12 +1390,17 @@ impl HomePage {
     pub fn new(shared: Shared) -> Self {
         let mut version = VersionState::new(&shared);
         version.start_load(&shared);
+        let mut board = crate::ui::home_board::BoardView::default();
+        // Restore the persisted hero/tab splitter ratio (`split_sizes["home_main"]`).
+        if let Some(saved) = shared.config().split_sizes.get("home_main") {
+            board.restore_split(saved);
+        }
         Self {
             shared,
             engine_probe: EngineProbe::default(),
             engine_card: EngineCardView::default(),
             version,
-            board: crate::ui::home_board::BoardView::default(),
+            board,
         }
     }
 
@@ -1752,6 +1757,16 @@ impl HomePage {
                 }
             },
         );
+
+        // Persist the hero/tab splitter ratio once the drag stopped
+        // (`split_sizes["home_main"]`, same pattern as the Models splitter).
+        if let Some(px) = self.board.take_split() {
+            {
+                let mut cfg = self.shared.cfg.lock().unwrap();
+                cfg.split_sizes.insert("home_main".to_string(), px.to_vec());
+            }
+            self.shared.save_config();
+        }
 
         let delay = if self.engine_card.action.is_some()
             || self.version.loading

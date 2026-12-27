@@ -14,11 +14,23 @@ use crate::engine_dashboard::{centered_hex_count, centered_hex_radius, DashSlot,
 use crate::i18n;
 use crate::ui::widgets;
 
-pub const HERO_H: f32 = 320.0;
 const HERO_GAP: f32 = 24.0;
 /// Chart / hero vertical rhythm (logical px): the charts and the expert map
-/// all start on this row (web Console shared grid row).
-const CHART_TOP: f32 = 132.0;
+/// all start on this row (web Console shared grid row). Lowered from 132 with
+/// the compact hero figure (user request 27.12.2026: the live values were too
+/// huge, the hexagon should use the freed top/bottom space).
+const CHART_TOP: f32 = 104.0;
+/// Hero figure font size (user request 27.12.2026: «цифры активных значений
+/// слишком огромные» — was 62). Bottom-relative offsets tuned at 62 px scale
+/// with [`HERO_VALUE_FONT_PX`]/62 so the composition stays identical.
+const HERO_VALUE_FONT_PX: f32 = 40.0;
+const HERO_VALUE_SCALE: f32 = HERO_VALUE_FONT_PX / 62.0;
+/// Vertical splitter between the hero and the tab pane (user request
+/// 27.12.2026: a drag handle like the Models page splitter): the band height,
+/// the minimum side and the default hero share of the available height.
+const HOME_SPLIT_HANDLE_H: f32 = 12.0;
+const HOME_SPLIT_MIN_SIDE: f32 = 200.0;
+pub const HOME_HERO_DEFAULT_FRAC: f32 = 0.56;
 /// Web Console sparkline window: the newest sample sits at the right edge,
 /// missing leading samples stay empty (no line stretched over partial data).
 const HIST_SAMPLES: usize = 60;
@@ -432,6 +444,48 @@ fn hero_column_rects(hero_rect: Rect) -> [Rect; 3] {
     [r0, r1, r2]
 }
 
+/// Split the board area into hero / splitter band / tab pane (user request
+/// 27.12.2026: «добавить изменения этих секций как в [Image 3]» — a Models-style
+/// drag handle). `frac` is the hero share of the usable height (area minus the
+/// handle band); both sides keep at least [`HOME_SPLIT_MIN_SIDE`] px. Pure so
+/// the render and the tests share the geometry.
+fn home_split_rects(area: Rect, frac: f32) -> (Rect, Rect, Rect) {
+    let total = (area.height() - HOME_SPLIT_HANDLE_H).max(1.0);
+    let min_frac = (HOME_SPLIT_MIN_SIDE / total).min(0.45);
+    let frac = frac.clamp(min_frac, 1.0 - min_frac);
+    let hero_h = (total * frac).round().max(1.0);
+    let tabs_h = (total - hero_h).max(1.0);
+    let hero = Rect::from_min_size(area.left_top(), vec2(area.width(), hero_h));
+    let handle = Rect::from_min_size(
+        pos2(area.left(), hero.bottom()),
+        vec2(area.width(), HOME_SPLIT_HANDLE_H),
+    );
+    let tabs = Rect::from_min_size(
+        pos2(area.left(), handle.bottom()),
+        vec2(area.width(), tabs_h),
+    );
+    (hero, handle, tabs)
+}
+
+/// Visible grip handle for the hero/tab splitter: the horizontal mirror of the
+/// Models page grip — a rounded pill with three grip dots centred in the
+/// divider, accent-coloured while hovered/dragged, theme border tone at rest.
+fn paint_home_split_grip(ui: &Ui, rect: Rect, active: bool) {
+    let center = rect.center();
+    let pill = Rect::from_center_size(center, vec2(34.0, 6.0));
+    let fill = if active {
+        crate::ui::accent_color(!ui.visuals().dark_mode)
+    } else {
+        widgets::pane_border_color(ui)
+    };
+    ui.painter().rect_filled(pill, 3.0, fill);
+    let dot_color = widgets::page_fill(ui);
+    for dx in [-6.0, 0.0, 6.0] {
+        ui.painter()
+            .circle_filled(pos2(center.x + dx, center.y), 1.2, dot_color);
+    }
+}
+
 pub struct BoardView {
     /// Selected lower pane: 0 Requests, 1 Slots, 2 Hardware.
     pub tab: usize,
@@ -442,6 +496,13 @@ pub struct BoardView {
     sweep_pos: f32,
     rng: u64,
     animating: bool,
+    /// Hero share of the board height (splitter state, persisted in
+    /// `split_sizes["home_main"]` as pixel heights).
+    hero_frac: f32,
+    /// Set while the splitter handle is dragged; the page persists it.
+    split_dirty: bool,
+    /// Last dragged split in pixels `[hero, tabs]`.
+    last_split_px: [u32; 2],
 }
 
 impl Default for BoardView {
@@ -455,6 +516,28 @@ impl Default for BoardView {
             sweep_pos: 0.0,
             rng: 0x9E37_79B9_7F4A_7C15,
             animating: false,
+            hero_frac: HOME_HERO_DEFAULT_FRAC,
+            split_dirty: false,
+            last_split_px: [0, 0],
+        }
+    }
+}
+
+impl BoardView {
+    /// Restore the persisted splitter ratio (`split_sizes["home_main"]`).
+    pub fn restore_split(&mut self, saved: &[u32]) {
+        if saved.len() >= 2 && saved[0] > 0 && saved[1] > 0 {
+            self.hero_frac = saved[0] as f32 / (saved[0] as f32 + saved[1] as f32);
+        }
+    }
+
+    /// Take the dirty splitter state once (the page persists it on drag stop).
+    pub fn take_split(&mut self) -> Option<[u32; 2]> {
+        if self.split_dirty {
+            self.split_dirty = false;
+            Some(self.last_split_px)
+        } else {
+            None
         }
     }
 }
@@ -706,18 +789,52 @@ impl BoardView {
         self.animating
     }
 
-    /// Draw the hero + the borderless tab pane filling the rest of the page.
+    /// Draw the hero + the borderless tab pane filling the rest of the page,
+    /// with a draggable splitter band between them (user request 27.12.2026:
+    /// both blocks grow with the window and the split is user-adjustable).
     pub fn render(&mut self, ui: &mut Ui, d: &EngineDashboard) {
         self.animating = false;
         self.update_heat(d);
-        let w = ui.available_width();
-        let (hero_rect, _) = ui.allocate_exact_size(vec2(w, HERO_H), Sense::hover());
+        let area = ui.available_rect_before_wrap();
+        let (hero_area, handle_rect, _tabs_rect) =
+            home_split_rects(area, self.hero_frac);
+        let (hero_rect, _) =
+            ui.allocate_exact_size(vec2(area.width(), hero_area.height()), Sense::hover());
         let [dec_rect, pre_rect, exp_rect] = hero_column_rects(hero_rect);
         self.paint_decode(ui, dec_rect, d);
         self.paint_prefill(ui, pre_rect, d);
         self.paint_experts(ui, exp_rect, d);
-        ui.add_space(12.0);
+        // The splitter band: reserved space between the hero and the tab pane.
+        // The cursor jumps to the computed band rect (no item spacing between
+        // the blocks), so the painted grip and the drag math agree exactly.
+        let _ = ui.advance_cursor_after_rect(handle_rect);
         self.render_tabs(ui, d);
+        // Handle interaction LAST: egui hit-tests the latest overlapping widget
+        // first, so the band never loses the drag to the charts, the map or
+        // the tabs (same ordering as the Models page splitter).
+        let handle_id = ui.scope_id().with("home_split_handle");
+        let resp = ui.interact(handle_rect, handle_id, Sense::click_and_drag());
+        if resp.dragged() {
+            if let Some(py) = ui.input(|i| i.pointer.interact_pos().map(|p| p.y)) {
+                let total = (area.height() - HOME_SPLIT_HANDLE_H).max(1.0);
+                let min_frac = (HOME_SPLIT_MIN_SIDE / total).min(0.45);
+                let wanted = (py - area.min.y - HOME_SPLIT_HANDLE_H / 2.0)
+                    .clamp(total * min_frac, total * (1.0 - min_frac));
+                self.hero_frac = wanted / total;
+                let hero_h = (total * self.hero_frac).round();
+                self.last_split_px = [
+                    hero_h.max(1.0) as u32,
+                    (total - hero_h).max(1.0) as u32,
+                ];
+                self.split_dirty = true;
+                ui.ctx().request_repaint();
+            }
+        }
+        let hovered = resp.hovered() || resp.dragged();
+        if hovered {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical);
+        }
+        paint_home_split_grip(ui, handle_rect, hovered);
     }
 
     fn update_heat(&mut self, d: &EngineDashboard) {
@@ -886,11 +1003,11 @@ impl BoardView {
             pos2(rect.left(), rect.top() + 22.0),
             Align2::LEFT_TOP,
             val_str,
-            FontId::monospace(62.0),
+            FontId::monospace(HERO_VALUE_FONT_PX),
             val_color,
         );
         let unit = p.text(
-            pos2(num.right() + 8.0, num.bottom() - 19.0),
+            pos2(num.right() + 8.0, num.bottom() - 19.0 * HERO_VALUE_SCALE),
             Align2::LEFT_TOP,
             "tok/s",
             FontId::monospace(12.0),
@@ -1035,11 +1152,11 @@ impl BoardView {
             pos2(rect.left(), rect.top() + 22.0),
             Align2::LEFT_TOP,
             val_str,
-            FontId::monospace(62.0),
+            FontId::monospace(HERO_VALUE_FONT_PX),
             val_color,
         );
         let unit = p.text(
-            pos2(num.right() + 8.0, num.bottom() - 19.0),
+            pos2(num.right() + 8.0, num.bottom() - 19.0 * HERO_VALUE_SCALE),
             Align2::LEFT_TOP,
             "tok/s",
             FontId::monospace(12.0),
@@ -1273,7 +1390,7 @@ impl BoardView {
             pos2(rect.left(), rect.top() + 22.0),
             Align2::LEFT_TOP,
             &val_str,
-            FontId::monospace(62.0),
+            FontId::monospace(HERO_VALUE_FONT_PX),
             pal.text,
         );
         // Small suffix next to the hero number: [unit] + hex swatch + label.
@@ -1283,10 +1400,10 @@ impl BoardView {
             let ug = p.fonts_mut(|f| {
                 f.layout_no_wrap(unit_s.clone(), FontId::monospace(11.5), pal.weak)
             });
-            p.galley(pos2(sx, num.bottom() - 18.0), ug.clone(), pal.weak);
+            p.galley(pos2(sx, num.bottom() - 18.0 * HERO_VALUE_SCALE), ug.clone(), pal.weak);
             sx += ug.size().x + 6.0;
         }
-        let swatch_top = num.bottom() - 20.0;
+        let swatch_top = num.bottom() - 20.0 * HERO_VALUE_SCALE;
         paint_tier_swatch(
             &p,
             pos2(sx, swatch_top),
@@ -1303,7 +1420,7 @@ impl BoardView {
                 pal.weak,
             )
         });
-        p.galley(pos2(sx, num.bottom() - 21.0), lg, pal.weak);
+        p.galley(pos2(sx, num.bottom() - 21.0 * HERO_VALUE_SCALE), lg, pal.weak);
 
         // Legend row under the figure: remaining tiers as swatch + name + value.
         let ly = num.bottom() + 2.0;
@@ -1356,7 +1473,10 @@ impl BoardView {
             60,
         );
 
-        // Key line under the map: SSD warning or the shown/glow hint.
+        // Key line under the map: SSD/weights warnings only. The info line
+        // («N experts a cell · Glow…») and the no-map fallback hint are gone
+        // (user request 27.12.2026: «надпись не нужна о количестве экспертов»
+        // — remove the whole line; the explanation stays in the map tooltip).
         let (key_line, key_color) = if dense {
             let (spill_ram, ssd) = weights_spill_amounts(d);
             if spill_ram > 0.0 || ssd > 0.0 {
@@ -1388,49 +1508,8 @@ impl BoardView {
                 ],
             );
             (Some(line), pal.warn)
-        } else if !map.tier.is_empty() {
-            let total = if map.total > 0 {
-                map.total
-            } else {
-                d.engine.expert_total
-            };
-            let cells = map.tier.len();
-            let per = ((total as f64) / cells as f64).round().max(1.0) as i64;
-            let line = tr_args(
-                "{per} experts a cell · Glow: busier than usual",
-                &[("per", fmt_i(per))],
-            );
-            (Some(line), pal.weak)
         } else {
-            // No map: held-in-VRAM hint plus lookup status (web fallback).
-            let hits = if !spill_present(d)
-                && d.engine.expert_total > 0
-                && d.engine.expert_slots >= d.engine.expert_total
-            {
-                Some(1.0)
-            } else {
-                d.requests.first().and_then(|r| r.hit_rate)
-            };
-            let mut parts: Vec<String> = Vec::new();
-            if let Some(h) = held_in_vram_line(d) {
-                parts.push(h);
-            }
-            let status = if !spill_present(d)
-                && d.engine.expert_total > 0
-                && d.engine.expert_slots >= d.engine.expert_total
-            {
-                i18n::tr("All in VRAM")
-            } else if hits.is_none() {
-                if d.requests.first().is_some() {
-                    i18n::tr("no lookups reported")
-                } else {
-                    i18n::tr("no request yet")
-                }
-            } else {
-                i18n::tr("last request's lookups")
-            };
-            parts.push(status);
-            (Some(parts.join(" · ")), pal.weak)
+            (None, pal.weak)
         };
         let key_h = key_line.as_ref().map(|line| {
             let mut job = LayoutJob::default();
@@ -1750,19 +1829,6 @@ fn experts_legend_tip(d: &EngineDashboard, _tiers: &[TierSpec]) -> String {
         lines.push(h);
     }
     lines.join("\n")
-}
-
-fn held_in_vram_line(d: &EngineDashboard) -> Option<String> {
-    let total = d.engine.expert_total;
-    if total > 0 {
-        let slots = d.engine.expert_slots.min(total).max(0);
-        Some(tr_args(
-            "{slots} of {total} in VRAM",
-            &[("slots", fmt_i(slots)), ("total", fmt_i(total))],
-        ))
-    } else {
-        None
-    }
 }
 
 fn split_classes(tiers: &[TierSpec], n: usize) -> Vec<Option<usize>> {
@@ -3055,7 +3121,7 @@ mod tests {
 
     #[test]
     fn hero_sections_are_equal_thirds() {
-        let hero = Rect::from_min_size(pos2(10.0, 40.0), vec2(1280.0, HERO_H));
+        let hero = Rect::from_min_size(pos2(10.0, 40.0), vec2(1280.0, 320.0));
         let [a, b, c] = hero_column_rects(hero);
         assert!((a.width() - b.width()).abs() < 1e-4);
         assert!((b.width() - c.width()).abs() < 1e-4);
@@ -3065,6 +3131,284 @@ mod tests {
         assert!((c.right() - hero.right()).abs() < 1e-4);
         assert!((a.top() - hero.top()).abs() < 1e-4);
         assert!((a.bottom() - hero.bottom()).abs() < 1e-4);
+    }
+
+    fn hex_cell_bbox(out: &egui::FullOutput) -> Option<(f32, f32)> {
+        let mut min_y = f32::INFINITY;
+        let mut max_y = f32::NEG_INFINITY;
+        for sh in &out.shapes {
+            if let egui::Shape::Path(p) = &sh.shape {
+                if p.points.len() == 6 && p.fill != Color32::TRANSPARENT {
+                    for pt in &p.points {
+                        min_y = min_y.min(pt.y);
+                        max_y = max_y.max(pt.y);
+                    }
+                }
+            }
+        }
+        (min_y <= max_y).then_some((min_y, max_y))
+    }
+
+    fn tab_pane_height(ctx: &egui::Context, out: &egui::FullOutput) -> f32 {
+        let fill = if ctx.global_style().visuals.dark_mode {
+            Color32::from_rgb(0x22, 0x26, 0x2A)
+        } else {
+            Color32::from_rgb(0xF4, 0xF5, 0xF7)
+        };
+        out.shapes
+            .iter()
+            .find_map(|sh| match &sh.shape {
+                egui::epaint::Shape::Rect(r) => (r.fill == fill
+                    && r.stroke.width == 0.0
+                    && r.corner_radius.sw == widgets::CORNER_R as u8
+                    && r.corner_radius.se == widgets::CORNER_R as u8
+                    && r.corner_radius.nw == 0
+                    && r.corner_radius.ne == 0)
+                    .then_some(r.rect.height()),
+                _ => None,
+            })
+            .unwrap_or(0.0)
+    }
+
+    /// Drag the hero/tab splitter handle by `dy` pixels (headless gesture).
+    fn drag_home_handle(board: &mut BoardView, size: egui::Vec2, dy: f32) {
+        let d = test_board_dashboard();
+        let ctx = egui::Context::default();
+        let area = Rect::from_min_size(pos2(0.0, 0.0), size);
+        let (_, handle_rect, _) = home_split_rects(area, board.hero_frac);
+        let hx = handle_rect.center().x;
+        let hy = handle_rect.center().y;
+        let mut input = headless_board_input(size, None);
+        // Frame 1 registers the widgets (band geometry).
+        let mut out = ctx.run_ui(input.clone(), |ui| board.render(ui, &d));
+        out.textures_delta.clear();
+        // Frame 2: press on the handle.
+        input.events.push(egui::Event::PointerMoved(egui::pos2(hx, hy)));
+        input.events.push(egui::Event::PointerButton {
+            pos: egui::pos2(hx, hy),
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::default(),
+        });
+        let mut out = ctx.run_ui(input.clone(), |ui| board.render(ui, &d));
+        out.textures_delta.clear();
+        // Frame 3: drag, then release.
+        input.events.push(egui::Event::PointerMoved(egui::pos2(hx, hy + dy)));
+        let mut out = ctx.run_ui(input.clone(), |ui| board.render(ui, &d));
+        out.textures_delta.clear();
+        input.events.push(egui::Event::PointerButton {
+            pos: egui::pos2(hx, hy + dy),
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::default(),
+        });
+        let mut out = ctx.run_ui(input, |ui| board.render(ui, &d));
+        out.textures_delta.clear();
+    }
+
+    #[test]
+    fn hero_and_tabs_grow_with_the_window_and_the_map_uses_the_freed_space() {
+        // Pure geometry: both blocks scale with the window height.
+        let small = Rect::from_min_size(pos2(0.0, 0.0), vec2(1280.0, 820.0));
+        let big = Rect::from_min_size(pos2(0.0, 0.0), vec2(1280.0, 1200.0));
+        let (hero_s, handle, tabs_s) = home_split_rects(small, HOME_HERO_DEFAULT_FRAC);
+        let (hero_b, _, tabs_b) = home_split_rects(big, HOME_HERO_DEFAULT_FRAC);
+        assert!(
+            hero_b.height() > hero_s.height(),
+            "hero must grow with the window"
+        );
+        assert!(
+            tabs_b.height() > tabs_s.height(),
+            "tabs must grow with the window"
+        );
+        assert!((handle.height() - HOME_SPLIT_HANDLE_H).abs() < 1e-3);
+        // The map uses the freed top and bottom bands: at the OLD fixed hero
+        // height (320) the old 132 px row + key-line reserve left 186 px for
+        // the map; the compact row and the removed line give the hexagon more.
+        let old_map_h = 320.0 - 132.0 - 2.0;
+        let hero = Rect::from_min_size(pos2(0.0, 0.0), vec2(410.0, 320.0));
+        let map_rect = Rect::from_min_max(
+            pos2(hero.left(), hero.top() + CHART_TOP),
+            pos2(hero.right(), hero.bottom() - 2.0),
+        );
+        assert!(map_rect.height() > old_map_h);
+        let layout = map_layout(547, map_rect);
+        let ys: Vec<f32> = layout.centers.iter().map(|c| c.y).collect();
+        let span = ys.iter().cloned().fold(f32::NEG_INFINITY, f32::max)
+            - ys.iter().cloned().fold(f32::INFINITY, f32::min);
+        assert!(
+            span > old_map_h,
+            "hexagon centre span {span} must beat the old {old_map_h}"
+        );
+    }
+
+    #[test]
+    fn home_render_paints_the_split_grip_and_grows_the_tab_pane() {
+        let d = test_board_dashboard();
+        let mut board = BoardView::default();
+        let ctx = egui::Context::default();
+        let mut frame = |size: egui::Vec2| -> egui::FullOutput {
+            let mut out = ctx.run_ui(headless_board_input(size, None), |ui| {
+                board.render(ui, &d);
+            });
+            out.textures_delta.clear();
+            out
+        };
+        let small = frame(vec2(1280.0, 820.0));
+        let big = frame(vec2(1280.0, 1200.0));
+        assert!(
+            tab_pane_height(&ctx, &big) > tab_pane_height(&ctx, &small),
+            "the tab pane must grow with the window"
+        );
+        // The grip pill is painted centred in the splitter band.
+        let area = Rect::from_min_size(pos2(0.0, 0.0), vec2(1280.0, 820.0));
+        let (_hero, handle, _tabs) = home_split_rects(area, board.hero_frac);
+        let pill = small.shapes.iter().any(|sh| match &sh.shape {
+            egui::epaint::Shape::Rect(r) => {
+                (r.rect.size() - vec2(34.0, 6.0)).length() < 0.5
+                    && (r.rect.center() - handle.center()).length() < 1.0
+            }
+            _ => false,
+        });
+        assert!(pill, "the splitter grip pill must be painted in the band");
+        // The hexagon stays inside the (grown) hero column.
+        let (hero_s, _h, _t) = home_split_rects(area, board.hero_frac);
+        let bbox = hex_cell_bbox(&small).expect("hex map painted");
+        assert!(
+            bbox.1 <= hero_s.bottom(),
+            "map bottom {} must stay inside the hero {}",
+            bbox.1,
+            hero_s.bottom()
+        );
+    }
+
+    #[test]
+    fn home_split_handle_drag_resizes_both_blocks_and_persists() {
+        let size = vec2(1280.0, 900.0);
+        let mut board = BoardView::default();
+        let frac0 = board.hero_frac;
+        drag_home_handle(&mut board, size, 120.0);
+        assert!(
+            board.hero_frac > frac0 + 0.05,
+            "dragging the handle down must grow the hero: {} -> {}",
+            frac0,
+            board.hero_frac
+        );
+        let px = board.take_split().expect("drag marks the split for persisting");
+        assert!(board.take_split().is_none(), "the split is taken once");
+        let total = (size.y - HOME_SPLIT_HANDLE_H) as i64;
+        assert_eq!(px[0] as i64 + px[1] as i64, total);
+        // A far drag clamps to the minimum sides instead of collapsing them.
+        let mut board2 = BoardView::default();
+        drag_home_handle(&mut board2, size, 2000.0);
+        let total = size.y - HOME_SPLIT_HANDLE_H;
+        let max_frac = 1.0 - (HOME_SPLIT_MIN_SIDE / total).min(0.45);
+        assert!(
+            board2.hero_frac <= max_frac + 1e-6,
+            "hero fraction must clamp: {} > {}",
+            board2.hero_frac,
+            max_frac
+        );
+    }
+
+    #[test]
+    fn home_split_restore_roundtrip_and_defaults() {
+        let mut b = BoardView::default();
+        assert!((b.hero_frac - HOME_HERO_DEFAULT_FRAC).abs() < 1e-6);
+        b.restore_split(&[300, 700]);
+        assert!((b.hero_frac - 0.3).abs() < 1e-6);
+        b.restore_split(&[]);
+        assert!(
+            (b.hero_frac - 0.3).abs() < 1e-6,
+            "invalid saved keeps the current ratio"
+        );
+        let mut b2 = BoardView::default();
+        b2.restore_split(&[0, 5]);
+        assert!((b2.hero_frac - HOME_HERO_DEFAULT_FRAC).abs() < 1e-6);
+        // Geometry: the three rects tile the area; a tiny area clamps the
+        // fraction so neither side collapses.
+        let area = Rect::from_min_size(pos2(0.0, 0.0), vec2(1200.0, 700.0));
+        let (hero, handle, tabs) = home_split_rects(area, b2.hero_frac);
+        assert!((handle.height() - HOME_SPLIT_HANDLE_H).abs() < 1e-3);
+        assert!((hero.bottom() - handle.top()).abs() < 1e-3);
+        assert!((handle.bottom() - tabs.top()).abs() < 1e-3);
+        assert!(
+            (hero.height() + handle.height() + tabs.height() - area.height()).abs() < 1e-3
+        );
+        let tiny = Rect::from_min_size(pos2(0.0, 0.0), vec2(800.0, 300.0));
+        let (h2, _, _) = home_split_rects(tiny, 0.99);
+        let total = tiny.height() - HOME_SPLIT_HANDLE_H;
+        assert!(
+            h2.height() <= total * 0.55 + 1.0,
+            "the fraction clamps to the minimum sides: {}",
+            h2.height()
+        );
+    }
+
+    #[test]
+    fn map_info_line_is_gone_but_spill_warnings_stay() {
+        let mut d = test_board_dashboard();
+        let mut board = BoardView::default();
+        let ctx = egui::Context::default();
+        let size = vec2(1280.0, 900.0);
+        let mut render = |d: &EngineDashboard| -> String {
+            let mut out = ctx.run_ui(headless_board_input(size, None), |ui| {
+                board.render(ui, d);
+            });
+            out.textures_delta.clear();
+            headless_texts(&out).join("\n")
+        };
+        // Experts map without spill: no info line under the map.
+        let joined = render(&d);
+        assert!(
+            !joined.contains("experts a cell"),
+            "info line must be gone: {joined}"
+        );
+        assert!(!joined.contains("Glow"), "glow hint must be gone: {joined}");
+        // Spill warning stays.
+        d.engine.spill_experts = Some(14400);
+        d.engine.spill_bytes = Some(123_951_513_600f64);
+        let joined = render(&d);
+        assert!(
+            joined.contains("experts on SSD"),
+            "spill warning must stay: {joined}"
+        );
+        // No map at all and no requests: the fallback line is gone too.
+        let mut d2 = EngineDashboard::default();
+        d2.engine.expert_total = 100;
+        let joined = render(&d2);
+        assert!(
+            !joined.contains("no request yet"),
+            "fallback line must be gone: {joined}"
+        );
+        assert!(
+            !joined.contains("last request's lookups"),
+            "fallback line must be gone: {joined}"
+        );
+    }
+
+    #[test]
+    fn hero_value_font_is_compact() {
+        let d = test_board_dashboard();
+        let mut board = BoardView::default();
+        let ctx = egui::Context::default();
+        let mut out = ctx.run_ui(headless_board_input(vec2(1280.0, 900.0), None), |ui| {
+            board.render(ui, &d);
+        });
+        out.textures_delta.clear();
+        let h = out
+            .shapes
+            .iter()
+            .find_map(|sh| match &sh.shape {
+                egui::Shape::Text(t) if t.galley.text() == "10.0" => Some(t.galley.size().y),
+                _ => None,
+            });
+        let h = h.expect("decode value galley painted");
+        assert!(
+            h < 56.0,
+            "the live value must stay compact, galley {h}px (was ~73 at 62 px)"
+        );
+        assert!(HERO_VALUE_FONT_PX <= 44.0);
     }
 
     #[test]
@@ -3454,7 +3798,7 @@ mod tests {
         };
         let _ = frame(None);
         // Experts column starts at 2*(col_w+HERO_GAP); the map begins at
-        // CHART_TOP (132) and covers most of the column height.
+        // CHART_TOP (104) and covers most of the column height.
         let col_w = (1280.0 - HERO_GAP * 2.0) / 3.0;
         let exp_left = 2.0 * (col_w + HERO_GAP);
         let _ = frame(Some(pos2(exp_left + 100.0, 190.0)));
