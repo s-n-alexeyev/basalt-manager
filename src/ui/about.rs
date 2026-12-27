@@ -256,6 +256,15 @@ fn link_color(dark: bool) -> Color32 {
     }
 }
 
+/// Logo palette for the About header: the configured tray-icon style with the
+/// sidebar's light-theme flip applied. `brand_logo_theme` takes the *light*
+/// flag, so a dark system theme passes `false` (the style shows through
+/// unchanged) — passing `dark` here instead would flip `dark` -> `light` and
+/// make the Dark/Light settings look identical (user report 27.12.2026).
+fn about_logo_theme(cfg_theme: &str, dark: bool) -> String {
+    super::main_window::brand_logo_theme(cfg_theme, !dark)
+}
+
 /// Build one rich paragraph's layout job and its link char-index ranges.
 fn layout_para(
     ctx: &egui::Context,
@@ -508,10 +517,12 @@ impl AboutApp {
                         // The logo follows the configured tray-icon style
                         // live (user request 27.12.2026). `brand_logo_theme`
                         // keeps the sidebar rule: a dark logo on a light
-                        // system theme flips to the light palette. Raster and
-                        // GPU texture are cached per theme.
+                        // system theme flips to the light palette — so the
+                        // second argument is the *light* flag (`!dark`), the
+                        // same as the sidebar passes. Raster and GPU texture
+                        // are cached per theme.
                         let cfg_theme = self.shared.with_config(|c| c.icon_theme.clone());
-                        let logo_theme = super::main_window::brand_logo_theme(&cfg_theme, dark);
+                        let logo_theme = about_logo_theme(&cfg_theme, dark);
                         let rgba =
                             icon::cached_logo_icon(ICON_SIZE as u32, false, &logo_theme);
                         let img = egui::ColorImage::from_rgba_unmultiplied(
@@ -770,5 +781,25 @@ mod tests {
         );
         assert_eq!(a.len(), 3, "three rich paragraphs");
         assert!(a.iter().all(|p| !p.is_empty()));
+    }
+
+    #[test]
+    fn about_logo_theme_tracks_the_icon_style_on_both_system_themes() {
+        // Dark system theme: the configured style shows through unchanged, so
+        // switching Dark <-> Light in Settings actually changes the logo (the
+        // old code passed `dark` as the light flag and flipped dark -> light,
+        // making both settings render identically).
+        assert_eq!(about_logo_theme("dark", true), "dark");
+        assert_eq!(about_logo_theme("light", true), "light");
+        assert_eq!(about_logo_theme("color", true), "color");
+        assert_ne!(
+            about_logo_theme("dark", true),
+            about_logo_theme("light", true),
+            "Dark and Light settings must render different logos"
+        );
+        // Light system theme: the sidebar rule still flips the dark palette.
+        assert_eq!(about_logo_theme("dark", false), "light");
+        assert_eq!(about_logo_theme("light", false), "light");
+        assert_eq!(about_logo_theme("color", false), "color");
     }
 }

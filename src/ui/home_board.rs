@@ -10,7 +10,7 @@ use egui::text::{LayoutJob, TextFormat};
 use egui::{Align, Align2, Color32, CornerRadius, FontId, Painter, Pos2, Rect, RichText, Sense, Stroke, Ui, pos2, vec2};
 use egui::epaint::PathShape;
 
-use crate::engine_dashboard::{DashSlot, EngineDashboard};
+use crate::engine_dashboard::{centered_hex_count, centered_hex_radius, DashSlot, EngineDashboard};
 use crate::i18n;
 use crate::ui::widgets;
 
@@ -404,16 +404,10 @@ fn paint_area_chart(
 // Board state + render
 // ---------------------------------------------------------------------------
 
-/// 28-row hexagon silhouette summing to 576 cells. The rows widen by one hex
-/// per step to the flat waist and narrow symmetrically (`15..27..15`): the
-/// rendered silhouette is a near-regular hexagon (bounding aspect ≈ 1.10, the
-/// regular-hexagon ratio being 2/√3 ≈ 1.155), not the old wide 18-row block.
-/// 576 has no exact equilateral-lattice hexagon (547/631 do), so this is the
-/// closest symmetric arrangement (IoU ≈ 0.986 against a regular hexagon).
-const HEX_ROWS_576: [usize; 28] = [
-    15, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 27, 26, 25, 24,
-    23, 22, 21, 20, 19, 18, 17, 16, 15, 15,
-];
+// The expert map is a centred-hexagonal arrangement (see `centered_hex_profile`
+// and `crate::engine_dashboard::fit_experts_map_to_hex`): the engine's slice
+// count is fitted to the nearest centred hexagonal number below it so the
+// silhouette is a clean hexagon, standing on a vertex (rotated 90°).
 const SPLIT_CELLS: usize = 640;
 const MAP_GAP: f32 = 2.0;
 const MIN_READ: i64 = 512;
@@ -1852,6 +1846,9 @@ fn paint_tier_swatch(
 fn hex_points(cx: f32, cy: f32, r: f32) -> Vec<Pos2> {
     let mut pts = Vec::with_capacity(6);
     for k in 0..6 {
+        // Pointy-top cells tile the horizontal rows of the centred-hexagonal
+        // arrangement (the rows widen to the middle and narrow again, so the
+        // silhouette is a symmetric hexagon).
         let a = std::f32::consts::FRAC_PI_3 * k as f32 - std::f32::consts::FRAC_PI_2;
         pts.push(pos2(cx + a.cos() * r, cy + a.sin() * r));
     }
@@ -1866,6 +1863,13 @@ struct MapLayout {
     radius: f32,
 }
 
+/// Row-width profile of a centred hexagonal arrangement of radius `k` (rows
+/// `k+1 .. 2k+1 .. k+1`), summing to `3k(k+1)+1` cells. This is the only row
+/// profile that tiles a regular hexagon with straight, clean edges.
+fn centered_hex_profile(k: usize) -> Vec<usize> {
+    (0..2 * k + 1).map(|i| (k + 1) + i.min(2 * k - i)).collect()
+}
+
 fn map_layout(n: usize, rect: Rect) -> MapLayout {
     if n == 0 || rect.width() <= 2.0 || rect.height() <= 2.0 {
         return MapLayout {
@@ -1876,25 +1880,31 @@ fn map_layout(n: usize, rect: Rect) -> MapLayout {
         };
     }
     let gap = MAP_GAP;
-    let (rows_widths, _, _) = if n == 576 {
-        (HEX_ROWS_576.to_vec(), 27usize, 28usize)
-    } else {
-        let cols = if n >= 36 { 36 } else { n.max(1) };
-        let rows = (n + cols - 1) / cols;
-        let mut widths = Vec::with_capacity(rows);
-        let mut left = n;
-        for _ in 0..rows {
-            let w = left.min(cols);
-            widths.push(w);
-            left -= w;
+    // A centred hexagonal count tiles a clean hexagon (straight edges); any
+    // other count (e.g. the 640-cell split fallback) uses a plain column block.
+    let rows_widths = {
+        let k = centered_hex_radius(n);
+        if centered_hex_count(k) == n {
+            centered_hex_profile(k)
+        } else {
+            let cols = if n >= 36 { 36 } else { n.max(1) };
+            let rows = (n + cols - 1) / cols;
+            let mut widths = Vec::with_capacity(rows);
+            let mut left = n;
+            for _ in 0..rows {
+                let w = left.min(cols);
+                widths.push(w);
+                left -= w;
+            }
+            widths
         }
-        (widths, cols, rows)
     };
-    // Derive the grid extent from the row profile instead of hard-coding it:
-    // the silhouette (and the test below) follows whatever the row array is.
-    let max_cols = rows_widths.iter().copied().max().unwrap_or(1).max(1);
     let rows_n = rows_widths.len();
-    let w_by_width = (rect.width() + gap) / (max_cols as f32).max(1.0) - gap;
+    // Every row is centred on x=0, so the horizontal extent is set by the
+    // widest row alone: span = (max_cols-1)*sx + w_cell.
+    let max_cols = rows_widths.iter().copied().max().unwrap_or(1);
+    let span_factor = max_cols.saturating_sub(1) as f32;
+    let w_by_width = (rect.width() - gap * span_factor) / (span_factor + 1.0);
     let h_factor = rows_n as f32 * 0.866 + 0.2887;
     let w_by_height = (rect.height() - rows_n as f32 * gap * 0.87).max(1.0) / h_factor.max(0.1);
     let w_cell = w_by_width.min(w_by_height).clamp(2.0, 40.0);
@@ -1909,8 +1919,12 @@ fn map_layout(n: usize, rect: Rect) -> MapLayout {
     let mut max_x = f32::NEG_INFINITY;
     let mut idx = 0usize;
     for (row, &k) in rows_widths.iter().enumerate() {
-        let parity = if row % 2 == 1 { sx * 0.5 } else { 0.0 };
-        let row_left = -(k as f32) * sx * 0.5 + parity;
+        // Centre each row on x=0 by its own width: the leftmost cell sits at
+        // -(k-1)/2*sx. Even-width rows then land on half-integer multiples of
+        // sx and odd-width rows on integer multiples, so consecutive rows
+        // interlock by sx/2 exactly like the axial hex rendering — and every
+        // row shares the same centre, keeping the silhouette symmetric.
+        let row_left = -((k - 1) as f32) * sx * 0.5 - w_cell * 0.5;
         for col in 0..k {
             if idx >= n {
                 break;
@@ -3074,53 +3088,83 @@ mod tests {
     }
 
     #[test]
-    fn expert_map_silhouette_is_a_regular_hexagon_covering_576_cells() {
-        assert_eq!(HEX_ROWS_576.len(), 28);
-        assert_eq!(HEX_ROWS_576.iter().sum::<usize>(), 576);
-        // Symmetric top-to-bottom around the flat 27/27 waist.
-        for i in 0..14 {
-            assert_eq!(HEX_ROWS_576[i], HEX_ROWS_576[27 - i]);
+    fn expert_map_fits_the_slice_count_to_a_symmetric_hexagon() {
+        // The engine sends 576 slices; the largest centred hexagonal number
+        // <= 576 is 547 (n=14 per side) — the only count whose rows tile a
+        // perfectly symmetric hexagon (user request 27.12.2026: the rows must
+        // run 14 -> 15 -> ... -> 27 (centre) -> ... -> 15 -> 14).
+        let k = centered_hex_radius(576);
+        assert_eq!(k, 13);
+        assert_eq!(centered_hex_count(k), 547);
+        let profile = centered_hex_profile(k);
+        assert_eq!(profile.len(), 27);
+        assert_eq!(profile.iter().sum::<usize>(), 547);
+        // Rows widen by exactly one per step to the centre, then mirror.
+        for i in 0..13 {
+            assert_eq!(profile[i + 1], profile[i] + 1, "row {i} must grow by 1");
         }
-        assert_eq!(HEX_ROWS_576[13], 27);
-        assert_eq!(HEX_ROWS_576[14], 27);
-        let rect = Rect::from_min_size(pos2(0.0, 0.0), vec2(372.0, 160.0));
-        let layout = map_layout(576, rect);
-        assert_eq!(layout.centers.len(), 576);
-        assert_eq!(layout.row_cells.len(), 28);
-        assert_eq!(layout.row_cells.iter().map(|r| r.len()).sum::<usize>(), 576);
-        // Every cell stays inside the rect (rounded to half a pixel).
+        for i in 0..14 {
+            assert_eq!(profile[i], profile[26 - i], "rows must be symmetric");
+        }
+        assert_eq!(profile[13], 27, "centre row is the widest");
+        assert_eq!(profile.first(), Some(&14));
+        assert_eq!(profile.last(), Some(&14));
+
+        let rect = Rect::from_min_size(pos2(0.0, 0.0), vec2(372.0, 200.0));
+        let layout = map_layout(547, rect);
+        assert_eq!(layout.centers.len(), 547);
+        assert_eq!(layout.row_cells.len(), 27);
+        assert_eq!(layout.row_cells[0].len(), 14);
+        assert_eq!(layout.row_cells[13].len(), 27);
+        assert_eq!(layout.row_cells[26].len(), 14);
+        // Every cell centre stays inside the rect (rounded to half a pixel).
         for c in &layout.centers {
             assert!(c.x >= rect.left() - 0.5 && c.x <= rect.right() + 0.5);
             assert!(c.y >= rect.top() - 0.5 && c.y <= rect.bottom() + 0.5);
         }
-        let span = |row: usize| {
+        // The centre row is the widest; the top/bottom rows are narrower and
+        // share its horizontal centre (a symmetric hexagon, not a skewed one).
+        let row_center = |row: usize| {
             let cells = &layout.row_cells[row];
-            let a = layout.centers[*cells.first().unwrap()].x;
-            let b = layout.centers[*cells.last().unwrap()].x;
-            b - a
+            let xs: Vec<f32> = cells.iter().map(|&i| layout.centers[i].x).collect();
+            let min = xs.iter().cloned().fold(f32::INFINITY, f32::min);
+            let max = xs.iter().cloned().fold(f32::NEG_INFINITY, f32::max);
+            ((min + max) / 2.0, max - min)
         };
-        assert!(span(0) < span(13) * 0.75, "top row narrower than waist");
-        assert!(span(27) < span(14) * 0.75, "bottom row narrower than waist");
-        // Bounding silhouette of the laid-out hexagons: pointy-top cells have
-        // width sqrt(3)*r and height 2*r, so the outline aspect must sit near
-        // the regular hexagon's 2/sqrt(3) ~ 1.155 (the old 18-row layout was
-        // ~2.5:1 — a wide slab, not a hexagon).
-        let min_x = layout.centers.iter().map(|c| c.x).fold(f32::INFINITY, f32::min);
-        let max_x = layout.centers.iter().map(|c| c.x).fold(f32::NEG_INFINITY, f32::max);
-        let min_y = layout.centers.iter().map(|c| c.y).fold(f32::INFINITY, f32::min);
-        let max_y = layout.centers.iter().map(|c| c.y).fold(f32::NEG_INFINITY, f32::max);
-        let width = max_x - min_x + layout.radius * 3.0_f32.sqrt();
-        let height = max_y - min_y + layout.radius * 2.0;
-        let aspect = width / height;
-        assert!(
-            (0.95..=1.25).contains(&aspect),
-            "hexagon aspect {aspect:.3} outside the regular-hexagon range"
+        let (tc, tw) = row_center(0);
+        let (mc, mw) = row_center(13);
+        let (bc, bw) = row_center(26);
+        assert!(mw > tw && mw > bw, "centre row must be the widest");
+        assert!((tc - mc).abs() < 1.0, "top row not centred on the middle");
+        assert!((bc - mc).abs() < 1.0, "bottom row not centred on the middle");
+    }
+
+    #[test]
+    fn hex_cells_are_pointy_top_oriented() {
+        // Pointy-top cells tile the horizontal rows of the arrangement: a
+        // single vertex at the top (min y) and a single vertex at the bottom
+        // (max y), with the two side vertices at half height.
+        let pts = hex_points(0.0, 0.0, 10.0);
+        let ys: Vec<f32> = pts.iter().map(|p| p.y).collect();
+        let min_y = ys.iter().cloned().fold(f32::INFINITY, f32::min);
+        let max_y = ys.iter().cloned().fold(f32::NEG_INFINITY, f32::max);
+        assert_eq!(
+            ys.iter().filter(|&&y| (y - min_y).abs() < 1e-3).count(),
+            1,
+            "single top vertex expected"
+        );
+        assert_eq!(
+            ys.iter().filter(|&&y| (y - max_y).abs() < 1e-3).count(),
+            1,
+            "single bottom vertex expected"
         );
     }
 
     #[test]
     fn expert_heat_follows_routed_rates_without_row_sweep() {
-        let mut routed = vec![1.0_f64; 576];
+        // 547 is a centred hexagonal number, so the slice-count fit is a no-op
+        // and this test exercises the heat scaling on its own.
+        let mut routed = vec![1.0_f64; 547];
         routed[5] = 10.0;
         routed[40] = 0.0;
         routed[300] = 9.0;
@@ -3130,15 +3174,15 @@ mod tests {
             "experts_map": {
                 "kind": "experts",
                 "total": 15360,
-                "tier": vec![0_i64; 576],
+                "tier": vec![0_i64; 547],
                 "routed": routed,
-                "recent": vec![5.0_f64; 576]
+                "recent": vec![5.0_f64; 547]
             }
         });
         let d = crate::engine_dashboard::parse_dashboard_value(&v).unwrap();
         let mut b = BoardView::default();
         b.update_heat(&d);
-        assert_eq!(b.heat.len(), 576);
+        assert_eq!(b.heat.len(), 547);
         // Heat is the 30th..97th percentile routing scale of the routed rates.
         assert!((b.heat[5] - 1.0).abs() < 0.01, "busiest cell heat {}", b.heat[5]);
         assert!(b.heat[40] < 0.2, "quiet cell heat {}", b.heat[40]);

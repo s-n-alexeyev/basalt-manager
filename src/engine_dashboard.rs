@@ -68,6 +68,70 @@ pub struct DashExpertsMap {
     pub recent: Vec<f64>,
 }
 
+/// Radius `k` of the largest centred hexagonal number `3k(k+1)+1 <= n`. Only a
+/// centred hexagonal cell count tiles a regular hexagon with clean edges; any
+/// other count leaves stepped edges (user request 27.12.2026 «подбирай такое
+/// количество ячеек чтобы они ровно укладывались в форму»).
+pub(crate) fn centered_hex_radius(n: usize) -> usize {
+    let mut k = 0;
+    while 3 * (k + 1) * (k + 2) + 1 <= n {
+        k += 1;
+    }
+    k
+}
+
+/// Cell count of a centred hexagonal arrangement of radius `k`.
+pub(crate) fn centered_hex_count(k: usize) -> usize {
+    3 * k * (k + 1) + 1
+}
+
+/// Proportionally aggregate `src` (len >= target) down to `target` cells: output
+/// cell `j` covers the source range `[j*src/target, (j+1)*src/target)`. Preserves
+/// the source ordering (layers) while fitting the engine's slice count to a
+/// centred hexagonal number.
+fn remap_agg_i64(src: &[i64], target: usize) -> Vec<i64> {
+    let n = src.len();
+    let mut out = Vec::with_capacity(target);
+    for j in 0..target {
+        let start = (j * n) / target;
+        let end = ((((j + 1) * n) / target).max(start + 1)).min(n);
+        out.push(src[start..end].iter().copied().max().unwrap_or(0));
+    }
+    out
+}
+
+fn remap_agg_f64(src: &[f64], target: usize) -> Vec<f64> {
+    let n = src.len();
+    let mut out = Vec::with_capacity(target);
+    for j in 0..target {
+        let start = (j * n) / target;
+        let end = ((((j + 1) * n) / target).max(start + 1)).min(n);
+        out.push(src[start..end].iter().sum());
+    }
+    out
+}
+
+/// Fit an experts-map slice count to the nearest centred hexagonal number below
+/// it, aggregating the leftover slices into their neighbours, so the map renders
+/// as a clean hexagon. No-op when the count already is a centred hexagonal one.
+fn fit_experts_map_to_hex(map: &mut DashExpertsMap) {
+    let src = map.tier.len();
+    if src < 7 {
+        return;
+    }
+    let target = centered_hex_count(centered_hex_radius(src));
+    if target >= src {
+        return;
+    }
+    map.tier = remap_agg_i64(&map.tier, target);
+    if map.routed.len() == src {
+        map.routed = remap_agg_f64(&map.routed, target);
+    }
+    if map.recent.len() == src {
+        map.recent = remap_agg_f64(&map.recent, target);
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct DashGpu {
     pub index: i64,
@@ -383,6 +447,7 @@ pub fn parse_dashboard_value(v: &Value) -> Option<EngineDashboard> {
         d.experts_map.tier = vec_i64(em.get("tier"));
         d.experts_map.routed = vec_f64(em.get("routed"));
         d.experts_map.recent = vec_f64(em.get("recent"));
+        fit_experts_map_to_hex(&mut d.experts_map);
     }
 
     if let Some(hw) = obj(root.get("hardware")) {
@@ -522,6 +587,44 @@ mod tests {
         assert_eq!(d.slots[0].ctx_used, Some(176204));
         assert_eq!(d.started, Some(1798293699.0));
         assert_eq!(d.conversation.parked, 1);
+    }
+
+    #[test]
+    fn experts_map_slice_count_fits_to_a_centred_hexagon() {
+        // 576 slices fit down to the nearest centred hexagonal number, 547
+        // (k=13); the leftover slices are aggregated into their neighbours so
+        // the map tiles a clean hexagon (user request 27.12.2026).
+        let mut map = DashExpertsMap {
+            kind: "experts".into(),
+            total: 15360,
+            tier: (0..576_i64).map(|i| (i % 4) as i64).collect(),
+            routed: (0..576).map(|i| i as f64).collect(),
+            recent: vec![1.0; 576],
+        };
+        fit_experts_map_to_hex(&mut map);
+        assert_eq!(map.tier.len(), 547);
+        assert_eq!(map.routed.len(), 547);
+        assert_eq!(map.recent.len(), 547);
+        assert!(map.tier.iter().all(|&t| (0..4).contains(&t)));
+        // A count that already is a centred hexagonal number is untouched.
+        let mut exact = DashExpertsMap {
+            tier: vec![2; 547],
+            routed: vec![3.0; 547],
+            recent: vec![1.0; 547],
+            ..Default::default()
+        };
+        fit_experts_map_to_hex(&mut exact);
+        assert_eq!(exact.tier.len(), 547);
+        assert!(exact.tier.iter().all(|&t| t == 2));
+        // Tiny counts (< 7) are left alone.
+        let mut small = DashExpertsMap {
+            tier: vec![0; 4],
+            routed: vec![0.0; 4],
+            recent: vec![0.0; 4],
+            ..Default::default()
+        };
+        fit_experts_map_to_hex(&mut small);
+        assert_eq!(small.tier.len(), 4);
     }
 
     #[test]
