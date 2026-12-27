@@ -718,6 +718,10 @@ pub struct HostApp {
     geo_pending_at: Option<Instant>,
     /// Last size written to `window_sizes["main"]` (the debounce baseline).
     geo_saved: [u32; 2],
+    /// Pointer position of a press that started a compositor interactive
+    /// move/resize: the next frame's [`Self::raw_input_hook`] appends a
+    /// synthetic release for it (see the hook for why).
+    pending_pointer_release: Option<egui::Pos2>,
     /// Last tray-menu/icon config values we built with (rebuild on change).
     last_show_icons: bool,
     last_theme: String,
@@ -841,6 +845,7 @@ impl HostApp {
             geo_pending: None,
             geo_pending_at: None,
             geo_saved,
+            pending_pointer_release: None,
             last_show_icons,
             last_theme,
             last_wizard_open: false,
@@ -937,6 +942,7 @@ impl HostApp {
             geo_pending: None,
             geo_pending_at: None,
             geo_saved,
+            pending_pointer_release: None,
             last_show_icons,
             last_theme,
             last_wizard_open: false,
@@ -1029,6 +1035,7 @@ impl HostApp {
             geo_pending: None,
             geo_pending_at: None,
             geo_saved,
+            pending_pointer_release: None,
             last_show_icons,
             last_theme,
             last_wizard_open: false,
@@ -1632,7 +1639,61 @@ impl HostApp {
     }
 }
 
+/// Append a synthetic primary-button release to `raw_input`: the compositor
+/// swallowed the real one during an interactive move/resize. The position
+/// follows the newest `PointerMoved` in this batch, else `fallback` (the
+/// press position). Skipped when the batch already carries a real release.
+pub(crate) fn append_synthetic_pointer_release(
+    raw_input: &mut egui::RawInput,
+    fallback: egui::Pos2,
+) {
+    let already_released = raw_input.events.iter().any(|e| {
+        matches!(
+            e,
+            egui::Event::PointerButton {
+                pressed: false,
+                button: egui::PointerButton::Primary,
+                ..
+            }
+        )
+    });
+    if already_released {
+        return;
+    }
+    let mut pos = fallback;
+    for e in raw_input.events.iter().rev() {
+        if let egui::Event::PointerMoved(p) = e {
+            pos = *p;
+            break;
+        }
+    }
+    raw_input.events.push(egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed: false,
+        modifiers: egui::Modifiers::default(),
+    });
+}
+
 impl eframe::App for HostApp {
+    /// Pointer fix for compositor-driven window move/resize (bug report
+    /// 27.12.2026: «если щёлкнуть по заголовку, например перетащить окно, то
+    /// указатель мыши перестаёт подсвечивать пункты вертикального меню»).
+    /// `drag_window` / `drag_resize_window` start an xdg interactive
+    /// move/resize with the press serial; KWin grabs the pointer and swallows
+    /// the button release, so winit/egui never see it and `pointer.any_down()`
+    /// stays true forever. egui's `get_response` clears HOVERED on every
+    /// widget while `any_down() && !is_interacted_with`, so the whole sidebar
+    /// freezes without a highlight. Tell egui the press is over on the frame
+    /// after the move started — the compositor owns the pointer from then on,
+    /// there is nothing egui could click anyway.
+    fn raw_input_hook(&mut self, _ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        let Some(fallback) = self.pending_pointer_release.take() else {
+            return;
+        };
+        append_synthetic_pointer_release(raw_input, fallback);
+    }
+
     fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         #[cfg(target_os = "linux")]
         self.attach_root_icon(frame);
@@ -2169,6 +2230,12 @@ impl eframe::App for HostApp {
             #[cfg(target_os = "linux")]
             mw.set_winit_window(frame.winit_window().cloned());
             mw.render(ui);
+            // A press that started a compositor interactive move/resize lost
+            // its release to the pointer grab: arm the synthetic release for
+            // the next frame's raw input (`Self::raw_input_hook`).
+            if let Some(pos) = mw.take_drag_release() {
+                self.pending_pointer_release = Some(pos);
+            }
         }
     }
 }

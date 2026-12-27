@@ -1144,21 +1144,28 @@ pub fn tab_bar(ui: &mut Ui, id_salt: &str, tabs: &[TabSpec], selected: usize) ->
 pub fn tab_pane<R>(ui: &mut Ui, bar: &TabBarOutcome, add: impl FnOnce(&mut Ui) -> R) -> R {
     // The pane is a fill-only card (user decision 27.12.2026: tab cards lose
     // their frames, and the inner fill `tab_pane_fill` keeps them distinct
-    // from the page background). Its top starts at the tab row's bottom so
-    // the selected tab (same fill) flows into the content without a gap.
+    // from the page background). Its top starts at the tab row's bottom.
+    // ALL four corners are rounded like every other card (user request
+    // 27.12.2026: «правый верхний угол табов выпал из стилистики, нужно
+    // чтобы он тоже был скруглённый как и все остальные»); the merge with
+    // the selected tab is kept by refilling the corner wedges under its
+    // columns (same fill, so the seam stays invisible).
     let fill = bar.pane_fill;
     let cursor = ui.cursor().min;
     let view_bottom = cursor.y + ui.available_height();
     let frame_top = bar.bottom;
     let h = (view_bottom - frame_top).max(24.0);
     let frame_rect = Rect::from_min_size(pos2(cursor.x, frame_top), vec2(ui.available_width(), h));
-    let cr = CornerRadius {
-        nw: 0,
-        ne: 0,
-        sw: CORNER_R as u8,
-        se: CORNER_R as u8,
-    };
+    let cr = CornerRadius::same(CORNER_R as u8);
     ui.painter().rect_filled(frame_rect, cr, fill);
+    let sel = bar.selected_rect;
+    if sel.width() > 0.0 {
+        let patch = Rect::from_min_max(
+            pos2(sel.left().max(frame_rect.left()), frame_rect.top()),
+            pos2(sel.right().min(frame_rect.right()), frame_rect.top() + CORNER_R),
+        );
+        ui.painter().rect_filled(patch, 0, fill);
+    }
     let inner = frame_rect.shrink(6.0);
     let out = ui.scope_builder(
         egui::UiBuilder::new()
@@ -1399,6 +1406,11 @@ pub struct TableConfig<'a> {
     /// acts as the shared line between strip and header (user request
     /// 26.12.2026: «смотрелось как часть таблицы»).
     pub flush_top: bool,
+    /// Optional glyph painted instead of the textual caption of one header
+    /// column (Models status column: user request 27.12.2026 — «вместо слова
+    /// статус в шапке, сделаем глиф вместо надписи»). The sort arrow still
+    /// follows the glyph and clicking the cell still sorts.
+    pub header_icon: Option<(usize, VectorIcon)>,
 }
 
 impl<'a> TableConfig<'a> {
@@ -1424,7 +1436,13 @@ impl<'a> TableConfig<'a> {
             overlay_phase: 0.0,
             corner_bg: None,
             flush_top: false,
+            header_icon: None,
         }
+    }
+    /// Paint `icon` instead of the textual caption of header column `col`.
+    pub fn header_icon(mut self, col: usize, icon: VectorIcon) -> Self {
+        self.header_icon = Some((col, icon));
+        self
     }
     pub fn flush_top(mut self, v: bool) -> Self {
         self.flush_top = v;
@@ -1612,11 +1630,17 @@ fn natural_col_width(ui: &Ui, cfg: &TableConfig<'_>, col: usize) -> f32 {
     // 26.12.2026: «масштабирование таблицы очень резкое» — widths must scale
     // with the zoom instead of clipping text).
     let hfont = base_scale_font(&header_font(ui));
-    let mut w = measure_text(
-        ui,
-        cfg.headers.get(col).map(|s| s.as_str()).unwrap_or(""),
-        &hfont,
-    );
+    // A header glyph replaces its textual caption (Models status column), so
+    // the column only needs the glyph plus the sort arrow.
+    let mut w = if cfg.header_icon.is_some_and(|(c, _)| c == col) {
+        (cfg.row_h * 0.66).clamp(12.0, 18.0)
+    } else {
+        measure_text(
+            ui,
+            cfg.headers.get(col).map(|s| s.as_str()).unwrap_or(""),
+            &hfont,
+        )
+    };
     if cfg.sortable {
         w += 18.0; // space for the sort arrow
     }
@@ -2005,7 +2029,9 @@ pub fn table(ui: &mut Ui, state: &mut TableState, cfg: TableConfig<'_>) -> Table
         x += row_hw;
     }
     let painter = ui.painter().with_clip_rect(head_clip);
-    // Header: uppercase weak captions like the photo reference.
+    // Header: uppercase weak captions like the photo reference. A column may
+    // carry a vector glyph instead of its caption (Models status column:
+    // user request 27.12.2026).
     let hfont = header_font(ui);
     let hcolor = header_weak;
     for col in 0..ncols {
@@ -2021,22 +2047,49 @@ pub fn table(ui: &mut Ui, state: &mut TableState, cfg: TableConfig<'_>) -> Table
             }
             _ => "",
         };
-        let label = format!(
-            "{}{}",
-            cfg.headers
-                .get(col)
-                .map(|s| s.to_uppercase())
-                .unwrap_or_default(),
-            arrow
-        );
-        let galley = elide_galley(ui, &label, &hfont, hcolor, (w - 2.0 * pad_x).max(0.0));
-        let text_pos = pos2(
-            cell_rect.left() + pad_x,
-            cell_rect.center().y - galley.size().y * 0.5,
-        );
-        painter
-            .with_clip_rect(cell_rect)
-            .galley(text_pos, galley, hcolor);
+        let header_icon = cfg
+            .header_icon
+            .filter(|(c, _)| *c == col)
+            .map(|(_, ic)| ic);
+        if let Some(icon) = header_icon {
+            // Glyph instead of the caption, sized like the body status glyphs;
+            // the sort arrow follows it inside the same cell.
+            let side = (row_h * 0.66).clamp(12.0, 18.0);
+            let ir = Rect::from_min_size(
+                pos2(cell_rect.left() + pad_x, cell_rect.center().y - side * 0.5),
+                vec2(side, side),
+            );
+            let cp = painter.with_clip_rect(cell_rect);
+            crate::ui::vector_icons::paint_icon_on(&cp, ir, icon, hcolor);
+            if !arrow.is_empty() {
+                let ag = elide_galley(
+                    ui,
+                    arrow.trim_start(),
+                    &hfont,
+                    hcolor,
+                    (w - 2.0 * pad_x - side - 2.0).max(0.0),
+                );
+                let apos = pos2(ir.right() + 2.0, cell_rect.center().y - ag.size().y * 0.5);
+                cp.galley(apos, ag, hcolor);
+            }
+        } else {
+            let label = format!(
+                "{}{}",
+                cfg.headers
+                    .get(col)
+                    .map(|s| s.to_uppercase())
+                    .unwrap_or_default(),
+                arrow
+            );
+            let galley = elide_galley(ui, &label, &hfont, hcolor, (w - 2.0 * pad_x).max(0.0));
+            let text_pos = pos2(
+                cell_rect.left() + pad_x,
+                cell_rect.center().y - galley.size().y * 0.5,
+            );
+            painter
+                .with_clip_rect(cell_rect)
+                .galley(text_pos, galley, hcolor);
+        }
 
         if cfg.sortable {
             // Inset from both edges so the sort zone never covers the
@@ -3068,6 +3121,182 @@ mod tests {
             _ => false,
         });
         assert!(!stroked, "photo-style card must have no outer outline");
+    }
+
+    /// Tab pane card: all four corners rounded like every other card (user
+    /// request 27.12.2026: «правый верхний угол табов выпал из стилистики»),
+    /// while the selected tab stays merged with it — the corner wedges under
+    /// its columns are refilled with the same fill.
+    #[test]
+    fn tab_pane_rounds_all_corners_and_keeps_selected_merge() {
+        let _guard = crate::ui::measure_guard();
+        let ctx = egui::Context::default();
+        let size = egui::vec2(600.0, 300.0);
+        let mut input = egui::RawInput::default();
+        input.screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size));
+        input.viewports = std::iter::once((
+            egui::ViewportId::ROOT,
+            egui::ViewportInfo {
+                inner_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                ..Default::default()
+            },
+        ))
+        .collect();
+        let mut captured = (egui::Rect::ZERO, Color32::BLACK);
+        let mut out = ctx.run_ui(input, |ui| {
+            let tabs = vec![TabSpec::new("One"), TabSpec::new("Two"), TabSpec::new("Three")];
+            let bar = tab_bar(ui, "pane_round_test", &tabs, 0);
+            let fill = tab_pane_fill(ui);
+            tab_pane(ui, &bar, |ui| {
+                ui.label("content");
+            });
+            captured = (bar.selected_rect, fill);
+        });
+        out.textures_delta.clear();
+        let (sel, fill) = captured;
+        let rounded = out
+            .shapes
+            .iter()
+            .filter_map(|sh| match &sh.shape {
+                egui::epaint::Shape::Rect(r) if r.fill == fill && r.stroke.width == 0.0 => {
+                    Some((r.corner_radius, r.rect))
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        let all_rounded = rounded
+            .iter()
+            .any(|(cr, _)| *cr == egui::CornerRadius::same(CORNER_R as u8));
+        assert!(
+            all_rounded,
+            "tab pane must be rounded at every corner: {rounded:?}"
+        );
+        // The selected (first) tab merges with the pane: a square refill
+        // covers the left corner wedge under it.
+        let patch = rounded.iter().find(|(cr, r)| {
+            *cr == egui::CornerRadius::ZERO
+                && r.height() <= CORNER_R + 0.5
+                && r.left() <= sel.left() + 1.0
+                && r.right() >= sel.left()
+                && r.top() >= sel.bottom() - 0.5
+        });
+        assert!(
+            patch.is_some(),
+            "selected-tab merge refill missing under {sel:?}: {rounded:?}"
+        );
+    }
+
+    /// Header glyph instead of the caption (Models status column, user
+    /// request 27.12.2026: «вместо слова статус в шапке, сделаем глиф вместо
+    /// надписи»): the word is not painted, the vector glyph sits in the
+    /// header at the caption's vertical centre, the sort arrow follows it,
+    /// and the auto-fit width shrinks to the glyph.
+    #[test]
+    fn header_glyph_replaces_caption_and_keeps_sort_arrow() {
+        let _guard = crate::ui::measure_guard();
+        let ctx = egui::Context::default();
+        let headers = vec!["Status".to_string(), "Value".to_string()];
+        let rows = vec![UiRow::new(vec![
+            UiCell::new("").icon(VectorIcon::Check),
+            UiCell::new("42"),
+        ])];
+        let size = egui::vec2(400.0, 200.0);
+        let raw = || -> egui::RawInput {
+            let mut i = egui::RawInput::default();
+            i.screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size));
+            i.viewports = std::iter::once((
+                egui::ViewportId::ROOT,
+                egui::ViewportInfo {
+                    inner_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                    ..Default::default()
+                },
+            ))
+            .collect();
+            i
+        };
+        // Glyph header.
+        let mut state_icon = TableState::default();
+        let mut out = ctx.run_ui(raw(), |ui| {
+            table(
+                ui,
+                &mut state_icon,
+                TableConfig::new("hdr_icon_test", &headers, &rows)
+                    .header_icon(0, VectorIcon::Check)
+                    .sortable(true)
+                    .sort(Some((0, false))),
+            );
+        });
+        out.textures_delta.clear();
+        let mut texts: Vec<String> = Vec::new();
+        let mut value_center_y = 0.0f32;
+        let mut value_left = f32::INFINITY;
+        let mut glyphs: Vec<Rect> = Vec::new();
+        for sh in &out.shapes {
+            match &sh.shape {
+                egui::Shape::Text(t) => {
+                    let txt = t.galley.text().to_string();
+                    if txt == "VALUE" {
+                        value_center_y = t.pos.y + t.galley.size().y * 0.5;
+                        value_left = t.pos.x;
+                    }
+                    texts.push(txt);
+                }
+                egui::Shape::Mesh(m) if m.texture_id != egui::TextureId::default() => {
+                    let mut bb = Rect::NOTHING;
+                    for v in &m.vertices {
+                        bb = bb.union(Rect::from_min_max(v.pos, v.pos));
+                    }
+                    glyphs.push(bb);
+                }
+                _ => {}
+            }
+        }
+        assert!(
+            !texts.iter().any(|t| t == "STATUS"),
+            "the STATUS caption must be replaced by the glyph: {texts:?}"
+        );
+        assert!(
+            texts.iter().any(|t| t == "▲"),
+            "sort arrow must stay after the glyph header: {texts:?}"
+        );
+        assert!(texts.iter().any(|t| t == "VALUE"), "other headers stay text");
+        // Glyph painted by `paint_icon_on`; the topmost mesh is the header
+        // one (the status cell paints its own glyph below the header).
+        let header_glyph = glyphs
+            .iter()
+            .copied()
+            .min_by(|a, b| a.top().partial_cmp(&b.top()).unwrap_or(std::cmp::Ordering::Equal))
+            .expect("header glyph painted");
+        assert!(
+            (header_glyph.center().y - value_center_y).abs() < 3.0,
+            "header glyph centred in the header row: {:?} vs {value_center_y}",
+            header_glyph
+        );
+        assert!(
+            header_glyph.right() < value_left,
+            "header glyph sits in the first column: {:?} vs {value_left}",
+            header_glyph
+        );
+        assert_eq!(state_icon.widths().len(), 2);
+        let icon_col_w = state_icon.widths()[0];
+        // Caption auto-fit for comparison: the word "STATUS" reserves more
+        // width than the glyph.
+        let mut state_caption = TableState::default();
+        let mut out2 = ctx.run_ui(raw(), |ui| {
+            table(
+                ui,
+                &mut state_caption,
+                TableConfig::new("hdr_caption_test", &headers, &rows)
+                    .sortable(true)
+                    .sort(Some((0, false))),
+            );
+        });
+        out2.textures_delta.clear();
+        let caption_col_w = state_caption.widths()[0];
+        assert!(
+            icon_col_w < caption_col_w,
+            "glyph header auto-fit ({icon_col_w}) must be narrower than the caption ({caption_col_w})"
+        );
     }
 
     #[test]

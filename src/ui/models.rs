@@ -2665,6 +2665,10 @@ impl ModelsApp {
                 &mut self.main_table,
                 TableConfig::new("models_main", &headers, &ui_rows)
                     .flush_top(strip)
+                    // Status column header is a glyph instead of the word
+                    // (user request 27.12.2026: «вместо слова статус в шапке,
+                    // сделаем глиф вместо надписи» — chosen ✓ Check).
+                    .header_icon(2, VectorIcon::Check)
                     .selected(
                         self.selected
                             .and_then(|mi| model_to_disp.get(mi).copied())

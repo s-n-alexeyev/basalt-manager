@@ -535,12 +535,12 @@ fn sidebar_row(
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(row_width, 48.0), Sense::click());
     let visuals = ui.visuals().clone();
     let accent = visuals.selection.bg_fill;
-    // Foreground uses of the accent (icon, left bar) must stay readable on
-    // the sidebar panel: a low-contrast system accent is nudged slightly
-    // towards white/black (user request 25.12.2026). The row tint stays the
-    // raw accent at low alpha — it is only a highlight.
     // The accent arriving in the visuals is already corrected once at the
-    // source (`adjusted_accent_cached`); every element just applies it.
+    // source (`adjusted_accent_cached`): every element just applies it.
+    // The selected row is a toned highlight only (user request 27.12.2026:
+    // «в вертикальном меню, не нужна вот эта полоска слева, показывающее
+    // активное значение» — the left accent bar is gone; the icon keeps the
+    // accent, the label the strong text).
     let fg_accent = accent;
     let fill = if selected {
         Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 46)
@@ -556,14 +556,6 @@ fn sidebar_row(
         Stroke::NONE,
         egui::StrokeKind::Inside,
     );
-    if selected {
-        let bar = egui::Rect::from_min_size(
-            egui::pos2(rect.left(), rect.center().y - 12.0),
-            egui::vec2(3.0, 24.0),
-        );
-        ui.painter()
-            .rect_filled(bar, CornerRadius::same(widgets::CORNER_R as u8), fg_accent);
-    }
     let icon_color = if selected {
         fg_accent
     } else {
@@ -2107,6 +2099,10 @@ pub struct MainWindowApp {
     /// a Linux-only dependency.
     #[cfg(target_os = "linux")]
     winit_window: Option<std::sync::Arc<winit::window::Window>>,
+    /// Pointer position of a press that just started a compositor interactive
+    /// move/resize: the host's `raw_input_hook` injects a synthetic release on
+    /// the next frame (the compositor swallows the real one — see the hook).
+    drag_release_pos: Option<egui::Pos2>,
 }
 
 impl MainWindowApp {
@@ -2135,6 +2131,7 @@ impl MainWindowApp {
             window_maximized: false,
             #[cfg(target_os = "linux")]
             winit_window: None,
+            drag_release_pos: None,
         };
         app.enter_current(true);
         app
@@ -2483,13 +2480,18 @@ impl MainWindowApp {
         let zone = 3.0 * 36.0 + 8.0;
         let drag =
             egui::Rect::from_min_size(row.left_top(), egui::vec2((total - zone).max(0.0), row_h));
-        let drag_resp = ui.interact(drag, ui.scope_id().with("topbar_drag"), Sense::click());
-        // Only the press frame starts the move. Re-sending `drag_window`
+        // The drag zone is deliberately HOVER-only (not a click/drag
+        // candidate): while the compositor's interactive move owns the
+        // pointer, egui must not treat this zone as a click or drag target.
+        // Only the press EVENT starts the move — re-sending `drag_window`
         // every frame of the hold restarts the compositor interaction and
-        // (user hit 26.12.2026: «при клике по заголовку пункты меню не
-        // подсвечиваются») leaves the pointer grab stuck, so sidebar hover
-        // dies after a click on the title bar. Detect the press EVENT
-        // itself — not the held-button state, which is true every frame.
+        // leaves it stuck. The compositor swallows the button release; the
+        // host's `raw_input_hook` injects a synthetic release on the next
+        // frame so `pointer.any_down()` does not stay true forever and clear
+        // hover on every other widget (bug report 27.12.2026: «если щёлкнуть
+        // по заголовку, например перетащить окно, то указатель мыши
+        // перестаёт подсвечивать пункты вертикального меню»).
+        let drag_resp = ui.interact(drag, ui.scope_id().with("topbar_drag"), Sense::hover());
         let press_now = ui.input(|i| {
             i.events.iter().any(|e| {
                 matches!(
@@ -2502,7 +2504,10 @@ impl MainWindowApp {
             })
         });
         if drag_resp.contains_pointer() && press_now {
-            self.begin_window_drag();
+            let press_pos = ui.input(|i| i.pointer.latest_pos());
+            if self.begin_window_drag() {
+                self.drag_release_pos = press_pos;
+            }
         }
         let mut x = row.right() - 36.0;
         let close_rect =
@@ -2586,31 +2591,46 @@ impl MainWindowApp {
         };
         ui.ctx().set_cursor_icon(edge.cursor());
         if ui.input(|i| i.pointer.primary_pressed()) {
-            self.begin_window_resize(edge);
+            let press_pos = ui.input(|i| i.pointer.latest_pos());
+            if self.begin_window_resize(edge) {
+                self.drag_release_pos = press_pos;
+            }
         }
+    }
+
+    /// Pointer position of a press that started a compositor interactive
+    /// move/resize (drained by the host's `raw_input_hook` next frame).
+    pub fn take_drag_release(&mut self) -> Option<egui::Pos2> {
+        self.drag_release_pos.take()
     }
 
     #[cfg(target_os = "linux")]
-    fn begin_window_resize(&self, edge: WindowResizeEdge) {
+    fn begin_window_resize(&self, edge: WindowResizeEdge) -> bool {
         if let Some(w) = &self.winit_window {
-            let _ = w.drag_resize_window(edge.winit_direction());
+            return w.drag_resize_window(edge.winit_direction()).is_ok();
         }
+        false
     }
 
     #[cfg(not(target_os = "linux"))]
-    fn begin_window_resize(&self, _edge: WindowResizeEdge) {}
+    fn begin_window_resize(&self, _edge: WindowResizeEdge) -> bool {
+        false
+    }
 
     /// Start an interactive window move on Wayland (no-op elsewhere: there
     /// the system frame or the compositor handles dragging).
     #[cfg(target_os = "linux")]
-    fn begin_window_drag(&self) {
+    fn begin_window_drag(&self) -> bool {
         if let Some(w) = &self.winit_window {
-            let _ = w.drag_window();
+            return w.drag_window().is_ok();
         }
+        false
     }
 
     #[cfg(not(target_os = "linux"))]
-    fn begin_window_drag(&self) {}
+    fn begin_window_drag(&self) -> bool {
+        false
+    }
 
     /// Persist the sidebar collapse toggle in the shared config.
     fn toggle_sidebar(&mut self) {
@@ -3598,10 +3618,7 @@ mod tests {
             egui::epaint::Shape::Rect(r) => {
                 (r.fill == pane_fill
                     && r.stroke.width == 0.0
-                    && r.corner_radius.sw == widgets::CORNER_R as u8
-                    && r.corner_radius.se == widgets::CORNER_R as u8
-                    && r.corner_radius.nw == 0
-                    && r.corner_radius.ne == 0)
+                    && r.corner_radius == egui::CornerRadius::same(widgets::CORNER_R as u8))
                     .then_some((r.rect.left(), r.rect.top(), r.rect.right(), r.rect.bottom()))
             }
             _ => None,
@@ -3919,6 +3936,106 @@ mod tests {
         // Wizard button: Settings is gone while the wizard subpage takes over.
         app.reset_settings_page(true);
         assert!(app.settings.is_none());
+    }
+
+    /// Regression (bug report 27.12.2026: «если щёлкнуть по заголовку,
+    /// например перетащить окно, то указатель мыши перестаёт подсвечивать
+    /// пункты вертикального меню»): the topbar drag zone is hover-sense only,
+    /// so a press whose release is swallowed by the compositor's interactive
+    /// move never leaves egui holding a click/drag candidate; sidebar rows
+    /// keep their hover highlight.
+    #[test]
+    fn topbar_press_without_release_keeps_sidebar_hover() {
+        let _guard = crate::ui::measure_guard();
+        let ctx = crate::ui::measure_context();
+        let (_rt, shared) = shared();
+        let size = egui::vec2(1280.0, 820.0);
+        let mut app = MainWindowApp::new(shared, MainTarget::Page(MainPage::Home), None, None);
+        // Warm up widget geometry (sidebar rows + topbar drag zone).
+        let out0 = render_frame(&ctx, &mut app, raw_input_with_pointer(size, None));
+        let row_y = out0
+            .shapes
+            .iter()
+            .find_map(|sh| match &sh.shape {
+                egui::epaint::Shape::Text(t)
+                    if t.galley.text() == i18n::tr("Models") && t.pos.x < SIDEBAR_W =>
+                {
+                    Some(t.pos.y)
+                }
+                _ => None,
+            })
+            .expect("Models sidebar row");
+        // Press on the title bar drag zone.
+        let press_at = egui::pos2(size.x * 0.4, SHELL_MARGIN + 15.0);
+        let mut input = raw_input_with_pointer(size, Some(press_at));
+        input.events.push(egui::Event::PointerButton {
+            pos: press_at,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::default(),
+        });
+        let _ = render_frame(&ctx, &mut app, input);
+        // Next frame: the compositor swallowed the real release. The host's
+        // `raw_input_hook` appends a synthetic one (same helper) — without it
+        // `pointer.any_down()` stays stuck and every widget loses HOVERED
+        // (egui `get_response`: `any_down() && !is_interacted_with`).
+        let mut input = raw_input_with_pointer(size, Some(press_at + egui::vec2(60.0, 40.0)));
+        input.events.push(egui::Event::PointerMoved(press_at + egui::vec2(60.0, 40.0)));
+        crate::ui::host::append_synthetic_pointer_release(&mut input, press_at);
+        let _ = render_frame(&ctx, &mut app, input);
+        // Pointer moves onto an unselected sidebar row.
+        let hover_at = egui::pos2(100.0, row_y);
+        let out = render_frame(&ctx, &mut app, raw_input_with_pointer(size, Some(hover_at)));
+        assert!(
+            !ctx.input(|i| i.pointer.any_down()),
+            "the synthetic release must clear the swallowed press"
+        );
+        let hover_fill = crate::ui::themed_visuals(false).widgets.hovered.bg_fill;
+        let hovered_row = out.shapes.iter().any(|sh| match &sh.shape {
+            egui::epaint::Shape::Rect(r) => {
+                r.fill == hover_fill && r.rect.width() > 100.0 && r.rect.contains(hover_at)
+            }
+            _ => false,
+        });
+        assert!(
+            hovered_row,
+            "sidebar row must keep its hover highlight after a topbar press without release"
+        );
+    }
+
+    /// The synthetic release helper appends a primary release at the newest
+    /// pointer position and does nothing when a real release is already there.
+    #[test]
+    fn synthetic_pointer_release_helper_appends_and_skips_real_release() {
+        let size = egui::vec2(800.0, 600.0);
+        let press = egui::pos2(50.0, 50.0);
+        let mut input = raw_input_with_pointer(size, None);
+        input.events.push(egui::Event::PointerMoved(egui::pos2(120.0, 90.0)));
+        crate::ui::host::append_synthetic_pointer_release(&mut input, press);
+        let last = input.events.last().expect("release appended");
+        assert!(
+            matches!(
+                last,
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    ..
+                } if *pos == egui::pos2(120.0, 90.0)
+            ),
+            "release follows the newest pointer position: {last:?}"
+        );
+        // Real release already present: no synthetic duplicate.
+        let mut with_real = raw_input_with_pointer(size, None);
+        with_real.events.push(egui::Event::PointerButton {
+            pos: press,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::default(),
+        });
+        let before = with_real.events.len();
+        crate::ui::host::append_synthetic_pointer_release(&mut with_real, press);
+        assert_eq!(with_real.events.len(), before);
     }
 
     fn render_frame(

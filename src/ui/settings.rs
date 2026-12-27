@@ -1488,12 +1488,7 @@ mod tests {
                 })
                 .collect()
         };
-        let cr_bottom = egui::CornerRadius {
-            nw: 0,
-            ne: 0,
-            sw: crate::ui::widgets::CORNER_R as u8,
-            se: crate::ui::widgets::CORNER_R as u8,
-        };
+        let cr_bottom = egui::CornerRadius::same(crate::ui::widgets::CORNER_R as u8);
         let mut out = ctx.run_ui(input(), |ui| app.render(ui));
         out.textures_delta.clear();
         // Borderless tab card (user decision 27.12.2026): the pane is a

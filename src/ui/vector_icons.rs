@@ -298,13 +298,20 @@ fn raster_cached(icon: VectorIcon, color: Color32, px: u32) -> Vec<u8> {
 /// so non-square rects stay undistorted). The icon is rasterised from the
 /// embedded SVG at the physical pixel size and cached as a GPU texture.
 pub fn paint_icon(ui: &Ui, rect: Rect, icon: VectorIcon, color: Color32) {
-    let ppp = ui.ctx().pixels_per_point().max(0.5);
+    paint_icon_on(ui.painter(), rect, icon, color);
+}
+
+/// Same as [`paint_icon`] but paints through the given painter, honouring its
+/// clip rect (table header glyphs sit inside a clipped overlay).
+pub fn paint_icon_on(painter: &egui::Painter, rect: Rect, icon: VectorIcon, color: Color32) {
+    let ctx = painter.ctx();
+    let ppp = ctx.pixels_per_point().max(0.5);
     let side = (rect.width().min(rect.height()) * ppp)
         .round()
         .clamp(8.0, 512.0) as u32;
     let rgba = raster_cached(icon, color, side);
     let img = egui::ColorImage::from_rgba_unmultiplied([side as usize, side as usize], &rgba);
-    let tex = ui.ctx().load_texture_cached(
+    let tex = ctx.load_texture_cached(
         format!("svgicon_{icon:?}"),
         egui::Id::unique(("svgicon", icon, color, side)),
         img,
@@ -312,7 +319,7 @@ pub fn paint_icon(ui: &Ui, rect: Rect, icon: VectorIcon, color: Color32) {
     );
     let side_logical = rect.width().min(rect.height());
     let ir = Rect::from_center_size(rect.center(), egui::vec2(side_logical, side_logical));
-    ui.painter().image(
+    painter.image(
         tex.id(),
         ir,
         Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
