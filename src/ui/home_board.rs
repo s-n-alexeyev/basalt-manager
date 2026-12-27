@@ -20,11 +20,19 @@ const HERO_GAP: f32 = 24.0;
 /// the compact hero figure (user request 27.12.2026: the live values were too
 /// huge, the hexagon should use the freed top/bottom space).
 const CHART_TOP: f32 = 104.0;
-/// Hero figure font size (user request 27.12.2026: «цифры активных значений
-/// слишком огромные» — was 62). Bottom-relative offsets tuned at 62 px scale
-/// with [`HERO_VALUE_FONT_PX`]/62 so the composition stays identical.
-const HERO_VALUE_FONT_PX: f32 = 40.0;
-const HERO_VALUE_SCALE: f32 = HERO_VALUE_FONT_PX / 62.0;
+/// Hero figure font sizes (user request 27.12.2026: «цифры значений
+/// увеличенный и подсвеченные когда они активные, уменьшенные когда не
+/// активные как на оригинале»): a live figure is big and heat-tinted, an idle
+/// one small and plain.
+const HERO_VALUE_ACTIVE_PX: f32 = 56.0;
+const HERO_VALUE_IDLE_PX: f32 = 32.0;
+/// Fixed baseline (offset from the column top) every hero value sits on: the
+/// figure grows/shrinks around it, so the unit, the sub-line, the legend, the
+/// charts and the expert map never move when the state changes.
+const HERO_VALUE_BASE: f32 = 84.0;
+/// Heat position of the highlight for a figure that has no rate of its own
+/// (Experts): palette-derived, never a hard-coded colour.
+const HERO_BUSY_HEAT: f64 = 0.78;
 /// Vertical splitter between the hero and the tab pane (user request
 /// 27.12.2026: a drag handle like the Models page splitter): the band height,
 /// the minimum side and the default hero share of the available height.
@@ -141,6 +149,39 @@ fn heat_color(t: f64, pal: &BoardPalette) -> Color32 {
 fn rate_heat_t(rate: f64, best: Option<f64>) -> f64 {
     let top = ((rate.max(best.unwrap_or(0.0)) * 1.1 / 100.0).ceil() * 100.0).max(400.0);
     (rate / top).clamp(0.0, 1.0).max(0.56)
+}
+
+/// True while the engine is actually working (generating / reading / a busy
+/// slot): the hero figures are big and highlighted in this state, small and
+/// plain otherwise (user request 27.12.2026).
+pub fn board_busy(d: &EngineDashboard) -> bool {
+    let s = d.live.state.to_ascii_lowercase();
+    s == "generating" || s == "reading" || d.slots.iter().any(|s| s.is_processing)
+}
+
+/// Hero value font for a state, shrunk when the figure plus its trailing unit
+/// would overflow the column (a long translated value must never be clipped).
+fn hero_value_font(ui: &Ui, text: &str, active: bool, trail_w: f32, col_w: f32) -> FontId {
+    let want = if active {
+        HERO_VALUE_ACTIVE_PX
+    } else {
+        HERO_VALUE_IDLE_PX
+    };
+    let avail = (col_w - trail_w - 10.0).max(24.0);
+    let g = ui.fonts_mut(|f| {
+        f.layout_no_wrap(
+            text.to_owned(),
+            FontId::monospace(want),
+            Color32::WHITE,
+        )
+    });
+    let w = g.size().x;
+    let px = if w <= avail {
+        want
+    } else {
+        (want * avail / w).max(14.0)
+    };
+    FontId::monospace(px)
 }
 
 // ---------------------------------------------------------------------------
@@ -999,18 +1040,23 @@ impl BoardView {
         let val_str = val
             .map(|v| format!("{:.1}", v))
             .unwrap_or_else(|| "—".into());
+        let unit_font = FontId::monospace(12.0);
+        let unit_g = ui.fonts_mut(|f| {
+            f.layout_no_wrap("tok/s".to_string(), unit_font.clone(), pal.weak)
+        });
+        let font = hero_value_font(ui, &val_str, live, unit_g.size().x + 8.0, rect.width());
         let num = p.text(
-            pos2(rect.left(), rect.top() + 22.0),
-            Align2::LEFT_TOP,
+            pos2(rect.left(), rect.top() + HERO_VALUE_BASE),
+            Align2::LEFT_BOTTOM,
             val_str,
-            FontId::monospace(HERO_VALUE_FONT_PX),
+            font,
             val_color,
         );
         let unit = p.text(
-            pos2(num.right() + 8.0, num.bottom() - 19.0 * HERO_VALUE_SCALE),
-            Align2::LEFT_TOP,
+            pos2(num.right() + 8.0, num.bottom() - 3.0),
+            Align2::LEFT_BOTTOM,
             "tok/s",
-            FontId::monospace(12.0),
+            unit_font,
             pal.weak,
         );
         let sub = if total > 1 {
@@ -1148,18 +1194,23 @@ impl BoardView {
         let val_str = val
             .map(|v| fmt_i(v.round() as i64))
             .unwrap_or_else(|| "—".into());
+        let unit_font = FontId::monospace(12.0);
+        let unit_g = ui.fonts_mut(|f| {
+            f.layout_no_wrap("tok/s".to_string(), unit_font.clone(), pal.weak)
+        });
+        let font = hero_value_font(ui, &val_str, live, unit_g.size().x + 8.0, rect.width());
         let num = p.text(
-            pos2(rect.left(), rect.top() + 22.0),
-            Align2::LEFT_TOP,
+            pos2(rect.left(), rect.top() + HERO_VALUE_BASE),
+            Align2::LEFT_BOTTOM,
             val_str,
-            FontId::monospace(HERO_VALUE_FONT_PX),
+            font,
             val_color,
         );
         let unit = p.text(
-            pos2(num.right() + 8.0, num.bottom() - 19.0 * HERO_VALUE_SCALE),
-            Align2::LEFT_TOP,
+            pos2(num.right() + 8.0, num.bottom() - 3.0),
+            Align2::LEFT_BOTTOM,
             "tok/s",
-            FontId::monospace(12.0),
+            unit_font,
             pal.weak,
         );
         // Sub line: the newest request's prompt (plain / timed, cached hitch).
@@ -1386,41 +1437,59 @@ impl BoardView {
                 None => "-".to_string(),
             }
         };
-        let num = p.text(
-            pos2(rect.left(), rect.top() + 22.0),
-            Align2::LEFT_TOP,
-            &val_str,
-            FontId::monospace(HERO_VALUE_FONT_PX),
-            pal.text,
-        );
-        // Small suffix next to the hero number: [unit] + hex swatch + label.
-        let mut sx = num.right() + 10.0;
-        if dense {
-            let unit_s = i18n::tr("GiB");
-            let ug = p.fonts_mut(|f| {
-                f.layout_no_wrap(unit_s.clone(), FontId::monospace(11.5), pal.weak)
-            });
-            p.galley(pos2(sx, num.bottom() - 18.0 * HERO_VALUE_SCALE), ug.clone(), pal.weak);
-            sx += ug.size().x + 6.0;
-        }
-        let swatch_top = num.bottom() - 20.0 * HERO_VALUE_SCALE;
-        paint_tier_swatch(
-            &p,
-            pos2(sx, swatch_top),
-            first.tier,
-            first.color,
-            !dense && !map.tier.is_empty(),
-            &pal,
-        );
-        sx += 9.0 + 5.0;
-        let lg = p.fonts_mut(|f| {
+        // Suffix metrics first: the figure must leave room for the unit, the
+        // hex swatch and the tier label sitting next to it.
+        let label_g = p.fonts_mut(|f| {
             f.layout_no_wrap(
                 first.label.clone(),
                 FontId::proportional(11.0),
                 pal.weak,
             )
         });
-        p.galley(pos2(sx, num.bottom() - 21.0 * HERO_VALUE_SCALE), lg, pal.weak);
+        let unit_g = if dense {
+            let unit_s = i18n::tr("GiB");
+            Some(p.fonts_mut(|f| {
+                f.layout_no_wrap(unit_s, FontId::monospace(11.5), pal.weak)
+            }))
+        } else {
+            None
+        };
+        let mut trail = 10.0 + 9.0 + 5.0 + label_g.size().x;
+        if let Some(ug) = &unit_g {
+            trail += ug.size().x + 6.0;
+        }
+        let busy = board_busy(d);
+        let val_color = if busy {
+            heat_color(HERO_BUSY_HEAT, &pal)
+        } else {
+            pal.text
+        };
+        let font = hero_value_font(ui, &val_str, busy, trail, rect.width());
+        let num = p.text(
+            pos2(rect.left(), rect.top() + HERO_VALUE_BASE),
+            Align2::LEFT_BOTTOM,
+            &val_str,
+            font,
+            val_color,
+        );
+        // Small suffix next to the hero number: [unit] + hex swatch + label,
+        // every piece sitting on the figure baseline.
+        let base_y = num.bottom() - 3.0;
+        let mut sx = num.right() + 10.0;
+        if let Some(ug) = &unit_g {
+            p.galley(pos2(sx, base_y - ug.size().y), ug.clone(), pal.weak);
+            sx += ug.size().x + 6.0;
+        }
+        paint_tier_swatch(
+            &p,
+            pos2(sx, base_y - 10.0),
+            first.tier,
+            first.color,
+            !dense && !map.tier.is_empty(),
+            &pal,
+        );
+        sx += 9.0 + 5.0;
+        p.galley(pos2(sx, base_y - label_g.size().y), label_g, pal.weak);
 
         // Legend row under the figure: remaining tiers as swatch + name + value.
         let ly = num.bottom() + 2.0;
@@ -2315,58 +2384,65 @@ fn fraction_bar(ui: &mut Ui, frac: f32, fill: Color32) {
 // ---------------------------------------------------------------------------
 
 fn render_requests_tab(ui: &mut Ui, d: &EngineDashboard) {
-    egui::ScrollArea::vertical()
-        .id_salt("home_req_tab")
-        .auto_shrink([false, false])
-        .show(ui, |ui| {
-            ui.spacing_mut().item_spacing.y = 4.0;
-            ui.add_space(2.0);
-            let w = ui.available_width();
-            let gap = 12.0;
-            let table_w = requests_natural_width(ui, d);
-            let chart_w = chart_natural_width(ui, d).max(170.0);
-            let last_w = last_request_natural_width(ui, d);
-            let totals_w = totals_natural_width(ui, d);
-            let base = table_w + chart_w + last_w + totals_w + 3.0 * gap;
-            if w >= 880.0 && base <= w + 0.5 {
-                // Web Console wide layout: the request table takes the flexible
-                // main column while the three figure lists stay intact. Every
-                // column starts from its measured natural width so a translated
-                // caption can never be clipped by the pane edge.
-                let spare = (w - base).max(0.0);
-                let widths = [
-                    table_w + spare * 0.30,
-                    chart_w + spare * 0.45,
-                    last_w + spare * 0.05,
-                    totals_w + spare * 0.20,
-                ];
-                // The horizontal layout already inserts `item_spacing.x`
-                // between children; setting it to the column gap avoids the
-                // double gap that previously pushed the last column outside
-                // the pane clip rect.
-                ui.spacing_mut().item_spacing.x = gap;
-                ui.horizontal_top(|ui| {
-                    ui.vertical(|ui| {
-                        ui.set_width(widths[0]);
-                        requests_left(ui, d);
-                    });
-                    ui.vertical(|ui| {
-                        ui.set_width(widths[1]);
-                        tokens_chart(ui, d);
-                    });
-                    ui.vertical(|ui| {
-                        ui.set_width(widths[2]);
-                        last_request_block(ui, d);
-                    });
-                    ui.vertical(|ui| {
-                        ui.set_width(widths[3]);
-                        totals_block(ui, d);
-                    });
-                });
-            } else {
-                // Narrow layout (web Console's sub-1600px form): the full-width
-                // request table on top, the three lists below it.
-                requests_left(ui, d);
+    ui.spacing_mut().item_spacing.y = 4.0;
+    ui.add_space(2.0);
+    let w = ui.available_width();
+    let gap = 12.0;
+    let table_w = requests_natural_width(ui, d);
+    let chart_w = chart_natural_width(ui, d).max(170.0);
+    let last_w = last_request_natural_width(ui, d);
+    let totals_w = totals_natural_width(ui, d);
+    let base = table_w + chart_w + last_w + totals_w + 3.0 * gap;
+    if w >= 880.0 && base <= w + 0.5 {
+        // Web Console wide layout: the request table takes the flexible
+        // main column while the three figure lists stay intact. Every
+        // column starts from its measured natural width so a translated
+        // caption can never be clipped by the pane edge.
+        let spare = (w - base).max(0.0);
+        let widths = [
+            table_w + spare * 0.30,
+            chart_w + spare * 0.45,
+            last_w + spare * 0.05,
+            totals_w + spare * 0.20,
+        ];
+        // The horizontal layout already inserts `item_spacing.x`
+        // between children; setting it to the column gap avoids the
+        // double gap that previously pushed the last column outside
+        // the pane clip rect.
+        ui.spacing_mut().item_spacing.x = gap;
+        ui.horizontal_top(|ui| {
+            ui.vertical(|ui| {
+                ui.set_width(widths[0]);
+                // Bounded (user request 27.12.2026: «скорллится должна
+                // только таблица»): the table is the last block of its
+                // column, so its rows scroll inside the space the pane
+                // leaves instead of dragging the whole tab along.
+                requests_left(ui, d, true);
+            });
+            ui.vertical(|ui| {
+                ui.set_width(widths[1]);
+                tokens_chart(ui, d);
+            });
+            ui.vertical(|ui| {
+                ui.set_width(widths[2]);
+                last_request_block(ui, d);
+            });
+            ui.vertical(|ui| {
+                ui.set_width(widths[3]);
+                totals_block(ui, d);
+            });
+        });
+    } else {
+        // Narrow layout (web Console's sub-1600px form): the full-width
+        // request table on top, the three lists below it. Stacked blocks
+        // genuinely need the page scroll, so the table stays unbounded here.
+        egui::ScrollArea::vertical()
+            .id_salt("home_req_tab")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 4.0;
+                ui.add_space(2.0);
+                requests_left(ui, d, false);
                 ui.add_space(14.0);
                 tokens_chart(ui, d);
                 ui.add_space(14.0);
@@ -2388,9 +2464,9 @@ fn render_requests_tab(ui: &mut Ui, d: &EngineDashboard) {
                     ui.add_space(12.0);
                     totals_block(ui, d);
                 }
-            }
-            ui.add_space(6.0);
-        });
+                ui.add_space(6.0);
+            });
+    }
 }
 
 const REQ_HEADER_PX: f32 = 10.5;
@@ -2445,7 +2521,7 @@ fn requests_natural_width(ui: &Ui, d: &EngineDashboard) -> f32 {
     natural.iter().sum()
 }
 
-fn requests_left(ui: &mut Ui, d: &EngineDashboard) {
+fn requests_left(ui: &mut Ui, d: &EngineDashboard, bounded: bool) {
     let pal = palette(ui);
     section_heading(ui, &i18n::tr("Queue"));
     ui.add_space(1.0);
@@ -2473,9 +2549,9 @@ fn requests_left(ui: &mut Ui, d: &EngineDashboard) {
     }
     let header_h = 20.0;
     let row_h = 19.0;
-    let h = header_h + row_h * n_show as f32;
-    let (rect, _) = ui.allocate_exact_size(vec2(w, h), Sense::hover());
-    let p = ui.painter().with_clip_rect(rect);
+    let rows_h = row_h * n_show as f32;
+    // Column layout shared by the pinned header and the scrolling body so the
+    // columns always line up; offsets are relative to the table's left edge.
     let cols = request_columns();
     let header_font = FontId::proportional(REQ_HEADER_PX);
     let cell_font = FontId::monospace(REQ_CELL_PX);
@@ -2492,42 +2568,97 @@ fn requests_left(ui: &mut Ui, d: &EngineDashboard) {
         rows_vals.push(vals);
     }
     let sum: f32 = natural.iter().sum::<f32>().max(1.0);
-    let scale = rect.width() / sum;
+    let scale = w / sum;
     let mut xs: Vec<(f32, f32)> = Vec::with_capacity(7);
-    let mut x = rect.left();
+    let mut x = 0.0;
     for i in 0..7 {
         let wc = natural[i] * scale;
         xs.push((x, wc));
         x += wc;
     }
+    // The header stays pinned; only the rows scroll, and only when they do not
+    // fit the space the pane leaves (user request 27.12.2026: «скорллится
+    // должна только таблица, значения которой не помещаются»).
+    let fits = !bounded || rows_h <= ui.available_height() - 0.5;
+    if fits {
+        let (rect, _) = ui.allocate_exact_size(vec2(w, header_h + rows_h), Sense::hover());
+        paint_request_header(ui, &rect, &cols, &xs, header_h);
+        let body = Rect::from_min_size(
+            pos2(rect.left(), rect.top() + header_h),
+            vec2(w, rows_h),
+        );
+        paint_request_rows(ui, &body, &xs, &rows_vals, row_h);
+    } else {
+        let (hrect, _) = ui.allocate_exact_size(vec2(w, header_h), Sense::hover());
+        paint_request_header(ui, &hrect, &cols, &xs, header_h);
+        egui::ScrollArea::vertical()
+            .id_salt("home_req_rows")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                let (brect, _) = ui.allocate_exact_size(vec2(w, rows_h), Sense::hover());
+                paint_request_rows(ui, &brect, &xs, &rows_vals, row_h);
+            });
+    }
+}
+
+/// Pinned column header of the request table (separator line at its bottom).
+fn paint_request_header(
+    ui: &Ui,
+    rect: &Rect,
+    cols: &[String; 7],
+    xs: &[(f32, f32)],
+    header_h: f32,
+) {
+    let pal = palette(ui);
+    let header_font = FontId::proportional(REQ_HEADER_PX);
+    let p = ui.painter().with_clip_rect(*rect);
     for (i, label) in cols.iter().enumerate() {
         let (x0, wc) = xs[i];
-        let cell = Rect::from_min_size(pos2(x0, rect.top()), vec2(wc, header_h));
+        let cell = Rect::from_min_size(pos2(rect.left() + x0, rect.top()), vec2(wc, header_h));
         let cp = p.with_clip_rect(cell);
-        let galley = fitted_text(ui, label, header_font.clone(), pal.weak, wc - 2.0 * REQ_CELL_INSET);
+        let galley =
+            fitted_text(ui, label, header_font.clone(), pal.weak, wc - 2.0 * REQ_CELL_INSET);
         let gx = if i >= REQ_RIGHT_FROM {
-            x0 + wc - REQ_CELL_INSET - galley.size().x
+            cell.right() - REQ_CELL_INSET - galley.size().x
         } else {
-            x0 + REQ_CELL_INSET
+            cell.left() + REQ_CELL_INSET
         };
         let gy = rect.top() + (header_h - galley.size().y) * 0.5;
         cp.galley(pos2(gx, gy), galley, pal.weak);
     }
     p.line_segment(
-        [pos2(rect.left(), rect.top() + header_h - 1.0), pos2(rect.right(), rect.top() + header_h - 1.0)],
+        [
+            pos2(rect.left(), rect.bottom() - 1.0),
+            pos2(rect.right(), rect.bottom() - 1.0),
+        ],
         Stroke::new(1.0, widgets::pane_border_color(ui)),
     );
+}
+
+/// Request table rows; `rect` is the body area (clipped by the caller's
+/// painter, which the scroll area narrows to the viewport when scrolling).
+fn paint_request_rows(
+    ui: &Ui,
+    rect: &Rect,
+    xs: &[(f32, f32)],
+    rows_vals: &[[String; 7]],
+    row_h: f32,
+) {
+    let pal = palette(ui);
+    let cell_font = FontId::monospace(REQ_CELL_PX);
+    let p = ui.painter().with_clip_rect(*rect);
     for (row_i, vals) in rows_vals.iter().enumerate() {
-        let y = rect.top() + header_h + row_i as f32 * row_h;
+        let y = rect.top() + row_i as f32 * row_h;
         for (i, v) in vals.iter().enumerate() {
             let (x0, wc) = xs[i];
-            let cell = Rect::from_min_size(pos2(x0, y), vec2(wc, row_h));
+            let cell = Rect::from_min_size(pos2(rect.left() + x0, y), vec2(wc, row_h));
             let cp = p.with_clip_rect(cell);
-            let galley = fitted_text(ui, v, cell_font.clone(), pal.text, wc - 2.0 * REQ_CELL_INSET);
+            let galley =
+                fitted_text(ui, v, cell_font.clone(), pal.text, wc - 2.0 * REQ_CELL_INSET);
             let gx = if i >= REQ_RIGHT_FROM {
-                x0 + wc - REQ_CELL_INSET - galley.size().x
+                cell.right() - REQ_CELL_INSET - galley.size().x
             } else {
-                x0 + REQ_CELL_INSET
+                cell.left() + REQ_CELL_INSET
             };
             let gy = y + (row_h - galley.size().y) * 0.5;
             cp.galley(pos2(gx, gy), galley, pal.text);
@@ -3105,6 +3236,7 @@ pub fn status_word(state: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::engine_dashboard::DashRequest;
 
     #[test]
     fn formatters_group_digits_and_compact_ticks() {
@@ -3387,28 +3519,173 @@ mod tests {
         );
     }
 
+    /// First painted galley whose text equals `text`: `(pos, color, height)`.
+    fn text_galley(out: &egui::FullOutput, text: &str) -> Option<(Pos2, Color32, f32)> {
+        out.shapes.iter().find_map(|sh| match &sh.shape {
+            egui::Shape::Text(t) if t.galley.text() == text => {
+                Some((t.pos, t.fallback_color, t.galley.size().y))
+            }
+            _ => None,
+        })
+    }
+
+    /// First painted galley whose text starts with `prefix`.
+    fn text_galley_prefix(out: &egui::FullOutput, prefix: &str) -> Option<(Pos2, Color32, f32)> {
+        out.shapes.iter().find_map(|sh| match &sh.shape {
+            egui::Shape::Text(t) if t.galley.text().starts_with(prefix) => {
+                Some((t.pos, t.fallback_color, t.galley.size().y))
+            }
+            _ => None,
+        })
+    }
+
     #[test]
-    fn hero_value_font_is_compact() {
-        let d = test_board_dashboard();
-        let mut board = BoardView::default();
+    fn hero_values_grow_and_highlight_when_active_and_shrink_when_idle() {
         let ctx = egui::Context::default();
-        let mut out = ctx.run_ui(headless_board_input(vec2(1280.0, 900.0), None), |ui| {
-            board.render(ui, &d);
-        });
-        out.textures_delta.clear();
-        let h = out
-            .shapes
-            .iter()
-            .find_map(|sh| match &sh.shape {
-                egui::Shape::Text(t) if t.galley.text() == "10.0" => Some(t.galley.size().y),
-                _ => None,
+        let size = vec2(1280.0, 900.0);
+        let mut board = BoardView::default();
+        let mut frame = |d: &EngineDashboard| -> egui::FullOutput {
+            let mut out = ctx.run_ui(headless_board_input(size, None), |ui| {
+                board.render(ui, d);
             });
-        let h = h.expect("decode value galley painted");
+            out.textures_delta.clear();
+            out
+        };
+        // Live: generating with a rate, plus a real read so Prefill shows a
+        // plain (idle) figure next to the highlighted Decode one.
+        let mut live = test_board_dashboard();
+        live.live.state = "generating".into();
+        live.live.tok_s = 10.0;
+        live.requests.push(DashRequest {
+            prompt_tokens: Some(2000),
+            prompt_ms: Some(1000.0),
+            ..Default::default()
+        });
+        let out_live = frame(&live);
+        // Idle: no live state and no busy slot — the same Decode figure is
+        // small and plain (the last request still carries its rate).
+        let mut idle = test_board_dashboard();
+        idle.live.state = "ready".into();
+        idle.live.tok_s = 0.0;
+        idle.slots.clear();
+        idle.requests.push(DashRequest {
+            decode_tok_s: Some(10.0),
+            ..Default::default()
+        });
+        let out_idle = frame(&idle);
+
+        let (live_pos, live_c, live_h) = text_galley(&out_live, "10.0").expect("live decode value");
+        let (idle_pos, idle_c, idle_h) = text_galley(&out_idle, "10.0").expect("idle decode value");
         assert!(
-            h < 56.0,
-            "the live value must stay compact, galley {h}px (was ~73 at 62 px)"
+            live_h > idle_h * 1.4,
+            "the active figure must be bigger: {live_h} vs {idle_h}"
         );
-        assert!(HERO_VALUE_FONT_PX <= 44.0);
+        assert!(HERO_VALUE_ACTIVE_PX > HERO_VALUE_IDLE_PX);
+        // The caption row stays clear of the biggest figure.
+        assert!(
+            live_pos.y >= 14.0,
+            "the active figure touches the caption: top {}",
+            live_pos.y
+        );
+        // Bottom-anchored on one baseline: the figure grows upwards only, so
+        // the unit, the sub-line and the charts never move.
+        assert!(
+            (live_pos.y + live_h - (idle_pos.y + idle_h)).abs() < 0.5,
+            "baseline moved: {} vs {}",
+            live_pos.y + live_h,
+            idle_pos.y + idle_h
+        );
+        // Highlighted when active, plain text when idle. Prefill is idle in the
+        // live frame, so it carries the plain colour too.
+        let (_, pre_c, _) = text_galley(&out_live, "2,000").expect("idle prefill value");
+        assert_ne!(live_c, idle_c, "the active figure must be highlighted");
+        assert_eq!(pre_c, idle_c, "idle figures share the plain colour");
+        // The sub-line sits on the same baseline in both states.
+        let sub_live = text_galley_prefix(&out_live, "1 slot").expect("live sub line");
+        let sub_idle = text_galley_prefix(&out_idle, "1 slot").expect("idle sub line");
+        let off_live = sub_live.0.y - (live_pos.y + live_h);
+        let off_idle = sub_idle.0.y - (idle_pos.y + idle_h);
+        assert!(
+            (off_live - off_idle).abs() < 0.5 && (off_live - 2.0).abs() < 0.5,
+            "sub line must hug the baseline: {off_live} / {off_idle}"
+        );
+    }
+
+    #[test]
+    fn requests_table_scrolls_itself_and_not_the_whole_tab() {
+        let mut d = test_board_dashboard();
+        d.requests = (0..12)
+            .map(|i| DashRequest {
+                id: format!("req-{i}"),
+                path: "/v1/chat/completions".into(),
+                slot: 0,
+                output_tokens: Some(1000 + i as i64),
+                decode_tok_s: Some(50.0 + i as f64),
+                duration_s: Some(10.0 + i as f64),
+                ..Default::default()
+            })
+            .collect();
+        let ctx = egui::Context::default();
+        // Short pane: 12 rows (20 + 12*19 = 248 px) do not fit, so only the
+        // rows may scroll — the rest of the tab stays put.
+        let size = vec2(1280.0, 620.0);
+        let mut board = BoardView::default();
+        let mut frame = |input: egui::RawInput| -> egui::FullOutput {
+            let mut out = ctx.run_ui(input, |ui| board.render(ui, &d));
+            out.textures_delta.clear();
+            out
+        };
+        let out1 = frame(headless_board_input(size, None));
+        let header = text_galley(&out1, "Time").expect("table header painted");
+        // Section headings are painted upper-cased.
+        let chart = text_galley(&out1, "TOKENS PER REQUEST").expect("chart painted");
+        // Wheel over the table body. Negative Y moves the content up (the
+        // scroll offset has an inverted axis); small point deltas go straight
+        // to the smooth scroll delta, so one frame per notch is enough.
+        let pointer = pos2(header.0.x + 10.0, header.0.y + 40.0);
+        let wheel_input = || {
+            let mut input = headless_board_input(size, Some(pointer));
+            input.events.push(egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::vec2(0.0, -5.0),
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Wheel,
+                modifiers: egui::Modifiers::default(),
+            });
+            input
+        };
+        let out2 = frame(wheel_input());
+        let out3 = frame(wheel_input());
+        // Header and chart columns did not move.
+        let header2 = text_galley(&out2, "Time").expect("header after one notch");
+        let header3 = text_galley(&out3, "Time").expect("header after scroll");
+        let chart2 = text_galley(&out2, "TOKENS PER REQUEST").expect("chart after one notch");
+        let chart3 = text_galley(&out3, "TOKENS PER REQUEST").expect("chart after scroll");
+        assert!(
+            (header2.0.y - header.0.y).abs() < 0.5
+                && (header3.0.y - header.0.y).abs() < 0.5,
+            "the pinned header moved: {} -> {} -> {}",
+            header.0.y,
+            header2.0.y,
+            header3.0.y
+        );
+        assert!(
+            (chart2.0.y - chart.0.y).abs() < 0.5
+                && (chart3.0.y - chart.0.y).abs() < 0.5,
+            "the other columns moved: {} -> {} -> {}",
+            chart.0.y,
+            chart2.0.y,
+            chart3.0.y
+        );
+        // The rows did.
+        let row1 = text_galley(&out1, "req-0").expect("row painted");
+        let row3 = text_galley(&out3, "req-0").expect("row after scroll");
+        assert!(
+            (row3.0.y - row1.0.y).abs() > 1.0,
+            "the rows must scroll: {} -> {}",
+            row1.0.y,
+            row3.0.y
+        );
     }
 
     #[test]

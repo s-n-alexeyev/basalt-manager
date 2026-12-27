@@ -1382,8 +1382,7 @@ pub struct HomePage {
 
 /// True while the live snapshot is hot: generating / reading or a slot works.
 fn home_live_hot(d: &EngineDashboard) -> bool {
-    let s = d.live.state.to_ascii_lowercase();
-    s == "generating" || s == "reading" || d.slots.iter().any(|s| s.is_processing)
+    crate::ui::home_board::board_busy(d)
 }
 
 impl HomePage {
