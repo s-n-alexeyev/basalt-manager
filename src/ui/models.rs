@@ -623,6 +623,19 @@ fn size_gib_value(bytes: Option<i64>) -> String {
     }
 }
 
+/// The download/update toolbar button is actionable only when there is
+/// something to act on (user request 27.12.2026: «она должна быть
+/// недоступная, если обновлений нет»): a catalog row to download, or an
+/// installed row with an update available. An installed row inside the
+/// search view reads «Installed» and stays disabled.
+fn download_button_enabled(
+    installed: bool,
+    installed_in_search: bool,
+    update_available: bool,
+) -> bool {
+    !installed_in_search && (!installed || update_available)
+}
+
 /// A row of the models table as displayed: an owner group title or a
 /// model row (user request 26.12.2026: the Repository column left the table
 /// and became group header rows; grouping is per HF owner).
@@ -1939,7 +1952,19 @@ impl ModelsApp {
             })
             .unwrap_or(false);
         let sel_installed_search = self.view_search && sel.map(|r| r.local).unwrap_or(false);
-        let download_enabled = sel.is_some() && !sel_installed_search;
+        // An installed row has something to update only when the scan found
+        // an update (user request 27.12.2026: «она должна быть недоступная,
+        // если обновлений нет»).
+        let upd_key = i18n::tr("Update available");
+        let sel_update = sel
+            .map(|r| r.status.as_deref() == Some(upd_key.as_str()))
+            .unwrap_or(false);
+        let download_enabled = sel.is_some()
+            && download_button_enabled(
+                sel.map(|r| r.local).unwrap_or(false),
+                sel_installed_search,
+                sel_update,
+            );
         let download_label = if sel_installed_search {
             i18n::tr("Installed")
         } else {
@@ -7006,6 +7031,21 @@ mod tests {
             !texts.iter().any(|t| t.ends_with(" GB") || t.ends_with("ГБ")),
             "size cells must not carry the unit: {texts:?}"
         );
+    }
+
+    /// The download/update button stays disabled when there is nothing to
+    /// update (user request 27.12.2026: «она должна быть недоступная, если
+    /// обновлений нет»).
+    #[test]
+    fn download_button_disabled_without_update() {
+        // Catalog row: downloadable.
+        assert!(download_button_enabled(false, false, false));
+        // Installed with an update available: actionable.
+        assert!(download_button_enabled(true, false, true));
+        // Installed and up to date: nothing to update.
+        assert!(!download_button_enabled(true, false, false));
+        // Installed row in the search view reads «Installed»: disabled.
+        assert!(!download_button_enabled(true, true, true));
     }
 
     /// Search results must NOT refit the table columns: the widths stay the
