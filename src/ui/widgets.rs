@@ -1104,11 +1104,12 @@ pub fn tab_bar(ui: &mut Ui, id_salt: &str, tabs: &[TabSpec], selected: usize) ->
                 // below because both share `tab_pane_fill`.
                 painter.rect_filled(tab_rect, cr, fill);
                 if is_sel {
-                    // Accent highlight on the TOP edge of the selected tab
-                    // (user request); the inset clears the rounded corners.
+                    // Accent highlight on the BOTTOM edge of the selected
+                    // tab (user request 27.12.2026); the inset clears the
+                    // rounded top corners' side edges, not the square bottom.
                     let line = Rect::from_min_max(
-                        pos2(tab_rect.left() + 3.0, tab_rect.top()),
-                        pos2(tab_rect.right() - 3.0, tab_rect.top() + 2.0),
+                        pos2(tab_rect.left() + 3.0, tab_rect.bottom() - 2.0),
+                        pos2(tab_rect.right() - 3.0, tab_rect.bottom()),
                     );
                     painter.rect_filled(line, 0, accent);
                 }
@@ -1264,6 +1265,10 @@ pub struct UiCell {
     /// Qt `ItemIsUserCheckable` cell (Torrent distribution Seed column):
     /// renders a centered checkbox; clicks report through the table outcome.
     pub check: Option<bool>,
+    /// Icon-only cell (Models status column): renders the vector glyph
+    /// instead of `text`; the glyph keeps the cell colour even on a selected
+    /// row so a green status stays green (user request 27.12.2026).
+    pub icon: Option<VectorIcon>,
 }
 
 impl UiCell {
@@ -1280,10 +1285,15 @@ impl UiCell {
             indent: 0.0,
             link: None,
             check: None,
+            icon: None,
         }
     }
     pub fn check(mut self, v: bool) -> Self {
         self.check = Some(v);
+        self
+    }
+    pub fn icon(mut self, v: VectorIcon) -> Self {
+        self.icon = Some(v);
         self
     }
     pub fn mono(mut self) -> Self {
@@ -1837,6 +1847,21 @@ pub fn table(ui: &mut Ui, state: &mut TableState, cfg: TableConfig<'_>) -> Table
                             });
                             painter.galley(mark.center() - galley.size() * 0.5, galley, color);
                         }
+                    } else if let Some(icon) = cell.icon {
+                        // Icon-only cell (Models status): the glyph replaces
+                        // the status word. It keeps its explicit cell colour
+                        // even on a selected row — a green «up to date» check
+                        // must stay green, not turn into the selection text.
+                        let color = cell.color.unwrap_or_else(|| text_color(ui, cell));
+                        let side = (row_h * 0.66).clamp(12.0, 18.0);
+                        let icon_rect = Rect::from_min_size(
+                            pos2(
+                                cell_rect.left() + pad_x + cell.indent,
+                                cell_rect.center().y - side * 0.5,
+                            ),
+                            vec2(side, side),
+                        );
+                        crate::ui::vector_icons::paint_icon(ui, icon_rect, icon, color);
                     } else {
                         let font = cell_font(ui, cell);
                         // Selected rows use the bright text color (Qt
@@ -3519,6 +3544,58 @@ mod tests {
         // Single click on a header CELL sorts that column.
         let out_last = frame(&mut state, click(w0 + w1 / 2.0, mid_y));
         assert_eq!(out_last.sort_click, Some(1));
+    }
+
+    /// The selected tab's accent highlight sits on its BOTTOM edge, not the
+    /// top (user request 27.12.2026).
+    #[test]
+    fn selected_tab_accent_highlight_is_on_the_bottom_edge() {
+        let ctx = egui::Context::default();
+        ctx.set_visuals(egui::Visuals::dark());
+        let tabs = vec![
+            TabSpec::new("One".to_string()),
+            TabSpec::new("Two".to_string()),
+        ];
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::pos2(0.0, 0.0),
+                    egui::vec2(400.0, 100.0),
+                )),
+                ..Default::default()
+            },
+            |ui| {
+                egui::CentralPanel::default()
+                    .frame(egui::Frame::new().inner_margin(egui::Margin::ZERO))
+                    .show(ui, |ui| {
+                        tab_bar(ui, "tab_accent_test", &tabs, 1);
+                    });
+            },
+        );
+        out.textures_delta.clear();
+        let accent = crate::ui::accent_color(false);
+        let highlights: Vec<egui::Rect> = out
+            .shapes
+            .iter()
+            .filter_map(|sh| match &sh.shape {
+                egui::epaint::Shape::Rect(r) => {
+                    if r.fill == accent && r.stroke.width == 0.0 && r.rect.height() <= 2.5 {
+                        Some(r.rect)
+                    } else {
+                        None
+                    }
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(highlights.len(), 1, "one accent highlight per selected tab");
+        let h = highlights[0];
+        assert!(
+            (h.bottom() - TAB_H).abs() < 1.0,
+            "accent must sit on the tab bottom: {} vs {TAB_H}",
+            h.bottom()
+        );
+        assert!(h.top() >= TAB_H - 3.0, "accent must not sit at the top");
     }
 }
 

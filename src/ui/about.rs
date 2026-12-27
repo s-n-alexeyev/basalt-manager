@@ -73,6 +73,8 @@ fn focus_lost_close(
 }
 
 pub struct AboutApp {
+    /// Shared app context: the logo follows the configured icon theme live.
+    shared: Shared,
     /// Set by Escape / Ctrl+Q / lost focus; the host closes the viewport.
     pub should_close: bool,
     /// Hosted as a main-window subpage: Esc/Ctrl+Q/focus-loss do NOT close
@@ -319,8 +321,9 @@ fn hovered_link(
 }
 
 impl AboutApp {
-    pub(crate) fn new(_shared: Shared) -> Self {
+    pub(crate) fn new(shared: Shared) -> Self {
         let mut app = Self {
+            shared,
             should_close: false,
             page_mode: false,
             was_focused: false,
@@ -440,10 +443,11 @@ impl AboutApp {
             self.body_w = body_w;
             self.measured_lang = lang;
         }
-        // Page mode: pane-tone backdrop + a border around the WHOLE content
-        // area («обводка самого окна about», user request 26.12.2026) — the
-        // page reads as one framed panel like the sidebar, instead of a
-        // bordered card floating in the middle. The body stays centred.
+        // Page mode: pane-tone backdrop with a visibly distinct content card
+        // (user request 27.12.2026: «сделай так чтобы форма отличалась от
+        // подложки»). Both stay borderless; the card uses the inner tab-card
+        // tone (`tab_pane_fill`), which sits away from the backdrop in both
+        // themes (lighter in dark, darker in light).
         if self.page_mode {
             let avail = ui.available_rect_before_wrap();
             ui.painter().rect_filled(
@@ -451,8 +455,6 @@ impl AboutApp {
                 egui::CornerRadius::same(crate::ui::widgets::CORNER_R as u8),
                 crate::ui::widgets::pane_fill(ui),
             );
-            // Borderless (user decision 27.12.2026: no outlines on panels or
-            // cards): pane-tone backdrop, the content stays centred.
             let pad = 12.0;
             let card_w = (self.desired_w + 2.0 * pad).min(avail.width() - 2.0 * pad);
             let card_h = (self.desired_h + 2.0 * pad).min(avail.height() - 2.0 * pad);
@@ -460,7 +462,7 @@ impl AboutApp {
             ui.painter().rect(
                 card,
                 egui::CornerRadius::same(crate::ui::widgets::CORNER_R as u8),
-                crate::ui::widgets::pane_fill(ui),
+                crate::ui::widgets::tab_pane_fill(ui),
                 egui::Stroke::NONE,
                 egui::StrokeKind::Inside,
             );
@@ -503,16 +505,23 @@ impl AboutApp {
                 |ui| {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = HEADER_SPACING;
-                        // Cached rasterisation + cached GPU texture: the logo
-                        // image never changes while the dialog is open.
-                        let rgba = icon::cached_logo_icon(ICON_SIZE as u32, false, "color");
+                        // The logo follows the configured tray-icon style
+                        // live (user request 27.12.2026). `brand_logo_theme`
+                        // keeps the sidebar rule: a dark logo on a light
+                        // system theme flips to the light palette. Raster and
+                        // GPU texture are cached per theme.
+                        let cfg_theme = self.shared.with_config(|c| c.icon_theme.clone());
+                        let logo_theme = super::main_window::brand_logo_theme(&cfg_theme, dark);
+                        let rgba =
+                            icon::cached_logo_icon(ICON_SIZE as u32, false, &logo_theme);
                         let img = egui::ColorImage::from_rgba_unmultiplied(
                             [ICON_SIZE as usize, ICON_SIZE as usize],
                             &rgba,
                         );
+                        let tex_key = format!("about_icon_{logo_theme}");
                         let tex = ui.ctx().load_texture_cached(
-                            "about_icon_color",
-                            egui::Id::unique("about_icon_color"),
+                            tex_key.clone(),
+                            egui::Id::unique(tex_key),
                             img,
                             egui::TextureOptions::LINEAR,
                         );

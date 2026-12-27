@@ -404,11 +404,15 @@ fn paint_area_chart(
 // Board state + render
 // ---------------------------------------------------------------------------
 
-/// 18-row hexagon silhouette summing to 576 cells: rows widen by 2 hexes per
-/// step to the flat waist, then narrow symmetrically (`24..40..24`) — a
-/// proper hexagon outline instead of a rectangular block.
-const HEX_ROWS_576: [usize; 18] = [
-    24, 26, 28, 30, 32, 34, 36, 38, 40, 40, 38, 36, 34, 32, 30, 28, 26, 24,
+/// 28-row hexagon silhouette summing to 576 cells. The rows widen by one hex
+/// per step to the flat waist and narrow symmetrically (`15..27..15`): the
+/// rendered silhouette is a near-regular hexagon (bounding aspect ≈ 1.10, the
+/// regular-hexagon ratio being 2/√3 ≈ 1.155), not the old wide 18-row block.
+/// 576 has no exact equilateral-lattice hexagon (547/631 do), so this is the
+/// closest symmetric arrangement (IoU ≈ 0.986 against a regular hexagon).
+const HEX_ROWS_576: [usize; 28] = [
+    15, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 27, 26, 25, 24,
+    23, 22, 21, 20, 19, 18, 17, 16, 15, 15,
 ];
 const SPLIT_CELLS: usize = 640;
 const MAP_GAP: f32 = 2.0;
@@ -1872,8 +1876,8 @@ fn map_layout(n: usize, rect: Rect) -> MapLayout {
         };
     }
     let gap = MAP_GAP;
-    let (rows_widths, max_cols, rows_n) = if n == 576 {
-        (HEX_ROWS_576.to_vec(), 40usize, 18usize)
+    let (rows_widths, _, _) = if n == 576 {
+        (HEX_ROWS_576.to_vec(), 27usize, 28usize)
     } else {
         let cols = if n >= 36 { 36 } else { n.max(1) };
         let rows = (n + cols - 1) / cols;
@@ -1886,6 +1890,10 @@ fn map_layout(n: usize, rect: Rect) -> MapLayout {
         }
         (widths, cols, rows)
     };
+    // Derive the grid extent from the row profile instead of hard-coding it:
+    // the silhouette (and the test below) follows whatever the row array is.
+    let max_cols = rows_widths.iter().copied().max().unwrap_or(1).max(1);
+    let rows_n = rows_widths.len();
     let w_by_width = (rect.width() + gap) / (max_cols as f32).max(1.0) - gap;
     let h_factor = rows_n as f32 * 0.866 + 0.2887;
     let w_by_height = (rect.height() - rows_n as f32 * gap * 0.87).max(1.0) / h_factor.max(0.1);
@@ -3066,21 +3074,21 @@ mod tests {
     }
 
     #[test]
-    fn expert_map_silhouette_is_an_eighteen_row_hexagon_covering_576_cells() {
+    fn expert_map_silhouette_is_a_regular_hexagon_covering_576_cells() {
+        assert_eq!(HEX_ROWS_576.len(), 28);
         assert_eq!(HEX_ROWS_576.iter().sum::<usize>(), 576);
-        // Widens to a single flat waist, narrows back symmetrically.
-        for i in 0..9 {
-            assert_eq!(HEX_ROWS_576[i], HEX_ROWS_576[17 - i]);
+        // Symmetric top-to-bottom around the flat 27/27 waist.
+        for i in 0..14 {
+            assert_eq!(HEX_ROWS_576[i], HEX_ROWS_576[27 - i]);
         }
-        assert!(HEX_ROWS_576[8] >= 39 && HEX_ROWS_576[9] >= 39);
+        assert_eq!(HEX_ROWS_576[13], 27);
+        assert_eq!(HEX_ROWS_576[14], 27);
         let rect = Rect::from_min_size(pos2(0.0, 0.0), vec2(372.0, 160.0));
         let layout = map_layout(576, rect);
         assert_eq!(layout.centers.len(), 576);
-        assert_eq!(layout.row_cells.len(), 18);
+        assert_eq!(layout.row_cells.len(), 28);
         assert_eq!(layout.row_cells.iter().map(|r| r.len()).sum::<usize>(), 576);
-        // Every cell stays inside the rect (rounded to half a pixel) and the
-        // top/bottom rows are much narrower than the waist -> hexagon, not a
-        // rectangle.
+        // Every cell stays inside the rect (rounded to half a pixel).
         for c in &layout.centers {
             assert!(c.x >= rect.left() - 0.5 && c.x <= rect.right() + 0.5);
             assert!(c.y >= rect.top() - 0.5 && c.y <= rect.bottom() + 0.5);
@@ -3091,8 +3099,23 @@ mod tests {
             let b = layout.centers[*cells.last().unwrap()].x;
             b - a
         };
-        assert!(span(0) < span(8) * 0.75, "top row narrower than waist");
-        assert!(span(17) < span(9) * 0.75, "bottom row narrower than waist");
+        assert!(span(0) < span(13) * 0.75, "top row narrower than waist");
+        assert!(span(27) < span(14) * 0.75, "bottom row narrower than waist");
+        // Bounding silhouette of the laid-out hexagons: pointy-top cells have
+        // width sqrt(3)*r and height 2*r, so the outline aspect must sit near
+        // the regular hexagon's 2/sqrt(3) ~ 1.155 (the old 18-row layout was
+        // ~2.5:1 — a wide slab, not a hexagon).
+        let min_x = layout.centers.iter().map(|c| c.x).fold(f32::INFINITY, f32::min);
+        let max_x = layout.centers.iter().map(|c| c.x).fold(f32::NEG_INFINITY, f32::max);
+        let min_y = layout.centers.iter().map(|c| c.y).fold(f32::INFINITY, f32::min);
+        let max_y = layout.centers.iter().map(|c| c.y).fold(f32::NEG_INFINITY, f32::max);
+        let width = max_x - min_x + layout.radius * 3.0_f32.sqrt();
+        let height = max_y - min_y + layout.radius * 2.0;
+        let aspect = width / height;
+        assert!(
+            (0.95..=1.25).contains(&aspect),
+            "hexagon aspect {aspect:.3} outside the regular-hexagon range"
+        );
     }
 
     #[test]

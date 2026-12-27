@@ -285,6 +285,10 @@ pub struct EngineConfigApp {
     /// landed on the editor before `show` runs (the press must start the
     /// restore window; waiting for the release loses the hold frames).
     editor_rect: Option<egui::Rect>,
+    /// Editor scroll VIEWPORT rect from the last frame (the frameless
+    /// editor's visible area; tests assert it stays viewport-sized and fills
+    /// the pane to the bottom).
+    editor_viewport: Option<egui::Rect>,
     /// Editor context menu state at the end of the last frame.
     ctx_menu_open: bool,
     /// Rect of the editor context menu shown last frame
@@ -548,6 +552,7 @@ impl EngineConfigApp {
             editor_hover: None,
             right_click_at: None,
             editor_rect: None,
+            editor_viewport: None,
             ctx_menu_open: false,
             menu_rect: None,
             sel_snapshot: None,
@@ -2053,16 +2058,11 @@ impl EngineConfigApp {
                         }
                     });
                 });
-            // Static border around the editor viewport (user request
-            // 26.12.2026: «не срезать рамку при скролинге»): it stays put
-            // while the content scrolls inside; the TextEdit's own frame is
-            // suppressed above so nothing scrolls/clips.
-            ui.painter().rect_stroke(
-                editor_scroll_out.inner_rect,
-                egui::CornerRadius::same(crate::ui::widgets::CORNER_R as u8),
-                egui::Stroke::new(1.0, crate::ui::widgets::pane_border_color(ui)),
-                egui::StrokeKind::Inside,
-            );
+            // No frame around the editor (user request 27.12.2026: «тут тоже
+            // надо убрать рамки»): the TextEdit's own frame stays suppressed,
+            // and no static viewport border is drawn. The viewport rect is
+            // still remembered for the geometry tests.
+            self.editor_viewport = Some(editor_scroll_out.inner_rect);
             if let Some((line, col, reason)) = &self.json_err {
                 ui.add(
                     egui::Label::new(
@@ -2788,15 +2788,12 @@ mod tests {
         );
     }
 
-    /// The editor border is a static frame around the scroll VIEWPORT, not
-    /// around the full content — it must stay put while the content scrolls
-    /// inside (user request 26.12.2026: «не срезать рамку при скролинге»).
-    /// With 200 lines of content the frame's height stays viewport-sized
-    /// (far below the content height), proving it is drawn at the
-    /// ScrollArea's `inner_rect` rather than around the scrolling content
-    /// (which would be several thousand px tall and clip at the viewport).
+    /// The frameless editor stays viewport-sized with long content: the
+    /// visible scroll rect is far below the full text height, and no static
+    /// pane-bordered frame is painted anywhere in the page (user request
+    /// 27.12.2026: «тут тоже надо убрать рамки»).
     #[test]
-    fn editor_frame_is_viewport_sized_not_content_sized() {
+    fn editor_has_no_frame_and_is_viewport_sized() {
         let rt = tokio::runtime::Runtime::new().unwrap();
         let shared = crate::ui::new_context(
             crate::config::Config::default(),
@@ -2819,40 +2816,37 @@ mod tests {
             |ui| app.render(ui),
         );
         out.textures_delta.clear();
-        // The editor frame: the tallest radius-4 pane-bordered rect (the
-        // toolbar frame is short; the editor frame fills the rest).
-        let frame_h = out
-            .shapes
-            .iter()
-            .filter_map(|sh| match &sh.shape {
-                egui::epaint::Shape::Rect(r) => {
-                    if r.stroke.width > 0.0
-                        && r.stroke.color == border
-                        && r.corner_radius.nw == crate::ui::widgets::CORNER_R as u8
-                    {
-                        Some(r.rect.height())
-                    } else {
-                        None
-                    }
-                }
-                _ => None,
-            })
-            .max_by(|a, b| a.partial_cmp(b).unwrap())
-            .expect("editor frame outline missing");
+        let viewport = app
+            .editor_viewport
+            .expect("editor viewport rect recorded");
         // Viewport-sized (well under the window height), NOT content-sized
         // (200 monospace lines would be several thousand px tall).
         assert!(
-            frame_h < size.y,
-            "editor frame must be viewport-sized, got height {frame_h} for a {} px window",
+            viewport.height() < size.y,
+            "editor viewport must be viewport-sized, got height {} for a {} px window",
+            viewport.height(),
             size.y
         );
+        // No pane-bordered frame anywhere in the page.
+        let framed = out
+            .shapes
+            .iter()
+            .any(|sh| match &sh.shape {
+                egui::epaint::Shape::Rect(r) => {
+                    r.stroke.width > 0.0
+                        && r.stroke.color == border
+                        && r.corner_radius.nw == crate::ui::widgets::CORNER_R as u8
+                }
+                _ => false,
+            });
+        assert!(!framed, "the editor page must not paint a frame");
     }
 
-    /// With a valid (error-free) config the editor fills the pane all the way
-    /// to the bottom, so its frame bottom aligns with the content/sidebar
-    /// bottom (identical margins, user request 26.12.2026: «зачем снизу такой
-    /// отступ??»). The 24 px for the JSON status line is reserved only when
-    /// there is an error.
+    /// With a valid (error-free) config the frameless editor fills the pane
+    /// all the way to the bottom, so its viewport bottom aligns with the
+    /// content/sidebar bottom (identical margins, user request 26.12.2026:
+    /// «зачем снизу такой отступ??»). The 24 px for the JSON status line is
+    /// reserved only when there is an error.
     #[test]
     fn editor_fills_to_bottom_when_json_valid() {
         let rt = tokio::runtime::Runtime::new().unwrap();
@@ -2872,7 +2866,6 @@ mod tests {
         app.text = lines.join("\n");
         let size = egui::vec2(900.0, 700.0);
         let ctx = egui::Context::default();
-        let border = Color32::from_rgb(0x68, 0x6D, 0x77); // dark-theme pane border
         let mut out = ctx.run_ui(
             egui::RawInput {
                 screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), size)),
@@ -2882,31 +2875,15 @@ mod tests {
         );
         out.textures_delta.clear();
         assert!(app.json_err.is_none(), "test json must be valid");
-        // The editor frame: the lowest radius-4 pane-bordered rect (the
-        // toolbar frame is short and sits at the top).
-        let frame_bottom = out
-            .shapes
-            .iter()
-            .filter_map(|sh| match &sh.shape {
-                egui::epaint::Shape::Rect(r) => {
-                    if r.stroke.width > 0.0
-                        && r.stroke.color == border
-                        && r.corner_radius.nw == crate::ui::widgets::CORNER_R as u8
-                    {
-                        Some(r.rect.bottom())
-                    } else {
-                        None
-                    }
-                }
-                _ => None,
-            })
-            .max_by(|a, b| a.partial_cmp(b).unwrap())
-            .expect("editor frame outline missing");
-        // The frame bottom sits at the content bottom (size.y - 8), NOT 24 px
-        // higher (the old unconditional reservation).
+        let viewport = app
+            .editor_viewport
+            .expect("editor viewport rect recorded");
+        // The viewport bottom sits at the content bottom (size.y - 8), NOT
+        // 24 px higher (the old unconditional reservation).
         assert!(
-            frame_bottom > size.y - 20.0,
-            "editor must fill to the bottom when json is valid, got bottom {frame_bottom} for a {} px window",
+            viewport.bottom() > size.y - 20.0,
+            "editor must fill to the bottom when json is valid, got bottom {} for a {} px window",
+            viewport.bottom(),
             size.y
         );
     }

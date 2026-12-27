@@ -1758,8 +1758,8 @@ fn sidebar_row(ui: &mut Ui, label: &str, count: usize, selected: bool) -> egui::
     resp
 }
 
-/// qBittorrent-style flat detail tab with a small glyph and an accent top
-/// line on the selected tab.
+/// qBittorrent-style flat detail tab with a small glyph and an accent bottom
+/// line on the selected tab (same rule as `widgets::tab_bar`).
 fn detail_tab_button(ui: &mut Ui, glyph: &str, label: &str, selected: bool) -> egui::Response {
     let dark = ui.visuals().dark_mode;
     let rgba = crate::icon::cached_mono_menu_icon(glyph, 14, dark);
@@ -1789,7 +1789,7 @@ fn detail_tab_button(ui: &mut Ui, glyph: &str, label: &str, selected: bool) -> e
         let accent = super::accent_color(!dark);
         painter.hline(
             rect.x_range(),
-            rect.top() + 1.0,
+            rect.bottom() - 1.0,
             egui::Stroke::new(2.0, accent),
         );
     } else if resp.hovered() {

@@ -2310,6 +2310,8 @@ impl ModelsApp {
             }
             let up_to_date = i18n::tr("Up to date");
             let update_avail = i18n::tr("Update available");
+            let not_installed = i18n::tr("Not installed");
+            let not_on_hf = i18n::tr("Not on HF");
             let headers: [String; 3] = [
                 i18n::tr("Model"),
                 i18n::tr("Size"),
@@ -2395,12 +2397,23 @@ impl ModelsApp {
                     if let Some(c) = base_color {
                         size_cell = size_cell.color(c);
                     }
-                    let mut status_text = r.status.clone().unwrap_or_default();
+                    let base_status = r.status.clone().unwrap_or_default();
+                    let mut status_text = base_status.clone();
+                    // Word statuses become their glyph (user request
+                    // 27.12.2026): the glyph keeps the same colour the word
+                    // had; the full translated status stays in the tooltip.
+                    let mut status_icon = status_glyph(
+                        &base_status,
+                        &up_to_date,
+                        &update_avail,
+                        &not_installed,
+                        &not_on_hf,
+                    );
                     let mut status_color = if loaded {
                         loaded_color
-                    } else if status_text == up_to_date {
+                    } else if base_status == up_to_date {
                         theme_row_color("up_to_date", dark).unwrap_or(loaded_color)
-                    } else if status_text == update_avail {
+                    } else if base_status == update_avail {
                         update_color
                     } else {
                         dim_color
@@ -2408,7 +2421,9 @@ impl ModelsApp {
                     // Original `_row_override` / `_override_tooltip`: active
                     // transfers override the status cell with the averaged
                     // percentage ("{pct:.2f}%"), the details live in the row
-                    // tooltip; the SHA job overrides the same way.
+                    // tooltip; the SHA job overrides the same way. A
+                    // percentage is progress data, not a status word, so it
+                    // stays as text instead of a glyph.
                     let mut names: Vec<String> = vec![r.name.clone()];
                     names.extend(r.parts.iter().map(|p| p.name.clone()));
                     let entries: Vec<(String, f64, String)> = names
@@ -2422,6 +2437,7 @@ impl ModelsApp {
                         let pct =
                             entries.iter().map(|(_, p, _)| p).sum::<f64>() / entries.len() as f64;
                         status_text = format!("{pct:.2}%");
+                        status_icon = None;
                         status_color = theme_row_color("models_state_downloading", dark)
                             .unwrap_or(status_color);
                         status_tip = Some(if entries.len() == 1 {
@@ -2443,6 +2459,7 @@ impl ModelsApp {
                     } else if let Some((base, done, total, pct)) = &sha_active {
                         if *base == r.base {
                             status_text = format!("{pct:.2}%");
+                            status_icon = None;
                             status_color = theme_row_color("models_state_downloading", dark)
                                 .unwrap_or(status_color);
                             status_tip = Some(format!(
@@ -2455,15 +2472,31 @@ impl ModelsApp {
                         names.iter().find_map(|n| partial_lookup.get(n)),
                         r.remote_size,
                     ) {
-                        status_text = text;
-                        status_color = if key == "st_sha_bad" {
-                            theme_row_color("st_sha_bad", dark).unwrap_or(dim_color)
+                        if key == "st_sha_bad" {
+                            // Corrupt part: warning glyph; the old long
+                            // «Corrupt part: size» text moves into the
+                            // tooltip together with the resume advice.
+                            status_text = String::new();
+                            status_icon = Some(VectorIcon::Warning);
+                            status_color =
+                                theme_row_color("dup_hash", dark).unwrap_or(dim_color);
+                            status_tip = Some(format!("{text}\n{tip}"));
                         } else {
-                            theme_row_color("st_partial", dark).unwrap_or(status_color)
-                        };
-                        status_tip = Some(tip);
+                            status_text = text;
+                            status_icon = None;
+                            status_color =
+                                theme_row_color("st_partial", dark).unwrap_or(status_color);
+                            status_tip = Some(tip);
+                        }
+                    }
+                    if status_icon.is_some() && status_tip.is_none() {
+                        status_tip = Some(base_status.clone());
+                        status_text = String::new();
                     }
                     let mut status_cell = UiCell::new(status_text).color(status_color);
+                    if let Some(icon) = status_icon {
+                        status_cell = status_cell.icon(icon);
+                    }
                     if let Some(t) = status_tip {
                         status_cell = status_cell.tip_text(t);
                     }
@@ -4409,6 +4442,29 @@ fn models_row_menu_items(
         ));
     }
     items
+}
+
+/// Glyph for a word status in the Models table (user request 27.12.2026:
+/// «глиф должен заменять статусное слово, отражать его»). Percentages and
+/// byte sizes are progress data, not statuses, and never reach this mapping.
+fn status_glyph(
+    status: &str,
+    up_to_date: &str,
+    update_avail: &str,
+    not_installed: &str,
+    not_on_hf: &str,
+) -> Option<VectorIcon> {
+    if status == up_to_date {
+        Some(VectorIcon::Check)
+    } else if status == update_avail {
+        Some(VectorIcon::Restart)
+    } else if status == not_installed {
+        Some(VectorIcon::CircleDashed)
+    } else if status == not_on_hf {
+        Some(VectorIcon::CloudOff)
+    } else {
+        None
+    }
 }
 
 /// Status override for partial / corrupt downloads on disk (original
@@ -6556,6 +6612,22 @@ mod tests {
         assert!(text.starts_with("Corrupt part:"), "{text}");
         assert!(tip.contains(".B.basalt.part.sha-bad-1"), "{tip}");
         assert!(partial_status_override(None, None).is_none());
+    }
+
+    #[test]
+    fn status_glyph_replaces_word_statuses_with_matching_icons() {
+        use crate::ui::vector_icons::VectorIcon;
+        let up = i18n::tr("Up to date");
+        let upd = i18n::tr("Update available");
+        let absent = i18n::tr("Not installed");
+        let nohf = i18n::tr("Not on HF");
+        assert_eq!(status_glyph(&up, &up, &upd, &absent, &nohf), Some(VectorIcon::Check));
+        assert_eq!(status_glyph(&upd, &up, &upd, &absent, &nohf), Some(VectorIcon::Restart));
+        assert_eq!(status_glyph(&absent, &up, &upd, &absent, &nohf), Some(VectorIcon::CircleDashed));
+        assert_eq!(status_glyph(&nohf, &up, &upd, &absent, &nohf), Some(VectorIcon::CloudOff));
+        // Progress values are not word statuses: they stay as text.
+        assert_eq!(status_glyph("42.00%", &up, &upd, &absent, &nohf), None);
+        assert_eq!(status_glyph("", &up, &upd, &absent, &nohf), None);
     }
 
     #[test]

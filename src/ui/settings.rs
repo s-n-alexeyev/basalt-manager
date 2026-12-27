@@ -157,6 +157,22 @@ impl SettingsApp {
         }
     }
 
+    /// Apply the icon-style selection immediately (user decision
+    /// 27.12.2026): persist only this key, refresh the shared desktop-entry
+    /// icon source and notify the tray daemon so tray/sidebar/About update
+    /// without waiting for Save.
+    fn apply_icon_theme_live(&mut self) {
+        let theme = self.draft.icon_theme.clone();
+        {
+            let mut cfg = self.shared.cfg.lock().unwrap();
+            cfg.icon_theme = theme.clone();
+        }
+        self.shared.save_config();
+        crate::ipc::send(&crate::ipc::Msg::ConfigChanged);
+        #[cfg(unix)]
+        let _ = crate::icon::ensure_app_icon_entry(&theme);
+    }
+
     /// Drain the password-prompt result channel so the prompt can finish and
     /// the next frame reflects the updated sudo status.
     fn drain_password(&mut self) {
@@ -273,6 +289,7 @@ impl SettingsApp {
         let mut content_h = 0.0;
         let mut forget_sudo = false;
         let mut set_sudo = false;
+        let mut icon_theme_changed = false;
         let mut new_pwd_rx: Option<std::sync::mpsc::Receiver<super::prompt::PromptAnswer>> = None;
         let sudo_status = self.sudo_status();
         // No page backdrop on settings (user request 26.12.2026:
@@ -346,6 +363,10 @@ impl SettingsApp {
                         &i18n::tr("Tray icon style:"),
                         None,
                         |ui| {
+                            // Live apply (user decision 27.12.2026): choosing
+                            // an icon style takes effect everywhere at once,
+                            // independently of the Save button.
+                            let old_icon_theme = draft.icon_theme.clone();
                             combo(
                                 ui,
                                 field_w,
@@ -373,6 +394,9 @@ impl SettingsApp {
                                     );
                                 },
                             );
+                            if draft.icon_theme != old_icon_theme {
+                                icon_theme_changed = true;
+                            }
                         },
                     );
 
@@ -907,6 +931,9 @@ impl SettingsApp {
                 content_h = content_ir.response.rect.height();
             });
         self.settings_tab = tab_sel;
+        if icon_theme_changed {
+            self.apply_icon_theme_live();
+        }
 
         if forget_sudo {
             {

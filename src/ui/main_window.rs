@@ -604,7 +604,7 @@ fn sidebar_row(
 
 /// Sidebar brand logo palette: on a light theme the `dark` palette is
 /// replaced with `light` so the hexagons stay visible on the white panel.
-fn brand_logo_theme(cfg_theme: &str, light: bool) -> String {
+pub(crate) fn brand_logo_theme(cfg_theme: &str, light: bool) -> String {
     if light && cfg_theme.trim().eq_ignore_ascii_case("dark") {
         "light".to_string()
     } else {
@@ -3210,10 +3210,10 @@ mod tests {
 
     /// The About subpage has no header band and is borderless (user decision
     /// 27.12.2026: no outlines on panels/cards): a pane-tone backdrop fills
-    /// the content area, with the centred pane-tone content card; no Back
-    /// button and no outlines.
+    /// the content area, with the centred content card in the distinct inner
+    /// tab-card tone; no Back button and no outlines.
     #[test]
-    fn about_subpage_no_header_and_borderless_backdrop_card() {
+    fn about_subpage_no_header_and_distinct_backdrop_card() {
         // No measure_guard here: `AboutApp::new` takes the shared guard
         // internally for its headless size measurement, so holding it in
         // this test deadlocks the suite (same trap as `SettingsApp::new`).
@@ -3225,42 +3225,45 @@ mod tests {
         out.textures_delta.clear();
         let border = Color32::from_rgb(0x68, 0x6D, 0x77);
         let pane = Color32::from_rgb(0x1B, 0x1E, 0x20);
+        let card_fill = Color32::from_rgb(0x22, 0x26, 0x2A);
         let cr = CornerRadius::same(crate::ui::widgets::CORNER_R as u8);
-        // Two pane-tone rects inside the content area (right of the sidebar):
-        // the whole-area backdrop (wide) and the centred card (narrow).
-        let panes: Vec<egui::Rect> = out
-            .shapes
-            .iter()
-            .filter_map(|sh| match &sh.shape {
-                egui::epaint::Shape::Rect(r) => {
-                    if r.fill == pane
-                        && r.stroke.width == 0.0
-                        && r.corner_radius == cr
-                        && r.rect.left() >= SIDEBAR_W
-                    {
-                        Some(r.rect)
-                    } else {
-                        None
+        let rect_with = |fill: Color32| -> Vec<egui::Rect> {
+            out.shapes
+                .iter()
+                .filter_map(|sh| match &sh.shape {
+                    egui::epaint::Shape::Rect(r) => {
+                        if r.fill == fill
+                            && r.stroke.width == 0.0
+                            && r.corner_radius == cr
+                            && r.rect.left() >= SIDEBAR_W
+                        {
+                            Some(r.rect)
+                        } else {
+                            None
+                        }
                     }
-                }
-                _ => None,
-            })
-            .collect();
-        assert!(
-            panes.len() >= 2,
-            "expected content-area backdrop + card, got {}",
-            panes.len()
-        );
-        let area = panes
+                    _ => None,
+                })
+                .collect()
+        };
+        let backdrops = rect_with(pane);
+        let cards = rect_with(card_fill);
+        assert!(!backdrops.is_empty(), "About content-area backdrop missing");
+        assert!(!cards.is_empty(), "About content card missing");
+        let area = backdrops
             .iter()
             .max_by(|a, b| a.width().partial_cmp(&b.width()).unwrap())
             .copied()
             .expect("content-area backdrop");
-        let card = panes
+        let card = cards
             .iter()
             .min_by(|a, b| a.width().partial_cmp(&b.width()).unwrap())
             .copied()
             .expect("card");
+        assert!(
+            card.width() < area.width() && card.height() < area.height(),
+            "card must be visibly smaller than the backdrop"
+        );
         assert!(
             area.right() > size.x - 2.0 * SHELL_MARGIN,
             "content-area backdrop does not span the content area: right={}",

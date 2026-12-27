@@ -1,6 +1,6 @@
 [package]
 name = "basalt-manager"
-version = "2.1.0"
+version = "2.2.0"
 edition = "2024"
 description = "Rust port of basalt-manager: tray app for the basalt inference engine"
 license = "GPL-3.0-or-later"

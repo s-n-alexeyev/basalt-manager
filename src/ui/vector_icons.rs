@@ -102,11 +102,17 @@ pub enum VectorIcon {
     Filter,
     /// Translation: Latin «A» beside CJK «文».
     Translate,
+    /// Not installed / absent: dashed circle.
+    CircleDashed,
+    /// Not on Hugging Face: cloud with a slash.
+    CloudOff,
+    /// Corrupt / warning: triangle with an exclamation mark.
+    Warning,
 }
 
 impl VectorIcon {
     /// Every icon variant — used by tests and the asset rasteriser.
-    pub const ALL: [VectorIcon; 40] = [
+    pub const ALL: [VectorIcon; 43] = [
         VectorIcon::Home,
         VectorIcon::Models,
         VectorIcon::Monitoring,
@@ -148,6 +154,9 @@ impl VectorIcon {
         VectorIcon::TriangleDown,
         VectorIcon::Filter,
         VectorIcon::Translate,
+        VectorIcon::CircleDashed,
+        VectorIcon::CloudOff,
+        VectorIcon::Warning,
     ];
 
     pub fn page_icon(page: crate::ui::main_window::MainPage) -> Self {
@@ -210,6 +219,9 @@ impl VectorIcon {
             VectorIcon::TriangleDown => include_str!("../../assets/icons/triangle_down.svg"),
             VectorIcon::Filter => include_str!("../../assets/icons/filter.svg"),
             VectorIcon::Translate => include_str!("../../assets/icons/translate.svg"),
+            VectorIcon::CircleDashed => include_str!("../../assets/icons/circle_dashed.svg"),
+            VectorIcon::CloudOff => include_str!("../../assets/icons/cloud_off.svg"),
+            VectorIcon::Warning => include_str!("../../assets/icons/warning.svg"),
         }
     }
 }

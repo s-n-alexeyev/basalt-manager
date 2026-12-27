@@ -1936,36 +1936,39 @@ impl eframe::App for HostApp {
                 &self.mismatch_busy,
                 &mut self.mismatch_offered,
             );
-            // Rebuild menu/icon when the tray-appearance config changed.
-            let (show_icons, theme) = self
-                .shared
-                .with_config(|c| (c.show_menu_icons, c.icon_theme.clone()));
-            let wiz_open = self.wizard_open();
-            if show_icons != self.last_show_icons
-                || theme != self.last_theme
-                || wiz_open != self.last_wizard_open
-            {
-                self.last_show_icons = show_icons;
-                self.last_theme = theme.clone();
-                self.last_wizard_open = wiz_open;
-                if let Some(tray) = self.tray.as_ref() {
-                    let active = self.last_active.unwrap_or(false);
-                    tray.set_menu(Some(Box::new(build_menu(
-                        &self.shared,
-                        active,
-                        show_icons,
-                        &theme,
-                        wiz_open,
-                        &tray_service(&self.shared),
-                    ))));
-                    let rgba = if self.animating {
-                        icon::make_logo_icon_busy(64, active, self.spin_step, &theme)
-                    } else {
-                        icon::make_logo_icon(64, active, &theme)
-                    };
-                    if let Ok(new_icon) = Icon::from_rgba(rgba, 64, 64) {
-                        let _ = tray.set_icon(Some(new_icon));
-                    }
+        }
+        // Rebuild menu/icon when the tray-appearance config changed. Checked
+        // EVERY frame (not only on the poll tick) so a settings change takes
+        // effect immediately (user request 27.12.2026: icon style applies
+        // live, without waiting for Save or the next poll).
+        let (show_icons, theme) = self
+            .shared
+            .with_config(|c| (c.show_menu_icons, c.icon_theme.clone()));
+        let wiz_open = self.wizard_open();
+        if show_icons != self.last_show_icons
+            || theme != self.last_theme
+            || wiz_open != self.last_wizard_open
+        {
+            self.last_show_icons = show_icons;
+            self.last_theme = theme.clone();
+            self.last_wizard_open = wiz_open;
+            if let Some(tray) = self.tray.as_ref() {
+                let active = self.last_active.unwrap_or(false);
+                tray.set_menu(Some(Box::new(build_menu(
+                    &self.shared,
+                    active,
+                    show_icons,
+                    &theme,
+                    wiz_open,
+                    &tray_service(&self.shared),
+                ))));
+                let rgba = if self.animating {
+                    icon::make_logo_icon_busy(64, active, self.spin_step, &theme)
+                } else {
+                    icon::make_logo_icon(64, active, &theme)
+                };
+                if let Ok(new_icon) = Icon::from_rgba(rgba, 64, 64) {
+                    let _ = tray.set_icon(Some(new_icon));
                 }
             }
         }
