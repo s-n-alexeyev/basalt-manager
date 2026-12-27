@@ -44,12 +44,15 @@ pub const HOME_HERO_DEFAULT_FRAC: f32 = 0.56;
 const HIST_SAMPLES: usize = 60;
 /// Right column reserved for the axis tick of a hero chart.
 const CHART_TICK_W: f32 = 34.0;
-/// Height of the band reserved INSIDE a hero chart (at its bottom) for the
-/// hover readout: the transient number stays within the chart, below the
-/// plot and the guide line, and never lands on the hero's static rows
-/// (user request 27.12.2026: «временная информация перекрывает данные» +
-/// «подсказку ниже»).
-const HOVER_READOUT_H: f32 = 16.0;
+/// Height of the band reserved INSIDE a hero chart at its TOP: the axis-tick
+/// row plus one row below it for the hover readout (user request
+/// 27.12.2026: «временная информация перекрывает данные» + «под цифрами 400,
+/// на этом уровне»). The readout never leaves the chart and never lands on
+/// the hero's static rows nor over the speed line.
+const HOVER_READOUT_H: f32 = 30.0;
+/// Vertical offset of the hover readout inside that band: one row below the
+/// axis-tick digits (the tick glyph row is ~13 px tall).
+const HOVER_READOUT_ROW: f32 = 15.0;
 
 fn mix(a: Color32, b: Color32, t: f64) -> Color32 {
     let f = t.clamp(0.0, 1.0);
@@ -645,12 +648,12 @@ fn paint_web_chart(
         return;
     }
     let max = chart_max_of(series, shown);
-    // The plot leaves a bottom band free for the hover readout: transient
-    // info stays inside the chart, below the plot and the guide line, and
-    // never overlaps the hero's static rows.
+    // The plot leaves the reserved TOP band free (axis tick + the hover
+    // readout row below it), so transient info never overlaps the hero's
+    // static rows nor the speed line.
     let plot = Rect::from_min_max(
-        chart_rect.left_top(),
-        pos2(chart_rect.right() - CHART_TICK_W, chart_rect.bottom() - HOVER_READOUT_H),
+        pos2(chart_rect.left(), chart_rect.top() + HOVER_READOUT_H),
+        pos2(chart_rect.right() - CHART_TICK_W, chart_rect.bottom()),
     );
     let n = series.len();
     let base = plot.bottom();
@@ -752,10 +755,9 @@ fn paint_web_chart(
             let g = p
                 .fonts_mut(|f| f.layout_no_wrap(label, FontId::monospace(11.0), text_color));
             let flip = frac > 0.60;
-            // Inside the reserved band at the chart BOTTOM (see
-            // HOVER_READOUT_H): below the plot and the guide line, never on
-            // the hero's static rows.
-            let top = (chart_rect.bottom() - g.size().y - 2.0).max(plot.top());
+            // One row below the axis-tick digits, inside the reserved top
+            // band (see HOVER_READOUT_H): never on the hero's static rows.
+            let top = chart_rect.top() + HOVER_READOUT_ROW;
             if flip {
                 p.galley(pos2(x - 8.0 - g.size().x, top), g, text_color);
             } else {
@@ -4024,15 +4026,18 @@ mod tests {
             "hero sub line must end above the chart: {sub:?} vs chart top {chart_top}"
         );
         assert!(
-            readout.0 >= chart_bottom - HOVER_READOUT_H && readout.1 <= chart_bottom,
-            "readout must sit in the chart bottom band: {readout:?} vs [{}, {chart_bottom}]",
-            chart_bottom - HOVER_READOUT_H
+            readout.0 >= chart_top + HOVER_READOUT_ROW - 0.5
+                && readout.1 <= chart_top + HOVER_READOUT_H,
+            "readout must sit one row below the tick inside the top band: {readout:?} vs [{}, {}]",
+            chart_top + HOVER_READOUT_ROW,
+            chart_top + HOVER_READOUT_H
         );
         let guide = out.shapes.iter().any(|sh| match &sh.shape {
             egui::Shape::LineSegment { stroke, points } => {
                 (points[0].x - points[1].x).abs() < 0.01
                     && (points[0].y - points[1].y).abs() > 100.0
-                    && points[1].y <= chart_bottom - HOVER_READOUT_H + 0.5
+                    && points[0].y >= chart_top + HOVER_READOUT_H - 0.5
+                    && points[1].y <= chart_bottom + 0.5
                     && stroke.width == 1.0
                     && stroke.color.a() == 150
             }
