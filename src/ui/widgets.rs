@@ -1410,7 +1410,11 @@ pub struct TableConfig<'a> {
     /// column (Models status column: user request 27.12.2026 — «вместо слова
     /// статус в шапке, сделаем глиф вместо надписи»). The sort arrow still
     /// follows the glyph and clicking the cell still sorts.
-    pub header_icon: Option<(usize, VectorIcon)>,
+    /// Glyph headers: `(column, icon)` pairs — several columns may carry a
+    /// glyph (user request 27.12.2026).
+    pub header_icons: Vec<(usize, VectorIcon)>,
+    /// Tooltips for the glyph headers (see [`Self::header_tip`]).
+    pub header_tips: Vec<(usize, String)>,
 }
 
 impl<'a> TableConfig<'a> {
@@ -1436,12 +1440,19 @@ impl<'a> TableConfig<'a> {
             overlay_phase: 0.0,
             corner_bg: None,
             flush_top: false,
-            header_icon: None,
+            header_icons: Vec::new(),
+            header_tips: Vec::new(),
         }
     }
     /// Paint `icon` instead of the textual caption of header column `col`.
     pub fn header_icon(mut self, col: usize, icon: VectorIcon) -> Self {
-        self.header_icon = Some((col, icon));
+        self.header_icons.push((col, icon));
+        self
+    }
+    /// Tooltip shown when hovering the glyph header of column `col` (user
+    /// request 27.12.2026: «на каждый добавленный глиф сделай тултип»).
+    pub fn header_tip(mut self, col: usize, text: impl Into<String>) -> Self {
+        self.header_tips.push((col, text.into()));
         self
     }
     pub fn flush_top(mut self, v: bool) -> Self {
@@ -1632,7 +1643,7 @@ fn natural_col_width(ui: &Ui, cfg: &TableConfig<'_>, col: usize) -> f32 {
     let hfont = base_scale_font(&header_font(ui));
     // A header glyph replaces its textual caption (Models status column), so
     // the column only needs the glyph plus the sort arrow.
-    let mut w = if cfg.header_icon.is_some_and(|(c, _)| c == col) {
+    let mut w = if cfg.header_icons.iter().any(|(c, _)| *c == col) {
         (cfg.row_h * 0.66).clamp(12.0, 18.0)
     } else {
         measure_text(
@@ -2048,9 +2059,10 @@ pub fn table(ui: &mut Ui, state: &mut TableState, cfg: TableConfig<'_>) -> Table
             _ => "",
         };
         let header_icon = cfg
-            .header_icon
-            .filter(|(c, _)| *c == col)
-            .map(|(_, ic)| ic);
+            .header_icons
+            .iter()
+            .find(|(c, _)| *c == col)
+            .map(|(_, ic)| *ic);
         if let Some(icon) = header_icon {
             // Glyph instead of the caption, sized like the body status glyphs;
             // the sort arrow follows it inside the same cell.
@@ -2104,11 +2116,16 @@ pub fn table(ui: &mut Ui, state: &mut TableState, cfg: TableConfig<'_>) -> Table
                 pos2(cell_rect.left() + 4.0, cell_rect.top()),
                 pos2(cell_rect.right() - 5.0, cell_rect.bottom()),
             );
-            let resp = ui.interact(
+            let mut resp = ui.interact(
                 sort_rect,
                 egui::Id::unique((cfg.id, "hdr_sort", col)),
                 Sense::click(),
             );
+            // Tooltip on the glyph header (user request 27.12.2026: «на
+            // каждый добавленный глиф сделай тултип»).
+            if let Some((_, text)) = cfg.header_tips.iter().find(|(c, _)| *c == col) {
+                resp = resp.on_hover_text(text.clone());
+            }
             if resp.clicked() {
                 out.sort_click = Some(col);
             }
@@ -2120,6 +2137,14 @@ pub fn table(ui: &mut Ui, state: &mut TableState, cfg: TableConfig<'_>) -> Table
                     Color32::from_white_alpha(if dark { 10 } else { 6 }),
                 );
             }
+        } else if let Some((_, text)) = cfg.header_tips.iter().find(|(c, _)| *c == col) {
+            // Non-sortable table: the glyph header still gets its tooltip.
+            let resp = ui.interact(
+                cell_rect,
+                egui::Id::unique((cfg.id, "hdr_tip", col)),
+                Sense::hover(),
+            );
+            let _ = resp.on_hover_text(text.clone());
         }
 
         // Resize handle on the right edge (stretch column is fixed by
@@ -3121,6 +3146,75 @@ mod tests {
             _ => false,
         });
         assert!(!stroked, "photo-style card must have no outer outline");
+    }
+
+    /// The glyph header carries a tooltip on hover (user request
+    /// 27.12.2026: «на каждый добавленный глиф сделай тултип»).
+    #[test]
+    fn header_glyph_tooltip_on_hover() {
+        let _guard = crate::ui::measure_guard();
+        let ctx = egui::Context::default();
+        let old_delay = ctx.style_of(egui::Theme::Dark).interaction.tooltip_delay;
+        let old_still =
+            ctx.style_of(egui::Theme::Dark).interaction.show_tooltips_only_when_still;
+        ctx.all_styles_mut(|s| {
+            s.interaction.tooltip_delay = 0.0;
+            s.interaction.show_tooltips_only_when_still = false;
+        });
+        let size = egui::vec2(400.0, 200.0);
+        let input = |at: Option<egui::Pos2>| {
+            let mut i = egui::RawInput::default();
+            i.screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size));
+            i.viewports = std::iter::once((
+                egui::ViewportId::ROOT,
+                egui::ViewportInfo {
+                    inner_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                    ..Default::default()
+                },
+            ))
+            .collect();
+            if let Some(p) = at {
+                i.events.push(egui::Event::PointerMoved(p));
+            }
+            i
+        };
+        let headers = vec!["A".to_string()];
+        let rows = vec![UiRow::new(vec![UiCell::new("1")])];
+        let mut state = TableState::default();
+        let mut frame = |at: Option<egui::Pos2>| -> egui::FullOutput {
+            let mut out = ctx.run_ui(input(at), |ui| {
+                crate::ui::widgets::table(
+                    ui,
+                    &mut state,
+                    TableConfig::new("hdr_tip_test", &headers, &rows)
+                        .header_icon(0, VectorIcon::Check)
+                        .header_tip(0, "Tooltip text")
+                        .sortable(true),
+                );
+            });
+            out.textures_delta.clear();
+            out
+        };
+        let _ = frame(None);
+        // Rest the pointer on the glyph header cell.
+        let _ = frame(Some(egui::pos2(20.0, 14.0)));
+        let out = frame(None);
+        let texts: Vec<String> = out
+            .shapes
+            .iter()
+            .filter_map(|sh| match &sh.shape {
+                egui::epaint::Shape::Text(t) => Some(t.galley.text().to_string()),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            texts.iter().any(|t| t == "Tooltip text"),
+            "glyph header tooltip missing: {texts:?}"
+        );
+        ctx.all_styles_mut(|s| {
+            s.interaction.tooltip_delay = old_delay;
+            s.interaction.show_tooltips_only_when_still = old_still;
+        });
     }
 
     /// Tab pane card: all four corners rounded like every other card (user

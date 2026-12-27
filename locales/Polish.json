@@ -799,7 +799,9 @@
     "no lookups reported": "brak zgłoszonych wywołań",
     "no request yet": "jeszcze brak żądania",
     "last request's lookups": "wywołania ostatniego żądania",
-    "Over PCIe": "Przez PCIe",
+    "PCIe": "PCIe",
+    "Downloads": "Pobrania",
+    "Likes": "Polubienia",
     "Peer card": "Dodatkowa karta",
     "Peer cards ×{n}": "Dodatkowe karty ×{n}",
     "GiB": "GiB"

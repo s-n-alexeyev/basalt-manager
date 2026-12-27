@@ -771,7 +771,9 @@
     "no lookups reported": "呼び出しの報告なし",
     "no request yet": "まだリクエストなし",
     "last request's lookups": "直近のリクエストの呼び出し",
-    "Over PCIe": "PCIe 経由",
+    "PCIe": "PCIe",
+    "Downloads": "ダウンロード数",
+    "Likes": "いいね",
     "Peer card": "追加カード",
     "Peer cards ×{n}": "追加カード ×{n}",
     "GiB": "GiB"

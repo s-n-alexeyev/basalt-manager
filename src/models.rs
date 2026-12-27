@@ -63,6 +63,9 @@ pub struct RemoteModel {
     /// Repository download count from the HF search response (client-side
     /// «Popular» re-sorting; 0 when unknown).
     pub downloads: i64,
+    /// Repository like count from the HF response (metrics columns; 0 when
+    /// unknown).
+    pub likes: i64,
     /// Repository last-modified date (ISO string) from the HF search
     /// response (client-side «Newest» re-sorting; empty when unknown).
     pub last_modified: String,
@@ -96,6 +99,9 @@ pub struct ScanResult {
     pub local: Vec<LocalModel>,
     pub remote_only: Vec<RemoteModel>,
     pub hf_error: String,
+    /// Repo id -> (downloads, likes) from the owner-list response; feeds the
+    /// models-table metrics columns (user request 27.12.2026).
+    pub metrics: HashMap<String, (i64, i64)>,
 }
 
 const HF_API: &str = "https://huggingface.co/api";
@@ -107,16 +113,26 @@ fn client() -> reqwest::Client {
         .unwrap_or_default()
 }
 
-/// Fetch the official owner's catalog: repo id -> `.basalt` tree entries.
-pub async fn fetch_catalog(owner: &str) -> Result<Vec<(String, Vec<TreeEntry>)>, reqwest::Error> {
+/// Fetch the official owner's catalog: repo id -> `.basalt` tree entries,
+/// plus the per-repo popularity metrics (downloads, likes) carried by the
+/// same owner-list response (user request 27.12.2026: downloads/likes
+/// columns in the models table — no extra network round-trip).
+pub async fn fetch_catalog(
+    owner: &str,
+) -> Result<(Vec<(String, Vec<TreeEntry>)>, HashMap<String, (i64, i64)>), reqwest::Error> {
     let client = client();
     let url = format!("{HF_API}/models?author={owner}&limit=100");
     let repos: Vec<HfRepo> = client.get(&url).send().await?.json().await?;
     let mut out = Vec::new();
+    let mut metrics: HashMap<String, (i64, i64)> = HashMap::new();
     for repo in repos {
         if repo.id.is_empty() {
             continue;
         }
+        metrics.insert(
+            repo.id.clone(),
+            (repo.downloads as i64, repo.likes as i64),
+        );
         let tree_url = format!("{HF_API}/models/{}/tree/main", repo.id);
         let entries: Vec<TreeEntry> = match client.get(&tree_url).send().await {
             Ok(resp) => resp.json().await.unwrap_or_default(),
@@ -128,7 +144,7 @@ pub async fn fetch_catalog(owner: &str) -> Result<Vec<(String, Vec<TreeEntry>)>,
             .collect();
         out.push((repo.id, basalt));
     }
-    Ok(out)
+    Ok((out, metrics))
 }
 
 #[derive(Debug, Deserialize)]
@@ -137,6 +153,10 @@ struct HfRepo {
     id: String,
     #[serde(default)]
     downloads: u64,
+    /// Repository like count from the HF owner-list/search response
+    /// (downloads/likes columns, user request 27.12.2026).
+    #[serde(default)]
+    likes: u64,
     /// The HF search response carries `createdAt` (no `lastModified` —
     /// checked live 26.12.2026), so the client-side «Newest» sort keys on
     /// it; `lastModified` stays as an alias for other endpoints.
@@ -226,7 +246,7 @@ pub fn scan_local(models_dir: &Path) -> Vec<LocalModel> {
 /// the local list and compute the remote-only remainder.
 pub async fn scan_updates(models_dir: &Path, owner: &str, current: &[LocalModel]) -> ScanResult {
     let mut result = ScanResult::default();
-    let catalog = match fetch_catalog(owner).await {
+    let (catalog, metrics) = match fetch_catalog(owner).await {
         Ok(c) => c,
         Err(e) => {
             result.hf_error = e.to_string();
@@ -234,6 +254,7 @@ pub async fn scan_updates(models_dir: &Path, owner: &str, current: &[LocalModel]
             return result;
         }
     };
+    result.metrics = metrics.clone();
 
     // remote file name -> (repo, entry, download_url)
     let mut remote_by_file: HashMap<String, (String, TreeEntry, String)> = HashMap::new();
@@ -285,6 +306,7 @@ pub async fn scan_updates(models_dir: &Path, owner: &str, current: &[LocalModel]
             continue;
         }
         let (repo, entry, dl) = &remote_by_file[fname];
+        let (dl_count, like_count) = metrics.get(repo.as_str()).copied().unwrap_or((0, 0));
         result.remote_only.push(RemoteModel {
             name: fname.clone(),
             repo: repo.clone(),
@@ -292,7 +314,8 @@ pub async fn scan_updates(models_dir: &Path, owner: &str, current: &[LocalModel]
             oid: entry.oid(),
             download_url: dl.clone(),
             official: repo.starts_with(&format!("{owner}/")),
-            downloads: 0,
+            downloads: dl_count,
+            likes: like_count,
             last_modified: String::new(),
         });
     }
@@ -416,6 +439,7 @@ pub fn repo_files_from_entries(repo: &str, entries: Vec<TreeEntry>) -> Vec<Remot
             download_url: dl,
             official: false,
             downloads: 0,
+            likes: 0,
             last_modified: String::new(),
         });
     }
@@ -456,7 +480,7 @@ pub async fn search_sorted(query: &str, sort: &str) -> Result<Vec<RemoteModel>, 
     // Repository popularity metrics for client-side re-sorting (user
     // request 26.12.2026: switching Popular/Newest must NOT re-read the
     // repository).
-    let mut metrics: std::collections::HashMap<String, (i64, String)> =
+    let mut metrics: std::collections::HashMap<String, (i64, i64, String)> =
         std::collections::HashMap::new();
     for src in sources {
         let url = format!("{HF_API}/models?{src}&sort={sort_param}&direction=-1&limit=100");
@@ -466,7 +490,11 @@ pub async fn search_sorted(query: &str, sort: &str) -> Result<Vec<RemoteModel>, 
                     if !item.id.is_empty() && seen.insert(item.id.clone()) {
                         metrics.insert(
                             item.id.clone(),
-                            (item.downloads as i64, item.last_modified.clone()),
+                            (
+                                item.downloads as i64,
+                                item.likes as i64,
+                                item.last_modified.clone(),
+                            ),
                         );
                         repos.push(item.id);
                     }
@@ -506,10 +534,10 @@ pub async fn search_sorted(query: &str, sort: &str) -> Result<Vec<RemoteModel>, 
                 "https://huggingface.co/{repo}/resolve/main/{}",
                 hf_quote_path(&entry.path)
             );
-            let (downloads, last_modified) = metrics
+            let (downloads, likes, last_modified) = metrics
                 .get(&repo)
                 .cloned()
-                .unwrap_or((0, String::new()));
+                .unwrap_or((0, 0, String::new()));
             out.push(RemoteModel {
                 name: entry.path.clone(),
                 repo: repo.clone(),
@@ -518,6 +546,7 @@ pub async fn search_sorted(query: &str, sort: &str) -> Result<Vec<RemoteModel>, 
                 download_url: dl,
                 official: false,
                 downloads,
+                likes,
                 last_modified,
             });
         }

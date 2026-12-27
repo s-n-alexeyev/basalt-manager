@@ -771,7 +771,9 @@
     "no lookups reported": "arama bildirilmedi",
     "no request yet": "henüz istek yok",
     "last request's lookups": "son isteğin aramaları",
-    "Over PCIe": "PCIe üzerinden",
+    "PCIe": "PCIe",
+    "Downloads": "İndirmeler",
+    "Likes": "Beğeniler",
     "Peer card": "Eş kart",
     "Peer cards ×{n}": "Eş kartlar ×{n}",
     "GiB": "GiB"

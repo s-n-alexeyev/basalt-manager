@@ -799,7 +799,9 @@
     "no lookups reported": "звароты не паведамляліся",
     "no request yet": "запытаў яшчэ няма",
     "last request's lookups": "звароты апошняга запыту",
-    "Over PCIe": "Праз PCIe",
+    "PCIe": "PCIe",
+    "Downloads": "Спамбоўкі",
+    "Likes": "Лайкі",
     "Peer card": "Дадатковая карта",
     "Peer cards ×{n}": "Дадатковыя карты ×{n}",
     "GiB": "ГіБ"

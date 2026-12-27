@@ -813,7 +813,9 @@
     "no lookups reported": "لم يُسجَّل أي استدعاء للخبراء",
     "no request yet": "لا يوجد طلب بعد",
     "last request's lookups": "استدعاءات الخبراء في آخر طلب",
-    "Over PCIe": "عبر PCIe",
+    "PCIe": "PCIe",
+    "Downloads": "التنزيلات",
+    "Likes": "الإعجابات",
     "Peer card": "بطاقة أخرى",
     "Peer cards ×{n}": "بطاقات أخرى ×{n}",
     "GiB": "GiB"

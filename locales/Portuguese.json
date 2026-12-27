@@ -792,7 +792,9 @@
     "no lookups reported": "nenhuma consulta relatada",
     "no request yet": "ainda sem solicitação",
     "last request's lookups": "consultas da última solicitação",
-    "Over PCIe": "Via PCIe",
+    "PCIe": "PCIe",
+    "Downloads": "Transferências",
+    "Likes": "Curtidas",
     "Peer card": "Placa extra",
     "Peer cards ×{n}": "Placas extras ×{n}",
     "GiB": "GiB"

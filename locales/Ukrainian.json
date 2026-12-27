@@ -799,7 +799,9 @@
     "no lookups reported": "звернень не повідомлено",
     "no request yet": "запитів ще немає",
     "last request's lookups": "звернення останнього запиту",
-    "Over PCIe": "Через PCIe",
+    "PCIe": "PCIe",
+    "Downloads": "Завантаження",
+    "Likes": "Лайки",
     "Peer card": "Додаткова карта",
     "Peer cards ×{n}": "Додаткові карти ×{n}",
     "GiB": "ГіБ"

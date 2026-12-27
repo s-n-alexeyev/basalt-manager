@@ -771,7 +771,9 @@
     "no lookups reported": "暂无调用数据",
     "no request yet": "暂无请求",
     "last request's lookups": "上次请求的调用",
-    "Over PCIe": "经 PCIe",
+    "PCIe": "PCIe",
+    "Downloads": "下载量",
+    "Likes": "点赞",
     "Peer card": "对等卡",
     "Peer cards ×{n}": "对等卡 ×{n}",
     "GiB": "GiB"

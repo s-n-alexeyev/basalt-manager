@@ -771,7 +771,9 @@
     "no lookups reported": "보고된 조회 없음",
     "no request yet": "아직 요청 없음",
     "last request's lookups": "마지막 요청의 조회",
-    "Over PCIe": "PCIe 경유",
+    "PCIe": "PCIe",
+    "Downloads": "다운로드",
+    "Likes": "좋아요",
     "Peer card": "보조 GPU",
     "Peer cards ×{n}": "보조 GPU ×{n}",
     "GiB": "GiB"

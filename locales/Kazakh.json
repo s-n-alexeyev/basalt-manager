@@ -771,7 +771,9 @@
     "no lookups reported": "шақырулар туралы дерек жоқ",
     "no request yet": "әлі сұрау жоқ",
     "last request's lookups": "соңғы сұраудың шақырулары",
-    "Over PCIe": "PCIe арқылы",
+    "PCIe": "PCIe",
+    "Downloads": "Жүктелулер",
+    "Likes": "Ұнамалар",
     "Peer card": "Қосымша карта",
     "Peer cards ×{n}": "Қосымша карталар ×{n}",
     "GiB": "ГиБ"

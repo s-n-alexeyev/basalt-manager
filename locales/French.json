@@ -792,7 +792,9 @@
     "no lookups reported": "aucun appel signalé",
     "no request yet": "aucune requête pour l'instant",
     "last request's lookups": "appels de la dernière requête",
-    "Over PCIe": "Via PCIe",
+    "PCIe": "PCIe",
+    "Downloads": "Téléchargements",
+    "Likes": "J'aime",
     "Peer card": "Carte voisine",
     "Peer cards ×{n}": "Cartes voisines ×{n}",
     "GiB": "Gio"

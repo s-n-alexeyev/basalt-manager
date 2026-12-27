@@ -197,7 +197,7 @@ fn hero_value_font(ui: &Ui, text: &str, active: bool, trail_w: f32, col_w: f32) 
 // Number / text formatters
 // ---------------------------------------------------------------------------
 
-fn group_digits(v: i64) -> String {
+pub(crate) fn group_digits(v: i64) -> String {
     let sign = if v < 0 { "-" } else { "" };
     let digits = v.unsigned_abs().to_string();
     let mut out = String::new();
@@ -1807,7 +1807,7 @@ fn expert_tiers(d: &EngineDashboard, pal: &BoardPalette) -> Vec<TierSpec> {
         } else if peers == 1 {
             i18n::tr("Peer card")
         } else {
-            i18n::tr("Over PCIe")
+            i18n::tr("PCIe")
         };
         tiers.push(TierSpec {
             label,
@@ -3877,7 +3877,7 @@ mod tests {
         d.requests = crate::engine_dashboard::parse_dashboard_value(&v).unwrap().requests;
         let items = expert_tiers(&d, &pal);
         let labels: Vec<&str> = items.iter().map(|i| i.label.as_str()).collect();
-        assert_eq!(labels, vec!["VRAM", "Over PCIe", "CPU", "SSD"]);
+        assert_eq!(labels, vec!["VRAM", "PCIe", "CPU", "SSD"]);
         let vals: Vec<f64> = items.iter().map(|i| i.value.unwrap()).collect();
         assert!((vals[0] - 0.569).abs() < 0.001);
         assert!((vals[1] - 0.0).abs() < 0.001);

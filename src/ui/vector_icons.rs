@@ -108,11 +108,14 @@ pub enum VectorIcon {
     CloudOff,
     /// Corrupt / warning: triangle with an exclamation mark.
     Warning,
+    /// Likes count: heart outline (models table metrics column, user
+    /// request 27.12.2026).
+    Heart,
 }
 
 impl VectorIcon {
     /// Every icon variant — used by tests and the asset rasteriser.
-    pub const ALL: [VectorIcon; 43] = [
+    pub const ALL: [VectorIcon; 44] = [
         VectorIcon::Home,
         VectorIcon::Models,
         VectorIcon::Monitoring,
@@ -157,6 +160,7 @@ impl VectorIcon {
         VectorIcon::CircleDashed,
         VectorIcon::CloudOff,
         VectorIcon::Warning,
+        VectorIcon::Heart,
     ];
 
     pub fn page_icon(page: crate::ui::main_window::MainPage) -> Self {
@@ -222,6 +226,7 @@ impl VectorIcon {
             VectorIcon::CircleDashed => include_str!("../../assets/icons/circle_dashed.svg"),
             VectorIcon::CloudOff => include_str!("../../assets/icons/cloud_off.svg"),
             VectorIcon::Warning => include_str!("../../assets/icons/warning.svg"),
+            VectorIcon::Heart => include_str!("../../assets/icons/heart.svg"),
         }
     }
 }

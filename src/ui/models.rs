@@ -79,6 +79,9 @@ pub struct ModelsApp {
     searching: bool,
     search_rx: Option<mpsc::Receiver<Vec<RemoteModel>>>,
     search_results: Vec<RemoteModel>,
+    /// repo -> (downloads, likes) from HF (owner list + search responses),
+    /// feeding the metrics columns (user request 27.12.2026).
+    hf_metrics: HashMap<String, (i64, i64)>,
 
     downloads: HashMap<String, Arc<Mutex<TransferState>>>,
     /// Partial (`.part` / sha-bad) files on disk (original `_partials`,
@@ -605,6 +608,8 @@ fn spawn_server_state_poll(shared: Shared) -> mpsc::Receiver<(bool, HashMap<Stri
 enum SortCol {
     Name,
     Size,
+    Downloads,
+    Likes,
     Status,
 }
 
@@ -733,6 +738,7 @@ impl ModelsApp {
             searching: false,
             search_rx: None,
             search_results: Vec::new(),
+            hf_metrics: HashMap::new(),
             downloads: HashMap::new(),
             partials: Vec::new(),
             deleting: false,
@@ -804,6 +810,7 @@ impl ModelsApp {
             searching: false,
             search_rx: None,
             search_results: Vec::new(),
+            hf_metrics: HashMap::new(),
             downloads: HashMap::new(),
             partials: Vec::new(),
             deleting: false,
@@ -1275,6 +1282,10 @@ impl ModelsApp {
             if let Ok(result) = rx.try_recv() {
                 self.local = result.local;
                 self.remote_only = result.remote_only;
+                // Repo popularity metrics feed the downloads/likes columns.
+                for (repo, m) in result.metrics {
+                    self.hf_metrics.insert(repo, m);
+                }
                 // Refit only in the default repository view: refitting while
                 // the search view is up would stretch columns to the search
                 // result values (user request 26.12.2026: «при поиске не надо
@@ -1378,7 +1389,14 @@ impl ModelsApp {
                     ),
                 );
                 self.view_search = !results.is_empty() || !self.hf_direct_repo.is_empty();
+                let metrics: Vec<(String, (i64, i64))> = results
+                    .iter()
+                    .map(|r| (r.repo.clone(), (r.downloads, r.likes)))
+                    .collect();
                 self.search_results = results;
+                for (repo, m) in metrics {
+                    self.hf_metrics.insert(repo, m);
+                }
                 // No refit here: the table keeps the column widths it had
                 // before the search instead of stretching them to the
                 // result values (user request 26.12.2026).
@@ -1643,6 +1661,16 @@ impl ModelsApp {
             match col {
                 SortCol::Name => r.name.to_lowercase(),
                 SortCol::Size => format!("{:020}", r.local_size.or(r.remote_size).unwrap_or(0)),
+                SortCol::Downloads | SortCol::Likes => {
+                    let slot = if col == SortCol::Downloads { 0 } else { 1 };
+                    format!(
+                        "{:020}",
+                        self.hf_metrics
+                            .get(&r.repo)
+                            .map(|m| if slot == 0 { m.0 } else { m.1 })
+                            .unwrap_or(-1)
+                    )
+                }
                 SortCol::Status => r.status.clone().unwrap_or_default(),
             }
         };
@@ -2312,9 +2340,11 @@ impl ModelsApp {
             let update_avail = i18n::tr("Update available");
             let not_installed = i18n::tr("Not installed");
             let not_on_hf = i18n::tr("Not on HF");
-            let headers: [String; 3] = [
+            let headers: [String; 5] = [
                 i18n::tr("Model"),
                 i18n::tr("Size"),
+                i18n::tr("Downloads"),
+                i18n::tr("Likes"),
                 i18n::tr("Status"),
             ];
             // Colors mirror the original `ROW_COLOR_SCHEME` / `_apply_row_colors`:
@@ -2330,6 +2360,9 @@ impl ModelsApp {
             let text = visuals.text_color();
             let dim_color = Color32::from_rgba_unmultiplied(text.r(), text.g(), text.b(), 140);
             let loaded_flags: Vec<bool> = rows.iter().map(|r| self.row_is_loaded(r)).collect();
+            // HF popularity metrics for the downloads/likes columns (user
+            // request 27.12.2026); cloned once per render for the row map.
+            let metrics_by_repo: HashMap<String, (i64, i64)> = self.hf_metrics.clone();
             // Live download percentages for the status column (original
             // `_dl_active` → `_refresh_row_status` override).
             let dl_snapshot: HashMap<String, (f64, String)> = self
@@ -2396,6 +2429,28 @@ impl ModelsApp {
                         UiCell::new(i18n::format_bytes(r.local_size.or(r.remote_size))).right();
                     if let Some(c) = base_color {
                         size_cell = size_cell.color(c);
+                    }
+                    // Downloads / likes columns (user request 27.12.2026):
+                    // glyph headers, numeric cells; «—» while the repo's HF
+                    // metrics are unknown.
+                    let metrics = metrics_by_repo.get(&r.repo).copied();
+                    let mut dl_cell = UiCell::new(
+                        metrics
+                            .map(|m| crate::ui::home_board::group_digits(m.0))
+                            .unwrap_or_else(|| "—".to_string()),
+                    )
+                    .mono()
+                    .right();
+                    let mut likes_cell = UiCell::new(
+                        metrics
+                            .map(|m| crate::ui::home_board::group_digits(m.1))
+                            .unwrap_or_else(|| "—".to_string()),
+                    )
+                    .mono()
+                    .right();
+                    if let Some(c) = base_color {
+                        dl_cell = dl_cell.color(c);
+                        likes_cell = likes_cell.color(c);
                     }
                     let base_status = r.status.clone().unwrap_or_default();
                     let mut status_text = base_status.clone();
@@ -2500,7 +2555,7 @@ impl ModelsApp {
                     if let Some(t) = status_tip {
                         status_cell = status_cell.tip_text(t);
                     }
-                    UiRow::new(vec![name_cell, size_cell, status_cell])
+                    UiRow::new(vec![name_cell, size_cell, dl_cell, likes_cell, status_cell])
                     }
                 })
                 .collect();
@@ -2508,7 +2563,9 @@ impl ModelsApp {
                 let idx = match col {
                     SortCol::Name => 0,
                     SortCol::Size => 1,
-                    SortCol::Status => 2,
+                    SortCol::Downloads => 2,
+                    SortCol::Likes => 3,
+                    SortCol::Status => 4,
                 };
                 // Widget table sort tuple is (column, descending).
                 (idx, !asc)
@@ -2665,10 +2722,14 @@ impl ModelsApp {
                 &mut self.main_table,
                 TableConfig::new("models_main", &headers, &ui_rows)
                     .flush_top(strip)
-                    // Status column header is a glyph instead of the word
-                    // (user request 27.12.2026: «вместо слова статус в шапке,
-                    // сделаем глиф вместо надписи» — chosen ✓ Check).
-                    .header_icon(2, VectorIcon::Check)
+                    // Headers: downloads and likes stay WORDS (user request
+                    // 27.12.2026: «скачивания верни текстом», «лайки тоже
+                    // текстом»); only the status column keeps its glyph with
+                    // a tooltip (user request 27.12.2026: «вместо слова
+                    // статус в шапке, сделаем глиф вместо надписи» +
+                    // «на каждый добавленный глиф сделай тултип»).
+                    .header_icon(4, VectorIcon::Check)
+                    .header_tip(4, i18n::tr("Status"))
                     .selected(
                         self.selected
                             .and_then(|mi| model_to_disp.get(mi).copied())
@@ -2676,7 +2737,7 @@ impl ModelsApp {
                     )
                     .sort(sort)
                     .sortable(true)
-                    .stretch(Some(2))
+                    .stretch(Some(4))
                     .stretch_min_content(true)
                     .selectable(true)
                     .row_height(24.0)
@@ -2797,6 +2858,8 @@ impl ModelsApp {
                 let mapped = match col {
                     0 => SortCol::Name,
                     1 => SortCol::Size,
+                    2 => SortCol::Downloads,
+                    3 => SortCol::Likes,
                     _ => SortCol::Status,
                 };
                 self.sort = match self.sort {
@@ -6761,6 +6824,7 @@ mod tests {
             download_url: "https://huggingface.co/jesdga/Qwen4-35B-A3B-Basalt/resolve/main/Qwen4-35B-A3B-NVFP4.basalt".into(),
             official: false,
             downloads: 0,
+            likes: 0,
             last_modified: String::new(),
         }];
         let ctx = egui::Context::default();
@@ -6820,6 +6884,98 @@ mod tests {
         assert!(
             texts.iter().any(|t| t == &i18n::tr("Newest")),
             "sort combo must show the selected sort"
+        );
+    }
+
+    /// Downloads/likes columns (user request 27.12.2026): formatted counts
+    /// from the HF metrics per repo, «—» while the metrics are unknown.
+    #[test]
+    fn metrics_columns_show_counts_and_dash() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let shared = crate::ui::new_context(
+            crate::config::Config::default(),
+            crate::sudo::Sudo::new(""),
+            rt.handle().clone(),
+        );
+        let mut app = ModelsApp::test_new(shared, std::env::temp_dir().join("bm_metrics_ui"));
+        app.view_search = true;
+        app.search_query = "q".into();
+        app.search_results = vec![
+            RemoteModel {
+                name: "a.basalt".into(),
+                repo: "owner/a".into(),
+                size: Some(1),
+                oid: String::new(),
+                download_url: String::new(),
+                official: false,
+                downloads: 1234,
+                likes: 56,
+                last_modified: String::new(),
+            },
+            RemoteModel {
+                name: "b.basalt".into(),
+                repo: "owner/b".into(),
+                size: Some(2),
+                oid: String::new(),
+                download_url: String::new(),
+                official: false,
+                downloads: 0,
+                likes: 0,
+                last_modified: String::new(),
+            },
+        ];
+        // The metrics map is fed from the HF responses; here it is preset.
+        app.hf_metrics.insert("owner/a".into(), (1234, 56));
+        let ctx = egui::Context::default();
+        let _ = ctx.fonts_mut(|f| {
+            f.layout_no_wrap(
+                "warm".to_owned(),
+                egui::FontId::proportional(14.0),
+                egui::Color32::WHITE,
+            )
+        });
+        let size = egui::vec2(1200.0, 720.0);
+        let mut i = egui::RawInput::default();
+        i.screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size));
+        i.viewports = std::iter::once((
+            egui::ViewportId::ROOT,
+            egui::ViewportInfo {
+                inner_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                ..Default::default()
+            },
+        ))
+        .collect();
+        let mut out = ctx.run_ui(i, |ui| app.render(ui));
+        out.textures_delta.clear();
+        let texts: Vec<String> = out
+            .shapes
+            .iter()
+            .filter_map(|sh| match &sh.shape {
+                egui::epaint::Shape::Text(t) => Some(t.galley.text().to_string()),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            texts.iter().any(|t| t == "1,234") && texts.iter().any(|t| t == "56"),
+            "downloads/likes counts missing: {texts:?}"
+        );
+        assert!(
+            texts.iter().any(|t| t == "—"),
+            "unknown metrics must read «—»: {texts:?}"
+        );
+        // Downloads and likes headers stay WORDS (user request 27.12.2026:
+        // «скачивания верни текстом», «лайки тоже текстом»).
+        assert!(
+            texts
+                .iter()
+                .any(|t| t == &i18n::tr("Downloads").to_uppercase()),
+            "downloads header must stay the word: {texts:?}"
+        );
+        assert!(
+            texts
+                .iter()
+                .any(|t| t == &i18n::tr("Likes").to_uppercase()),
+            "likes header must stay the word: {texts:?}"
         );
     }
 
@@ -6886,6 +7042,7 @@ mod tests {
             download_url: String::new(),
             official: false,
             downloads: 0,
+            likes: 0,
             last_modified: String::new(),
         }]);
         app.poll_results();
@@ -6923,6 +7080,7 @@ mod tests {
             download_url: String::new(),
             official: false,
             downloads: 0,
+            likes: 0,
             last_modified: String::new(),
         }];
         // Pre-set `scanning` so refresh_scan does not spawn the network scan.
@@ -6959,6 +7117,7 @@ mod tests {
             download_url: String::new(),
             official: false,
             downloads: 0,
+            likes: 0,
             last_modified: String::new(),
         };
         app.view_search = true;
@@ -7105,6 +7264,7 @@ mod tests {
             download_url: String::new(),
             official: false,
             downloads,
+            likes: 0,
             last_modified: last.into(),
         };
         app.view_search = true;

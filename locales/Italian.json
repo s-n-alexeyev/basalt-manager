@@ -792,7 +792,9 @@
     "no lookups reported": "nessun accesso segnalato",
     "no request yet": "nessuna richiesta finora",
     "last request's lookups": "accessi dell'ultima richiesta",
-    "Over PCIe": "Su PCIe",
+    "PCIe": "PCIe",
+    "Downloads": "Download",
+    "Likes": "Mi piace",
     "Peer card": "Scheda peer",
     "Peer cards ×{n}": "Schede peer ×{n}",
     "GiB": "GiB"
