@@ -8,6 +8,7 @@ pub mod bench;
 pub mod engine_config;
 pub mod engine_version;
 pub mod file_picker;
+pub mod home_board;
 pub mod host;
 pub mod install;
 pub mod logs;
@@ -181,6 +182,9 @@ pub struct Context {
     /// Live `/api/state/stream` snapshot (phase, tokens/s, expert map) shown
     /// in the tray tooltip and Models status bar.
     pub engine_activity: Arc<Mutex<Option<crate::engine_activity::EngineActivity>>>,
+    /// Full SSE dashboard snapshot (requests, slots, totals, hardware, expert
+    /// map) for the Overview Console page; kept in-process, not on IPC.
+    pub engine_dashboard: Arc<Mutex<Option<crate::engine_dashboard::EngineDashboard>>>,
     /// Current engine version for the dynamic menu item (original
     /// `_engine_menu_text`): warm-read at startup and set after installs.
     pub engine_version: Mutex<String>,
@@ -236,6 +240,7 @@ pub fn new_context(cfg: Config, sudo: Sudo, rt: Handle) -> Shared {
         loaded_models: Arc::new(Mutex::new(Vec::new())),
         transfer_details: Arc::new(Mutex::new(Vec::new())),
         engine_activity: Arc::new(Mutex::new(None)),
+        engine_dashboard: Arc::new(Mutex::new(None)),
         engine_version: Mutex::new(String::new()),
         install_requests: Mutex::new(Vec::new()),
         wizard_requests: Mutex::new(Vec::new()),

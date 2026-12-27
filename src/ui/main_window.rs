@@ -15,9 +15,10 @@ use std::sync::atomic::Ordering;
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 
-use egui::{Align2, Color32, CornerRadius, FontId, Frame, Margin, RichText, Sense, Stroke, Ui};
+use egui::{Align, Align2, Color32, CornerRadius, FontId, Frame, Margin, RichText, Sense, Stroke, Ui, vec2};
 
 use crate::engine_activity::EngineActivity;
+use crate::engine_dashboard::EngineDashboard;
 use crate::engine_update::{EngineRelease, InstallRequest};
 use crate::i18n;
 use crate::paths;
@@ -1211,6 +1212,7 @@ impl EngineCardView {
         self.action.map(|a| a.label())
     }
 
+    #[allow(dead_code)]
     fn draw(
         &mut self,
         ui: &mut Ui,
@@ -1373,11 +1375,16 @@ pub enum HomeAction {
 
 pub struct HomePage {
     shared: Shared,
-    resources: ResourceProbe,
     engine_probe: EngineProbe,
     engine_card: EngineCardView,
     version: VersionState,
-    copied: Option<(String, Instant)>,
+    board: crate::ui::home_board::BoardView,
+}
+
+/// True while the live snapshot is hot: generating / reading or a slot works.
+fn home_live_hot(d: &EngineDashboard) -> bool {
+    let s = d.live.state.to_ascii_lowercase();
+    s == "generating" || s == "reading" || d.slots.iter().any(|s| s.is_processing)
 }
 
 impl HomePage {
@@ -1386,11 +1393,10 @@ impl HomePage {
         version.start_load(&shared);
         Self {
             shared,
-            resources: ResourceProbe::default(),
             engine_probe: EngineProbe::default(),
             engine_card: EngineCardView::default(),
             version,
-            copied: None,
+            board: crate::ui::home_board::BoardView::default(),
         }
     }
 
@@ -1405,32 +1411,280 @@ impl HomePage {
                 Err(std::sync::mpsc::TryRecvError::Disconnected) => {}
             }
         }
-        self.resources.poll(ctx, &self.shared);
         self.engine_probe.poll(ctx, &self.shared);
         self.engine_card
             .poll(ctx, &self.shared, self.engine_probe.active);
     }
 
-    fn activity(&self) -> Option<EngineActivity> {
+    fn dashboard(&self) -> Option<EngineDashboard> {
         self.shared
-            .engine_activity
+            .engine_dashboard
             .lock()
             .ok()
             .and_then(|v| v.clone())
     }
 
+    /// Compact header above the hero: model + live status + engine controls on
+    /// the first row, engine version + update actions on the second.
+    fn render_home_header(
+        &mut self,
+        ui: &mut Ui,
+        shared: &Shared,
+        dashboard: &Option<EngineDashboard>,
+        service: &str,
+        active: bool,
+    ) -> Option<HomeAction> {
+        let model = dashboard
+            .as_ref()
+            .map(|d| d.engine.model.trim().to_string())
+            .filter(|m| !m.is_empty())
+            .or_else(|| {
+                shared
+                    .engine_activity
+                    .lock()
+                    .ok()
+                    .and_then(|v| v.as_ref().map(|a| a.model.trim().to_string()))
+                    .filter(|m| !m.is_empty())
+            })
+            .or_else(|| {
+                shared
+                    .loaded_models
+                    .lock()
+                    .ok()
+                    .and_then(|v| v.first().cloned())
+                    .filter(|m| !m.trim().is_empty())
+            });
+        let pending = self.engine_card.pending_label();
+        let action_idle = self.engine_card.action.is_none();
+        let state_txt = if let Some(p) = pending {
+            Some(p)
+        } else if active {
+            Some(match dashboard.as_ref() {
+                Some(d) => crate::ui::home_board::status_word(&d.live.state),
+                None => i18n::tr("Ready"),
+            })
+        } else {
+            None
+        };
+
+        let cur = if self.version.current.trim().is_empty() {
+            i18n::tr("unknown")
+        } else {
+            self.version.current.clone()
+        };
+        let latest = self.version.latest_tag().to_string();
+        let st = version_status(&self.version.current, &latest);
+        let loading = self.version.loading;
+        let err = self.version.err.clone();
+        let checked_at = self.version.checked_at.clone();
+        let sent = self
+            .version
+            .install_sent_until
+            .is_some_and(|u| Instant::now() < u);
+        let installable = self.version.installable().cloned();
+        let mut requested: Option<EngineAction> = None;
+        let mut open_versions = false;
+        let mut check_clicked = false;
+        let mut install_req: Option<EngineRelease> = None;
+
+        // Row 1: model + live state, engine controls on the right.
+        ui.horizontal(|ui| {
+            status_dot(ui, active);
+            ui.vertical(|ui| {
+                match &model {
+                    Some(m) => {
+                        ui.label(RichText::new(m.as_str()).size(18.0).strong());
+                    }
+                    None => {
+                        ui.label(
+                            RichText::new(i18n::tr("No model loaded"))
+                                .size(18.0)
+                                .weak(),
+                        );
+                    }
+                }
+                let line2 = match (&state_txt, active) {
+                    (Some(s), true) => format!("{} · {}", service, s),
+                    _ => i18n::tr_f("{service} stopped", &[("service", service)]),
+                };
+                ui.label(RichText::new(line2).size(11.0).weak());
+            });
+            ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                if vbutton(
+                    ui,
+                    Some(VectorIcon::Restart),
+                    &i18n::tr("Restart engine"),
+                    BtnKind::Secondary,
+                    action_idle,
+                )
+                .clicked()
+                {
+                    requested = Some(EngineAction::Restart);
+                }
+                if active {
+                    if vbutton(
+                        ui,
+                        Some(VectorIcon::Power),
+                        &i18n::tr("Stop engine"),
+                        BtnKind::Primary,
+                        action_idle,
+                    )
+                    .clicked()
+                    {
+                        requested = Some(EngineAction::Stop);
+                    }
+                } else if vbutton(
+                    ui,
+                    Some(VectorIcon::Power),
+                    &i18n::tr("Start engine"),
+                    BtnKind::Primary,
+                    action_idle,
+                )
+                .clicked()
+                {
+                    requested = Some(EngineAction::Start);
+                }
+            });
+        });
+
+        // Row 2: compact version line + version actions on the right.
+        ui.add_space(4.0);
+        let cur_txt = i18n::tr_f("Current version: {version}", &[("version", cur.as_str())]);
+        ui.horizontal(|ui| {
+            let mut tip = String::new();
+            if !latest.is_empty() {
+                tip.push_str(&i18n::tr_f(
+                    "Latest version: {version}",
+                    &[("version", latest.as_str())],
+                ));
+                tip.push('\n');
+            }
+            if !checked_at.is_empty() {
+                tip.push_str(&format!("{}: {}", i18n::tr("Last checked"), checked_at));
+            }
+            let ver_resp = ui.label(RichText::new(cur_txt).size(11.0).weak());
+            if !tip.is_empty() {
+                ver_resp.on_hover_text(tip);
+            }
+            match st {
+                VersionStatus::UpdateAvailable => {
+                    ui.label(
+                        RichText::new(i18n::tr("Update available"))
+                            .size(11.0)
+                            .color(ui.visuals().selection.bg_fill)
+                            .strong(),
+                    );
+                }
+                VersionStatus::UpToDate => {
+                    ui.label(
+                        RichText::new(i18n::tr("Up to date"))
+                            .size(11.0)
+                            .color(success_color(ui))
+                            .strong(),
+                    );
+                }
+                VersionStatus::NotInstalled => {
+                    ui.label(
+                        RichText::new(i18n::tr("Engine is not installed"))
+                            .size(11.0)
+                            .weak(),
+                    );
+                }
+                VersionStatus::Unknown => {}
+            }
+            if loading {
+                ui.spinner();
+            }
+            ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                let sent_now = sent;
+                if st == VersionStatus::UpdateAvailable && !latest.is_empty() {
+                    let can_install =
+                        !sent_now && installable.is_some() && !loading;
+                    let label = if sent_now {
+                        i18n::tr("Updating…").to_string()
+                    } else {
+                        i18n::tr_f("Update to {version}", &[("version", latest.as_str())])
+                    };
+                    if vbutton(
+                        ui,
+                        Some(VectorIcon::TriangleDown),
+                        &label,
+                        BtnKind::Primary,
+                        can_install,
+                    )
+                    .clicked()
+                    {
+                        install_req = installable.clone();
+                    }
+                }
+                if vbutton(
+                    ui,
+                    None,
+                    &i18n::tr("All versions"),
+                    BtnKind::Secondary,
+                    true,
+                )
+                .clicked()
+                {
+                    open_versions = true;
+                }
+                if vbutton(
+                    ui,
+                    Some(VectorIcon::Restart),
+                    &i18n::tr("Check for updates"),
+                    BtnKind::Secondary,
+                    !loading,
+                )
+                .clicked()
+                {
+                    check_clicked = true;
+                }
+            });
+        });
+        if !err.is_empty() {
+            ui.label(
+                RichText::new(err.as_str())
+                    .color(ui.visuals().error_fg_color)
+                    .size(11.0),
+            );
+        }
+        if let Some((e, _)) = &self.engine_card.last_error {
+            ui.label(
+                RichText::new(e.as_str())
+                    .color(ui.visuals().error_fg_color)
+                    .size(11.0),
+            );
+        }
+
+        if let Some(a) = requested {
+            self.engine_card.launch(shared, a);
+        }
+        if check_clicked {
+            self.version.start_load(shared);
+        }
+        if let Some(rel) = install_req {
+            submit_update(shared, &rel, &self.version.current, latest.as_str());
+            self.version.install_sent_until = Some(Instant::now() + Duration::from_secs(5));
+        }
+        if open_versions {
+            Some(HomeAction::OpenVersions)
+        } else {
+            None
+        }
+    }
+
     pub fn render(&mut self, ui: &mut Ui) -> Option<HomeAction> {
+        let page = ui.available_rect_before_wrap();
         // Page backdrop in the card tone (user request 26.12.2026: the
         // Overview screen must not show empty black areas).
         ui.painter().rect_filled(
-            ui.available_rect_before_wrap(),
+            page,
             CornerRadius::same(widgets::CORNER_R as u8),
             widgets::pane_fill(ui),
         );
         let ctx = ui.ctx().clone();
         self.poll_async(&ctx);
         let shared = self.shared.clone();
-        let mut action: Option<HomeAction> = None;
         let service = shared.with_config(|c| {
             let s = c.service.trim().to_string();
             if s.is_empty() {
@@ -1439,222 +1693,79 @@ impl HomePage {
                 s
             }
         });
-        let activity = self.activity();
-        let inner_w = ui.available_width();
-        let two_col = inner_w >= 780.0;
+        let dashboard = self.dashboard();
+        // A live SSE snapshot proves the engine is serving even before the
+        // async probe thread reports back on its first pass.
+        let active = self.engine_probe.active || dashboard.is_some();
+        let board_present = dashboard
+            .as_ref()
+            .is_some_and(|d| !d.engine.model.trim().is_empty());
+        let hot_live = dashboard.as_ref().is_some_and(home_live_hot);
+        let inner = page.shrink(12.0);
+        let mut action: Option<HomeAction> = None;
 
-        egui::ScrollArea::vertical()
-            .id_salt("home_scroll")
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                // Page heading removed (user request 26.12.2026: «надпись
-                // подпись обзо не нужна»); cards start the page directly.
-                self.engine_card
-                    .draw(ui, &shared, &activity, &service, true, &mut self.copied);
-                ui.add_space(12.0);
-
-                let mut draw_version = |ui: &mut Ui| {
-                    let mut open_versions = false;
-                    card(ui, "version_card", |ui| {
-                        card_heading(ui, VectorIcon::Restart, &i18n::tr("Engine Version"));
-                        ui.add_space(2.0);
-                        if self.version.loading {
-                            ui.horizontal(|ui| {
-                                ui.spinner();
-                                ui.label(RichText::new(i18n::tr("Loading data…")).weak());
-                            });
-                        }
-                        let cur = if self.version.current.trim().is_empty() {
-                            i18n::tr("unknown")
-                        } else {
-                            self.version.current.clone()
-                        };
-                        ui.label(RichText::new(i18n::tr_f(
-                            "Current version: {version}",
-                            &[("version", cur.as_str())],
-                        )));
-                        let latest = self.version.latest_tag().to_string();
-                        if !latest.is_empty() {
-                            ui.label(RichText::new(i18n::tr_f(
-                                "Latest version: {version}",
-                                &[("version", latest.as_str())],
-                            )));
-                        }
-                        let st = version_status(&self.version.current, &latest);
-                        ui.add_space(4.0);
-                        match st {
-                            VersionStatus::UpdateAvailable => {
-                                ui.label(
-                                    RichText::new(i18n::tr("Update available"))
-                                        .color(ui.visuals().selection.bg_fill)
-                                        .strong(),
-                                );
-                            }
-                            VersionStatus::UpToDate => {
-                                ui.label(
-                                    RichText::new(i18n::tr("Up to date"))
-                                        .color(success_color(ui))
-                                        .strong(),
-                                );
-                            }
-                            VersionStatus::NotInstalled => {
-                                ui.label(RichText::new(i18n::tr("Engine is not installed")).weak());
-                            }
-                            VersionStatus::Unknown => {}
-                        }
-                        if !self.version.err.is_empty() {
-                            ui.label(
-                                RichText::new(self.version.err.as_str())
-                                    .color(ui.visuals().error_fg_color)
-                                    .size(12.0),
-                            );
-                        }
-                        if !self.version.checked_at.is_empty() {
-                            ui.label(
-                                RichText::new(format!(
-                                    "{}: {}",
-                                    i18n::tr("Last checked"),
-                                    self.version.checked_at
-                                ))
-                                .weak()
-                                .size(11.0),
-                            );
-                        }
-                        ui.add_space(6.0);
-                        ui.horizontal_wrapped(|ui| {
-                            let check_enabled = !self.version.loading;
-                            if vbutton(
-                                ui,
-                                Some(VectorIcon::Restart),
-                                &i18n::tr("Check for updates"),
-                                BtnKind::Secondary,
-                                check_enabled,
-                            )
-                            .clicked()
-                            {
-                                self.version.start_load(&shared);
-                            }
-                            if vbutton(
-                                ui,
-                                None,
-                                &i18n::tr("All versions"),
-                                BtnKind::Secondary,
-                                true,
-                            )
-                            .clicked()
-                            {
-                                open_versions = true;
-                            }
-                            let sent = self
-                                .version
-                                .install_sent_until
-                                .is_some_and(|u| Instant::now() < u);
-                            if st == VersionStatus::UpdateAvailable && !latest.is_empty() {
-                                let can_install = !sent
-                                    && self.version.installable().is_some()
-                                    && !self.version.loading;
-                                let label = if sent {
-                                    i18n::tr("Updating…").to_string()
-                                } else {
-                                    i18n::tr_f(
-                                        "Update to {version}",
-                                        &[("version", latest.as_str())],
-                                    )
-                                };
-                                if vbutton(
-                                    ui,
-                                    Some(VectorIcon::TriangleDown),
-                                    &label,
-                                    BtnKind::Primary,
-                                    can_install,
-                                )
-                                .clicked()
-                                {
-                                    if let Some(rel) = self.version.installable().cloned() {
-                                        submit_update(
-                                            &shared,
-                                            &rel,
-                                            &self.version.current,
-                                            latest.as_str(),
-                                        );
-                                        self.version.install_sent_until =
-                                            Some(Instant::now() + Duration::from_secs(5));
-                                    }
-                                }
-                            }
-                        });
-                    });
-                    if open_versions {
-                        action = Some(HomeAction::OpenVersions);
+        ui.scope_builder(
+            egui::UiBuilder::new()
+                .max_rect(inner)
+                .layout(egui::Layout::top_down(egui::Align::Min)),
+            |ui| {
+                ui.set_clip_rect(inner);
+                action = self.render_home_header(ui, &shared, &dashboard, &service, active);
+                ui.add_space(8.0);
+                if board_present {
+                    if let Some(d) = &dashboard {
+                        self.board.render(ui, d);
                     }
-                };
-
-                let draw_resources = |ui: &mut Ui| {
-                    card(ui, "resources_card", |ui| {
-                        card_heading(ui, VectorIcon::Gpu, &i18n::tr("Resources"));
-                        ui.add_space(2.0);
-                        let res = self.resources.value();
-                        if res.gpu_name.is_empty() {
-                            ui.label(RichText::new(i18n::tr("GPU: not detected")).weak());
-                        } else {
-                            ui.label(RichText::new(res.gpu_name.as_str()).strong());
-                            let (used_txt, frac) = match (res.vram_used_mib, res.vram_total_mib) {
-                                (Some(u), Some(t)) if t > 0.0 => (
-                                    format!(
-                                        "{} / {}",
-                                        fmt_gb_bytes(u * 1024.0 * 1024.0),
-                                        fmt_gb_bytes(t * 1024.0 * 1024.0)
-                                    ),
-                                    (u / t) as f32,
-                                ),
-                                (_, Some(t)) if t > 0.0 => {
-                                    (format!("— / {}", fmt_gb_bytes(t * 1024.0 * 1024.0)), 0.0)
-                                }
-                                _ => ("—".into(), 0.0),
-                            };
-                            metric_bar(ui, &i18n::tr("GPU memory"), &used_txt, frac);
-                            if let Some(load) = res.gpu_load {
-                                metric_row(ui, &i18n::tr("GPU load"), &format!("{:.0} %", load));
-                            }
-                            if let Some(p) = res.gpu_power {
-                                metric_row(ui, &i18n::tr("GPU power"), &format!("{:.0} W", p));
-                            }
-                            if let Some(t) = res.gpu_temp {
-                                metric_row(
-                                    ui,
-                                    &i18n::tr("GPU temperature"),
-                                    &format!("{:.0} °C", t),
-                                );
-                            }
-                        }
-                        ui.add_space(4.0);
-                        if res.ram_total_bytes > 0 {
-                            let total = res.ram_total_bytes as f64;
-                            let used = res.ram_used_bytes as f64;
-                            let txt = format!("{} / {}", fmt_gb_bytes(used), fmt_gb_bytes(total));
-                            metric_bar(ui, &i18n::tr("RAM"), &txt, (used / total) as f32);
-                        } else {
-                            ui.label(RichText::new(i18n::tr("RAM: not available")).weak());
-                        }
-                        ui.add_space(4.0);
-                        let disk = activity.as_ref().map(|a| a.disk_read_mb).unwrap_or(0.0);
-                        metric_row(ui, &i18n::tr("SSD read"), &format!("{:.1} MB/s", disk));
-                    });
-                };
-
-                if two_col {
-                    ui.columns(2, |cols| {
-                        draw_version(&mut cols[0]);
-                        draw_resources(&mut cols[1]);
-                    });
                 } else {
-                    draw_version(ui);
-                    ui.add_space(12.0);
-                    draw_resources(ui);
+                    // Calm idle placeholder (user choice: «заглушка idle»).
+                    let avail = ui.available_rect_before_wrap();
+                    let w = avail.width().max(120.0);
+                    let h = avail.height().max(120.0);
+                    let (rect, _) = ui.allocate_exact_size(vec2(w, h), Sense::hover());
+                    let border = widgets::pane_border_color(ui);
+                    ui.painter().rect(
+                        rect,
+                        CornerRadius::same(widgets::CORNER_R as u8),
+                        widgets::pane_fill(ui),
+                        Stroke::new(1.0, border),
+                        egui::StrokeKind::Inside,
+                    );
+                    let mut child = ui.new_child(
+                        egui::UiBuilder::new()
+                            .max_rect(rect.shrink(24.0))
+                            .layout(egui::Layout::top_down(egui::Align::Center)),
+                    );
+                    child.add_space((rect.height() * 0.30).min(140.0));
+                    let title = if active {
+                        i18n::tr("No model loaded")
+                    } else {
+                        i18n::tr_f("{service} stopped", &[("service", service.as_str())])
+                    };
+                    child.label(RichText::new(title).size(18.0).strong());
+                    child.add_space(4.0);
+                    let sub = if active {
+                        i18n::tr("Loading data…")
+                    } else {
+                        i18n::tr(
+                            "Start the engine to see live decoding, prefill and expert placement.",
+                        )
+                    };
+                    child.label(RichText::new(sub).size(12.0).weak());
                 }
-                ui.add_space(10.0);
-            });
-        ctx.request_repaint_after(Duration::from_millis(1000));
+            },
+        );
+
+        let delay = if self.engine_card.action.is_some()
+            || self.version.loading
+            || self.version.rx.is_some()
+        {
+            250
+        } else if hot_live {
+            100
+        } else {
+            1000
+        };
+        ctx.request_repaint_after(Duration::from_millis(delay));
         action
     }
 }
@@ -3281,6 +3392,256 @@ mod tests {
                 .any(|x| x == &i18n::tr("Live engine and hardware status")),
             "monitoring page subtitle must be gone"
         );
+    }
+
+    /// The Overview dashboard mirrors basalt's web Console: hero (Decode /
+    /// Prefill / Experts hex map) above a framed tab pane with Requests, Slots
+    /// and Hardware panes; without live data it shows the calm idle card.
+    #[test]
+    fn overview_console_renders_hero_tabs_and_idle_placeholder() {
+        let _lang = crate::ui::lang_test_guard();
+        let _guard = crate::ui::measure_guard();
+        let (_rt, shared) = shared();
+        let ctx = egui::Context::default();
+        let size = egui::vec2(1280.0, 820.0);
+        let raw = || {
+            let mut i = egui::RawInput::default();
+            i.screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size));
+            i.viewports = std::iter::once((
+                egui::ViewportId::ROOT,
+                egui::ViewportInfo {
+                    inner_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                    ..Default::default()
+                },
+            ))
+            .collect();
+            i
+        };
+        fn collect_texts(shape: &egui::Shape, out: &mut Vec<String>) {
+            match shape {
+                egui::Shape::Text(t) => out.push(t.galley.text().to_string()),
+                egui::Shape::Vec(v) => {
+                    for s in v {
+                        collect_texts(s, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let texts = |out: &egui::FullOutput| -> Vec<String> {
+            let mut v = Vec::new();
+            for sh in &out.shapes {
+                collect_texts(&sh.shape, &mut v);
+            }
+            v
+        };
+
+        let mut home = HomePage::new(shared.clone());
+        // 1. Idle placeholder (no dashboard yet): calm stopped card.
+        let mut out = ctx.run_ui(raw(), |ui| {
+            let _ = home.render(ui);
+        });
+        out.textures_delta.clear();
+        let t = texts(&out);
+        let stopped = i18n::tr_f("{service} stopped", &[("service", paths::DEFAULT_SERVICE)]);
+        assert!(
+            t.iter().any(|x| x == &stopped),
+            "idle card must name the stopped service: {t:?}"
+        );
+        assert!(
+            t.iter()
+                .any(|x| x.contains("Start the engine to see live decoding")),
+            "idle card must carry the start hint: {t:?}"
+        );
+        let has_card_border = out.shapes.iter().any(|sh| match &sh.shape {
+            egui::epaint::Shape::Rect(r) => {
+                r.stroke.width > 0.0 && r.corner_radius == CornerRadius::same(widgets::CORNER_R as u8)
+            }
+            egui::Shape::Vec(_) => true, // panels may nest their shapes
+            _ => false,
+        });
+        assert!(has_card_border, "idle placeholder card must keep a border");
+
+        // 1b. Engine active but no model loaded yet: calm placeholder with the
+        // loading hint (header also names the missing model).
+        *shared.engine_dashboard.lock().unwrap() = Some(EngineDashboard::default());
+        home.engine_probe.active = true;
+        let mut out = ctx.run_ui(raw(), |ui| {
+            let _ = home.render(ui);
+        });
+        out.textures_delta.clear();
+        let t = texts(&out);
+        assert!(
+            t.iter().filter(|x| *x == "No model loaded").count() >= 2,
+            "active/no-model must show the title and header label: {t:?}"
+        );
+        assert!(
+            t.iter().any(|x| x.contains("Loading data")),
+            "active/no-model must carry the loading hint: {t:?}"
+        );
+
+        // 2. Live dashboard snapshot (generating at 1050.4 tok/s).
+        let tiers: Vec<i64> = (0..576).map(|i| [0, 0, 2, 3][i % 4]).collect();
+        let recent: Vec<f64> = (0..576).map(|i| (i % 50) as f64).collect();
+        let routed = recent.clone();
+        let v = serde_json::json!({
+            "started": 1798293699,
+            "slots": [{
+                "id": 0, "n_ctx": 524288, "is_processing": true, "state": "decode",
+                "tok_s": 1050.4, "generated": 512, "prompt_tokens": 2048, "reused": 1024,
+                "ttft_s": 0.42, "ctx_used": 4096, "model": "Qwen4-35B-A3B"
+            }],
+            "engine": {
+                "model": "Qwen4-35B-A3B", "max_context": 524288, "expert_slots": 640,
+                "expert_total": 15360, "ram_experts_mib": 8208,
+                "spill": {"experts": 14400, "bytes": 123951513600u64}
+            },
+            "live": {
+                "state": "generating", "tok_s": 1050.4, "prompt_tokens": 2048, "queued": 0,
+                "slots": {"total": 1, "active": 1}
+            },
+            "experts_map": {
+                "kind": "experts", "total": 15360, "tier": tiers, "routed": routed, "recent": recent
+            },
+            "hardware": {
+                "gpus": [{
+                    "index": 0, "util": 99, "mem_used": 15973810176.0, "mem_total": 17094934528.0,
+                    "temp": 61, "power": 250.0, "power_limit": 300.0
+                }],
+                "cpu": 18.0, "ram_used": 21463552000.0, "ram_total": 66751840256.0,
+                "disk_read_mb": 1349.07, "disk_hist": [3960.88, 3877.8, 3957.29],
+                "ram_parts": {"experts": 8606711808.0, "page_cache": 49072713728.0, "other": 12856840192.0}
+            },
+            "hardware_static": {
+                "gpus": [{"index": 0, "name": "NVIDIA GeForce RTX 5070 Ti", "bus": "0000:01:00.0"}],
+                "cpu_name": "AMD Ryzen 7 7700", "cores": 8, "threads": 16,
+                "driver": "620.85.02", "cuda": "13.5"
+            },
+            "history": {
+                "tok_s": [900.0, 1050.4], "prefill_tok_s_mean": [0.0, 36000.0],
+                "gpus": [{"index": 0, "util": [90.0, 100.0], "power": [220.0, 250.0], "temp": [58.0, 61.0]}]
+            },
+            "requests": [
+                {"id": "r_1", "path": "/v1/chat/completions", "slot": 0, "time": 1798305722.37,
+                 "duration_s": 12.7, "prompt_tokens": 2048, "reused": 1024, "output_tokens": 512,
+                 "prompt_ms": 4100.0, "decode_tok_s": 1050.4, "hit_rate": 0.569, "pcie_share": 0.0,
+                 "ssd_share": 0.214, "ttft_s": 0.42},
+                {"id": "r_0", "path": "/v1/completions", "slot": 0, "time": 1798305600.0,
+                 "duration_s": 6.0, "prompt_tokens": 100, "reused": 0, "output_tokens": 250,
+                 "prompt_ms": 1000.0, "decode_tok_s": 230.2}
+            ],
+            "totals": {
+                "since": 1797651455, "requests": 4022, "prompt": 733633910, "reused": 718451057,
+                "written": 3467937, "prompt_ms": 55781961.4, "decode_ms": 333951435.7
+            },
+            "conversation": {"parked": 1, "bytes": 251878964, "cache_slots": 4}
+        });
+        let d = crate::engine_dashboard::parse_dashboard_line(&format!("data: {}", v.to_string()))
+            .unwrap();
+        *shared.engine_dashboard.lock().unwrap() = Some(d);
+
+        let mut out = ctx.run_ui(raw(), |ui| {
+            let _ = home.render(ui);
+        });
+        out.textures_delta.clear();
+        let t = texts(&out);
+        let joined = t.join(" | ");
+        assert!(t.iter().any(|x| x == "1050.4"), "decode figure: {joined}");
+        assert!(joined.contains("DECODE"), "decode caption: {joined}");
+        assert!(joined.contains("PREFILL"), "prefill caption: {joined}");
+        assert!(joined.contains("EXPERTS"), "experts caption: {joined}");
+        assert!(joined.contains("Requests 2"), "requests tab badge: {joined}");
+        assert!(joined.contains("Slots 1/1"), "slots tab badge: {joined}");
+        assert!(joined.contains("Hardware 1 GPU"), "hardware tab badge: {joined}");
+        assert!(joined.contains("RECENT REQUESTS"), "requests pane: {joined}");
+        assert!(joined.contains("TOTALS"), "totals block: {joined}");
+        assert!(joined.contains("Tok/s") || joined.contains("tok/s"), "unit: {joined}");
+        // Hex expert map painted as filled polygons.
+        let hex_paths = out.shapes.iter().filter(|sh| match &sh.shape {
+            egui::Shape::Path(p) => p.points.len() == 6 && p.fill != Color32::TRANSPARENT,
+            _ => false,
+        }).count();
+        assert!(hex_paths >= 500, "expert map hex cells painted: {hex_paths}");
+        // Framed tab pane border (rounded bottom corners).
+        let pane_stroke = out.shapes.iter().any(|sh| match &sh.shape {
+            egui::epaint::Shape::Rect(r) => {
+                r.stroke.width > 0.0
+                    && r.corner_radius.sw == widgets::CORNER_R as u8
+                    && r.corner_radius.se == widgets::CORNER_R as u8
+            }
+            _ => false,
+        });
+        assert!(pane_stroke, "tab pane frame border missing");
+
+        // Every text painted inside the tab pane must stay inside its clip
+        // (translated captions and right-aligned totals once spilled past the
+        // pane edge and were cut off).
+        fn collect_text_rects(shape: &egui::Shape, out: &mut Vec<(f32, f32, f32, f32, String)>) {
+            match shape {
+                egui::Shape::Text(t) => {
+                    let s = t.galley.size();
+                    let r = egui::Rect::from_min_size(t.pos, s);
+                    out.push((r.left(), r.top(), r.right(), r.bottom(), t.galley.text().to_string()));
+                }
+                egui::Shape::Vec(v) => {
+                    for s in v {
+                        collect_text_rects(s, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let pane_rect = out.shapes.iter().find_map(|sh| match &sh.shape {
+            egui::epaint::Shape::Rect(r) => {
+                (r.stroke.width > 0.0
+                    && r.corner_radius.sw == widgets::CORNER_R as u8
+                    && r.corner_radius.se == widgets::CORNER_R as u8)
+                    .then_some((r.rect.left(), r.rect.top(), r.rect.right(), r.rect.bottom()))
+            }
+            _ => None,
+        });
+        let (pl, pt, pr, pb) = pane_rect.expect("tab pane frame rect");
+        let mut rects = Vec::new();
+        for sh in &out.shapes {
+            collect_text_rects(&sh.shape, &mut rects);
+        }
+        for (l, t0, r, b, label) in rects {
+            let cx = (l + r) * 0.5;
+            let cy = (t0 + b) * 0.5;
+            if cx >= pl && cx <= pr && cy >= pt && cy <= pb {
+                assert!(
+                    r <= pr + 0.75 && l >= pl - 0.75 && t0 >= pt - 0.75 && b <= pb + 0.75,
+                    "text {label:?} ({l:.1}..{r:.1}, {t0:.1}..{b:.1}) escaped pane ({pl:.1}..{pr:.1}, {pt:.1}..{pb:.1})"
+                );
+            }
+        }
+
+        // 3. Slots pane.
+        home.board.tab = 1;
+        let mut out = ctx.run_ui(raw(), |ui| {
+            let _ = home.render(ui);
+        });
+        out.textures_delta.clear();
+        let joined = texts(&out).join(" | ");
+        assert!(joined.contains("Slot 0"), "slots pane: {joined}");
+        assert!(joined.contains("1050.4 tok/s"), "slot speed: {joined}");
+        assert!(joined.contains("Context: 4,096 / 524,288"), "slot context: {joined}");
+        assert!(joined.contains("TTFT"), "slot ttft label: {joined}");
+
+        // 4. Hardware pane.
+        home.board.tab = 2;
+        let mut out = ctx.run_ui(raw(), |ui| {
+            let _ = home.render(ui);
+        });
+        out.textures_delta.clear();
+        let joined = texts(&out).join(" | ");
+        assert!(joined.contains("NVIDIA GeForce RTX 5070 Ti"), "gpu heading: {joined}");
+        assert!(joined.contains("GPU load"), "gpu load chart: {joined}");
+        assert!(joined.contains("GPU power"), "gpu power chart: {joined}");
+        assert!(joined.contains("GPU temperature"), "gpu temperature chart: {joined}");
+        assert!(joined.contains("SSD read"), "disk chart: {joined}");
+        assert!(joined.contains("Uptime"), "uptime fact: {joined}");
+        assert!(joined.contains("CUDA 13.5"), "driver fact: {joined}");
     }
 
     #[test]

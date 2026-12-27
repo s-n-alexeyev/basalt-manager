@@ -646,6 +646,66 @@ mod tests {
     }
 
     #[test]
+    fn overview_console_keys_present_in_every_locale() {
+        let keys = [
+            "Decode",
+            "Prefill",
+            "Experts",
+            "Weights",
+            "All slots",
+            "Last request",
+            "Slots busy: {active} of {total}",
+            "Last prompt: {tokens} tokens in {seconds} s · {pct}% cached",
+            "Last prompt: {tokens} tokens in {seconds} s",
+            "{total} experts · {per} per cell",
+            "SSD spill: {n} experts ({gib} GiB)",
+            "Start the engine to see live decoding, prefill and expert placement.",
+            "Ready",
+            "Generating",
+            "Reading",
+            "Requests",
+            "Slots",
+            "Slot {n}",
+            "Queue",
+            "Queue empty — no request waiting",
+            "Queue: {n} waiting",
+            "Recent requests",
+            "Time",
+            "Endpoint",
+            "Output",
+            "Rate",
+            "Tokens per request",
+            "Prompt read",
+            "Generated",
+            "Totals",
+            "Requests served",
+            "Tokens written",
+            "Prompt tokens",
+            "Reused from cache",
+            "Time reading",
+            "Time generating",
+            "Average decode",
+            "Counting since",
+            "Context",
+            "Idle",
+            "Page cache",
+            "Uptime",
+            "Driver",
+            "No GPU readings",
+        ];
+        for (_stem, json) in BUILTIN_LOCALES {
+            let v: serde_json::Value = serde_json::from_str(json).unwrap();
+            let strings = v
+                .get("strings")
+                .and_then(|s| s.as_object())
+                .unwrap_or_else(|| panic!("{_stem}: no strings object"));
+            for key in keys {
+                assert!(strings.contains_key(key), "{_stem} missing {key}");
+            }
+        }
+    }
+
+    #[test]
     fn slavic_plurals() {
         assert_eq!(plural_slavic(1), "one");
         assert_eq!(plural_slavic(21), "one");

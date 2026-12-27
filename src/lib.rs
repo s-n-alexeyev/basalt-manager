@@ -11,6 +11,7 @@ pub mod config;
 pub mod config_translate;
 pub mod engine;
 pub mod engine_activity;
+pub mod engine_dashboard;
 pub mod engine_diag;
 pub mod engine_update;
 pub mod gguf;

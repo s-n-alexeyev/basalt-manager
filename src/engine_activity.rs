@@ -199,6 +199,9 @@ pub fn spawn_activity_stream(shared: Shared) {
                     .lock()
                     .map(|mut a| a.take().is_some())
                     .unwrap_or(false);
+                if let Ok(mut dash) = shared.engine_dashboard.lock() {
+                    dash.take();
+                }
                 if had_activity && crate::ipc::is_child() {
                     crate::ipc::send(&crate::ipc::Msg::EngineActivity(None));
                 }
@@ -235,6 +238,11 @@ pub fn spawn_activity_stream(shared: Shared) {
                         last_ok = true;
                         if let Ok(mut slot) = shared.engine_activity.lock() {
                             *slot = Some(act.clone());
+                        }
+                        if let Some(dash) = crate::engine_dashboard::parse_dashboard_line(&line) {
+                            if let Ok(mut slot) = shared.engine_dashboard.lock() {
+                                *slot = Some(dash);
+                            }
                         }
                         if crate::ipc::is_child() {
                             crate::ipc::send(&crate::ipc::Msg::EngineActivity(Some(act)));
