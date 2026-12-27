@@ -461,7 +461,6 @@ pub(crate) fn card<R>(ui: &mut Ui, _id: &str, add: impl FnOnce(&mut Ui) -> R) ->
     let fill = widgets::pane_fill(ui);
     let frame = Frame::new()
         .fill(fill)
-        .stroke(Stroke::new(1.0, widgets::pane_border_color(ui)))
         .corner_radius(CornerRadius::same(widgets::CORNER_R as u8))
         .inner_margin(CARD_MARGIN);
     frame.show(ui, add).inner
@@ -1722,13 +1721,12 @@ impl HomePage {
                     let w = avail.width().max(120.0);
                     let h = avail.height().max(120.0);
                     let (rect, _) = ui.allocate_exact_size(vec2(w, h), Sense::hover());
-                    let border = widgets::pane_border_color(ui);
-                    ui.painter().rect(
+                    // Borderless idle card (user decision 27.12.2026: no
+                    // outlines on panels/cards).
+                    ui.painter().rect_filled(
                         rect,
                         CornerRadius::same(widgets::CORNER_R as u8),
                         widgets::pane_fill(ui),
-                        Stroke::new(1.0, border),
-                        egui::StrokeKind::Inside,
                     );
                     let mut child = ui.new_child(
                         egui::UiBuilder::new()
@@ -1760,8 +1758,8 @@ impl HomePage {
             || self.version.rx.is_some()
         {
             250
-        } else if hot_live {
-            100
+        } else if hot_live || self.board.animating() {
+            80
         } else {
             1000
         };
@@ -2845,18 +2843,12 @@ impl MainWindowApp {
                     // какой был и фон горизонтального меню стелай такое же
                     // как было вертикальное») — the toolbars now adopt this
                     // color instead (see `widgets::toolbar_fill`).
+                    // Borderless sidebar panel (user request 27.12.2026:
+                    // «уберём в меню обводку») — fill + rounded corners only.
                     ui.painter().rect_filled(
                         pane,
                         CornerRadius::same(widgets::CORNER_R as u8),
                         widgets::pane_fill(ui),
-                    );
-                    // Same outline as the cards (user request 26.12.2026:
-                    // «у меню тогда тоже сделай обводку»).
-                    ui.painter().rect_stroke(
-                        pane,
-                        CornerRadius::same(widgets::CORNER_R as u8),
-                        Stroke::new(1.0, widgets::pane_border_color(ui)),
-                        egui::StrokeKind::Inside,
                     );
                     let inner_rect = pane.shrink(pad as f32);
                     let mut inner = ui.new_child(
@@ -3216,16 +3208,15 @@ mod tests {
         (rt, shared)
     }
 
-    /// The About subpage has no header band. It carries TWO borders: one
-    /// around the whole content area and one around the centred content card
-    /// (user requests 26.12.2026: «вокруг всего окна тоже остваь» + рамка
-    /// вокруг карточки с контентом); no Back button.
+    /// The About subpage has no header band and is borderless (user decision
+    /// 27.12.2026: no outlines on panels/cards): a pane-tone backdrop fills
+    /// the content area, with the centred pane-tone content card; no Back
+    /// button and no outlines.
     #[test]
-    fn about_subpage_no_header_area_and_card_frames() {
+    fn about_subpage_no_header_and_borderless_backdrop_card() {
         // No measure_guard here: `AboutApp::new` takes the shared guard
         // internally for its headless size measurement, so holding it in
         // this test deadlocks the suite (same trap as `SettingsApp::new`).
-        // The render below uses a private context, so no guard is needed.
         let (_rt, shared) = shared();
         let size = egui::vec2(1280.0, 820.0);
         let mut app = MainWindowApp::new(shared, MainTarget::Subpage(Subpage::About), None, None);
@@ -3233,17 +3224,18 @@ mod tests {
         let mut out = ctx.run_ui(raw_input_with_pointer(size, None), |ui| app.render(ui));
         out.textures_delta.clear();
         let border = Color32::from_rgb(0x68, 0x6D, 0x77);
-        // Two radius-4 pane-bordered rects inside the content area (right of
-        // the sidebar): the content-area frame (wide) and the centred About
-        // card (narrow).
-        let frames: Vec<egui::Rect> = out
+        let pane = Color32::from_rgb(0x1B, 0x1E, 0x20);
+        let cr = CornerRadius::same(crate::ui::widgets::CORNER_R as u8);
+        // Two pane-tone rects inside the content area (right of the sidebar):
+        // the whole-area backdrop (wide) and the centred card (narrow).
+        let panes: Vec<egui::Rect> = out
             .shapes
             .iter()
             .filter_map(|sh| match &sh.shape {
                 egui::epaint::Shape::Rect(r) => {
-                    if r.stroke.width > 0.0
-                        && r.stroke.color == border
-                        && r.corner_radius.nw == crate::ui::widgets::CORNER_R as u8
+                    if r.fill == pane
+                        && r.stroke.width == 0.0
+                        && r.corner_radius == cr
                         && r.rect.left() >= SIDEBAR_W
                     {
                         Some(r.rect)
@@ -3255,25 +3247,23 @@ mod tests {
             })
             .collect();
         assert!(
-            frames.len() >= 2,
-            "expected content-area + card frames, got {}",
-            frames.len()
+            panes.len() >= 2,
+            "expected content-area backdrop + card, got {}",
+            panes.len()
         );
-        let area = frames
+        let area = panes
             .iter()
             .max_by(|a, b| a.width().partial_cmp(&b.width()).unwrap())
             .copied()
-            .expect("content-area frame");
-        let card = frames
+            .expect("content-area backdrop");
+        let card = panes
             .iter()
             .min_by(|a, b| a.width().partial_cmp(&b.width()).unwrap())
             .copied()
-            .expect("card frame");
-        // The content-area frame spans the content area (right edge near the
-        // window's right margin).
+            .expect("card");
         assert!(
             area.right() > size.x - 2.0 * SHELL_MARGIN,
-            "content-area frame does not span the content area: right={}",
+            "content-area backdrop does not span the content area: right={}",
             area.right()
         );
         // The card is centred in the content area (right of the sidebar).
@@ -3285,6 +3275,17 @@ mod tests {
             "about card not centred horizontally: {} vs {expect_x}",
             card.center().x
         );
+        // Borderless: no pane-bordered frame inside the content area.
+        let outlined = out.shapes.iter().any(|sh| match &sh.shape {
+            egui::epaint::Shape::Rect(r) => {
+                r.stroke.width > 0.0
+                    && r.stroke.color == border
+                    && r.corner_radius == cr
+                    && r.rect.left() >= SIDEBAR_W
+            }
+            _ => false,
+        });
+        assert!(!outlined, "About subpage must be borderless");
         let texts: Vec<String> = out
             .shapes
             .iter()
@@ -3307,11 +3308,10 @@ mod tests {
     }
 
     /// The Overview and Monitoring pages paint a pane-tone backdrop (no
-    /// empty black areas) and their cards keep a thin border on it
-    /// (user request 26.12.2026: «фоновая подложка … чтобы не было пустых
-    /// чёрных пространств»).
+    /// empty black areas); their cards are borderless after the photo-style
+    /// restyle (user decision 27.12.2026: no outlines on panels/cards).
     #[test]
-    fn home_and_monitoring_have_pane_backdrop_and_card_border() {
+    fn home_and_monitoring_have_pane_backdrop_without_card_outlines() {
         let _guard = crate::ui::measure_guard();
         let (_rt, shared) = shared();
         let ctx = egui::Context::default();
@@ -3350,7 +3350,10 @@ mod tests {
                 }
                 _ => false,
             });
-            assert!(card_stroke, "{what}: card border missing");
+            assert!(
+                !card_stroke,
+                "{what}: borderless cards must not paint outlines"
+            );
         };
         let texts = |out: &egui::FullOutput| -> Vec<String> {
             out.shapes
@@ -3453,14 +3456,15 @@ mod tests {
                 .any(|x| x.contains("Start the engine to see live decoding")),
             "idle card must carry the start hint: {t:?}"
         );
-        let has_card_border = out.shapes.iter().any(|sh| match &sh.shape {
+        // Borderless idle card (user decision 27.12.2026): no large outline
+        // around the placeholder; only the small header buttons may stroke.
+        let large_stroke = out.shapes.iter().any(|sh| match &sh.shape {
             egui::epaint::Shape::Rect(r) => {
-                r.stroke.width > 0.0 && r.corner_radius == CornerRadius::same(widgets::CORNER_R as u8)
+                r.stroke.width > 0.0 && r.rect.area() > 0.1 * (size.x * size.y)
             }
-            egui::Shape::Vec(_) => true, // panels may nest their shapes
             _ => false,
         });
-        assert!(has_card_border, "idle placeholder card must keep a border");
+        assert!(!large_stroke, "idle placeholder card must be borderless");
 
         // 1b. Engine active but no model loaded yet: calm placeholder with the
         // loading hint (header also names the missing model).
@@ -3550,6 +3554,10 @@ mod tests {
         assert!(joined.contains("DECODE"), "decode caption: {joined}");
         assert!(joined.contains("PREFILL"), "prefill caption: {joined}");
         assert!(joined.contains("EXPERTS"), "experts caption: {joined}");
+        assert!(joined.contains("last 2 s"), "live decode qualifier: {joined}");
+        assert!(joined.contains("1 slot · busy"), "slot state line: {joined}");
+        assert!(joined.contains("250"), "prefill last-request read rate: {joined}");
+        assert!(!joined.contains("all slots"), "single slot hides all-slots: {joined}");
         assert!(joined.contains("Requests 2"), "requests tab badge: {joined}");
         assert!(joined.contains("Slots 1/1"), "slots tab badge: {joined}");
         assert!(joined.contains("Hardware 1 GPU"), "hardware tab badge: {joined}");
@@ -3562,16 +3570,26 @@ mod tests {
             _ => false,
         }).count();
         assert!(hex_paths >= 500, "expert map hex cells painted: {hex_paths}");
-        // Framed tab pane border (rounded bottom corners).
-        let pane_stroke = out.shapes.iter().any(|sh| match &sh.shape {
+        // Borderless tab pane: fill-only card in the distinct tab-pane tone,
+        // rounded bottom corners and no stroke.
+        let pane_fill = if ctx.global_style().visuals.dark_mode {
+            Color32::from_rgb(0x22, 0x26, 0x2A)
+        } else {
+            Color32::from_rgb(0xF4, 0xF5, 0xF7)
+        };
+        let pane_rect = out.shapes.iter().find_map(|sh| match &sh.shape {
             egui::epaint::Shape::Rect(r) => {
-                r.stroke.width > 0.0
+                (r.fill == pane_fill
+                    && r.stroke.width == 0.0
                     && r.corner_radius.sw == widgets::CORNER_R as u8
                     && r.corner_radius.se == widgets::CORNER_R as u8
+                    && r.corner_radius.nw == 0
+                    && r.corner_radius.ne == 0)
+                    .then_some((r.rect.left(), r.rect.top(), r.rect.right(), r.rect.bottom()))
             }
-            _ => false,
+            _ => None,
         });
-        assert!(pane_stroke, "tab pane frame border missing");
+        let pane_rect = pane_rect.expect("tab pane fill card");
 
         // Every text painted inside the tab pane must stay inside its clip
         // (translated captions and right-aligned totals once spilled past the
@@ -3591,16 +3609,7 @@ mod tests {
                 _ => {}
             }
         }
-        let pane_rect = out.shapes.iter().find_map(|sh| match &sh.shape {
-            egui::epaint::Shape::Rect(r) => {
-                (r.stroke.width > 0.0
-                    && r.corner_radius.sw == widgets::CORNER_R as u8
-                    && r.corner_radius.se == widgets::CORNER_R as u8)
-                    .then_some((r.rect.left(), r.rect.top(), r.rect.right(), r.rect.bottom()))
-            }
-            _ => None,
-        });
-        let (pl, pt, pr, pb) = pane_rect.expect("tab pane frame rect");
+        let (pl, pt, pr, pb) = pane_rect;
         let mut rects = Vec::new();
         for sh in &out.shapes {
             collect_text_rects(&sh.shape, &mut rects);
@@ -4071,24 +4080,17 @@ mod tests {
             sidebar.corner_radius,
             CornerRadius::same(widgets::CORNER_R as u8)
         );
-        // The menu pane carries the same outline as the cards.
-        let dark = ctx.global_style().visuals.dark_mode;
-        let border = if dark {
-            Color32::from_rgb(104, 109, 119)
-        } else {
-            Color32::from_rgb(165, 170, 180)
-        };
+        // Borderless menu pane (user decision 27.12.2026): fill only.
         let outlined = out.shapes.iter().any(|sh| {
             if let egui::epaint::Shape::Rect(r) = &sh.shape {
                 (r.rect.left() - SHELL_MARGIN).abs() < 0.5
                     && (r.rect.width() - SIDEBAR_W).abs() < 0.5
                     && r.stroke.width > 0.0
-                    && r.stroke.color == border
             } else {
                 false
             }
         });
-        assert!(outlined, "sidebar pane must carry the card-style outline");
+        assert!(!outlined, "sidebar pane must be borderless");
         // Content pane starts after the same lateral gap and ends at the same
         // right margin; both panes stop at the same bottom line.
         let content_right = size.x - SHELL_MARGIN;

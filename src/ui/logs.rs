@@ -477,10 +477,6 @@ impl LogsApp {
             // (`text_edit_bg_color`), so both screens share one background.
             let frame = egui::Frame::new()
                 .fill(ui.visuals().text_edit_bg_color())
-                .stroke(egui::Stroke::new(
-                    1.0,
-                    crate::ui::widgets::pane_border_color(ui),
-                ))
                 .corner_radius(egui::CornerRadius::same(
                     crate::ui::widgets::CORNER_R as u8,
                 ))
@@ -962,15 +958,14 @@ mod tests {
             _ => false,
         });
         assert!(!backdrop, "logs page must not paint a pane-tone backdrop");
-        // The text card carries the editor TextEdit background colour plus
-        // the usual pane border and corner radius.
+        // The text card carries the editor TextEdit background colour and
+        // the uniform corner radius, borderless (user decision 27.12.2026:
+        // no outlines on panels/cards).
+        let _ = border;
         let card_fill = ctx.global_style().visuals.text_edit_bg_color();
         let panel = out.shapes.iter().any(|sh| match &sh.shape {
             egui::epaint::Shape::Rect(r) => {
-                r.fill == card_fill
-                    && r.stroke.width > 0.0
-                    && r.stroke.color == border
-                    && r.corner_radius == cr4
+                r.fill == card_fill && r.stroke.width == 0.0 && r.corner_radius == cr4
             }
             _ => false,
         });

@@ -1574,11 +1574,10 @@ impl EngineConfigApp {
                 // вместе, я же говорил про промежутки») — same mechanism as
                 // the toolbar band's outer bottom gap.
                 .frame({
+                    // Borderless panel (user decision 27.12.2026): fill only.
                     let fill = crate::ui::widgets::pane_fill(ui);
-                    let border = crate::ui::widgets::pane_border_color(ui);
                     egui::Frame::new()
                         .fill(fill)
-                        .stroke(egui::Stroke::new(1.0, border))
                         .corner_radius(egui::CornerRadius::same(
                             crate::ui::widgets::CORNER_R as u8,
                         ))

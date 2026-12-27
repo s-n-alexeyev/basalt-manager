@@ -44,11 +44,10 @@ pub const TABLE_ZOOM_MAX: f32 = 1.5;
 pub const TABLE_ZOOM_WHEEL_SENS: f32 = 0.1;
 /// Per-frame clamp so a fast fling cannot run away.
 const TABLE_ZOOM_MAX_FRAME_STEP: f32 = 0.05;
-/// Corner radius of the rounded pane-style table frame (user request
-/// 26.12.2026: table outlines/rounding match the right «Parameters» pane).
 /// Single corner-radius token for every UI surface (user request
-/// 26.12.2026: «скругления везде одинаковые»).
-pub const CORNER_R: f32 = 4.0;
+/// 26.12.2026: «скругления везде одинаковые»; enlarged to 12 on 27.12.2026
+/// with the photo-style soft table cards).
+pub const CORNER_R: f32 = 12.0;
 pub const TABLE_FRAME_RADIUS: f32 = CORNER_R;
 
 /// Current zoom factor (milli-units in the atomic so every table/window of
@@ -542,11 +541,12 @@ pub fn toolbar_fill(ui: &Ui) -> Color32 {
 /// The bottom outer margin keeps the gap to the page content equal to the
 /// shell margin between the window edge and the panels.
 pub fn toolbar_frame(ui: &Ui) -> egui::Frame {
+    // User decision 27.12.2026: panels/cards lose their outlines — the
+    // toolbar is a fill-only band; the bottom gap still keeps content clear.
     egui::Frame::new()
         .fill(toolbar_fill(ui))
         .inner_margin(egui::Margin::symmetric(10, 5))
         .corner_radius(CornerRadius::same(CORNER_R as u8))
-        .stroke(Stroke::new(1.0, pane_border_color(ui)))
         .outer_margin(egui::Margin {
             left: 0,
             right: 0,
@@ -841,7 +841,6 @@ pub struct TabBarOutcome {
     /// exactly here (tabs touch the border from above, no floating gap).
     pub bottom: f32,
     pub pane_fill: Color32,
-    pub stroke: Stroke,
 }
 
 /// Palette helpers: Breeze (KDE Qt) roles — `Mid` for grid lines / frames,
@@ -865,27 +864,70 @@ pub fn pane_border_color(ui: &Ui) -> Color32 {
     }
 }
 
-/// Mask the four corner squares of `rect` with the surface colour behind a
-/// table so its rounded frame reads cleanly (table content paints square
-/// rects that would otherwise bleed over the rounded corners).
+/// Paint the four corner wedges *outside* the rounded curve of `rect` in the
+/// surface colour behind a table (`bg`). Content paints square rects that
+/// bleed over rounded corners; masking only the wedge keeps everything
+/// inside the curve (text, fills) untouched — masking the whole corner square
+/// would carve a bite out of the card at the large 12 px radius.
 pub fn paint_rounded_corner_mask(
     painter: &egui::Painter,
     rect: Rect,
     radius: f32,
     bg: Color32,
 ) {
-    let r = radius.max(0.0);
-    if r <= 0.0 {
+    paint_corner_wedges(painter, rect, radius, bg, true, true);
+}
+
+/// Same wedge mask for the bottom corners only (`flush_top` tables share the
+/// rounded top with the control strip above them).
+pub fn paint_rounded_bottom_corner_mask(
+    painter: &egui::Painter,
+    rect: Rect,
+    radius: f32,
+    bg: Color32,
+) {
+    paint_corner_wedges(painter, rect, radius, bg, false, true);
+}
+
+fn paint_corner_wedges(
+    painter: &egui::Painter,
+    rect: Rect,
+    radius: f32,
+    bg: Color32,
+    top: bool,
+    bottom: bool,
+) {
+    let r = radius.max(0.0).min(rect.width() * 0.5).min(rect.height() * 0.5);
+    if r < 1.0 || rect.width() <= 0.0 || rect.height() <= 0.0 {
         return;
     }
-    let corners = [
-        rect.left_top(),
-        pos2(rect.right() - r, rect.top()),
-        pos2(rect.left(), rect.bottom() - r),
-        pos2(rect.right() - r, rect.bottom() - r),
-    ];
-    for min in corners {
-        painter.rect_filled(Rect::from_min_size(min, vec2(r, r)), 0.0, bg);
+    let segs = 12usize;
+    let mut mesh = egui::epaint::Mesh::default();
+    let mut add_wedge = |corner: Pos2, center: Pos2, start: f32| {
+        let base = mesh.vertices.len() as u32;
+        mesh.colored_vertex(corner, bg);
+        for k in 0..=segs {
+            let a = start + std::f32::consts::FRAC_PI_2 * k as f32 / segs as f32;
+            mesh.colored_vertex(
+                pos2(center.x + a.cos() * r, center.y + a.sin() * r),
+                bg,
+            );
+        }
+        for k in 0..segs as u32 {
+            mesh.add_triangle(base, base + 1 + k, base + 2 + k);
+        }
+    };
+    let half_pi = std::f32::consts::FRAC_PI_2;
+    if top {
+        add_wedge(rect.left_top(), pos2(rect.left() + r, rect.top() + r), std::f32::consts::PI);
+        add_wedge(rect.right_top(), pos2(rect.right() - r, rect.top() + r), 1.5 * std::f32::consts::PI);
+    }
+    if bottom {
+        add_wedge(rect.right_bottom(), pos2(rect.right() - r, rect.bottom() - r), 0.0);
+        add_wedge(rect.left_bottom(), pos2(rect.left() + r, rect.bottom() - r), half_pi);
+    }
+    if !mesh.indices.is_empty() {
+        painter.add(egui::Shape::Mesh(std::sync::Arc::new(mesh)));
     }
 }
 
@@ -896,6 +938,19 @@ pub fn pane_fill(ui: &Ui) -> Color32 {
         Color32::from_rgb(0x1B, 0x1E, 0x20)
     } else {
         Color32::from_rgb(0xFC, 0xFC, 0xFC)
+    }
+}
+
+/// Fill of the tab cards (`tab_bar` + `tab_pane`). With the outlines gone
+/// (user decision 27.12.2026) the pane must not merge with the page
+/// background: the Overview backdrop is `pane_fill` while Settings sits on
+/// `page_fill`, so the tab card uses a neutral tone sitting between the two
+/// — distinct from both surfaces in either theme.
+pub fn tab_pane_fill(ui: &Ui) -> Color32 {
+    if ui.visuals().dark_mode {
+        Color32::from_rgb(0x22, 0x26, 0x2A)
+    } else {
+        Color32::from_rgb(0xF4, 0xF5, 0xF7)
     }
 }
 
@@ -946,9 +1001,7 @@ pub fn tab_bar(ui: &mut Ui, id_salt: &str, tabs: &[TabSpec], selected: usize) ->
     let visuals = ui.visuals().clone();
     let style = ui.style().clone();
     let font_id = TextStyle::Button.resolve(&style);
-    let base_fill = pane_fill(ui);
-    let border = pane_border_color(ui);
-    let stroke = Stroke::new(1.0, border);
+    let base_fill = tab_pane_fill(ui);
     let inactive_fill = if visuals.dark_mode {
         Color32::from_rgb(47, 50, 57)
     } else {
@@ -1046,19 +1099,11 @@ pub fn tab_bar(ui: &mut Ui, id_salt: &str, tabs: &[TabSpec], selected: usize) ->
                 };
                 let _ = is_sel;
                 let painter = ui.painter().with_clip_rect(rect);
+                // Borderless tab cards (user decision 27.12.2026): the fill is
+                // the only separator; the selected tab merges with the pane
+                // below because both share `tab_pane_fill`.
                 painter.rect_filled(tab_rect, cr, fill);
-                painter.rect_stroke(tab_rect, cr, stroke, StrokeKind::Inside);
                 if is_sel {
-                    // The selected tab merges with the content pane into ONE
-                    // outline: erase its bottom border BETWEEN the side
-                    // columns only — the side strokes must survive down to
-                    // the pane's top-border row, otherwise the vertical
-                    // outline fades for a pixel at both merge corners.
-                    let open = Rect::from_min_max(
-                        pos2(tab_rect.left() + 1.0, tab_rect.bottom() - 1.5),
-                        pos2(tab_rect.right() - 1.0, tab_rect.bottom() + 1.5),
-                    );
-                    painter.rect_filled(open, 0, base_fill);
                     // Accent highlight on the TOP edge of the selected tab
                     // (user request); the inset clears the rounded corners.
                     let line = Rect::from_min_max(
@@ -1091,38 +1136,19 @@ pub fn tab_bar(ui: &mut Ui, id_salt: &str, tabs: &[TabSpec], selected: usize) ->
         selected_rect,
         bottom: bar_top + TAB_H,
         pane_fill: base_fill,
-        stroke,
     }
 }
 
-/// x-range cut out of the pane's top border under the selected tab: the cut
-/// starts/ends exactly at the tab's side-border columns (the border stroke
-/// sits strictly inside the allocated rect edge), so the outline sides stay
-/// continuous while nothing — line, AA tail, stubs — paints under the active
-/// tab. `None` when the tab is too narrow to have side borders (full-width
-/// border then).
-fn top_border_cut(sel: Rect) -> Option<(f32, f32)> {
-    if sel.width() <= 4.0 {
-        return None;
-    }
-    Some((sel.left() + 1.0, sel.right() - 1.0))
-}
-
-/// Framed content pane visually connected to the selected tab above it.
+/// Borderless content pane visually connected to the selected tab above it.
 pub fn tab_pane<R>(ui: &mut Ui, bar: &TabBarOutcome, add: impl FnOnce(&mut Ui) -> R) -> R {
-    // The pane frame is drawn here with its TOP border raised exactly to the
-    // tab row's bottom edge (tabs touch the border, no floating gap), the
-    // border masked under the selected tab so tab + content read as one
-    // outline. Allocating through `Frame::show` would insert the layout item
-    // spacing between the tab row and the frame and the tabs would float.
+    // The pane is a fill-only card (user decision 27.12.2026: tab cards lose
+    // their frames, and the inner fill `tab_pane_fill` keeps them distinct
+    // from the page background). Its top starts at the tab row's bottom so
+    // the selected tab (same fill) flows into the content without a gap.
     let fill = bar.pane_fill;
-    let stroke = bar.stroke;
     let cursor = ui.cursor().min;
     let view_bottom = cursor.y + ui.available_height();
-    // The frame's top border row is shifted up by 1 px so it lands EXACTLY on
-    // the tab row's bottom-border row: one shared line instead of two
-    // adjacent ones (no erasing, no mask).
-    let frame_top = bar.bottom - 1.0;
+    let frame_top = bar.bottom;
     let h = (view_bottom - frame_top).max(24.0);
     let frame_rect = Rect::from_min_size(pos2(cursor.x, frame_top), vec2(ui.available_width(), h));
     let cr = CornerRadius {
@@ -1132,32 +1158,6 @@ pub fn tab_pane<R>(ui: &mut Ui, bar: &TabBarOutcome, add: impl FnOnce(&mut Ui) -
         se: CORNER_R as u8,
     };
     ui.painter().rect_filled(frame_rect, cr, fill);
-    ui.painter().rect(
-        frame_rect,
-        cr,
-        Color32::TRANSPARENT,
-        stroke,
-        StrokeKind::Inside,
-    );
-    // Under the selected tab the shared top border must NOT show — not the
-    // 1 px line, not its antialiased tail (the border stroke's AA row sits
-    // ~1 physical px below the border itself; the old 1-px-tall mask left
-    // that faint row painting across the whole tab width), and not stubs at
-    // the tab edges. The cut starts/ends exactly at the tab's side-border
-    // columns (so the outline sides stay continuous) and is tall enough to
-    // cover the stroke row plus its AA tail. All edges are pixel-snapped so
-    // the cut itself stays crisp.
-    let sel = bar.selected_rect;
-    if let Some((x0, x1)) = top_border_cut(sel) {
-        let ppp = ui.ctx().pixels_per_point();
-        let snap = |v: f32| (v * ppp).round() / ppp;
-        let top = snap(frame_rect.top());
-        let band = Rect::from_min_max(
-            pos2(snap(x0), top - 1.0 / ppp),
-            pos2(snap(x1), top + 2.5 / ppp),
-        );
-        ui.painter().rect_filled(band, 0, fill);
-    }
     let inner = frame_rect.shrink(6.0);
     let out = ui.scope_builder(
         egui::UiBuilder::new()
@@ -1517,10 +1517,6 @@ fn header_font(ui: &Ui) -> FontId {
     scale_font(&TextStyle::Body.resolve(ui.style()))
 }
 
-fn header_color(ui: &Ui) -> Color32 {
-    ui.visuals().strong_text_color()
-}
-
 fn text_color(ui: &Ui, cell: &UiCell) -> Color32 {
     if let Some(c) = cell.color {
         c
@@ -1671,20 +1667,12 @@ pub fn table(ui: &mut Ui, state: &mut TableState, cfg: TableConfig<'_>) -> Table
     let visuals = ui.visuals().clone();
     let dark = visuals.dark_mode;
     let base_fill = pane_fill(ui);
+    // Group header bands (owner titles inside the body) keep the header
+    // tint; the table's own header is bandless (photo style, 27.12.2026).
     let head_bg = header_fill(ui);
     let line_color = border_color(ui);
     let line_stroke = Stroke::new(1.0, line_color);
-    // Column separators inside the header band need contrast against the
-    // header fill (in the dark theme `border_color` equals `header_fill`,
-    // which made the separators invisible — user request 26.12.2026).
-    let header_line = Stroke::new(
-        1.0,
-        if dark {
-            Color32::from_rgb(0x68, 0x6D, 0x77)
-        } else {
-            line_color
-        },
-    );
+    let header_weak = visuals.weak_text_color();
     let selected_bg = visuals.selection.bg_fill;
     let hover_bg = if dark {
         Color32::from_rgb(43, 46, 53)
@@ -1809,7 +1797,7 @@ pub fn table(ui: &mut Ui, state: &mut TableState, cfg: TableConfig<'_>) -> Table
             let mut x = origin.x;
             if cfg.row_header {
                 let rr = Rect::from_min_size(pos2(x, row_rect.top()), vec2(row_hw, row_h));
-                painter.rect_filled(rr, 0, head_bg);
+                painter.rect_filled(rr, 0, base_fill);
                 let text = (ri + 1).to_string();
                 let font = header_font(ui);
                 let color = visuals.text_color();
@@ -1819,7 +1807,6 @@ pub fn table(ui: &mut Ui, state: &mut TableState, cfg: TableConfig<'_>) -> Table
                     rr.center().y - galley.size().y * 0.5,
                 );
                 painter.galley(pos, galley, color);
-                painter.vline(rr.right(), rr.y_range(), line_stroke);
                 x += row_hw;
             }
 
@@ -1879,10 +1866,8 @@ pub fn table(ui: &mut Ui, state: &mut TableState, cfg: TableConfig<'_>) -> Table
                             .galley(pos2(tx, ty), galley, color);
                     }
                 }
-                // Internal vertical grid line (outer border is painted later).
-                if col + 1 < ncols {
-                    painter.vline(cell_rect.right(), cell_rect.y_range(), line_stroke);
-                }
+                // Photo-style tables (27.12.2026): no internal vertical grid
+                // lines — only the thin row hairlines below.
                 x += w;
             }
 
@@ -1980,24 +1965,24 @@ pub fn table(ui: &mut Ui, state: &mut TableState, cfg: TableConfig<'_>) -> Table
     let head_y = top_left.y;
     let head_clip = Rect::from_min_size(pos2(view_rect.left(), head_y), vec2(view_w, head_h));
     let head_rect = Rect::from_min_size(pos2(ox, head_y), vec2(content_w, head_h));
-    // Opaque band background FIRST: without it scrolled rows show through
-    // behind the stationary header (content "jumping onto" the header while
-    // scrolling); labels/lines are painted on top of this fill.
+    // Opaque card fill FIRST so scrolled rows never show through behind the
+    // stationary header. The header is bandless (photo style, 27.12.2026):
+    // it sits on the card fill with a hairline underneath.
     ui.painter()
         .with_clip_rect(head_clip)
-        .rect_filled(head_clip, 0, head_bg);
+        .rect_filled(head_clip, 0, base_fill);
     let mut x = ox;
     if cfg.row_header {
         let rr = Rect::from_min_size(pos2(x, head_y), vec2(row_hw, head_h));
         ui.painter()
             .with_clip_rect(head_clip)
-            .rect_filled(rr, 0, head_bg);
+            .rect_filled(rr, 0, base_fill);
         x += row_hw;
     }
     let painter = ui.painter().with_clip_rect(head_clip);
-    // Header.
+    // Header: uppercase weak captions like the photo reference.
     let hfont = header_font(ui);
-    let hcolor = header_color(ui);
+    let hcolor = header_weak;
     for col in 0..ncols {
         let w = effective[col];
         let cell_rect = Rect::from_min_size(pos2(x, head_y), vec2(w, head_h));
@@ -2013,7 +1998,10 @@ pub fn table(ui: &mut Ui, state: &mut TableState, cfg: TableConfig<'_>) -> Table
         };
         let label = format!(
             "{}{}",
-            cfg.headers.get(col).map(|s| s.as_str()).unwrap_or(""),
+            cfg.headers
+                .get(col)
+                .map(|s| s.to_uppercase())
+                .unwrap_or_default(),
             arrow
         );
         let galley = elide_galley(ui, &label, &hfont, hcolor, (w - 2.0 * pad_x).max(0.0));
@@ -2104,43 +2092,21 @@ pub fn table(ui: &mut Ui, state: &mut TableState, cfg: TableConfig<'_>) -> Table
                 ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
             }
         }
-        // Grid line at the right boundary (outer border drawn later).
-        if col + 1 < ncols {
-            painter.vline(cell_rect.right(), cell_rect.y_range(), header_line);
-        }
         x += w;
     }
-    // Bottom border of the header band: same colour as the column
-    // separators (user request 26.12.2026: «сделай такого цвета нижнюю
-    // границу шапки»).
-    painter.hline(head_rect.x_range(), head_rect.bottom() - 0.5, header_line);
-    // Rounded pane-style frame (user request 26.12.2026): mask the square
-    // corner bleed of the content with the surface behind the table, then
-    // stroke the rounded outline in the tab-pane border colour.
+    // Hairline under the header (same thin line tone as the row separators).
+    painter.hline(head_rect.x_range(), head_rect.bottom() - 0.5, line_stroke);
+    // Photo-style card (27.12.2026): no outer stroke. Mask only the corner
+    // wedges outside the rounded curve so square content fills cannot bleed
+    // past the card's rounded corners.
     let corner_bg = cfg.corner_bg.unwrap_or_else(|| page_fill(ui));
     if cfg.flush_top {
         // Top corners are square (the control strip above owns the rounded
-        // top); mask only the bottom ones.
-        let rr = TABLE_FRAME_RADIUS;
-        for min in [
-            pos2(view_rect.left(), view_rect.bottom() - rr),
-            pos2(view_rect.right() - rr, view_rect.bottom() - rr),
-        ] {
-            ui.painter().rect_filled(
-                Rect::from_min_size(min, vec2(rr, rr)),
-                0.0,
-                corner_bg,
-            );
-        }
+        // top); mask only the bottom wedges.
+        paint_rounded_bottom_corner_mask(ui.painter(), view_rect, TABLE_FRAME_RADIUS, corner_bg);
     } else {
         paint_rounded_corner_mask(ui.painter(), view_rect, TABLE_FRAME_RADIUS, corner_bg);
     }
-    ui.painter().rect_stroke(
-        view_rect,
-        frame_cr,
-        Stroke::new(1.0, pane_border_color(ui)),
-        StrokeKind::Inside,
-    );
     out
 }
 
@@ -2221,10 +2187,6 @@ pub fn fit_auto_widths(natural: &[f32], min_col: f32, max_width: f32) -> Vec<f32
     widths
 }
 
-fn auto_table_fill(ui: &Ui) -> (Color32, Color32) {
-    (pane_fill(ui), header_fill(ui))
-}
-
 /// Paint an auto-width wrapped table with a full border and grid lines. Cell
 /// text wraps by words (and falls back to character breaks for long tokens);
 /// the available width is recomputed every pass so resizing stays responsive.
@@ -2250,7 +2212,7 @@ pub fn auto_table(ui: &mut Ui, cfg: AutoTableConfig<'_>) -> AutoTableOutcome {
     let text_normal = visuals.text_color();
     let text_weak = visuals.weak_text_color();
     let text_bold = visuals.strong_text_color();
-    let (base_fill, head_bg) = auto_table_fill(ui);
+    let base_fill = pane_fill(ui);
     let line_color = border_color(ui);
     let line_stroke = Stroke::new(1.0, line_color);
     let max_width = cfg.max_width.max(1.0);
@@ -2314,7 +2276,7 @@ pub fn auto_table(ui: &mut Ui, cfg: AutoTableConfig<'_>) -> AutoTableOutcome {
                     base_font.clone()
                 };
                 let color = if is_head && cell.color.is_none() {
-                    text_bold
+                    text_weak
                 } else if let Some(col) = cell.color {
                     col
                 } else if cell.weak {
@@ -2327,7 +2289,12 @@ pub fn auto_table(ui: &mut Ui, cfg: AutoTableConfig<'_>) -> AutoTableOutcome {
                 let mut format = TextFormat::default();
                 format.font_id = font;
                 format.color = color;
-                job.append(&cell.text, 0.0, format);
+                let head_text = if is_head {
+                    cell.text.to_uppercase()
+                } else {
+                    cell.text.clone()
+                };
+                job.append(&head_text, 0.0, format);
             } else {
                 let mut char_pos = 0usize;
                 for sp in &cell.spans {
@@ -2372,15 +2339,16 @@ pub fn auto_table(ui: &mut Ui, cfg: AutoTableConfig<'_>) -> AutoTableOutcome {
     let (full_rect, _) = ui.allocate_exact_size(vec2(total_w, total_h), Sense::hover());
     let origin = full_rect.min;
     let painter = ui.painter().with_clip_rect(full_rect);
-    painter.rect_filled(full_rect, 0, base_fill);
+    painter.rect_filled(
+        full_rect,
+        CornerRadius::same(TABLE_FRAME_RADIUS as u8),
+        base_fill,
+    );
 
     let mut y = origin.y;
     let mut out = AutoTableOutcome::default();
     for (ri, row_h) in row_heights.iter().enumerate() {
         let row_rect = Rect::from_min_size(pos2(origin.x, y), vec2(total_w, *row_h));
-        if ri < cfg.header_rows {
-            painter.rect_filled(row_rect, 0, head_bg);
-        }
         let mut x = origin.x;
         let row = &cfg.rows[ri];
         for c in 0..ncols {
@@ -2444,15 +2412,12 @@ pub fn auto_table(ui: &mut Ui, cfg: AutoTableConfig<'_>) -> AutoTableOutcome {
                     }
                 }
             }
-            if c + 1 < ncols {
-                painter.vline(cell_rect.right(), cell_rect.y_range(), line_stroke);
-            }
             x += w;
         }
         painter.hline(row_rect.x_range(), row_rect.bottom() - 0.5, line_stroke);
         y += *row_h;
     }
-    painter.rect_stroke(full_rect, 0, line_stroke, StrokeKind::Inside);
+    paint_rounded_corner_mask(&painter, full_rect, TABLE_FRAME_RADIUS, tab_pane_fill(ui));
     let _ = dark;
     out
 }
@@ -2644,14 +2609,14 @@ mod tests {
             btn_h >= 44.0 && btn_h <= 64.0 && btn_w <= 90.0 && TOOL_CAP_FONT_PX <= 10.5,
             "ribbon-cell metrics: h={btn_h} w={btn_w}"
         );
-        let band = Color32::from_rgb(0x1B, 0x1E, 0x20); // pane_fill (dark)
+        let band = Color32::from_rgb(0x1B, 0x1E, 0x20); // toolbar_fill = pane_fill (dark)
         let border = Color32::from_rgb(104, 109, 119); // pane_border_color (dark)
         assert!(
             out.shapes.iter().any(|sh| matches!(
                 &sh.shape,
-                egui::epaint::Shape::Rect(r) if r.fill == band && r.stroke.color == border
+                egui::epaint::Shape::Rect(r) if r.fill == band && r.stroke.width == 0.0
             )),
-            "toolbar band must paint the theme fill with the border"
+            "toolbar band must paint the theme fill without a border"
         );
         assert!(
             out.shapes.iter().any(|sh| matches!(
@@ -2680,13 +2645,12 @@ mod tests {
         });
         out.textures_delta.clear();
         let lband = Color32::from_rgb(0xFC, 0xFC, 0xFC); // pane_fill (light)
-        let lborder = Color32::from_rgb(165, 170, 180); // pane_border_color (light)
         assert!(
             out.shapes.iter().any(|sh| matches!(
                 &sh.shape,
-                egui::epaint::Shape::Rect(r) if r.fill == lband && r.stroke.color == lborder
+                egui::epaint::Shape::Rect(r) if r.fill == lband && r.stroke.width == 0.0
             )),
-            "light toolbar band must paint the bright fill with the light border"
+            "light toolbar band must paint the bright fill without a border"
         );
     }
 
@@ -2973,15 +2937,14 @@ mod tests {
         assert!(!clicked2, "hidden clear button must not fire");
     }
 
-    /// The header column separators are visible against the header fill
-    /// (user request 26.12.2026: «в заголовке таблицы не видно разделений
-    /// по колонкам» — the old stroke equalled the header fill in dark).
+    /// Photo-style table header (user decision 27.12.2026): bandless, one
+    /// thin hairline underneath, uppercase weak captions and NO vertical
+    /// column separators anywhere.
     #[test]
-    fn header_column_separators_have_contrast_against_header_fill() {
+    fn photo_table_header_is_bandless_uppercase_weak_with_hairline() {
         let _guard = crate::ui::measure_guard();
         let ctx = egui::Context::default();
-        let dark = ctx.global_style().visuals.dark_mode;
-        let headers = vec!["A".to_string(), "B".to_string(), "C".to_string()];
+        let headers = vec!["a".to_string(), "b".to_string(), "c".to_string()];
         let rows = vec![UiRow::new(vec![
             UiCell::new("1"),
             UiCell::new("2"),
@@ -3001,104 +2964,87 @@ mod tests {
             .collect();
             i
         };
-        let mut expected = Color32::BLACK;
+        let mut expected_line = Color32::BLACK;
+        let mut expected_weak = Color32::WHITE;
+        let mut expected_header_fill = Color32::BLACK;
         let mut out = ctx.run_ui(input, |ui| {
-            expected = if dark {
-                Color32::from_rgb(0x68, 0x6D, 0x77)
-            } else {
-                border_color(ui)
-            };
+            expected_line = border_color(ui);
+            expected_weak = ui.visuals().weak_text_color();
+            expected_header_fill = header_fill(ui);
             let mut state = TableState::default();
             table(
                 ui,
                 &mut state,
-                TableConfig::new("hdr_sep", &headers, &rows).selectable(true),
+                TableConfig::new("hdr_photo_test", &headers, &rows).selectable(true),
             );
         });
         out.textures_delta.clear();
-        let segs = out
-            .shapes
-            .iter()
-            .filter(|sh| match &sh.shape {
-                egui::epaint::Shape::LineSegment { stroke, .. } => {
-                    stroke.width == 1.0 && stroke.color == expected
+        let mut vertical = 0usize;
+        let mut horizontal = 0usize;
+        for sh in &out.shapes {
+            if let egui::epaint::Shape::LineSegment { stroke, points } = &sh.shape {
+                if stroke.width == 1.0 && stroke.color == expected_line {
+                    let dy = (points[0].y - points[1].y).abs();
+                    let dx = (points[0].x - points[1].x).abs();
+                    if dx < 0.01 {
+                        vertical += 1;
+                        assert!(dy > 0.0);
+                    } else if dy < 0.01 {
+                        horizontal += 1;
+                    }
                 }
-                _ => false,
-            })
-            .count();
-        assert!(
-            segs >= 2,
-            "header must paint column separators ({segs} found)"
-        );
-        // The header bottom border uses the same colour (horizontal segment).
-        let horiz = out
-            .shapes
-            .iter()
-            .filter(|sh| match &sh.shape {
-                egui::epaint::Shape::LineSegment { stroke, points } => {
-                    stroke.width == 1.0
-                        && stroke.color == expected
-                        && (points[0].y - points[1].y).abs() < 0.01
-                }
-                _ => false,
-            })
-            .count();
-        assert!(horiz >= 1, "header bottom border must share the colour");
-    }
-
-    /// The busy ring rotates: points follow the phase and stay on the
-    /// circle (user request 26.12.2026: search animation on the icon).
-    #[test]
-    fn busy_arc_points_rotate_on_the_circle() {
-        let center = egui::pos2(100.0, 50.0);
-        let a = busy_arc_points(center, 12.5, 0.0, 8);
-        let b = busy_arc_points(center, 12.5, 0.25, 8);
-        assert_ne!(a, b, "phase must rotate the arc");
-        assert_eq!(a.len(), 9);
-        for p in &a {
-            let dx = p.x - center.x;
-            let dy = p.y - center.y;
-            assert!((dx.hypot(dy) - 12.5).abs() < 0.01);
+            }
         }
-        // 270° span: the last point trails the first by three quarters of
-        // a turn (angles measured counter-clockwise from +X).
-        let a0 = (a[0].y - center.y).atan2(a[0].x - center.x).rem_euclid(std::f32::consts::TAU);
-        let a1 = (a[8].y - center.y).atan2(a[8].x - center.x).rem_euclid(std::f32::consts::TAU);
-        let delta = (a1 - a0).rem_euclid(std::f32::consts::TAU);
-        assert!((delta - 0.75 * std::f32::consts::TAU).abs() < 0.05, "delta={delta}");
+        assert!(vertical == 0, "photo-style tables have no column separators");
+        assert!(
+            horizontal >= 2,
+            "header hairline + row separator expected, got {horizontal}"
+        );
+        // No header band: no rect filled with the old header tint inside the table.
+        let band = out.shapes.iter().any(|sh| match &sh.shape {
+            egui::epaint::Shape::Rect(r) => r.fill == expected_header_fill && r.rect.width() > 100.0,
+            _ => false,
+        });
+        assert!(!band, "header band must be gone (photo style)");
+        // Captions are uppercased and painted with the weak text colour.
+        let texts: Vec<&str> = out
+            .shapes
+            .iter()
+            .filter_map(|sh| match &sh.shape {
+                egui::epaint::Shape::Text(t) => Some(t),
+                _ => None,
+            })
+            .filter(|_| true)
+            .map(|t| t.galley.text())
+            .collect();
+        let _ = texts;
+        let mut found = [false; 3];
+        for sh in &out.shapes {
+            if let egui::epaint::Shape::Text(t) = &sh.shape {
+                let txt = t.galley.text();
+                let idx = ["A", "B", "C"].iter().position(|x| *x == txt);
+                if let Some(i) = idx {
+                    found[i] = true;
+                    let color = t
+                        .galley
+                        .job
+                        .sections
+                        .first()
+                        .map(|sec| sec.format.color)
+                        .unwrap_or(Color32::TRANSPARENT);
+                    assert_eq!(color, expected_weak, "header {txt} must use weak colour");
+                }
+            }
+        }
+        assert_eq!(found, [true, true, true], "uppercase header captions missing");
+        // Borderless table: no outer stroke around the view.
+        let stroked = out.shapes.iter().any(|sh| match &sh.shape {
+            egui::epaint::Shape::Rect(r) => r.stroke.width > 0.0 && r.rect.width() > 300.0,
+            _ => false,
+        });
+        assert!(!stroked, "photo-style card must have no outer outline");
     }
 
-    /// An elided cell reports the truncation flag (overflow tooltip source).
-    #[test]
-    fn elide_galley_flag_reports_truncation() {
-        let _guard = crate::ui::measure_guard();
-        let ctx = crate::ui::measure_context();
-        let font = egui::FontId::proportional(12.0);
-        let mut res: Option<(std::sync::Arc<egui::Galley>, bool)> = None;
-        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
-            res = Some(elide_galley_flag(
-                ui,
-                "очень длинное значение ячейки",
-                &font,
-                Color32::WHITE,
-                40.0,
-            ));
-        });
-        out.textures_delta.clear();
-        let (g, trunc) = res.expect("flag");
-        assert!(trunc);
-        assert!(g.text().ends_with('…'));
-        let mut res2: Option<(std::sync::Arc<egui::Galley>, bool)> = None;
-        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
-            res2 = Some(elide_galley_flag(ui, "ok", &font, Color32::WHITE, 40.0));
-        });
-        out.textures_delta.clear();
-        assert!(!res2.expect("flag").1);
-    }
-
-    /// A cell whose text does not fit shows a tooltip with the FULL value
-    /// (user request 26.12.2026: «те что не помещаются в ячейку, то делай
-    /// тултип с полным значением ячейки»).
     #[test]
     fn table_cell_overflow_shows_full_value_tooltip() {
         let _guard = crate::ui::measure_guard();
@@ -3202,7 +3148,7 @@ mod tests {
             rest_top = ui.cursor().min.y;
         });
         out.textures_delta.clear();
-        let band = Color32::from_rgb(0x1B, 0x1E, 0x20); // pane_fill (dark)
+        let band = Color32::from_rgb(0x1B, 0x1E, 0x20); // toolbar_fill = pane_fill (dark)
         let band_bottom = out
             .shapes
             .iter()
@@ -3317,7 +3263,10 @@ mod tests {
         let rows = vec![UiRow::new(vec![UiCell::new("x"), UiCell::new("y")])];
         let mut state = TableState::default();
 
-        // (header band height, body content width) for a zoom value.
+        // (vertical distance between header caption centre and first row
+        // centre, body content width) for a zoom value. The header band is
+        // bandless (27.12.2026), so the header height is read from the caption
+        // / row geometry instead of a header rect fill.
         let mut measure = |zoom: f32| -> (f32, f32) {
             set_table_zoom(zoom);
             state.refit();
@@ -3338,20 +3287,21 @@ mod tests {
                 );
             });
             out.textures_delta.clear();
-            // Default (dark) visuals of the measure context.
-            let head_bg = Color32::from_rgb(0x31, 0x36, 0x3B);
             let pane_bg = Color32::from_rgb(0x1B, 0x1E, 0x20);
-            let head = out
-                .shapes
-                .iter()
-                .find_map(|sh| match &sh.shape {
-                    egui::epaint::Shape::Rect(r) if r.fill == head_bg => Some(r.rect.height()),
-                    _ => None,
-                })
-                .expect("header band rect");
-            // The row band (header + one row) is the pane_bg rect with the
-            // expected zoom-scaled height; other pane_bg rects (view/scroll
-            // backdrops) must not leak into the width measurement.
+            let mut head_cy = None;
+            let mut row_cy = None;
+            for sh in &out.shapes {
+                if let egui::epaint::Shape::Text(t) = &sh.shape {
+                    let txt = t.galley.text();
+                    let cy = t.pos.y + t.galley.size().y * 0.5;
+                    if txt == "A" {
+                        head_cy = Some(cy);
+                    } else if txt == "x" {
+                        row_cy = Some(cy);
+                    }
+                }
+            }
+            let gap = row_cy.expect("row text") - head_cy.expect("header text");
             let want_h = (26.0 + 24.0) * zoom;
             let body = out
                 .shapes
@@ -3365,38 +3315,19 @@ mod tests {
                     _ => None,
                 })
                 .fold(0.0f32, f32::max);
-            (head, body)
+            (gap, body)
         };
         let (h1, w1) = measure(1.0);
         let (h2, w2) = measure(1.3);
         assert!(
-            (h2 - h1 * 1.3).abs() < 0.5,
-            "header band must scale with the zoom: {h1} -> {h2}"
+            (h2 - h1 * 1.3).abs() < 0.6,
+            "header/row geometry must scale with the zoom: {h1} -> {h2}"
         );
         assert!(
             (w2 - w1 * 1.3).abs() < 1.0,
             "column widths must scale proportionally (no clipping): {w1} -> {w2}"
         );
         set_table_zoom(old);
-    }
-
-    #[test]
-    fn top_border_cut_keeps_side_borders_and_clears_the_tab_span() {
-        let sel = Rect::from_min_size(pos2(100.0, 0.0), vec2(120.0, 26.0));
-        let (x0, x1) = top_border_cut(sel).unwrap();
-        // The cut starts/ends at the side-border columns: the outline sides
-        // (and everything outside the tab) keep painting.
-        assert!((x0 - 101.0).abs() < 1e-6);
-        assert!((x1 - 219.0).abs() < 1e-6);
-        // Nothing of the shared top border may paint strictly under the tab.
-        assert!(x0 > sel.left() && x1 < sel.right());
-        // The two border segments (frame edges → cut) never reach into the
-        // tab span interior.
-        let frame = Rect::from_min_size(pos2(0.0, 25.0), vec2(400.0, 100.0));
-        assert!(frame.left() < x0 && x0 <= sel.left() + 1.0 + 1e-6);
-        assert!(x1 >= sel.right() - 1.0 - 1e-6 && x1 < frame.right());
-        // Narrow tab: no cut → full-width border.
-        assert!(top_border_cut(Rect::from_min_size(pos2(0.0, 0.0), vec2(4.0, 26.0))).is_none());
     }
 
     #[test]

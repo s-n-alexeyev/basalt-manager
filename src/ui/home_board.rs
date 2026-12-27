@@ -14,11 +14,16 @@ use crate::engine_dashboard::{DashSlot, EngineDashboard};
 use crate::i18n;
 use crate::ui::widgets;
 
-pub const HERO_H: f32 = 292.0;
-const MAP_COLS: usize = 36;
+pub const HERO_H: f32 = 320.0;
 const HERO_GAP: f32 = 24.0;
-/// Chart / hero vertical rhythm (logical px).
-const CHART_TOP: f32 = 118.0;
+/// Chart / hero vertical rhythm (logical px): the charts and the expert map
+/// all start on this row (web Console shared grid row).
+const CHART_TOP: f32 = 132.0;
+/// Web Console sparkline window: the newest sample sits at the right edge,
+/// missing leading samples stay empty (no line stretched over partial data).
+const HIST_SAMPLES: usize = 60;
+/// Right column reserved for the axis tick of a hero chart.
+const CHART_TICK_W: f32 = 34.0;
 
 fn mix(a: Color32, b: Color32, t: f64) -> Color32 {
     let f = t.clamp(0.0, 1.0);
@@ -40,7 +45,6 @@ fn tr_args(key: &str, args: &[(&str, String)]) -> String {
 /// darker light-theme variants so they stay visible on the light pane. Heat is
 /// drawn in the app accent, never a hard-coded theme colour.
 struct BoardPalette {
-    light: bool,
     accent: Color32,
     weak: Color32,
     text: Color32,
@@ -78,8 +82,8 @@ fn palette(ui: &Ui) -> BoardPalette {
     };
     let bg = widgets::pane_fill(ui);
     let page_bg = widgets::page_fill(ui);
+    let _ = light;
     BoardPalette {
-        light,
         accent: ui.visuals().selection.bg_fill,
         weak: ui.visuals().weak_text_color(),
         text: ui.visuals().text_color(),
@@ -90,6 +94,41 @@ fn palette(ui: &Ui) -> BoardPalette {
         tiers,
         warn,
     }
+}
+
+/// Ember heat ramp of the web Console (`heatAt`), built from the app accent
+/// instead of a hard-coded brand colour: dark slate → accent → bright gold-ish
+/// light, so the routing glow follows the system accent like every other
+/// surface while keeping the Console's colour progression.
+fn heat_color(t: f64, pal: &BoardPalette) -> Color32 {
+    let t = t.clamp(0.0, 1.0);
+    let stops: [(f64, Color32); 6] = [
+        (0.0, mix(pal.bg, pal.accent, 0.12)),
+        (0.30, mix(pal.bg, pal.accent, 0.55)),
+        (0.48, mix(pal.bg, pal.accent, 0.82)),
+        (0.64, pal.accent),
+        (0.82, mix(pal.accent, Color32::WHITE, 0.42)),
+        (1.0, mix(pal.accent, Color32::WHITE, 0.80)),
+    ];
+    for pair in stops.windows(2) {
+        let (a0, c0) = (&pair[0], &pair[1]);
+        if t <= c0.0 {
+            let f = if c0.0 == a0.0 {
+                0.0
+            } else {
+                (t - a0.0) / (c0.0 - a0.0)
+            };
+            return mix(a0.1, c0.1, f);
+        }
+    }
+    Color32::WHITE
+}
+
+/// Console `heatTop` + clamped ratio: live decode/prefill figures take the
+/// heat colour (minimum 0.56 keeps the live number clearly warmer than idle).
+fn rate_heat_t(rate: f64, best: Option<f64>) -> f64 {
+    let top = ((rate.max(best.unwrap_or(0.0)) * 1.1 / 100.0).ceil() * 100.0).max(400.0);
+    (rate / top).clamp(0.0, 1.0).max(0.56)
 }
 
 // ---------------------------------------------------------------------------
@@ -139,6 +178,39 @@ fn compact_tick(v: f64) -> String {
         format!("{:.0}", v)
     } else {
         format!("{:.0}", v)
+    }
+}
+
+/// Web Console `nice`: the next step of its fixed ladder above `v * 1.15`
+/// (40 → 50, 142 → 200, 210 → 250 — exactly the axes of the reference).
+const WEB_NICE_STEPS: [f64; 27] = [
+    10.0, 20.0, 50.0, 100.0, 120.0, 150.0, 160.0, 200.0, 250.0, 300.0, 400.0, 500.0, 600.0,
+    800.0, 1000.0, 1200.0, 1500.0, 2000.0, 3000.0, 4000.0, 5000.0, 8000.0, 10000.0, 16000.0,
+    20000.0, 32000.0, 50000.0,
+];
+
+fn web_nice(v: f64) -> f64 {
+    let need = v * 1.15;
+    if let Some(step) = WEB_NICE_STEPS.iter().copied().find(|s| *s >= need) {
+        step
+    } else {
+        (need / 10000.0).ceil() * 10000.0
+    }
+}
+
+fn web_tick(v: f64) -> String {
+    let trim = |x: f64| {
+        let s = format!("{:.1}", x);
+        s.trim_end_matches('0').trim_end_matches('.').to_string()
+    };
+    if v >= 1_000_000.0 {
+        format!("{}M", trim(v / 1_000_000.0))
+    } else if v >= 1000.0 {
+        format!("{}k", trim(v / 1000.0))
+    } else if v >= 100.0 {
+        format!("{:.0}", v.round())
+    } else {
+        format!("{:.0}", v.round())
     }
 }
 
@@ -332,12 +404,46 @@ fn paint_area_chart(
 // Board state + render
 // ---------------------------------------------------------------------------
 
+/// 18-row hexagon silhouette summing to 576 cells: rows widen by 2 hexes per
+/// step to the flat waist, then narrow symmetrically (`24..40..24`) — a
+/// proper hexagon outline instead of a rectangular block.
+const HEX_ROWS_576: [usize; 18] = [
+    24, 26, 28, 30, 32, 34, 36, 38, 40, 40, 38, 36, 34, 32, 30, 28, 26, 24,
+];
+const SPLIT_CELLS: usize = 640;
+const MAP_GAP: f32 = 2.0;
+const MIN_READ: i64 = 512;
+
+/// Equal thirds of the hero row (web Console columns, but the user asked for
+/// three equal sections): each column gets exactly one third of the usable
+/// width, separated by `HERO_GAP`.
+fn hero_column_rects(hero_rect: Rect) -> [Rect; 3] {
+    let usable = (hero_rect.width() - HERO_GAP * 2.0).max(60.0);
+    let col_w = usable / 3.0;
+    let top = hero_rect.top();
+    let h = hero_rect.height();
+    let r0 = Rect::from_min_size(hero_rect.left_top(), vec2(col_w, h));
+    let r1 = Rect::from_min_size(
+        pos2(r0.right() + HERO_GAP, top),
+        vec2(col_w, h),
+    );
+    let r2 = Rect::from_min_size(
+        pos2(r1.right() + HERO_GAP, top),
+        vec2(col_w, h),
+    );
+    [r0, r1, r2]
+}
+
 pub struct BoardView {
     /// Selected lower pane: 0 Requests, 1 Slots, 2 Hardware.
     pub tab: usize,
     heat: Vec<f32>,
+    spark: Vec<f32>,
+    ripples: Vec<(usize, f32)>,
     last_frame: Option<Instant>,
     sweep_pos: f32,
+    rng: u64,
+    animating: bool,
 }
 
 impl Default for BoardView {
@@ -345,28 +451,270 @@ impl Default for BoardView {
         Self {
             tab: 0,
             heat: Vec::new(),
+            spark: Vec::new(),
+            ripples: Vec::new(),
             last_frame: None,
             sweep_pos: 0.0,
+            rng: 0x9E37_79B9_7F4A_7C15,
+            animating: false,
         }
     }
 }
 
+fn next_rand(state: &mut u64) -> f32 {
+    let mut x = *state;
+    x ^= x << 13;
+    x ^= x >> 7;
+    x ^= x << 17;
+    *state = x;
+    ((x >> 40) as u32) as f32 / 16_777_216.0
+}
+
+fn tail_series(values: &[f64], prefill_zero_ok: bool) -> Vec<Option<f64>> {
+    let take = values.len().min(HIST_SAMPLES);
+    let mut out = vec![None; HIST_SAMPLES - take];
+    for &v in &values[values.len() - take..] {
+        let ok = if prefill_zero_ok {
+            v.is_finite() && v >= 0.0
+        } else {
+            v.is_finite()
+        };
+        out.push(if ok { Some(v) } else { None });
+    }
+    out
+}
+
+fn chart_max_of(series: &[Option<f64>], shown: Option<f64>) -> f64 {
+    let mut m = 40.0_f64.max(shown.unwrap_or(0.0).max(0.0));
+    for v in series.iter().flatten() {
+        m = m.max(*v);
+    }
+    web_nice(m).max(1.0)
+}
+
+fn series_y(v: f64, max: f64, plot: Rect) -> f32 {
+    let ratio = (v.min(max) / max).clamp(0.0, 1.0) as f32;
+    plot.bottom() - (0.03 + ratio * 0.90) * plot.height()
+}
+
+/// Web-Console hero chart: newest sample at the right edge, missing leading
+/// samples stay empty, fixed stepped axis, tick in the top-right column,
+/// area + polyline + baseline, and the hover guide / dot / rate label.
+#[allow(clippy::too_many_arguments)]
+fn paint_web_chart(
+    ui: &Ui,
+    p: &Painter,
+    chart_rect: Rect,
+    series: &[Option<f64>],
+    shown: Option<f64>,
+    line: Color32,
+    fill: Color32,
+    tick_color: Color32,
+    text_color: Color32,
+    dot_color: Color32,
+) {
+    if chart_rect.width() <= CHART_TICK_W || chart_rect.height() <= 4.0 {
+        return;
+    }
+    let max = chart_max_of(series, shown);
+    let plot = Rect::from_min_max(
+        chart_rect.left_top(),
+        pos2(chart_rect.right() - CHART_TICK_W, chart_rect.bottom()),
+    );
+    let n = series.len();
+    let base = plot.bottom();
+    let x_of = |i: usize| -> f32 {
+        if n <= 1 {
+            plot.left()
+        } else {
+            plot.left() + i as f32 / (n - 1) as f32 * plot.width()
+        }
+    };
+    // Baseline (the chart floor, like web `.baseLine`).
+    p.line_segment(
+        [pos2(plot.left(), base), pos2(plot.right(), base)],
+        Stroke::new(1.0, with_alpha(tick_color, 70)),
+    );
+    // Segmented polyline + area: `None` samples break the line.
+    let mut run: Vec<(usize, Pos2)> = Vec::new();
+    let flush = |run: &mut Vec<(usize, Pos2)>| {
+        if run.is_empty() {
+            return;
+        }
+        if run.len() == 1 {
+            let (_, q) = run[0];
+            p.line_segment(
+                [q, pos2((q.x + 0.5).min(plot.right()), q.y)],
+                Stroke::new(1.6, line),
+            );
+        } else {
+            for pair in run.windows(2) {
+                let (_, a) = pair[0];
+                let (_, b) = pair[1];
+                let quad = vec![
+                    pos2(a.x, base),
+                    a,
+                    b,
+                    pos2(b.x, base),
+                ];
+                p.add(egui::Shape::Path(PathShape::convex_polygon(
+                    quad,
+                    fill,
+                    Stroke::NONE,
+                )));
+            }
+            let pts: Vec<Pos2> = run.iter().map(|(_, q)| *q).collect();
+            p.add(egui::Shape::line(pts, Stroke::new(1.6, line)));
+        }
+        run.clear();
+    };
+    for i in 0..n {
+        match series[i] {
+            Some(v) => {
+                let y = series_y(v, max, plot);
+                run.push((i, pos2(x_of(i), y)));
+            }
+            None => flush(&mut run),
+        }
+    }
+    flush(&mut run);
+
+    // Top-of-axis tick in the right column.
+    p.text(
+        pos2(chart_rect.right() - 2.0, chart_rect.top()),
+        Align2::RIGHT_TOP,
+        web_tick(max),
+        FontId::monospace(10.0),
+        tick_color,
+    );
+
+    // Hover: guide, dot and the number at the sample under the pointer.
+    if ui.rect_contains_pointer(plot) {
+        if let Some(pointer) = ui.ctx().pointer_hover_pos() {
+            let frac = ((pointer.x - plot.left()) / plot.width().max(1.0)).clamp(0.0, 1.0);
+            let i = (frac * (n.saturating_sub(1)) as f32).round() as usize;
+            let i = i.min(n - 1);
+            let x = x_of(i);
+            p.line_segment(
+                [pos2(x, chart_rect.top()), pos2(x, chart_rect.bottom())],
+                Stroke::new(1.0, with_alpha(tick_color, 150)),
+            );
+            if let Some(v) = series[i] {
+                let y = series_y(v, max, plot);
+                p.circle_filled(pos2(x, y), 3.5, dot_color);
+            }
+            let ago = n - 1 - i;
+            let label = match series[i] {
+                None => tr_args("idle · {ago} s ago", &[("ago", ago.to_string())]),
+                Some(v) => {
+                    let rate = format!("{:.0}", v);
+                    if ago == 0 {
+                        tr_args("{rate} tok/s · now", &[("rate", rate)])
+                    } else {
+                        tr_args(
+                            "{rate} tok/s · {ago} s ago",
+                            &[("rate", rate), ("ago", ago.to_string())],
+                        )
+                    }
+                }
+            };
+            let g = p
+                .fonts_mut(|f| f.layout_no_wrap(label, FontId::monospace(11.0), text_color));
+            let flip = frac > 0.60;
+            let top = chart_rect.top() - 20.0;
+            if flip {
+                p.galley(pos2(x - 8.0 - g.size().x, top), g, text_color);
+            } else {
+                p.galley(pos2(x + 8.0, top), g, text_color);
+            }
+        }
+    }
+}
+
+fn paint_caption(p: &Painter, pos: Pos2, title: &str, quals: &[String], weak: Color32) -> f32 {
+    let tg = p.fonts_mut(|f| f.layout_no_wrap(title.to_owned(), FontId::monospace(11.0), weak));
+    let mut right = pos.x + tg.size().x;
+    p.galley(pos, tg, weak);
+    for q in quals {
+        let qg = p.fonts_mut(|f| {
+            f.layout_no_wrap(q.clone(), FontId::proportional(11.0), weak)
+        });
+        let qx = right + 10.0;
+        p.galley(pos2(qx, pos.y), qg.clone(), weak);
+        right = qx + qg.size().x;
+    }
+    right
+}
+
+fn add_hover_tip(ui: &Ui, rect: Rect, salt: (&str, i32), text: &str, width: usize) {
+    if text.is_empty() || rect.width() <= 0.0 || rect.height() <= 0.0 {
+        return;
+    }
+    let resp = ui.interact(rect, ui.scope_id().with(salt), Sense::hover());
+    if resp.hovered() {
+        let _ = resp.on_hover_text(i18n::wrap_tip(text, width));
+    }
+}
+
+fn read_of(r: &crate::engine_dashboard::DashRequest) -> i64 {
+    r.prompt_tokens.unwrap_or(0) - r.reused.unwrap_or(0)
+}
+
+fn real_read(r: &crate::engine_dashboard::DashRequest) -> bool {
+    r.prompt_ms.unwrap_or(0.0) > 0.0 && read_of(r) >= MIN_READ
+}
+
+fn read_rate(r: &crate::engine_dashboard::DashRequest) -> f64 {
+    let ms = r.prompt_ms.unwrap_or(0.0);
+    read_of(r) as f64 / (ms / 1000.0)
+}
+
+/// Server's best prefill; without one, the fastest real read among the listed
+/// requests (web Console `bestRead`).
+fn best_prefill_entry(d: &EngineDashboard) -> Option<(f64, String, i64)> {
+    if let Some(bp) = d.best.prefill.as_ref() {
+        if let Some(tok) = bp.tok_s.filter(|v| v.is_finite()) {
+            return Some((tok, bp.id.clone(), bp.read_tokens.unwrap_or(0)));
+        }
+    }
+    d.requests
+        .iter()
+        .filter(|r| real_read(r))
+        .map(|r| (read_rate(r), r.id.clone(), read_of(r)))
+        .max_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal))
+}
+
+fn spill_present(d: &EngineDashboard) -> bool {
+    d.engine.spill_experts.is_some() || d.engine.spill_bytes.is_some()
+}
+
+fn held_line(d: &EngineDashboard) -> Option<String> {
+    let total = d.engine.expert_total;
+    if total > 0 {
+        let slots = d.engine.expert_slots.min(total).max(0);
+        Some(tr_args(
+            "{slots} of {total} experts held in VRAM slots",
+            &[("slots", fmt_i(slots)), ("total", fmt_i(total))],
+        ))
+    } else {
+        None
+    }
+}
+
 impl BoardView {
-    /// Draw the hero + the framed tab pane filling the rest of the page.
+    /// True while the expert map still has heat, sparks, ripples or a running
+    /// forward-pass sweep to draw; the page repaints faster while it is set.
+    pub fn animating(&self) -> bool {
+        self.animating
+    }
+
+    /// Draw the hero + the borderless tab pane filling the rest of the page.
     pub fn render(&mut self, ui: &mut Ui, d: &EngineDashboard) {
+        self.animating = false;
         self.update_heat(d);
         let w = ui.available_width();
         let (hero_rect, _) = ui.allocate_exact_size(vec2(w, HERO_H), Sense::hover());
-        let usable = (w - HERO_GAP * 2.0).max(120.0);
-        let dec_rect = Rect::from_min_size(hero_rect.left_top(), vec2(usable * 0.40, HERO_H));
-        let pre_rect = Rect::from_min_size(
-            pos2(dec_rect.right() + HERO_GAP, hero_rect.top()),
-            vec2(usable * 0.23, HERO_H),
-        );
-        let exp_rect = Rect::from_min_max(
-            pos2(pre_rect.right() + HERO_GAP, hero_rect.top()),
-            hero_rect.right_bottom(),
-        );
+        let [dec_rect, pre_rect, exp_rect] = hero_column_rects(hero_rect);
         self.paint_decode(ui, dec_rect, d);
         self.paint_prefill(ui, pre_rect, d);
         self.paint_experts(ui, exp_rect, d);
@@ -379,189 +727,309 @@ impl BoardView {
         let n = map.tier.len();
         if n == 0 {
             self.heat.clear();
+            self.spark.clear();
+            self.ripples.clear();
+            self.last_frame = None;
+            self.animating = false;
             return;
         }
         if self.heat.len() != n {
             self.heat = vec![0.0; n];
+            self.spark = vec![0.0; n];
+            self.ripples.clear();
             self.last_frame = None;
         }
+        self.spark.resize(n, 0.0);
+        if map.kind == "weights" {
+            // Dense weights use the row-sweep pass, driven in paint_experts
+            // once the map layout (row membership) is known.
+            return;
+        }
         let now = Instant::now();
+        let first = self.last_frame.is_none();
         let dt = self
             .last_frame
-            .map(|l| now.duration_since(l).as_secs_f32().clamp(0.0, 0.25))
+            .map(|l| now.duration_since(l).as_secs_f32().clamp(0.0, 0.1))
             .unwrap_or(0.0);
-        let first = self.last_frame.is_none();
         self.last_frame = Some(now);
-
-        let state = d.live.state.to_ascii_lowercase();
-        let active = state == "generating"
-            || state == "reading"
-            || d.slots.iter().any(|s| s.is_processing);
-        let rows = (n + MAP_COLS - 1) / MAP_COLS;
-
-        let mut sorted = map.recent.clone();
+        if map.routed.len() != n {
+            self.heat.fill(0.0);
+            self.spark.fill(0.0);
+            self.ripples.clear();
+            self.animating = false;
+            return;
+        }
+        // Routing scale: from the quieter cells (30th percentile) to the busy
+        // end (97th) — a cell glows for being busier than most, not for being
+        // looked up at all (web Console `actFeed`).
+        let rates: Vec<f32> = map
+            .routed
+            .iter()
+            .map(|v| {
+                if v.is_finite() && *v > 0.0 {
+                    *v as f32
+                } else {
+                    0.0
+                }
+            })
+            .collect();
+        let mut sorted = rates.clone();
         sorted.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
         let base = sorted
-            .get((sorted.len() * 3) / 10)
+            .get((n as f32 * 0.3) as usize)
             .copied()
             .unwrap_or(0.0);
-        let top = sorted
-            .get((sorted.len() * 97) / 100)
-            .copied()
-            .unwrap_or(base);
+        let top_idx = ((n as f32 * 0.97) as usize).min(n.saturating_sub(1));
+        let top = sorted.get(top_idx).copied().unwrap_or(base);
         let scale = (top - base).max(1.0);
-
-        let mut band_row: Option<(usize, usize)> = None;
-        if active && rows > 0 {
-            let tps = if d.live.tok_s > 0.0 {
-                d.live.tok_s
-            } else {
-                60.0
-            };
-            let period = (3.4 - 0.5 * (tps.max(1.0) / 25.0).log2())
-                .clamp(1.6, 3.4) as f32;
-            self.sweep_pos = (self.sweep_pos + dt * (rows as f32) / period) % (rows as f32);
-            let row = (self.sweep_pos.floor() as usize) % rows;
-            let band = if state == "reading" { 3 } else { 1 };
-            band_row = Some((row, band));
-        }
-
+        let sum_pos: f32 = rates.iter().filter(|v| **v > 0.0).sum();
+        let k = if sum_pos > 0.0 {
+            (70.0 / sum_pos).min(1.0)
+        } else {
+            0.0
+        };
+        let targets: Vec<f32> = rates
+            .iter()
+            .map(|r| ((*r - base) / scale).clamp(0.0, 1.0))
+            .collect();
         let up = 1.0 - (-dt / 0.25).exp();
         let down = 1.0 - (-dt / 1.4).exp();
-        for i in 0..n {
-            let rec = map.recent.get(i).copied().unwrap_or(0.0);
-            let norm = ((rec - base) / scale).clamp(0.0, 1.0) as f32;
-            let mut target = norm;
-            if let Some((row, band)) = band_row {
-                let ri = i / MAP_COLS;
-                let dist = (row + rows - ri) % rows;
-                if dist < band {
-                    target = 1.0;
+        let fade = (-dt / 0.28).exp();
+        if first {
+            for i in 0..n {
+                self.heat[i] = targets[i];
+                self.spark[i] = 0.0;
+            }
+            self.ripples.clear();
+        } else {
+            for i in 0..n {
+                let t = targets[i];
+                let h = &mut self.heat[i];
+                *h += (t - *h) * if t > *h { up } else { down };
+                *h = h.clamp(0.0, 1.0);
+                let mut s = self.spark[i] * fade;
+                if dt > 0.0 && k > 0.0 && rates[i] > 0.0 {
+                    let rnd = next_rand(&mut self.rng);
+                    if rnd < rates[i] * k * dt {
+                        s = 1.0;
+                        if t > 0.6
+                            && self.ripples.len() < 10
+                            && next_rand(&mut self.rng) < 0.12
+                        {
+                            self.ripples.push((i, 0.0));
+                        }
+                    }
                 }
+                self.spark[i] = s.clamp(0.0, 1.0);
             }
-            let h = &mut self.heat[i];
-            if first {
-                *h = target;
-            } else {
-                let k = if target > *h { up } else { down };
-                *h += (target - *h) * k;
+            if dt > 0.0 {
+                for (_, a) in &mut self.ripples {
+                    *a += dt / 0.9;
+                }
+                self.ripples.retain(|(_, a)| *a < 1.0);
             }
-            *h = h.clamp(0.0, 1.0);
         }
+        let busy = self
+            .heat
+            .iter()
+            .enumerate()
+            .any(|(i, h)| h.max(self.spark.get(i).copied().unwrap_or(0.0) * 0.9) > 0.01)
+            || !self.ripples.is_empty()
+            || sum_pos > 0.0;
+        self.animating = busy;
     }
 
     fn paint_decode(&self, ui: &Ui, rect: Rect, d: &EngineDashboard) {
         let pal = palette(ui);
         let p = ui.painter().with_clip_rect(rect);
-        let live = d.live.state == "generating" && d.live.tok_s > 0.0;
-        let last_dec = d
-            .requests
-            .first()
-            .and_then(|r| r.decode_tok_s)
-            .filter(|v| *v > 0.0);
+        let state_lc = d.live.state.to_ascii_lowercase();
+        let live = state_lc == "generating" && d.live.tok_s.is_finite() && d.live.tok_s > 0.0;
+        let last_dec = d.requests.iter().find_map(|r| {
+            r.decode_tok_s
+                .filter(|v| v.is_finite() && *v > 0.0)
+        });
         let val = if live { Some(d.live.tok_s) } else { last_dec };
-        let val_color = if live { pal.accent } else { pal.text };
-        let mut cap = i18n::tr("Decode").to_uppercase();
+        let best_dec = d
+            .best
+            .decode
+            .as_ref()
+            .and_then(|b| b.tok_s.filter(|v| v.is_finite()));
+        let val_color = if live {
+            heat_color(rate_heat_t(d.live.tok_s, best_dec), &pal)
+        } else {
+            pal.text
+        };
+        let total = d
+            .live
+            .slots_total
+            .max(d.slots.len() as i64)
+            .max(1);
+        let active = d.slots.iter().filter(|s| s.is_processing).count() as i64;
+        let mut quals: Vec<String> = Vec::new();
         if live {
-            cap.push_str(" · ");
-            cap.push_str(&i18n::tr("All slots"));
+            if total > 1 {
+                quals.push(i18n::tr("all slots"));
+            }
+            quals.push(i18n::tr("last 2 s"));
         } else if last_dec.is_some() {
-            cap.push_str(" · ");
-            cap.push_str(&i18n::tr("Last request"));
+            quals.push(i18n::tr("last request"));
         }
-        p.text(
+        paint_caption(
+            &p,
             rect.left_top(),
-            Align2::LEFT_TOP,
-            cap,
-            FontId::proportional(11.5),
+            &i18n::tr("Decode").to_uppercase(),
+            &quals,
             pal.weak,
         );
         let val_str = val
             .map(|v| format!("{:.1}", v))
             .unwrap_or_else(|| "—".into());
         let num = p.text(
-            pos2(rect.left(), rect.top() + 24.0),
+            pos2(rect.left(), rect.top() + 22.0),
             Align2::LEFT_TOP,
             val_str,
-            FontId::proportional(54.0),
+            FontId::monospace(62.0),
             val_color,
         );
         let unit = p.text(
-            pos2(num.right() + 7.0, num.bottom() - 15.0),
+            pos2(num.right() + 8.0, num.bottom() - 19.0),
             Align2::LEFT_TOP,
             "tok/s",
-            FontId::proportional(13.0),
+            FontId::monospace(12.0),
             pal.weak,
         );
-        let _ = unit;
-        let sub = tr_args(
-            "Slots busy: {active} of {total}",
-            &[
-                ("active", d.live.slots_active.to_string()),
-                ("total", d.live.slots_total.max(1).to_string()),
-            ],
-        );
+        let sub = if total > 1 {
+            if active > 0 {
+                tr_args(
+                    "{total} slots · {active} busy",
+                    &[
+                        ("total", total.to_string()),
+                        ("active", active.to_string()),
+                    ],
+                )
+            } else {
+                tr_args("{total} slots · idle", &[("total", total.to_string())])
+            }
+        } else if active > 0 {
+            i18n::tr("1 slot · busy")
+        } else {
+            i18n::tr("1 slot · idle")
+        };
         p.text(
-            pos2(rect.left(), num.bottom() + 1.0),
+            pos2(rect.left(), num.bottom() + 2.0),
             Align2::LEFT_TOP,
             sub,
             FontId::proportional(11.0),
             pal.weak,
         );
+        // Value tooltip: best decode + conversation cache line.
+        let mut tip_lines: Vec<String> = Vec::new();
+        if let Some(b) = d.best.decode.as_ref() {
+            if let Some(tok) = b.tok_s.filter(|v| v.is_finite()) {
+                let tokens = b.output_tokens.map(fmt_i).unwrap_or_else(|| "-".into());
+                let time = b.time.map(fmt_clock).unwrap_or_else(|| "-".into());
+                tip_lines.push(tr_args(
+                    "Best {rate} tok/s ({id}, {tokens} tokens, {time})",
+                    &[
+                        ("rate", format!("{:.1}", tok)),
+                        ("id", b.id.clone()),
+                        ("tokens", tokens),
+                        ("time", time),
+                    ],
+                ));
+            }
+        }
+        let conv = &d.conversation;
+        if !matches!(state_lc.as_str(), "unloaded" | "asleep" | "loading")
+            && conv.parked > 0
+        {
+            if let Some(bytes) = conv.bytes.filter(|b| b.is_finite()) {
+                tip_lines.push(tr_args(
+                    "{n} chat cached · {gib} GiB",
+                    &[
+                        ("n", conv.parked.to_string()),
+                        ("gib", fmt_gib(bytes)),
+                    ],
+                ));
+            }
+        }
+        let hint_rect = Rect::from_min_max(
+            num.min,
+            pos2(
+                unit.right().max(num.right()),
+                unit.bottom().max(num.bottom()),
+            ),
+        );
+        add_hover_tip(
+            ui,
+            hint_rect,
+            ("dec_tip", rect.left() as i32),
+            &tip_lines.join("\n"),
+            70,
+        );
+
         let chart_rect = Rect::from_min_max(
             pos2(rect.left(), rect.top() + CHART_TOP),
-            pos2(rect.right(), rect.bottom() - 10.0),
+            pos2(rect.right(), rect.bottom() - 2.0),
         );
-        let (line, alpha) = if live {
-            (pal.accent, 38)
+        let series = tail_series(&d.history.tok_s, false);
+        let (line, fill) = if live {
+            (pal.accent, with_alpha(pal.accent, 36))
         } else {
-            (pal.weak, 16)
+            (pal.weak, with_alpha(pal.weak, 20))
         };
-        paint_area_chart(
+        paint_web_chart(
+            ui,
             &p,
             chart_rect,
-            &d.history.tok_s,
+            &series,
+            val,
             line,
-            alpha,
+            fill,
             pal.weak,
-            None,
+            pal.text,
+            pal.accent,
         );
     }
 
     fn paint_prefill(&self, ui: &Ui, rect: Rect, d: &EngineDashboard) {
         let pal = palette(ui);
         let p = ui.painter().with_clip_rect(rect);
-        let live = d.live.state == "reading" && d.live.prefill_tok_s_mean > 0.0;
-        let req0 = d.requests.first();
-        let last_rate = req0.and_then(|r| {
-            let p_tok = r.prompt_tokens.unwrap_or(0);
-            let reused = r.reused.unwrap_or(0);
-            let ms = r.prompt_ms.unwrap_or(0.0);
-            if p_tok > reused && ms > 0.0 {
-                Some((p_tok - reused) as f64 / (ms / 1000.0))
-            } else {
-                None
-            }
-        });
+        let state_lc = d.live.state.to_ascii_lowercase();
+        let live = state_lc == "reading"
+            && d.live.prefill_tok_s_mean.is_finite()
+            && d.live.prefill_tok_s_mean > 0.0;
+        let rp_idx = d.requests.iter().position(|r| real_read(r));
+        let last_pre = rp_idx.map(|i| read_rate(&d.requests[i]));
         let val = if live {
             Some(d.live.prefill_tok_s_mean)
         } else {
-            last_rate
+            last_pre
         };
-        let mut cap = i18n::tr("Prefill").to_uppercase();
-        cap.push_str(" · ");
-        cap.push_str(&if live {
-            i18n::tr("All slots")
-        } else {
-            i18n::tr("Last request")
-        });
-        p.text(
+        let mut quals: Vec<String> = Vec::new();
+        if !live && last_pre.is_some() {
+            if rp_idx == Some(0) {
+                quals.push(i18n::tr("last request"));
+            } else {
+                quals.push(i18n::tr("last read"));
+            }
+        }
+        paint_caption(
+            &p,
             rect.left_top(),
-            Align2::LEFT_TOP,
-            cap,
-            FontId::proportional(11.5),
+            &i18n::tr("Prefill").to_uppercase(),
+            &quals,
             pal.weak,
         );
+        let val_color = if live {
+            let best_pre = best_prefill_entry(d).map(|x| x.0);
+            heat_color(
+                rate_heat_t(d.live.prefill_tok_s_mean, best_pre),
+                &pal,
+            )
+        } else {
+            pal.text
+        };
         let val_str = val
             .map(|v| fmt_i(v.round() as i64))
             .unwrap_or_else(|| "—".into());
@@ -569,229 +1037,541 @@ impl BoardView {
             pos2(rect.left(), rect.top() + 22.0),
             Align2::LEFT_TOP,
             val_str,
-            FontId::proportional(40.0),
-            if live { pal.accent } else { pal.text },
+            FontId::monospace(62.0),
+            val_color,
         );
-        p.text(
-            pos2(num.right() + 6.0, num.bottom() - 13.0),
+        let unit = p.text(
+            pos2(num.right() + 8.0, num.bottom() - 19.0),
             Align2::LEFT_TOP,
             "tok/s",
-            FontId::proportional(12.0),
+            FontId::monospace(12.0),
             pal.weak,
         );
+        // Sub line: the newest request's prompt (plain / timed, cached hitch).
+        let req0 = d.requests.first();
+        let sub_line = req0.and_then(|r| {
+            let tokens = r.prompt_tokens?;
+            let seconds = r.prompt_ms.map(|ms| format!("{:.2}", ms / 1000.0));
+            let hit = if tokens > 0 {
+                r.reused
+                    .map(|re| (re as f64 / tokens as f64 * 100.0).round() as i64)
+            } else {
+                None
+            };
+            Some(match (seconds, hit) {
+                (Some(s), Some(p)) => tr_args(
+                    "last prompt {tokens} tok in {seconds} s · {pct}% cached",
+                    &[
+                        ("tokens", fmt_i(tokens)),
+                        ("seconds", s),
+                        ("pct", p.to_string()),
+                    ],
+                ),
+                (Some(s), None) => tr_args(
+                    "last prompt {tokens} tok in {seconds} s",
+                    &[("tokens", fmt_i(tokens)), ("seconds", s)],
+                ),
+                (None, Some(p)) => tr_args(
+                    "last prompt {tokens} tok · {pct}% cached",
+                    &[("tokens", fmt_i(tokens)), ("pct", p.to_string())],
+                ),
+                (None, None) => {
+                    tr_args("last prompt {tokens} tok", &[("tokens", fmt_i(tokens))])
+                }
+            })
+        });
+        if let Some(line) = sub_line {
+            let g = fitted_text(
+                ui,
+                &line,
+                FontId::proportional(11.0),
+                pal.weak,
+                rect.width(),
+            );
+            p.galley(pos2(rect.left(), num.bottom() + 2.0), g, pal.weak);
+        }
+        // Value tooltip: last prompt, prefix cache hit, best prefill.
+        let mut tip_lines: Vec<String> = Vec::new();
         if let Some(r) = req0 {
-            if let (Some(tokens), Some(ms)) = (r.prompt_tokens, r.prompt_ms) {
-                let seconds = format!("{:.2}", ms / 1000.0);
-                let pct = if tokens > 0 {
-                    r.reused
-                        .map(|re| (re as f64 / tokens as f64 * 100.0).round() as i64)
-                } else {
-                    None
-                };
-                let line = if let Some(pct) = pct {
-                    tr_args(
-                        "Last prompt: {tokens} tokens in {seconds} s · {pct}% cached",
+            if let Some(tokens) = r.prompt_tokens {
+                let title = match r.prompt_ms {
+                    Some(ms) => tr_args(
+                        "Last prompt {tokens} tok in {seconds} s",
                         &[
                             ("tokens", fmt_i(tokens)),
-                            ("seconds", seconds),
-                            ("pct", pct.to_string()),
+                            ("seconds", format!("{:.2}", ms / 1000.0)),
                         ],
-                    )
-                } else {
-                    tr_args(
-                        "Last prompt: {tokens} tokens in {seconds} s",
-                        &[("tokens", fmt_i(tokens)), ("seconds", seconds)],
-                    )
+                    ),
+                    None => {
+                        tr_args("Last prompt {tokens} tok", &[("tokens", fmt_i(tokens))])
+                    }
                 };
-                put_wrapped(
-                    &p,
-                    pos2(rect.left(), num.bottom() + 2.0),
-                    &line,
-                    FontId::proportional(11.0),
-                    pal.weak,
-                    rect.width(),
-                );
+                tip_lines.push(title);
+                if tokens > 0 {
+                    if let Some(re) = r.reused {
+                        let pct = (re as f64 / tokens as f64 * 100.0).round() as i64;
+                        tip_lines.push(tr_args(
+                            "Prefix cache hit {pct}%",
+                            &[("pct", pct.to_string())],
+                        ));
+                    }
+                }
             }
         }
+        if let Some((rate, id, tokens)) = best_prefill_entry(d) {
+            tip_lines.push(tr_args(
+                "Best {rate} tok/s ({id}, {tokens} tokens read)",
+                &[
+                    ("rate", fmt_i(rate.round() as i64)),
+                    ("id", id),
+                    ("tokens", fmt_i(tokens)),
+                ],
+            ));
+        }
+        let hint_rect = Rect::from_min_max(
+            num.min,
+            pos2(
+                unit.right().max(num.right()),
+                unit.bottom().max(num.bottom()),
+            ),
+        );
+        add_hover_tip(
+            ui,
+            hint_rect,
+            ("pre_tip", rect.left() as i32),
+            &tip_lines.join("\n"),
+            70,
+        );
+
         let chart_rect = Rect::from_min_max(
             pos2(rect.left(), rect.top() + CHART_TOP),
-            pos2(rect.right(), rect.bottom() - 10.0),
+            pos2(rect.right(), rect.bottom() - 2.0),
         );
-        let (line, alpha) = if live {
-            (pal.accent, 38)
-        } else {
-            (pal.weak, 14)
-        };
-        paint_area_chart(
+        let series = tail_series(&d.history.prefill_tok_s_mean, true);
+        let line = if live { pal.accent } else { pal.weak };
+        paint_web_chart(
+            ui,
             &p,
             chart_rect,
-            &d.history.prefill_tok_s_mean,
+            &series,
+            val,
             line,
-            alpha,
+            with_alpha(pal.weak, 20),
             pal.weak,
-            None,
+            pal.text,
+            pal.accent,
         );
     }
 
-    fn expert_legend(&self, d: &EngineDashboard, pal: &BoardPalette) -> Vec<(String, Color32, f64)> {
-        let map = &d.experts_map;
-        let tiers = pal.tiers;
-        let mut items: Vec<(String, Color32, f64)> = Vec::new();
-        if map.kind == "weights" {
-            let n = map.tier.len().max(1);
-            let mut counts = [0usize; 4];
-            for t in &map.tier {
-                counts[(*t).clamp(0, 3) as usize] += 1;
-            }
-            let labels = ["VRAM", "Peer", "CPU / RAM", "SSD"];
-            for (i, count) in counts.iter().enumerate() {
-                if *count > 0 {
-                    items.push((
-                        labels[i].to_string(),
-                        tiers[i],
-                        *count as f64 / n as f64,
-                    ));
-                }
-            }
-        } else {
-            if let Some(r) = d.requests.first() {
-                if let Some(hit) = r.hit_rate {
-                    let pcie = r.pcie_share.unwrap_or(0.0).clamp(0.0, 1.0);
-                    let ssd = r.ssd_share.unwrap_or(0.0).clamp(0.0, 1.0);
-                    let vram = (hit * (1.0 - pcie)).clamp(0.0, 1.0);
-                    let cpu = ((1.0 - hit) * (1.0 - pcie) - ssd).clamp(0.0, 1.0);
-                    items.push(("VRAM".into(), tiers[0], vram));
-                    if pcie > 0.005 {
-                        items.push(("Peer".into(), tiers[1], pcie));
-                    }
-                    items.push(("CPU / RAM".into(), tiers[2], cpu));
-                    if ssd > 0.005 || d.engine.spill_experts.is_some() {
-                        items.push(("SSD".into(), tiers[3], ssd));
-                    }
-                }
-            }
-            if items.is_empty() {
-                let total = if d.engine.expert_total > 0 {
-                    d.engine.expert_total
-                } else {
-                    map.total
-                };
-                if total > 0 {
-                    let slots = d.engine.expert_slots.clamp(0, total);
-                    let rest = total - slots;
-                    let spill = d
-                        .engine
-                        .spill_experts
-                        .unwrap_or(0)
-                        .clamp(0, rest);
-                    let ram = (rest - spill).max(0);
-                    items.push(("VRAM".into(), tiers[0], slots as f64 / total as f64));
-                    items.push(("CPU / RAM".into(), tiers[2], ram as f64 / total as f64));
-                    if spill > 0 || d.engine.spill_experts.is_some() {
-                        items.push(("SSD".into(), tiers[3], spill as f64 / total as f64));
-                    }
-                }
+    fn update_weights_sweep(
+        &mut self,
+        d: &EngineDashboard,
+        layout: &MapLayout,
+        on: bool,
+        prefill: bool,
+        tps: f32,
+    ) {
+        let now = Instant::now();
+        let dt = self
+            .last_frame
+            .map(|l| now.duration_since(l).as_secs_f32().clamp(0.0, 0.1))
+            .unwrap_or(0.0);
+        self.last_frame = Some(now);
+        let n = layout.centers.len().min(d.experts_map.tier.len());
+        if self.heat.len() != layout.centers.len() {
+            self.heat.resize(layout.centers.len(), 0.0);
+        }
+        let rows = layout.row_cells.len().max(1);
+        let rows_f = rows as f32;
+        let period = (3.4 - 0.5 * (tps.max(1.0) / 25.0).log2()).clamp(1.6, 3.4) as f32;
+        let slow: Vec<bool> = layout
+            .row_cells
+            .iter()
+            .map(|cells| {
+                let cnt = cells
+                    .iter()
+                    .filter(|&&i| {
+                        d.experts_map.tier.get(i).copied().unwrap_or(2) >= 2
+                    })
+                    .count();
+                cnt * 2 > cells.len().max(1)
+            })
+            .collect();
+        if on && dt > 0.0 {
+            let row0 = (self.sweep_pos.floor() as usize) % rows;
+            let factor = if *slow.get(row0).unwrap_or(&false) {
+                0.3
+            } else {
+                1.0
+            };
+            self.sweep_pos += dt * rows_f / period * factor;
+            if self.sweep_pos >= rows_f {
+                self.sweep_pos -= rows_f;
             }
         }
-        items
+        let row = (self.sweep_pos.floor() as usize) % rows;
+        let band = if prefill { 3 } else { 1 } as i32;
+        let down = if dt > 0.0 {
+            1.0 - (-dt / (period / rows_f * 3.2)).exp()
+        } else {
+            0.0
+        };
+        for i in 0..n {
+            let ri = layout.row_of[i];
+            let mut drow = row as i32 - ri as i32;
+            if drow < 0 {
+                drow += rows as i32;
+            }
+            let target = if on && drow < band { 1.0 } else { 0.0 };
+            let h = &mut self.heat[i];
+            if target > *h {
+                *h = target;
+            } else {
+                *h += (target - *h) * down;
+            }
+            *h = h.clamp(0.0, 1.0);
+        }
+        self.animating = on || self.heat.iter().any(|h| *h > 0.01);
     }
 
-    fn paint_experts(&self, ui: &Ui, rect: Rect, d: &EngineDashboard) {
+    fn paint_experts(&mut self, ui: &Ui, rect: Rect, d: &EngineDashboard) {
         let pal = palette(ui);
         let p = ui.painter().with_clip_rect(rect);
         let map = &d.experts_map;
-        let is_weights = map.kind == "weights";
-        let cap = if is_weights {
-            i18n::tr("Weights").to_uppercase()
-        } else {
-            i18n::tr("Experts").to_uppercase()
-        };
-        p.text(
+        let is_wmap = map.kind == "weights";
+        let dense = is_wmap || d.engine.host_weight_bytes.is_some();
+        let title_key = if dense { "Weights" } else { "Experts" };
+        let mut quals: Vec<String> = Vec::new();
+        if !dense && d.requests.first().is_some() {
+            quals.push(i18n::tr("last request"));
+        }
+        paint_caption(
+            &p,
             rect.left_top(),
-            Align2::LEFT_TOP,
-            cap,
-            FontId::proportional(11.5),
+            &i18n::tr(title_key).to_uppercase(),
+            &quals,
             pal.weak,
         );
 
-        // Legend (tier shares) at the top, wrapping if the column is narrow.
-        let items = self.expert_legend(d, &pal);
-        let mut x = rect.left();
-        let mut y = rect.top() + 22.0;
-        let mut bottom = y + 16.0;
-        for (label, color, frac) in &items {
-            let text = format!("{} {:.1}%", label, frac * 100.0);
-            let g = p.fonts_mut(|f| {
-                f.layout_no_wrap(text, FontId::proportional(11.0), pal.weak)
-            });
-            let need = 8.0 + 5.0 + g.size().x;
-            if x + need > rect.right() && x > rect.left() {
-                y += 16.0;
-                x = rect.left();
-                bottom = y + 16.0;
-            }
-            p.rect_filled(
-                Rect::from_min_size(pos2(x, y + 2.5), vec2(8.0, 8.0)),
-                CornerRadius::same(2),
-                *color,
-            );
-            p.galley(pos2(x + 13.0, y), g, pal.weak);
-            x += need + 12.0;
-            bottom = (y + 16.0).max(bottom);
+        let tiers = if dense {
+            weights_tiers(d, &pal)
+        } else {
+            expert_tiers(d, &pal)
+        };
+        if tiers.is_empty() {
+            return;
         }
-
-        let total = if map.total > 0 {
-            map.total
+        let first = &tiers[0];
+        let val_str = if first.missing || first.value.is_none() {
+            "-".to_string()
         } else {
-            d.engine.expert_total
+            match first.value {
+                Some(v) if dense => fmt_gib(v),
+                Some(v) => format!("{:.1}%", v * 100.0),
+                None => "-".to_string(),
+            }
         };
-        let cells = map.tier.len();
-        let caption = if !is_weights && total > 0 && cells > 0 {
-            let per = ((total as f64) / cells as f64).round().max(1.0) as i64;
-            tr_args(
-                "{total} experts · {per} per cell",
-                &[("total", fmt_i(total)), ("per", fmt_i(per))],
-            )
-        } else {
-            String::new()
-        };
-        let spill_line = d.engine.spill_experts.filter(|n| *n > 0).map(|n| {
-            tr_args(
-                "SSD spill: {n} experts ({gib} GiB)",
-                &[
-                    ("n", fmt_i(n)),
-                    ("gib", fmt_gib(d.engine.spill_bytes.unwrap_or(0.0))),
-                ],
-            )
-        });
-        let reserve = if spill_line.is_some() {
-            40.0
-        } else if !caption.is_empty() {
-            24.0
-        } else {
-            8.0
-        };
-        let map_top = bottom + 6.0;
-        let map_bottom = (rect.bottom() - reserve).max(map_top + 20.0);
-        let map_rect = Rect::from_min_max(pos2(rect.left(), map_top), pos2(rect.right(), map_bottom));
-        paint_hex_map(&p, map_rect, d, &self.heat, &pal);
-        if !caption.is_empty() {
-            p.text(
-                pos2(rect.left(), map_bottom + 3.0),
-                Align2::LEFT_TOP,
-                caption,
+        let num = p.text(
+            pos2(rect.left(), rect.top() + 22.0),
+            Align2::LEFT_TOP,
+            &val_str,
+            FontId::monospace(62.0),
+            pal.text,
+        );
+        // Small suffix next to the hero number: [unit] + hex swatch + label.
+        let mut sx = num.right() + 10.0;
+        if dense {
+            let unit_s = i18n::tr("GiB");
+            let ug = p.fonts_mut(|f| {
+                f.layout_no_wrap(unit_s.clone(), FontId::monospace(11.5), pal.weak)
+            });
+            p.galley(pos2(sx, num.bottom() - 18.0), ug.clone(), pal.weak);
+            sx += ug.size().x + 6.0;
+        }
+        let swatch_top = num.bottom() - 20.0;
+        paint_tier_swatch(
+            &p,
+            pos2(sx, swatch_top),
+            first.tier,
+            first.color,
+            !dense && !map.tier.is_empty(),
+            &pal,
+        );
+        sx += 9.0 + 5.0;
+        let lg = p.fonts_mut(|f| {
+            f.layout_no_wrap(
+                first.label.clone(),
                 FontId::proportional(11.0),
                 pal.weak,
-            );
+            )
+        });
+        p.galley(pos2(sx, num.bottom() - 21.0), lg, pal.weak);
+
+        // Legend row under the figure: remaining tiers as swatch + name + value.
+        let ly = num.bottom() + 2.0;
+        let mut x = rect.left();
+        let ram_style = !dense && !map.tier.is_empty();
+        for spec in tiers.iter().skip(1) {
+            let val_txt = if spec.missing || spec.value.is_none() {
+                "-".to_string()
+            } else {
+                let v = spec.value.unwrap();
+                if dense {
+                    format!("{} {}", fmt_gib(v), i18n::tr("GiB"))
+                } else {
+                    format!("{:.1}%", v * 100.0)
+                }
+            };
+            let name_font = FontId::proportional(11.0);
+            let val_font = FontId::monospace(11.0);
+            let ng = p.fonts_mut(|f| {
+                f.layout_no_wrap(spec.label.clone(), name_font.clone(), pal.weak)
+            });
+            let vg = p.fonts_mut(|f| {
+                f.layout_no_wrap(val_txt.clone(), val_font.clone(), pal.text)
+            });
+            let need = 9.0 + 5.0 + ng.size().x + 4.0 + vg.size().x;
+            if x + need > rect.right() {
+                break;
+            }
+            paint_tier_swatch(&p, pos2(x, ly + 1.0), spec.tier, spec.color, ram_style, &pal);
+            let nx = x + 9.0 + 5.0;
+            p.galley(pos2(nx, ly), ng.clone(), pal.weak);
+            let vx = nx + ng.size().x + 4.0;
+            p.galley(pos2(vx, ly), vg.clone(), pal.text);
+            x += need + 18.0;
         }
-        if let Some(line) = spill_line {
-            p.text(
-                pos2(rect.left(), rect.bottom() - 15.0),
-                Align2::LEFT_TOP,
-                line,
-                FontId::proportional(11.0),
-                pal.warn,
+        let legend_rect = Rect::from_min_max(
+            pos2(rect.left(), ly),
+            pos2(x.min(rect.right()), ly + 16.0),
+        );
+        let legend_tip = if dense {
+            weights_legend_tip(d)
+        } else {
+            experts_legend_tip(d, &tiers)
+        };
+        add_hover_tip(
+            ui,
+            legend_rect,
+            ("exp_legend", rect.left() as i32),
+            &legend_tip,
+            60,
+        );
+
+        // Key line under the map: SSD warning or the shown/glow hint.
+        let (key_line, key_color) = if dense {
+            let (spill_ram, ssd) = weights_spill_amounts(d);
+            if spill_ram > 0.0 || ssd > 0.0 {
+                let warn = if ssd > 0.0 {
+                    tr_args(
+                        "{gib} GiB of weights on SSD",
+                        &[("gib", fmt_gib(ssd))],
+                    )
+                } else {
+                    tr_args(
+                        "{gib} GiB of weights in RAM",
+                        &[("gib", fmt_gib(spill_ram))],
+                    )
+                };
+                (
+                    Some(format!("{} · {}", warn, i18n::tr("slower decode"))),
+                    pal.warn,
+                )
+            } else {
+                (None, pal.weak)
+            }
+        } else if spill_present(d) {
+            let gib = fmt_gib(d.engine.spill_bytes.unwrap_or(0.0));
+            let line = tr_args(
+                "{n} experts on SSD ({gib} GiB) · needs {gib} GiB more RAM",
+                &[
+                    ("n", fmt_i(d.engine.spill_experts.unwrap_or(0))),
+                    ("gib", gib),
+                ],
             );
+            (Some(line), pal.warn)
+        } else if !map.tier.is_empty() {
+            let total = if map.total > 0 {
+                map.total
+            } else {
+                d.engine.expert_total
+            };
+            let cells = map.tier.len();
+            let per = ((total as f64) / cells as f64).round().max(1.0) as i64;
+            let line = tr_args(
+                "{per} experts a cell · Glow: busier than usual",
+                &[("per", fmt_i(per))],
+            );
+            (Some(line), pal.weak)
+        } else {
+            // No map: held-in-VRAM hint plus lookup status (web fallback).
+            let hits = if !spill_present(d)
+                && d.engine.expert_total > 0
+                && d.engine.expert_slots >= d.engine.expert_total
+            {
+                Some(1.0)
+            } else {
+                d.requests.first().and_then(|r| r.hit_rate)
+            };
+            let mut parts: Vec<String> = Vec::new();
+            if let Some(h) = held_in_vram_line(d) {
+                parts.push(h);
+            }
+            let status = if !spill_present(d)
+                && d.engine.expert_total > 0
+                && d.engine.expert_slots >= d.engine.expert_total
+            {
+                i18n::tr("All in VRAM")
+            } else if hits.is_none() {
+                if d.requests.first().is_some() {
+                    i18n::tr("no lookups reported")
+                } else {
+                    i18n::tr("no request yet")
+                }
+            } else {
+                i18n::tr("last request's lookups")
+            };
+            parts.push(status);
+            (Some(parts.join(" · ")), pal.weak)
+        };
+        let key_h = key_line.as_ref().map(|line| {
+            let mut job = LayoutJob::default();
+            job.wrap.max_width = rect.width().max(40.0);
+            job.append(
+                line,
+                0.0,
+                TextFormat {
+                    font_id: FontId::proportional(11.0),
+                    color: key_color,
+                    ..Default::default()
+                },
+            );
+            p.fonts_mut(|f| f.layout_job(job)).size().y
+        });
+        let reserve = key_h.map(|h| h + 8.0).unwrap_or(2.0);
+        let map_top = rect.top() + CHART_TOP;
+        let map_bottom = (rect.bottom() - reserve).max(map_top + 24.0);
+        let map_rect = Rect::from_min_max(pos2(rect.left(), map_top), pos2(rect.right(), map_bottom));
+
+        let map_open = if is_wmap && !map.tier.is_empty() {
+            Some((map.tier.clone(), map.total, map.tier.len()))
+        } else if !dense && !map.tier.is_empty() {
+            Some((map.tier.clone(), map.total, map.tier.len()))
+        } else {
+            None
+        };
+
+        if let Some((_mt, _mtotal, cells)) = map_open {
+            let layout = map_layout(cells, map_rect);
+            if is_wmap {
+                let slots_on = d.slots.iter().any(|s| s.is_processing);
+                let prefill = d
+                    .slots
+                    .iter()
+                    .any(|s| s.is_processing && s.state.eq_ignore_ascii_case("prefill"));
+                let tps = if d.live.tok_s > 0.0 {
+                    d.live.tok_s as f32
+                } else {
+                    60.0
+                };
+                self.update_weights_sweep(d, &layout, slots_on, prefill, tps);
+                let classes: Vec<Option<usize>> = map
+                    .tier
+                    .iter()
+                    .map(|t| Some((*t).clamp(0, 3) as usize))
+                    .collect();
+                paint_flat_cells(&p, &layout, &classes, 0.16, &pal);
+                paint_weights_sweep(&p, &layout, &self.heat, &pal);
+                add_hover_tip(
+                    ui,
+                    map_rect,
+                    ("exp_map", rect.left() as i32),
+                    &i18n::tr(
+                        "The weights in 576 slices, layer by layer from the top row down, each tinted by where it lives. While a request runs, the pass moves down a row at a time; it runs faster as decode does, and slows where the weights come from RAM.",
+                    ),
+                    50,
+                );
+            } else {
+                paint_experts_stone(&p, &layout, &map.tier, &map.recent, &pal);
+                paint_experts_glow(
+                    &p,
+                    &layout,
+                    &self.heat,
+                    &self.spark,
+                    &self.ripples,
+                    &pal,
+                );
+                let total = if map.total > 0 {
+                    map.total
+                } else {
+                    d.engine.expert_total
+                };
+                let per = ((total as f64) / cells as f64).round().max(1.0) as i64;
+                let title = tr_args(
+                    "Each cell is {per} experts in layer order ({cells} cells, {total} experts). Tint: the slowest place serving over a quarter of its lookups (violet: a peer card, dark with an outline: RAM or SSD). Glow and sparks: busier than most cells right now.",
+                    &[
+                        ("per", fmt_i(per)),
+                        ("cells", fmt_i(cells as i64)),
+                        ("total", fmt_i(total)),
+                    ],
+                );
+                add_hover_tip(
+                    ui,
+                    map_rect,
+                    ("exp_map", rect.left() as i32),
+                    &title,
+                    50,
+                );
+            }
+        } else {
+            // No per-cell map: split the last request's lookups / weights'
+            // bytes into 640 slices by tier (largest remainder).
+            let classes = split_classes(&tiers, SPLIT_CELLS);
+            let layout = map_layout(SPLIT_CELLS, map_rect);
+            paint_flat_cells(&p, &layout, &classes, 0.85, &pal);
+            let title = if dense {
+                tr_args(
+                    "Each cell is 1/{cells} of the weights' bytes, coloured by where they sit.",
+                    &[("cells", fmt_i(SPLIT_CELLS as i64))],
+                )
+            } else {
+                let hits = d.requests.first().and_then(|r| r.hit_rate);
+                let held = held_line(d);
+                if hits.is_none() {
+                    String::new()
+                } else {
+                    let mut lines = vec![tr_args(
+                        "Each cell is 1/{cells} of the last request's expert lookups, coloured by where they were served.",
+                        &[("cells", fmt_i(SPLIT_CELLS as i64))],
+                    )];
+                    if let Some(h) = held {
+                        lines.push(h);
+                    }
+                    lines.join("\n")
+                }
+            };
+            add_hover_tip(ui, map_rect, ("exp_map", rect.left() as i32), &title, 50);
+        }
+
+        if let Some(line) = key_line {
+            let g = fitted_text(
+                ui,
+                &line,
+                FontId::proportional(11.0),
+                key_color,
+                rect.width(),
+            );
+            // Wrap long warnings onto multiple lines inside the reserved band.
+            let wrapped = put_wrapped(
+                &p,
+                pos2(rect.left(), map_bottom + 6.0),
+                &line,
+                FontId::proportional(11.0),
+                key_color,
+                rect.width(),
+            );
+            let _ = g;
+            let _ = wrapped;
         }
     }
 
@@ -825,71 +1605,486 @@ impl BoardView {
     }
 }
 
-fn paint_hex_map(p: &Painter, rect: Rect, d: &EngineDashboard, heat: &[f32], pal: &BoardPalette) {
-    let n = d.experts_map.tier.len().min(heat.len());
-    if n == 0 {
-        return;
+#[derive(Clone, Debug)]
+struct TierSpec {
+    label: String,
+    color: Color32,
+    value: Option<f64>,
+    tier: usize,
+    missing: bool,
+}
+
+fn expert_tiers(d: &EngineDashboard, pal: &BoardPalette) -> Vec<TierSpec> {
+    let spill_on = spill_present(d);
+    let resident = !spill_on
+        && d.engine.expert_total > 0
+        && d.engine.expert_slots >= d.engine.expert_total;
+    let r = d.requests.first();
+    let peer = r.and_then(|x| x.pcie_share);
+    let hit = if resident {
+        Some(1.0)
+    } else {
+        r.and_then(|x| x.hit_rate)
+    };
+    let ssd = if spill_on {
+        r.and_then(|x| x.ssd_share)
+            .or_else(|| hit.map(|_| 0.0))
+    } else {
+        Some(0.0)
+    };
+    let mut tiers = Vec::new();
+    tiers.push(TierSpec {
+        label: "VRAM".into(),
+        color: pal.tiers[0],
+        value: hit.map(|h| h * (1.0 - peer.unwrap_or(0.0))),
+        tier: 0,
+        missing: hit.is_none(),
+    });
+    if let Some(p) = peer {
+        let peers = d.hardware.gpus.len().saturating_sub(1);
+        let label = if peers > 1 {
+            tr_args("Peer cards ×{n}", &[("n", peers.to_string())])
+        } else if peers == 1 {
+            i18n::tr("Peer card")
+        } else {
+            i18n::tr("Over PCIe")
+        };
+        tiers.push(TierSpec {
+            label,
+            color: pal.tiers[1],
+            value: Some(p),
+            tier: 1,
+            missing: false,
+        });
     }
-    let cols = if n >= MAP_COLS { MAP_COLS } else { n.max(1) };
-    let rows = (n + cols - 1) / cols;
-    let gap = 2.0f32;
-    let w_by_width =
-        (rect.width() - (cols as f32 - 0.5) * gap) / (cols as f32 + 0.5);
-    let h_factor = rows as f32 * 0.866 + 0.2887;
-    let w_by_height = (rect.height() - 0.87 * rows as f32 * gap) / h_factor;
-    let w_cell = w_by_width.min(w_by_height).clamp(2.0, 20.0);
+    tiers.push(TierSpec {
+        label: "CPU".into(),
+        color: pal.tiers[2],
+        value: hit.map(|h| {
+            ((1.0 - h) * (1.0 - peer.unwrap_or(0.0)) - ssd.unwrap_or(0.0)).max(0.0)
+        }),
+        tier: 2,
+        missing: hit.is_none(),
+    });
+    if spill_on {
+        tiers.push(TierSpec {
+            label: "SSD".into(),
+            color: pal.tiers[3],
+            value: ssd,
+            tier: 3,
+            missing: ssd.is_none(),
+        });
+    }
+    tiers
+}
+
+fn weights_spill_amounts(d: &EngineDashboard) -> (f64, f64) {
+    let b = |o: Option<f64>| o.unwrap_or(0.0).max(0.0);
+    let spill_ram = b(d.engine.host_weight_bytes);
+    let ssd = if spill_present(d) {
+        b(d.engine.spill_bytes)
+    } else {
+        0.0
+    };
+    (spill_ram, ssd)
+}
+
+fn weights_tiers(d: &EngineDashboard, pal: &BoardPalette) -> Vec<TierSpec> {
+    let b = |o: Option<f64>| o.unwrap_or(0.0).max(0.0);
+    let (spill_ram, ssd) = weights_spill_amounts(d);
+    let ram = spill_ram + b(d.engine.host_embedding_bytes) + b(d.engine.host_vision_bytes);
+    let gpu = d.engine.gpu_weight_bytes;
+    let mut tiers = vec![
+        TierSpec {
+            label: "VRAM".into(),
+            color: pal.tiers[0],
+            value: gpu,
+            tier: 0,
+            missing: gpu.is_none(),
+        },
+        TierSpec {
+            label: "RAM".into(),
+            color: pal.tiers[2],
+            value: Some(ram),
+            tier: 2,
+            missing: false,
+        },
+    ];
+    if ssd > 0.0 {
+        tiers.push(TierSpec {
+            label: "SSD".into(),
+            color: pal.tiers[3],
+            value: Some(ssd),
+            tier: 3,
+            missing: false,
+        });
+    }
+    tiers
+}
+
+fn weights_legend_tip(d: &EngineDashboard) -> String {
+    let (spill_ram, ssd) = weights_spill_amounts(d);
+    if ssd > 0.0 {
+        i18n::tr("SSD in use")
+    } else if spill_ram > 0.0 {
+        i18n::tr("RAM in use")
+    } else {
+        i18n::tr("On the GPU")
+    }
+}
+
+fn experts_legend_tip(d: &EngineDashboard, _tiers: &[TierSpec]) -> String {
+    let spill_on = spill_present(d);
+    let resident = !spill_on
+        && d.engine.expert_total > 0
+        && d.engine.expert_slots >= d.engine.expert_total;
+    let mut lines = Vec::new();
+    if spill_on {
+        lines.push(i18n::tr("SSD in use"));
+    } else if resident {
+        lines.push(i18n::tr("All in VRAM"));
+    } else {
+        lines.push(i18n::tr(
+            "Where the last request's expert lookups were served",
+        ));
+    }
+    if let Some(h) = held_line(d) {
+        lines.push(h);
+    }
+    lines.join("\n")
+}
+
+fn held_in_vram_line(d: &EngineDashboard) -> Option<String> {
+    let total = d.engine.expert_total;
+    if total > 0 {
+        let slots = d.engine.expert_slots.min(total).max(0);
+        Some(tr_args(
+            "{slots} of {total} in VRAM",
+            &[("slots", fmt_i(slots)), ("total", fmt_i(total))],
+        ))
+    } else {
+        None
+    }
+}
+
+fn split_classes(tiers: &[TierSpec], n: usize) -> Vec<Option<usize>> {
+    let tot: f64 = tiers
+        .iter()
+        .map(|t| t.value.unwrap_or(0.0).max(0.0))
+        .sum();
+    if tot <= 0.0 || n == 0 {
+        return vec![None; n];
+    }
+    let share: Vec<f64> = tiers
+        .iter()
+        .map(|t| t.value.unwrap_or(0.0).max(0.0) / tot * n as f64)
+        .collect();
+    let mut whole: Vec<usize> = share.iter().map(|s| s.floor() as usize).collect();
+    let used: usize = whole.iter().sum();
+    let mut left = n.saturating_sub(used);
+    let mut rem: Vec<(f64, usize)> = share
+        .iter()
+        .enumerate()
+        .map(|(i, s)| (s - s.floor(), i))
+        .collect();
+    rem.sort_by(|a, b| {
+        b.0.partial_cmp(&a.0)
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+    for (_, i) in rem {
+        if left == 0 {
+            break;
+        }
+        whole[i] += 1;
+        left -= 1;
+    }
+    let mut out = Vec::with_capacity(n);
+    for (i, count) in whole.iter().enumerate() {
+        let tier = tiers.get(i).map(|t| t.tier).unwrap_or(i);
+        for _ in 0..*count {
+            out.push(Some(tier.min(3)));
+        }
+    }
+    while out.len() < n {
+        out.push(None);
+    }
+    out.truncate(n);
+    out
+}
+
+fn paint_tier_swatch(
+    p: &Painter,
+    pos: Pos2,
+    tier: usize,
+    color: Color32,
+    ram_style: bool,
+    pal: &BoardPalette,
+) -> Rect {
+    let rect = Rect::from_min_size(pos, vec2(9.0, 10.0));
+    let (l, t, r, b) = (rect.left(), rect.top(), rect.right(), rect.bottom());
+    let cx = rect.center().x;
+    let pts = vec![
+        pos2(cx, t),
+        pos2(r, t + 0.25 * (b - t)),
+        pos2(r, t + 0.75 * (b - t)),
+        pos2(cx, b),
+        pos2(l, t + 0.75 * (b - t)),
+        pos2(l, t + 0.25 * (b - t)),
+    ];
+    let (fill, stroke) = if ram_style && tier >= 2 {
+        (
+            pal.page_bg,
+            Stroke::new(1.1, pal.outline),
+        )
+    } else {
+        (color, Stroke::NONE)
+    };
+    p.add(egui::Shape::Path(PathShape::convex_polygon(
+        pts, fill, stroke,
+    )));
+    rect
+}
+
+fn hex_points(cx: f32, cy: f32, r: f32) -> Vec<Pos2> {
+    let mut pts = Vec::with_capacity(6);
+    for k in 0..6 {
+        let a = std::f32::consts::FRAC_PI_3 * k as f32 - std::f32::consts::FRAC_PI_2;
+        pts.push(pos2(cx + a.cos() * r, cy + a.sin() * r));
+    }
+    pts
+}
+
+#[derive(Clone)]
+struct MapLayout {
+    centers: Vec<Pos2>,
+    row_of: Vec<usize>,
+    row_cells: Vec<Vec<usize>>,
+    radius: f32,
+}
+
+fn map_layout(n: usize, rect: Rect) -> MapLayout {
+    if n == 0 || rect.width() <= 2.0 || rect.height() <= 2.0 {
+        return MapLayout {
+            centers: Vec::new(),
+            row_of: Vec::new(),
+            row_cells: Vec::new(),
+            radius: 0.0,
+        };
+    }
+    let gap = MAP_GAP;
+    let (rows_widths, max_cols, rows_n) = if n == 576 {
+        (HEX_ROWS_576.to_vec(), 40usize, 18usize)
+    } else {
+        let cols = if n >= 36 { 36 } else { n.max(1) };
+        let rows = (n + cols - 1) / cols;
+        let mut widths = Vec::with_capacity(rows);
+        let mut left = n;
+        for _ in 0..rows {
+            let w = left.min(cols);
+            widths.push(w);
+            left -= w;
+        }
+        (widths, cols, rows)
+    };
+    let w_by_width = (rect.width() + gap) / (max_cols as f32).max(1.0) - gap;
+    let h_factor = rows_n as f32 * 0.866 + 0.2887;
+    let w_by_height = (rect.height() - rows_n as f32 * gap * 0.87).max(1.0) / h_factor.max(0.1);
+    let w_cell = w_by_width.min(w_by_height).clamp(2.0, 40.0);
     let h_cell = w_cell * 1.1547;
+    let r = h_cell * 0.5;
     let sx = w_cell + gap;
     let sy = h_cell * 0.75 + gap * 0.87;
-    let used_h = rows as f32 * sy + h_cell * 0.25;
-    let ox = rect.left();
+    let mut centers = vec![Pos2::ZERO; n];
+    let mut row_of = vec![0usize; n];
+    let mut row_cells = vec![Vec::new(); rows_n];
+    let mut min_x = f32::INFINITY;
+    let mut max_x = f32::NEG_INFINITY;
+    let mut idx = 0usize;
+    for (row, &k) in rows_widths.iter().enumerate() {
+        let parity = if row % 2 == 1 { sx * 0.5 } else { 0.0 };
+        let row_left = -(k as f32) * sx * 0.5 + parity;
+        for col in 0..k {
+            if idx >= n {
+                break;
+            }
+            let cx = row_left + w_cell * 0.5 + col as f32 * sx;
+            min_x = min_x.min(cx - w_cell * 0.5);
+            max_x = max_x.max(cx + w_cell * 0.5);
+            centers[idx] = pos2(cx, 0.0);
+            row_of[idx] = row;
+            if row < row_cells.len() {
+                row_cells[row].push(idx);
+            }
+            idx += 1;
+        }
+    }
+    let dx = rect.center().x - (min_x + max_x) * 0.5;
+    let used_h = rows_n as f32 * sy + h_cell * 0.25;
     let oy = rect.top() + ((rect.height() - used_h).max(0.0)) * 0.5;
-    let r = h_cell / 2.0;
-    for i in 0..n {
-        let row = i / cols;
-        let col = i % cols;
-        let cx = ox + w_cell * 0.5 + col as f32 * sx + if row % 2 == 1 { sx * 0.5 } else { 0.0 };
-        let cy = oy + h_cell * 0.5 + row as f32 * sy;
-        let tier = d.experts_map.tier.get(i).copied().unwrap_or(0).clamp(0, 3) as usize;
-        let h = heat.get(i).copied().unwrap_or(0.0).clamp(0.0, 1.0);
-        // Web Console palette: VRAM / peer cells keep their tier tint at a
-        // low opacity; RAM / SSD cells are dark outlined hexes (the stone the
-        // routing heat glows over), exactly like the `.t2/.t3.not(.flat)`
-        // rule of serve/web/app.css. Heat blends toward the app accent.
-        let (mut color, outline_alpha) = if tier >= 2 {
-            let fill = mix(pal.page_bg, pal.tiers[tier], if pal.light { 0.08 } else { 0.04 });
-            let base = mix(fill, pal.accent, h as f64 * 0.95);
-            let alpha = ((1.0 - h).max(0.0) * 190.0) as u8;
-            (base, alpha)
-        } else {
-            let dim = mix(
-                pal.bg,
-                pal.tiers[tier],
-                if pal.light { 0.44 } else { 0.22 },
-            );
-            (mix(dim, pal.accent, h as f64 * 0.95), 0)
-        };
-        if h > 0.78 {
-            let k = ((h - 0.78) / 0.22) as f64 * 0.32;
-            color = mix(color, Color32::WHITE, k);
+    for i in 0..idx {
+        centers[i].x += dx;
+        centers[i].y = oy + h_cell * 0.5 + row_of[i] as f32 * sy;
+    }
+    MapLayout {
+        centers,
+        row_of,
+        row_cells,
+        radius: r,
+    }
+}
+
+fn paint_flat_cells(
+    p: &Painter,
+    layout: &MapLayout,
+    classes: &[Option<usize>],
+    opacity: f32,
+    pal: &BoardPalette,
+) {
+    let alpha = (opacity.clamp(0.0, 1.0) * 255.0) as u8;
+    for (i, center) in layout.centers.iter().enumerate() {
+        let pts = hex_points(center.x, center.y, layout.radius);
+        match classes.get(i).copied().flatten() {
+            Some(tier) => {
+                let color = with_alpha(pal.tiers[tier.min(3)], alpha);
+                p.add(egui::Shape::Path(PathShape::convex_polygon(
+                    pts,
+                    color,
+                    Stroke::NONE,
+                )));
+            }
+            None => {
+                let stroke = Stroke::new(0.8, mix(pal.bg, pal.outline, 0.5));
+                p.add(egui::Shape::Path(PathShape::convex_polygon(
+                    pts,
+                    Color32::TRANSPARENT,
+                    stroke,
+                )));
+            }
         }
-        let stroke = if outline_alpha > 8 {
-            Stroke::new(0.8, with_alpha(pal.outline, outline_alpha))
+    }
+}
+
+fn paint_experts_stone(
+    p: &Painter,
+    layout: &MapLayout,
+    tiers: &[i64],
+    recent: &[f64],
+    pal: &BoardPalette,
+) {
+    let mut sorted: Vec<f64> = recent.iter().copied().filter(|v| v.is_finite()).collect();
+    sorted.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    let mut med = sorted.get(sorted.len() >> 1).copied().unwrap_or(1.0);
+    if med <= 0.0 {
+        med = 1.0;
+    }
+    for (i, center) in layout.centers.iter().enumerate() {
+        let tier = tiers.get(i).copied().unwrap_or(2).clamp(0, 3) as usize;
+        let v = recent.get(i).copied().unwrap_or(0.0);
+        let op = 0.14 + 0.26 * (1.0 - (-v / med / 6.0).exp());
+        let alpha = (op * 255.0).clamp(0.0, 255.0) as u8;
+        let (fill, stroke) = if tier >= 2 {
+            (
+                with_alpha(pal.page_bg, alpha),
+                Stroke::new(1.0, pal.outline),
+            )
         } else {
-            Stroke::NONE
+            (
+                with_alpha(pal.tiers[tier], alpha),
+                Stroke::NONE,
+            )
         };
-        let mut pts = Vec::with_capacity(6);
-        for k in 0..6 {
-            let a = std::f32::consts::FRAC_PI_3 * k as f32 - std::f32::consts::FRAC_PI_2;
-            pts.push(pos2(cx + a.cos() * r, cy + a.sin() * r));
-        }
+        let pts = hex_points(center.x, center.y, layout.radius);
         p.add(egui::Shape::Path(PathShape::convex_polygon(
-            pts, color, stroke,
+            pts, fill, stroke,
         )));
     }
 }
 
-// ---------------------------------------------------------------------------
+fn paint_experts_glow(
+    p: &Painter,
+    layout: &MapLayout,
+    heat: &[f32],
+    spark: &[f32],
+    ripples: &[(usize, f32)],
+    pal: &BoardPalette,
+) {
+    let n = layout.centers.len();
+    for i in 0..n {
+        let h = heat.get(i).copied().unwrap_or(0.0).clamp(0.0, 1.0);
+        let s = spark.get(i).copied().unwrap_or(0.0).clamp(0.0, 1.0);
+        let v = h.max(s * 0.9);
+        if v < 0.04 {
+            continue;
+        }
+        let col = heat_color((0.3 + 0.56 * (h + s * 0.45).min(1.0)) as f64, pal);
+        let alpha = (v * 1.15).min(1.0) * 255.0;
+        let c = layout.centers[i];
+        let r = layout.radius;
+        p.add(egui::Shape::Path(PathShape::convex_polygon(
+            hex_points(c.x, c.y, r * 0.96),
+            with_alpha(col, alpha as u8),
+            Stroke::NONE,
+        )));
+        if s > 0.30 {
+            let a = ((s - 0.3) * 0.8 * 255.0) as u8;
+            p.add(egui::Shape::Path(PathShape::convex_polygon(
+                hex_points(c.x, c.y, r * 0.5),
+                with_alpha(heat_color(0.9, pal), a),
+                Stroke::NONE,
+            )));
+        }
+        if v > 0.50 {
+            let a = ((v - 0.5) * 0.3 * 255.0) as u8;
+            p.add(egui::Shape::Path(PathShape::convex_polygon(
+                hex_points(c.x, c.y, r * 2.0),
+                with_alpha(col, a),
+                Stroke::NONE,
+            )));
+        }
+    }
+    for &(i, a) in ripples {
+        let Some(c) = layout.centers.get(i) else { continue };
+        let a = a.clamp(0.0, 1.0);
+        let alpha = (0.28 * (1.0 - a) * (1.0 - a) * 255.0) as u8;
+        let col = heat_color((0.7 + 0.16 * (1.0 - a)) as f64, pal);
+        let r = layout.radius * (1.1 + a * 2.4);
+        let pts = hex_points(c.x, c.y, r);
+        p.add(egui::Shape::Path(PathShape::closed_line(
+            pts,
+            Stroke::new(1.0, with_alpha(col, alpha)),
+        )));
+    }
+}
+
+fn paint_weights_sweep(
+    p: &Painter,
+    layout: &MapLayout,
+    heat: &[f32],
+    pal: &BoardPalette,
+) {
+    for (i, center) in layout.centers.iter().enumerate() {
+        let h = heat.get(i).copied().unwrap_or(0.0).clamp(0.0, 1.0);
+        if h < 0.04 {
+            continue;
+        }
+        let col = heat_color((0.3 + 0.5 * h) as f64, pal);
+        let alpha = (h * 1.05).min(1.0) * 255.0;
+        let pts = hex_points(center.x, center.y, layout.radius * 0.96);
+        let stroke = if h > 0.6 {
+            let a = ((h - 0.6) * 0.5 * 255.0) as u8;
+            Stroke::new(1.0, with_alpha(heat_color(0.86, pal), a))
+        } else {
+            Stroke::NONE
+        };
+        p.add(egui::Shape::Path(PathShape::convex_polygon(
+            pts,
+            with_alpha(col, alpha as u8),
+            stroke,
+        )));
+    }
+}
+
+
 // Shared tab UI helpers
 // ---------------------------------------------------------------------------
 
@@ -1837,26 +3032,75 @@ mod tests {
     }
 
     #[test]
-    fn endpoints_and_durations_read_like_the_console() {
-        assert_eq!(short_endpoint("/v1/chat/completions"), "chat");
-        assert_eq!(short_endpoint("/v1/completions"), "completions");
-        assert_eq!(short_endpoint("/v1/responses"), "responses");
-        assert_eq!(short_endpoint("/weird/x"), "x");
-        assert_eq!(fmt_dur_ms(950.0), "950 ms");
-        assert_eq!(fmt_dur_ms(5_751.8), "5.8 s");
-        assert_eq!(fmt_dur_ms(180_000.0), "3 min");
-        assert_eq!(fmt_dur_ms(20_000_000.0), "5.6 h");
-        assert_eq!(fmt_uptime(27.0 * 3600.0), "27.0 h");
-        assert_eq!(fmt_opt_i(Some(3467937)), "3,467,937");
-        assert_eq!(fmt_opt_i(None), "—");
-        assert_eq!(fmt_gib(21463552000.0), "20.0");
+    fn hero_sections_are_equal_thirds() {
+        let hero = Rect::from_min_size(pos2(10.0, 40.0), vec2(1280.0, HERO_H));
+        let [a, b, c] = hero_column_rects(hero);
+        assert!((a.width() - b.width()).abs() < 1e-4);
+        assert!((b.width() - c.width()).abs() < 1e-4);
+        assert!((c.width() - a.width()).abs() < 1e-4);
+        assert!((b.left() - a.right() - HERO_GAP).abs() < 1e-4);
+        assert!((c.left() - b.right() - HERO_GAP).abs() < 1e-4);
+        assert!((c.right() - hero.right()).abs() < 1e-4);
+        assert!((a.top() - hero.top()).abs() < 1e-4);
+        assert!((a.bottom() - hero.bottom()).abs() < 1e-4);
     }
 
     #[test]
-    fn heat_map_fills_from_recent_lookups_and_sweeps_while_generating() {
-        let mut recent = vec![5.0_f64; 576];
-        recent[5] = 100.0;
-        recent[40] = 0.0;
+    fn web_chart_axis_follows_the_fixed_ladder_and_tail_pads_front() {
+        // Web Console `nice`: next fixed step above v*1.15 (40 -> 50, 142 -> 200).
+        assert_eq!(web_nice(40.0), 50.0);
+        assert_eq!(web_nice(142.0), 200.0);
+        assert_eq!(web_nice(210.0), 250.0);
+        assert_eq!(web_nice(50000.0), 60000.0);
+        let series = tail_series(&[1.0, 2.0, 3.0], false);
+        assert_eq!(series.len(), HIST_SAMPLES);
+        assert!(series[..HIST_SAMPLES - 3].iter().all(|v| v.is_none()));
+        assert_eq!(&series[HIST_SAMPLES - 3..], &[Some(1.0), Some(2.0), Some(3.0)]);
+        let max = chart_max_of(&series, Some(1050.4));
+        assert_eq!(max, 1500.0, "axis ladder includes the shown figure");
+        // Prefill zero samples stay on the line; negative/missing are gaps.
+        let pre = tail_series(&[1200.0, 0.0, -1.0, f64::NAN], true);
+        assert_eq!(&pre[HIST_SAMPLES - 4..], &[Some(1200.0), Some(0.0), None, None]);
+        assert_eq!(web_tick(2000.0), "2k");
+        assert_eq!(web_tick(142.0), "142");
+    }
+
+    #[test]
+    fn expert_map_silhouette_is_an_eighteen_row_hexagon_covering_576_cells() {
+        assert_eq!(HEX_ROWS_576.iter().sum::<usize>(), 576);
+        // Widens to a single flat waist, narrows back symmetrically.
+        for i in 0..9 {
+            assert_eq!(HEX_ROWS_576[i], HEX_ROWS_576[17 - i]);
+        }
+        assert!(HEX_ROWS_576[8] >= 39 && HEX_ROWS_576[9] >= 39);
+        let rect = Rect::from_min_size(pos2(0.0, 0.0), vec2(372.0, 160.0));
+        let layout = map_layout(576, rect);
+        assert_eq!(layout.centers.len(), 576);
+        assert_eq!(layout.row_cells.len(), 18);
+        assert_eq!(layout.row_cells.iter().map(|r| r.len()).sum::<usize>(), 576);
+        // Every cell stays inside the rect (rounded to half a pixel) and the
+        // top/bottom rows are much narrower than the waist -> hexagon, not a
+        // rectangle.
+        for c in &layout.centers {
+            assert!(c.x >= rect.left() - 0.5 && c.x <= rect.right() + 0.5);
+            assert!(c.y >= rect.top() - 0.5 && c.y <= rect.bottom() + 0.5);
+        }
+        let span = |row: usize| {
+            let cells = &layout.row_cells[row];
+            let a = layout.centers[*cells.first().unwrap()].x;
+            let b = layout.centers[*cells.last().unwrap()].x;
+            b - a
+        };
+        assert!(span(0) < span(8) * 0.75, "top row narrower than waist");
+        assert!(span(17) < span(9) * 0.75, "bottom row narrower than waist");
+    }
+
+    #[test]
+    fn expert_heat_follows_routed_rates_without_row_sweep() {
+        let mut routed = vec![1.0_f64; 576];
+        routed[5] = 10.0;
+        routed[40] = 0.0;
+        routed[300] = 9.0;
         let v = serde_json::json!({
             "live": {"state": "generating", "tok_s": 57.4, "slots": {"total": 1, "active": 1}},
             "engine": {"model": "M", "expert_slots": 4, "expert_total": 16, "spill": {"experts": 8, "bytes": 1e9}},
@@ -1864,42 +3108,40 @@ mod tests {
                 "kind": "experts",
                 "total": 15360,
                 "tier": vec![0_i64; 576],
-                "routed": vec![1.0_f64; 576],
-                "recent": recent
+                "routed": routed,
+                "recent": vec![5.0_f64; 576]
             }
         });
         let d = crate::engine_dashboard::parse_dashboard_value(&v).unwrap();
         let mut b = BoardView::default();
         b.update_heat(&d);
         assert_eq!(b.heat.len(), 576);
-        // The busiest recent cell carries real heat; a quiet cell in the
-        // next row stays cold (the sweep covers only the active row band).
-        assert!(b.heat[5] > 0.5, "hottest cell heat {}", b.heat[5]);
+        // Heat is the 30th..97th percentile routing scale of the routed rates.
+        assert!((b.heat[5] - 1.0).abs() < 0.01, "busiest cell heat {}", b.heat[5]);
         assert!(b.heat[40] < 0.2, "quiet cell heat {}", b.heat[40]);
+        // An experts map never sweeps rows: only the dense weights pass does.
         let before = b.sweep_pos;
         std::thread::sleep(std::time::Duration::from_millis(12));
         b.update_heat(&d);
-        assert_ne!(b.sweep_pos, before, "sweep must advance while generating");
-    }
-
-    #[test]
-    fn heat_map_stays_calm_when_idle() {
-        let v = serde_json::json!({
+        assert_eq!(b.sweep_pos, before, "no row sweep on the experts map");
+        // ...but an idle map stays completely calm.
+        let idle = serde_json::json!({
             "live": {"state": "idle", "tok_s": null},
             "engine": {"model": "M"},
             "experts_map": {"kind": "experts", "total": 16, "tier": [0,0,0,0], "routed": [], "recent": [0,0,0,0]}
         });
-        let d = crate::engine_dashboard::parse_dashboard_value(&v).unwrap();
+        let d = crate::engine_dashboard::parse_dashboard_value(&idle).unwrap();
         let mut b = BoardView::default();
         b.update_heat(&d);
         assert!(b.heat.iter().all(|h| *h < 0.01));
-        let before = b.sweep_pos;
+        assert!(!b.animating());
+        let idle_before = b.sweep_pos;
         b.update_heat(&d);
-        assert_eq!(b.sweep_pos, before, "no sweep when idle");
+        assert_eq!(b.sweep_pos, idle_before, "no sweep when idle");
     }
 
     #[test]
-    fn expert_legend_uses_last_request_shares_and_falls_back_to_placement() {
+    fn expert_legend_uses_last_request_shares_without_placement_fallback() {
         let mut d = EngineDashboard::default();
         d.engine.expert_slots = 640;
         d.engine.expert_total = 15360;
@@ -1908,7 +3150,6 @@ mod tests {
         d.experts_map.total = 15360;
         d.experts_map.tier = vec![3; 576];
         let pal = BoardPalette {
-            light: false,
             accent: Color32::from_rgb(120, 120, 200),
             weak: Color32::WHITE,
             text: Color32::WHITE,
@@ -1924,25 +3165,239 @@ mod tests {
             ],
             warn: Color32::YELLOW,
         };
-        let b = BoardView::default();
-        // Without a request the placement split is shown.
-        let items = b.expert_legend(&d, &pal);
-        let labels: Vec<&str> = items.iter().map(|i| i.0.as_str()).collect();
-        assert_eq!(labels, vec!["VRAM", "CPU / RAM", "SSD"]);
-        let sum: f64 = items.iter().map(|i| i.2).sum();
-        assert!((sum - 1.0).abs() < 0.01);
-        assert!((items[0].2 - 640.0 / 15360.0).abs() < 0.001);
-        // A last request with hit_rate/pcie/ssd overrides it.
+        // Without a request every tier is a dash: no placement fallback.
+        let items = expert_tiers(&d, &pal);
+        let labels: Vec<&str> = items.iter().map(|i| i.label.as_str()).collect();
+        assert_eq!(labels, vec!["VRAM", "CPU", "SSD"]);
+        assert!(items.iter().all(|i| i.value.is_none() && i.missing));
+        // A last request with hit_rate/pcie/ssd drives the tier split.
         let v = serde_json::json!({
             "live": {"state": "idle"},
             "requests": [{"id":"r","time":1.0,"hit_rate":0.569,"pcie_share":0.0,"ssd_share":0.214}]
         });
         d.requests = crate::engine_dashboard::parse_dashboard_value(&v).unwrap().requests;
-        let items = b.expert_legend(&d, &pal);
-        let labels: Vec<&str> = items.iter().map(|i| i.0.as_str()).collect();
-        assert_eq!(labels, vec!["VRAM", "CPU / RAM", "SSD"]);
-        assert!((items[0].2 - 0.569).abs() < 0.001);
-        assert!((items[2].2 - 0.214).abs() < 0.001);
+        let items = expert_tiers(&d, &pal);
+        let labels: Vec<&str> = items.iter().map(|i| i.label.as_str()).collect();
+        assert_eq!(labels, vec!["VRAM", "Over PCIe", "CPU", "SSD"]);
+        let vals: Vec<f64> = items.iter().map(|i| i.value.unwrap()).collect();
+        assert!((vals[0] - 0.569).abs() < 0.001);
+        assert!((vals[1] - 0.0).abs() < 0.001);
+        assert!((vals[2] - ((1.0 - 0.569) - 0.214)).abs() < 0.001);
+        assert!((vals[3] - 0.214).abs() < 0.001);
+        assert!((vals.iter().sum::<f64>() - 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn dense_weights_tiers_split_by_bytes_and_flag_spill() {
+        let mut d = EngineDashboard::default();
+        d.engine.host_weight_bytes = Some(2.0 * 1024.0 * 1024.0 * 1024.0);
+        d.engine.host_embedding_bytes = Some(512.0 * 1024.0 * 1024.0);
+        d.engine.gpu_weight_bytes = Some(20.0 * 1024.0 * 1024.0 * 1024.0);
+        d.engine.spill_experts = Some(0);
+        d.engine.spill_bytes = Some(3.0 * 1024.0 * 1024.0 * 1024.0);
+        let pal = BoardPalette {
+            accent: Color32::WHITE,
+            weak: Color32::WHITE,
+            text: Color32::WHITE,
+            strong: Color32::WHITE,
+            bg: Color32::BLACK,
+            page_bg: Color32::BLACK,
+            outline: Color32::GRAY,
+            tiers: [Color32::RED, Color32::GREEN, Color32::BLUE, Color32::YELLOW],
+            warn: Color32::YELLOW,
+        };
+        let tiers = weights_tiers(&d, &pal);
+        let labels: Vec<&str> = tiers.iter().map(|i| i.label.as_str()).collect();
+        assert_eq!(labels, vec!["VRAM", "RAM", "SSD"]);
+        assert!((tiers[0].value.unwrap() / 1024f64.powi(3) - 20.0).abs() < 0.01);
+        assert!((tiers[1].value.unwrap() / 1024f64.powi(3) - 2.5).abs() < 0.01);
+        assert!((tiers[2].value.unwrap() / 1024f64.powi(3) - 3.0).abs() < 0.01);
+        let classes = split_classes(&tiers, SPLIT_CELLS);
+        assert_eq!(classes.len(), SPLIT_CELLS);
+        assert!(classes.iter().all(|c| c.is_some()));
+        let ratio0 = classes.iter().filter(|c| **c == Some(0)).count() as f64 / SPLIT_CELLS as f64;
+        assert!((ratio0 - 20.0 / 25.5).abs() < 0.01);
+    }
+
+    fn test_board_dashboard() -> EngineDashboard {
+        let mut d = EngineDashboard::default();
+        d.live.state = "generating".into();
+        d.live.tok_s = 10.0;
+        d.live.slots_total = 1;
+        d.live.slots_active = 1;
+        d.slots = vec![DashSlot {
+            id: 0,
+            is_processing: true,
+            state: "decode".into(),
+            ..Default::default()
+        }];
+        d.engine.model = "M".into();
+        d.history.tok_s = vec![10.0; HIST_SAMPLES];
+        d.experts_map.kind = "experts".into();
+        d.experts_map.total = 15360;
+        d.experts_map.tier = vec![0; 576];
+        d.experts_map.routed = vec![0.0; 576];
+        d.experts_map.recent = vec![0.0; 576];
+        d
+    }
+
+    fn headless_board_input(size: egui::Vec2, at: Option<Pos2>) -> egui::RawInput {
+        let mut i = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)),
+            ..Default::default()
+        };
+        i.viewports = std::iter::once((
+            egui::ViewportId::ROOT,
+            egui::ViewportInfo {
+                inner_rect: Some(Rect::from_min_size(Pos2::ZERO, size)),
+                ..Default::default()
+            },
+        ))
+        .collect();
+        if let Some(p) = at {
+            i.events.push(egui::Event::PointerMoved(p));
+        }
+        i
+    }
+
+    fn collect_text_strings(shape: &egui::Shape, out: &mut Vec<String>) {
+        match shape {
+            egui::Shape::Text(t) => out.push(t.galley.text().to_string()),
+            egui::Shape::Vec(v) => {
+                for s in v {
+                    collect_text_strings(s, out);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn headless_texts(out: &egui::FullOutput) -> Vec<String> {
+        let mut v = Vec::new();
+        for sh in &out.shapes {
+            collect_text_strings(&sh.shape, &mut v);
+        }
+        v
+    }
+
+    #[test]
+    fn hero_chart_hover_draws_guide_dot_and_readout() {
+        let d = test_board_dashboard();
+        let mut board = BoardView::default();
+        let ctx = egui::Context::default();
+        let size = vec2(1280.0, 900.0);
+        let mut frame = |at: Option<Pos2>| -> egui::FullOutput {
+            let mut out = ctx.run_ui(headless_board_input(size, at), |ui| {
+                board.render(ui, &d);
+            });
+            out.textures_delta.clear();
+            out
+        };
+        let _ = frame(None);
+        // Decode hero column 0..410.67; plot has the right 34 px reserved for
+        // the axis tick: x(i=30) = 30/59 * (410.67-34) ≈ 191.5.
+        let plot_w = (1280.0 - HERO_GAP * 2.0) / 3.0 - CHART_TICK_W;
+        let px = 30.0 / (HIST_SAMPLES - 1) as f32 * plot_w;
+        let out = frame(Some(pos2(px, 200.0)));
+        let texts = headless_texts(&out);
+        assert!(
+            texts.iter().any(|t| t == "10 tok/s · 29 s ago"),
+            "chart hover readout missing: {texts:?}"
+        );
+        let guide = out.shapes.iter().any(|sh| match &sh.shape {
+            egui::Shape::LineSegment { stroke, points } => {
+                (points[0].x - points[1].x).abs() < 0.01
+                    && (points[0].y - points[1].y).abs() > 100.0
+                    && stroke.width == 1.0
+                    && stroke.color.a() == 150
+            }
+            _ => false,
+        });
+        assert!(guide, "vertical hover guide line missing");
+        let dot = out.shapes.iter().any(|sh| match &sh.shape {
+            egui::Shape::Circle(c) => (c.radius - 3.5).abs() < 0.01 && c.fill.a() > 0,
+            _ => false,
+        });
+        assert!(dot, "hover dot missing");
+    }
+
+    #[test]
+    fn hero_value_tooltip_shows_best_decode_and_chat_cache() {
+        let mut d = test_board_dashboard();
+        d.best.decode = Some(crate::engine_dashboard::DashBestEntry {
+            tok_s: Some(11.7),
+            id: "r_4003".into(),
+            time: Some(1798305722.37),
+            output_tokens: Some(459),
+            read_tokens: None,
+        });
+        d.conversation.parked = 2;
+        d.conversation.bytes = Some(437_675_144.0);
+        let mut board = BoardView::default();
+        let ctx = egui::Context::default();
+        ctx.all_styles_mut(|s| {
+            s.interaction.tooltip_delay = 0.0;
+            s.interaction.show_tooltips_only_when_still = false;
+        });
+        let size = vec2(1280.0, 900.0);
+        let mut frame = |at: Option<Pos2>| -> egui::FullOutput {
+            let mut out = ctx.run_ui(headless_board_input(size, at), |ui| {
+                board.render(ui, &d);
+            });
+            out.textures_delta.clear();
+            out
+        };
+        let _ = frame(None);
+        let _ = frame(Some(pos2(30.0, 60.0)));
+        let out = frame(None);
+        let texts = headless_texts(&out);
+        let joined = texts.join("\n");
+        assert!(
+            joined.contains("Best 11.7 tok/s"),
+            "best-decode tooltip missing: {joined}"
+        );
+        assert!(
+            joined.contains("chat cached"),
+            "chat-cache tooltip line missing: {joined}"
+        );
+    }
+
+    #[test]
+    fn expert_map_tooltip_describes_cells_tiers_and_glow() {
+        let mut d = test_board_dashboard();
+        d.live.state = "idle".into();
+        d.live.tok_s = 0.0;
+        d.experts_map.routed = vec![0.0; 576];
+        d.experts_map.recent = vec![0.0; 576];
+        d.engine.expert_slots = 720;
+        d.engine.expert_total = 15360;
+        let mut board = BoardView::default();
+        let ctx = egui::Context::default();
+        ctx.all_styles_mut(|s| {
+            s.interaction.tooltip_delay = 0.0;
+            s.interaction.show_tooltips_only_when_still = false;
+        });
+        let size = vec2(1280.0, 900.0);
+        let mut frame = |at: Option<Pos2>| -> egui::FullOutput {
+            let mut out = ctx.run_ui(headless_board_input(size, at), |ui| {
+                board.render(ui, &d);
+            });
+            out.textures_delta.clear();
+            out
+        };
+        let _ = frame(None);
+        // Experts column starts at 2*(col_w+HERO_GAP); the map begins at
+        // CHART_TOP (132) and covers most of the column height.
+        let col_w = (1280.0 - HERO_GAP * 2.0) / 3.0;
+        let exp_left = 2.0 * (col_w + HERO_GAP);
+        let _ = frame(Some(pos2(exp_left + 100.0, 190.0)));
+        let out = frame(None);
+        let texts = headless_texts(&out);
+        let joined = texts.join("\n");
+        assert!(
+            joined.contains("Each cell is"),
+            "expert map tooltip missing: {joined}"
+        );
     }
 
     #[test]

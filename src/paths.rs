@@ -7,7 +7,7 @@
 use std::path::PathBuf;
 
 pub const APP_NAME: &str = "basalt-manager";
-pub const APP_VERSION: &str = "2.0.0";
+pub const APP_VERSION: &str = "2.1.0";
 pub const AUTHOR_NAME: &str = "Sergey Alexeyev";
 pub const AUTHOR_EMAIL: &str = "s.n.alexeyev@gmail.com";
 pub const REPO_OWNER: &str = "s-n-alexeyev";

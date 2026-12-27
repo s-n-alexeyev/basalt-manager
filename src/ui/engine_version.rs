@@ -413,17 +413,18 @@ impl EngineVersionApp {
                     } else {
                         ""
                     };
-                    painter.rect_filled(rect, 0.0, ui.visuals().faint_bg_color);
+                    // Photo-style table header (27.12.2026): bandless,
+                    // uppercase weak captions + a hairline underneath.
                     painter.line_segment(
                         [rect.left_bottom() + egui::vec2(0.0, -1.0), rect.right_bottom() + egui::vec2(0.0, -1.0)],
-                        Stroke::new(1.0, ui.visuals().widgets.noninteractive.bg_stroke.color),
+                        Stroke::new(1.0, super::widgets::border_color(ui)),
                     );
                     painter.text(
                         rect.left_center() + egui::vec2(8.0, 0.0),
                         Align2::LEFT_CENTER,
-                        label,
+                        label.to_uppercase(),
                         super::widgets::scale_font(&egui::TextStyle::Body.resolve(ui.style())),
-                        text_color,
+                        weak_color,
                     );
                     if !arrow.is_empty() {
                         painter.text(
@@ -489,14 +490,8 @@ impl EngineVersionApp {
                         } else if self.selected == Some(idx) {
                             painter.rect_filled(rect, 0.0, ui.visuals().selection.bg_fill);
                         }
-                        if self.selected == Some(idx) {
-                            painter.rect_stroke(
-                                rect,
-                                0.0,
-                                Stroke::new(1.0, ui.visuals().selection.stroke.color),
-                                egui::StrokeKind::Inside,
-                            );
-                        }
+                        // No outline around the selected row (photo-style
+                        // tables, 27.12.2026): the selection fill alone marks it.
                         let tcolor = if !has_url {
                             weak_color
                         } else if installed {
@@ -519,6 +514,11 @@ impl EngineVersionApp {
                             &rel.date,
                             font,
                             tcolor,
+                        );
+                        painter.hline(
+                            rect.x_range(),
+                            rect.bottom() - 0.5,
+                            Stroke::new(1.0, super::widgets::border_color(ui)),
                         );
                         let clicked = has_url && resp.clicked();
                         if !tip.is_empty() {

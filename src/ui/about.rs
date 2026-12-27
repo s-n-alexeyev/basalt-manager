@@ -451,17 +451,8 @@ impl AboutApp {
                 egui::CornerRadius::same(crate::ui::widgets::CORNER_R as u8),
                 crate::ui::widgets::pane_fill(ui),
             );
-            // Border around the WHOLE content area (user request 26.12.2026:
-            // «вокруг всего окна тоже остваь» — it stays; removing it was
-            // never asked for).
-            ui.painter().rect_stroke(
-                avail,
-                egui::CornerRadius::same(crate::ui::widgets::CORNER_R as u8),
-                egui::Stroke::new(1.0, crate::ui::widgets::pane_border_color(ui)),
-                egui::StrokeKind::Inside,
-            );
-            // Plus a bordered card around the About content (like the cards
-            // on the other pages).
+            // Borderless (user decision 27.12.2026: no outlines on panels or
+            // cards): pane-tone backdrop, the content stays centred.
             let pad = 12.0;
             let card_w = (self.desired_w + 2.0 * pad).min(avail.width() - 2.0 * pad);
             let card_h = (self.desired_h + 2.0 * pad).min(avail.height() - 2.0 * pad);
@@ -470,7 +461,7 @@ impl AboutApp {
                 card,
                 egui::CornerRadius::same(crate::ui::widgets::CORNER_R as u8),
                 crate::ui::widgets::pane_fill(ui),
-                egui::Stroke::new(1.0, crate::ui::widgets::pane_border_color(ui)),
+                egui::Stroke::NONE,
                 egui::StrokeKind::Inside,
             );
             let inner = egui::Rect::from_center_size(

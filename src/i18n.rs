@@ -705,6 +705,68 @@ mod tests {
         }
     }
 
+    /// The Overview hero v2 (web-Console parity: hero qualifiers, hover
+    /// read-outs, expert tiers, tooltips) needs every key translated.
+    #[test]
+    fn overview_hero_v2_keys_present_in_every_locale() {
+        let keys = [
+            "all slots",
+            "last 2 s",
+            "last request",
+            "last read",
+            "1 slot · busy",
+            "1 slot · idle",
+            "{total} slots · {active} busy",
+            "{total} slots · idle",
+            "last prompt {tokens} tok",
+            "last prompt {tokens} tok · {pct}% cached",
+            "last prompt {tokens} tok in {seconds} s",
+            "last prompt {tokens} tok in {seconds} s · {pct}% cached",
+            "Last prompt {tokens} tok",
+            "Last prompt {tokens} tok in {seconds} s",
+            "Best {rate} tok/s ({id}, {tokens} tokens, {time})",
+            "Best {rate} tok/s ({id}, {tokens} tokens read)",
+            "{n} chat cached · {gib} GiB",
+            "Prefix cache hit {pct}%",
+            "idle · {ago} s ago",
+            "{rate} tok/s · {ago} s ago",
+            "{rate} tok/s · now",
+            "Each cell is {per} experts in layer order ({cells} cells, {total} experts). Tint: the slowest place serving over a quarter of its lookups (violet: a peer card, dark with an outline: RAM or SSD). Glow and sparks: busier than most cells right now.",
+            "{per} experts a cell · Glow: busier than usual",
+            "{n} experts on SSD ({gib} GiB) · needs {gib} GiB more RAM",
+            "SSD in use",
+            "All in VRAM",
+            "Where the last request's expert lookups were served",
+            "Each cell is 1/{cells} of the last request's expert lookups, coloured by where they were served.",
+            "The weights in 576 slices, layer by layer from the top row down, each tinted by where it lives. While a request runs, the pass moves down a row at a time; it runs faster as decode does, and slows where the weights come from RAM.",
+            "{gib} GiB of weights in RAM",
+            "{gib} GiB of weights on SSD",
+            "RAM in use",
+            "On the GPU",
+            "slower decode",
+            "Each cell is 1/{cells} of the weights' bytes, coloured by where they sit.",
+            "{slots} of {total} experts held in VRAM slots",
+            "{slots} of {total} in VRAM",
+            "no lookups reported",
+            "no request yet",
+            "last request's lookups",
+            "Over PCIe",
+            "Peer card",
+            "Peer cards ×{n}",
+            "GiB",
+        ];
+        for (_stem, json) in BUILTIN_LOCALES {
+            let v: serde_json::Value = serde_json::from_str(json).unwrap();
+            let strings = v
+                .get("strings")
+                .and_then(|s| s.as_object())
+                .unwrap_or_else(|| panic!("{_stem}: no strings object"));
+            for key in keys {
+                assert!(strings.contains_key(key), "{_stem} missing {key}");
+            }
+        }
+    }
+
     #[test]
     fn slavic_plurals() {
         assert_eq!(plural_slavic(1), "one");

@@ -1461,20 +1461,28 @@ mod tests {
                 })
                 .collect()
         };
-        let border = egui::Color32::from_rgb(0x68, 0x6D, 0x77);
-        let cr4 = egui::CornerRadius::same(crate::ui::widgets::CORNER_R as u8);
+        let cr_bottom = egui::CornerRadius {
+            nw: 0,
+            ne: 0,
+            sw: crate::ui::widgets::CORNER_R as u8,
+            se: crate::ui::widgets::CORNER_R as u8,
+        };
         let mut out = ctx.run_ui(input(), |ui| app.render(ui));
         out.textures_delta.clear();
-        // The page backdrop is gone (user request 26.12.2026); the only
-        // pane-tone rectangle left is the tab pane itself, checked below
-        // through its outline.
-        let pane_border = out.shapes.iter().any(|sh| match &sh.shape {
+        // Borderless tab card (user decision 27.12.2026): the pane is a
+        // fill-only card in the distinct tab-pane tone, rounded at the bottom.
+        let pane_fill = if ctx.global_style().visuals.dark_mode {
+            egui::Color32::from_rgb(0x22, 0x26, 0x2A)
+        } else {
+            egui::Color32::from_rgb(0xF4, 0xF5, 0xF7)
+        };
+        let pane = out.shapes.iter().any(|sh| match &sh.shape {
             egui::epaint::Shape::Rect(r) => {
-                r.stroke.width > 0.0 && r.stroke.color == border && r.corner_radius == cr4
+                r.fill == pane_fill && r.stroke.width == 0.0 && r.corner_radius == cr_bottom
             }
             _ => false,
         });
-        assert!(pane_border, "tab pane outline missing");
+        assert!(pane, "tab pane fill card missing");
         // The three groups live as tabs.
         let t = texts(&out);
         for key in ["Engine", "Torrents", "Interface"] {

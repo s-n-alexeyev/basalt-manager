@@ -562,10 +562,9 @@ mod tests {
         );
         // The active (OK) button carries the accent ring, Cancel does not.
         let light = crate::config::detect_system_theme_cached() == "light";
-        let accent = super::super::resolve_accent(
-            crate::config::detect_accent_color_cached(),
-            light,
-        );
+        // The app paints the adjusted system accent (`ui::accent_color`),
+        // which validates contrast against the page background.
+        let accent = super::super::accent_color(light);
         assert!(
             ok_strokes.contains(&accent),
             "active button must have accent ring: {ok_strokes:?}"

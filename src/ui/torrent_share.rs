@@ -1305,7 +1305,6 @@ impl TorrentShareApp {
                 }
             }
             let total_w: f32 = widths.iter().sum::<f32>().max(panel_w);
-            let header_fill = widgets::header_fill(ui);
             let border = widgets::border_color(ui);
             let stroke = egui::Stroke::new(1.0, border);
             let head_h = HEAD_H * zoom;
@@ -1341,10 +1340,11 @@ impl TorrentShareApp {
                         )
                         .rect;
                     let hp = ui.painter();
-                    hp.rect_filled(head_rect, 0.0, header_fill);
+                    // Photo-style table header (27.12.2026): bandless,
+                    // uppercase weak captions + a hairline underneath.
                     hp.hline(head_rect.x_range(), head_rect.bottom() - 0.5, stroke);
                     let hfont = widgets::scale_font(&egui::TextStyle::Body.resolve(ui.style()));
-                    let hcolor = ui.visuals().strong_text_color();
+                    let hcolor = ui.visuals().weak_text_color();
                     let mut hx = head_rect.left();
                     for col in 0..8 {
                         let w = widths[col];
@@ -1417,7 +1417,7 @@ impl TorrentShareApp {
                         } else {
                             ""
                         };
-                        let label = format!("{}{arrow}", headers[col]);
+                        let label = format!("{}{arrow}", headers[col].to_uppercase());
                         let galley = ui
                             .ctx()
                             .fonts_mut(|f| f.layout_no_wrap(label, hfont.clone(), hcolor));
@@ -1431,7 +1431,6 @@ impl TorrentShareApp {
                         };
                         hp.galley(pos, galley, hcolor);
                         hx += w;
-                        hp.vline(hx, head_rect.y_range(), stroke);
                     }
 
                     // Scrollable body under the stationary header (same
@@ -1530,7 +1529,6 @@ impl TorrentShareApp {
                                         );
                                     }
                                     cx += w;
-                                    painter.vline(cx, row_rect.y_range(), stroke);
                                 }
                                 painter.hline(row_rect.x_range(), row_rect.bottom() - 0.5, stroke);
 

@@ -52,6 +52,10 @@ pub struct DashEngine {
     /// Present when the engine reports `spill` at all.
     pub spill_experts: Option<i64>,
     pub spill_bytes: Option<f64>,
+    pub host_weight_bytes: Option<f64>,
+    pub host_embedding_bytes: Option<f64>,
+    pub host_vision_bytes: Option<f64>,
+    pub gpu_weight_bytes: Option<f64>,
     pub running: i64,
 }
 
@@ -367,6 +371,10 @@ pub fn parse_dashboard_value(v: &Value) -> Option<EngineDashboard> {
             d.engine.spill_experts = Some(ji(sp.get("experts")).unwrap_or(0));
             d.engine.spill_bytes = jf(sp.get("bytes"));
         }
+        d.engine.host_weight_bytes = jf(e.get("host_weight_bytes"));
+        d.engine.host_embedding_bytes = jf(e.get("host_embedding_bytes"));
+        d.engine.host_vision_bytes = jf(e.get("host_vision_bytes"));
+        d.engine.gpu_weight_bytes = jf(e.get("gpu_weight_bytes"));
     }
 
     if let Some(em) = obj(root.get("experts_map")) {

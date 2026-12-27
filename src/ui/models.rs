@@ -2188,23 +2188,9 @@ impl ModelsApp {
                     sw: 0,
                     se: 0,
                 };
+                // Borderless control strip (user decision 27.12.2026): the
+                // fill alone separates it from the card below.
                 ui.painter().rect_filled(rect, cr, fill);
-                ui.painter().rect_stroke(
-                    rect,
-                    cr,
-                    egui::Stroke::new(1.0, widgets::pane_border_color(ui)),
-                    egui::StrokeKind::Inside,
-                );
-                // The table below draws its own top border as the shared
-                // line; erase the strip's bottom edge so the fills merge.
-                ui.painter().rect_filled(
-                    egui::Rect::from_min_size(
-                        egui::pos2(rect.left(), rect.bottom() - 1.0),
-                        egui::vec2(rect.width(), 1.0),
-                    ),
-                    0.0,
-                    fill,
-                );
                 let mut child = ui.new_child(
                     egui::UiBuilder::new()
                         .id_salt("models_sort_filter_strip")
@@ -4081,23 +4067,28 @@ fn paint_meta_header(ui: &mut Ui, headers: &[String; 2], avail_w: f32, col0_w: f
         egui::Sense::hover(),
     );
     let painter = ui.painter().with_clip_rect(rect);
-    painter.rect_filled(rect, 0, widgets::header_fill(ui));
+    // Photo-style table header (27.12.2026): bandless, uppercase weak
+    // captions with a single hairline underneath.
+    let style = ui.style().clone();
+    let font = widgets::scale_font(&egui::TextStyle::Body.resolve(&style));
+    let color = ui.visuals().weak_text_color();
     painter.hline(
         rect.x_range(),
         rect.bottom() - 0.5,
         egui::Stroke::new(1.0, widgets::border_color(ui)),
     );
-    let style = ui.style().clone();
-    let font = widgets::scale_font(&egui::TextStyle::Body.resolve(&style));
-    let color = ui.visuals().strong_text_color();
     let cols = [col0_w.max(0.0), (avail_w - col0_w).max(0.0)];
     let mut x = rect.left();
     for (i, w) in cols.iter().copied().enumerate() {
         let cell =
             egui::Rect::from_min_size(egui::pos2(x, rect.top()), egui::vec2(w, rect.height()));
+        let head = headers
+            .get(i)
+            .map(|s| s.to_uppercase())
+            .unwrap_or_default();
         let galley = widgets::elide_galley(
             ui,
-            headers.get(i).map(|s| s.as_str()).unwrap_or(""),
+            &head,
             &font,
             color,
             (w - 2.0 * META_PAD).max(0.0),
