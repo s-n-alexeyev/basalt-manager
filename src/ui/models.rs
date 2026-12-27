@@ -613,6 +613,16 @@ enum SortCol {
     Status,
 }
 
+/// Size cell value for the models table: the unit lives in the column header
+/// («Размер (ГБ)»), the cell carries the bare number in GiB (user request
+/// 27.12.2026: «единицы измерения перенеси в шапку, из колонок убери ГБ»).
+fn size_gib_value(bytes: Option<i64>) -> String {
+    match bytes {
+        Some(b) if b >= 0 => format!("{:.2}", b as f64 / (1024.0 * 1024.0 * 1024.0)),
+        _ => "—".to_string(),
+    }
+}
+
 /// A row of the models table as displayed: an owner group title or a
 /// model row (user request 26.12.2026: the Repository column left the table
 /// and became group header rows; grouping is per HF owner).
@@ -2342,7 +2352,10 @@ impl ModelsApp {
             let not_on_hf = i18n::tr("Not on HF");
             let headers: [String; 5] = [
                 i18n::tr("Model"),
-                i18n::tr("Size"),
+                // The unit lives in the header, the cells carry bare numbers
+                // (user request 27.12.2026: «единицы измерения перенеси в
+                // шапку, из колонок убери ГБ»).
+                format!("{} ({})", i18n::tr("Size"), i18n::tr("GB")),
                 i18n::tr("Downloads"),
                 i18n::tr("Likes"),
                 i18n::tr("Status"),
@@ -2426,7 +2439,7 @@ impl ModelsApp {
                     // name); the table's overflow tooltip shows the whole
                     // cell text when the name is elided.
                     let mut size_cell =
-                        UiCell::new(i18n::format_bytes(r.local_size.or(r.remote_size))).right();
+                        UiCell::new(size_gib_value(r.local_size.or(r.remote_size))).right();
                     if let Some(c) = base_color {
                         size_cell = size_cell.color(c);
                     }
@@ -6904,7 +6917,7 @@ mod tests {
             RemoteModel {
                 name: "a.basalt".into(),
                 repo: "owner/a".into(),
-                size: Some(1),
+                size: Some(3 * 1024 * 1024 * 1024),
                 oid: String::new(),
                 download_url: String::new(),
                 official: false,
@@ -6915,7 +6928,7 @@ mod tests {
             RemoteModel {
                 name: "b.basalt".into(),
                 repo: "owner/b".into(),
-                size: Some(2),
+                size: Some(1024 * 1024 * 1024),
                 oid: String::new(),
                 download_url: String::new(),
                 official: false,
@@ -6976,6 +6989,22 @@ mod tests {
                 .iter()
                 .any(|t| t == &i18n::tr("Likes").to_uppercase()),
             "likes header must stay the word: {texts:?}"
+        );
+        // The size unit lives in the header, the cells carry bare numbers
+        // (user request 27.12.2026: «единицы измерения перенеси в шапку»).
+        assert!(
+            texts
+                .iter()
+                .any(|t| t == &format!("{} ({})", i18n::tr("Size"), i18n::tr("GB")).to_uppercase()),
+            "size header must carry the unit: {texts:?}"
+        );
+        assert!(
+            texts.iter().any(|t| t == "3.00") && texts.iter().any(|t| t == "1.00"),
+            "size cells must be bare GiB numbers: {texts:?}"
+        );
+        assert!(
+            !texts.iter().any(|t| t.ends_with(" GB") || t.ends_with("ГБ")),
+            "size cells must not carry the unit: {texts:?}"
         );
     }
 
