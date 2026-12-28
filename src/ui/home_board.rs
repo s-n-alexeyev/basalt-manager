@@ -12,8 +12,7 @@ use egui::epaint::PathShape;
 
 use crate::engine_dashboard::{centered_hex_count, centered_hex_radius, DashSlot, EngineDashboard};
 use crate::i18n;
-use crate::ui::model_settings::ModelSettingsTab;
-use crate::ui::{Shared, widgets};
+use crate::ui::widgets;
 
 const HERO_GAP: f32 = 24.0;
 /// Chart / hero vertical rhythm (logical px): the charts and the expert map
@@ -438,7 +437,12 @@ fn paint_area_chart(
 // and `crate::engine_dashboard::fit_experts_map_to_hex`): the engine's slice
 // count is fitted to the nearest centred hexagonal number below it so the
 // silhouette is a clean hexagon, standing on a vertex (rotated 90°).
-const SPLIT_CELLS: usize = 640;
+/// Fallback split cell count when the engine has no per-cell map yet (e.g.
+/// right after a model switch): a centred hexagonal number (631 = k=14),
+/// so the fallback keeps the hexagon silhouette instead of a shapeless
+/// 36-column block (user report 28.12.2026). The old 640 was not a centred
+/// hexagonal number and fell through to the column-block layout.
+const SPLIT_CELLS: usize = 631;
 const MAP_GAP: f32 = 2.0;
 const MIN_READ: i64 = 512;
 
@@ -505,11 +509,8 @@ fn paint_home_split_grip(ui: &Ui, rect: Rect, active: bool) {
 }
 
 pub struct BoardView {
-    /// Selected lower pane: 0 Requests, 1 Slots, 2 Hardware, 3 Model settings.
+    /// Selected lower pane: 0 Requests, 1 Slots, 2 Hardware.
     pub tab: usize,
-    /// Model-settings editor for the loaded model (lazily opened when the
-    /// fourth tab is visited; reset when the SSE model changes).
-    settings: Option<ModelSettingsTab>,
     heat: Vec<f32>,
     spark: Vec<f32>,
     ripples: Vec<(usize, f32)>,
@@ -530,7 +531,6 @@ impl Default for BoardView {
     fn default() -> Self {
         Self {
             tab: 0,
-            settings: None,
             heat: Vec::new(),
             spark: Vec::new(),
             ripples: Vec::new(),
@@ -546,19 +546,6 @@ impl Default for BoardView {
 }
 
 impl BoardView {
-    /// True while the Model-settings tab has an in-flight/debounced plan
-    /// preview (the page repaints faster while it is set).
-    pub fn pending_preview(&self) -> bool {
-        self.settings.as_ref().is_some_and(|s| s.pending_preview())
-    }
-
-    /// Take the Save-and-restart request made by the Model-settings tab.
-    pub fn take_restart_request(&mut self) -> bool {
-        self.settings
-            .as_mut()
-            .is_some_and(|s| s.take_restart_request())
-    }
-
     /// Restore the persisted splitter ratio (`split_sizes["home_main"]`).
     pub fn restore_split(&mut self, saved: &[u32]) {
         if saved.len() >= 2 && saved[0] > 0 && saved[1] > 0 {
@@ -832,19 +819,11 @@ impl BoardView {
     /// Draw the hero + the borderless tab pane filling the rest of the page,
     /// with a draggable splitter band between them (user request 27.12.2026:
     /// both blocks grow with the window and the split is user-adjustable).
-    /// Wrapper without the host context (used by layout tests that never
-    /// visit the Model-settings tab).
     pub fn render(&mut self, ui: &mut Ui, d: &EngineDashboard) {
-        self.render_impl(ui, d, None);
+        self.render_impl(ui, d);
     }
 
-    /// Same as [`BoardView::render`] plus the shared context needed by the
-    /// Overview «Model settings» tab (user request 27.12.2026).
-    pub fn render_with(&mut self, ui: &mut Ui, d: &EngineDashboard, shared: &Shared) {
-        self.render_impl(ui, d, Some(shared));
-    }
-
-    fn render_impl(&mut self, ui: &mut Ui, d: &EngineDashboard, shared: Option<&Shared>) {
+    fn render_impl(&mut self, ui: &mut Ui, d: &EngineDashboard) {
         self.animating = false;
         self.update_heat(d);
         let area = ui.available_rect_before_wrap();
@@ -860,7 +839,7 @@ impl BoardView {
         // The cursor jumps to the computed band rect (no item spacing between
         // the blocks), so the painted grip and the drag math agree exactly.
         let _ = ui.advance_cursor_after_rect(handle_rect);
-        self.render_tabs(ui, d, shared);
+        self.render_tabs(ui, d);
         // Handle interaction LAST: egui hit-tests the latest overlapping widget
         // first, so the band never loses the drag to the charts, the map or
         // the tabs (same ordering as the Models page splitter).
@@ -1638,8 +1617,10 @@ impl BoardView {
                 );
             }
         } else {
-            // No per-cell map: split the last request's lookups / weights'
-            // bytes into 640 slices by tier (largest remainder).
+            // No per-cell map (e.g. right after a model switch): split the
+            // last request's lookups / weights' bytes into the centred-hex
+            // fallback count by tier (largest remainder) so the silhouette
+            // stays a hexagon.
             let classes = split_classes(&tiers, SPLIT_CELLS);
             let layout = map_layout(SPLIT_CELLS, map_rect);
             paint_flat_cells(&p, &layout, &classes, 0.85, &pal);
@@ -1669,7 +1650,7 @@ impl BoardView {
         }
     }
 
-    fn render_tabs(&mut self, ui: &mut Ui, d: &EngineDashboard, shared: Option<&Shared>) {
+    fn render_tabs(&mut self, ui: &mut Ui, d: &EngineDashboard) {
         let total_slots = d
             .live
             .slots_total
@@ -1683,60 +1664,18 @@ impl BoardView {
             format!("{} {}", i18n::tr("Requests"), d.requests.len()),
             format!("{} {}/{}", i18n::tr("Slots"), active_slots, total_slots),
             format!("{} {} GPU", i18n::tr("Hardware"), d.hardware.gpus.len()),
-            i18n::tr("Model settings"),
         ];
         let tabs: Vec<widgets::TabSpec> = labels
             .into_iter()
             .map(widgets::TabSpec::new)
             .collect();
-        let bar = widgets::tab_bar(ui, "home_board_tabs", &tabs, self.tab);
-        let tab = bar.clicked.unwrap_or(self.tab);
+        let bar = widgets::tab_bar(ui, "home_board_tabs", &tabs, self.tab.min(2));
+        let tab = bar.clicked.unwrap_or(self.tab).min(2);
         self.tab = tab;
-
-        // Model settings (fourth tab, user request 27.12.2026): open the
-        // editor for the SSE model when the tab is visited; reset it when the
-        // engine swaps models. Polling keeps the debounced preview ticking
-        // even while the user is on another tab.
-        if let Some(sh) = shared {
-            let model = d.engine.model.trim();
-            if tab == 3 {
-                if model.is_empty() {
-                    self.settings = None;
-                } else {
-                    let stale = self
-                        .settings
-                        .as_ref()
-                        .map(|s| s.model_key() != model)
-                        .unwrap_or(true);
-                    if stale {
-                        self.settings = Some(ModelSettingsTab::open(sh, model));
-                    }
-                    if let Some(s) = self.settings.as_mut() {
-                        s.set_running(true);
-                        s.poll(ui.ctx(), sh);
-                    }
-                }
-            } else if self
-                .settings
-                .as_ref()
-                .is_some_and(|s| s.model_key() != model)
-            {
-                self.settings = None;
-            } else if let Some(s) = self.settings.as_mut() {
-                s.poll(ui.ctx(), sh);
-            }
-        }
 
         widgets::tab_pane(ui, &bar, |ui| match tab {
             1 => render_slots_tab(ui, d),
             2 => render_hardware_tab(ui, d),
-            3 => match (self.settings.as_mut(), shared) {
-                (Some(s), Some(sh)) => s.render(ui, sh),
-                _ => {
-                    ui.add_space(8.0);
-                    ui.label(RichText::new(i18n::tr("Model settings unavailable")).weak());
-                }
-            },
             _ => render_requests_tab(ui, d),
         });
     }
@@ -2059,7 +1998,8 @@ fn map_layout(n: usize, rect: Rect) -> MapLayout {
     }
     let gap = MAP_GAP;
     // A centred hexagonal count tiles a clean hexagon (straight edges); any
-    // other count (e.g. the 640-cell split fallback) uses a plain column block.
+    // other count falls back to a plain column block (callers fit counts:
+    // the dashboard parser rounds slices down, the split fallback uses 631).
     let rows_widths = {
         let k = centered_hex_radius(n);
         if centered_hex_count(k) == n {
@@ -3816,6 +3756,89 @@ mod tests {
     }
 
     #[test]
+    fn split_fallback_uses_a_centred_hexagon_not_the_old_640_block() {
+        // After a model switch the engine's per-cell map is empty for a
+        // moment; the fallback split must still tile a hexagon (user report
+        // 28.12.2026: it turned into a shapeless 36-column rectangle).
+        assert_eq!(
+            centered_hex_count(centered_hex_radius(SPLIT_CELLS)),
+            SPLIT_CELLS
+        );
+        assert_eq!(SPLIT_CELLS, 631);
+        let rect = Rect::from_min_size(pos2(0.0, 0.0), vec2(372.0, 200.0));
+        let layout = map_layout(SPLIT_CELLS, rect);
+        assert_eq!(layout.centers.len(), 631);
+        assert_eq!(layout.row_cells.len(), 29, "29 hex rows, not 18 blocks");
+        assert_eq!(layout.row_cells[0].len(), 15);
+        assert_eq!(layout.row_cells[14].len(), 29);
+        assert_eq!(layout.row_cells[28].len(), 15);
+        // The old 640-cell split fell to 36 columns x 18 rows; its silhouette
+        // was a rectangle. Here every row grows by one from the edge to the
+        // centre (15..29), which is the hexagonal profile.
+        assert!(layout.row_cells[14].len() > layout.row_cells[0].len());
+        assert_eq!(layout.row_cells[14].len(), layout.row_cells[14 - 1].len() + 1);
+    }
+
+    #[test]
+    fn fallback_map_after_model_switch_is_hexagonal() {
+        // Simulate the engine right after a model switch: the snapshot has
+        // requests but no per-cell experts map (`experts_map: null`). The
+        // fallback tier split must still paint a hexagon (631 cells in 29
+        // rows 15..29..15), not the old 36x18 rectangle (user report
+        // 28.12.2026).
+        let mut d = test_board_dashboard();
+        d.experts_map = crate::engine_dashboard::DashExpertsMap::default();
+        d.live.state = "idle".into();
+        d.live.tok_s = 0.0;
+        let v = serde_json::json!({
+            "live": {"state": "idle"},
+            "requests": [{
+                "id": "r", "time": 1.0, "hit_rate": 0.63, "pcie_share": 0.0, "ssd_share": 0.37
+            }]
+        });
+        d.requests = crate::engine_dashboard::parse_dashboard_value(&v)
+            .unwrap()
+            .requests;
+        let mut board = BoardView::default();
+        let ctx = egui::Context::default();
+        let mut out = ctx.run_ui(
+            headless_board_input(vec2(1280.0, 900.0), None),
+            |ui| board.render(ui, &d),
+        );
+        out.textures_delta.clear();
+        // Collect the hex cell centres by average vertex position.
+        let mut rows: std::collections::BTreeMap<i32, Vec<f32>> =
+            std::collections::BTreeMap::new();
+        let mut hexes = 0usize;
+        for sh in &out.shapes {
+            if let egui::epaint::Shape::Path(p) = &sh.shape {
+                if p.points.len() == 6 && p.fill != Color32::TRANSPARENT {
+                    let cx = p.points.iter().map(|q| q.x).sum::<f32>() / 6.0;
+                    let cy = p.points.iter().map(|q| q.y).sum::<f32>() / 6.0;
+                    // The map starts at CHART_TOP; the hero's legend swatches
+                    // (small hexes) sit above it and are not map cells.
+                    if cy < CHART_TOP {
+                        continue;
+                    }
+                    hexes += 1;
+                    rows.entry((cy * 4.0).round() as i32)
+                        .or_default()
+                        .push(cx);
+                }
+            }
+        }
+        assert_eq!(hexes, SPLIT_CELLS, "fallback must paint all 631 hex cells");
+        assert_eq!(rows.len(), 29, "hex silhouette has 29 rows, not 18");
+        let widths: Vec<usize> = rows.values().map(|v| v.len()).collect();
+        assert_eq!(widths[0], 15);
+        assert_eq!(widths[14], 29);
+        assert_eq!(widths[28], 15);
+        // No cell of the fallback spills into a 36-column band: the widest
+        // row is the hexagon side (29 cells).
+        assert_eq!(widths.iter().copied().max(), Some(29));
+    }
+
+    #[test]
     fn hex_cells_are_pointy_top_oriented() {
         // Pointy-top cells tile the horizontal rows of the arrangement: a
         // single vertex at the top (min y) and a single vertex at the bottom
@@ -4170,109 +4193,6 @@ mod tests {
             joined.contains("Each cell is"),
             "expert map tooltip missing: {joined}"
         );
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn model_settings_is_the_fourth_overview_tab_and_opens_the_editor() {
-        let _lang = crate::ui::lang_test_guard();
-        use std::os::unix::fs::PermissionsExt;
-        let stamp = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let dir = std::env::temp_dir().join(format!("bm-board-ms-{}-{stamp}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let plan = serde_json::json!({
-            "arch": "qwen4exp", "model": "M", "max_context": 1048576,
-            "kv": {"supported": ["fp16","int8","nvfp4"], "default": "fp16"},
-            "cards": [{"visible": 0, "name": "RTX 5070 Ti"}],
-            "memory": {
-                "kv": "nvfp4", "context": 131072, "verdict": "fits", "why": "",
-                "experts": {"total": 1000, "bytes": 1000000000u64},
-                "cards": [{
-                    "device": 0, "visible": 0, "role": "main",
-                    "free": 5000000000u64, "total": 16650797056u64, "reclaimed": 0,
-                    "reserve": 500000000u64, "weights": 2000000000u64,
-                    "kv": {"bytes": 1000000000u64, "per_token": 100, "full": 1000000000u64},
-                    "workspace": 200000000u64, "runtime": 50000000u64, "vision": 0,
-                    "experts": {"count": 1000, "full": 1000, "bytes": 1000000000u64, "share": 1.0},
-                    "used": 3200000000u64
-                }],
-                "host": {
-                    "experts": 1000, "expert_bytes": 1000000000u64, "ple_mode": "direct",
-                    "ple": 1000000u64, "pinned": 700000000u64, "total": 1700000000u64,
-                    "available": 20000000000u64
-                },
-                "largest_context": {"nvfp4": {"starts": 131072, "fits": 131072}}
-            }
-        });
-        std::fs::write(dir.join("plan.json"), plan.to_string()).unwrap();
-        let script = dir.join("fake-basalt.sh");
-        let body = format!(
-            "#!/bin/sh\ncat \"{}/plan.json\"\n",
-            dir.display()
-        );
-        std::fs::write(&script, body).unwrap();
-        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let config_path = dir.join("basalt_config.json");
-        let cfg_json = serde_json::json!({
-            "models": [{
-                "alias": "M", "model": "/models/M.basalt",
-                "max-context": 131072, "kv": "nvfp4", "keep-me": 7
-            }]
-        });
-        std::fs::write(&config_path, cfg_json.to_string()).unwrap();
-        let mut cfg = crate::config::Config::default();
-        cfg.basalt_config = config_path.to_string_lossy().into_owned();
-        cfg.launch_command = script.to_string_lossy().into_owned();
-        cfg.engine_dir = dir.to_string_lossy().into_owned();
-        cfg.service = "bm-no-such-service".into();
-        cfg.launch_mode = crate::config::LAUNCH_MODE_COMMAND.to_string();
-        let rt = tokio::runtime::Runtime::new().unwrap();
-        let shared = crate::ui::new_context(cfg, crate::sudo::Sudo::new(""), rt.handle().clone());
-
-        let d = test_board_dashboard(); // engine.model = "M"
-        let mut board = BoardView::default();
-        board.tab = 3;
-        let ctx = egui::Context::default();
-        let mut joined = String::new();
-        for i in 0..80 {
-            let mut out = ctx.run_ui(headless_board_input(vec2(1280.0, 900.0), None), |ui| {
-                board.render_with(ui, &d, &shared);
-            });
-            out.textures_delta.clear();
-            joined = headless_texts(&out).join(" | ");
-            if joined.contains(&i18n::tr("Save and restart"))
-                && joined.contains(&i18n::tr("Fits on the cards"))
-            {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(15));
-            if i == 0 {
-                // The debounced preview falls due after ~40 ms.
-                std::thread::sleep(std::time::Duration::from_millis(50));
-            }
-        }
-        assert!(
-            joined.contains(&i18n::tr("Model settings")),
-            "fourth tab label missing: {joined}"
-        );
-        assert!(
-            joined.contains(&i18n::tr("Save and restart")),
-            "editor footer missing after switching to the fourth tab: {joined}"
-        );
-        assert!(joined.contains("M"), "model title missing: {joined}");
-        assert!(
-            joined.contains(&i18n::tr("Fits on the cards")) || joined.contains(&i18n::tr("Measuring on your hardware")),
-            "plan pane missing: {joined}"
-        );
-        assert!(!board.take_restart_request(), "no restart before saving");
-        drop(board);
-        drop(shared);
-        drop(rt);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -949,6 +949,13 @@ fn run_engine_action(shared: &Shared, action: EngineAction) -> ActionDone {
     }
 }
 
+/// Restart the engine for the Models page «Model settings» tab, through the
+/// same action path as the Overview card (sudo prompt, start remediation,
+/// waiting for stop, starting).
+pub(crate) fn restart_engine(shared: &Shared) -> Result<(), String> {
+    run_engine_action(shared, EngineAction::Restart).result
+}
+
 // ---------------------------------------------------------------------------
 // Version card (Overview)
 // ---------------------------------------------------------------------------
@@ -1370,9 +1377,6 @@ pub struct HomePage {
     engine_card: EngineCardView,
     version: VersionState,
     board: crate::ui::home_board::BoardView,
-    /// Save-and-restart from the Model-settings tab while another engine
-    /// action is still in flight: kept until the engine card is idle.
-    settings_restart_pending: bool,
 }
 
 /// True while the live snapshot is hot: generating / reading or a slot works.
@@ -1395,7 +1399,6 @@ impl HomePage {
             engine_card: EngineCardView::default(),
             version,
             board,
-            settings_restart_pending: false,
         }
     }
 
@@ -1713,7 +1716,7 @@ impl HomePage {
                 ui.add_space(8.0);
                 if board_present {
                     if let Some(d) = &dashboard {
-                        self.board.render_with(ui, d, &shared);
+                        self.board.render(ui, d);
                     }
                 } else {
                     // Calm idle placeholder (user choice: «заглушка idle»).
@@ -1753,17 +1756,6 @@ impl HomePage {
             },
         );
 
-        // Model settings → Save and restart: reuse the engine card's action
-        // machinery (sudo prompt, start remediation, status polling). A
-        // request made while another action is still running waits for it.
-        if self.board.take_restart_request() {
-            self.settings_restart_pending = true;
-        }
-        if self.settings_restart_pending && self.engine_card.action.is_none() {
-            self.settings_restart_pending = false;
-            self.engine_card.launch(&shared, EngineAction::Restart);
-        }
-
         // Persist the hero/tab splitter ratio once the drag stopped
         // (`split_sizes["home_main"]`, same pattern as the Models splitter).
         if let Some(px) = self.board.take_split() {
@@ -1779,8 +1771,6 @@ impl HomePage {
             || self.version.rx.is_some()
         {
             250
-        } else if self.board.pending_preview() {
-            120
         } else if hot_live || self.board.animating() {
             80
         } else {
@@ -3616,8 +3606,8 @@ mod tests {
         assert!(joined.contains("Slots 1/1"), "slots tab badge: {joined}");
         assert!(joined.contains("Hardware 1 GPU"), "hardware tab badge: {joined}");
         assert!(
-            t.iter().any(|x| x == &i18n::tr("Model settings")),
-            "model settings tab: {joined}"
+            !t.iter().any(|x| x == &i18n::tr("Model settings")),
+            "the Model-settings tab lives in Models, not Overview: {joined}"
         );
         assert!(joined.contains("RECENT REQUESTS"), "requests pane: {joined}");
         assert!(joined.contains("TOTALS"), "totals block: {joined}");

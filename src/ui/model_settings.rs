@@ -1,8 +1,9 @@
-//! Overview «Model settings» tab (user request 27.12.2026): an in-page port
-//! of basalt-desktop's model settings editor — context + quick chips, KV
-//! cache, Vision, Preallocate, N-gram table, cards/mode on multi-GPU, and the
-//! live engine plan preview (`basalt --gpu-plan`) with memory bars, Save
-//! (restarts the engine when running).
+//! Models «Model settings» tab (user request 28.12.2026: the tab belongs to
+//! the Models section, not Overview): a port of basalt-desktop's model
+//! settings editor — context + quick chips, KV cache, Vision, Preallocate,
+//! N-gram table, cards/mode on multi-GPU, and the live engine plan preview
+//! (`basalt --gpu-plan`) with memory bars, Save (restarts the engine when
+//! running).
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -194,6 +195,33 @@ pub fn find_model_entry_index(cfg: &Map<String, Value>, model_name: &str) -> Opt
     });
     if exact.is_some() {
         return exact;
+    }
+    // Models page passes the row's file name (part 1 for packs): match the
+    // entry whose `model` path names that file (stem or full name).
+    let by_file: Vec<usize> = models
+        .iter()
+        .enumerate()
+        .filter(|(_, v)| {
+            let Some(p) = v.get("model").and_then(|x| x.as_str()) else {
+                return false;
+            };
+            let path = PathBuf::from(p);
+            let fname = path
+                .file_name()
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            let stem = path
+                .file_stem()
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            let w = want.trim().to_lowercase();
+            !w.is_empty()
+                && (fname.to_lowercase() == w || stem.to_lowercase() == w)
+        })
+        .map(|(i, _)| i)
+        .collect();
+    if by_file.len() == 1 {
+        return Some(by_file[0]);
     }
     let starts: Vec<usize> = models
         .iter()
@@ -731,10 +759,9 @@ impl ModelSettingsTab {
             .id_salt("model_settings_body")
             .max_height(body_max)
             .auto_shrink([false, false])
-            // The tab pane is short (the hero takes over half of the
-            // Overview): keep the bar visible so the additional fields
-            // (Vision / Preallocate / N-gram / cards) below the fold are
-            // discoverable.
+            // The Models parameter pane is short: keep the scroll bar
+            // visible so the additional fields (Vision / Preallocate /
+            // N-gram / cards) below the fold are discoverable.
             .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible)
             .show(ui, |ui| {
                 self.render_body(ui);
@@ -1552,7 +1579,7 @@ fn select_field(
             for item in items {
                 let mark = if item.value == selected { "✓ " } else { "" };
                 let label = format!("{mark}{}", item.label);
-                if widgets::menu_item(ui, &label, item.enabled) {
+                if select_menu_item(ui, &label, &item.hint, item.enabled) {
                     picked = Some(item.value.clone());
                 }
             }
@@ -1561,6 +1588,61 @@ fn select_field(
         *open = false;
     }
     picked
+}
+
+/// One flat menu row of a select popup with the option's hint aligned to
+/// the right, like the desktop editor's choice rows (user request 28.12.2026:
+/// «по умолчанию должен виден быть параметр, какой выбирается по умолчанию»):
+/// the Default row shows the KV format the engine picks by default (its
+/// `hint`, e.g. `fp8`), and every format row shows its own hint.
+fn select_menu_item(ui: &mut Ui, label: &str, hint: &str, enabled: bool) -> bool {
+    let visuals = ui.visuals().clone();
+    let body_font = egui::TextStyle::Body.resolve(ui.style());
+    let hint_font = egui::FontId::proportional(11.0);
+    let label_w = ui.ctx().fonts_mut(|f| {
+        f.layout_no_wrap(label.to_string(), body_font.clone(), Color32::WHITE)
+            .size()
+            .x
+    });
+    let hint_w = if hint.is_empty() {
+        0.0
+    } else {
+        ui.ctx().fonts_mut(|f| {
+            f.layout_no_wrap(hint.to_string(), hint_font.clone(), Color32::WHITE)
+                .size()
+                .x
+        })
+    };
+    let pad_x = 10.0;
+    let gap = if hint_w > 0.0 { 16.0 } else { 0.0 };
+    let w = label_w + hint_w + gap + 2.0 * pad_x;
+    let (rect, resp) = ui.allocate_at_least(vec2(w, 24.0), Sense::click());
+    if enabled && resp.hovered() {
+        ui.painter()
+            .rect_filled(rect, 2.0, visuals.widgets.hovered.bg_fill);
+    }
+    let color = if enabled {
+        visuals.text_color()
+    } else {
+        visuals.weak_text_color()
+    };
+    ui.painter().text(
+        pos2(rect.left() + pad_x, rect.center().y),
+        Align2::LEFT_CENTER,
+        label,
+        body_font,
+        color,
+    );
+    if !hint.is_empty() {
+        ui.painter().text(
+            pos2(rect.right() - pad_x, rect.center().y),
+            Align2::RIGHT_CENTER,
+            hint,
+            hint_font,
+            visuals.weak_text_color(),
+        );
+    }
+    resp.clicked() && enabled
 }
 
 /// On/off switch row: bold title left, weak hint beside it, rounded switch on
@@ -1817,6 +1899,78 @@ mod tests {
         assert_eq!(find_model_entry_index(&cfg, "DeepSeek-V4.1-Flash"), None);
         assert_eq!(find_model_entry_index(&cfg, "Qwen4-35B-A3B"), Some(0));
         assert_eq!(find_model_entry_index(&cfg, "missing"), None);
+        // Models page passes the row's file name (part 1 for packs): match by
+        // the entry's `model` file name/stem.
+        assert_eq!(
+            find_model_entry_index(&cfg, "DeepSeek-V4.1-Flash-1214-UD-IQ1_M.basalt"),
+            Some(1)
+        );
+        assert_eq!(
+            find_model_entry_index(&cfg, "Qwen4-35B-A3B-NVFP4.basalt"),
+            Some(0)
+        );
+        assert_eq!(
+            find_model_entry_index(&cfg, "DeepSeek-V4.1-Flash-1214-UD-IQ1_M"),
+            Some(1)
+        );
+    }
+
+    #[test]
+    fn select_popup_shows_each_choice_hint_including_the_default_kv() {
+        // «По умолчанию» must reveal which KV format the engine picks by
+        // default (user report 28.12.2026: the option row only read «Default»).
+        let mut plan = ModelPlan::default();
+        plan.kv.supported = vec!["fp8".into(), "fp16".into()];
+        plan.kv.default_kv = "fp8".into();
+        let items = kv_items(Some(&plan), "fp8");
+        assert_eq!(items[0].label, i18n::tr("Default"));
+        assert_eq!(items[0].hint, "fp8", "Default must name the concrete KV");
+        assert_eq!(items[1].hint, i18n::tr("Compact"));
+
+        let ctx = egui::Context::default();
+        let mut input = egui::RawInput::default();
+        input.screen_rect = Some(Rect::from_min_size(Pos2::ZERO, vec2(420.0, 180.0)));
+        let mut out = ctx.run_ui(input, |ui| {
+            ui.vertical(|ui| {
+                select_menu_item(ui, &i18n::tr("Default"), "fp8", true);
+                select_menu_item(ui, "✓ fp8", &i18n::tr("Compact"), true);
+            });
+        });
+        out.textures_delta.clear();
+        let mut rows: Vec<(String, f32)> = Vec::new();
+        fn gather(shape: &egui::Shape, out: &mut Vec<(String, f32)>) {
+            match shape {
+                egui::Shape::Text(t) => out.push((t.galley.text().to_string(), t.pos.x)),
+                egui::Shape::Vec(v) => {
+                    for s in v {
+                        gather(s, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+        for sh in &out.shapes {
+            gather(&sh.shape, &mut rows);
+        }
+        let default_label = i18n::tr("Default");
+        let label_x = rows
+            .iter()
+            .find(|r| r.0 == default_label)
+            .unwrap_or_else(|| panic!("Default label missing: {rows:?}"))
+            .1;
+        let hint_x = rows
+            .iter()
+            .find(|r| r.0 == "fp8")
+            .unwrap_or_else(|| panic!("Default KV hint missing from popup: {rows:?}"))
+            .1;
+        assert!(
+            hint_x > label_x + 20.0,
+            "the hint sits right-aligned behind the label: {label_x} vs {hint_x}"
+        );
+        assert!(
+            rows.iter().any(|r| r.0 == i18n::tr("Compact")),
+            "format hint missing: {rows:?}"
+        );
     }
 
     #[test]

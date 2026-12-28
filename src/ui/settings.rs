@@ -1360,6 +1360,9 @@ mod tests {
     /// screenshot 23.12.2026).
     #[test]
     fn sudo_row_status_aligns_with_other_field_values() {
+        // Asserts translated strings: the i18n state is process-global, a
+        // concurrent language-switch test would race the painted text.
+        let _lang = crate::ui::lang_test_guard();
         let rt = tokio::runtime::Runtime::new().unwrap();
         let shared = crate::ui::new_context(
             Config::default(),

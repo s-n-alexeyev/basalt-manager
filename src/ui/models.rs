@@ -16,6 +16,7 @@ use crate::i18n;
 use crate::models::{self, LocalModel, RemoteModel, ScanResult};
 use crate::transfer::{self, TransferPhase, TransferSpec, TransferState};
 use crate::ui::Shared;
+use crate::ui::model_settings::ModelSettingsTab;
 use crate::ui::vector_icons::VectorIcon;
 use crate::ui::widgets::{self, AutoTableConfig, TableConfig, TableState, UiCell, UiRow, UiSpan};
 
@@ -110,6 +111,12 @@ pub struct ModelsApp {
     /// search returned (the original's table doubles as the search view).
     view_search: bool,
     params_tab: PTab,
+    /// «Model settings» tab editor (user request 28.12.2026: the tab lives
+    /// in the Models section, not Overview): lazily opened for the selected
+    /// installed row and reset when another row is selected.
+    model_settings: Option<ModelSettingsTab>,
+    /// In-flight engine restart after «Save and restart» in that tab.
+    restart_rx: Option<mpsc::Receiver<Result<(), String>>>,
     /// Path the parameters cache was computed for.
     params_for: Option<PathBuf>,
     params_cache: Option<ParamsCache>,
@@ -167,6 +174,9 @@ pub struct ModelsApp {
     model_ids: HashMap<String, String>,
     /// Latest `/v1/models` states: model id → raw status string.
     server_model_states: HashMap<String, String>,
+    /// Whether the engine was active in the latest `/v1/models` poll (drives
+    /// the «Model settings» tab's running state / Save-and-restart label).
+    engine_active: bool,
     /// Background `/v1/models` poller results: `(engine_active, states)`.
     server_rx: Option<mpsc::Receiver<(bool, HashMap<String, String>)>>,
     /// Set by the Close button; the host closes the viewport (the legacy
@@ -184,6 +194,7 @@ enum PTab {
     Sections,
     Meta,
     Hf,
+    ModelSettings,
 }
 
 /// GGUF-derived parameters for one pack (computed once per selection).
@@ -773,6 +784,8 @@ impl ModelsApp {
             selected: None,
             view_search: false,
             params_tab: PTab::Overview,
+            model_settings: None,
+            restart_rx: None,
             params_for: None,
             params_cache: None,
             sha_rx: None,
@@ -803,6 +816,7 @@ impl ModelsApp {
             meta_filter_applied: String::new(),
             model_ids,
             server_model_states: HashMap::new(),
+            engine_active: false,
             server_rx: Some(server_rx),
             should_close: false,
             page_mode: false,
@@ -845,6 +859,8 @@ impl ModelsApp {
             selected: None,
             view_search: false,
             params_tab: PTab::Overview,
+            model_settings: None,
+            restart_rx: None,
             params_for: None,
             params_cache: None,
             sha_rx: None,
@@ -875,6 +891,7 @@ impl ModelsApp {
             meta_filter_applied: String::new(),
             model_ids: HashMap::new(),
             server_model_states: HashMap::new(),
+            engine_active: false,
             server_rx: None,
             should_close: false,
             page_mode: false,
@@ -1287,7 +1304,8 @@ impl ModelsApp {
         if let Some(rx) = &self.server_rx {
             loop {
                 match rx.try_recv() {
-                    Ok((_active, states)) => {
+                    Ok((active, states)) => {
+                        self.engine_active = active;
                         // Feed the tray animation/tooltip (loading/unloading and
                         // loaded-model lines) even while this dialog is open.
                         super::apply_server_model_states(&self.shared, &states);
@@ -1299,6 +1317,21 @@ impl ModelsApp {
                         break;
                     }
                 }
+            }
+        }
+        if let Some(rx) = &self.restart_rx {
+            match rx.try_recv() {
+                Ok(res) => {
+                    self.restart_rx = None;
+                    if let Err(e) = res {
+                        if !e.trim().is_empty() {
+                            let service = self.shared.with_config(|c| c.service.clone());
+                            crate::notify::notify(&service, &e);
+                        }
+                    }
+                }
+                Err(mpsc::TryRecvError::Empty) => {}
+                Err(mpsc::TryRecvError::Disconnected) => self.restart_rx = None,
             }
         }
         if let Some(rx) = &self.scan_rx {
@@ -1783,7 +1816,6 @@ impl ModelsApp {
                 self.selected = None;
             }
         }
-
         let sel = self.selected.and_then(|i| rows.get(i));
 
         // Unified top toolbar (user request 26.12.2026): the former bottom
@@ -2734,6 +2766,7 @@ impl ModelsApp {
                     names.extend(r.parts.iter().map(|p| p.name.clone()));
                     RowCtxInfo {
                         installed: r.local,
+                        installed_in_search: self.view_search,
                         loaded: self.row_is_loaded(r),
                         loading: st == "loading" || st == "unloading",
                         update: r.status.as_deref() == Some(i18n::tr("Update available").as_str()),
@@ -3307,7 +3340,9 @@ impl ModelsApp {
         // to Overview.
         let installed = row.local;
         let has_repo = !row.repo.is_empty();
-        if matches!(self.params_tab, PTab::Sections | PTab::Meta) && !installed {
+        if matches!(self.params_tab, PTab::Sections | PTab::Meta | PTab::ModelSettings)
+            && !installed
+        {
             self.params_tab = PTab::Overview;
         }
         if self.params_tab == PTab::Hf && !has_repo {
@@ -3328,6 +3363,14 @@ impl ModelsApp {
             PTab::Hf,
             widgets::TabSpec::new(i18n::tr("HF")).enabled(has_repo),
         ));
+        if installed {
+            // «Model settings» belongs to the Models section (user request
+            // 28.12.2026: it was wrongly put into Overview).
+            spec_ptabs.push((
+                PTab::ModelSettings,
+                widgets::TabSpec::new(i18n::tr("Model settings")),
+            ));
+        }
         let selected_idx = spec_ptabs
             .iter()
             .position(|(p, _)| *p == self.params_tab)
@@ -3352,6 +3395,10 @@ impl ModelsApp {
                 self.ui_params_meta(ui, cache.as_ref());
                 return;
             }
+            if self.params_tab == PTab::ModelSettings {
+                self.ui_params_model_settings(ui, row);
+                return;
+            }
             egui::ScrollArea::vertical()
                 .id_salt("models_params_scroll")
                 .auto_shrink([false, false])
@@ -3359,9 +3406,52 @@ impl ModelsApp {
                 .show(ui, |ui| match self.params_tab {
                     PTab::Overview => self.ui_params_overview(ui, row, cache.as_ref()),
                     PTab::Sections => self.ui_params_sections(ui, row, cache.as_ref()),
-                    PTab::Meta => {}
+                    PTab::Meta | PTab::ModelSettings => {}
                     PTab::Hf => self.ui_params_hf(ui, row),
                 });
+        });
+    }
+
+    /// «Model settings» tab: edits the engine-config entry for the selected
+    /// installed row and previews its fit plan on this machine. Keyed by the
+    /// row's config name (part 1 for multi-part packs), so selecting another
+    /// model resets the editor; the debounced plan preview is polled while the
+    /// tab is on screen. Saving while the engine runs asks to restart it and
+    /// `poll_results` reports any error.
+    fn ui_params_model_settings(&mut self, ui: &mut Ui, row: &ViewRow) {
+        let key = row.config_name();
+        let stale = self
+            .model_settings
+            .as_ref()
+            .map(|s| s.model_key() != key)
+            .unwrap_or(true);
+        if stale {
+            self.model_settings = Some(ModelSettingsTab::open(&self.shared, &key));
+        }
+        let shared = self.shared.clone();
+        let active = self.engine_active;
+        let mut restart = false;
+        if let Some(tab) = self.model_settings.as_mut() {
+            tab.set_running(active);
+            tab.poll(ui.ctx(), &shared);
+            tab.render(ui, &shared);
+            restart = tab.take_restart_request();
+        }
+        if restart {
+            self.spawn_engine_restart();
+        }
+    }
+
+    fn spawn_engine_restart(&mut self) {
+        if self.restart_rx.is_some() {
+            return;
+        }
+        let (tx, rx) = mpsc::channel();
+        self.restart_rx = Some(rx);
+        let shared = self.shared.clone();
+        std::thread::spawn(move || {
+            let res = crate::ui::main_window::restart_engine(&shared);
+            let _ = tx.send(res);
         });
     }
 
@@ -4438,6 +4528,9 @@ fn sweep_band(view_w: f64, phase: f64) -> (f64, f64) {
 /// `_show_table_menu` inputs).
 struct RowCtxInfo {
     installed: bool,
+    /// The table shows HF search results (installed rows read «Installed»,
+    /// mirroring `download_button_enabled` for the context menu).
+    installed_in_search: bool,
     loaded: bool,
     loading: bool,
     update: bool,
@@ -4475,11 +4568,17 @@ fn models_row_menu_items(
             "stop_dl".to_string(),
             true,
         ));
-    } else {
-        let label = if !info.installed || info.update {
-            i18n::tr("Download Model")
-        } else {
+    } else if download_button_enabled(info.installed, info.installed_in_search, info.update) {
+        // Same logic as the toolbar update button (user request 28.12.2026:
+        // «обновить выбранную не должно появляться, если не нуждается в
+        // обновлении, логика такая же как и с кнопкой обновления»): an
+        // installed up-to-date row (or an installed row in the search view)
+        // gets NO download/update entry at all; catalog rows keep Download
+        // Model and installed rows with a found update get Update Selected.
+        let label = if info.installed && info.update {
             i18n::tr("Update Selected")
+        } else {
+            i18n::tr("Download Model")
         };
         items.push((
             label.to_string(),
@@ -6629,6 +6728,7 @@ mod tests {
     fn models_row_menu_matches_reference_order() {
         let base = |installed: bool, reg: bool| RowCtxInfo {
             installed,
+            installed_in_search: false,
             loaded: false,
             loading: false,
             update: false,
@@ -6642,9 +6742,34 @@ mod tests {
         fn ids(v: &[(String, String, bool)]) -> Vec<&str> {
             v.iter().map(|i| i.1.as_str()).collect()
         }
-        // Installed, not loaded, no download, in registry: full menu in the
-        // original's order (empty id = separator).
+        // Installed, up to date (no update available): there is NO
+        // download/update entry at all — same logic as the toolbar button
+        // (user request 28.12.2026: «обновить выбранную не должно появляться,
+        // если не нуждается в обновлении»). The rest keeps the original order
+        // (empty id = separator).
         let items = models_row_menu_items(&base(true, true), false, false);
+        assert_eq!(
+            ids(&items),
+            vec![
+                "toggle_load",
+                "delete",
+                "sha",
+                "",
+                "edit_config",
+                "bench",
+                "torrents",
+                "magnet",
+                "seed",
+            ]
+        );
+        assert!(!items.iter().any(|i| i.0 == i18n::tr("Update Selected")));
+        // Separators carry enabled=false by convention; everything else on.
+        assert!(items.iter().filter(|i| !i.0.is_empty()).all(|i| i.2));
+        // Installed WITH an update: Update Selected appears (same label as
+        // the toolbar button).
+        let mut update = base(true, true);
+        update.update = true;
+        let items = models_row_menu_items(&update, false, false);
         assert_eq!(
             ids(&items),
             vec![
@@ -6660,8 +6785,14 @@ mod tests {
                 "seed",
             ]
         );
-        // Separators carry enabled=false by convention; everything else on.
-        assert!(items.iter().filter(|i| !i.0.is_empty()).all(|i| i.2));
+        assert_eq!(items[1].0, i18n::tr("Update Selected"));
+        assert!(items[1].2);
+        // Installed row in the search view reads «Installed»: no update entry
+        // even if a scan found one.
+        let mut search = update;
+        search.installed_in_search = true;
+        let items = models_row_menu_items(&search, false, false);
+        assert!(!items.iter().any(|i| i.1 == "download"));
         // Downloading row: Stop Download replaces the download item and
         // delete is disabled while transferring.
         let items = models_row_menu_items(&base(true, false), true, false);
@@ -6670,6 +6801,7 @@ mod tests {
         // Uninstalled row: Download Model, no load/sha/seeding/magnet items.
         let items = models_row_menu_items(&base(false, true), false, false);
         assert_eq!(items[0].1, "download");
+        assert_eq!(items[0].0, i18n::tr("Download Model"));
         assert!(
             !items
                 .iter()
@@ -6679,6 +6811,7 @@ mod tests {
         let mut info = base(true, true);
         info.loaded = true;
         info.seeded = true;
+        info.update = true;
         let items = models_row_menu_items(&info, false, true);
         assert_eq!(items[0].0, i18n::tr("Unload from Engine"));
         assert_eq!(items[3].1, "sha_cancel");
@@ -7505,6 +7638,175 @@ mod tests {
         assert!(app.worker_seen.contains("A.basalt"));
         app.apply_worker_snapshot(&terminal);
         assert!(app.downloads.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The Model-settings editor belongs to the Models section: its tab is
+    /// the fifth parameter-pane tab for installed rows (user report
+    /// 28.12.2026: it had been wrongly placed into Overview), it opens for the
+    /// selected file-name entry and renders the form + fit plan; with the
+    /// engine active the footer offers Save and restart.
+    #[cfg(unix)]
+    #[test]
+    fn model_settings_tab_belongs_to_models_and_renders_editor() {
+        use std::os::unix::fs::PermissionsExt;
+        let _lang = crate::ui::lang_test_guard();
+        let dir = std::env::temp_dir().join(format!("bm-models-ms-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let plan = serde_json::json!({
+            "arch": "deepseek41", "model": "M", "max_context": 131072,
+            "kv": {"supported": ["fp8","fp16"], "default": "fp8"},
+            "cards": [{"visible": 0, "name": "RTX 5070 Ti"}],
+            "memory": {
+                "kv": "fp8", "context": 131072, "verdict": "fits", "why": "",
+                "experts": {"total": 1000, "bytes": 1000000000u64},
+                "cards": [{
+                    "device": 0, "visible": 0, "role": "main",
+                    "free": 5000000000u64, "total": 16650797056u64, "reclaimed": 0,
+                    "reserve": 500000000u64, "weights": 2000000000u64,
+                    "kv": {"bytes": 1000000000u64, "per_token": 100, "full": 1000000000u64},
+                    "workspace": 200000000u64, "runtime": 50000000u64, "vision": 0,
+                    "experts": {"count": 1000, "full": 1000, "bytes": 1000000000u64, "share": 1.0},
+                    "used": 3200000000u64
+                }],
+                "host": {
+                    "experts": 1000, "expert_bytes": 1000000000u64, "ple_mode": "direct",
+                    "ple": 1000000u64, "pinned": 700000000u64, "total": 1700000000u64,
+                    "available": 20000000000u64
+                },
+                "largest_context": {"fp8": {"starts": 131072, "fits": 131072}}
+            }
+        });
+        std::fs::write(dir.join("plan.json"), plan.to_string()).unwrap();
+        let script = dir.join("fake-basalt.sh");
+        std::fs::write(
+            &script,
+            format!("#!/bin/sh\ncat \"{}/plan.json\"\n", dir.display()),
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let config_path = dir.join("basalt_config.json");
+        let cfg_json = serde_json::json!({
+            "models": [{"alias": "M", "model": "/models/M.basalt", "max-context": 131072, "kv": "fp8"}]
+        });
+        std::fs::write(&config_path, cfg_json.to_string()).unwrap();
+        let mut cfg = crate::config::Config::default();
+        cfg.basalt_config = config_path.to_string_lossy().into_owned();
+        cfg.launch_command = script.to_string_lossy().into_owned();
+        cfg.engine_dir = dir.to_string_lossy().into_owned();
+        cfg.service = "bm-no-such-service".into();
+        cfg.launch_mode = crate::config::LAUNCH_MODE_COMMAND.to_string();
+        cfg.models_dir = dir.to_string_lossy().into_owned();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let shared = crate::ui::new_context(cfg, crate::sudo::Sudo::new(""), rt.handle().clone());
+        let mut app = ModelsApp::test_new(shared, dir.clone());
+        app.local = vec![LocalModel {
+            name: "M.basalt".into(),
+            path: dir.join("M.basalt"),
+            repo: "owner/Repo".into(),
+            status: "up_to_date".into(),
+            has_update: false,
+            local_size: 10,
+            remote_size: Some(10),
+            download_url: String::new(),
+            oid: String::new(),
+            mtime: String::new(),
+            arch: String::new(),
+            experts: 0,
+            expert_used: 0,
+            context: 0,
+            advice: Vec::new(),
+        }];
+        app.selected = Some(0);
+        let ctx = egui::Context::default();
+        let size = egui::vec2(1400.0, 900.0);
+        let input = || {
+            let mut i = egui::RawInput::default();
+            i.screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size));
+            i.viewports = std::iter::once((
+                egui::ViewportId::ROOT,
+                egui::ViewportInfo {
+                    inner_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                    ..Default::default()
+                },
+            ))
+            .collect();
+            i
+        };
+        fn collect(shape: &egui::Shape, out: &mut Vec<String>) {
+            match shape {
+                egui::epaint::Shape::Text(t) => out.push(t.galley.text().to_string()),
+                egui::epaint::Shape::Vec(v) => {
+                    for s in v {
+                        collect(s, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let gather = |out: &egui::FullOutput| -> Vec<String> {
+            let mut v = Vec::new();
+            for sh in &out.shapes {
+                collect(&sh.shape, &mut v);
+            }
+            v
+        };
+
+        // Frame 1 in the default Overview tab: the «Model settings» tab label
+        // is part of the Models parameter pane (not Overview).
+        let mut out = ctx.run_ui(input(), |ui| app.render(ui));
+        out.textures_delta.clear();
+        let t = gather(&out);
+        assert!(
+            t.iter().any(|x| x == &i18n::tr("Model settings")),
+            "Model-settings tab missing from Models pane: {t:?}"
+        );
+
+        // Switch to it: the editor opens for the selected file-name entry and
+        // the debounced plan preview eventually renders the verdict.
+        app.params_tab = PTab::ModelSettings;
+        let mut joined = String::new();
+        for i in 0..120 {
+            let mut out = ctx.run_ui(input(), |ui| app.render(ui));
+            out.textures_delta.clear();
+            joined = gather(&out).join(" | ");
+            if joined.contains(&i18n::tr("Fits on the cards")) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(15));
+            if i == 0 {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+        }
+        assert!(
+            joined.contains(&i18n::tr("Fits on the cards")),
+            "plan preview missing in Models tab: {joined}"
+        );
+        assert!(joined.contains(&i18n::tr("Context")), "{joined}");
+        assert!(joined.contains(&i18n::tr("Save")), "{joined}");
+        assert!(joined.contains(&i18n::tr("Cancel")), "{joined}");
+        assert!(joined.contains("basalt_config.json"), "{joined}");
+        assert!(
+            !joined.contains(&i18n::tr("Save and restart")),
+            "engine stopped => plain Save: {joined}"
+        );
+
+        // With the engine active the footer switches to Save and restart.
+        app.engine_active = true;
+        let mut out = ctx.run_ui(input(), |ui| app.render(ui));
+        out.textures_delta.clear();
+        let joined2 = gather(&out).join(" | ");
+        assert!(
+            joined2.contains(&i18n::tr("Save and restart")),
+            "engine active => Save and restart: {joined2}"
+        );
+        assert!(
+            !joined2.contains(&i18n::tr("Model settings unavailable")),
+            "entry must be found by file name: {joined2}"
+        );
+        drop(app);
+        drop(rt);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

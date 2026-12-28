@@ -1828,27 +1828,30 @@ impl EngineConfigApp {
                                     }
                                     ui.ctx().memory_mut(|mem| mem.request_focus(editor_id));
                                 }
-                                // The editor's own unfocused frame is drawn
-                                // around the FULL content and would scroll/clip
-                                // at the viewport edge (user: «не срезать рамку
-                                // при скролинге»); a static border around the
-                                // viewport is drawn after the ScrollArea
-                                // instead, so suppress the inner unfocused
-                                // stroke here. NB: `selection.stroke` is NOT a
-                                // frame — in egui it is the *selected-text
-                                // colour* (`Selection::stroke`, used by
-                                // `paint_text_selection`), so zeroing it made
-                                // selected text invisible (user hit
-                                // 26.12.2026: «при выделении не видно текста»).
-                                let old_bg_stroke = ui.visuals().widgets.inactive.bg_stroke;
-                                ui.visuals_mut().widgets.inactive.bg_stroke = egui::Stroke::NONE;
+                                // Frameless editor (user request 28.12.2026:
+                                // «убери рамку в редакторе»): egui's TextEdit
+                                // style frame outlines the field with
+                                // `selection.stroke` while focused and the
+                                // widget `bg_stroke` otherwise — the border
+                                // seen around the editor. Passing an explicit
+                                // frame with the text-edit fill and NO stroke
+                                // removes it in every focus/hover state without
+                                // touching `selection.stroke` (that is the
+                                // selected-TEXT colour, not a border). Padding
+                                // mirrors the style frame so the layout stays
+                                // identical.
+                                let edit_frame = egui::Frame::new()
+                                    .fill(ui.visuals().text_edit_bg_color())
+                                    .inner_margin(egui::Margin::from(
+                                        ui.spacing().button_padding,
+                                    ));
                                 let output = egui::TextEdit::multiline(&mut self.text)
                                     .id(editor_id)
                                     .font(egui::TextStyle::Monospace)
                                     .desired_width(f32::INFINITY)
+                                    .frame(edit_frame)
                                     .layouter(&mut layouter)
                                     .show(ui);
-                                ui.visuals_mut().widgets.inactive.bg_stroke = old_bg_stroke;
                                 // Right-click opens the editing context menu
                                 // (Copy / Paste / Select all), like the Qt
                                 // editor's native menu. egui's TextEdit
@@ -2808,13 +2811,11 @@ mod tests {
         let size = egui::vec2(900.0, 700.0);
         let ctx = egui::Context::default();
         let border = Color32::from_rgb(0x68, 0x6D, 0x77); // dark-theme pane border
-        let mut out = ctx.run_ui(
-            egui::RawInput {
-                screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), size)),
-                ..Default::default()
-            },
-            |ui| app.render(ui),
-        );
+        let raw = || egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), size)),
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(raw(), |ui| app.render(ui));
         out.textures_delta.clear();
         let viewport = app
             .editor_viewport
@@ -2840,6 +2841,30 @@ mod tests {
                 _ => false,
             });
         assert!(!framed, "the editor page must not paint a frame");
+        // Focused editor: egui's TextEdit style frame would outline itself
+        // with `selection.stroke` while active (the visible border in the
+        // user's screenshot, 28.12.2026). The explicit frameless frame keeps
+        // it borderless in the active state too.
+        ctx.memory_mut(|m| m.request_focus(egui::Id::unique("engine_config_editor_text")));
+        let mut out_focus = ctx.run_ui(raw(), |ui| app.render(ui));
+        out_focus.textures_delta.clear();
+        let mut out_focus = ctx.run_ui(raw(), |ui| app.render(ui));
+        out_focus.textures_delta.clear();
+        let focused_border = out_focus.shapes.iter().any(|sh| match &sh.shape {
+            egui::epaint::Shape::Rect(r) => {
+                r.stroke.width > 0.0
+                    && r.rect.contains(viewport.center())
+                    && r.rect.width() > 100.0
+                    && r.rect.height() > 60.0
+            }
+            _ => false,
+        });
+        assert!(
+            !focused_border,
+            "the focused editor must not paint a border around its content"
+        );
+        // Unused shapes kept for the border-color regression check above.
+        let _ = out_focus;
     }
 
     /// With a valid (error-free) config the frameless editor fills the pane
