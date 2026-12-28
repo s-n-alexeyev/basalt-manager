@@ -769,6 +769,80 @@ mod tests {
         }
     }
 
+    /// The Overview «Model settings» tab (user request 27.12.2026: context /
+    /// KV / Vision / Preallocate / N-gram / cards + plan preview / save)
+    /// needs its labels, hints and verdicts translated in every catalog.
+    #[test]
+    fn model_settings_keys_present_in_every_locale() {
+        let keys = [
+            "All VRAM",
+            "Balanced",
+            "Buffers",
+            "Can't start like this",
+            "Card mode",
+            "Cards",
+            "Compact",
+            "Default",
+            "Doesn't fit",
+            "Engine binary not found",
+            "Experimental",
+            "Expert overflow",
+            "Experts in RAM",
+            "Faster reads",
+            "Fits on the cards",
+            "From the SSD",
+            "Full context held",
+            "Full precision",
+            "Grows as used",
+            "In RAM",
+            "KV",
+            "KV cache",
+            "Kept free",
+            "Largest",
+            "Layers divided",
+            "Max",
+            "Max context {ctx}",
+            "Measuring on your hardware",
+            "Model settings",
+            "Model settings unavailable",
+            "N-gram table",
+            "Near-lossless",
+            "No fit preview",
+            "On",
+            "Other apps",
+            "Peer",
+            "Plan preview failed (exit {code})",
+            "Plan preview timed out",
+            "Preallocate",
+            "Prompt help",
+            "Running",
+            "Save and restart",
+            "Saved model settings.",
+            "Short {size}",
+            "Smallest",
+            "Split",
+            "System RAM",
+            "The config could not be read: {error}",
+            "The context length is a whole number of at least 1,024 tokens.",
+            "Workspace",
+            "needs {need} · {free} free",
+            "of {total} GiB",
+            "{name} reads at most {max} tokens.",
+            "{pct}% in VRAM",
+            "{now}% in VRAM · {full}% when the context is full",
+        ];
+        for (_stem, json) in BUILTIN_LOCALES {
+            let v: serde_json::Value = serde_json::from_str(json).unwrap();
+            let strings = v
+                .get("strings")
+                .and_then(|s| s.as_object())
+                .unwrap_or_else(|| panic!("{_stem}: no strings object"));
+            for key in keys {
+                assert!(strings.contains_key(key), "{_stem} missing {key}");
+            }
+        }
+    }
+
     #[test]
     fn slavic_plurals() {
         assert_eq!(plural_slavic(1), "one");

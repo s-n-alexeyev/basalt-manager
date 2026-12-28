@@ -14,6 +14,7 @@ pub mod install;
 pub mod logs;
 pub mod main_window;
 pub mod model_params;
+pub mod model_settings;
 pub mod models;
 pub mod password;
 pub mod prompt;

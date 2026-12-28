@@ -6,13 +6,14 @@
 
 use std::time::Instant;
 
-use egui::text::{LayoutJob, TextFormat};
+use egui::text::LayoutJob;
 use egui::{Align, Align2, Color32, CornerRadius, FontId, Painter, Pos2, Rect, RichText, Sense, Stroke, Ui, pos2, vec2};
 use egui::epaint::PathShape;
 
 use crate::engine_dashboard::{centered_hex_count, centered_hex_radius, DashSlot, EngineDashboard};
 use crate::i18n;
-use crate::ui::widgets;
+use crate::ui::model_settings::ModelSettingsTab;
+use crate::ui::{Shared, widgets};
 
 const HERO_GAP: f32 = 24.0;
 /// Chart / hero vertical rhythm (logical px): the charts and the expert map
@@ -83,31 +84,24 @@ struct BoardPalette {
     page_bg: Color32,
     outline: Color32,
     tiers: [Color32; 4],
-    warn: Color32,
 }
 
 fn palette(ui: &Ui) -> BoardPalette {
     let light = !ui.visuals().dark_mode;
-    let (tiers, warn) = if light {
-        (
-            [
-                Color32::from_rgb(0x8C, 0x9B, 0xAE),
-                Color32::from_rgb(0x7B, 0x68, 0xCC),
-                Color32::from_rgb(0x69, 0x74, 0x80),
-                Color32::from_rgb(0xB8, 0x83, 0x2E),
-            ],
-            Color32::from_rgb(0xB4, 0x53, 0x09),
-        )
+    let tiers = if light {
+        [
+            Color32::from_rgb(0x8C, 0x9B, 0xAE),
+            Color32::from_rgb(0x7B, 0x68, 0xCC),
+            Color32::from_rgb(0x69, 0x74, 0x80),
+            Color32::from_rgb(0xB8, 0x83, 0x2E),
+        ]
     } else {
-        (
-            [
-                Color32::from_rgb(0xC2, 0xCA, 0xD0),
-                Color32::from_rgb(0x9A, 0x86, 0xE0),
-                Color32::from_rgb(0x5E, 0x6A, 0x75),
-                Color32::from_rgb(0xC9, 0xA2, 0x4B),
-            ],
-            Color32::from_rgb(0xE5, 0xC0, 0x7B),
-        )
+        [
+            Color32::from_rgb(0xC2, 0xCA, 0xD0),
+            Color32::from_rgb(0x9A, 0x86, 0xE0),
+            Color32::from_rgb(0x5E, 0x6A, 0x75),
+            Color32::from_rgb(0xC9, 0xA2, 0x4B),
+        ]
     };
     let bg = widgets::pane_fill(ui);
     let page_bg = widgets::page_fill(ui);
@@ -121,7 +115,6 @@ fn palette(ui: &Ui) -> BoardPalette {
         page_bg,
         outline: mix(bg, widgets::pane_border_color(ui), 0.72),
         tiers,
-        warn,
     }
 }
 
@@ -366,31 +359,6 @@ fn short_endpoint(path: &str) -> String {
 // Galley helpers
 // ---------------------------------------------------------------------------
 
-fn put_wrapped(
-    p: &Painter,
-    pos: Pos2,
-    text: &str,
-    font: FontId,
-    color: Color32,
-    max_w: f32,
-) -> Rect {
-    let mut job = LayoutJob::default();
-    job.wrap.max_width = max_w.max(20.0);
-    job.append(
-        text,
-        0.0,
-        TextFormat {
-            font_id: font,
-            color,
-            ..Default::default()
-        },
-    );
-    let g = p.fonts_mut(|f| f.layout_job(job));
-    let rect = Rect::from_min_size(pos, g.size());
-    p.galley(pos, g, color);
-    rect
-}
-
 // ---------------------------------------------------------------------------
 // Charts (60-sample sparkline / area; request bars)
 // ---------------------------------------------------------------------------
@@ -537,8 +505,11 @@ fn paint_home_split_grip(ui: &Ui, rect: Rect, active: bool) {
 }
 
 pub struct BoardView {
-    /// Selected lower pane: 0 Requests, 1 Slots, 2 Hardware.
+    /// Selected lower pane: 0 Requests, 1 Slots, 2 Hardware, 3 Model settings.
     pub tab: usize,
+    /// Model-settings editor for the loaded model (lazily opened when the
+    /// fourth tab is visited; reset when the SSE model changes).
+    settings: Option<ModelSettingsTab>,
     heat: Vec<f32>,
     spark: Vec<f32>,
     ripples: Vec<(usize, f32)>,
@@ -559,6 +530,7 @@ impl Default for BoardView {
     fn default() -> Self {
         Self {
             tab: 0,
+            settings: None,
             heat: Vec::new(),
             spark: Vec::new(),
             ripples: Vec::new(),
@@ -574,6 +546,19 @@ impl Default for BoardView {
 }
 
 impl BoardView {
+    /// True while the Model-settings tab has an in-flight/debounced plan
+    /// preview (the page repaints faster while it is set).
+    pub fn pending_preview(&self) -> bool {
+        self.settings.as_ref().is_some_and(|s| s.pending_preview())
+    }
+
+    /// Take the Save-and-restart request made by the Model-settings tab.
+    pub fn take_restart_request(&mut self) -> bool {
+        self.settings
+            .as_mut()
+            .is_some_and(|s| s.take_restart_request())
+    }
+
     /// Restore the persisted splitter ratio (`split_sizes["home_main"]`).
     pub fn restore_split(&mut self, saved: &[u32]) {
         if saved.len() >= 2 && saved[0] > 0 && saved[1] > 0 {
@@ -847,7 +832,19 @@ impl BoardView {
     /// Draw the hero + the borderless tab pane filling the rest of the page,
     /// with a draggable splitter band between them (user request 27.12.2026:
     /// both blocks grow with the window and the split is user-adjustable).
+    /// Wrapper without the host context (used by layout tests that never
+    /// visit the Model-settings tab).
     pub fn render(&mut self, ui: &mut Ui, d: &EngineDashboard) {
+        self.render_impl(ui, d, None);
+    }
+
+    /// Same as [`BoardView::render`] plus the shared context needed by the
+    /// Overview «Model settings» tab (user request 27.12.2026).
+    pub fn render_with(&mut self, ui: &mut Ui, d: &EngineDashboard, shared: &Shared) {
+        self.render_impl(ui, d, Some(shared));
+    }
+
+    fn render_impl(&mut self, ui: &mut Ui, d: &EngineDashboard, shared: Option<&Shared>) {
         self.animating = false;
         self.update_heat(d);
         let area = ui.available_rect_before_wrap();
@@ -863,7 +860,7 @@ impl BoardView {
         // The cursor jumps to the computed band rect (no item spacing between
         // the blocks), so the painted grip and the drag math agree exactly.
         let _ = ui.advance_cursor_after_rect(handle_rect);
-        self.render_tabs(ui, d);
+        self.render_tabs(ui, d, shared);
         // Handle interaction LAST: egui hit-tests the latest overlapping widget
         // first, so the band never loses the drag to the charts, the map or
         // the tabs (same ordering as the Models page splitter).
@@ -1556,61 +1553,13 @@ impl BoardView {
             60,
         );
 
-        // Key line under the map: SSD/weights warnings only. The info line
-        // («N experts a cell · Glow…») and the no-map fallback hint are gone
-        // (user request 27.12.2026: «надпись не нужна о количестве экспертов»
-        // — remove the whole line; the explanation stays in the map tooltip).
-        let (key_line, key_color) = if dense {
-            let (spill_ram, ssd) = weights_spill_amounts(d);
-            if spill_ram > 0.0 || ssd > 0.0 {
-                let warn = if ssd > 0.0 {
-                    tr_args(
-                        "{gib} GiB of weights on SSD",
-                        &[("gib", fmt_gib(ssd))],
-                    )
-                } else {
-                    tr_args(
-                        "{gib} GiB of weights in RAM",
-                        &[("gib", fmt_gib(spill_ram))],
-                    )
-                };
-                (
-                    Some(format!("{} · {}", warn, i18n::tr("slower decode"))),
-                    pal.warn,
-                )
-            } else {
-                (None, pal.weak)
-            }
-        } else if spill_present(d) {
-            let gib = fmt_gib(d.engine.spill_bytes.unwrap_or(0.0));
-            let line = tr_args(
-                "{n} experts on SSD ({gib} GiB) · needs {gib} GiB more RAM",
-                &[
-                    ("n", fmt_i(d.engine.spill_experts.unwrap_or(0))),
-                    ("gib", gib),
-                ],
-            );
-            (Some(line), pal.warn)
-        } else {
-            (None, pal.weak)
-        };
-        let key_h = key_line.as_ref().map(|line| {
-            let mut job = LayoutJob::default();
-            job.wrap.max_width = rect.width().max(40.0);
-            job.append(
-                line,
-                0.0,
-                TextFormat {
-                    font_id: FontId::proportional(11.0),
-                    color: key_color,
-                    ..Default::default()
-                },
-            );
-            p.fonts_mut(|f| f.layout_job(job)).size().y
-        });
-        let reserve = key_h.map(|h| h + 8.0).unwrap_or(2.0);
+        // Spill warnings live ONLY in the map tooltip (user request
+        // 27.12.2026: «это помести в тултип»): the warning line under the
+        // map is gone and the hexagon uses the freed bottom band. The text
+        // is appended to the map's own hover tip below.
+        let warning = map_warning_line(d, dense);
         let map_top = rect.top() + CHART_TOP;
-        let map_bottom = (rect.bottom() - reserve).max(map_top + 24.0);
+        let map_bottom = (rect.bottom() - 2.0).max(map_top + 24.0);
         let map_rect = Rect::from_min_max(pos2(rect.left(), map_top), pos2(rect.right(), map_bottom));
 
         let map_open = if is_wmap && !map.tier.is_empty() {
@@ -1642,13 +1591,17 @@ impl BoardView {
                     .collect();
                 paint_flat_cells(&p, &layout, &classes, 0.16, &pal);
                 paint_weights_sweep(&p, &layout, &self.heat, &pal);
+                let title = with_warning_line(
+                    i18n::tr(
+                        "The weights in 576 slices, layer by layer from the top row down, each tinted by where it lives. While a request runs, the pass moves down a row at a time; it runs faster as decode does, and slows where the weights come from RAM.",
+                    ),
+                    warning.as_deref(),
+                );
                 add_hover_tip(
                     ui,
                     map_rect,
                     ("exp_map", rect.left() as i32),
-                    &i18n::tr(
-                        "The weights in 576 slices, layer by layer from the top row down, each tinted by where it lives. While a request runs, the pass moves down a row at a time; it runs faster as decode does, and slows where the weights come from RAM.",
-                    ),
+                    &title,
                     50,
                 );
             } else {
@@ -1675,6 +1628,7 @@ impl BoardView {
                         ("total", fmt_i(total)),
                     ],
                 );
+                let title = with_warning_line(title, warning.as_deref());
                 add_hover_tip(
                     ui,
                     map_rect,
@@ -1710,32 +1664,12 @@ impl BoardView {
                     lines.join("\n")
                 }
             };
+            let title = with_warning_line(title, warning.as_deref());
             add_hover_tip(ui, map_rect, ("exp_map", rect.left() as i32), &title, 50);
-        }
-
-        if let Some(line) = key_line {
-            let g = fitted_text(
-                ui,
-                &line,
-                FontId::proportional(11.0),
-                key_color,
-                rect.width(),
-            );
-            // Wrap long warnings onto multiple lines inside the reserved band.
-            let wrapped = put_wrapped(
-                &p,
-                pos2(rect.left(), map_bottom + 6.0),
-                &line,
-                FontId::proportional(11.0),
-                key_color,
-                rect.width(),
-            );
-            let _ = g;
-            let _ = wrapped;
         }
     }
 
-    fn render_tabs(&mut self, ui: &mut Ui, d: &EngineDashboard) {
+    fn render_tabs(&mut self, ui: &mut Ui, d: &EngineDashboard, shared: Option<&Shared>) {
         let total_slots = d
             .live
             .slots_total
@@ -1749,6 +1683,7 @@ impl BoardView {
             format!("{} {}", i18n::tr("Requests"), d.requests.len()),
             format!("{} {}/{}", i18n::tr("Slots"), active_slots, total_slots),
             format!("{} {} GPU", i18n::tr("Hardware"), d.hardware.gpus.len()),
+            i18n::tr("Model settings"),
         ];
         let tabs: Vec<widgets::TabSpec> = labels
             .into_iter()
@@ -1757,9 +1692,51 @@ impl BoardView {
         let bar = widgets::tab_bar(ui, "home_board_tabs", &tabs, self.tab);
         let tab = bar.clicked.unwrap_or(self.tab);
         self.tab = tab;
+
+        // Model settings (fourth tab, user request 27.12.2026): open the
+        // editor for the SSE model when the tab is visited; reset it when the
+        // engine swaps models. Polling keeps the debounced preview ticking
+        // even while the user is on another tab.
+        if let Some(sh) = shared {
+            let model = d.engine.model.trim();
+            if tab == 3 {
+                if model.is_empty() {
+                    self.settings = None;
+                } else {
+                    let stale = self
+                        .settings
+                        .as_ref()
+                        .map(|s| s.model_key() != model)
+                        .unwrap_or(true);
+                    if stale {
+                        self.settings = Some(ModelSettingsTab::open(sh, model));
+                    }
+                    if let Some(s) = self.settings.as_mut() {
+                        s.set_running(true);
+                        s.poll(ui.ctx(), sh);
+                    }
+                }
+            } else if self
+                .settings
+                .as_ref()
+                .is_some_and(|s| s.model_key() != model)
+            {
+                self.settings = None;
+            } else if let Some(s) = self.settings.as_mut() {
+                s.poll(ui.ctx(), sh);
+            }
+        }
+
         widgets::tab_pane(ui, &bar, |ui| match tab {
             1 => render_slots_tab(ui, d),
             2 => render_hardware_tab(ui, d),
+            3 => match (self.settings.as_mut(), shared) {
+                (Some(s), Some(sh)) => s.render(ui, sh),
+                _ => {
+                    ui.add_space(8.0);
+                    ui.label(RichText::new(i18n::tr("Model settings unavailable")).weak());
+                }
+            },
             _ => render_requests_tab(ui, d),
         });
     }
@@ -1847,6 +1824,58 @@ fn weights_spill_amounts(d: &EngineDashboard) -> (f64, f64) {
         0.0
     };
     (spill_ram, ssd)
+}
+
+/// The SSD/RAM spill warning of the experts/weights map, or None when the
+/// plan fits. It is shown ONLY inside the map's hover tooltip (user request
+/// 27.12.2026: «это помести в тултип»); the visible line under the map is
+/// gone and the hexagon takes the freed bottom band.
+fn map_warning_line(d: &EngineDashboard, dense: bool) -> Option<String> {
+    if dense {
+        let (spill_ram, ssd) = weights_spill_amounts(d);
+        if spill_ram > 0.0 || ssd > 0.0 {
+            let warn = if ssd > 0.0 {
+                tr_args(
+                    "{gib} GiB of weights on SSD",
+                    &[("gib", fmt_gib(ssd))],
+                )
+            } else {
+                tr_args(
+                    "{gib} GiB of weights in RAM",
+                    &[("gib", fmt_gib(spill_ram))],
+                )
+            };
+            Some(format!("{} · {}", warn, i18n::tr("slower decode")))
+        } else {
+            None
+        }
+    } else if spill_present(d) {
+        let gib = fmt_gib(d.engine.spill_bytes.unwrap_or(0.0));
+        Some(tr_args(
+            "{n} experts on SSD ({gib} GiB) · needs {gib} GiB more RAM",
+            &[
+                ("n", fmt_i(d.engine.spill_experts.unwrap_or(0))),
+                ("gib", gib),
+            ],
+        ))
+    } else {
+        None
+    }
+}
+
+/// Append the map's spill warning to its hover tooltip (`\n`-separated; the
+/// tooltip wrapper wraps each paragraph). An empty title becomes the warning.
+fn with_warning_line(title: String, warning: Option<&str>) -> String {
+    match warning {
+        Some(w) if !w.is_empty() => {
+            if title.is_empty() {
+                w.to_string()
+            } else {
+                format!("{title}\n{w}")
+            }
+        }
+        _ => title,
+    }
 }
 
 fn weights_tiers(d: &EngineDashboard, pal: &BoardPalette) -> Vec<TierSpec> {
@@ -3489,37 +3518,52 @@ mod tests {
     }
 
     #[test]
-    fn map_info_line_is_gone_but_spill_warnings_stay() {
+    fn map_info_line_is_gone_and_spill_warnings_live_in_map_tooltip() {
         let mut d = test_board_dashboard();
         let mut board = BoardView::default();
         let ctx = egui::Context::default();
+        ctx.all_styles_mut(|s| {
+            s.interaction.tooltip_delay = 0.0;
+            s.interaction.show_tooltips_only_when_still = false;
+        });
         let size = vec2(1280.0, 900.0);
-        let mut render = |d: &EngineDashboard| -> String {
-            let mut out = ctx.run_ui(headless_board_input(size, None), |ui| {
+        let mut frame = |d: &EngineDashboard, at: Option<Pos2>| -> String {
+            let mut out = ctx.run_ui(headless_board_input(size, at), |ui| {
                 board.render(ui, d);
             });
             out.textures_delta.clear();
             headless_texts(&out).join("\n")
         };
         // Experts map without spill: no info line under the map.
-        let joined = render(&d);
+        let joined = frame(&d, None);
         assert!(
             !joined.contains("experts a cell"),
             "info line must be gone: {joined}"
         );
         assert!(!joined.contains("Glow"), "glow hint must be gone: {joined}");
-        // Spill warning stays.
+        // Spill warning moved into the map tooltip (user request 27.12.2026:
+        // «это помести в тултип»): no visible line under the map anymore.
         d.engine.spill_experts = Some(14400);
         d.engine.spill_bytes = Some(123_951_513_600f64);
-        let joined = render(&d);
+        let _ = frame(&d, None);
+        let visible = frame(&d, None);
         assert!(
-            joined.contains("experts on SSD"),
-            "spill warning must stay: {joined}"
+            !visible.contains("experts on SSD"),
+            "spill line must not be painted under the map: {visible}"
+        );
+        // Hover the map: the tooltip carries the warning.
+        let col_w = (1280.0 - HERO_GAP * 2.0) / 3.0;
+        let exp_left = 2.0 * (col_w + HERO_GAP);
+        let _ = frame(&d, Some(pos2(exp_left + 100.0, 240.0)));
+        let hovered = frame(&d, None);
+        assert!(
+            hovered.contains("experts on SSD"),
+            "spill warning must be in the map tooltip: {hovered}"
         );
         // No map at all and no requests: the fallback line is gone too.
         let mut d2 = EngineDashboard::default();
         d2.engine.expert_total = 100;
-        let joined = render(&d2);
+        let joined = frame(&d2, None);
         assert!(
             !joined.contains("no request yet"),
             "fallback line must be gone: {joined}"
@@ -3862,7 +3906,6 @@ mod tests {
                 Color32::BLUE,
                 Color32::YELLOW,
             ],
-            warn: Color32::YELLOW,
         };
         // Without a request every tier is a dash: no placement fallback.
         let items = expert_tiers(&d, &pal);
@@ -3903,7 +3946,6 @@ mod tests {
             page_bg: Color32::BLACK,
             outline: Color32::GRAY,
             tiers: [Color32::RED, Color32::GREEN, Color32::BLUE, Color32::YELLOW],
-            warn: Color32::YELLOW,
         };
         let tiers = weights_tiers(&d, &pal);
         let labels: Vec<&str> = tiers.iter().map(|i| i.label.as_str()).collect();
@@ -4128,6 +4170,109 @@ mod tests {
             joined.contains("Each cell is"),
             "expert map tooltip missing: {joined}"
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn model_settings_is_the_fourth_overview_tab_and_opens_the_editor() {
+        let _lang = crate::ui::lang_test_guard();
+        use std::os::unix::fs::PermissionsExt;
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("bm-board-ms-{}-{stamp}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let plan = serde_json::json!({
+            "arch": "qwen4exp", "model": "M", "max_context": 1048576,
+            "kv": {"supported": ["fp16","int8","nvfp4"], "default": "fp16"},
+            "cards": [{"visible": 0, "name": "RTX 5070 Ti"}],
+            "memory": {
+                "kv": "nvfp4", "context": 131072, "verdict": "fits", "why": "",
+                "experts": {"total": 1000, "bytes": 1000000000u64},
+                "cards": [{
+                    "device": 0, "visible": 0, "role": "main",
+                    "free": 5000000000u64, "total": 16650797056u64, "reclaimed": 0,
+                    "reserve": 500000000u64, "weights": 2000000000u64,
+                    "kv": {"bytes": 1000000000u64, "per_token": 100, "full": 1000000000u64},
+                    "workspace": 200000000u64, "runtime": 50000000u64, "vision": 0,
+                    "experts": {"count": 1000, "full": 1000, "bytes": 1000000000u64, "share": 1.0},
+                    "used": 3200000000u64
+                }],
+                "host": {
+                    "experts": 1000, "expert_bytes": 1000000000u64, "ple_mode": "direct",
+                    "ple": 1000000u64, "pinned": 700000000u64, "total": 1700000000u64,
+                    "available": 20000000000u64
+                },
+                "largest_context": {"nvfp4": {"starts": 131072, "fits": 131072}}
+            }
+        });
+        std::fs::write(dir.join("plan.json"), plan.to_string()).unwrap();
+        let script = dir.join("fake-basalt.sh");
+        let body = format!(
+            "#!/bin/sh\ncat \"{}/plan.json\"\n",
+            dir.display()
+        );
+        std::fs::write(&script, body).unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let config_path = dir.join("basalt_config.json");
+        let cfg_json = serde_json::json!({
+            "models": [{
+                "alias": "M", "model": "/models/M.basalt",
+                "max-context": 131072, "kv": "nvfp4", "keep-me": 7
+            }]
+        });
+        std::fs::write(&config_path, cfg_json.to_string()).unwrap();
+        let mut cfg = crate::config::Config::default();
+        cfg.basalt_config = config_path.to_string_lossy().into_owned();
+        cfg.launch_command = script.to_string_lossy().into_owned();
+        cfg.engine_dir = dir.to_string_lossy().into_owned();
+        cfg.service = "bm-no-such-service".into();
+        cfg.launch_mode = crate::config::LAUNCH_MODE_COMMAND.to_string();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let shared = crate::ui::new_context(cfg, crate::sudo::Sudo::new(""), rt.handle().clone());
+
+        let d = test_board_dashboard(); // engine.model = "M"
+        let mut board = BoardView::default();
+        board.tab = 3;
+        let ctx = egui::Context::default();
+        let mut joined = String::new();
+        for i in 0..80 {
+            let mut out = ctx.run_ui(headless_board_input(vec2(1280.0, 900.0), None), |ui| {
+                board.render_with(ui, &d, &shared);
+            });
+            out.textures_delta.clear();
+            joined = headless_texts(&out).join(" | ");
+            if joined.contains(&i18n::tr("Save and restart"))
+                && joined.contains(&i18n::tr("Fits on the cards"))
+            {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(15));
+            if i == 0 {
+                // The debounced preview falls due after ~40 ms.
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+        }
+        assert!(
+            joined.contains(&i18n::tr("Model settings")),
+            "fourth tab label missing: {joined}"
+        );
+        assert!(
+            joined.contains(&i18n::tr("Save and restart")),
+            "editor footer missing after switching to the fourth tab: {joined}"
+        );
+        assert!(joined.contains("M"), "model title missing: {joined}");
+        assert!(
+            joined.contains(&i18n::tr("Fits on the cards")) || joined.contains(&i18n::tr("Measuring on your hardware")),
+            "plan pane missing: {joined}"
+        );
+        assert!(!board.take_restart_request(), "no restart before saving");
+        drop(board);
+        drop(shared);
+        drop(rt);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

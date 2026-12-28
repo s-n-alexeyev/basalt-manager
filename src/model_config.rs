@@ -385,6 +385,102 @@ pub fn register_model_in_config(
     Ok((cfg_file.to_string_lossy().into_owned(), final_alias))
 }
 
+/// Apply an edited model entry (the Overview «Model settings» tab) to the
+/// engine config text: locate the entry by the original alias/model path,
+/// refuse when the file changed or matches ambiguous entries (same rule as
+/// basalt-desktop `model_settings::merge`), merge the draft keys into it —
+/// `null` removes the key, everything else replaces it — and serialize the
+/// config back (insertion order preserved by `preserve_order`).
+pub fn apply_model_entry_change(
+    source: &str,
+    original: &Map<String, Value>,
+    draft: &Map<String, Value>,
+) -> Result<String, String> {
+    let parsed: Value = serde_json::from_str(source)
+        .map_err(|e| format!("The config could not be read: {e}"))?;
+    let mut root = parsed
+        .as_object()
+        .cloned()
+        .ok_or_else(|| "The config could not be read.".to_string())?;
+    let alias = original
+        .get("alias")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let path = original
+        .get("model")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    if alias.trim().is_empty() && path.trim().is_empty() {
+        return Err("The model entry needs an alias.".to_string());
+    }
+    let models = root
+        .get_mut("models")
+        .and_then(|v| v.as_array_mut())
+        .ok_or_else(|| "The config has no models list.".to_string())?;
+    let alias_idxs: Vec<usize> = models
+        .iter()
+        .enumerate()
+        .filter(|(_, v)| {
+            !alias.trim().is_empty()
+                && v.get("alias")
+                    .and_then(|x| x.as_str())
+                    .map(|x| x.trim() == alias.trim())
+                    .unwrap_or(false)
+        })
+        .map(|(i, _)| i)
+        .collect();
+    let path_idxs: Vec<usize> = models
+        .iter()
+        .enumerate()
+        .filter(|(_, v)| {
+            !path.trim().is_empty()
+                && v.get("model")
+                    .and_then(|x| x.as_str())
+                    .map(|x| x.trim() == path.trim())
+                    .unwrap_or(false)
+        })
+        .map(|(i, _)| i)
+        .collect();
+    // Desktop parity (`model_settings::merge`): an entry matches when its
+    // alias equals the original alias OR its file path equals the original
+    // path; the union must name exactly one entry.
+    let mut matches: Vec<usize> = alias_idxs
+        .iter()
+        .chain(path_idxs.iter())
+        .copied()
+        .collect();
+    matches.sort_unstable();
+    matches.dedup();
+    if matches.is_empty() {
+        return Err("The model entry changed. Reopen settings before saving.".to_string());
+    }
+    if matches.len() > 1 {
+        if alias_idxs.len() == 1 && path_idxs.len() == 1 && alias_idxs[0] != path_idxs[0] {
+            return Err(format!(
+                "The alias “{alias}” and the model file match different entries. Check the config."
+            ));
+        }
+        return Err("Several entries match this model. Edit the config to choose one.".to_string());
+    }
+    let idx = matches[0];
+    let dest = models[idx]
+        .as_object_mut()
+        .ok_or_else(|| "The model entry is not an object.".to_string())?;
+    for (k, v) in draft {
+        if v.is_null() {
+            dest.remove(k);
+        } else {
+            dest.insert(k.clone(), v.clone());
+        }
+    }
+    let mut text =
+        serde_json::to_string_pretty(&Value::Object(root)).map_err(|e| e.to_string())?;
+    text.push('\n');
+    Ok(text)
+}
+
 /// Remove a model's entries from the engine config. Returns the number of
 /// removed entries. Mirrors `remove_model_from_config`.
 pub fn remove_model_from_config(
@@ -519,6 +615,63 @@ mod tests {
         assert_eq!(d.get("max-context"), Some(&Value::from(65536)));
         assert!(d.get("alias").is_none());
         assert!(d.get("model").is_none());
+    }
+
+    #[test]
+    fn apply_model_entry_change_replaces_and_removes_keys_and_preserves_the_rest() {
+        let source = r#"{
+  "engine": {"prompt-cache": 5},
+  "models": [
+    {"alias": "A", "model": "/m/a.basalt", "kv": "nvfp4", "max-context": 1048576, "vision": "dynamic", "custom": 7},
+    {"alias": "B", "model": "/m/b.basalt", "kv": "int8"}
+  ]
+}"#;
+        let parsed: Value = serde_json::from_str(source).unwrap();
+        let original = parsed["models"][0].as_object().unwrap().clone();
+        let mut draft = original.clone();
+        draft.insert("kv".into(), Value::from("fp16"));
+        draft.insert("max-context".into(), Value::Null);
+        draft.insert("kv-pool".into(), Value::from("full"));
+        let out = apply_model_entry_change(source, &original, &draft).unwrap();
+        let v: Value = serde_json::from_str(&out).unwrap();
+        let a = v["models"][0].as_object().unwrap();
+        assert_eq!(a.get("kv"), Some(&Value::from("fp16")));
+        assert!(a.get("max-context").is_none(), "null removes the key");
+        assert_eq!(a.get("kv-pool"), Some(&Value::from("full")));
+        assert_eq!(a.get("custom"), Some(&Value::from(7)), "untouched keys stay");
+        assert_eq!(v["engine"]["prompt-cache"], 5);
+        assert_eq!(v["models"][1]["alias"], "B");
+    }
+
+    #[test]
+    fn apply_model_entry_change_refuses_a_changed_entry() {
+        let source = r#"{"models":[{"alias":"A","model":"/m/a.basalt","kv":"nvfp4"}]}"#;
+        let original = serde_json::from_str::<Value>(source).unwrap()["models"][0]
+            .as_object()
+            .unwrap()
+            .clone();
+        // The file entry was renamed (alias and file path both changed): it
+        // no longer matches anything and the stale editor refuses to save.
+        let mut changed = original.clone();
+        changed.insert("alias".into(), Value::from("Renamed"));
+        changed.insert("model".into(), Value::from("/m/renamed.basalt"));
+        let draft = changed.clone();
+        assert_eq!(
+            apply_model_entry_change(source, &changed, &draft)
+                .unwrap_err()
+                .contains("changed"),
+            true
+        );
+        // Original duplicated: ambiguity refused.
+        let dup = r#"{"models":[{"alias":"A","model":"/m/a.basalt"},{"alias":"A","model":"/m/c.basalt"}]}"#;
+        assert!(apply_model_entry_change(dup, &original, &original)
+            .unwrap_err()
+            .contains("Several entries"));
+        // Alias and model path match different entries: refused.
+        let mismatch = r#"{"models":[{"alias":"A","model":"/m/x.basalt"},{"alias":"B","model":"/m/a.basalt"}]}"#;
+        assert!(apply_model_entry_change(mismatch, &original, &original)
+            .unwrap_err()
+            .contains("different entries"));
     }
 
     #[test]
