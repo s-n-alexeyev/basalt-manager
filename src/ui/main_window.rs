@@ -951,9 +951,80 @@ fn run_engine_action(shared: &Shared, action: EngineAction) -> ActionDone {
 
 /// Restart the engine for the Models page «Model settings» tab, through the
 /// same action path as the Overview card (sudo prompt, start remediation,
-/// waiting for stop, starting).
-pub(crate) fn restart_engine(shared: &Shared) -> Result<(), String> {
-    run_engine_action(shared, EngineAction::Restart).result
+/// waiting for stop, starting), then reload `reload_model` into it. The
+/// engine starts `--lazy` (the service does not carry the loaded model across
+/// a restart), so without the explicit POST `/v1/load` the saved settings
+/// were written but the model stayed unloaded (user report 28.12.2026:
+/// «модель сохраняется, но не перезагружается модель»).
+pub(crate) fn restart_engine(shared: &Shared, reload_model: &str) -> Result<(), String> {
+    run_engine_action(shared, EngineAction::Restart).result?;
+    reload_model_after_restart(shared, reload_model)
+}
+
+/// Wait for the freshly restarted engine's HTTP API, then POST `/v1/load`.
+/// Same flow as the startup autostart loader (`load_model_at_startup` in
+/// main.rs), reusable from dialog/main-window children.
+pub(crate) fn reload_model_after_restart(shared: &Shared, model_id: &str) -> Result<(), String> {
+    let id = model_id.trim();
+    if id.is_empty() {
+        return Ok(());
+    }
+    let cfg = shared.config();
+    let monitor_url = crate::engine::resolve_monitor_url(&cfg, &shared.sudo);
+    let api_key = crate::engine::resolve_api_key(&cfg, &shared.sudo);
+    let base = monitor_url.trim_end_matches('/').to_string();
+    let rt = shared.rt.clone();
+    rt.block_on(async move {
+        let client = reqwest::Client::builder()
+            .connect_timeout(Duration::from_secs(3))
+            .build()
+            .map_err(|e| e.to_string())?;
+        let models_url = format!("{base}/v1/models");
+        let deadline = Instant::now() + Duration::from_secs(120);
+        let mut ready = false;
+        while Instant::now() < deadline {
+            let mut req = client.get(&models_url).timeout(Duration::from_secs(3));
+            if !api_key.is_empty() {
+                req = req.bearer_auth(&api_key);
+            }
+            if let Ok(r) = req.send().await {
+                if r.status().is_success() {
+                    ready = true;
+                    break;
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+        if !ready {
+            return Err(i18n::tr(
+                "The engine is running, but the server did not respond in time to load the model automatically",
+            ));
+        }
+        let load_url = format!("{base}/v1/load");
+        let mut req = client
+            .post(&load_url)
+            .json(&serde_json::json!({ "model": id }));
+        if !api_key.is_empty() {
+            req = req.bearer_auth(&api_key);
+        }
+        match req.timeout(Duration::from_secs(180)).send().await {
+            Ok(r) if r.status().is_success() => Ok(()),
+            Ok(r) => {
+                let err_s = format!("HTTP {}", r.status());
+                Err(i18n::tr_f(
+                    "The engine is running, but the model could not be loaded automatically: {err}",
+                    &[("err", err_s.as_str())],
+                ))
+            }
+            Err(e) => {
+                let err_s = e.to_string();
+                Err(i18n::tr_f(
+                    "The engine is running, but the model could not be loaded automatically: {err}",
+                    &[("err", err_s.as_str())],
+                ))
+            }
+        }
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -4386,5 +4457,88 @@ mod tests {
             SubpageState::About(a) => assert!(a.page_mode),
             _ => panic!("about subpage expected"),
         }
+    }
+
+    /// Save-and-restart in Models «Model settings»: after the service comes
+    /// back, wait for its HTTP API and POST `/v1/load` for the model (user
+    /// report 28.12.2026: «модель сохраняется, но не перезагружается
+    /// модель» — the engine starts `--lazy`, so a plain restart leaves it
+    /// without the loaded model). A fake local HTTP server verifies the call.
+    #[cfg(unix)]
+    #[test]
+    fn reload_model_after_restart_posts_load_to_the_restarted_engine() {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (tx, rx) = std::sync::mpsc::channel::<String>();
+        let server = std::thread::spawn(move || {
+            for _ in 0..2 {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut raw: Vec<u8> = Vec::new();
+                let mut tmp = [0u8; 1024];
+                let mut head_end = None;
+                let mut content_len = 0usize;
+                loop {
+                    let n = stream.read(&mut tmp).unwrap_or(0);
+                    if n == 0 {
+                        break;
+                    }
+                    raw.extend_from_slice(&tmp[..n]);
+                    if head_end.is_none() {
+                        if let Some(p) =
+                            raw.windows(4).position(|w| w == b"\r\n\r\n")
+                        {
+                            head_end = Some(p + 4);
+                            let head = String::from_utf8_lossy(&raw[..p]);
+                            content_len = head
+                                .lines()
+                                .find(|l| l.to_ascii_lowercase().starts_with("content-length:"))
+                                .and_then(|l| l.split(':').nth(1))
+                                .and_then(|v| v.trim().parse::<usize>().ok())
+                                .unwrap_or(0);
+                        }
+                    }
+                    if let Some(he) = head_end {
+                        if raw.len() >= he + content_len {
+                            break;
+                        }
+                    }
+                }
+                let text = String::from_utf8_lossy(&raw).to_string();
+                if text.starts_with("POST /v1/load") {
+                    let _ = tx.send(text);
+                }
+                let body = "{}";
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = stream.write_all(resp.as_bytes());
+                let _ = stream.flush();
+            }
+        });
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let mut cfg = Config::default();
+        cfg.monitor_url = format!("http://127.0.0.1:{port}");
+        // Keep resolve_monitor_url on the fallback (no basalt_config lookup):
+        cfg.basalt_config = "/nonexistent-test/basalt_config.json".into();
+        cfg.launch_mode = crate::config::LAUNCH_MODE_COMMAND.to_string();
+        cfg.service = "bm-no-such-service".into();
+        let shared = crate::ui::new_context(cfg, Sudo::new(""), rt.handle().clone());
+        let res = reload_model_after_restart(&shared, "DeepSeek-V4.1-Flash-1214-iq1");
+        assert!(res.is_ok(), "reload failed: {res:?}");
+        let posted = rx.recv_timeout(Duration::from_secs(5)).expect("POST /v1/load sent");
+        assert!(posted.starts_with("POST /v1/load"));
+        assert!(
+            posted.contains("\"model\":\"DeepSeek-V4.1-Flash-1214-iq1\""),
+            "POST must name the model to reload: {posted}"
+        );
+        server.join().unwrap();
+        // Empty target: nothing to reload, no HTTP call needed.
+        let res_empty = reload_model_after_restart(&shared, "   ");
+        assert!(res_empty.is_ok());
+        drop(shared);
+        drop(rt);
     }
 }

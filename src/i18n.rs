@@ -812,6 +812,7 @@ mod tests {
             "Other apps",
             "Peer",
             "Plan preview failed (exit {code})",
+            "Reload",
             "Plan preview timed out",
             "Preallocate",
             "Prompt help",

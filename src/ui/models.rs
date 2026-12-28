@@ -174,9 +174,6 @@ pub struct ModelsApp {
     model_ids: HashMap<String, String>,
     /// Latest `/v1/models` states: model id → raw status string.
     server_model_states: HashMap<String, String>,
-    /// Whether the engine was active in the latest `/v1/models` poll (drives
-    /// the «Model settings» tab's running state / Save-and-restart label).
-    engine_active: bool,
     /// Background `/v1/models` poller results: `(engine_active, states)`.
     server_rx: Option<mpsc::Receiver<(bool, HashMap<String, String>)>>,
     /// Set by the Close button; the host closes the viewport (the legacy
@@ -647,6 +644,17 @@ fn download_button_enabled(
     !installed_in_search && (!installed || update_available)
 }
 
+/// Pick the model id to reload after the restart: the first currently-loaded
+/// alias from `/v1/models`, else the edited entry's alias (fallback).
+fn reload_target_from_loaded(loaded: &[String], fallback: &str) -> String {
+    loaded
+        .iter()
+        .map(|s| s.trim())
+        .find(|s| !s.is_empty())
+        .unwrap_or_else(|| fallback.trim())
+        .to_string()
+}
+
 /// A row of the models table as displayed: an owner group title or a
 /// model row (user request 26.12.2026: the Repository column left the table
 /// and became group header rows; grouping is per HF owner).
@@ -816,7 +824,6 @@ impl ModelsApp {
             meta_filter_applied: String::new(),
             model_ids,
             server_model_states: HashMap::new(),
-            engine_active: false,
             server_rx: Some(server_rx),
             should_close: false,
             page_mode: false,
@@ -891,7 +898,6 @@ impl ModelsApp {
             meta_filter_applied: String::new(),
             model_ids: HashMap::new(),
             server_model_states: HashMap::new(),
-            engine_active: false,
             server_rx: None,
             should_close: false,
             page_mode: false,
@@ -1304,8 +1310,7 @@ impl ModelsApp {
         if let Some(rx) = &self.server_rx {
             loop {
                 match rx.try_recv() {
-                    Ok((active, states)) => {
-                        self.engine_active = active;
+                    Ok((_active, states)) => {
                         // Feed the tray animation/tooltip (loading/unloading and
                         // loaded-model lines) even while this dialog is open.
                         super::apply_server_model_states(&self.shared, &states);
@@ -1323,6 +1328,12 @@ impl ModelsApp {
             match rx.try_recv() {
                 Ok(res) => {
                     self.restart_rx = None;
+                    if let Some(tab) = self.model_settings.as_mut() {
+                        tab.set_restart_busy(false);
+                        if res.is_ok() {
+                            tab.note_restart_finished();
+                        }
+                    }
                     if let Err(e) = res {
                         if !e.trim().is_empty() {
                             let service = self.shared.with_config(|c| c.service.clone());
@@ -1331,7 +1342,12 @@ impl ModelsApp {
                     }
                 }
                 Err(mpsc::TryRecvError::Empty) => {}
-                Err(mpsc::TryRecvError::Disconnected) => self.restart_rx = None,
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.restart_rx = None;
+                    if let Some(tab) = self.model_settings.as_mut() {
+                        tab.set_restart_busy(false);
+                    }
+                }
             }
         }
         if let Some(rx) = &self.scan_rx {
@@ -3356,6 +3372,13 @@ impl ModelsApp {
         let mut spec_ptabs: Vec<(PTab, widgets::TabSpec)> = Vec::new();
         spec_ptabs.push((PTab::Overview, widgets::TabSpec::new(i18n::tr("Overview"))));
         if installed {
+            // «Model settings» (Russian label «Настройка») goes right AFTER
+            // Overview (user request 28.12.2026: «помести после обзора,
+            // назови настройка»).
+            spec_ptabs.push((
+                PTab::ModelSettings,
+                widgets::TabSpec::new(i18n::tr("Model settings")),
+            ));
             spec_ptabs.push((PTab::Sections, widgets::TabSpec::new(i18n::tr("Sections"))));
             spec_ptabs.push((PTab::Meta, widgets::TabSpec::new(i18n::tr("Pack Metadata"))));
         }
@@ -3363,14 +3386,6 @@ impl ModelsApp {
             PTab::Hf,
             widgets::TabSpec::new(i18n::tr("HF")).enabled(has_repo),
         ));
-        if installed {
-            // «Model settings» belongs to the Models section (user request
-            // 28.12.2026: it was wrongly put into Overview).
-            spec_ptabs.push((
-                PTab::ModelSettings,
-                widgets::TabSpec::new(i18n::tr("Model settings")),
-            ));
-        }
         let selected_idx = spec_ptabs
             .iter()
             .position(|(p, _)| *p == self.params_tab)
@@ -3429,28 +3444,70 @@ impl ModelsApp {
             self.model_settings = Some(ModelSettingsTab::open(&self.shared, &key));
         }
         let shared = self.shared.clone();
-        let active = self.engine_active;
-        let mut restart = false;
+        // Header state follows the SELECTED model (user report 28.12.2026:
+        // «на любой выбранной модели пишет запущен!»): «Running» only when
+        // this row is actually loaded in the engine, otherwise «Stopped»
+        // like the desktop editor's running flag for the edited model.
+        let loaded = self.row_is_loaded(row);
+        let busy = self.restart_rx.is_some();
+        let mut restart_fallback: Option<String> = None;
         if let Some(tab) = self.model_settings.as_mut() {
-            tab.set_running(active);
+            tab.set_running(loaded);
+            tab.set_restart_busy(busy);
             tab.poll(ui.ctx(), &shared);
             tab.render(ui, &shared);
-            restart = tab.take_restart_request();
+            if tab.take_restart_request() {
+                restart_fallback = Some(tab.model_title().to_string());
+            }
         }
-        if restart {
-            self.spawn_engine_restart();
+        if let Some(fallback) = restart_fallback {
+            let target = self.reload_target(&fallback);
+            self.spawn_engine_restart(&target);
         }
     }
 
-    fn spawn_engine_restart(&mut self) {
+    /// Which model the restart should reload after Save: the model loaded in
+    /// the engine right now (so it comes back with the saved settings), the
+    /// edited entry's alias as fallback when nothing is loaded.
+    fn reload_target(&self, fallback: &str) -> String {
+        let loaded = self
+            .shared
+            .loaded_models
+            .lock()
+            .map(|v| v.clone())
+            .unwrap_or_default();
+        if !loaded.is_empty() {
+            return reload_target_from_loaded(&loaded, fallback);
+        }
+        // The swap poll may not have updated shared.loaded_models yet; use
+        // our own `/v1/models` snapshot.
+        let mut from_states: Vec<String> = self
+            .server_model_states
+            .iter()
+            .filter(|(_, v)| {
+                crate::engine::is_loaded_server_state(
+                    &crate::engine::normalize_server_state(v),
+                )
+            })
+            .map(|(k, _)| k.clone())
+            .collect();
+        from_states.sort();
+        reload_target_from_loaded(&from_states, fallback)
+    }
+
+    fn spawn_engine_restart(&mut self, reload_model: &str) {
         if self.restart_rx.is_some() {
             return;
         }
         let (tx, rx) = mpsc::channel();
         self.restart_rx = Some(rx);
+        if let Some(tab) = self.model_settings.as_mut() {
+            tab.set_restart_busy(true);
+        }
         let shared = self.shared.clone();
+        let reload_model = reload_model.trim().to_string();
         std::thread::spawn(move || {
-            let res = crate::ui::main_window::restart_engine(&shared);
+            let res = crate::ui::main_window::restart_engine(&shared, &reload_model);
             let _ = tx.send(res);
         });
     }
@@ -7688,7 +7745,10 @@ mod tests {
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
         let config_path = dir.join("basalt_config.json");
         let cfg_json = serde_json::json!({
-            "models": [{"alias": "M", "model": "/models/M.basalt", "max-context": 131072, "kv": "fp8"}]
+            "models": [
+                {"alias": "M", "model": "/models/M.basalt", "max-context": 131072, "kv": "fp8"},
+                {"alias": "N", "model": "/models/N.basalt", "max-context": 65536, "kv": "int8"}
+            ]
         });
         std::fs::write(&config_path, cfg_json.to_string()).unwrap();
         let mut cfg = crate::config::Config::default();
@@ -7701,23 +7761,42 @@ mod tests {
         let rt = tokio::runtime::Runtime::new().unwrap();
         let shared = crate::ui::new_context(cfg, crate::sudo::Sudo::new(""), rt.handle().clone());
         let mut app = ModelsApp::test_new(shared, dir.clone());
-        app.local = vec![LocalModel {
-            name: "M.basalt".into(),
-            path: dir.join("M.basalt"),
-            repo: "owner/Repo".into(),
-            status: "up_to_date".into(),
-            has_update: false,
-            local_size: 10,
-            remote_size: Some(10),
-            download_url: String::new(),
-            oid: String::new(),
-            mtime: String::new(),
-            arch: String::new(),
-            experts: 0,
-            expert_used: 0,
-            context: 0,
-            advice: Vec::new(),
-        }];
+        app.local = vec![
+            LocalModel {
+                name: "M.basalt".into(),
+                path: dir.join("M.basalt"),
+                repo: "owner/Repo".into(),
+                status: "up_to_date".into(),
+                has_update: false,
+                local_size: 10,
+                remote_size: Some(10),
+                download_url: String::new(),
+                oid: String::new(),
+                mtime: String::new(),
+                arch: String::new(),
+                experts: 0,
+                expert_used: 0,
+                context: 0,
+                advice: Vec::new(),
+            },
+            LocalModel {
+                name: "N.basalt".into(),
+                path: dir.join("N.basalt"),
+                repo: "owner/Repo".into(),
+                status: "up_to_date".into(),
+                has_update: false,
+                local_size: 12,
+                remote_size: Some(12),
+                download_url: String::new(),
+                oid: String::new(),
+                mtime: String::new(),
+                arch: String::new(),
+                experts: 0,
+                expert_used: 0,
+                context: 0,
+                advice: Vec::new(),
+            },
+        ];
         app.selected = Some(0);
         let ctx = egui::Context::default();
         let size = egui::vec2(1400.0, 900.0);
@@ -7762,6 +7841,19 @@ mod tests {
             t.iter().any(|x| x == &i18n::tr("Model settings")),
             "Model-settings tab missing from Models pane: {t:?}"
         );
+        // Tab order: Overview → Model settings («Настройка») → Sections.
+        let pos = |label: &str| {
+            t.iter()
+                .position(|x| x == &i18n::tr(label))
+                .unwrap_or_else(|| panic!("tab label {label:?} missing: {t:?}"))
+        };
+        assert!(
+            pos("Overview") < pos("Model settings")
+                && pos("Model settings") < pos("Sections")
+                && pos("Sections") < pos("Pack Metadata")
+                && pos("Pack Metadata") < pos("HF"),
+            "wrong Models tab order: {t:?}"
+        );
 
         // Switch to it: the editor opens for the selected file-name entry and
         // the debounced plan preview eventually renders the verdict.
@@ -7785,28 +7877,77 @@ mod tests {
         );
         assert!(joined.contains(&i18n::tr("Context")), "{joined}");
         assert!(joined.contains(&i18n::tr("Save")), "{joined}");
-        assert!(joined.contains(&i18n::tr("Cancel")), "{joined}");
+        assert!(joined.contains(&i18n::tr("Reload")), "{joined}");
         assert!(joined.contains("basalt_config.json"), "{joined}");
         assert!(
+            !joined.contains(&i18n::tr("Cancel")),
+            "Cancel button removed: {joined}"
+        );
+        assert!(
             !joined.contains(&i18n::tr("Save and restart")),
-            "engine stopped => plain Save: {joined}"
+            "Save button is always «Save»: {joined}"
+        );
+        // Nothing loaded yet: the header must say Stopped, not Running.
+        assert!(joined.contains(&i18n::tr("Stopped")), "{joined}");
+        assert!(
+            !joined.contains(&i18n::tr("Running")),
+            "unloaded selected model must not read Running: {joined}"
         );
 
-        // With the engine active the footer switches to Save and restart.
-        app.engine_active = true;
+        // Mark M.basalt loaded in the `/v1/models` snapshot: now the header
+        // says Running and the Reload toggle is active; selecting the OTHER
+        // (unloaded) model must go back to Stopped (user report 28.12.2026:
+        // «на любой выбранной модели пишет запущен!»).
+        app.server_model_states.insert("M.basalt".into(), "loaded".into());
         let mut out = ctx.run_ui(input(), |ui| app.render(ui));
         out.textures_delta.clear();
-        let joined2 = gather(&out).join(" | ");
+        let joined_m = gather(&out).join(" | ");
+        assert!(joined_m.contains(&i18n::tr("Running")), "{joined_m}");
+        assert!(!joined_m.contains(&i18n::tr("Stopped")), "{joined_m}");
+        assert!(joined_m.contains(&i18n::tr("Save")), "{joined_m}");
+        assert!(joined_m.contains(&i18n::tr("Reload")), "{joined_m}");
         assert!(
-            joined2.contains(&i18n::tr("Save and restart")),
-            "engine active => Save and restart: {joined2}"
+            !joined_m.contains(&i18n::tr("Save and restart")),
+            "Save label never changes: {joined_m}"
         );
         assert!(
-            !joined2.contains(&i18n::tr("Model settings unavailable")),
-            "entry must be found by file name: {joined2}"
+            !joined_m.contains(&i18n::tr("Model settings unavailable")),
+            "entry must be found by file name: {joined_m}"
+        );
+
+        app.selected = Some(1);
+        let mut out = ctx.run_ui(input(), |ui| app.render(ui));
+        out.textures_delta.clear();
+        let joined_n = gather(&out).join(" | ");
+        assert!(
+            joined_n.contains(&i18n::tr("Stopped")) && !joined_n.contains(&i18n::tr("Running")),
+            "unloaded N must read Stopped while M is loaded: {joined_n}"
+        );
+        assert!(
+            joined_n.contains(&i18n::tr("Save")),
+            "Save visible for unlocked model: {joined_n}"
         );
         drop(app);
         drop(rt);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn reload_target_prefers_the_loaded_model_over_the_edited_alias() {
+        // The engine had DeepSeek loaded while another entry is edited: the
+        // restart reloads the loaded model so its saved settings take effect.
+        assert_eq!(
+            reload_target_from_loaded(&["DeepSeek-V4.1-Flash-1214-iq1".to_string()], "Qwen3"),
+            "DeepSeek-V4.1-Flash-1214-iq1"
+        );
+        // Nothing loaded yet: fall back to the edited entry's alias.
+        assert_eq!(
+            reload_target_from_loaded(&[], " Qwen4-35B-A3B "),
+            "Qwen4-35B-A3B"
+        );
+        assert_eq!(
+            reload_target_from_loaded(&[String::new()], "Wanted"),
+            "Wanted"
+        );
     }
 }

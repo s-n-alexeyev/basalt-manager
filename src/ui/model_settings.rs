@@ -372,8 +372,12 @@ pub struct ModelSettingsTab {
     engine_bin: Option<PathBuf>,
     engine_work_dir: Option<PathBuf>,
     menus: HashMap<String, bool>,
+    /// Save asks the Models page to restart the engine (and reload the model);
+    /// the footer toggle «Reload» controls it when the engine is running.
+    reload_after_save: bool,
     restart_requested: bool,
-    cancel_requested: bool,
+    /// True while the Models page's restart/reload worker is in flight.
+    restart_busy: bool,
 }
 
 impl ModelSettingsTab {
@@ -415,8 +419,9 @@ impl ModelSettingsTab {
             engine_bin: None,
             engine_work_dir: None,
             menus: HashMap::new(),
+            reload_after_save: true,
             restart_requested: false,
-            cancel_requested: false,
+            restart_busy: false,
         };
         let (raw, err) = shared.sudo.read_text_file(&config_path);
         if !err.is_empty() && raw.trim().is_empty() {
@@ -516,6 +521,31 @@ impl ModelSettingsTab {
 
     pub fn take_restart_request(&mut self) -> bool {
         std::mem::take(&mut self.restart_requested)
+    }
+
+    /// Model alias of the edited entry (fallback reload target).
+    pub fn model_title(&self) -> &str {
+        &self.model_title
+    }
+
+    /// Disables Save/labels while the Models page restarts the engine.
+    pub fn set_restart_busy(&mut self, busy: bool) {
+        self.restart_busy = busy;
+    }
+
+    /// Test/branch helper: whether Save triggers the restart+reload.
+    pub fn will_restart_on_save(&self) -> bool {
+        self.running && self.reload_after_save
+    }
+
+    /// Test helper: flip the «Reload» switch like the footer toggle.
+    pub fn set_reload_after_save(&mut self, on: bool) {
+        self.reload_after_save = on;
+    }
+
+    /// Refresh the confirmation once the restart+reload worker succeeded.
+    pub fn note_restart_finished(&mut self) {
+        self.status = Some((i18n::tr("Saved model settings."), Instant::now()));
     }
 
     /// The engine behind the dashboard is running (the tab is only shown
@@ -690,7 +720,7 @@ impl ModelSettingsTab {
         }
         self.original = self.draft.clone();
         self.status = Some((i18n::tr("Saved model settings."), Instant::now()));
-        if self.running {
+        if self.will_restart_on_save() {
             self.restart_requested = true;
         }
         true
@@ -701,16 +731,6 @@ impl ModelSettingsTab {
     // -----------------------------------------------------------------------
 
     pub fn render(&mut self, ui: &mut Ui, shared: &Shared) {
-        if self.cancel_requested {
-            // Discard unsaved edits: back to the saved entry, then re-preview.
-            self.cancel_requested = false;
-            self.draft = self.original.clone();
-            self.context_text = entry_context_text(&self.original);
-            self.validation_error.clear();
-            self.save_error.clear();
-            self.status = None;
-            self.after_change(ui);
-        }
         if !self.available {
             ui.add_space(8.0);
             ui.label(
@@ -755,14 +775,15 @@ impl ModelSettingsTab {
         });
         ui.add_space(8.0);
         let body_max = (ui.available_height() - 44.0).max(40.0);
+        // Scroll ONLY when the content really exceeds the pane: default
+        // `VisibleWhenNeeded` hides the bar when everything fits (user report
+        // 28.12.2026: the always-visible bar appeared with no need to scroll),
+        // and shrinking the height to the content removes the dead empty band
+        // between the plan and the pinned footer.
         egui::ScrollArea::vertical()
             .id_salt("model_settings_body")
             .max_height(body_max)
-            .auto_shrink([false, false])
-            // The Models parameter pane is short: keep the scroll bar
-            // visible so the additional fields (Vision / Preallocate /
-            // N-gram / cards) below the fold are discoverable.
-            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible)
+            .auto_shrink([false, true])
             .show(ui, |ui| {
                 self.render_body(ui);
             });
@@ -1166,71 +1187,132 @@ impl ModelSettingsTab {
     fn render_footer(&mut self, ui: &mut Ui, shared: &Shared) {
         let col = colors(ui);
         let valid = self.validation_error.is_empty();
-        let save_label = if self.running {
-            i18n::tr("Save and restart")
-        } else {
-            i18n::tr("Save")
-        };
-        let save_w = if self.running { 148.0 } else { 92.0 };
-        let cancel_w = 92.0;
-        let gap = 10.0;
+        // Always «Save»: the restart/reload choice is an explicit toggle left
+        // of the button (user request 28.12.2026: «кнопка сохранить и
+        // перегрузить должна называться сохранить, а рядом левее — опция с
+        // чекбоксом в виде выключателя, перегрузить»; Cancel removed).
+        let save_label = i18n::tr("Save");
+        let save_w = 92.0;
+        let reload_label = i18n::tr("Reload");
+        let label_w = ui.ctx().fonts_mut(|f| {
+            f.layout_no_wrap(reload_label.clone(), FontId::proportional(13.0), col.text)
+                .size()
+                .x
+        });
+        let sw_w = 36.0;
+        let sw_h = 18.0;
+        let sw_gap = 8.0;
+        let toggle_w = label_w + sw_gap + sw_w + 6.0;
+        let gap = 14.0;
         let msg: Option<(String, Color32)> = if !self.save_error.is_empty() {
             Some((self.save_error.clone(), col.red))
         } else if !self.validation_error.is_empty() {
             Some((self.validation_error.clone(), col.red))
+        } else if self.restart_busy {
+            Some((i18n::tr("Restarting…"), col.accent))
         } else if let Some((txt, _)) = &self.status {
             Some((txt.clone(), col.green))
         } else {
             None
         };
         let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::hover());
-        let buttons_rect = Rect::from_min_size(
-            pos2(row.right() - save_w - cancel_w - gap, row.top()),
-            vec2(save_w + cancel_w + gap, row.height()),
+        let save_rect = Rect::from_min_size(
+            pos2(row.right() - save_w, row.top()),
+            vec2(save_w, row.height()),
         );
-        let text_rect = Rect::from_min_max(row.left_top(), pos2(buttons_rect.left().max(row.left()), row.bottom()));
+        let toggle_rect = Rect::from_min_size(
+            pos2(save_rect.left() - gap - toggle_w, row.top()),
+            vec2(toggle_w, row.height()),
+        );
+        let text_rect = Rect::from_min_max(
+            row.left_top(),
+            pos2(toggle_rect.left().max(row.left()), row.bottom()),
+        );
         let mut text_ui = ui.new_child(
             egui::UiBuilder::new()
                 .max_rect(text_rect)
                 .layout(egui::Layout::left_to_right(Align::Center)),
         );
         if let Some((m, color)) = msg {
-            text_ui.add(
-                egui::Label::new(RichText::new(m).size(12.5).color(color)).wrap(),
-            );
+            text_ui.add(egui::Label::new(RichText::new(m).size(12.5).color(color)).wrap());
         }
+
+        // «Reload» switch beside Save. Active only while the engine runs; on
+        // when the user wants Save to restart the engine and reload the model.
+        let toggle_enabled = self.running && !self.saving && !self.restart_busy;
+        let toggle_on = self.running && self.reload_after_save;
+        let toggle_resp = ui.interact(
+            toggle_rect,
+            ui.make_persistent_id("ms_reload_toggle"),
+            Sense::click(),
+        );
+        if toggle_enabled && toggle_resp.hovered() {
+            ui.painter().rect_filled(
+                toggle_rect.shrink2(vec2(2.0, 4.0)),
+                CornerRadius::same(4),
+                ui.visuals().widgets.hovered.bg_fill,
+            );
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        let p = ui.painter().with_clip_rect(toggle_rect);
+        let label_color = if toggle_enabled { col.text } else { col.weak };
+        let tg = ui.ctx().fonts_mut(|f| {
+            f.layout_no_wrap(reload_label.clone(), FontId::proportional(13.0), label_color)
+        });
+        p.galley(
+            pos2(
+                toggle_rect.left() + 2.0,
+                toggle_rect.center().y - tg.size().y * 0.5,
+            ),
+            tg.clone(),
+            label_color,
+        );
+        let track_rect = Rect::from_min_size(
+            pos2(toggle_rect.right() - sw_w, toggle_rect.center().y - sw_h * 0.5),
+            vec2(sw_w, sw_h),
+        );
+        let track_color = if !toggle_enabled {
+            col.muted
+        } else if toggle_on {
+            col.accent
+        } else {
+            ui.visuals().widgets.inactive.bg_fill
+        };
+        p.rect_filled(track_rect, CornerRadius::same(9), track_color);
+        let kr = 7.0;
+        let kx = if toggle_on {
+            track_rect.right() - kr - 2.0
+        } else {
+            track_rect.left() + kr + 2.0
+        };
+        p.circle_filled(pos2(kx, track_rect.center().y), kr, col.strong);
+        if toggle_enabled && toggle_resp.clicked() {
+            self.reload_after_save = !self.reload_after_save;
+            ui.ctx().request_repaint();
+        }
+
+        let mut save_clicked = false;
         let mut btn_ui = ui.new_child(
             egui::UiBuilder::new()
-                .max_rect(buttons_rect)
-                .layout(egui::Layout::right_to_left(Align::Center)),
+                .max_rect(save_rect)
+                .layout(egui::Layout::left_to_right(Align::Center)),
         );
-        btn_ui.spacing_mut().item_spacing.x = gap;
-        let mut save_clicked = false;
         if settings_button(
             &mut btn_ui,
             &save_label,
             true,
-            valid && !self.saving,
+            valid && !self.saving && !self.restart_busy,
             save_w,
             &col,
         ) {
             save_clicked = true;
-        }
-        if settings_button(
-            &mut btn_ui,
-            &i18n::tr("Cancel"),
-            false,
-            !self.saving,
-            cancel_w,
-            &col,
-        ) {
-            self.cancel_requested = true;
         }
         if save_clicked {
             let _ = self.save(shared);
             ui.ctx().request_repaint();
         }
     }
+
 }
 
 struct PlanVerdict {
@@ -1430,16 +1512,17 @@ fn caption(ui: &mut Ui, text: &str, color: Color32) {
 
 /// Context field: one composite boxed line with the numeric input on the
 /// left and the model's maximum on the right (like basalt-desktop's
-/// `ms-context` field).
+/// `ms-context` field). No inner frame around the input (user report
+/// 28.12.2026: «зачем в рамке??? и равнение из-за этого кривое»): egui's
+/// default TextEdit frame drew a rounded border around only the left half,
+/// and its 8 px padding indented the value relative to every other field.
+/// The frameless zero-margin edit starts 10 px in like the select labels;
+/// the max caption's right edge sits 26 px from the field's right edge so it
+/// lines up with the select hints before their chevrons.
 fn context_field(ui: &mut Ui, text: &mut String, max_ctx: u64, col: &BoardColors) -> bool {
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), FIELD_H + 4.0), Sense::hover());
     let fill = ui.visuals().extreme_bg_color;
     ui.painter().rect_filled(rect, CornerRadius::same(6), fill);
-    let mut child = ui.new_child(
-        egui::UiBuilder::new()
-            .max_rect(rect.shrink2(vec2(10.0, 2.0)))
-            .layout(egui::Layout::left_to_right(Align::Center)),
-    );
     let max_txt = if max_ctx > 0 {
         format!("{} {}", i18n::tr("Max"), fmt_ctx_arg(max_ctx))
     } else {
@@ -1448,7 +1531,7 @@ fn context_field(ui: &mut Ui, text: &mut String, max_ctx: u64, col: &BoardColors
     let max_w = if max_txt.is_empty() {
         0.0
     } else {
-        child.ctx().fonts_mut(|f| {
+        ui.ctx().fonts_mut(|f| {
             f.layout_no_wrap(
                 max_txt.clone(),
                 FontId::proportional(11.0),
@@ -1456,17 +1539,37 @@ fn context_field(ui: &mut Ui, text: &mut String, max_ctx: u64, col: &BoardColors
             )
             .size()
             .x
-        }) + 12.0
+        })
     };
-    let field_w = (rect.width() - 20.0 - max_w).max(60.0);
+    let right_pad = if max_txt.is_empty() { 10.0 } else { 26.0 };
+    let gap = if max_txt.is_empty() { 0.0 } else { 12.0 };
+    let field_w = (rect.width() - 10.0 - right_pad - max_w - gap).max(60.0);
+    let inner_rect = Rect::from_min_size(
+        pos2(rect.left() + 10.0, rect.top() + 2.0),
+        vec2((rect.width() - 10.0 - right_pad).max(40.0), rect.height() - 4.0),
+    );
+    let mut child = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(inner_rect)
+            .layout(egui::Layout::left_to_right(Align::Center)),
+    );
+    let frameless = egui::Frame::new()
+        .fill(Color32::TRANSPARENT)
+        .inner_margin(Margin::ZERO);
     let resp = child.add_sized(
         vec2(field_w, FIELD_H - 4.0),
-        widgets::text_field(text),
+        widgets::text_field(text).frame(frameless),
     );
     if !max_txt.is_empty() {
-        child.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-            ui.label(RichText::new(max_txt).size(11.0).color(col.weak));
-        });
+        // Same right inset (26 px) as the select fields' hints, so the
+        // right column lines up across Context / KV / N-gram / Card mode.
+        ui.painter().text(
+            pos2(rect.right() - 26.0, rect.center().y),
+            Align2::RIGHT_CENTER,
+            max_txt,
+            FontId::proportional(11.0),
+            col.weak,
+        );
     }
     resp.changed()
 }
@@ -2203,10 +2306,18 @@ mod tests {
         assert!(lines.contains(&"int8"));
         assert!(!lines.contains(&"--vision"), "vision is not a plan flag");
 
-        // Save while running: merge into the entry, restart requested.
+        // Save while running: merge into the entry; the «Reload» toggle is on
+        // by default so a restart+reload is requested.
+        assert!(tab.will_restart_on_save());
         assert!(tab.save(&shared), "save error: {}", tab.save_error);
         assert!(tab.take_restart_request());
         assert!(!tab.take_restart_request());
+        // Turning the «Reload» switch off saves without restarting.
+        tab.set_reload_after_save(false);
+        assert!(!tab.will_restart_on_save());
+        assert!(tab.save(&shared), "save error: {}", tab.save_error);
+        assert!(!tab.take_restart_request(), "Reload toggle off => plain save");
+        tab.set_reload_after_save(true);
         let after: Value =
             serde_json::from_str(&std::fs::read_to_string(&config_path).unwrap()).unwrap();
         let a = after["models"][0].as_object().unwrap();
@@ -2284,6 +2395,177 @@ mod tests {
         v
     }
 
+    /// The scroll bar appears only when the form really overflows (user
+    /// report 28.12.2026: «зачем появляется скроллинг, если в нем нет
+    /// нужды»): the old `AlwaysVisible` drew it — and reserved the full
+    /// scroll-area height — even when everything fit.
+    #[cfg(unix)]
+    #[test]
+    fn settings_scrollbar_only_appears_when_needed() {
+        let dir = temp_dir("scrollbar");
+        let script = fake_engine(&dir, &sample_plan_value());
+        let (_rt, shared, _cfg) = test_shared(&dir, &script, test_entry());
+        let mut tab = ModelSettingsTab::open(&shared, "TestModel");
+        assert!(tab.available);
+        wait_preview(&mut tab, &shared);
+        tab.preview_due_at = None;
+        tab.preview_rx = None;
+        let ctx = egui::Context::default();
+        fn input(size: egui::Vec2) -> egui::RawInput {
+            let mut i = egui::RawInput::default();
+            i.screen_rect = Some(Rect::from_min_size(Pos2::ZERO, size));
+            i.viewports = std::iter::once((
+                egui::ViewportId::ROOT,
+                egui::ViewportInfo {
+                    inner_rect: Some(Rect::from_min_size(Pos2::ZERO, size)),
+                    ..Default::default()
+                },
+            ))
+            .collect();
+            i
+        }
+        // A vertical scrollbar slab: a tall narrow filled rect near the pane's
+        // right edge (background/handle painted by egui's ScrollArea).
+        fn count_slabs(shape: &egui::Shape, pane: Rect, count: &mut usize) {
+            match shape {
+                egui::epaint::Shape::Rect(r) => {
+                    // egui's floating scrollbar paints a 0.5-1 px slab at the
+                    // pane edge (transparent when dormant) plus a handle.
+                    let near_right = (r.rect.right() - pane.right()).abs() <= 3.0
+                        || (r.rect.left() - pane.right()).abs() <= 3.0;
+                    if r.rect.width() <= 3.0
+                        && r.rect.height() >= 20.0
+                        && near_right
+                    {
+                        *count += 1;
+                    }
+                }
+                egui::epaint::Shape::Vec(v) => {
+                    for s in v {
+                        count_slabs(s, pane, count);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let scroll_slabs = |out: &egui::FullOutput, pane: Rect| -> usize {
+            let mut count = 0;
+            for sh in &out.shapes {
+                count_slabs(&sh.shape, pane, &mut count);
+            }
+            count
+        };
+        // Tall pane: all content fits -> NO scrollbar.
+        let tall = vec2(1280.0, 900.0);
+        let mut out = ctx.run_ui(input(tall), |ui| tab.render(ui, &shared));
+        out.textures_delta.clear();
+        let mut out2 = ctx.run_ui(input(tall), |ui| tab.render(ui, &shared));
+        out2.textures_delta.clear();
+        let pane = Rect::from_min_size(Pos2::ZERO, tall);
+        assert_eq!(
+            scroll_slabs(&out2, pane),
+            0,
+            "no scroll bar may paint when the content fits"
+        );
+        let _ = out;
+        // Short pane: content overflows -> the scroll bar shows itself.
+        tab.preview_due_at = None;
+        tab.preview_rx = None;
+        let short = vec2(1280.0, 200.0);
+        let mut out = ctx.run_ui(input(short), |ui| tab.render(ui, &shared));
+        out.textures_delta.clear();
+        let mut out2 = ctx.run_ui(input(short), |ui| tab.render(ui, &shared));
+        out2.textures_delta.clear();
+        let out = out2;
+        let pane = Rect::from_min_size(Pos2::ZERO, short);
+        assert!(
+            scroll_slabs(&out, pane) >= 1,
+            "overflowing content must show the scroll bar"
+        );
+        drop(tab);
+        drop(shared);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The Context field is borderless inside and its value + max caption
+    /// line up with the other fields (user report 28.12.2026: «зачем в
+    /// рамке??? и равнение из-за этого кривое»). Previously the default
+    /// TextEdit frame drew a rounded border around only the left input and
+    /// its 8 px padding indented the value; the max caption also sat 16 px
+    /// further right than select hints.
+    #[cfg(unix)]
+    #[test]
+    fn context_field_is_borderless_and_aligned_with_select_fields() {
+        let dir = temp_dir("ctxalign");
+        let script = fake_engine(&dir, &sample_plan_value());
+        let (_rt, shared, _cfg) = test_shared(&dir, &script, test_entry());
+        let mut tab = ModelSettingsTab::open(&shared, "TestModel");
+        assert!(tab.available);
+        wait_preview(&mut tab, &shared);
+        tab.preview_due_at = None;
+        tab.preview_rx = None;
+        let ctx = egui::Context::default();
+        let mut out = ctx.run_ui(headless_input(), |ui| tab.render(ui, &shared));
+        out.textures_delta.clear();
+
+        fn gather(shape: &egui::Shape, out: &mut Vec<(String, Rect)>) {
+            match shape {
+                egui::Shape::Text(t) => out.push((
+                    t.galley.text().to_string(),
+                    Rect::from_min_size(t.pos, t.galley.size()),
+                )),
+                egui::Shape::Vec(v) => {
+                    for s in v {
+                        gather(s, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut texts = Vec::new();
+        for sh in &out.shapes {
+            gather(&sh.shape, &mut texts);
+        }
+        let find = |s: &str| -> Rect {
+            texts
+                .iter()
+                .find(|(t, _)| t == s)
+                .unwrap_or_else(|| panic!("text {s:?} missing: {texts:?}"))
+                .1
+        };
+        let value = find("131072");
+        let kv = find("nvfp4");
+        assert!(
+            (value.left() - kv.left()).abs() < 1.0,
+            "context value must start at the select-label x: {} vs {}",
+            value.left(),
+            kv.left()
+        );
+        let max_label = format!("{} {}", i18n::tr("Max"), format_context(1048576));
+        let max_rect = find(&max_label);
+        let hint_rect = find(&i18n::tr("Smallest"));
+        assert!(
+            (max_rect.right() - hint_rect.right()).abs() < 1.0,
+            "Max caption right edge must align with select hints: {} vs {}",
+            max_rect.right(),
+            hint_rect.right()
+        );
+        // No stroked rectangle may frame the value (inner TextEdit border).
+        let framed = out.shapes.iter().any(|sh| match &sh.shape {
+            egui::epaint::Shape::Rect(r) => {
+                r.stroke.width > 0.0
+                    && r.rect.contains(pos2(value.left() + 4.0, value.center().y))
+                    && r.rect.width() > 40.0
+                    && r.rect.height() <= 40.0
+            }
+            _ => false,
+        });
+        assert!(!framed, "context input must not paint an inner frame");
+        drop(tab);
+        drop(shared);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[cfg(unix)]
     #[test]
     fn model_settings_renders_fields_plan_verdict_and_footer() {
@@ -2308,8 +2590,8 @@ mod tests {
             "Cards",
             "Fits on the cards",
             "All VRAM",
-            "Save and restart",
-            "Cancel",
+            "Save",
+            "Reload",
         ] {
             let want = i18n::tr(key);
             assert!(
@@ -2317,6 +2599,14 @@ mod tests {
                 "missing {key:?} ({want:?}) in {joined}"
             );
         }
+        assert!(
+            !texts.iter().any(|x| x == &i18n::tr("Cancel")),
+            "Cancel button removed: {joined}"
+        );
+        assert!(
+            !joined.contains(&i18n::tr("Save and restart")),
+            "Save button is always just «Save»: {joined}"
+        );
         assert!(joined.contains("TestModel"), "{joined}");
         assert!(joined.contains("basalt_config.json"), "{joined}");
         assert!(
