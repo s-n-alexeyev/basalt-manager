@@ -842,6 +842,9 @@ pub fn take_column_width_changes() -> Option<HashMap<String, Vec<f32>>> {
 pub struct TabSpec {
     pub label: String,
     pub enabled: bool,
+    /// Optional leading glyph (detail tabs, user request 29.12.2026); drawn at
+    /// 16→14 px before the label inside the same chip.
+    pub icon: Option<crate::ui::vector_icons::VectorIcon>,
 }
 
 impl TabSpec {
@@ -849,10 +852,15 @@ impl TabSpec {
         Self {
             label: label.into(),
             enabled: true,
+            icon: None,
         }
     }
     pub fn enabled(mut self, enabled: bool) -> Self {
         self.enabled = enabled;
+        self
+    }
+    pub fn icon(mut self, icon: crate::ui::vector_icons::VectorIcon) -> Self {
+        self.icon = Some(icon);
         self
     }
 }
@@ -1071,7 +1079,8 @@ pub fn tab_bar(ui: &mut Ui, id_salt: &str, tabs: &[TabSpec], selected: usize) ->
             let galley = ui.ctx().fonts_mut(|f| {
                 f.layout_no_wrap(tab.label.clone(), font_id.clone(), Color32::WHITE)
             });
-            (galley.size().x + 26.0).max(58.0)
+            let icon_space = if tab.icon.is_some() { 14.0 + 6.0 } else { 0.0 };
+            (galley.size().x + 26.0 + icon_space).max(58.0)
         })
         .collect();
     let total_w: f32 = widths.iter().sum();
@@ -1177,8 +1186,30 @@ pub fn tab_bar(ui: &mut Ui, id_salt: &str, tabs: &[TabSpec], selected: usize) ->
                 let galley = ui
                     .ctx()
                     .fonts_mut(|f| f.layout_no_wrap(tab.label.clone(), font_id.clone(), color));
-                let text_pos = tab_rect.center() - galley.size() * 0.5;
-                painter.galley(text_pos, galley, color);
+                // Icon + label centred as one group inside the chip; the
+                // qBittorrent glyph stays small (14 px) so it fits next to the
+                // label (user request 29.12.2026: «значки ... умещались»).
+                let icon_size = 14.0;
+                let has_icon = tab.icon.is_some();
+                let content_w = if has_icon {
+                    icon_size + 6.0 + galley.size().x
+                } else {
+                    galley.size().x
+                };
+                let start_x = tab_rect.center().x - content_w * 0.5;
+                if let Some(icon) = tab.icon {
+                    let icon_rect = Rect::from_min_size(
+                        pos2(start_x, tab_rect.center().y - icon_size * 0.5),
+                        vec2(icon_size, icon_size),
+                    );
+                    crate::ui::vector_icons::paint_icon(ui, icon_rect, icon, color);
+                }
+                let text_x = if has_icon { start_x + icon_size + 6.0 } else { start_x };
+                painter.galley(
+                    pos2(text_x, tab_rect.center().y - galley.size().y * 0.5),
+                    galley,
+                    color,
+                );
                 if enabled && resp.clicked() {
                     clicked = Some(idx);
                 }

@@ -1345,60 +1345,45 @@ impl TorrentShareApp {
         egui::Panel::bottom("ts_details")
             .resizable(false)
             .show_separator_line(false)
-            // Separate rounded card; the drag grip lives in its OWN band
-            // between the table and this card (user request 29.12.2026:
-            // «хендл должен между секциями, а не на секции»), so this card
-            // keeps no top outer margin — the grip band provides the gap.
-            // Height is driven by that grip, persisted in split_sizes.
+            // The drag grip lives in its own band between the table and this
+            // panel (user request 29.12.2026), so no top outer margin here;
+            // height is driven by that grip, persisted in split_sizes. Tabs +
+            // content use the SAME widgets as the Engine page tabs
+            // (`tab_bar` + `tab_pane`) so the style matches app-wide (user
+            // request 29.12.2026: «стил табов ... выдержан»).
             .exact_size(self.details_h)
-            .frame(widgets::card_frame(
-                ui,
-                egui::Margin::symmetric(8, 2),
-                egui::Margin::ZERO,
-            ))
+            .frame(
+                egui::Frame::new()
+                    .fill(egui::Color32::TRANSPARENT)
+                    .inner_margin(egui::Margin::ZERO)
+                    .stroke(egui::Stroke::NONE),
+            )
             .show(ui, |ui| {
-                ui.add_space(2.0);
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 6.0;
-                    let tabs: [(crate::ui::vector_icons::VectorIcon, String); 5] = [
-                        (
-                            crate::ui::vector_icons::VectorIcon::TabGeneral,
-                            i18n::tr("General"),
-                        ),
-                        (
-                            crate::ui::vector_icons::VectorIcon::TabTrackers,
-                            i18n::tr("Trackers"),
-                        ),
-                        (
-                            crate::ui::vector_icons::VectorIcon::TabPeers,
-                            i18n::tr("Peers"),
-                        ),
-                        (
-                            crate::ui::vector_icons::VectorIcon::TabWebseeds,
-                            i18n::tr("Web seeds"),
-                        ),
-                        (
-                            crate::ui::vector_icons::VectorIcon::TabFiles,
-                            i18n::tr("Files"),
-                        ),
-                    ];
-                    for (i, (icon, label)) in tabs.iter().enumerate() {
-                        if detail_tab_button(ui, *icon, label, detail_tab == i).clicked() {
-                            detail_tab = i;
-                        }
-                    }
+                let specs: Vec<widgets::TabSpec> = vec![
+                    widgets::TabSpec::new(i18n::tr("General")).icon(VectorIcon::TabGeneral),
+                    widgets::TabSpec::new(i18n::tr("Trackers")).icon(VectorIcon::TabTrackers),
+                    widgets::TabSpec::new(i18n::tr("Peers")).icon(VectorIcon::TabPeers),
+                    widgets::TabSpec::new(i18n::tr("Web seeds")).icon(VectorIcon::TabWebseeds),
+                    widgets::TabSpec::new(i18n::tr("Files")).icon(VectorIcon::TabFiles),
+                ];
+                let bar = widgets::tab_bar(ui, "ts_detail_tabs", &specs, detail_tab);
+                if let Some(i) = bar.clicked {
+                    detail_tab = i;
+                }
+                widgets::tab_pane(ui, &bar, |ui| {
+                    egui::ScrollArea::vertical()
+                        .id_salt("ts_details_scroll")
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| match &selected_snapshot {
+                            Some(snap) => render_detail_body(ui, detail_tab, snap),
+                            None => {
+                                ui.add_space(12.0);
+                                ui.label(
+                                    egui::RichText::new(i18n::tr("No torrent selected")).weak(),
+                                );
+                            }
+                        });
                 });
-                ui.add_space(2.0);
-                egui::ScrollArea::vertical()
-                    .id_salt("ts_details_scroll")
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| match &selected_snapshot {
-                        Some(snap) => render_detail_body(ui, detail_tab, snap),
-                        None => {
-                            ui.add_space(12.0);
-                            ui.label(egui::RichText::new(i18n::tr("No torrent selected")).weak());
-                        }
-                    });
             });
         self.detail_tab = detail_tab;
 
@@ -2202,82 +2187,6 @@ fn paint_details_grip(ui: &egui::Ui, rect: Rect, active: bool) {
     }
 }
 
-/// Detail tab chip drawn with the SAME visuals as `widgets::tab_bar` chips
-/// (our tab style: rounded `CORNER_R`, `TAB_H` height, inactive/hover/base
-/// fills, accent bottom line on the selected tab) but with a qBittorrent
-/// glyph sized to fit (16 px, user request 29.12.2026: «значки ... сделай
-/// такого размера чтобы умещались»).
-fn detail_tab_button(
-    ui: &mut Ui,
-    icon: crate::ui::vector_icons::VectorIcon,
-    label: &str,
-    selected: bool,
-) -> egui::Response {
-    let visuals = ui.visuals().clone();
-    let dark = visuals.dark_mode;
-    let base_fill = widgets::tab_pane_fill(ui);
-    let inactive_fill = if dark {
-        egui::Color32::from_rgb(47, 50, 57)
-    } else {
-        egui::Color32::from_rgb(230, 233, 239)
-    };
-    let hover_fill = if dark {
-        egui::Color32::from_rgb(61, 66, 77)
-    } else {
-        egui::Color32::from_rgb(217, 222, 233)
-    };
-    let accent = super::accent_color(!dark);
-    let font = egui::TextStyle::Button.resolve(&ui.style().clone());
-    let g_text = ui
-        .ctx()
-        .fonts_mut(|f| f.layout_no_wrap(label.to_string(), font, egui::Color32::WHITE));
-    let icon_size = 16.0;
-    let gap = 6.0;
-    let w = (g_text.size().x + 26.0 + icon_size + gap).max(58.0);
-    let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, widgets::TAB_H), egui::Sense::click());
-    let hovered = resp.hovered();
-    let fill = if selected {
-        base_fill
-    } else if hovered {
-        hover_fill
-    } else {
-        inactive_fill
-    };
-    let cr = egui::CornerRadius::same(widgets::CORNER_R as u8);
-    ui.painter().rect_filled(rect, cr, fill);
-    if selected {
-        let line = egui::Rect::from_min_max(
-            pos2(rect.left() + 3.0, rect.bottom() - 2.0),
-            pos2(rect.right() - 3.0, rect.bottom()),
-        );
-        ui.painter().rect_filled(line, 0, accent);
-    }
-    let color = if selected {
-        visuals.strong_text_color()
-    } else {
-        visuals.text_color()
-    };
-    // Icon + label centred as one group inside the chip.
-    let content_w = icon_size + gap + g_text.size().x;
-    let start = rect.center().x - content_w * 0.5;
-    let icon_rect = egui::Rect::from_min_size(
-        pos2(start, rect.center().y - icon_size * 0.5),
-        egui::vec2(icon_size, icon_size),
-    );
-    crate::ui::vector_icons::paint_icon(ui, icon_rect, icon, color);
-    ui.painter().galley(
-        pos2(
-            start + icon_size + gap,
-            rect.center().y - g_text.size().y * 0.5,
-        ),
-        g_text,
-        color,
-    );
-    if hovered {
-        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-    }
-    resp
-}
 
 /// Draw the progress track + filled bar in the «Progress» column and center
 /// the percentage text above it (qBittorrent progress-bar delegate look).
@@ -2874,12 +2783,16 @@ mod tests {
         ))
         .collect();
         let mut card_fill = egui::Color32::TRANSPARENT;
+        let mut pane_tone = egui::Color32::TRANSPARENT;
         let mut out = ctx.run_ui(input, |ui| {
             card_fill = widgets::pane_fill(ui);
+            pane_tone = widgets::tab_pane_fill(ui);
             app.render_body(ui);
         });
         out.textures_delta.clear();
-        // The four region cards: pane-fill background + shared corner radius.
+        // Region cards: sidebar / status / table are pane-fill cards; the
+        // details region is a tab card (tab_pane_fill) with the tab row above
+        // it (same widgets as the Engine page), so it is located separately.
         let radius = egui::CornerRadius::same(widgets::CORNER_R as u8);
         let cards: Vec<Rect> = out
             .shapes
@@ -2893,7 +2806,7 @@ mod tests {
                 _ => None,
             })
             .collect();
-        assert_eq!(cards.len(), 4, "expected 4 region cards, got {cards:?}");
+        assert_eq!(cards.len(), 3, "expected 3 pane region cards, got {cards:?}");
         // Identify each card by its expected slot.
         let sidebar = cards
             .iter()
@@ -2910,11 +2823,23 @@ mod tests {
             .copied()
             .find(|r| r.left() > 100.0 && r.top() < 10.0)
             .expect("central table card");
-        let details = cards
+        let details = out
+            .shapes
             .iter()
-            .copied()
-            .find(|r| r.left() > 100.0 && r.top() > 100.0)
-            .expect("details card");
+            .filter_map(|sh| match &sh.shape {
+                egui::epaint::Shape::Rect(r)
+                    if r.fill == pane_tone
+                        && r.corner_radius == radius
+                        && r.rect.left() > 100.0
+                        && r.rect.top() > 100.0
+                        && r.rect.height() > 50.0 =>
+                {
+                    Some(r.rect)
+                }
+                _ => None,
+            })
+            .next()
+            .expect("details tab card");
         // Cards keep their designed sizes.
         assert!(
             (sidebar.width() - SIDEBAR_W).abs() < 1.5,
@@ -2926,12 +2851,14 @@ mod tests {
             "status card height: {:?}",
             status.height()
         );
+        // The details tab card fills the panel under the tab row.
         assert!(
-            (details.height() - (DETAILS_DEFAULT_H + 8.0)).abs() < 1.5,
+            (details.height() - (DETAILS_DEFAULT_H + 8.0 - widgets::TAB_H)).abs() < 2.0,
             "details card height: {:?}",
             details.height()
         );
-        // Uniform 8 px gaps between the regions (pane background shows).
+        // Uniform 8 px gaps between the regions (pane background shows); the
+        // table↔details gap additionally spans the details tab row.
         let gap = |a: f32, b: f32| (a - b - 8.0).abs();
         assert!(
             gap(central.left(), sidebar.right()) < 1.5,
@@ -2939,7 +2866,7 @@ mod tests {
             central.left() - sidebar.right()
         );
         assert!(
-            gap(details.top(), central.bottom()) < 1.5,
+            (details.top() - central.bottom() - 8.0 - widgets::TAB_H).abs() < 2.0,
             "table↔details gap: {:?}",
             details.top() - central.bottom()
         );
