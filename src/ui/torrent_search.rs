@@ -457,6 +457,11 @@ impl TorrentSearchApp {
                 ui,
                 &mut self.table_state,
                 TableConfig::new("torrent_search", &headers, &table_rows)
+                    // The table sits inside the tab pane card: blend its
+                    // card into the pane instead of a framed card inside it
+                    // (user request 29.12.2026: «сделай таблицу не внутри
+                    // рамки»).
+                    .table_bg(crate::ui::widgets::tab_pane_fill(ui))
                     .selectable(true)
                     .selected(self.selected)
                     .sortable(true)
@@ -645,6 +650,57 @@ mod tests {
         assert!(
             !texts.iter().any(|t| t == &i18n::tr("Search")),
             "the separate «Найти» cell must be gone: {joined}"
+        );
+    }
+
+    /// The results table blends into the tab pane card instead of being a
+    /// framed card inside it (user request 29.12.2026: «сделай таблицу не
+    /// внутри рамки»): its card tone equals the pane tone, not the old
+    /// table-card tone.
+    #[test]
+    fn search_table_blends_into_tab_pane() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let shared = crate::ui::new_context(
+            crate::config::Config::default(),
+            crate::sudo::Sudo::new(""),
+            rt.handle().clone(),
+        );
+        let mut app = TorrentSearchApp::new(shared, None);
+        app.search_done = true;
+        app.query = "x".to_string();
+        let ctx = egui::Context::default();
+        ctx.set_visuals(egui::Visuals::dark());
+        let size = egui::vec2(1000.0, 700.0);
+        let mut input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+            ..Default::default()
+        };
+        input.viewports = std::iter::once((
+            egui::ViewportId::ROOT,
+            egui::ViewportInfo {
+                inner_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                ..Default::default()
+            },
+        ))
+        .collect();
+        let mut out = ctx.run_ui(input, |ui| app.render_search_body(ui));
+        out.textures_delta.clear();
+        // Dark-theme tones: pane card #22262A, old table card #1B1E20.
+        let pane_tone = egui::Color32::from_rgb(0x22, 0x26, 0x2A);
+        let old_table_tone = egui::Color32::from_rgb(0x1B, 0x1E, 0x20);
+        let cr = egui::CornerRadius::same(crate::ui::widgets::CORNER_R as u8);
+        let card = |tone: egui::Color32| -> bool {
+            out.shapes.iter().any(|sh| match &sh.shape {
+                egui::epaint::Shape::Rect(r) => {
+                    r.fill == tone && r.corner_radius == cr && r.rect.height() > 60.0
+                }
+                _ => false,
+            })
+        };
+        assert!(card(pane_tone), "table card blends into the pane tone");
+        assert!(
+            !card(old_table_tone),
+            "old framed table card tone must be gone"
         );
     }
 

@@ -1442,6 +1442,11 @@ pub struct TableConfig<'a> {
     /// frame (defaults to the page background; pass `pane_fill` for tables
     /// sitting directly on a pane).
     pub corner_bg: Option<Color32>,
+    /// Card background override (user request 29.12.2026: «сделай таблицу
+    /// не внутри рамки»): tables inside a tab pane pass the pane fill so
+    /// their rounded card blends into it — no inner frame/tone jump. The
+    /// corner masks default to the same colour.
+    pub table_bg: Option<Color32>,
     /// The table sits directly under a control strip that forms the top of
     /// the shared block: square top corners and no corner masks on top (the
     /// strip above paints its own rounded top); the table's top border then
@@ -1481,6 +1486,7 @@ impl<'a> TableConfig<'a> {
             row_overlay: None,
             overlay_phase: 0.0,
             corner_bg: None,
+            table_bg: None,
             flush_top: false,
             header_icons: Vec::new(),
             header_tips: Vec::new(),
@@ -1503,6 +1509,12 @@ impl<'a> TableConfig<'a> {
     }
     pub fn corner_bg(mut self, v: Color32) -> Self {
         self.corner_bg = Some(v);
+        self
+    }
+    /// Blend the table card into a surrounding card (tab pane): the table
+    /// no longer reads as a framed card inside it.
+    pub fn table_bg(mut self, v: Color32) -> Self {
+        self.table_bg = Some(v);
         self
     }
     pub fn row_context(
@@ -1753,7 +1765,7 @@ pub fn table(ui: &mut Ui, state: &mut TableState, cfg: TableConfig<'_>) -> Table
 
     let visuals = ui.visuals().clone();
     let dark = visuals.dark_mode;
-    let base_fill = pane_fill(ui);
+    let base_fill = cfg.table_bg.unwrap_or_else(|| pane_fill(ui));
     // Group header bands (owner titles inside the body) keep the header
     // tint; the table's own header is bandless (photo style, 27.12.2026).
     let head_bg = header_fill(ui);
@@ -2244,7 +2256,9 @@ pub fn table(ui: &mut Ui, state: &mut TableState, cfg: TableConfig<'_>) -> Table
     // Photo-style card (27.12.2026): no outer stroke. Mask only the corner
     // wedges outside the rounded curve so square content fills cannot bleed
     // past the card's rounded corners.
-    let corner_bg = cfg.corner_bg.unwrap_or_else(|| page_fill(ui));
+    let corner_bg = cfg
+        .corner_bg
+        .unwrap_or_else(|| cfg.table_bg.unwrap_or_else(|| page_fill(ui)));
     if cfg.flush_top {
         // Top corners are square (the control strip above owns the rounded
         // top); mask only the bottom wedges.
