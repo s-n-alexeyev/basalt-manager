@@ -1398,25 +1398,57 @@ impl TorrentShareApp {
                 if let Some(i) = bar.clicked {
                     detail_tab = i;
                 }
-                // Content directly on the backing — NO `tab_pane` card
-                // (user request 30.12.2026: «убрать светлую кромку карточки»:
-                // the card's lighter `tab_pane_fill` edge showed as a bright
-                // strip under the chip row AND above the status bar; the
-                // content now sits on the one `pane_fill` backing, so there
-                // is no light edge anywhere and the bottom of the details
-                // area matches the backing/status tone).
-                egui::ScrollArea::vertical()
-                    .id_salt("ts_details_scroll")
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| match &selected_snapshot {
-                        Some(snap) => render_detail_body(ui, detail_tab, snap),
-                        None => {
-                            ui.add_space(12.0);
-                            ui.label(
-                                egui::RichText::new(i18n::tr("No torrent selected")).weak(),
-                            );
-                        }
-                    });
+                // Content card: the STANDARD tab pane card (the card itself
+                // was «нормальная», user request 30.12.2026) — but drawn so
+                // the content fills the card EDGE-TO-EDGE: no bare tone
+                // bands at the card top (under the chip row) or bottom
+                // (above the status), so the card edges no longer read as
+                // light strips on the backing («кромки сверху/снизу»). The
+                // chip-row overflow is covered by the card fill; the
+                // scrollbar is `VisibleWhenNeeded` (hidden while the data
+                // fits, visible for scrolling when it does not).
+                let card_top = ui.cursor().min;
+                let view_bottom = card_top.y + ui.available_height();
+                // The card starts exactly at the chip row's bottom edge
+                // (`bar.bottom`), NOT at the post-row cursor — the row's
+                // trailing spacing would otherwise leave a bare band under
+                // the chips (the card fill covers it).
+                let frame_top = bar.bottom;
+                let frame_h = (view_bottom - frame_top).max(24.0);
+                let frame_rect = Rect::from_min_size(
+                    pos2(card_top.x, frame_top),
+                    egui::vec2(ui.available_width(), frame_h),
+                );
+                ui.painter().rect_filled(
+                    frame_rect,
+                    widgets::tab_pane_corner_radius(),
+                    bar.pane_fill,
+                );
+                let _ = ui.scope_builder(
+                    egui::UiBuilder::new()
+                        .max_rect(frame_rect)
+                        .layout(egui::Layout::top_down(egui::Align::Min)),
+                    |ui| {
+                        egui::ScrollArea::vertical()
+                            .id_salt("ts_details_scroll")
+                            .auto_shrink([false, false])
+                            .scroll_bar_visibility(
+                                egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded,
+                            )
+                            .show(ui, |ui| match &selected_snapshot {
+                                Some(snap) => render_detail_body(ui, detail_tab, snap),
+                                None => {
+                                    ui.add_space(12.0);
+                                    ui.label(
+                                        egui::RichText::new(
+                                            i18n::tr("No torrent selected"),
+                                        )
+                                        .weak(),
+                                    );
+                                }
+                            });
+                    },
+                );
             });
         self.detail_tab = detail_tab;
 
@@ -2871,6 +2903,25 @@ mod tests {
             .copied()
             .find(|r| r.left() > 100.0 && r.top() < 10.0)
             .expect("central table card");
+        // The details card (content fills it edge-to-edge) is the pane-tone
+        // rounded rect in the details slot.
+        let details = out
+            .shapes
+            .iter()
+            .filter_map(|sh| match &sh.shape {
+                egui::epaint::Shape::Rect(r)
+                    if r.fill == pane_tone
+                        && r.corner_radius == radius
+                        && r.rect.left() > 100.0
+                        && r.rect.top() > 100.0
+                        && r.rect.height() > 50.0 =>
+                {
+                    Some(r.rect)
+                }
+                _ => None,
+            })
+            .next()
+            .expect("details card");
         // Cards keep their designed sizes.
         assert!(
             (sidebar.width() - SIDEBAR_W).abs() < 1.5,
@@ -2881,6 +2932,11 @@ mod tests {
             (status.height() - STATUS_BAR_H).abs() < 1.5,
             "status card height: {:?}",
             status.height()
+        );
+        assert!(
+            (details.height() - (DETAILS_DEFAULT_H - widgets::TAB_H)).abs() < 2.0,
+            "details card height: {:?}",
+            details.height()
         );
         // The selected detail chip: the pane-tone rounded rect of chip
         // height (TAB_H + CORNER_R fill overflow) — standard tab style
@@ -2924,10 +2980,11 @@ mod tests {
             "table↔details gap: {:?}",
             chip.top() - central.bottom()
         );
-        // No details↔status gap assertion: the details CARD is gone (the
-        // content sits on the backing), so there is no card bottom edge to
-        // measure — the panel allocation puts the status strip below the
-        // details region by construction.
+        assert!(
+            gap(status.top(), details.bottom()) < 1.5,
+            "details↔status gap: {:?}",
+            status.top() - details.bottom()
+        );
         assert!(
             gap(status.top(), sidebar.bottom()) < 1.5,
             "sidebar↔status gap: {:?}",
@@ -3143,6 +3200,8 @@ mod tests {
         );
         assert!(joined.contains("50.0%"), "progress percent: {joined}");
     }
+
+    #[test]
 
     /// The General-tab progress bar is a qBittorrent-style piece map: one
     /// segment per piece, downloaded pieces painted (user request
