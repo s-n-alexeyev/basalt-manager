@@ -826,6 +826,33 @@ fn notify_missing_files(shared: &Shared, name: &str) {
     );
 }
 
+/// Registry keys to drop when removing the torrent identified by `selector`
+/// (an exact registry key / `dl:` job key) and/or `hash_to_delete` (an exact
+/// info-hash). Tight matching only: an entry is removed when its KEY equals
+/// the selector or its INFO-HASH equals the target hash — nothing else, so
+/// removing one torrent can never pull unrelated entries into the delete set
+/// (user report 29.12.2026: removing one download wiped the others).
+fn registry_remove_keys(
+    reg: &serde_json::Map<String, Value>,
+    selector: &str,
+    hash_to_delete: &str,
+) -> Vec<String> {
+    reg.iter()
+        .filter(|(k, v)| {
+            let o = match v.as_object() {
+                Some(o) => o,
+                None => return false,
+            };
+            let h = o.get("info_hash").and_then(|x| x.as_str()).unwrap_or("");
+            k.as_str() == selector
+                || (!h.is_empty()
+                    && !hash_to_delete.is_empty()
+                    && h.eq_ignore_ascii_case(hash_to_delete))
+        })
+        .map(|(k, _)| k.clone())
+        .collect()
+}
+
 /// Remove a torrent row: stop any active job/seeder, drop registry entries and
 /// delete staging (always for unfinished) plus installed files when
 /// `delete_files` is set.
@@ -904,33 +931,19 @@ pub fn remove_torrent(shared: Shared, selector: &str, info_hash: &str, delete_fi
 
     let models_dir = models_dir_from_cfg(&shared.config());
     let reg = load_torrent_registry();
+    // Resolve the target hash ONCE, before any deletion: the caller's
+    // info-hash, else the matched live job's hash. It is never widened during
+    // the delete (the old code mutated it mid-loop and reused it in a second
+    // filter, which could pull unrelated entries into the delete set).
+    let hash_to_delete = if !info_hash.is_empty() {
+        info_hash.to_string()
+    } else {
+        active_job_hash
+    };
+    let keys = registry_remove_keys(&reg, selector, &hash_to_delete);
     let mut reg_changed = false;
-    let mut hash_to_delete = info_hash.to_string();
-    if hash_to_delete.is_empty() {
-        hash_to_delete = active_job_hash;
-    }
-    let keys: Vec<String> = reg
-        .iter()
-        .filter(|(k, v)| {
-            let o = match v.as_object() {
-                Some(o) => o,
-                None => return false,
-            };
-            let h = o.get("info_hash").and_then(|x| x.as_str()).unwrap_or("");
-            let dn = o.get("downloading").and_then(|x| x.as_bool()).unwrap_or(false);
-            k.as_str() == selector
-                || (!h.is_empty() && !hash_to_delete.is_empty() && h.eq_ignore_ascii_case(&hash_to_delete))
-                || (dn && !h.is_empty() && !selector.starts_with("dl:") && h.eq_ignore_ascii_case(selector))
-        })
-        .map(|(k, _)| k.clone())
-        .collect();
-    for k in keys {
-        if let Some(obj) = reg.get(&k).and_then(|v| v.as_object()) {
-            if hash_to_delete.is_empty() {
-                if let Some(h) = obj.get("info_hash").and_then(|v| v.as_str()) {
-                    hash_to_delete = h.to_string();
-                }
-            }
+    for k in &keys {
+        if let Some(obj) = reg.get(k).and_then(|v| v.as_object()) {
             if delete_files {
                 if let Some(arr) = obj.get("files").and_then(|v| v.as_array()) {
                     for f in arr {
@@ -948,25 +961,8 @@ pub fn remove_torrent(shared: Shared, selector: &str, info_hash: &str, delete_fi
     }
     if reg_changed {
         let mut reg2 = reg.clone();
-        let keys: Vec<String> = reg2
-            .iter()
-            .filter(|(k, v)| {
-                let o = match v.as_object() {
-                    Some(o) => o,
-                    None => return false,
-                };
-                let h = o.get("info_hash").and_then(|x| x.as_str()).unwrap_or("");
-                k.as_str() == selector
-                    || (!h.is_empty()
-                        && !hash_to_delete.is_empty()
-                        && h.eq_ignore_ascii_case(&hash_to_delete))
-                    || (!hash_to_delete.is_empty()
-                        && k.eq_ignore_ascii_case(&hash_to_delete))
-            })
-            .map(|(k, _)| k.clone())
-            .collect();
-        for k in keys {
-            reg2.remove(&k);
+        for k in &keys {
+            reg2.remove(k);
         }
         save_torrent_registry(&reg2);
     }
@@ -1387,5 +1383,90 @@ mod tests {
         assert_eq!(multi[1].size, 600);
         assert_eq!(multi[0].progress, 0.5);
         assert_eq!(multi[1].progress, 0.5);
+    }
+
+    /// Registry deletion matches ONLY the target (exact key or exact hash);
+    /// unrelated entries are never pulled into the delete set (user report
+    /// 29.12.2026: removing one torrent wiped the others).
+    #[test]
+    fn registry_remove_keys_matches_only_the_target() {
+        let mut reg = Map::new();
+        reg.insert(
+            "aaa111".to_string(),
+            json!({"info_hash": "aaa111", "name": "one"}),
+        );
+        reg.insert(
+            "bbb222".to_string(),
+            json!({"info_hash": "bbb222", "name": "two"}),
+        );
+        reg.insert(
+            "Model-3.basalt".to_string(),
+            json!({"info_hash": "ccc333", "name": "three"}),
+        );
+        // By key: exactly that entry.
+        assert_eq!(
+            registry_remove_keys(&reg, "Model-3.basalt", ""),
+            vec!["Model-3.basalt".to_string()]
+        );
+        // By hash: exactly the entry carrying that hash.
+        assert_eq!(
+            registry_remove_keys(&reg, "", "bbb222"),
+            vec!["bbb222".to_string()]
+        );
+        // Key + a different hash: both, and only those two.
+        let mut keys = registry_remove_keys(&reg, "Model-3.basalt", "bbb222");
+        keys.sort();
+        assert_eq!(
+            keys,
+            vec!["Model-3.basalt".to_string(), "bbb222".to_string()]
+        );
+        // Empty selector + empty hash: nothing.
+        assert!(registry_remove_keys(&reg, "", "").is_empty());
+    }
+
+    /// Removing one download leaves the other live jobs untouched (user
+    /// report 29.12.2026: «вместе с данными удаляются все другие закачки»).
+    #[test]
+    fn remove_torrent_keeps_other_downloads() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let tmp = std::env::temp_dir().join(format!(
+            "bm-remove-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let mut cfg = Config::default();
+        cfg.models_dir = tmp.to_string_lossy().to_string();
+        let shared = crate::ui::new_context(cfg, crate::sudo::Sudo::new(""), rt.handle().clone());
+        let h1 = "0123456789abcdef0123456789abcdef01234567";
+        let h2 = "7654321098fedcba7654321098fedcba76543210";
+        for (key, h) in [("dl-1", h1), ("dl-2", h2)] {
+            shared.downloads.lock().unwrap().insert(
+                key.to_string(),
+                DownloadJob {
+                    telemetry: Arc::new(TorrentTelemetry::new(key, h)),
+                    running: Arc::new(AtomicBool::new(true)),
+                    source: TorrentSource::Hash(h.to_string()),
+                    removed: Arc::new(AtomicBool::new(false)),
+                    delete_on_remove: Arc::new(AtomicBool::new(false)),
+                },
+            );
+        }
+        remove_torrent(shared.clone(), "", h1, false);
+        let map = shared.downloads.lock().unwrap();
+        let j1 = map.get("dl-1").unwrap();
+        let j2 = map.get("dl-2").unwrap();
+        assert!(j1.removed.load(Ordering::Relaxed), "target marked removed");
+        assert!(!j1.running.load(Ordering::Relaxed), "target stopped");
+        assert!(
+            !j2.removed.load(Ordering::Relaxed),
+            "the other job is NOT removed"
+        );
+        assert!(j2.running.load(Ordering::Relaxed), "the other job runs on");
+        drop(map);
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

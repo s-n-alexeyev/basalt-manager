@@ -3590,7 +3590,8 @@ mod tests {
             egui::epaint::Shape::Rect(r) => {
                 (r.fill == pane_fill
                     && r.stroke.width == 0.0
-                    && r.corner_radius == widgets::tab_pane_corner_radius())
+                    && r.corner_radius == widgets::tab_pane_corner_radius()
+                    && r.rect.height() > widgets::TAB_H + widgets::CORNER_R)
                     .then_some((r.rect.left(), r.rect.top(), r.rect.right(), r.rect.bottom()))
             }
             _ => None,

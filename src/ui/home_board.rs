@@ -3838,7 +3838,8 @@ mod tests {
             .find_map(|sh| match &sh.shape {
                 egui::epaint::Shape::Rect(r) => (r.fill == fill
                     && r.stroke.width == 0.0
-                    && r.corner_radius == widgets::tab_pane_corner_radius())
+                    && r.corner_radius == widgets::tab_pane_corner_radius()
+                    && r.rect.height() > widgets::TAB_H + widgets::CORNER_R)
                     .then_some(r.rect.height()),
                 _ => None,
             })

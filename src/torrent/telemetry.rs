@@ -211,22 +211,29 @@ pub fn client_name_from_peer_id(peer_id: &[u8; 20]) -> String {
     hex::encode(peer_id)
 }
 
-fn to_rates(prev: &mut Option<(Instant, u64, u64)>, now: Instant, dl: u64, up: u64) -> (u64, u64) {
-    let (mut dl_bps, mut up_bps) = (0u64, 0u64);
-    if let Some((t, pdl, pup)) = *prev {
+fn to_rates(
+    prev: &mut Option<(Instant, u64, u64, u64, u64)>,
+    now: Instant,
+    dl: u64,
+    up: u64,
+) -> (u64, u64) {
+    // `prev` carries (sample time, dl bytes, up bytes, last dl rate, last up
+    // rate). On a too-short interval we KEEP the last computed rate instead of
+    // returning 0: the registry monitor (~300 ms) and the UI poll both call
+    // snapshot(), and when they land <100 ms apart the old zero-return blanked
+    // the ЗАГРУЗКА/ОТДАЧА columns intermittently (user report 29.12.2026).
+    if let Some((t, pdl, pup, last_dl, last_up)) = *prev {
         let dt_ms = now.saturating_duration_since(t).as_millis() as f64;
         if dt_ms >= 100.0 {
-            dl_bps = ((dl.saturating_sub(pdl)) as f64 * 1000.0 / dt_ms) as u64;
-            up_bps = ((up.saturating_sub(pup)) as f64 * 1000.0 / dt_ms) as u64;
-            *prev = Some((now, dl, up));
-        } else {
-            // Keep the previous samples: not enough elapsed time to update.
-            (dl_bps, up_bps) = (0, 0);
+            let dl_bps = ((dl.saturating_sub(pdl)) as f64 * 1000.0 / dt_ms) as u64;
+            let up_bps = ((up.saturating_sub(pup)) as f64 * 1000.0 / dt_ms) as u64;
+            *prev = Some((now, dl, up, dl_bps, up_bps));
+            return (dl_bps, up_bps);
         }
-    } else {
-        *prev = Some((now, dl, up));
+        return (last_dl, last_up);
     }
-    (dl_bps, up_bps)
+    *prev = Some((now, dl, up, 0, 0));
+    (0, 0)
 }
 
 /// Internal peer record (byte counters + sampling state on top of the public
@@ -280,7 +287,7 @@ pub struct TorrentTelemetry {
     pub peers: Mutex<HashMap<u64, PeerRecord>>,
     pub webseeds: Mutex<Vec<WebSeedDetail>>,
     pub files: Mutex<Vec<FileDetail>>,
-    rate_prev: Mutex<Option<(Instant, u64, u64)>>,
+    rate_prev: Mutex<Option<(Instant, u64, u64, u64, u64)>>,
 }
 
 impl TorrentTelemetry {
@@ -643,5 +650,36 @@ impl TorrentTelemetry {
             validate_done: self.validate_done.load(Ordering::Relaxed),
             validate_total: self.validate_total.load(Ordering::Relaxed),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    /// A too-short sampling interval must KEEP the last computed rate instead
+    /// of zeroing it (user report 29.12.2026: the ЗАГРУЗКА/ОТДАЧА columns
+    /// blinked because the registry monitor (~300 ms) and the UI poll both
+    /// call snapshot(), sometimes <100 ms apart).
+    #[test]
+    fn to_rates_keeps_last_rate_on_short_intervals() {
+        let mut prev = None;
+        let t0 = Instant::now();
+        assert_eq!(to_rates(&mut prev, t0, 0, 0), (0, 0));
+        let t1 = t0 + Duration::from_millis(500);
+        let (dl, up) = to_rates(&mut prev, t1, 500_000, 250_000);
+        assert!(dl > 0 && up > 0, "rates computed after a long interval: {dl}/{up}");
+        let t2 = t1 + Duration::from_millis(10);
+        let (dl2, up2) = to_rates(&mut prev, t2, 500_000, 250_000);
+        assert_eq!(
+            (dl2, up2),
+            (dl, up),
+            "a short interval keeps the previous rate"
+        );
+        // Long interval with no new bytes → honest zero.
+        let t3 = t2 + Duration::from_millis(500);
+        let (dl3, up3) = to_rates(&mut prev, t3, 500_000, 250_000);
+        assert_eq!((dl3, up3), (0, 0), "idle → zero");
     }
 }

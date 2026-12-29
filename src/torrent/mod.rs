@@ -66,6 +66,14 @@ pub fn load_torrent_registry() -> Map<String, Value> {
 }
 
 /// Save the torrent registry (pretty, UTF-8, non-ASCII preserved).
+///
+/// Atomic: write a temp file then `rename`, so a concurrent reader never sees
+/// a truncated document. A half-written read used to fail `from_str` and fall
+/// back to an EMPTY map, which the next writer then persisted — wiping every
+/// other torrent's registry entry (user report 29.12.2026: «при удалении
+/// определенной закачки вместе с данными удаляются все другие закачки и
+/// раздачи»). `rename` keeps the swap atomic on POSIX; on Windows a failing
+/// rename falls back to a direct write.
 pub fn save_torrent_registry(reg: &Map<String, Value>) {
     // The test binary must never touch the user's registry (see save_config).
     if cfg!(test) {
@@ -76,6 +84,15 @@ pub fn save_torrent_registry(reg: &Map<String, Value>) {
         let _ = std::fs::create_dir_all(parent);
     }
     if let Ok(text) = serde_json::to_string_pretty(&Value::Object(reg.clone())) {
-        let _ = std::fs::write(path, text);
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let tmp = path.with_extension(format!("json.{}.{}.tmp", std::process::id(), nanos));
+        if std::fs::write(&tmp, &text).is_ok() && std::fs::rename(&tmp, &path).is_ok() {
+            return;
+        }
+        let _ = std::fs::remove_file(&tmp);
+        let _ = std::fs::write(&path, text);
     }
 }

@@ -866,6 +866,12 @@ pub struct TabBarOutcome {
     /// Bottom edge of the tab row: the pane frame's top border is raised to
     /// exactly here (tabs touch the border from above, no floating gap).
     pub bottom: f32,
+    /// Right edge of the LAST tab (screen coords). The pane keeps its top edge
+    /// flat (square) up to here so no tab ever sits on a rounded corner (no
+    /// torn notch, user report 29.12.2026); beyond it — in the empty strip to
+    /// the right — the top-right corner stays rounded (user report 29.12.2026:
+    /// «правый верхний угол опять острый, а должен быть закруглённый»).
+    pub row_right: f32,
     pub pane_fill: Color32,
 }
 
@@ -1089,6 +1095,7 @@ pub fn tab_bar(ui: &mut Ui, id_salt: &str, tabs: &[TabSpec], selected: usize) ->
 
     let mut clicked = None;
     let mut selected_rect = Rect::ZERO;
+    let mut row_right = 0.0;
     let bar_top = ui.cursor().min.y;
     ui.push_id(id_salt, |ui| {
         ui.horizontal(|ui| {
@@ -1105,6 +1112,7 @@ pub fn tab_bar(ui: &mut Ui, id_salt: &str, tabs: &[TabSpec], selected: usize) ->
                 if idx == selected {
                     selected_rect = rect;
                 }
+                row_right = rect.right();
                 let enabled = tab.enabled;
                 let is_sel = idx == selected;
                 let hovered = enabled && resp.hovered();
@@ -1182,42 +1190,46 @@ pub fn tab_bar(ui: &mut Ui, id_salt: &str, tabs: &[TabSpec], selected: usize) ->
         clicked,
         selected_rect,
         bottom: bar_top + TAB_H,
+        row_right,
         pane_fill: base_fill,
     }
 }
 
-/// Corner radius of the content pane card (`tab_pane`). The TOP edge is
-/// square: the user asked NOT to round the top corners of the tab CONTENT
-/// (clarification 29.12.2026: «я просил не скруглять верхний угол
-/// содержимого табов, а не сами табы») — the rounded corners belong to the
-/// tabs themselves ([`tab_bar`]), while the pane keeps a straight top seam
-/// and rounded bottom corners.
+/// Corner radius of the content pane card (`tab_pane`). All four corners use
+/// the shared card radius (user request 29.12.2026: «правый верхний угол
+/// опять острый, а должен быть закруглённый»); [`tab_pane`] re-squares the top
+/// edge under the tab row with a same-fill patch so no tab ever sits on a
+/// rounded corner (no torn notch, user report 29.12.2026) and the empty strip
+/// right of the last tab keeps its rounded top-right corner.
 pub fn tab_pane_corner_radius() -> CornerRadius {
-    CornerRadius {
-        nw: 0,
-        ne: 0,
-        sw: CORNER_R as u8,
-        se: CORNER_R as u8,
-    }
+    CornerRadius::same(CORNER_R as u8)
 }
 
 /// Borderless content pane visually connected to the selected tab above it.
 pub fn tab_pane<R>(ui: &mut Ui, bar: &TabBarOutcome, add: impl FnOnce(&mut Ui) -> R) -> R {
     // The pane is a fill-only card (user decision 27.12.2026: tab cards lose
     // their frames, and the inner fill `tab_pane_fill` keeps them distinct
-    // from the page background). Its top starts at the tab row's bottom and
-    // its TOP edge is square ([`tab_pane_corner_radius`]): the selected tab
-    // shares the same fill, so the seam is invisible without any corner
-    // patch, and unselected tabs no longer leave a torn notch on the left /
-    // right edge.
+    // from the page background). Its top starts at the tab row's bottom.
     let fill = bar.pane_fill;
     let cursor = ui.cursor().min;
     let view_bottom = cursor.y + ui.available_height();
     let frame_top = bar.bottom;
     let h = (view_bottom - frame_top).max(24.0);
     let frame_rect = Rect::from_min_size(pos2(cursor.x, frame_top), vec2(ui.available_width(), h));
-    let cr = tab_pane_corner_radius();
-    ui.painter().rect_filled(frame_rect, cr, fill);
+    // Round all four corners, then re-square the top edge under the tab row
+    // [pane.left .. row_right]: tabs never sit on a rounded corner and the
+    // selected tab still merges seamlessly; the strip right of the last tab
+    // keeps its rounded top-right corner.
+    ui.painter()
+        .rect_filled(frame_rect, tab_pane_corner_radius(), fill);
+    let patch_right = bar.row_right.min(frame_rect.right());
+    if patch_right > frame_rect.left() {
+        let patch = Rect::from_min_max(
+            pos2(frame_rect.left(), frame_top),
+            pos2(patch_right, frame_top + CORNER_R),
+        );
+        ui.painter().rect_filled(patch, CornerRadius::ZERO, fill);
+    }
     let inner = frame_rect.shrink(6.0);
     let out = ui.scope_builder(
         egui::UiBuilder::new()
@@ -3618,13 +3630,14 @@ mod tests {
         }
     }
 
-    /// Tab pane card: the TOP edge is square so the left/right seam with the
-    /// tab row is one clean vertical line (user report 29.12.2026: rounded
-    /// top corners of the pane left a torn background notch next to every
-    /// unselected tab); the bottom corners keep the shared card radius and
-    /// no corner patch is needed any more.
+    /// Tab pane card: all four corners rounded (shared card radius), but the
+    /// top edge is re-squared by a same-fill patch under the tab row, so no
+    /// tab sits on a rounded corner (no torn notch, user report 29.12.2026)
+    /// and the empty strip right of the last tab keeps its rounded top-right
+    /// corner (user request 29.12.2026: «правый верхний угол опять острый, а
+    /// должен быть закруглённый»).
     #[test]
-    fn tab_pane_top_edge_is_square_and_left_edge_continuous() {
+    fn tab_pane_rounds_all_corners_and_keeps_selected_merge() {
         let _guard = crate::ui::measure_guard();
         let ctx = egui::Context::default();
         let size = egui::vec2(600.0, 300.0);
@@ -3638,19 +3651,20 @@ mod tests {
             },
         ))
         .collect();
-        let mut captured = (egui::Rect::ZERO, Color32::BLACK, 0.0);
+        let mut captured = (egui::Rect::ZERO, Color32::BLACK, 0.0, 0.0);
         let mut out = ctx.run_ui(input, |ui| {
             let tabs = vec![TabSpec::new("One"), TabSpec::new("Two"), TabSpec::new("Three")];
-            let bar = tab_bar(ui, "pane_square_test", &tabs, 0);
+            let bar = tab_bar(ui, "pane_round_test", &tabs, 0);
             let fill = tab_pane_fill(ui);
             let bottom = bar.bottom;
+            let row_right = bar.row_right;
             tab_pane(ui, &bar, |ui| {
                 ui.label("content");
             });
-            captured = (bar.selected_rect, fill, bottom);
+            captured = (bar.selected_rect, fill, bottom, row_right);
         });
         out.textures_delta.clear();
-        let (sel, fill, bar_bottom) = captured;
+        let (sel, fill, bar_bottom, row_right) = captured;
         let pane = out
             .shapes
             .iter()
@@ -3666,12 +3680,45 @@ mod tests {
             })
             .next()
             .expect("pane card rect");
-        // Top edge square, bottom corners rounded.
+        // All four corners rounded with the shared card radius.
         assert_eq!(pane.corner_radius, tab_pane_corner_radius());
-        assert_eq!(pane.corner_radius.nw, 0);
-        assert_eq!(pane.corner_radius.ne, 0);
-        // The left edge is one continuous vertical line: the pane starts
-        // exactly under the first tab's left edge and at the tab row bottom.
+        assert_eq!(pane.corner_radius.nw, CORNER_R as u8);
+        assert_eq!(pane.corner_radius.ne, CORNER_R as u8);
+        // The top edge is re-squared under the tab row: a thin square patch of
+        // the same fill spans [pane.left .. row_right].
+        let patch = out
+            .shapes
+            .iter()
+            .filter_map(|sh| match &sh.shape {
+                egui::epaint::Shape::Rect(r)
+                    if r.fill == fill
+                        && r.corner_radius == egui::CornerRadius::ZERO
+                        && r.rect.height() <= CORNER_R + 0.5
+                        && r.rect.top() >= bar_bottom - 0.5 =>
+                {
+                    Some(r.rect)
+                }
+                _ => None,
+            })
+            .next()
+            .expect("top seam patch under the tab row");
+        assert!(
+            (patch.left() - pane.rect.left()).abs() < 0.5,
+            "patch starts at the pane left edge"
+        );
+        assert!(
+            (patch.right() - row_right).abs() < 0.5,
+            "patch ends at the last tab right edge {row_right}"
+        );
+        // The top-right corner stays rounded: the patch does not reach the
+        // pane's right edge (empty strip right of the last tab).
+        assert!(
+            patch.right() < pane.rect.right() - CORNER_R,
+            "top-right corner must stay rounded: patch right {:?} vs pane right {:?}",
+            patch.right(),
+            pane.rect.right()
+        );
+        // Left edge continuous: the pane starts exactly under the first tab.
         assert!(
             (pane.rect.left() - sel.left()).abs() < 0.5,
             "pane left {:?} must align with first tab left {:?}",
@@ -3683,17 +3730,6 @@ mod tests {
             "pane top {:?} must sit at the tab row bottom {bar_bottom}",
             pane.rect.top()
         );
-        // The old corner patch is gone: no thin square refill strip remains.
-        let patch = out.shapes.iter().any(|sh| match &sh.shape {
-            egui::epaint::Shape::Rect(r) => {
-                r.fill == fill
-                    && r.corner_radius == egui::CornerRadius::ZERO
-                    && r.rect.height() <= CORNER_R + 0.5
-                    && r.rect.top() >= bar_bottom - 0.5
-            }
-            _ => false,
-        });
-        assert!(!patch, "corner patch must be gone with square top edge");
     }
 
     /// Header glyph instead of the caption (Models status column, user
