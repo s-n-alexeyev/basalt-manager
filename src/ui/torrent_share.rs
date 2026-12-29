@@ -1363,26 +1363,15 @@ impl TorrentShareApp {
                 // отступ от верхнего границ таба, чтобы они не прилипали к
                 // верхнему блоку»).
                 ui.add_space(8.0);
-                // Window-colour band behind the chip row, EXTENDED 8 px
-                // above the row (user request 30.12.2026: «по вкладкам
-                // должен быть цвет окна, самый тёмный цвет» + «пространство
-                // сверху есть, но ты его сделал не тёмного цвета!» — the
-                // gap above the row must be the dark window tone, not the
-                // lighter page-card tone): the band starts at the panel top
-                // so the dark space above the chips is continuous with the
-                // row. `page_fill` = the exact colour the shell paints the
-                // whole window with — the detail tabs sit on the darkest
-                // colour, identical to the Engine/Models/Settings rows.
-                let row_top = ui.cursor().min;
-                let band = Rect::from_min_size(
-                    pos2(row_top.x, row_top.y - 8.0),
-                    egui::vec2(ui.available_width(), widgets::TAB_H + 8.0),
-                );
-                ui.painter().rect_filled(
-                    band,
-                    egui::CornerRadius::ZERO,
-                    widgets::page_fill(ui),
-                );
+                // The dark window-colour band behind the chip row was
+                // REMOVED (user request 30.12.2026: «там идет общая
+                // подложка, а на ней уже расположены отдельные сегменты» +
+                // «тёмных разделительных полос не надо»): the body is now
+                // ONE `pane_fill` backing, so a dark band here would be a
+                // dark dividing strip. The detail chips sit directly on
+                // the backing; the content card below keeps the slightly
+                // lighter `tab_pane_fill` tone (the selected chip merges
+                // with it).
                 // Chips: the app-wide standard tab style (user request
                 // 30.12.2026: «просто повтори табы которые используются в
                 // других местах!» + «не все табы должны иметь одинаковый
@@ -2814,11 +2803,9 @@ mod tests {
         .collect();
         let mut card_fill = egui::Color32::TRANSPARENT;
         let mut pane_tone = egui::Color32::TRANSPARENT;
-        let mut page_bg = egui::Color32::TRANSPARENT;
         let mut out = ctx.run_ui(input, |ui| {
             card_fill = widgets::pane_fill(ui);
             pane_tone = widgets::tab_pane_fill(ui);
-            page_bg = widgets::page_fill(ui);
             app.render_body(ui);
         });
         out.textures_delta.clear();
@@ -2894,14 +2881,13 @@ mod tests {
             "details card height: {:?}",
             details.height()
         );
-        // Window-colour band behind the detail chip row, extended 8 px
-        // ABOVE the row (user request 30.12.2026: «пространство сверху ...
-        // тёмного цвета» — the gap above the row is the dark window tone):
-        // the band is the page_fill rect from 8 px above the chip top,
-        // height TAB_H + 8. The selected chip is the pane-tone rounded rect
-        // of chip height (TAB_H + CORNER_R fill overflow) — standard tab
-        // style (user request: «повтори табы в других местах»), so only the
-        // selected chip carries pane_tone in the details area.
+        // The selected detail chip: the pane-tone rounded rect of chip
+        // height (TAB_H + CORNER_R fill overflow) — standard tab style
+        // (user request: «повтори табы в других местах»), so only the
+        // selected chip carries pane_tone in the details area. The dark
+        // window-colour band behind the row was removed (user request
+        // 30.12.2026: «тёмных разделительных полос не надо» — the body is
+        // one pane_fill backing now), so there is no band to assert.
         let chip_h = widgets::TAB_H + widgets::CORNER_R as f32;
         let chip_idx = out
             .shapes
@@ -2921,31 +2907,7 @@ mod tests {
             egui::epaint::Shape::Rect(r) => r.rect,
             _ => unreachable!(),
         };
-        let band_idx = out
-            .shapes
-            .iter()
-            .position(|sh| {
-                matches!(
-                    &sh.shape,
-                    egui::epaint::Shape::Rect(r)
-                        if r.fill == page_bg
-                            && (r.rect.top() - (chip.top() - 8.0)).abs() < 1.5
-                            && (r.rect.height() - (widgets::TAB_H + 8.0)).abs() < 1.5
-                )
-            })
-            .expect("window-colour band behind the detail tab row");
-        let band = match &out.shapes[band_idx].shape {
-            egui::epaint::Shape::Rect(r) => r.rect,
-            _ => unreachable!(),
-        };
-        assert!(
-            band.width() >= chip.width() && band.left() <= chip.left(),
-            "band {band:?} must span the chip row (chip {chip:?})"
-        );
-        assert!(
-            band_idx < chip_idx,
-            "the window-colour band must be painted BEFORE the chips (band idx {band_idx}, chip idx {chip_idx})"
-        );
+        assert!(chip.width() > 0.0, "detail chip has width");
         // Uniform 8 px gaps between the regions (pane background shows); the
         // table↔details gap additionally spans the details tab row.
         let gap = |a: f32, b: f32| (a - b - 8.0).abs();
