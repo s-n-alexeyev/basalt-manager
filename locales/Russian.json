@@ -2,6 +2,7 @@
   "code": "ru",
   "name": "Русский",
   "strings": {
+    "Waiting for data — the matrix fills in with the first request.": "Ожидание данных — матрица заполнится после первого запроса.",
     "Translate": "Перевод",
     "Off": "Выкл.",
     "Stop and disable": "Остановить и отключить",

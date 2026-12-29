@@ -2,6 +2,7 @@
   "code": "ar",
   "name": "العربية",
   "strings": {
+    "Waiting for data — the matrix fills in with the first request.": "في انتظار البيانات — تمتلئ المصفوفة مع أول طلب.",
     "Translate": "ترجمة",
     "Off": "إيقاف",
     "Stop and disable": "إيقاف وتعطيل",

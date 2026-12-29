@@ -2,6 +2,7 @@
   "code": "uk",
   "name": "Українська",
   "strings": {
+    "Waiting for data — the matrix fills in with the first request.": "Очікування даних — матриця заповнюється після першого запиту.",
     "Translate": "Переклад",
     "Off": "Вимк.",
     "Stop and disable": "Зупинити та вимкнути",

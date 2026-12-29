@@ -591,6 +591,12 @@ pub struct BoardView {
     split_dirty: bool,
     /// Last dragged split in pixels `[hero, tabs]`.
     last_split_px: [u32; 2],
+    /// Hourglass placeholder phase (seconds) while the matrix has no data.
+    hg_clock: f32,
+    /// Wall-clock of the last hourglass tick (for dt clamping).
+    hg_last: Option<Instant>,
+    /// True while the hourglass placeholder is being drawn (drives repaint).
+    hg_active: bool,
 }
 
 impl Default for BoardView {
@@ -607,11 +613,40 @@ impl Default for BoardView {
             hero_frac: HOME_HERO_DEFAULT_FRAC,
             split_dirty: false,
             last_split_px: [0, 0],
+            hg_clock: 0.0,
+            hg_last: None,
+            hg_active: false,
         }
     }
 }
 
 impl BoardView {
+    /// True while the empty-matrix hourglass placeholder is animating; the
+    /// page repaints at a higher rate so the falling sand stays smooth.
+    pub fn hourglass_active(&self) -> bool {
+        self.hg_active
+    }
+
+    /// Advance the hourglass phase by the real elapsed time (clamped so a
+    /// hidden window does not make the sand jump on return).
+    fn hg_tick(&mut self) {
+        let now = Instant::now();
+        let dt = self
+            .hg_last
+            .map(|l| now.duration_since(l).as_secs_f32().clamp(0.0, 0.1))
+            .unwrap_or(0.0);
+        self.hg_last = Some(now);
+        self.hg_clock += dt;
+        self.hg_active = true;
+    }
+
+    /// Stop the hourglass and reset its phase (called when real data arrives).
+    fn hg_reset(&mut self) {
+        self.hg_active = false;
+        self.hg_clock = 0.0;
+        self.hg_last = None;
+    }
+
     /// Restore the persisted splitter ratio (`split_sizes["home_main"]`).
     pub fn restore_split(&mut self, saved: &[u32]) {
         if saved.len() >= 2 && saved[0] > 0 && saved[1] > 0 {
@@ -1627,6 +1662,8 @@ impl BoardView {
         };
 
         if let Some((_mt, _mtotal, cells)) = map_open {
+            // Real per-cell data is here: the hourglass placeholder stops.
+            self.hg_reset();
             let layout = map_layout(cells, map_rect);
             if is_wmap {
                 let slots_on = d.slots.iter().any(|s| s.is_processing);
@@ -1697,29 +1734,39 @@ impl BoardView {
             // No per-cell map (e.g. right after a model switch): split the
             // last request's lookups / weights' bytes into the centred-hex
             // fallback count by tier (largest remainder) so the silhouette
-            // stays a hexagon.
+            // stays a hexagon. When there is nothing to split (no request and
+            // no weights bytes) the matrix is empty — draw the hourglass
+            // placeholder over the outline grid instead of blank cells.
             let classes = split_classes(&tiers, SPLIT_CELLS);
             let layout = map_layout(SPLIT_CELLS, map_rect);
             paint_flat_cells(&p, &layout, &classes, 0.85, &pal);
-            let title = if dense {
-                tr_args(
-                    "Each cell is 1/{cells} of the weights' bytes, coloured by where they sit.",
-                    &[("cells", fmt_i(SPLIT_CELLS as i64))],
-                )
+            let empty = classes.iter().all(|c| c.is_none());
+            let title = if empty {
+                self.hg_tick();
+                paint_hourglass(&p, &layout, self.hg_clock, &pal);
+                i18n::tr("Waiting for data — the matrix fills in with the first request.")
             } else {
-                let hits = d.requests.first().and_then(|r| r.hit_rate);
-                let held = held_line(d);
-                if hits.is_none() {
-                    String::new()
-                } else {
-                    let mut lines = vec![tr_args(
-                        "Each cell is 1/{cells} of the last request's expert lookups, coloured by where they were served.",
+                self.hg_reset();
+                if dense {
+                    tr_args(
+                        "Each cell is 1/{cells} of the weights' bytes, coloured by where they sit.",
                         &[("cells", fmt_i(SPLIT_CELLS as i64))],
-                    )];
-                    if let Some(h) = held {
-                        lines.push(h);
+                    )
+                } else {
+                    let hits = d.requests.first().and_then(|r| r.hit_rate);
+                    let held = held_line(d);
+                    if hits.is_none() {
+                        String::new()
+                    } else {
+                        let mut lines = vec![tr_args(
+                            "Each cell is 1/{cells} of the last request's expert lookups, coloured by where they were served.",
+                            &[("cells", fmt_i(SPLIT_CELLS as i64))],
+                        )];
+                        if let Some(h) = held {
+                            lines.push(h);
+                        }
+                        lines.join("\n")
                     }
-                    lines.join("\n")
                 }
             };
             let title = with_warning_line(title, warning.as_deref());
@@ -2055,6 +2102,11 @@ struct MapLayout {
     row_of: Vec<usize>,
     row_cells: Vec<Vec<usize>>,
     radius: f32,
+    /// Screen position of the matrix centre (the widest row's middle cell).
+    center: Pos2,
+    /// Horizontal spacing between neighbouring cell centres (`sx`), used to
+    /// turn a cell's screen offset into isotropic grid units for the hourglass.
+    sx: f32,
 }
 
 /// Row-width profile of a centred hexagonal arrangement of radius `k` (rows
@@ -2071,6 +2123,8 @@ fn map_layout(n: usize, rect: Rect) -> MapLayout {
             row_of: Vec::new(),
             row_cells: Vec::new(),
             radius: 0.0,
+            center: Pos2::ZERO,
+            sx: 0.0,
         };
     }
     let gap = MAP_GAP;
@@ -2142,11 +2196,17 @@ fn map_layout(n: usize, rect: Rect) -> MapLayout {
         centers[i].x += dx;
         centers[i].y = oy + h_cell * 0.5 + row_of[i] as f32 * sy;
     }
+    let center = pos2(
+        dx,
+        oy + h_cell * 0.5 + ((rows_n.saturating_sub(1)) as f32) * 0.5 * sy,
+    );
     MapLayout {
         centers,
         row_of,
         row_cells,
         radius: r,
+        center,
+        sx,
     }
 }
 
@@ -2298,6 +2358,208 @@ fn paint_weights_sweep(
             with_alpha(col, alpha as u8),
             stroke,
         )));
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Hourglass placeholder (empty expert/weights matrix)
+// ---------------------------------------------------------------------------
+// When the matrix has no per-cell data (no `experts_map` and no split shares),
+// the fallback would draw 631 empty outline cells. Instead we light a subset of
+// those SAME hex cells as an hourglass: caps, funnel walls, sand and a falling
+// grain stream, then flip it 180° and repeat. Everything is expressed in
+// isotropic grid units — `X = (cell.x - centre.x) / sx`, `Y = (cell.y -
+// centre.y) / sx` — so one row (≈0.866·sx) and one column are the same physical
+// size and the shape never stretches.
+
+/// Cycle timeline in seconds: sand flows, a short pause, the hourglass flips
+/// 180°, then the cycle repeats seamlessly (the flipped drained state equals
+/// the upright full state because the hourglass is 180°-symmetric).
+const HG_FLOW_DUR: f32 = 3.0;
+const HG_PAUSE_DUR: f32 = 0.45;
+const HG_FLIP_DUR: f32 = 0.85;
+const HG_CYCLE: f32 = HG_FLOW_DUR + HG_PAUSE_DUR + HG_FLIP_DUR;
+
+/// Hourglass geometry in isotropic grid units (see module comment above).
+const HG_CAP_Y: f32 = 10.4; // cap rows sit at Y = ±this (row ±12)
+const HG_CAP_HALF: f32 = 5.0; // cap half-width in columns
+const HG_NECK_Y: f32 = 0.95; // neck half-height (~1 row)
+const HG_NECK_HALF: f32 = 0.6; // neck half-width
+const HG_WALL_T: f32 = 0.55; // wall stroke thickness
+const HG_TOP_FULL: f32 = 9.1; // top sand surface height when the bulb is full
+
+#[derive(Clone, Copy)]
+struct HourglassFrame {
+    /// Flip rotation in radians (0 while flowing/paused, 0→π while flipping).
+    theta: f32,
+    /// 1 = top bulb full of sand, 0 = empty.
+    top_fill: f32,
+    /// 1 = bottom pile full, 0 = empty.
+    bot_fill: f32,
+    /// True while sand is actively falling (grain stream visible).
+    flowing: bool,
+    /// Time within the flow phase, drives the grain motion.
+    t: f32,
+}
+
+/// Resolve the animation state for a wall-clock `clock` (seconds).
+fn hourglass_frame(clock: f32) -> HourglassFrame {
+    let phase = clock.rem_euclid(HG_CYCLE);
+    if phase < HG_FLOW_DUR {
+        let p = phase / HG_FLOW_DUR;
+        HourglassFrame {
+            theta: 0.0,
+            top_fill: 1.0 - p,
+            bot_fill: p,
+            flowing: true,
+            t: phase,
+        }
+    } else if phase < HG_FLOW_DUR + HG_PAUSE_DUR {
+        HourglassFrame {
+            theta: 0.0,
+            top_fill: 0.0,
+            bot_fill: 1.0,
+            flowing: false,
+            t: HG_FLOW_DUR,
+        }
+    } else {
+        let fp = (phase - HG_FLOW_DUR - HG_PAUSE_DUR) / HG_FLIP_DUR;
+        let e = fp * fp * (3.0 - 2.0 * fp); // smoothstep
+        HourglassFrame {
+            theta: e * std::f32::consts::PI,
+            top_fill: 0.0,
+            bot_fill: 1.0,
+            flowing: false,
+            t: HG_FLOW_DUR,
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum HgCell {
+    Cap,
+    Wall,
+    Neck,
+    SandTop,
+    SandBot,
+}
+
+/// Outer wall x at absolute height `ay` (linear neck→cap taper).
+fn hg_wall_x(ay: f32) -> f32 {
+    let y_cap = HG_CAP_Y - 0.9;
+    let t = ((ay - HG_NECK_Y) / (y_cap - HG_NECK_Y)).clamp(0.0, 1.0);
+    HG_NECK_HALF + (HG_CAP_HALF - HG_NECK_HALF) * t
+}
+
+/// Which hourglass part (if any) a point at `(x, y)` belongs to, given the
+/// current sand levels. Coordinates are in the hourglass's own frame (the
+/// caller un-rotates the flip before calling).
+fn hg_cell(x: f32, y: f32, f: &HourglassFrame) -> Option<HgCell> {
+    let ax = x.abs();
+    let ay = y.abs();
+    // Caps: horizontal bars at Y = ±CAP_Y.
+    if (ay - HG_CAP_Y).abs() <= 0.5 && ax <= HG_CAP_HALF + 0.3 {
+        return Some(HgCell::Cap);
+    }
+    // Neck: the narrow central column around Y = 0.
+    if ay <= HG_NECK_Y + 0.15 && ax <= HG_NECK_HALF + 0.25 {
+        return Some(HgCell::Neck);
+    }
+    // Bulbs: walls + sand between the neck and the caps.
+    if ay > HG_NECK_Y + 0.15 && ay < HG_CAP_Y - 0.5 {
+        let wx = hg_wall_x(ay);
+        if (ax - wx).abs() <= HG_WALL_T {
+            return Some(HgCell::Wall);
+        }
+        if ax < wx - HG_WALL_T * 0.5 {
+            if y < 0.0 {
+                // Top sand: from the neck up to the (draining) surface.
+                let surf =
+                    HG_NECK_Y + 0.35 + (HG_TOP_FULL - HG_NECK_Y - 0.35) * f.top_fill;
+                if ay <= surf {
+                    return Some(HgCell::SandTop);
+                }
+            } else {
+                // Bottom pile: from the cap up to the (growing) pile top.
+                let top = HG_CAP_Y - 0.4
+                    - (HG_CAP_Y - 0.4 - (HG_NECK_Y + 0.5)) * f.bot_fill;
+                if ay >= top {
+                    return Some(HgCell::SandBot);
+                }
+            }
+        }
+    }
+    None
+}
+
+fn paint_hg_cell(p: &Painter, c: Pos2, radius: f32, col: Color32, glow_a: u8, core_a: u8) {
+    // Soft halo first, then the saturated cell core on top.
+    p.add(egui::Shape::Path(PathShape::convex_polygon(
+        hex_points(c.x, c.y, radius * 1.6),
+        with_alpha(col, glow_a),
+        Stroke::NONE,
+    )));
+    p.add(egui::Shape::Path(PathShape::convex_polygon(
+        hex_points(c.x, c.y, radius),
+        with_alpha(col, core_a),
+        Stroke::NONE,
+    )));
+}
+
+/// Light the hourglass cells of an empty matrix. `clock` is the BoardView's
+/// hourglass phase in seconds.
+fn paint_hourglass(p: &Painter, layout: &MapLayout, clock: f32, pal: &BoardPalette) {
+    if layout.sx <= 0.0 || layout.centers.is_empty() {
+        return;
+    }
+    let f = hourglass_frame(clock);
+    let amber = pal.tiers[3];
+    let sand = mix(amber, Color32::WHITE, 0.2);
+    let hot = mix(amber, Color32::WHITE, 0.55);
+    let center = layout.center;
+    let sx = layout.sx;
+    let flipping = f.theta.abs() > 1e-4;
+    let (cos, sin) = if flipping {
+        (f.theta.cos(), f.theta.sin())
+    } else {
+        (1.0, 0.0)
+    };
+    // Falling grain positions (isotropic Y) while sand flows.
+    let grains: Vec<f32> = if f.flowing {
+        let y0 = -HG_NECK_Y;
+        let pile_top = HG_CAP_Y - 0.4 - (HG_CAP_Y - 0.4 - (HG_NECK_Y + 0.5)) * f.bot_fill;
+        let y1 = pile_top.max(y0 + 0.6);
+        (0..3)
+            .map(|k| y0 + (f.t * 1.15 + k as f32 / 3.0).rem_euclid(1.0) * (y1 - y0))
+            .collect()
+    } else {
+        Vec::new()
+    };
+    for &c in layout.centers.iter() {
+        let ux = (c.x - center.x) / sx;
+        let uy = (c.y - center.y) / sx;
+        // A falling grain dot overrides the structural colour.
+        if f.flowing {
+            let dot = grains
+                .iter()
+                .any(|&gyc| (uy - gyc).abs() < 0.5 && ux.abs() < 0.65);
+            if dot {
+                paint_hg_cell(p, c, layout.radius, hot, 60, 255);
+                continue;
+            }
+        }
+        let (xr, yr) = if flipping {
+            (ux * cos + uy * sin, -ux * sin + uy * cos)
+        } else {
+            (ux, uy)
+        };
+        if let Some(cell) = hg_cell(xr, yr, &f) {
+            let (col, ga, ca) = match cell {
+                HgCell::Cap | HgCell::Wall | HgCell::Neck => (amber, 38, 205),
+                HgCell::SandTop | HgCell::SandBot => (sand, 52, 235),
+            };
+            paint_hg_cell(p, c, layout.radius, col, ga, ca);
+        }
     }
 }
 
@@ -3999,6 +4261,203 @@ mod tests {
         // No cell of the fallback spills into a 36-column band: the widest
         // row is the hexagon side (29 cells).
         assert_eq!(widths.iter().copied().max(), Some(29));
+    }
+
+    // ---- Hourglass placeholder (empty matrix) ----
+
+    /// A representative experts-column map layout for the pure geometry tests.
+    fn hg_test_layout() -> MapLayout {
+        map_layout(SPLIT_CELLS, Rect::from_min_size(pos2(0.0, 0.0), vec2(372.0, 220.0)))
+    }
+
+    /// Count hourglass cells by role for a clock, mirroring `paint_hourglass`'
+    /// coordinate un-rotation so the tests exercise the same geometry.
+    fn hg_role_counts(layout: &MapLayout, clock: f32) -> [usize; 5] {
+        let f = hourglass_frame(clock);
+        let mut counts = [0usize; 5]; // Cap, Wall, Neck, SandTop, SandBot
+        let flipping = f.theta.abs() > 1e-4;
+        let (cos, sin) = if flipping {
+            (f.theta.cos(), f.theta.sin())
+        } else {
+            (1.0, 0.0)
+        };
+        for &c in layout.centers.iter() {
+            let ux = (c.x - layout.center.x) / layout.sx;
+            let uy = (c.y - layout.center.y) / layout.sx;
+            let (xr, yr) = if flipping {
+                (ux * cos + uy * sin, -ux * sin + uy * cos)
+            } else {
+                (ux, uy)
+            };
+            if let Some(cell) = hg_cell(xr, yr, &f) {
+                let idx = match cell {
+                    HgCell::Cap => 0,
+                    HgCell::Wall => 1,
+                    HgCell::Neck => 2,
+                    HgCell::SandTop => 3,
+                    HgCell::SandBot => 4,
+                };
+                counts[idx] += 1;
+            }
+        }
+        counts
+    }
+
+    #[test]
+    fn hourglass_frame_runs_flow_pause_flip_and_wraps_seamlessly() {
+        // Early flow: upright, top bulb full, sand falling.
+        let f = hourglass_frame(0.0);
+        assert_eq!(f.theta, 0.0);
+        assert!(f.flowing);
+        assert!((f.top_fill - 1.0).abs() < 1e-6);
+        assert!(f.bot_fill.abs() < 1e-6);
+        // Mid flow: top draining, bottom filling monotonically.
+        let mid = hourglass_frame(HG_FLOW_DUR * 0.5);
+        assert!(mid.flowing);
+        assert!((mid.top_fill - 0.5).abs() < 1e-6);
+        assert!((mid.bot_fill - 0.5).abs() < 1e-6);
+        // Pause: drained, not flowing, still upright.
+        let pause = hourglass_frame(HG_FLOW_DUR + HG_PAUSE_DUR * 0.5);
+        assert!(!pause.flowing);
+        assert_eq!(pause.theta, 0.0);
+        assert!(pause.top_fill.abs() < 1e-6);
+        assert!((pause.bot_fill - 1.0).abs() < 1e-6);
+        // Flip: rotates 0→π with the drained state held.
+        let flip_mid = hourglass_frame(HG_FLOW_DUR + HG_PAUSE_DUR + HG_FLIP_DUR * 0.5);
+        assert!(!flip_mid.flowing);
+        assert!(flip_mid.theta > 1.0 && flip_mid.theta < std::f32::consts::PI);
+        let flip_end = hourglass_frame(HG_CYCLE - 1e-3);
+        assert!(flip_end.theta > std::f32::consts::PI - 0.05, "flip reaches π");
+        // The cycle wraps: just past a full cycle we are back at flow start.
+        let wrapped = hourglass_frame(HG_CYCLE + 0.0);
+        assert_eq!(wrapped.theta, 0.0);
+        assert!(wrapped.flowing);
+        assert!((wrapped.top_fill - 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn hourglass_glass_is_centre_symmetric() {
+        // The structural glass (caps, walls, neck) must be invariant under a
+        // 180° point reflection through the matrix centre, so the flip looks
+        // identical at 0 and π.
+        let layout = hg_test_layout();
+        let f = hourglass_frame(0.0);
+        // Key each cell by (row offset from the centre row, doubled column so
+        // half-integer columns of even rows stay distinct). The lattice maps
+        // (row, col) → (-row, -col) under a 180° reflection.
+        let mid_row = (layout.row_cells.len() / 2) as isize;
+        let mut glass: std::collections::HashSet<(isize, isize)> = Default::default();
+        for (i, &c) in layout.centers.iter().enumerate() {
+            let ux = (c.x - layout.center.x) / layout.sx;
+            let uy = (c.y - layout.center.y) / layout.sx;
+            if matches!(hg_cell(ux, uy, &f), Some(HgCell::Cap) | Some(HgCell::Wall) | Some(HgCell::Neck))
+            {
+                let row = layout.row_of[i] as isize - mid_row;
+                let col = (ux * 2.0).round() as isize;
+                glass.insert((row, col));
+            }
+        }
+        assert!(glass.len() > 40, "hourglass glass has a substantial cell count");
+        for &(row, col) in &glass {
+            assert!(
+                glass.contains(&(-row, -col)),
+                "glass cell (row {row}, col {col}) lacks its 180° partner"
+            );
+        }
+    }
+
+    #[test]
+    fn hourglass_sand_drains_top_and_fills_bottom() {
+        let layout = hg_test_layout();
+        let early = hg_role_counts(&layout, 0.1);
+        let late = hg_role_counts(&layout, HG_FLOW_DUR - 0.1);
+        // Early: top bulb full of sand, bottom pile nearly empty.
+        assert!(early[3] > early[4], "early flow: top sand dominates");
+        assert!(early[3] > 20);
+        // Late: the top has drained into the bottom pile.
+        assert!(late[4] > late[3], "late flow: bottom pile dominates");
+        assert!(late[4] > 20);
+        assert!(early[3] > late[3], "top sand decreases over the flow");
+        assert!(late[4] > early[4], "bottom pile grows over the flow");
+    }
+
+    #[test]
+    fn hourglass_stays_inside_the_matrix_and_is_centred() {
+        let layout = hg_test_layout();
+        let counts = hg_role_counts(&layout, 0.1);
+        let total: usize = counts.iter().sum();
+        assert!(total > 60, "hourglass lights a meaningful subset of cells");
+        // Every lit cell is a matrix cell (by construction) and the hourglass
+        // spans well within the 29-row hexagon: collect the lit cells' rows.
+        let f = hourglass_frame(0.1);
+        let mut min_uy = f32::INFINITY;
+        let mut max_uy = f32::NEG_INFINITY;
+        let mut sum_x = 0.0f32;
+        let mut n = 0usize;
+        for &c in layout.centers.iter() {
+            let ux = (c.x - layout.center.x) / layout.sx;
+            let uy = (c.y - layout.center.y) / layout.sx;
+            if hg_cell(ux, uy, &f).is_some() {
+                min_uy = min_uy.min(uy);
+                max_uy = max_uy.max(uy);
+                sum_x += ux;
+                n += 1;
+            }
+        }
+        // The matrix half-height is 14 rows; the hourglass must not reach it.
+        assert!(max_uy < 13.0 && min_uy > -13.0, "hourglass fits the rows");
+        // Horizontally centred on the matrix centre.
+        assert!(
+            (sum_x / n as f32).abs() < 1.0,
+            "hourglass is centred horizontally"
+        );
+    }
+
+    #[test]
+    fn empty_matrix_paints_hourglass_and_marks_animating() {
+        // No experts map, no requests, no weight bytes → the matrix is empty.
+        let mut d = EngineDashboard::default();
+        d.engine.model = "M".into();
+        d.live.state = "idle".into();
+        let mut board = BoardView::default();
+        let ctx = egui::Context::default();
+        let size = vec2(1280.0, 900.0);
+        let mut out = ctx.run_ui(headless_board_input(size, None), |ui| {
+            board.render(ui, &d);
+        });
+        out.textures_delta.clear();
+        assert!(board.hourglass_active(), "empty matrix animates the hourglass");
+        // Count the saturated hourglass cores (6-point paths, high alpha) in
+        // the map band; the empty outline grid below is transparent-filled.
+        let mut cores = 0usize;
+        for sh in &out.shapes {
+            if let egui::epaint::Shape::Path(p) = &sh.shape {
+                if p.points.len() == 6
+                    && p.fill.a() >= 150
+                    && p.points.iter().map(|q| q.y).sum::<f32>() / 6.0 >= CHART_TOP
+                {
+                    cores += 1;
+                }
+            }
+        }
+        assert!(cores > 60, "hourglass cells are actually painted, got {cores}");
+    }
+
+    #[test]
+    fn hourglass_is_hidden_once_the_matrix_has_data() {
+        // A live experts map switches the placeholder off.
+        let mut d = test_board_dashboard();
+        let mut board = BoardView::default();
+        let ctx = egui::Context::default();
+        let size = vec2(1280.0, 900.0);
+        let mut out = ctx.run_ui(headless_board_input(size, None), |ui| {
+            board.render(ui, &d);
+        });
+        out.textures_delta.clear();
+        assert!(
+            !board.hourglass_active(),
+            "a populated matrix must not run the hourglass"
+        );
     }
 
     #[test]

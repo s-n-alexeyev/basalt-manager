@@ -2,6 +2,7 @@
   "code": "tr",
   "name": "Türkçe",
   "strings": {
+    "Waiting for data — the matrix fills in with the first request.": "Veri bekleniyor — matris ilk istekle dolar.",
     "Translate": "Çeviri",
     "Off": "Kapalı",
     "Stop and disable": "Durdur ve devre dışı bırak",

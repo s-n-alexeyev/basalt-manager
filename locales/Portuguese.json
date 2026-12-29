@@ -2,6 +2,7 @@
   "code": "pt",
   "name": "Português",
   "strings": {
+    "Waiting for data — the matrix fills in with the first request.": "Aguardando dados — a matriz preenche com o primeiro pedido.",
     "Translate": "Tradução",
     "Off": "Desativado",
     "Stop and disable": "Parar e desativar",

@@ -646,6 +646,21 @@ mod tests {
     }
 
     #[test]
+    fn hourglass_empty_matrix_key_present_in_every_locale() {
+        // The empty-matrix hourglass placeholder explains itself in its hover
+        // tooltip; the key must be translated in every catalog.
+        let key = "Waiting for data — the matrix fills in with the first request.";
+        for (_stem, json) in BUILTIN_LOCALES {
+            let v: serde_json::Value = serde_json::from_str(json).unwrap();
+            let strings = v
+                .get("strings")
+                .and_then(|s| s.as_object())
+                .unwrap_or_else(|| panic!("{_stem}: no strings object"));
+            assert!(strings.contains_key(key), "{_stem} missing {key}");
+        }
+    }
+
+    #[test]
     fn overview_console_keys_present_in_every_locale() {
         let keys = [
             "Decode",

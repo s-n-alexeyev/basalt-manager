@@ -2,6 +2,7 @@
   "code": "ko",
   "name": "한국어",
   "strings": {
+    "Waiting for data — the matrix fills in with the first request.": "데이터 대기 중 — 첫 번째 요청 후 매트릭스가 채워집니다.",
     "Translate": "번역",
     "Off": "끄기",
     "Stop and disable": "정지 및 사용 해제",

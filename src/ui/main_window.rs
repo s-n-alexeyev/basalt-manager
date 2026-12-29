@@ -1803,6 +1803,9 @@ impl HomePage {
             || self.version.rx.is_some()
         {
             250
+        } else if self.board.hourglass_active() {
+            // Empty-matrix hourglass: falling sand + flip need a smooth rate.
+            33
         } else if hot_live || self.board.animating() {
             80
         } else {

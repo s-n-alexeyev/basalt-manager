@@ -2,6 +2,7 @@
   "code": "ja",
   "name": "日本語",
   "strings": {
+    "Waiting for data — the matrix fills in with the first request.": "データを待っています — 最初のリクエストでマトリクスが埋まります。",
     "Translate": "翻訳",
     "Off": "オフ",
     "Stop and disable": "停止して無効化",

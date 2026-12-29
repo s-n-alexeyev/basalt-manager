@@ -2,6 +2,7 @@
   "code": "be",
   "name": "Беларуская",
   "strings": {
+    "Waiting for data — the matrix fills in with the first request.": "Чаканне дадзеных — матрыца поўніцца пасля першага запыту.",
     "Translate": "Пераклад",
     "Off": "Выкл.",
     "Stop and disable": "Спыніць і адключыць",

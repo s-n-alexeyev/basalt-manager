@@ -2,6 +2,7 @@
   "code": "kk",
   "name": "Қазақша",
   "strings": {
+    "Waiting for data — the matrix fills in with the first request.": "Дерек күтуде — матрица бірінші сұраныстан кейін толдырады.",
     "Translate": "Аударма",
     "Off": "Өшіру",
     "Stop and disable": "Тоқтату және өшіру",
