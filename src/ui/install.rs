@@ -104,6 +104,31 @@ pub fn ask_question(shared: &Shared, title: &str, text: &str, default_yes: bool)
     }
 }
 
+/// qBittorrent-style confirm-with-checkbox dialog (user request 29.12.2026):
+/// `Some(checked)` on the affirmative button, `None` on cancel.
+pub fn ask_confirm(
+    shared: &Shared,
+    title: &str,
+    text: &str,
+    checkbox: Option<&str>,
+    affirmative: &str,
+    negative: &str,
+) -> Option<bool> {
+    match ask_prompt(
+        shared,
+        PromptSpec::Confirm {
+            title: title.to_string(),
+            text: text.to_string(),
+            checkbox: checkbox.map(|s| s.to_string()),
+            affirmative: affirmative.to_string(),
+            negative: negative.to_string(),
+        },
+    ) {
+        PromptAnswer::Confirm(v) => v,
+        _ => None,
+    }
+}
+
 pub fn message_box(shared: &Shared, level: MessageLevel, title: &str, text: &str) {
     let _ = ask_prompt(
         shared,

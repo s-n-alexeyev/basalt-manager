@@ -911,6 +911,9 @@
     "Private": "私有",
     "Info hash v1": "信息哈希 v1",
     "Info hash v2": "信息哈希 v2",
-    "Comment": "注释"
+    "Comment": "注释",
+    "Remove torrents": "删除 torrent",
+    "Are you sure you want to remove «{name}» from the torrent list?": "确定要从 torrent 列表中删除 «{name}» 吗？",
+    "Also delete the content files": "同时删除内容文件"
   }
 }

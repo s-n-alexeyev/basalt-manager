@@ -944,6 +944,9 @@
     "Private": "Приватний",
     "Info hash v1": "Інфо-хеш v1",
     "Info hash v2": "Інфо-хеш v2",
-    "Comment": "Коментар"
+    "Comment": "Коментар",
+    "Remove torrents": "Видалення торрентів",
+    "Are you sure you want to remove «{name}» from the torrent list?": "Впевнені, що хочете видалити «{name}» зі списку торрентів?",
+    "Also delete the content files": "Також видалити файли вмісту"
   }
 }

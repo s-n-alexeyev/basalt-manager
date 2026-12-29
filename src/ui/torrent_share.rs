@@ -750,23 +750,29 @@ impl TorrentShareApp {
         });
     }
 
-    fn request_remove(&mut self, snap: &TorrentSnapshot, delete_files: bool) {
+    /// qBittorrent-style delete dialog: one question + «also delete the
+    /// content files» checkbox; `remove_torrent` gets `delete_files` from the
+    /// checkbox (user request 29.12.2026).
+    fn request_remove(&mut self, snap: &TorrentSnapshot) {
         let sh = self.shared.clone();
         let (tx, rx) = channel();
         let selector = snap.registry_key.clone();
         let info_hash = snap.info_hash.clone();
         let name = snap.name.clone();
-        let title = i18n::tr("Remove torrent");
-        let text = if delete_files {
-            i18n::tr_f(
-                "Remove torrent '{name}' and delete its files from disk?",
-                &[("name", &name)],
-            )
-        } else {
-            i18n::tr_f("Remove torrent '{name}' from the list?", &[("name", &name)])
-        };
+        let title = i18n::tr("Remove torrents");
+        let text = i18n::tr_f(
+            "Are you sure you want to remove «{name}» from the torrent list?",
+            &[("name", &name)],
+        );
         std::thread::spawn(move || {
-            if super::install::ask_question(&sh, &title, &text, true) {
+            if let Some(delete_files) = super::install::ask_confirm(
+                &sh,
+                &title,
+                &text,
+                Some(&i18n::tr("Also delete the content files")),
+                &i18n::tr("Remove torrent"),
+                &i18n::tr("Cancel"),
+            ) {
                 let _ = tx.send((selector, info_hash, name, delete_files));
             }
         });
@@ -943,7 +949,7 @@ impl TorrentShareApp {
             UiAction::CopyMagnet(s) => self.copy_magnet(&s),
             UiAction::CopyHash(s) => self.copy_info_hash(&s),
             UiAction::SaveWebseed(s) => self.save_webseed(&s),
-            UiAction::Remove(s, delete) => self.request_remove(&s, delete),
+            UiAction::Remove(s) => self.request_remove(&s),
         }
     }
 
@@ -996,7 +1002,7 @@ impl TorrentShareApp {
                     .clicked()
                 {
                     if let Some(s) = pre_sel.clone() {
-                        action = Some(UiAction::Remove(s, false));
+                        action = Some(UiAction::Remove(s));
                     }
                 }
                 let sel_active = pre_sel
@@ -1353,7 +1359,7 @@ impl TorrentShareApp {
             .show(ui, |ui| {
                 ui.add_space(2.0);
                 ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 2.0;
+                    ui.spacing_mut().item_spacing.x = 6.0;
                     let tabs: [(crate::ui::vector_icons::VectorIcon, String); 5] = [
                         (
                             crate::ui::vector_icons::VectorIcon::TabGeneral,
@@ -1784,15 +1790,6 @@ impl TorrentShareApp {
                                         ctx_kind = Some(RowActionKind::Remove);
                                         ui.close();
                                     }
-                                    if widgets::menu_item_icon(
-                                        ui,
-                                        &i18n::tr("Remove torrent and delete files"),
-                                        true,
-                                        Some(VectorIcon::Trash),
-                                    ) {
-                                        ctx_kind = Some(RowActionKind::RemoveDelete);
-                                        ui.close();
-                                    }
                                 });
 
                                 if resp.clicked() || resp.secondary_clicked() {
@@ -1814,10 +1811,7 @@ impl TorrentShareApp {
                                             UiAction::SaveWebseed(snap.clone())
                                         }
                                         RowActionKind::Remove => {
-                                            UiAction::Remove(snap.clone(), false)
-                                        }
-                                        RowActionKind::RemoveDelete => {
-                                            UiAction::Remove(snap.clone(), true)
+                                            UiAction::Remove(snap.clone())
                                         }
                                     });
                                 }
@@ -1848,7 +1842,6 @@ enum RowActionKind {
     CopyHash,
     SaveWebseed,
     Remove,
-    RemoveDelete,
 }
 
 enum UiAction {
@@ -1862,7 +1855,7 @@ enum UiAction {
     CopyMagnet(TorrentSnapshot),
     CopyHash(TorrentSnapshot),
     SaveWebseed(TorrentSnapshot),
-    Remove(TorrentSnapshot, bool),
+    Remove(TorrentSnapshot),
 }
 
 fn measure_text_width(ui: &Ui, text: &str) -> f32 {
@@ -2209,63 +2202,78 @@ fn paint_details_grip(ui: &egui::Ui, rect: Rect, active: bool) {
     }
 }
 
-/// Detail tab chip in our tab vocabulary: qBittorrent-shaped glyph (bigger,
-/// user request 29.12.2026: «значки на табах сделай крупнее»), accent bottom
-/// line on the selected tab + pane fill / hover tint (same rules as
-/// `widgets::tab_bar`).
+/// Detail tab chip drawn with the SAME visuals as `widgets::tab_bar` chips
+/// (our tab style: rounded `CORNER_R`, `TAB_H` height, inactive/hover/base
+/// fills, accent bottom line on the selected tab) but with a qBittorrent
+/// glyph sized to fit (16 px, user request 29.12.2026: «значки ... сделай
+/// такого размера чтобы умещались»).
 fn detail_tab_button(
     ui: &mut Ui,
     icon: crate::ui::vector_icons::VectorIcon,
     label: &str,
     selected: bool,
 ) -> egui::Response {
-    let dark = ui.visuals().dark_mode;
-    let font = egui::TextStyle::Button.resolve(ui.style());
-    let color = if selected {
-        ui.visuals().strong_text_color()
+    let visuals = ui.visuals().clone();
+    let dark = visuals.dark_mode;
+    let base_fill = widgets::tab_pane_fill(ui);
+    let inactive_fill = if dark {
+        egui::Color32::from_rgb(47, 50, 57)
     } else {
-        ui.visuals().text_color()
+        egui::Color32::from_rgb(230, 233, 239)
     };
+    let hover_fill = if dark {
+        egui::Color32::from_rgb(61, 66, 77)
+    } else {
+        egui::Color32::from_rgb(217, 222, 233)
+    };
+    let accent = super::accent_color(!dark);
+    let font = egui::TextStyle::Button.resolve(&ui.style().clone());
     let g_text = ui
         .ctx()
-        .fonts_mut(|f| f.layout_no_wrap(label.to_string(), font, color));
-    let icon_size = 20.0;
-    let w = 12.0 + icon_size + 8.0 + g_text.size().x + 12.0;
-    let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, 30.0), egui::Sense::click());
-    let painter = ui.painter().with_clip_rect(rect);
+        .fonts_mut(|f| f.layout_no_wrap(label.to_string(), font, egui::Color32::WHITE));
+    let icon_size = 16.0;
+    let gap = 6.0;
+    let w = (g_text.size().x + 26.0 + icon_size + gap).max(58.0);
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, widgets::TAB_H), egui::Sense::click());
+    let hovered = resp.hovered();
+    let fill = if selected {
+        base_fill
+    } else if hovered {
+        hover_fill
+    } else {
+        inactive_fill
+    };
+    let cr = egui::CornerRadius::same(widgets::CORNER_R as u8);
+    ui.painter().rect_filled(rect, cr, fill);
     if selected {
-        painter.rect_filled(rect, 4.0, super::widgets::pane_fill(ui));
-        let accent = super::accent_color(!dark);
-        painter.hline(
-            rect.x_range(),
-            rect.bottom() - 1.0,
-            egui::Stroke::new(2.0, accent),
+        let line = egui::Rect::from_min_max(
+            pos2(rect.left() + 3.0, rect.bottom() - 2.0),
+            pos2(rect.right() - 3.0, rect.bottom()),
         );
-    } else if resp.hovered() {
-        painter.rect_filled(
-            rect,
-            4.0,
-            if dark {
-                egui::Color32::from_white_alpha(10)
-            } else {
-                egui::Color32::from_white_alpha(6)
-            },
-        );
+        ui.painter().rect_filled(line, 0, accent);
     }
-    let icon_rect = Rect::from_center_size(
-        pos2(rect.left() + 12.0 + icon_size * 0.5, rect.center().y),
+    let color = if selected {
+        visuals.strong_text_color()
+    } else {
+        visuals.text_color()
+    };
+    // Icon + label centred as one group inside the chip.
+    let content_w = icon_size + gap + g_text.size().x;
+    let start = rect.center().x - content_w * 0.5;
+    let icon_rect = egui::Rect::from_min_size(
+        pos2(start, rect.center().y - icon_size * 0.5),
         egui::vec2(icon_size, icon_size),
     );
     crate::ui::vector_icons::paint_icon(ui, icon_rect, icon, color);
-    painter.galley(
+    ui.painter().galley(
         pos2(
-            rect.left() + 12.0 + icon_size + 8.0,
+            start + icon_size + gap,
             rect.center().y - g_text.size().y * 0.5,
         ),
         g_text,
         color,
     );
-    if resp.hovered() {
+    if hovered {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
     resp
@@ -3201,7 +3209,10 @@ mod tests {
             .iter()
             .filter(|sh| match &sh.shape {
                 egui::epaint::Shape::Rect(r) => {
-                    r.fill == accent && r.rect.height() < 14.0 && r.rect.height() > 0.0
+                    // piece segments are the ~10 px-tall bar segments; the
+                    // selected tab's accent underline is 2 px and must not
+                    // count.
+                    r.fill == accent && r.rect.height() > 4.0 && r.rect.height() < 14.0
                 }
                 _ => false,
             })

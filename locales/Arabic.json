@@ -960,6 +960,9 @@
     "Private": "خاص",
     "Info hash v1": "تجزئة المعلومات v1",
     "Info hash v2": "تجزئة المعلومات v2",
-    "Comment": "تعليق"
+    "Comment": "تعليق",
+    "Remove torrents": "إزالة التورنتات",
+    "Are you sure you want to remove «{name}» from the torrent list?": "هل أنت متأكد أنك تريد إزالة «{name}» من قائمة التورنت؟",
+    "Also delete the content files": "أيضًا احذف ملفات المحتوى"
   }
 }

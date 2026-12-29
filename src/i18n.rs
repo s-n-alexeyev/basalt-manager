@@ -511,6 +511,27 @@ mod tests {
     }
 
     #[test]
+    fn torrent_delete_dialog_keys_present_in_every_locale() {
+        // The qBittorrent-style delete dialog (user request 29.12.2026:
+        // «при удалении торрента должен быть такой диалог как у qbittorentd,
+        // с запросом на удаление содержимого») needs its labels translated.
+        for (_stem, json) in BUILTIN_LOCALES {
+            let v: serde_json::Value = serde_json::from_str(json).unwrap();
+            let strings = v
+                .get("strings")
+                .and_then(|s| s.as_object())
+                .unwrap_or_else(|| panic!("{_stem}: no strings object"));
+            for key in [
+                "Remove torrents",
+                "Are you sure you want to remove «{name}» from the torrent list?",
+                "Also delete the content files",
+            ] {
+                assert!(strings.contains_key(key), "{_stem} missing {key}");
+            }
+        }
+    }
+
+    #[test]
     fn torrent_download_keys_present_in_every_locale() {
         // The search tab's internal-download action (user request 29.12.2026:
         // «по двойному клику надо добавлять на закачку в наш торрент») needs

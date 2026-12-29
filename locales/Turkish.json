@@ -911,6 +911,9 @@
     "Private": "Özel",
     "Info hash v1": "Info-hash v1",
     "Info hash v2": "Info-hash v2",
-    "Comment": "Yorum"
+    "Comment": "Yorum",
+    "Remove torrents": "Torrentleri kaldır",
+    "Are you sure you want to remove «{name}» from the torrent list?": "«{name}» torrent listesinden kaldırmak istediğine emin misin?",
+    "Also delete the content files": "İçerik dosyalarını da sil"
   }
 }

@@ -935,6 +935,9 @@
     "Private": "Privat",
     "Info hash v1": "Info-Hash v1",
     "Info hash v2": "Info-Hash v2",
-    "Comment": "Kommentar"
+    "Comment": "Kommentar",
+    "Remove torrents": "Torrents löschen",
+    "Are you sure you want to remove «{name}» from the torrent list?": "Möchtest du wirklich «{name}» aus der Torrent-Liste entfernen?",
+    "Also delete the content files": "Auch die Inhaltdateien löschen"
   }
 }

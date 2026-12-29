@@ -30,6 +30,9 @@ pub enum PromptAnswer {
     Choice(Option<usize>),
     Int(Option<i32>),
     Text(Option<String>),
+    /// Confirm-with-checkbox dialog: `Some(checked)` on the affirmative
+    /// button, `None` on cancel (qBittorrent-style delete dialog).
+    Confirm(Option<bool>),
 }
 
 impl PromptAnswer {
@@ -79,6 +82,17 @@ pub enum PromptSpec {
         text: String,
         default: String,
     },
+    /// Confirmation with an optional checkbox (qBittorrent-style delete
+    /// dialog, user request 29.12.2026): the answer is
+    /// [`PromptAnswer::Confirm`]` (Some(checkbox))` on the affirmative button
+    /// and `Confirm (None)` on cancel.
+    Confirm {
+        title: String,
+        text: String,
+        checkbox: Option<String>,
+        affirmative: String,
+        negative: String,
+    },
     /// Sudo password prompt (unified modal family, user request 22.12.2026):
     /// the answer is `Bool(true)` on success. Rendered by
     /// [`crate::ui::password::PasswordState`]; the window keeps the fixed
@@ -96,6 +110,7 @@ impl PromptSpec {
             | PromptSpec::Choice { title, .. }
             | PromptSpec::InputInt { title, .. }
             | PromptSpec::Text { title, .. }
+            | PromptSpec::Confirm { title, .. }
             | PromptSpec::Password { title } => title,
         }
     }
@@ -106,7 +121,8 @@ impl PromptSpec {
             | PromptSpec::Message { text, .. }
             | PromptSpec::Choice { text, .. }
             | PromptSpec::InputInt { text, .. }
-            | PromptSpec::Text { text, .. } => text,
+            | PromptSpec::Text { text, .. }
+            | PromptSpec::Confirm { text, .. } => text,
             // The password dialog renders its own heading/field layout.
             PromptSpec::Password { .. } => "",
         }
@@ -117,6 +133,7 @@ impl PromptSpec {
             PromptSpec::Question { .. }
             | PromptSpec::Message { .. }
             | PromptSpec::Password { .. } => PromptAnswer::Bool(false),
+            PromptSpec::Confirm { .. } => PromptAnswer::Confirm(None),
             PromptSpec::Choice { .. } => PromptAnswer::Choice(None),
             PromptSpec::InputInt { .. } => PromptAnswer::Int(None),
             PromptSpec::Text { .. } => PromptAnswer::Text(None),
@@ -495,6 +512,39 @@ fn prompt_body(
                 }
             });
         }
+        PromptSpec::Confirm {
+            text,
+            checkbox,
+            affirmative,
+            negative,
+            ..
+        } => {
+            content(ui, None, true, text);
+            // qBittorrent-style «also delete the content files» checkbox; the
+            // state rides in `input_value` (0/1) so the headless measure path
+            // and the real dialog share one layout.
+            if let Some(cl) = checkbox {
+                ui.add_space(6.0);
+                let mut checked = *input_value != 0;
+                ui.horizontal(|ui| {
+                    if ui.checkbox(&mut checked, i18n::tr(cl.as_str())).changed() {
+                        *input_value = i32::from(checked);
+                    }
+                });
+            }
+            ui.add_space(8.0);
+            let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
+            // Reference order: affirmative left, negative right.
+            super::widgets::right_in_row(ui, |ui| {
+                let cancel = dialog_button(ui, "prohibit", negative.clone(), false).clicked();
+                let ok = dialog_button(ui, "check", affirmative.clone(), true).clicked();
+                if ok || enter {
+                    *finish = Some(PromptAnswer::Confirm(Some(*input_value != 0)));
+                } else if cancel {
+                    *finish = Some(PromptAnswer::Confirm(None));
+                }
+            });
+        }
         PromptSpec::Choice { text, options, cancel_label, .. } => {
             content(ui, None, true, text);
             ui.add_space(8.0);
@@ -659,6 +709,7 @@ pub(crate) fn dialog_button(ui: &mut Ui, glyph: &str, text: impl Into<String>, f
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ui::{measure_context, measure_guard};
 
     /// Test `Shared` (the password state and the unified transport need one).
     fn test_shared() -> Shared {
@@ -668,6 +719,61 @@ mod tests {
             crate::sudo::Sudo::new(""),
             rt.handle().clone(),
         )
+    }
+
+    /// qBittorrent-style Confirm dialog: checkbox + custom button labels are
+    /// rendered (user request 29.12.2026: delete dialog with content query).
+    #[test]
+    fn confirm_dialog_renders_checkbox_and_custom_buttons() {
+        let spec = PromptSpec::Confirm {
+            title: "Remove torrents".into(),
+            text: "Sure?".into(),
+            checkbox: Some("Also delete the content files".into()),
+            affirmative: "Remove torrent".into(),
+            negative: "Cancel".into(),
+        };
+        let ctx = measure_context();
+        let _guard = measure_guard();
+        let mut input = egui::RawInput::default();
+        input.screen_rect = Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(560.0, 400.0),
+        ));
+        input.viewports = std::iter::once((
+            egui::ViewportId::ROOT,
+            egui::ViewportInfo {
+                inner_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(560.0, 400.0),
+                )),
+                ..Default::default()
+            },
+        ))
+        .collect();
+        let mut finish: Option<PromptAnswer> = None;
+        let mut iv = 0i32;
+        let mut it = String::new();
+        let mut out = ctx.run_ui(input, |ui| {
+            modal_frame(ui, |ui| {
+                prompt_body(ui, &spec, &mut iv, &mut it, &mut finish);
+            });
+        });
+        out.textures_delta.clear();
+        let texts: Vec<String> = out
+            .shapes
+            .iter()
+            .filter_map(|sh| match &sh.shape {
+                egui::epaint::Shape::Text(t) => Some(t.galley.text().to_string()),
+                _ => None,
+            })
+            .collect();
+        let joined = texts.join("|");
+        assert!(
+            joined.contains("Also delete the content files"),
+            "checkbox missing: {joined}"
+        );
+        assert!(joined.contains("Remove torrent"), "affirmative: {joined}");
+        assert!(joined.contains("Cancel"), "negative: {joined}");
     }
 
     #[test]
