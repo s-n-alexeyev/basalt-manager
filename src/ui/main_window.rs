@@ -2614,7 +2614,18 @@ impl MainWindowApp {
                 // «меню с кнопками ... к этой общей подложке не относятся»)
                 // and stay untouched; the backing merely meets the bottom
                 // edge of the tab row (the dark 8 px gap below it is gone).
-                let backing = egui::Frame::new().fill(widgets::pane_fill(ui));
+                let backing = egui::Frame::new()
+                    .fill(widgets::pane_fill(ui))
+                    // Rounded corners per the app-wide style (CORNER_R),
+                    // EXCEPT the top-left one, which stays square (user
+                    // request 30.12.2026: «не скруглённый должен быть левый
+                    // верхний угол»).
+                    .corner_radius(egui::CornerRadius {
+                        nw: 0,
+                        ne: widgets::CORNER_R as u8,
+                        sw: widgets::CORNER_R as u8,
+                        se: widgets::CORNER_R as u8,
+                    });
                 backing.show(ui, |ui| {
                     if self.torrents_tab == 0 {
                         if let Some(a) = self.torrents.as_mut() {

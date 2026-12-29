@@ -1188,16 +1188,23 @@ impl TorrentShareApp {
             .resizable(false)
             .show_separator_line(false)
             // Separate rounded card with an 8 px gap to the table (the
-            // allocation carries the gap so the card keeps SIDEBAR_W).
+            // allocation carries the gap so the card keeps SIDEBAR_W). The
+            // fill is LIGHTER than the backing (user request 30.12.2026:
+            // «давай этот блок сделаем другим цветом» → «светлее подложки»):
+            // `tab_pane_fill` — the raised one-step-lighter tone, the same
+            // as the details card, so the sidebar segment stands out on the
+            // `pane_fill` backing instead of blending into it.
             .exact_size(SIDEBAR_W + 8.0)
-            .frame(widgets::card_frame(
-                ui,
-                egui::Margin::symmetric(8, 2),
-                egui::Margin {
-                    right: 8,
-                    ..Default::default()
-                },
-            ))
+            .frame(
+                egui::Frame::new()
+                    .fill(widgets::tab_pane_fill(ui))
+                    .inner_margin(egui::Margin::symmetric(8, 2))
+                    .corner_radius(egui::CornerRadius::same(widgets::CORNER_R as u8))
+                    .outer_margin(egui::Margin {
+                        right: 8,
+                        ..Default::default()
+                    }),
+            )
             .show(ui, |ui| {
                 egui::ScrollArea::vertical()
                     .id_salt("ts_sidebar_scroll")
@@ -1341,14 +1348,23 @@ impl TorrentShareApp {
             // The drag grip lives in its own band between the table and this
             // panel (user request 29.12.2026), so no top outer margin here;
             // height is driven by that grip, persisted in split_sizes. The
-            // panel frame is TRANSPARENT; the chip row gets its OWN window-
-            // colour band below (see under), and the content sits in the
-            // shared `tab_pane` card (our common tab style).
+            // panel frame is TRANSPARENT (the body is one `pane_fill`
+            // backing now); the chips sit directly on it and the content in
+            // the shared `tab_pane` card (our common tab style).
             .exact_size(self.details_h)
             .frame(
                 egui::Frame::new()
                     .fill(egui::Color32::TRANSPARENT)
                     .inner_margin(egui::Margin::ZERO)
+                    // 8 px gap to the backing's right edge (user request
+                    // 30.12.2026: «внутренний таб прилеплен к правому краю,
+                    // без зазора» — the details row + card step away from
+                    // the right edge, symmetric to the sidebar gap on the
+                    // left).
+                    .outer_margin(egui::Margin {
+                        right: 8,
+                        ..Default::default()
+                    })
                     .stroke(egui::Stroke::NONE),
             )
             .show(ui, |ui| {
@@ -2809,9 +2825,9 @@ mod tests {
             app.render_body(ui);
         });
         out.textures_delta.clear();
-        // Region cards: sidebar / status / table are pane-fill cards; the
-        // details region is the standard tab card (tab_pane_fill) with the
-        // tab row above it, located separately below.
+        // Region cards: status / table are pane-fill cards; the sidebar
+        // (lighter `tab_pane_fill`) and the details tab card are located
+        // separately below.
         let radius = egui::CornerRadius::same(widgets::CORNER_R as u8);
         let cards: Vec<Rect> = out
             .shapes
@@ -2825,12 +2841,25 @@ mod tests {
                 _ => None,
             })
             .collect();
-        assert_eq!(cards.len(), 3, "expected 3 pane region cards, got {cards:?}");
-        // Identify each card by its expected slot.
-        let sidebar = cards
+        assert_eq!(cards.len(), 2, "expected 2 pane region cards, got {cards:?}");
+        // The sidebar card is LIGHTER than the backing (`tab_pane_fill`,
+        // user request 30.12.2026: «светлее подложки»), so it is located
+        // separately from the pane cards (by its left slot).
+        let sidebar = out
+            .shapes
             .iter()
-            .copied()
-            .find(|r| r.left().abs() < 1.0 && r.width() < 300.0)
+            .filter_map(|sh| match &sh.shape {
+                egui::epaint::Shape::Rect(r)
+                    if r.fill == pane_tone
+                        && r.corner_radius == radius
+                        && r.rect.left().abs() < 1.0
+                        && r.rect.width() < 300.0 =>
+                {
+                    Some(r.rect)
+                }
+                _ => None,
+            })
+            .next()
             .expect("sidebar card");
         let status = cards
             .iter()
