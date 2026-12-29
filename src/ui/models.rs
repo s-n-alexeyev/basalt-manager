@@ -31,10 +31,14 @@ const SPLIT_MIN_SIDE: f32 = 220.0;
 /// still wins over this default.
 const SPLIT_DEFAULT_FRAC: f32 = 0.307;
 
-/// Original `ROW_COLOR_SCHEME`: `(dark-theme, light-theme)` hex pairs.
+/// Original `ROW_COLOR_SCHEME`: `(dark-theme, light-theme)` hex pairs. The
+/// «loaded» state is NOT here any more: a loaded model is highlighted with
+/// the live system accent at the call site (user request 29.12.2026:
+/// «загруженная модель должна подсвечиваться акцентным цветом, а не
+/// зеленым», «статус также акцентным цветом»).
 pub(crate) fn theme_row_color(key: &str, dark: bool) -> Option<Color32> {
     let (dark_hex, light_hex) = match key {
-        "up_to_date" | "loaded" => ("#4ADE80", "#15803D"),
+        "up_to_date" => ("#4ADE80", "#15803D"),
         "update_available" | "obsolete" => ("#F59E0B", "#B45309"),
         "dup_hash" => ("#F87171", "#B91C1C"),
         "models_state_downloading" => ("#FBBF24", "#B45309"),
@@ -2164,7 +2168,7 @@ impl ModelsApp {
                 }
             } else if widgets::tool_button(
                 ui,
-                VectorIcon::Calculator,
+                VectorIcon::Hash,
                 &i18n::tr("Compute SHA-256"),
                 local_sel,
             )
@@ -2172,7 +2176,10 @@ impl ModelsApp {
             {
                 f.sha = true;
             }
-            if widgets::tool_button(ui, VectorIcon::Speed, &i18n::tr("Benchmark"), local_sel)
+            // Benchmark keeps the calculator glyph like the context menu
+            // (user request 29.12.2026: «значок бенчмарк должен быть
+            // калькулятором, как в меню так и на тулбаре»).
+            if widgets::tool_button(ui, VectorIcon::Calculator, &i18n::tr("Benchmark"), local_sel)
                 .clicked()
             {
                 f.bench = true;
@@ -2433,14 +2440,15 @@ impl ModelsApp {
                 i18n::tr("Likes"),
                 i18n::tr("Status"),
             ];
-            // Colors mirror the original `ROW_COLOR_SCHEME` / `_apply_row_colors`:
-            // loaded rows green across all four columns (status unless a
-            // transfer/partial override, which this table shows separately),
-            // installed rows default text except status colors, uninstalled
-            // rows dimmed (alpha 140).
+            // Colors mirror the original `ROW_COLOR_SCHEME` / `_apply_row_colors`
+            // with one deliberate deviation (user request 29.12.2026): a
+            // loaded model — name AND status column included — is highlighted
+            // with the live system accent instead of green; installed rows
+            // keep default text except status colors, uninstalled rows are
+            // dimmed (alpha 140).
             let visuals = ui.visuals().clone();
             let dark = visuals.dark_mode;
-            let loaded_color = theme_row_color("loaded", dark).unwrap_or(visuals.text_color());
+            let loaded_color = visuals.selection.bg_fill;
             let update_color =
                 theme_row_color("update_available", dark).unwrap_or(visuals.text_color());
             let text = visuals.text_color();
@@ -4669,10 +4677,13 @@ fn models_row_menu_items(
             .to_string(),
             if sha_here { "sha_cancel" } else { "sha" }.to_string(),
             true,
+            // Hashtag glyph for the hash computation, matching the toolbar
+            // cell (user request 29.12.2026: «значок посчитать sha256 …
+            // значком хэштега»).
             Some(if sha_here {
                 VectorIcon::Cancel
             } else {
-                VectorIcon::Check
+                VectorIcon::Hash
             }),
         ));
     }
@@ -6731,15 +6742,11 @@ mod tests {
         assert_eq!(remote.config_name(), "llama.basalt");
         assert!(!row_loaded_flag(remote.local, "running"));
 
-        // Exact original palette pairs.
-        assert_eq!(
-            theme_row_color("loaded", true),
-            Some(Color32::from_rgb(0x4A, 0xDE, 0x80))
-        );
-        assert_eq!(
-            theme_row_color("loaded", false),
-            Some(Color32::from_rgb(0x15, 0x80, 0x3D))
-        );
+        // Exact original palette pairs; «loaded» left the green pair — the
+        // loaded row is highlighted with the live system accent at the call
+        // site (user request 29.12.2026).
+        assert_eq!(theme_row_color("loaded", true), None);
+        assert_eq!(theme_row_color("loaded", false), None);
         assert_eq!(
             theme_row_color("up_to_date", false),
             Some(Color32::from_rgb(0x15, 0x80, 0x3D))

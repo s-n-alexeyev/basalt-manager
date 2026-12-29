@@ -936,6 +936,10 @@ pub fn themed_visuals_with_accent(light: bool, accent: egui::Color32) -> egui::V
     // QPalette.Highlight; fallback violet only when the system gives none),
     // same color as the selected tab underline.
     v.selection.bg_fill = accent;
+    // Links follow the system accent as well (user request 29.12.2026:
+    // «ссылки в обзоре и HF тоже акцентным цветом») — repository/path links
+    // on Overview, README/tag links in the HF tab, everywhere.
+    v.hyperlink_color = accent;
     v
 }
 
