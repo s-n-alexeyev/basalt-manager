@@ -3468,7 +3468,7 @@ mod tests {
         }).count();
         assert!(hex_paths >= 500, "expert map hex cells painted: {hex_paths}");
         // Borderless tab pane: fill-only card in the distinct tab-pane tone,
-        // rounded bottom corners and no stroke.
+        // square top edge (tab seam) + rounded bottom corners, no stroke.
         let pane_fill = if ctx.global_style().visuals.dark_mode {
             Color32::from_rgb(0x22, 0x26, 0x2A)
         } else {
@@ -3478,7 +3478,7 @@ mod tests {
             egui::epaint::Shape::Rect(r) => {
                 (r.fill == pane_fill
                     && r.stroke.width == 0.0
-                    && r.corner_radius == egui::CornerRadius::same(widgets::CORNER_R as u8))
+                    && r.corner_radius == widgets::tab_pane_corner_radius())
                     .then_some((r.rect.left(), r.rect.top(), r.rect.right(), r.rect.bottom()))
             }
             _ => None,

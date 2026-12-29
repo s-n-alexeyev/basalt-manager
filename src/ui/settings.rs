@@ -1621,11 +1621,13 @@ mod tests {
                 })
                 .collect()
         };
-        let cr_bottom = egui::CornerRadius::same(crate::ui::widgets::CORNER_R as u8);
         let mut out = ctx.run_ui(input(), |ui| app.render(ui));
         out.textures_delta.clear();
         // Borderless tab card (user decision 27.12.2026): the pane is a
-        // fill-only card in the distinct tab-pane tone, rounded at the bottom.
+        // fill-only card in the distinct tab-pane tone; its top edge is
+        // square (tab row seam) and the bottom corners keep the radius
+        // (user report 29.12.2026: torn left edge from rounded top corners).
+        let pane_cr = crate::ui::widgets::tab_pane_corner_radius();
         let pane_fill = if ctx.global_style().visuals.dark_mode {
             egui::Color32::from_rgb(0x22, 0x26, 0x2A)
         } else {
@@ -1633,7 +1635,7 @@ mod tests {
         };
         let pane = out.shapes.iter().any(|sh| match &sh.shape {
             egui::epaint::Shape::Rect(r) => {
-                r.fill == pane_fill && r.stroke.width == 0.0 && r.corner_radius == cr_bottom
+                r.fill == pane_fill && r.stroke.width == 0.0 && r.corner_radius == pane_cr
             }
             _ => false,
         });
