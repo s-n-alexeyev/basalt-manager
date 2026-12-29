@@ -1787,16 +1787,28 @@ fn sidebar_group_header(ui: &mut Ui, label: &str, collapsed: bool, total: usize)
         );
     }
     let weak = ui.visuals().weak_text_color();
-    let icon = if collapsed {
-        VectorIcon::TriangleRight
-    } else {
-        VectorIcon::TriangleDown
-    };
     let irect = egui::Rect::from_min_size(
         egui::pos2(rect.left() + 4.0, rect.center().y - 6.0),
         egui::vec2(12.0, 12.0),
     );
-    crate::ui::vector_icons::paint_icon_on(painter, irect, icon, weak);
+    if collapsed {
+        crate::ui::vector_icons::paint_icon_on(painter, irect, VectorIcon::TriangleRight, weak);
+    } else {
+        // A PURE down triangle, not the `TriangleDown` glyph: that glyph
+        // carries the download-family bar under the triangle (user request
+        // 29.12.2026: «сворачивание должно быть треугольником вниз, а не
+        // значком скачивания»).
+        let pts = vec![
+            egui::pos2(irect.left() + 1.0, irect.top() + 3.0),
+            egui::pos2(irect.right() - 1.0, irect.top() + 3.0),
+            egui::pos2(irect.center().x, irect.top() + 9.0),
+        ];
+        painter.add(egui::epaint::Shape::convex_polygon(
+            pts,
+            egui::Color32::TRANSPARENT,
+            egui::Stroke::new(1.8, weak),
+        ));
+    }
     let font = egui::FontId::proportional(11.0);
     painter.text(
         egui::pos2(rect.left() + 22.0, rect.center().y),
