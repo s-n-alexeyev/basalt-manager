@@ -1279,38 +1279,6 @@ pub fn tab_pane<R>(ui: &mut Ui, bar: &TabBarOutcome, add: impl FnOnce(&mut Ui) -
     out.inner
 }
 
-/// [`tab_pane`] with a vertical gap between the tab row and the card (user
-/// request 30.12.2026: «добавь пространство между блоками» — the uniform
-/// 8 px between the page blocks). The card no longer touches the row, so
-/// all four corners stay rounded (no seam patch) and the selected-tab
-/// merge with the card does not apply — the accent underline marks it.
-/// `fill` is explicit (user request 30.12.2026: «содержимое табов того же
-/// цвета» — the detail card takes the tone of the block above it,
-/// `pane_fill`, not the lighter `tab_pane_fill`).
-pub fn tab_pane_gapped<R>(
-    ui: &mut Ui,
-    bar: &TabBarOutcome,
-    gap: f32,
-    fill: Color32,
-    add: impl FnOnce(&mut Ui) -> R,
-) -> R {
-    let cursor = ui.cursor().min;
-    let view_bottom = cursor.y + ui.available_height();
-    let frame_top = (bar.bottom + gap).min(view_bottom);
-    let h = (view_bottom - frame_top).max(24.0);
-    let frame_rect =
-        Rect::from_min_size(pos2(cursor.x, frame_top), vec2(ui.available_width(), h));
-    ui.painter().rect_filled(frame_rect, tab_pane_corner_radius(), fill);
-    let inner = frame_rect.shrink(6.0);
-    let out = ui.scope_builder(
-        egui::UiBuilder::new()
-            .max_rect(inner)
-            .layout(egui::Layout::top_down(egui::Align::Min)),
-        |ui| add(ui),
-    );
-    out.inner
-}
-
 // ---------------------------------------------------------------------------
 // Shared resizable grid table
 // ---------------------------------------------------------------------------

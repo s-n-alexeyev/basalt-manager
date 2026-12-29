@@ -1400,13 +1400,14 @@ impl TorrentShareApp {
                 if let Some(i) = bar.clicked {
                     detail_tab = i;
                 }
-                // Content card on the tone of the block above (user request
-                // 30.12.2026: «содержимое табов того же цвета» — `pane_fill`,
-                // the table-card tone, not the lighter `tab_pane_fill`) with
-                // the uniform 8 px gap below the row («добавь пространство
-                // между блоками»); all four corners rounded — the card no
-                // longer touches the row.
-                widgets::tab_pane_gapped(ui, &bar, 8.0, widgets::pane_fill(ui), |ui| {
+                // Content card: the STANDARD tab pane (user request
+                // 30.12.2026: «просто сделай точно также как остальные табы,
+                // в точности!!!») — the card touches the row, the seam patch
+                // squares the top edge under the chips (no dangling rounded
+                // bottoms) and the selected chip MERGES with the card (same
+                // `tab_pane_fill` tone + accent underline), exactly like the
+                // Engine/Models/Settings and «Торренты/Поиск» rows.
+                widgets::tab_pane(ui, &bar, |ui| {
                     egui::ScrollArea::vertical()
                         .id_salt("ts_details_scroll")
                         .auto_shrink([false, false])
@@ -2828,9 +2829,9 @@ mod tests {
             app.render_body(ui);
         });
         out.textures_delta.clear();
-        // Region cards: sidebar / status / table AND the details content card
-        // are all pane-fill cards now (user request 30.12.2026: «содержимое
-        // табов того же цвета»); each is located by its slot below.
+        // Region cards: sidebar / status / table are pane-fill cards; the
+        // details region is the standard tab card (tab_pane_fill) with the
+        // tab row above it, located separately below.
         let radius = egui::CornerRadius::same(widgets::CORNER_R as u8);
         let cards: Vec<Rect> = out
             .shapes
@@ -2844,7 +2845,7 @@ mod tests {
                 _ => None,
             })
             .collect();
-        assert_eq!(cards.len(), 4, "expected 4 pane region cards, got {cards:?}");
+        assert_eq!(cards.len(), 3, "expected 3 pane region cards, got {cards:?}");
         // Identify each card by its expected slot.
         let sidebar = cards
             .iter()
@@ -2861,11 +2862,27 @@ mod tests {
             .copied()
             .find(|r| r.left() > 100.0 && r.top() < 10.0)
             .expect("central table card");
-        let details = cards
+        // The details region is the STANDARD tab card (`tab_pane_fill`,
+        // touching the row, the selected chip merged into it — user request
+        // 30.12.2026: «точно также как остальные табы, в точности»), so it
+        // is located separately from the pane cards.
+        let details = out
+            .shapes
             .iter()
-            .copied()
-            .find(|r| r.left() > 100.0 && r.top() > 100.0)
-            .expect("details content card");
+            .filter_map(|sh| match &sh.shape {
+                egui::epaint::Shape::Rect(r)
+                    if r.fill == pane_tone
+                        && r.corner_radius == radius
+                        && r.rect.left() > 100.0
+                        && r.rect.top() > 100.0
+                        && r.rect.height() > 50.0 =>
+                {
+                    Some(r.rect)
+                }
+                _ => None,
+            })
+            .next()
+            .expect("details tab card");
         // Cards keep their designed sizes.
         assert!(
             (sidebar.width() - SIDEBAR_W).abs() < 1.5,
@@ -2877,11 +2894,10 @@ mod tests {
             "status card height: {:?}",
             status.height()
         );
-        // The details content card fills the panel under the row minus the
-        // 8 px gap above AND below (user request 30.12.2026: «пространство
-        // между блоками» + «отступ от верхнего границ таба»).
+        // The details tab card fills the panel under the tab row (the 8 px
+        // dark space above the row cancels the +8 of details_h).
         assert!(
-            (details.height() - (DETAILS_DEFAULT_H - 8.0 - widgets::TAB_H)).abs() < 2.0,
+            (details.height() - (DETAILS_DEFAULT_H - widgets::TAB_H)).abs() < 2.0,
             "details card height: {:?}",
             details.height()
         );
@@ -2946,7 +2962,7 @@ mod tests {
             central.left() - sidebar.right()
         );
         assert!(
-            (details.top() - central.bottom() - 8.0 - 8.0 - widgets::TAB_H - 8.0).abs() < 2.0,
+            (details.top() - central.bottom() - 8.0 - 8.0 - widgets::TAB_H).abs() < 2.0,
             "table↔details gap: {:?}",
             details.top() - central.bottom()
         );
