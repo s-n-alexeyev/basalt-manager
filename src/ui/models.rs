@@ -31,14 +31,13 @@ const SPLIT_MIN_SIDE: f32 = 220.0;
 /// still wins over this default.
 const SPLIT_DEFAULT_FRAC: f32 = 0.307;
 
-/// Original `ROW_COLOR_SCHEME`: `(dark-theme, light-theme)` hex pairs. The
-/// «loaded» state is NOT here any more: a loaded model is highlighted with
-/// the live system accent at the call site (user request 29.12.2026:
-/// «загруженная модель должна подсвечиваться акцентным цветом, а не
-/// зеленым», «статус также акцентным цветом»).
+/// Original `ROW_COLOR_SCHEME`: `(dark-theme, light-theme)` hex pairs. Two
+/// states are NOT here any more (user requests 29.12.2026): «loaded» is
+/// highlighted with the live system accent at the call site, and a plain
+/// «up to date» status reads as the text colour (white on the dark theme)
+/// instead of green — only the active (loaded) row stays coloured.
 pub(crate) fn theme_row_color(key: &str, dark: bool) -> Option<Color32> {
     let (dark_hex, light_hex) = match key {
-        "up_to_date" => ("#4ADE80", "#15803D"),
         "update_available" | "obsolete" => ("#F59E0B", "#B45309"),
         "dup_hash" => ("#F87171", "#B91C1C"),
         "models_state_downloading" => ("#FBBF24", "#B45309"),
@@ -2561,7 +2560,12 @@ impl ModelsApp {
                     let mut status_color = if loaded {
                         loaded_color
                     } else if base_status == up_to_date {
-                        theme_row_color("up_to_date", dark).unwrap_or(loaded_color)
+                        // Plain status reads as text colour (white on the
+                        // dark theme), not green (user request 29.12.2026:
+                        // «в моделях статус сделай белым, а не зеленым,
+                        // кроме активного») — the loaded (active) row keeps
+                        // the accent colour above.
+                        visuals.text_color()
                     } else if base_status == update_avail {
                         update_color
                     } else {
@@ -6744,13 +6748,12 @@ mod tests {
 
         // Exact original palette pairs; «loaded» left the green pair — the
         // loaded row is highlighted with the live system accent at the call
-        // site (user request 29.12.2026).
+        // site, and a plain «up to date» status reads as the text colour
+        // (white on the dark theme), not green (user request 29.12.2026).
         assert_eq!(theme_row_color("loaded", true), None);
         assert_eq!(theme_row_color("loaded", false), None);
-        assert_eq!(
-            theme_row_color("up_to_date", false),
-            Some(Color32::from_rgb(0x15, 0x80, 0x3D))
-        );
+        assert_eq!(theme_row_color("up_to_date", true), None);
+        assert_eq!(theme_row_color("up_to_date", false), None);
         assert_eq!(
             theme_row_color("update_available", true),
             Some(Color32::from_rgb(0xF5, 0x9E, 0x0B))
