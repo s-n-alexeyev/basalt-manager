@@ -1451,7 +1451,10 @@ impl DialogKind {
             // fixed polkit-style geometry (576×160).
             DialogKind::Prompt { spec, .. } => spec.desired_size(),
             DialogKind::FilePicker { .. } => [560.0, 480.0],
-            DialogKind::TorrentCreate { .. } => [460.0, 150.0],
+            // Modal progress dialog: content-fit height measured headlessly
+            // through the shared uniform modal frame (user request
+            // 29.12.2026).
+            DialogKind::TorrentCreate { .. } => torrent_create::desired_size(),
             DialogKind::SetupWizard => [620.0, 640.0],
         }
     }

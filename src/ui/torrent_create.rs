@@ -140,44 +140,87 @@ impl TorrentCreateApp {
             self.handle.cleanup();
             return;
         }
-        egui::CentralPanel::default().show(ui, |ui| {
-            ui.add_space(12.0);
-            let label = if self.total == 0 {
-                i18n::tr("Creating torrent…")
-            } else {
-                i18n::tr_f(
-                    "Creating torrent: {done} / {total} pieces",
-                    &[
-                        ("done", &self.done.to_string()),
-                        ("total", &self.total.to_string()),
-                    ],
-                )
-            };
-            ui.label(egui::RichText::new(label).strong());
-            ui.add_space(8.0);
-            let frac = if self.total == 0 {
-                0.0
-            } else {
-                (self.done as f32 / self.total as f32).clamp(0.0, 1.0)
-            };
-            // Explicit sized add: `desired_width(INFINITY)` leaks an infinite
-            // frame into the following horizontal scope (egui NaN panic).
-            let bar_w = ui.available_width().max(80.0);
-            ui.add_sized(egui::vec2(bar_w, 18.0), egui::ProgressBar::new(frac));
-            ui.add_space(8.0);
-            ui.horizontal(|ui| {
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if super::prompt::dialog_button(ui, "prohibit", i18n::tr("Cancel"), false)
-                        .clicked()
-                    {
-                        self.cancel_worker();
-                        self.should_close = true;
-                        self.handle.cleanup();
-                    }
-                });
-            });
+        let (done, total) = (self.done, self.total);
+        let mut cancelled = false;
+        // Uniform modal frame (same margin on all four sides) + the body
+        // layout shared with the headless measurement.
+        super::prompt::modal_frame(ui, |ui| {
+            torrent_body(ui, done, total, &mut cancelled);
         });
+        if cancelled {
+            self.cancel_worker();
+            self.should_close = true;
+            self.handle.cleanup();
+        }
         ui.ctx()
             .request_repaint_after(std::time::Duration::from_millis(150));
     }
+}
+
+/// Content-fit window size [w, h]: the body is rendered headlessly through
+/// the SAME uniform frame and body layout as the real dialog, so the height
+/// fits in every locale without a hard-coded guess (user request
+/// 29.12.2026: universal modal rendering, even padding on all sides).
+pub fn desired_size() -> [f32; 2] {
+    const W: f32 = 460.0;
+    let ctx = super::measure_context();
+    let _guard = super::measure_guard();
+    let probe = egui::vec2(W, 800.0);
+    let mut input = egui::RawInput::default();
+    input.screen_rect = Some(egui::Rect::from_min_size(egui::pos2(0.0, 0.0), probe));
+    input.viewports = std::iter::once((
+        egui::ViewportId::ROOT,
+        egui::ViewportInfo {
+            inner_rect: Some(egui::Rect::from_min_size(egui::pos2(0.0, 0.0), probe)),
+            ..Default::default()
+        },
+    ))
+    .collect();
+    let mut bottom = 0.0;
+    let mut out = ctx.run_ui(input, |ui| {
+        super::prompt::modal_frame(ui, |ui| {
+            // A representative four-digit progress line so the label wrap is
+            // measured with realistic digits.
+            let mut cancelled = false;
+            torrent_body(ui, 1024, 1024, &mut cancelled);
+            bottom = ui.cursor().min.y;
+        });
+    });
+    out.textures_delta.clear();
+    [W, bottom + super::prompt::MODAL_MARGIN]
+}
+
+/// The progress-dialog body (label + bar + Cancel row) without the outer
+/// frame; shared by the real render and [`desired_size`].
+fn torrent_body(ui: &mut Ui, done: usize, total: usize, cancelled: &mut bool) {
+    let label = if total == 0 {
+        i18n::tr("Creating torrent…")
+    } else {
+        i18n::tr_f(
+            "Creating torrent: {done} / {total} pieces",
+            &[
+                ("done", &done.to_string()),
+                ("total", &total.to_string()),
+            ],
+        )
+    };
+    ui.label(egui::RichText::new(label).strong());
+    ui.add_space(8.0);
+    let frac = if total == 0 {
+        0.0
+    } else {
+        (done as f32 / total as f32).clamp(0.0, 1.0)
+    };
+    // Explicit sized add: `desired_width(INFINITY)` leaks an infinite
+    // frame into the following horizontal scope (egui NaN panic).
+    let bar_w = ui.available_width().max(80.0);
+    ui.add_sized(egui::vec2(bar_w, 18.0), egui::ProgressBar::new(frac));
+    ui.add_space(8.0);
+    ui.horizontal(|ui| {
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if super::prompt::dialog_button(ui, "prohibit", i18n::tr("Cancel"), false).clicked() {
+                *cancelled = true;
+            }
+        });
+    });
 }

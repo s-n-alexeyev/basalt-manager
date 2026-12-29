@@ -123,43 +123,79 @@ impl PromptSpec {
         }
     }
 
-    /// Content-fit window size [w, h] (original QMessageBox/QInputDialog auto
-    /// sizing). Width 560 logical px (the reference standard: the body wraps
-    /// at ~496 px so typical messages break on word boundaries, not inside
-    /// tokens); height fits the REAL content — icon/text row, buttons — with
-    /// no dead strip under the buttons (user complaint 22.12.2026).
+    /// Content-fit window size [w, h]. The height is NOT estimated from a
+    /// character count any more (user request 29.12.2026: the old 64-chars-per
+    /// -line heuristic left a large dead strip at the bottom in every language
+    /// whose glyphs are wider/narrower than Latin): the real body layout is
+    /// rendered headlessly through [`measure_prompt_size`], so the window is
+    /// exactly icon/text row + controls + buttons + one uniform outer margin
+    /// on all four sides, in any locale.
     pub fn desired_size(&self) -> [f32; 2] {
-        // ~64 characters fit the 496 px text column (window 560 minus margins,
-        // the 40 px icon and the item spacing) at the 14 px body font;
-        // sentences are separate paragraphs (split_sentences).
-        let lines = estimate_lines(&split_sentences(self.body_text()), 64);
-        // The icon and the body text share one horizontal row: its height is
-        // the max of the 40 px icon and the wrapped text.
-        let row = (lines as f32 * 20.0).max(40.0);
-        // Mirrors the render: CentralPanel margin 8+8, 12 top, the row, 8
-        // (or 6+24+6) before the buttons, buttons, plus 8 extra bottom air
-        // (user: «снизу всё же мало пространства, добавь чуть-чуть»).
-        let h = match self {
-            PromptSpec::Question { .. } | PromptSpec::Message { .. } => row + 72.0,
-            PromptSpec::Choice { options, cancel_label, .. } => {
-                let buttons = options.len() as f32 * 34.0
-                    + if cancel_label.is_some() { 34.0 } else { 0.0 };
-                row + buttons + 44.0
-            }
-            PromptSpec::InputInt { .. } | PromptSpec::Text { .. } => row + 100.0,
+        match self {
             // Polkit-style geometry, content-fit height measured headlessly
             // (user report 23.12.2026: the button bar was clipped at 160).
-            PromptSpec::Password { .. } => {
-                return password::password_content_size();
-            }
-        };
-        let w = if matches!(self, PromptSpec::Password { .. }) {
-            576.0
-        } else {
-            560.0
-        };
-        [w, h]
+            PromptSpec::Password { .. } => password::password_content_size(),
+            _ => measure_prompt_size(self),
+        }
     }
+}
+
+/// Uniform outer margin for every modal dialog (user request 29.12.2026:
+/// «поля были равномерными со всех сторон»). The password prompt already
+/// used 14 px; the whole modal family shares it now.
+pub const MODAL_MARGIN: f32 = 14.0;
+/// Standard modal window width (logical px).
+pub const MODAL_W: f32 = 560.0;
+
+/// Headless content measurement for the prompt family: renders the SAME body
+/// layout the real dialog uses (via [`prompt_body`]) inside the SAME uniform
+/// frame, in a tall probe window, and returns `[width, content_bottom +
+/// MODAL_MARGIN]`. Because measurement and render share one code path, the
+/// size is correct for every language/font without any per-variant guesses.
+fn measure_prompt_size(spec: &PromptSpec) -> [f32; 2] {
+    let ctx = super::measure_context();
+    let _guard = super::measure_guard();
+    let probe = egui::vec2(MODAL_W, 4000.0);
+    let mut input = egui::RawInput::default();
+    input.screen_rect = Some(egui::Rect::from_min_size(egui::pos2(0.0, 0.0), probe));
+    input.viewports = std::iter::once((
+        egui::ViewportId::ROOT,
+        egui::ViewportInfo {
+            inner_rect: Some(egui::Rect::from_min_size(egui::pos2(0.0, 0.0), probe)),
+            ..Default::default()
+        },
+    ))
+    .collect();
+    let mut bottom = 0.0;
+    let mut out = ctx.run_ui(input, |ui| {
+        modal_frame(ui, |ui| {
+            let mut input_value = match spec {
+                PromptSpec::InputInt { default, .. } => *default,
+                _ => 0,
+            };
+            let mut input_text = match spec {
+                PromptSpec::Text { default, .. } => default.clone(),
+                _ => String::new(),
+            };
+            let mut finish = None;
+            prompt_body(ui, spec, &mut input_value, &mut input_text, &mut finish);
+            bottom = ui.cursor().min.y;
+        });
+    });
+    out.textures_delta.clear();
+    [MODAL_W, bottom + MODAL_MARGIN]
+}
+
+/// The uniform modal frame: a central panel whose inner margin is the shared
+/// [`MODAL_MARGIN`] on ALL sides (no extra top space, no default 8 px panel
+/// margin mixed with hand-tuned gaps). Every modal dialog renders through it,
+/// so left/right/top/bottom padding is identical by construction.
+pub(crate) fn modal_frame(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
+    egui::CentralPanel::default()
+        .frame(
+            egui::Frame::central_panel(ui.style()).inner_margin(egui::Margin::same(MODAL_MARGIN as i8)),
+        )
+        .show(ui, add);
 }
 
 /// Split a body text into sentence paragraphs: a new line after every
@@ -190,15 +226,6 @@ fn split_sentences(text: &str) -> String {
     out
 }
 
-fn estimate_lines(text: &str, width_chars: usize) -> usize {
-    let mut total = 0usize;
-    for para in text.split('\n') {
-        let chars = para.chars().count();
-        total += ((chars.max(1) + width_chars - 1) / width_chars).max(1);
-    }
-    total.max(1)
-}
-
 /// Process-wide flag: a prompt child answered itself (so the closing window X
 /// path in `run_dialog_child` knows not to send a cancel answer afterwards).
 static PROMPT_ANSWERED: AtomicBool = AtomicBool::new(false);
@@ -227,9 +254,6 @@ pub fn next_prompt_id() -> u64 {
     let pid = (std::process::id() as u64) << 32;
     NEXT.fetch_add(1, Ordering::SeqCst) ^ t.wrapping_add(pid)
 }
-
-/// Width of the choice/input controls (window 560 minus the panel margins).
-const BODY_TEXT_WIDTH: f32 = 544.0;
 
 /// Reply file for a prompt spawned by a dialog child process. The daemon's
 /// prompt-waiter map is per-process and a dialog child never receives IPC
@@ -397,122 +421,14 @@ impl PromptApp {
                 }
             }
         } else {
-            egui::CentralPanel::default().show(ui, |ui| {
-                ui.add_space(12.0);
-                let content = |ui: &mut Ui, show_icon: Option<MessageLevel>, question: bool, body: &str| {
-                    // Icon left, body text right on the full remaining width
-                    // (user request 22.12.2026: text spans the width, each new
-                    // sentence on a new line; icon stays inline).
-                    ui.horizontal_top(|ui| {
-                        paint_dialog_icon(ui, show_icon, question);
-                        paint_body_text(ui, body);
-                    });
-                };
-                // Matched by reference: the spec is fixed for the dialog's
-                // lifetime, and cloning its Strings every frame was pure churn.
-                match &self.spec {
-                // Unreachable: the password spec renders through its own
-                // framed panel above (the else branch never sees it).
-                PromptSpec::Password { .. } => {}
-                    PromptSpec::Message { text, level, .. } => {
-                        content(ui, Some(*level), false, text);
-                        ui.add_space(8.0);
-                        let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
-                        super::widgets::right_in_row(ui, |ui| {
-                            if dialog_button(ui, "check", i18n::tr("OK"), true).clicked() || enter {
-                                finish = Some(PromptAnswer::Bool(true));
-                            }
-                        });
-                    }
-                    PromptSpec::Question { text, default_yes, .. } => {
-                        content(ui, None, true, text);
-                        ui.add_space(8.0);
-                        let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
-                        // Reference order: affirmative left, negative right; the
-                        // default button carries the focus ring.
-                        super::widgets::right_in_row(ui, |ui| {
-                            let no = dialog_button(ui, "prohibit", i18n::tr("No"), !default_yes).clicked();
-                            let yes = dialog_button(ui, "check", i18n::tr("Yes"), *default_yes).clicked();
-                            if yes || (enter && *default_yes) {
-                                finish = Some(PromptAnswer::Bool(true));
-                            } else if no || (enter && !*default_yes) {
-                                finish = Some(PromptAnswer::Bool(false));
-                            }
-                        });
-                    }
-                    PromptSpec::Choice { text, options, cancel_label, .. } => {
-                        content(ui, None, true, text);
-                        ui.add_space(8.0);
-                        let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
-                        ui.vertical(|ui| {
-                            for (idx, opt) in options.iter().enumerate() {
-                                let resp = ui
-                                    .add_enabled(
-                                        finish.is_none(),
-                                        egui::Button::new(opt.as_str()).min_size(egui::vec2(BODY_TEXT_WIDTH, 28.0)),
-                                    )
-                                    .clicked();
-                                if resp || (enter && idx == 0 && finish.is_none()) {
-                                    finish = Some(PromptAnswer::Choice(Some(idx)));
-                                }
-                            }
-                            if let Some(label) = cancel_label.as_ref() {
-                                if ui
-                                    .add_enabled(
-                                        finish.is_none(),
-                                        egui::Button::new(label.as_str()).min_size(egui::vec2(BODY_TEXT_WIDTH, 28.0)),
-                                    )
-                                    .clicked()
-                                {
-                                    finish = Some(PromptAnswer::Choice(None));
-                                }
-                            }
-                        });
-                    }
-                    PromptSpec::InputInt { text, min, max, .. } => {
-                        content(ui, None, false, text);
-                        ui.add_space(6.0);
-                        ui.horizontal(|ui| {
-                            ui.add(
-                                egui::DragValue::new(&mut self.input_value)
-                                    .range(*min..=*max)
-                                    .speed(1),
-                            );
-                        });
-                        ui.add_space(6.0);
-                        let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
-                        super::widgets::right_in_row(ui, |ui| {
-                            let cancel = dialog_button(ui, "prohibit", i18n::tr("Cancel"), false).clicked();
-                            let ok = dialog_button(ui, "check", i18n::tr("OK"), true).clicked();
-                            if ok || enter {
-                                finish = Some(PromptAnswer::Int(Some(self.input_value)));
-                            } else if cancel {
-                                finish = Some(PromptAnswer::Int(None));
-                            }
-                        });
-                    }
-                    PromptSpec::Text { text, .. } => {
-                        content(ui, None, false, text);
-                        ui.add_space(6.0);
-                        let resp = ui.add_sized(
-                            [BODY_TEXT_WIDTH, 0.0],
-                            egui::TextEdit::singleline(&mut self.input_text)
-                                .align(egui::Align2::new(egui::Align::Min, egui::Align::Center)),
-                        );
-                        let _ = resp;
-                        ui.add_space(6.0);
-                        let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
-                        super::widgets::right_in_row(ui, |ui| {
-                            let cancel = dialog_button(ui, "prohibit", i18n::tr("Cancel"), false).clicked();
-                            let ok = dialog_button(ui, "check", i18n::tr("OK"), true).clicked();
-                            if ok || enter {
-                                finish = Some(PromptAnswer::Text(Some(self.input_text.trim().to_string())));
-                            } else if cancel {
-                                finish = Some(PromptAnswer::Text(None));
-                            }
-                        });
-                    }
-                }
+            // Disjoint field borrows: the spec is read-only, the two input
+            // buffers are mutable; the body layout lives in `prompt_body` so
+            // the headless measurement renders the exact same widgets.
+            let spec = &self.spec;
+            let input_value = &mut self.input_value;
+            let input_text = &mut self.input_text;
+            modal_frame(ui, |ui| {
+                prompt_body(ui, spec, input_value, input_text, &mut finish);
             });
         }
         if let Some(pw) = pwd_success {
@@ -525,6 +441,136 @@ impl PromptApp {
         }
         if let Some(answer) = finish {
             self.answer(answer);
+        }
+    }
+}
+
+/// The prompt body layout (icon + text row, per-variant controls, button
+/// row) WITHOUT the outer frame: the caller wraps it in [`modal_frame`].
+/// Shared by the real render and the headless [`measure_prompt_size`] pass so
+/// the measured height is exactly what gets painted in any language.
+fn prompt_body(
+    ui: &mut Ui,
+    spec: &PromptSpec,
+    input_value: &mut i32,
+    input_text: &mut String,
+    finish: &mut Option<PromptAnswer>,
+) {
+    let content = |ui: &mut Ui, show_icon: Option<MessageLevel>, question: bool, body: &str| {
+        // Icon left, body text right on the full remaining width
+        // (user request 22.12.2026: text spans the width, each new
+        // sentence on a new line; icon stays inline).
+        ui.horizontal_top(|ui| {
+            paint_dialog_icon(ui, show_icon, question);
+            paint_body_text(ui, body);
+        });
+    };
+    // Matched by reference: the spec is fixed for the dialog's lifetime.
+    match spec {
+        // Unreachable: the password spec renders through its own framed panel.
+        PromptSpec::Password { .. } => {}
+        PromptSpec::Message { text, level, .. } => {
+            content(ui, Some(*level), false, text);
+            ui.add_space(8.0);
+            let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
+            super::widgets::right_in_row(ui, |ui| {
+                if dialog_button(ui, "check", i18n::tr("OK"), true).clicked() || enter {
+                    *finish = Some(PromptAnswer::Bool(true));
+                }
+            });
+        }
+        PromptSpec::Question { text, default_yes, .. } => {
+            content(ui, None, true, text);
+            ui.add_space(8.0);
+            let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
+            // Reference order: affirmative left, negative right; the
+            // default button carries the focus ring.
+            super::widgets::right_in_row(ui, |ui| {
+                let no = dialog_button(ui, "prohibit", i18n::tr("No"), !default_yes).clicked();
+                let yes = dialog_button(ui, "check", i18n::tr("Yes"), *default_yes).clicked();
+                if yes || (enter && *default_yes) {
+                    *finish = Some(PromptAnswer::Bool(true));
+                } else if no || (enter && !*default_yes) {
+                    *finish = Some(PromptAnswer::Bool(false));
+                }
+            });
+        }
+        PromptSpec::Choice { text, options, cancel_label, .. } => {
+            content(ui, None, true, text);
+            ui.add_space(8.0);
+            let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
+            ui.vertical(|ui| {
+                // Full content width (uniform side margins), not a hard-coded
+                // constant: the field/option widths follow the window width in
+                // every locale.
+                let opt_w = ui.available_width();
+                for (idx, opt) in options.iter().enumerate() {
+                    let resp = ui
+                        .add_enabled(
+                            finish.is_none(),
+                            egui::Button::new(opt.as_str()).min_size(egui::vec2(opt_w, 28.0)),
+                        )
+                        .clicked();
+                    if resp || (enter && idx == 0 && finish.is_none()) {
+                        *finish = Some(PromptAnswer::Choice(Some(idx)));
+                    }
+                }
+                if let Some(label) = cancel_label.as_ref() {
+                    if ui
+                        .add_enabled(
+                            finish.is_none(),
+                            egui::Button::new(label.as_str()).min_size(egui::vec2(opt_w, 28.0)),
+                        )
+                        .clicked()
+                    {
+                        *finish = Some(PromptAnswer::Choice(None));
+                    }
+                }
+            });
+        }
+        PromptSpec::InputInt { text, min, max, .. } => {
+            content(ui, None, false, text);
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                ui.add(
+                    egui::DragValue::new(input_value)
+                        .range(*min..=*max)
+                        .speed(1),
+                );
+            });
+            ui.add_space(6.0);
+            let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
+            super::widgets::right_in_row(ui, |ui| {
+                let cancel = dialog_button(ui, "prohibit", i18n::tr("Cancel"), false).clicked();
+                let ok = dialog_button(ui, "check", i18n::tr("OK"), true).clicked();
+                if ok || enter {
+                    *finish = Some(PromptAnswer::Int(Some(*input_value)));
+                } else if cancel {
+                    *finish = Some(PromptAnswer::Int(None));
+                }
+            });
+        }
+        PromptSpec::Text { text, .. } => {
+            content(ui, None, false, text);
+            ui.add_space(6.0);
+            let field_w = ui.available_width();
+            let resp = ui.add_sized(
+                [field_w, 0.0],
+                egui::TextEdit::singleline(input_text)
+                    .align(egui::Align2::new(egui::Align::Min, egui::Align::Center)),
+            );
+            let _ = resp;
+            ui.add_space(6.0);
+            let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
+            super::widgets::right_in_row(ui, |ui| {
+                let cancel = dialog_button(ui, "prohibit", i18n::tr("Cancel"), false).clicked();
+                let ok = dialog_button(ui, "check", i18n::tr("OK"), true).clicked();
+                if ok || enter {
+                    *finish = Some(PromptAnswer::Text(Some(input_text.trim().to_string())));
+                } else if cancel {
+                    *finish = Some(PromptAnswer::Text(None));
+                }
+            });
         }
     }
 }
@@ -689,9 +735,12 @@ mod tests {
         };
         assert_eq!(q.title(), "Update Engine");
         assert_eq!(q.cancel_answer(), PromptAnswer::Bool(false));
-        // Two sentence paragraphs (one line each at 64 chars): row 40 + 72 =
-        // 112, width 560.
-        assert_eq!(q.desired_size(), [560.0, 112.0]);
+        // Width is the fixed modal standard; the height comes from the
+        // headless measurement of the REAL body layout (no char-count guess).
+        let qs = q.desired_size();
+        assert_eq!(qs[0], MODAL_W);
+        assert!(qs[1] > 0.0);
+        assert_eq!(qs, measure_prompt_size(&q), "size must match the measured body");
 
         let msg = PromptSpec::Message {
             title: "Error".into(),
@@ -744,6 +793,78 @@ mod tests {
         assert!(size[1] > 160.0, "password height must fit the button bar");
         let app = PromptApp::new(test_shared(), pwd, None, None, None);
         assert!(app.pwd.is_some(), "password spec builds the password state");
+    }
+
+    /// The shared modal frame puts the SAME [`MODAL_MARGIN`] on all four
+    /// sides (user request 29.12.2026: «поля были равномерными со всех
+    /// сторон»): the content origin sits exactly at the margin and the inner
+    /// width is the window width minus two margins.
+    #[test]
+    fn modal_frame_has_uniform_margins() {
+        let _guard = crate::ui::measure_guard();
+        let ctx = egui::Context::default();
+        let probe = egui::vec2(MODAL_W, 400.0);
+        let mut input = egui::RawInput::default();
+        input.screen_rect = Some(egui::Rect::from_min_size(egui::pos2(0.0, 0.0), probe));
+        input.viewports = std::iter::once((
+            egui::ViewportId::ROOT,
+            egui::ViewportInfo {
+                inner_rect: Some(egui::Rect::from_min_size(egui::pos2(0.0, 0.0), probe)),
+                ..Default::default()
+            },
+        ))
+        .collect();
+        let mut origin = None;
+        let mut inner_w = 0.0;
+        let mut out = ctx.run_ui(input, |ui| {
+            modal_frame(ui, |ui| {
+                origin = Some(ui.cursor().min);
+                inner_w = ui.available_width();
+                ui.label("x");
+            });
+        });
+        out.textures_delta.clear();
+        let origin = origin.expect("frame ran");
+        assert!(
+            (origin.x - MODAL_MARGIN).abs() < 0.5 && (origin.y - MODAL_MARGIN).abs() < 0.5,
+            "content must start at the margin on all sides: {origin:?}"
+        );
+        assert!(
+            (inner_w - (MODAL_W - 2.0 * MODAL_MARGIN)).abs() < 0.5,
+            "inner width must leave one margin per side: {inner_w}"
+        );
+    }
+
+    /// The measured size follows the REAL glyph layout in every locale (no
+    /// char-count guess): a longer body never produces a smaller window, and
+    /// repeated measurement is stable. Guards the user request 29.12.2026
+    /// («универсальный способ рендера … для любого языка»).
+    #[test]
+    fn prompt_size_is_measured_per_language_not_guessed() {
+        let _guard = crate::ui::lang_test_guard();
+        let old = i18n::current_lang();
+        i18n::load_languages(None);
+        let short = "Done.".to_string();
+        let long = "First sentence here. Second sentence is much longer. Third sentence follows.".to_string();
+        for lang in ["en", "ru", "de", "tr", "zh", "ar", "ja", "ko"] {
+            i18n::set_language(lang, None);
+            let mk = |text: String| PromptSpec::Question {
+                title: "T".into(),
+                text,
+                default_yes: true,
+            };
+            let s_short = mk(short.clone()).desired_size();
+            let s_long = mk(long.clone()).desired_size();
+            assert_eq!(s_short[0], MODAL_W);
+            assert_eq!(s_long[0], MODAL_W);
+            assert!(s_short[1] > 0.0 && s_long[1] > 0.0);
+            assert!(
+                s_long[1] >= s_short[1],
+                "longer text must not shrink the window in {lang}: {s_short:?} vs {s_long:?}"
+            );
+            assert_eq!(s_long, mk(long.clone()).desired_size(), "measurement must be stable");
+        }
+        i18n::set_language(&old, None);
     }
 
     #[test]

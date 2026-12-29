@@ -1091,8 +1091,12 @@ pub fn tab_bar(ui: &mut Ui, id_salt: &str, tabs: &[TabSpec], selected: usize) ->
                 // old half-pixel inset offset them into a smudge where the
                 // tab merges into the pane).
                 let tab_rect = rect;
+                // User request 29.12.2026: the TOP-LEFT corner of every tab
+                // stays square («для вкладок левый верхний угол закруглять не
+                // надо, ни для одной вкладки»); the top-right keeps the shared
+                // card radius, the bottom stays flush with the pane.
                 let cr = CornerRadius {
-                    nw: CORNER_R as u8,
+                    nw: 0,
                     ne: CORNER_R as u8,
                     sw: 0,
                     se: 0,
@@ -3215,6 +3219,53 @@ mod tests {
             s.interaction.tooltip_delay = old_delay;
             s.interaction.show_tooltips_only_when_still = old_still;
         });
+    }
+
+    /// Every tab keeps its TOP-LEFT corner square (user request 29.12.2026:
+    /// «для вкладок левый верхний угол закруглять не надо, ни для одной
+    /// вкладки»); the top-right keeps the shared card radius.
+    #[test]
+    fn tab_top_left_corner_is_square_for_every_tab() {
+        let _guard = crate::ui::measure_guard();
+        let ctx = egui::Context::default();
+        let size = egui::vec2(600.0, 200.0);
+        let mut input = egui::RawInput::default();
+        input.screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size));
+        input.viewports = std::iter::once((
+            egui::ViewportId::ROOT,
+            egui::ViewportInfo {
+                inner_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                ..Default::default()
+            },
+        ))
+        .collect();
+        let mut out = ctx.run_ui(input, |ui| {
+            let tabs = vec![TabSpec::new("One"), TabSpec::new("Two"), TabSpec::new("Three")];
+            tab_bar(ui, "tab_square_test", &tabs, 1);
+        });
+        out.textures_delta.clear();
+        let tab_rects: Vec<_> = out
+            .shapes
+            .iter()
+            .filter_map(|sh| match &sh.shape {
+                // Tab cards are the only full-height (TAB_H) borderless rects
+                // in this probe; the selected one uses the pane fill, the
+                // others the inactive fill.
+                egui::epaint::Shape::Rect(r)
+                    if r.stroke.width == 0.0 && (r.rect.height() - TAB_H).abs() < 0.5 =>
+                {
+                    Some(r)
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(tab_rects.len(), 3, "three tab cards: {tab_rects:?}");
+        for r in tab_rects {
+            assert_eq!(r.corner_radius.nw, 0, "tab top-left must be square: {r:?}");
+            assert_eq!(r.corner_radius.ne, CORNER_R as u8, "tab top-right stays rounded");
+            assert_eq!(r.corner_radius.sw, 0);
+            assert_eq!(r.corner_radius.se, 0);
+        }
     }
 
     /// Tab pane card: all four corners rounded like every other card (user

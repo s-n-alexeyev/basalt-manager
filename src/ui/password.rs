@@ -27,8 +27,9 @@ use crate::ui::Shared;
 
 /// Fixed window width (logical px); the height is content-measured.
 pub const PWD_WIN_W: f32 = 576.0;
-/// Frame inner margin on all sides (original layout constant).
-pub const PWD_MARGIN: f32 = 14.0;
+/// Frame inner margin on all sides — the shared modal margin (user request
+/// 29.12.2026: every modal dialog uses one uniform outer padding).
+pub const PWD_MARGIN: f32 = super::prompt::MODAL_MARGIN;
 /// Grey padlock badge diameter.
 pub const PWD_BADGE: f32 = 64.0;
 /// Gap between badge and the text column.
@@ -301,9 +302,9 @@ pub fn password_content_size() -> [f32; 2] {
             bottom = measured;
         });
         out.textures_delta.clear();
-        // Bottom frame margin + a little air under the buttons (the original
-        // leaves breathing room below the bar).
-        [PWD_WIN_W, bottom + PWD_MARGIN + 6.0]
+        // Uniform outer margin on all four sides (user request 29.12.2026:
+        // no extra bottom air — the bottom padding equals the top one).
+        [PWD_WIN_W, bottom + PWD_MARGIN]
     })
 }
 
