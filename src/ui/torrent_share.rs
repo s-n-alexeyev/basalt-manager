@@ -1187,27 +1187,26 @@ impl TorrentShareApp {
         egui::Panel::left("ts_sidebar")
             .resizable(false)
             .show_separator_line(false)
-            // Separate rounded card with an 8 px gap to the table (the
-            // allocation carries the gap so the card keeps SIDEBAR_W). The
-            // fill is LIGHTER than the backing (user request 30.12.2026:
-            // «давай этот блок сделаем другим цветом» → «светлее подложки»):
+            // Separate rounded card floating on the backing with an AIR
+            // FRAME around it (user request 30.12.2026: «воздушная рамка
+            // 8 px снаружи» — NOT an outline: «у нас нигде по стилю нет
+            // такой обводки», cards stay borderless): 8 px of backing show
+            // on the left / top / right of the card (the bottom 8 px gap to
+            // the status card comes from the status' own outer margin), so
+            // the segment reads as a separate floating block. The allocation
+            // carries the left + right gaps so the card keeps SIDEBAR_W. The
+            // fill is LIGHTER than the backing («светлее подложки»):
             // `tab_pane_fill` — the raised one-step-lighter tone, the same
-            // as the details card, so the sidebar segment stands out on the
-            // `pane_fill` backing instead of blending into it.
-            .exact_size(SIDEBAR_W + 8.0)
+            // as the details card.
+            .exact_size(SIDEBAR_W + 16.0)
             .frame(
                 egui::Frame::new()
                     .fill(widgets::tab_pane_fill(ui))
                     .inner_margin(egui::Margin::symmetric(8, 2))
                     .corner_radius(egui::CornerRadius::same(widgets::CORNER_R as u8))
-                    // The app-wide standard outline (user request
-                    // 30.12.2026: «сделай вокруг нее рамку» → «стандартный,
-                    // который используем везде»): `pane_border_color` — the
-                    // same 1 px frame as the main tables / pane sections
-                    // (#686D77 dark), drawn INSIDE the frame edge so the
-                    // content does not shift.
-                    .stroke(egui::Stroke::new(1.0, widgets::pane_border_color(ui)))
                     .outer_margin(egui::Margin {
+                        left: 8,
+                        top: 8,
                         right: 8,
                         ..Default::default()
                     }),
@@ -2850,8 +2849,10 @@ mod tests {
             .collect();
         assert_eq!(cards.len(), 2, "expected 2 pane region cards, got {cards:?}");
         // The sidebar card is LIGHTER than the backing (`tab_pane_fill`,
-        // user request 30.12.2026: «светлее подложки»), so it is located
-        // separately from the pane cards (by its left slot).
+        // user request 30.12.2026: «светлее подложки») and floats inside an
+        // 8 px AIR FRAME («воздушная рамка 8 px снаружи» — borderless, the
+        // backing shows around it), so it is located separately from the
+        // pane cards: left edge ≈ 8, not 0.
         let sidebar = out
             .shapes
             .iter()
@@ -2859,7 +2860,7 @@ mod tests {
                 egui::epaint::Shape::Rect(r)
                     if r.fill == pane_tone
                         && r.corner_radius == radius
-                        && r.rect.left().abs() < 1.0
+                        && (r.rect.left() - 8.0).abs() < 1.5
                         && r.rect.width() < 300.0 =>
                 {
                     Some(r.rect)
