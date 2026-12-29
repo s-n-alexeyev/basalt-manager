@@ -10,7 +10,7 @@ use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 
-use egui::{Rect, Ui};
+use egui::{pos2, Rect, Ui};
 
 use crate::i18n;
 use crate::torrent::create::{quote_path, torrent_with_url_list};
@@ -149,6 +149,9 @@ const DETAILS_DEFAULT_H: f32 = 230.0;
 /// Max height of the resizable info section (drag grip, user request
 /// 29.12.2026: «секцию информации можно двигать»).
 const DETAILS_MAX_H: f32 = 560.0;
+/// Height of the transparent grip band between the table and the info section
+/// (kept at the uniform 8 px panel gap; the 6 px pill sits inside it).
+const GRIP_BAND_H: f32 = 8.0;
 const SIDEBAR_W: f32 = 200.0;
 
 /// Format a transfer rate (`k/M/G` units via the app's byte formatter).
@@ -1336,36 +1339,18 @@ impl TorrentShareApp {
         egui::Panel::bottom("ts_details")
             .resizable(false)
             .show_separator_line(false)
-            // Separate rounded card: 8 px gap above (to the table) and the
-            // status card below keeps its own 8 px top gap. Height is driven
-            // by the drag grip inside (user request 29.12.2026: «секцию
-            // информации можно двигать»), persisted in split_sizes.
+            // Separate rounded card; the drag grip lives in its OWN band
+            // between the table and this card (user request 29.12.2026:
+            // «хендл должен между секциями, а не на секции»), so this card
+            // keeps no top outer margin — the grip band provides the gap.
+            // Height is driven by that grip, persisted in split_sizes.
             .exact_size(self.details_h)
             .frame(widgets::card_frame(
                 ui,
                 egui::Margin::symmetric(8, 2),
-                egui::Margin {
-                    top: 8,
-                    ..Default::default()
-                },
+                egui::Margin::ZERO,
             ))
             .show(ui, |ui| {
-                // Drag grip to resize the info section (home/models splitter
-                // pattern): drag the pill up/down, persist on release.
-                let (grip_rect, grip_resp) = ui.allocate_at_least(
-                    egui::vec2(ui.available_width(), 12.0),
-                    egui::Sense::click_and_drag(),
-                );
-                let pill = Rect::from_center_size(grip_rect.center(), egui::vec2(40.0, 6.0));
-                paint_details_grip(ui, pill, grip_resp.hovered() || grip_resp.dragged());
-                if grip_resp.dragged() {
-                    let dy = ui.input(|i| i.pointer.delta().y);
-                    self.details_h =
-                        (self.details_h - dy).clamp(DETAILS_MIN_H + 8.0, DETAILS_MAX_H);
-                }
-                if grip_resp.drag_stopped() {
-                    self.persist_details_h();
-                }
                 ui.add_space(2.0);
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 2.0;
@@ -1395,6 +1380,40 @@ impl TorrentShareApp {
                     });
             });
         self.detail_tab = detail_tab;
+
+        // --- 4b. Grip band: the drag handle lives BETWEEN the table and the
+        // info section (user request 29.12.2026: «хендл должен между секциями,
+        // а не на секции»); hovering shows the resize-arrow cursor.
+        egui::Panel::bottom("ts_grip")
+            .exact_size(GRIP_BAND_H)
+            .resizable(false)
+            .show_separator_line(false)
+            .frame(
+                egui::Frame::new()
+                    .fill(egui::Color32::TRANSPARENT)
+                    .inner_margin(egui::Margin::ZERO)
+                    .stroke(egui::Stroke::NONE),
+            )
+            .show(ui, |ui| {
+                let (rect, resp) = ui.allocate_at_least(
+                    egui::vec2(ui.available_width(), GRIP_BAND_H),
+                    egui::Sense::click_and_drag(),
+                );
+                let pill = Rect::from_center_size(rect.center(), egui::vec2(40.0, 6.0));
+                let hot = resp.hovered() || resp.dragged();
+                paint_details_grip(ui, pill, hot);
+                if hot {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical);
+                }
+                if resp.dragged() {
+                    let dy = ui.input(|i| i.pointer.delta().y);
+                    self.details_h =
+                        (self.details_h - dy).clamp(DETAILS_MIN_H + 8.0, DETAILS_MAX_H);
+                }
+                if resp.drag_stopped() {
+                    self.persist_details_h();
+                }
+            });
 
         // --- 5. Central transfer table ---------------------------------------
         let mut selected_click: Option<usize> = None;
@@ -1989,32 +2008,152 @@ fn fmt_hms(secs: u64) -> String {
 /// One qBittorrent-style detail group: centred title + a row-major
 /// label:value grid (3 pairs per row); `mono` marks value indices rendered
 /// monospaced (hashes / paths).
-fn detail_group(ui: &mut Ui, salt: &'static str, title: &str, rows: &[(&str, String)], mono: &[usize]) {
-    ui.horizontal(|ui| {
-        ui.with_layout(egui::Layout::top_down(egui::Align::Center), |ui| {
-            ui.label(egui::RichText::new(i18n::tr(title)).strong());
-        });
+/// qBittorrent-style progress row: «Прогресс: [full-width bar] NN,N%», painted
+/// manually so the bar spans the whole width (user request 29.12.2026).
+fn progress_row(ui: &mut Ui, snap: &TorrentSnapshot) {
+    let row_h = 16.0;
+    let (row_rect, _) = ui.allocate_exact_size(
+        egui::vec2(ui.available_width(), row_h),
+        egui::Sense::hover(),
+    );
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let label_g = ui.ctx().fonts_mut(|f| {
+        f.layout_no_wrap(
+            i18n::tr("Progress"),
+            font.clone(),
+            egui::Color32::WHITE,
+        )
     });
-    ui.add_space(2.0);
-    egui::Grid::new(salt)
-        .num_columns(6)
-        .spacing([16.0, 4.0])
-        .show(ui, |ui| {
-            for (i, (k, v)) in rows.iter().enumerate() {
-                ui.label(egui::RichText::new(i18n::tr(k)).weak());
-                if mono.contains(&i) {
-                    ui.add(
-                        egui::Label::new(egui::RichText::new(v.clone()).monospace().size(11.0))
-                            .wrap(),
-                    );
-                } else {
-                    ui.label(v.clone());
-                }
-                if i % 3 == 2 {
-                    ui.end_row();
-                }
+    let pct = format_progress(snap.progress);
+    let pct_g = ui
+        .ctx()
+        .fonts_mut(|f| f.layout_no_wrap(pct, font.clone(), egui::Color32::WHITE));
+    let cy = row_rect.center().y;
+    let label_w = label_g.size().x;
+    let label_h = label_g.size().y;
+    ui.painter().galley(
+        pos2(row_rect.left(), cy - label_h * 0.5),
+        label_g,
+        ui.visuals().weak_text_color(),
+    );
+    let pct_w = pct_g.size().x;
+    let pct_h = pct_g.size().y;
+    let bar_left = row_rect.left() + label_w + 8.0;
+    let bar_right = row_rect.right() - pct_w - 8.0;
+    if bar_right > bar_left {
+        let bar = Rect::from_min_max(pos2(bar_left, cy - 5.0), pos2(bar_right, cy + 5.0));
+        ui.painter().rect(
+            bar,
+            egui::CornerRadius::same(3),
+            ui.visuals().widgets.noninteractive.bg_fill,
+            egui::Stroke::NONE,
+            egui::StrokeKind::Inside,
+        );
+        let fill_w = bar.width() * (snap.progress.clamp(0.0, 1.0) as f32);
+        ui.painter().rect(
+            Rect::from_min_size(bar.min, egui::vec2(fill_w, bar.height())),
+            egui::CornerRadius::same(3),
+            crate::ui::accent_color(!ui.visuals().dark_mode),
+            egui::Stroke::NONE,
+            egui::StrokeKind::Inside,
+        );
+    }
+    ui.painter().galley(
+        pos2(row_rect.right() - pct_w, cy - pct_h * 0.5),
+        pct_g,
+        ui.visuals().text_color(),
+    );
+}
+
+/// Centred group title (our borderless style, no qBittorrent box).
+fn group_title(ui: &mut Ui, title: &str) {
+    let (rect, _) = ui.allocate_exact_size(
+        egui::vec2(ui.available_width(), 18.0),
+        egui::Sense::hover(),
+    );
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let g = ui.ctx().fonts_mut(|f| {
+        f.layout_no_wrap(i18n::tr(title), font, egui::Color32::WHITE)
+    });
+    ui.painter().galley(
+        pos2(
+            rect.center().x - g.size().x * 0.5,
+            rect.center().y - g.size().y * 0.5,
+        ),
+        g,
+        ui.visuals().strong_text_color(),
+    );
+}
+
+/// Row-major label:value grid, 3 pairs per row, each pair in a fixed-width
+/// slot with a fixed-width label so values align across rows (qBittorrent
+/// alignment, user request 29.12.2026: «вся информация скомкана»). Painted
+/// manually — egui Grid sizes columns to content and misaligns them.
+fn pair_grid(ui: &mut Ui, _salt: &'static str, pairs: &[(&str, String)]) {
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let label_w = ui.ctx().fonts_mut(|f| {
+        pairs
+            .iter()
+            .map(|(k, _)| {
+                f.layout_no_wrap(
+                    format!("{}:", i18n::tr(k)),
+                    font.clone(),
+                    egui::Color32::WHITE,
+                )
+                .size()
+                    .x
+            })
+            .fold(0.0, f32::max)
+            + 4.0
+    });
+    let row_h = ui.ctx().fonts_mut(|f| f.row_height(&font));
+    let slot_w = (ui.available_width() / 3.0).max(label_w + 80.0);
+    let weak = ui.visuals().weak_text_color();
+    let text = ui.visuals().text_color();
+    for chunk in pairs.chunks(3) {
+        ui.horizontal(|ui| {
+            for (k, v) in chunk {
+                let (slot, _) =
+                    ui.allocate_at_least(egui::vec2(slot_w, row_h), egui::Sense::hover());
+                let cy = slot.center().y;
+                let lg = ui.ctx().fonts_mut(|f| {
+                    f.layout_no_wrap(
+                        format!("{}:", i18n::tr(k)),
+                        font.clone(),
+                        egui::Color32::WHITE,
+                    )
+                });
+                ui.painter().galley(
+                    pos2(slot.left(), cy - lg.size().y * 0.5),
+                    lg,
+                    weak,
+                );
+                let vg = ui.ctx().fonts_mut(|f| {
+                    f.layout_no_wrap(v.clone(), font.clone(), egui::Color32::WHITE)
+                });
+                ui.painter().galley(
+                    pos2(slot.left() + label_w, cy - vg.size().y * 0.5),
+                    vg,
+                    text,
+                );
             }
         });
+    }
+}
+
+/// One full-width «label: value» row (hashes / paths / comment), value on the
+/// same line — never a vertical column (user request 29.12.2026).
+fn single_row(ui: &mut Ui, key: &str, value: &str, mono: bool) {
+    ui.horizontal(|ui| {
+        ui.label(egui::RichText::new(format!("{}:", i18n::tr(key))).weak());
+        if mono {
+            ui.add(egui::Label::new(
+                egui::RichText::new(value.to_string()).monospace().size(11.0),
+            ));
+        } else {
+            ui.label(value.to_string());
+        }
+    });
 }
 
 /// Horizontal drag grip pill for the resizable info section (user request
@@ -2239,36 +2378,24 @@ fn render_detail_body(ui: &mut Ui, tab: usize, snap: &TorrentSnapshot) {
                 .id_salt("ts_general_scroll")
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
-                    // Progress row: label + bar + percent.
-                    ui.horizontal(|ui| {
-                        ui.label(egui::RichText::new(i18n::tr("Progress")).weak());
-                        let bar_w = (ui.available_width() - 80.0).max(40.0);
-                        let (bar_rect, _) =
-                            ui.allocate_at_least(egui::vec2(bar_w, 10.0), egui::Sense::hover());
-                        ui.painter().rect(
-                            bar_rect,
-                            egui::CornerRadius::same(3),
-                            ui.visuals().widgets.noninteractive.bg_fill,
-                            egui::Stroke::NONE,
-                            egui::StrokeKind::Inside,
-                        );
-                        let fill_w = bar_rect.width() * (snap.progress.clamp(0.0, 1.0) as f32);
-                        ui.painter().rect(
-                            Rect::from_min_size(
-                                bar_rect.min,
-                                egui::vec2(fill_w, bar_rect.height()),
-                            ),
-                            egui::CornerRadius::same(3),
-                            crate::ui::accent_color(!ui.visuals().dark_mode),
-                            egui::Stroke::NONE,
-                            egui::StrokeKind::Inside,
-                        );
-                        ui.label(format_progress(snap.progress));
-                    });
+                    progress_row(ui, snap);
                     ui.add_space(6.0);
-                    detail_group(ui, "ts_gen_torrent", "Torrent", &torrent_rows, &[]);
+                    group_title(ui, "Torrent");
+                    ui.add_space(2.0);
+                    pair_grid(ui, "ts_gen_torrent_grid", &torrent_rows);
                     ui.add_space(6.0);
-                    detail_group(ui, "ts_gen_info", "Information", &info_rows, &[7, 9]);
+                    group_title(ui, "Information");
+                    ui.add_space(2.0);
+                    pair_grid(ui, "ts_gen_info_grid", &info_rows[..6]);
+                    for (k, v, mono) in [
+                        ("Private", info_rows[6].1.clone(), false),
+                        ("Info hash v1", info_rows[7].1.clone(), true),
+                        ("Info hash v2", info_rows[8].1.clone(), true),
+                        ("Save path", info_rows[9].1.clone(), true),
+                        ("Comment", info_rows[10].1.clone(), false),
+                    ] {
+                        single_row(ui, k, &v, mono);
+                    }
                 });
         }
         1 => {
@@ -2760,7 +2887,7 @@ mod tests {
             status.height()
         );
         assert!(
-            (details.height() - DETAILS_DEFAULT_H).abs() < 1.5,
+            (details.height() - (DETAILS_DEFAULT_H + 8.0)).abs() < 1.5,
             "details card height: {:?}",
             details.height()
         );
@@ -2885,6 +3012,19 @@ mod tests {
                 _ => None,
             })
             .expect("grip pill rendered");
+        // Hovering the handle shows the resize-arrow cursor (user request
+        // 29.12.2026: «при наведении мышкой на хендл, курсор не принимает вид
+        // стрелок»).
+        let mut out = ctx.run_ui(
+            share_input(size, vec![egui::Event::PointerMoved(grip)]),
+            |ui| app.render_body(ui),
+        );
+        out.textures_delta.clear();
+        assert_eq!(
+            out.platform_output.cursor_icon,
+            egui::CursorIcon::ResizeVertical,
+            "hover over the grip shows resize arrows"
+        );
         let before = app.details_h;
         let at = |pressed: bool, dy: f32| {
             vec![
