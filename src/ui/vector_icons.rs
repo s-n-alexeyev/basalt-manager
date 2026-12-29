@@ -291,7 +291,13 @@ fn raster(icon: VectorIcon, color: Color32, px: u32) -> Vec<u8> {
     )
     .unwrap_or_else(|e| panic!("icon asset {:?} failed to parse: {e}", icon));
     let mut pixmap = resvg::tiny_skia::Pixmap::new(px, px).expect("icon raster size must be valid");
-    let scale = px as f32 / 24.0;
+    // Scale by the SVG's OWN declared size: every app icon is 24×24, but
+    // the qBittorrent-derived tab icons are 32×32 — the old hardcoded /24
+    // made their glyphs render 1.33× oversized and CLIPPED at the pixmap
+    // edge («значки ... не помещаются полностью», user request 30.12.2026).
+    // usvg normalises the viewBox to `tree.size()`, so size.width is the
+    // scene width the render scale must map onto the pixmap.
+    let scale = px as f32 / tree.size().width().max(1.0);
     resvg::render(
         &tree,
         resvg::tiny_skia::Transform::from_scale(scale, scale),
@@ -436,6 +442,26 @@ mod tests {
                 }
             }
             assert!(opaque > 20, "{icon:?} rasterised empty");
+        }
+    }
+
+    #[test]
+    fn viewBox_32_tab_icons_stay_inside_the_pixmap() {
+        // The qBittorrent-derived tab icons declare a 32×32 viewBox while
+        // every other app icon is 24×24. The old hardcoded `px / 24` scale
+        // rendered their glyphs 1.33× oversized and CLIPPED them at the
+        // pixmap's right/bottom edge («значки ... не помещаются полностью»,
+        // user request 30.12.2026). The TabGeneral glyph (a circle spanning
+        // 2..30 of the 32-unit viewBox) keeps a 2-unit margin, so with the
+        // size-aware scale the outermost row/column must stay empty.
+        let px = 32u32;
+        let rgba = raster(VectorIcon::TabGeneral, Color32::WHITE, px);
+        let alpha_at = |x: u32, y: u32| rgba[((y * px + x) as usize) * 4 + 3];
+        for x in 0..px {
+            assert_eq!(alpha_at(x, px - 1), 0, "bottom edge row has ink");
+        }
+        for y in 0..px {
+            assert_eq!(alpha_at(px - 1, y), 0, "right edge column has ink");
         }
     }
 
