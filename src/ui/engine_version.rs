@@ -375,8 +375,47 @@ impl EngineVersionApp {
                     let installed = tag_is_installed(&self.current, &rel.tag);
                     let has_url = !rel.url.is_empty();
                     let actionable = has_url && !self.loading;
+                    // Date · size · notes, wrapped over several lines (user
+                    // request 29.12.2026: «информация о билде движка не
+                    // должна обрезаться, делай ее в несколько строк»): the
+                    // galley is measured at the row's text width first so the
+                    // row height follows the real wrapped line count instead
+                    // of truncating to one line with an ellipsis.
+                    let notes = if rel.notes.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" · {}", rel.notes)
+                    };
+                    let mut parts: Vec<String> = Vec::new();
+                    if !rel.date.is_empty() {
+                        parts.push(rel.date.clone());
+                    }
+                    if let Some(size) = rel.size {
+                        parts.push(human_size(size));
+                    }
+                    let desc = format!("{}{}", parts.join(" · "), notes);
+                    let desc_width = (ui.available_width() - 62.0).max(60.0);
+                    let desc_font = FontId::proportional(12.5);
+                    let desc_h = ui.ctx().fonts_mut(|f| {
+                        let mut job = egui::text::LayoutJob::default();
+                        job.text = desc.clone();
+                        job.sections.push(egui::text::LayoutSection {
+                            leading_space: 0.0,
+                            wrap_indent: 0.0,
+                            byte_range: egui::text::ByteIndex::from(0)
+                                ..egui::text::ByteIndex::from(desc.len()),
+                            format: egui::TextFormat::simple(desc_font.clone(), egui::Color32::WHITE),
+                        });
+                        job.wrap = egui::text::TextWrapping {
+                            max_width: desc_width,
+                            ..Default::default()
+                        };
+                        job.justify = false;
+                        f.layout_job(job).size().y
+                    });
+                    let row_h = (4.0 + 20.0 + 2.0 + desc_h + 4.0).max(54.0);
                     let (rect, resp) = ui.allocate_exact_size(
-                        vec2(ui.available_width(), 54.0),
+                        vec2(ui.available_width(), row_h),
                         if actionable { Sense::click() } else { Sense::hover() },
                     );
                     if resp.hovered() && actionable {
@@ -464,28 +503,11 @@ impl EngineVersionApp {
                             );
                         }
                     });
-                    let notes = if rel.notes.is_empty() {
-                        String::new()
-                    } else {
-                        format!(" · {}", rel.notes)
-                    };
-                    let mut parts: Vec<String> = Vec::new();
-                    if !rel.date.is_empty() {
-                        parts.push(rel.date.clone());
-                    }
-                    if let Some(size) = rel.size {
-                        parts.push(human_size(size));
-                    }
-                    let base_desc = parts.join(" · ");
-                    let desc = format!("{}{}", base_desc, notes);
-                    let desc_resp = title_ui.add(
-                        egui::Label::new(RichText::new(desc.clone()).size(12.5).weak())
-                            .truncate(),
+                    // Full notes text, wrapped (no ellipsis): the row height
+                    // above already fits the measured galley.
+                    title_ui.add(
+                        egui::Label::new(RichText::new(desc).size(12.5).weak()).wrap(),
                     );
-                    if desc_resp.hovered() {
-                        let tip = i18n::wrap_tip(&desc, 70);
-                        let _ = desc_resp.on_hover_text(tip);
-                    }
                     // Right status hexagon.
                     let center = pos2(rect.right() - 26.0, rect.center().y);
                     let status_col = if installed { green } else if actionable { weak } else { weak };
@@ -861,6 +883,60 @@ mod tests {
             notes: String::new(),
             size: None,
         }
+    }
+
+    /// Long release notes wrap over several lines instead of being cut with
+    /// an ellipsis (user request 29.12.2026: «информация о билде движка не
+    /// должна обрезаться, делай ее в несколько строк»).
+    #[test]
+    fn versions_notes_wrap_instead_of_truncating() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let shared = crate::ui::new_context(
+            crate::config::Config::default(),
+            crate::sudo::Sudo::new(""),
+            rt.handle().clone(),
+        );
+        let mut app = EngineVersionApp::new(shared.clone());
+        app.rx = None;
+        let mut r = rel("v9.9.9", "2026-12-28", "u9", false);
+        r.size = Some(84 * 1024 * 1024);
+        r.notes = "Sentence one of a long note. ".repeat(12);
+        app.releases = vec![r];
+        app.current = String::new();
+        app.loading = false;
+        app.error.clear();
+        let ctx = egui::Context::default();
+        let size = vec2(1100.0, 800.0);
+        let mut input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+            ..Default::default()
+        };
+        input.viewports = std::iter::once((
+            egui::ViewportId::ROOT,
+            egui::ViewportInfo {
+                inner_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                ..Default::default()
+            },
+        ))
+        .collect();
+        let mut out = ctx.run_ui(input, |ui| app.render_versions_tab(ui));
+        out.textures_delta.clear();
+        let desc = out.shapes.iter().find_map(|sh| match &sh.shape {
+            egui::epaint::Shape::Text(t) if t.galley.text().starts_with("2026-12-28") => Some(t),
+            _ => None,
+        });
+        let t = desc.expect("date · size · notes galley rendered");
+        assert!(
+            t.galley.text().contains("Sentence one of a long note."),
+            "full notes in the galley, no ellipsis: {:?}",
+            t.galley.text()
+        );
+        assert!(
+            t.galley.rows.len() >= 2,
+            "notes wrap over several lines: {} rows, {:?}",
+            t.galley.rows.len(),
+            t.galley.rect.height()
+        );
     }
 
     fn sample() -> Vec<EngineRelease> {
