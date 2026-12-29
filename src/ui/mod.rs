@@ -2024,6 +2024,9 @@ mod tests {
 
     #[test]
     fn transfer_details_lines_and_engine_menu_text_follow_original() {
+        // Asserts translated menu/transfer strings against the GLOBAL
+        // language; serialize with the language-mutating tests.
+        let _lang = crate::ui::lang_test_guard();
         let jobs = vec![
             ("a.basalt".to_string(), "42%".to_string()),
             ("b.basalt".to_string(), String::new()),

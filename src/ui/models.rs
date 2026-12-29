@@ -7034,6 +7034,10 @@ mod tests {
 
     #[test]
     fn search_view_has_no_community_warning_and_keeps_sort_selector() {
+        // Renders and asserts translated labels against the GLOBAL language;
+        // hold the lang guard so a concurrent language-mutating test (e.g. the
+        // sidebar per-language card test) cannot swap the language mid-run.
+        let _lang = crate::ui::lang_test_guard();
         let rt = tokio::runtime::Runtime::new().unwrap();
         let shared = crate::ui::new_context(
             crate::config::Config::default(),

@@ -573,7 +573,13 @@ fn sidebar_row(
     };
     vector_icons::paint_icon(ui, ir, icon, icon_color);
     let mut resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
-    resp = resp.on_hover_text(label);
+    // The tooltip exists ONLY for the collapsed rail (icon-only rows): with an
+    // expanded menu the label is already visible next to the icon, and a hover
+    // plate over it is noise (user report 29.12.2026: «при развернутом меню
+    // тултип не нужен»).
+    if collapsed {
+        resp = resp.on_hover_text(label);
+    }
     if !collapsed {
         let text_color = if selected {
             visuals.strong_text_color()
@@ -3868,6 +3874,10 @@ mod tests {
     /// longest label and the selected row's highlight keeps a 14 px right pad.
     #[test]
     fn sidebar_hugs_labels_in_every_language() {
+        // This test mutates the GLOBAL language per iteration; hold the lang
+        // guard so a concurrent test that renders/asserts translated labels
+        // cannot observe a foreign language mid-run (parallel-run flake).
+        let _lang = crate::ui::lang_test_guard();
         let _guard = crate::ui::measure_guard();
         let ctx = crate::ui::measure_context();
         let (_rt, shared) = shared();
@@ -4082,6 +4092,78 @@ mod tests {
         };
         let mut out = ctx.run_ui(input, |ui| app.render(ui));
         out.textures_delta.clear();
+    }
+
+    /// Row tooltips exist ONLY for the collapsed rail: with an expanded menu
+    /// the label is already printed next to the icon, so a hover plate over
+    /// it is noise (user report 29.12.2026: «при развернутом меню тултип не
+    /// нужен»). Expanded: the label occurs exactly once (the row itself);
+    /// collapsed: the row paints no label, so the single occurrence is the
+    /// tooltip — i.e. the collapsed rail keeps its hint.
+    #[test]
+    fn sidebar_row_tooltip_only_when_collapsed() {
+        let _guard = crate::ui::measure_guard();
+        let ctx = crate::ui::measure_context();
+        let old_delay = ctx.style_of(egui::Theme::Dark).interaction.tooltip_delay;
+        let old_still =
+            ctx.style_of(egui::Theme::Dark).interaction.show_tooltips_only_when_still;
+        ctx.all_styles_mut(|s| {
+            s.interaction.tooltip_delay = 0.0;
+            s.interaction.show_tooltips_only_when_still = false;
+        });
+        let label = "SidebarProbe";
+        let row_w = 200.0f32;
+        for collapsed in [false, true] {
+            let mut row_rect: Option<egui::Rect> = None;
+            let mut hits = 0usize;
+            for frame in 0..3 {
+                let at = if frame == 0 {
+                    None
+                } else {
+                    row_rect.map(|r| r.center())
+                };
+                let mut input = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1280.0, 820.0),
+                    )),
+                    ..Default::default()
+                };
+                if let Some(p) = at {
+                    input.events.push(egui::Event::PointerMoved(p));
+                }
+                let mut out = ctx.run_ui(input, |ui| {
+                    let (spacer_rect, _) =
+                        ui.allocate_exact_size(egui::vec2(row_w, 10.0), egui::Sense::hover());
+                    if row_rect.is_none() {
+                        // `sidebar_row` allocates its 48 px row right after the
+                        // spacer at the cursor.
+                        row_rect = Some(egui::Rect::from_min_size(
+                            egui::pos2(spacer_rect.left(), spacer_rect.bottom()),
+                            egui::vec2(row_w, 48.0),
+                        ));
+                    }
+                    sidebar_row(ui, collapsed, row_w, VectorIcon::Home, label, false);
+                });
+                out.textures_delta.clear();
+                hits = out
+                    .shapes
+                    .iter()
+                    .filter(|sh| {
+                        matches!(&sh.shape, egui::Shape::Text(t) if t.galley.text() == label)
+                    })
+                    .count();
+            }
+            assert_eq!(
+                hits, 1,
+                "collapsed={collapsed}: the label must occur exactly once \
+                 (row when expanded, tooltip when collapsed)"
+            );
+        }
+        ctx.all_styles_mut(|s| {
+            s.interaction.tooltip_delay = old_delay;
+            s.interaction.show_tooltips_only_when_still = old_still;
+        });
     }
 
     #[test]

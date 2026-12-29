@@ -1581,6 +1581,9 @@ mod tests {
     /// группы»).
     #[test]
     fn settings_page_tabs_and_rows() {
+        // Renders translated labels against the GLOBAL language; serialize
+        // with the language-mutating tests (parallel-run flake).
+        let _lang = crate::ui::lang_test_guard();
         // No measure_guard here: `SettingsApp::new` takes the guard itself
         // for its headless measure pass (non-reentrant mutex — taking it in
         // the test deadlocks the run).

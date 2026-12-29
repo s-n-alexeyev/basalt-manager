@@ -1661,11 +1661,35 @@ impl BoardView {
             None
         };
 
+        // «Plain» matrix (user decisions 29.12.2026: «простая/неактивная
+        // матрица» + «когда делается префил, тоже должна быть анимации»): the
+        // hourglass runs while the map shows NO visible lookup activity — no
+        // recent/routed rates and no heat/sparks/ripples. That covers both the
+        // idle grid and the prefill phase (the prompt is being read but expert
+        // lookups have not reported yet, so the map would be a dead grid); the
+        // moment routed/recent rates (or a decaying glow) show up, the live
+        // map/sweep takes over again.
+        let recent_active = map.recent.iter().any(|&v| v.is_finite() && v > 0.0);
+        let routed_active = map.routed.iter().any(|&v| v.is_finite() && v > 0.0);
+        let plain_matrix = !recent_active && !routed_active && !self.animating;
+
         if let Some((_mt, _mtotal, cells)) = map_open {
-            // Real per-cell data is here: the hourglass placeholder stops.
-            self.hg_reset();
             let layout = map_layout(cells, map_rect);
-            if is_wmap {
+            if plain_matrix {
+                self.hg_tick();
+                let blank: Vec<Option<usize>> = vec![None; cells];
+                paint_flat_cells(&p, &layout, &blank, 0.85, &pal);
+                paint_hourglass(&p, &layout, self.hg_clock, &pal);
+                let title = with_warning_line(
+                    i18n::tr(
+                        "Waiting for data — the matrix fills in with the first request.",
+                    ),
+                    warning.as_deref(),
+                );
+                add_hover_tip(ui, map_rect, ("exp_map", rect.left() as i32), &title, 50);
+            } else if is_wmap {
+                // Real per-cell data (or live activity): the hourglass stops.
+                self.hg_reset();
                 let slots_on = d.slots.iter().any(|s| s.is_processing);
                 let prefill = d
                     .slots
@@ -1698,6 +1722,7 @@ impl BoardView {
                     50,
                 );
             } else {
+                self.hg_reset();
                 paint_experts_stone(&p, &layout, &map.tier, &map.recent, &pal);
                 paint_experts_glow(
                     &p,
@@ -4445,8 +4470,9 @@ mod tests {
 
     #[test]
     fn hourglass_is_hidden_once_the_matrix_has_data() {
-        // A live experts map switches the placeholder off.
+        // Live lookup activity on the map switches the placeholder off.
         let mut d = test_board_dashboard();
+        d.experts_map.routed = vec![1.0; 576];
         let mut board = BoardView::default();
         let ctx = egui::Context::default();
         let size = vec2(1280.0, 900.0);
@@ -4456,8 +4482,79 @@ mod tests {
         out.textures_delta.clear();
         assert!(
             !board.hourglass_active(),
-            "a populated matrix must not run the hourglass"
+            "a matrix with lookup activity must not run the hourglass"
         );
+    }
+
+    /// User decision 29.12.2026 («простая/неактивная матрица»): an idle map
+    /// with no recent/routed activity renders as a dead grid — the hourglass
+    /// takes over instead of the stone cells.
+    #[test]
+    fn idle_map_with_no_lookup_activity_runs_the_hourglass() {
+        let mut d = EngineDashboard::default();
+        d.engine.model = "M".into();
+        d.live.state = "idle".into();
+        d.experts_map.kind = "experts".into();
+        d.experts_map.total = 16;
+        d.experts_map.tier = vec![0; 547];
+        d.experts_map.routed = vec![0.0; 547];
+        d.experts_map.recent = vec![0.0; 547];
+        let mut board = BoardView::default();
+        let ctx = egui::Context::default();
+        let mut out = ctx.run_ui(headless_board_input(vec2(1280.0, 900.0), None), |ui| {
+            board.render(ui, &d);
+        });
+        out.textures_delta.clear();
+        assert!(board.hourglass_active(), "idle plain matrix runs the hourglass");
+        let cores = hg_core_count(&out);
+        assert!(cores > 60, "hourglass painted over the idle map, got {cores}");
+    }
+
+    /// User decision 29.12.2026 («когда делается префил, тоже должна быть
+    /// анимации»): during prefill the prompt is read but expert lookups have
+    /// not reported yet, so the map would be a dead grid — the hourglass
+    /// animation must run there too.
+    #[test]
+    fn prefill_without_lookup_activity_runs_the_hourglass() {
+        let mut d = EngineDashboard::default();
+        d.engine.model = "M".into();
+        d.live.state = "reading".into();
+        d.slots = vec![DashSlot {
+            id: 0,
+            is_processing: true,
+            state: "prefill".into(),
+            ..Default::default()
+        }];
+        d.experts_map.kind = "experts".into();
+        d.experts_map.total = 16;
+        d.experts_map.tier = vec![0; 547];
+        d.experts_map.routed = vec![0.0; 547];
+        d.experts_map.recent = vec![0.0; 547];
+        let mut board = BoardView::default();
+        let ctx = egui::Context::default();
+        let mut out = ctx.run_ui(headless_board_input(vec2(1280.0, 900.0), None), |ui| {
+            board.render(ui, &d);
+        });
+        out.textures_delta.clear();
+        assert!(
+            board.hourglass_active(),
+            "prefill without lookup data runs the hourglass"
+        );
+        assert!(hg_core_count(&out) > 60, "hourglass painted during prefill");
+    }
+
+    /// Count the saturated hourglass cell cores in a frame (6-point paths with
+    /// a strong fill inside the map band; the dim outline grid is transparent).
+    fn hg_core_count(out: &egui::FullOutput) -> usize {
+        out.shapes
+            .iter()
+            .filter(|sh| {
+                matches!(&sh.shape, egui::epaint::Shape::Path(p)
+                    if p.points.len() == 6
+                        && p.fill.a() >= 150
+                        && p.points.iter().map(|q| q.y).sum::<f32>() / 6.0 >= CHART_TOP)
+            })
+            .count()
     }
 
     #[test]
@@ -4784,8 +4881,11 @@ mod tests {
         let mut d = test_board_dashboard();
         d.live.state = "idle".into();
         d.live.tok_s = 0.0;
-        d.experts_map.routed = vec![0.0; 576];
-        d.experts_map.recent = vec![0.0; 576];
+        // Visible lookup activity: the live map (and its descriptive tooltip)
+        // only shows while routed/recent report rates — an idle map with zero
+        // rates runs the hourglass placeholder instead (29.12.2026 rule).
+        d.experts_map.routed = vec![1.0; 576];
+        d.experts_map.recent = vec![1.0; 576];
         d.engine.expert_slots = 720;
         d.engine.expert_total = 15360;
         let mut board = BoardView::default();
