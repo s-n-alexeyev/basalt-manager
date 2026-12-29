@@ -272,11 +272,13 @@ pub fn editor_entry_model(lines: &[String], block_no: usize) -> String {
 }
 
 /// Model facts for the hover bubble (`config_value_facts`): architecture and
-/// context length read from the pack metadata.
+/// context length read from the pack metadata, plus whether the pack carries
+/// an n-gram (PLE/engram) table (the `per_layer_token_embd.weight` tensor).
 #[derive(Debug, Clone, Default)]
 pub struct ValueFacts {
     pub arch: String,
     pub context: u32,
+    pub ple_present: bool,
 }
 
 /// Read the model facts for a pack path (None when unreadable/absent).
@@ -290,14 +292,61 @@ pub fn pack_value_facts(path: &Path) -> Option<ValueFacts> {
         Some(ValueFacts {
             arch: summary.arch,
             context: summary.context,
+            ple_present: meta.ple_tensor_type.is_some(),
         })
     } else {
         None
     }
 }
 
-/// `config_value_facts`: facts about the model for the hover bubble.
-pub fn config_value_facts(key: &str, facts: Option<&ValueFacts>) -> Vec<String> {
+/// Value-specific explanation for the hover bubble: what the hovered VALUE
+/// of an enumerated key means (user request 29.12.2026: «все переводились
+/// значения»). Locale-catalog text (deterministic translation, appended
+/// after the machine-translated key description). `None` for keys/values
+/// without a documented per-value semantics, or when hovering the key
+/// itself (empty value).
+pub fn config_value_help(key: &str, value: &str) -> Option<String> {
+    if value.is_empty() {
+        return None;
+    }
+    let text = match (key, value) {
+        ("ple-io", "ram") => crate::i18n::tr_f(
+            "Value {value}: the whole n-gram table is locked in RAM at start (mmap); its rows are read from memory.",
+            &[("value", value)],
+        ),
+        ("ple-io", "direct") => crate::i18n::tr_f(
+            "Value {value}: the table's rows are read from the SSD on demand (4 KiB reads); the table stays out of RAM. Default mode.",
+            &[("value", value)],
+        ),
+        ("vision", "dynamic") => crate::i18n::tr_f(
+            "Value {value}: the vision encoder runs only for requests with images.",
+            &[("value", value)],
+        ),
+        ("vision", "off") => crate::i18n::tr_f(
+            "Value {value}: image input is disabled.",
+            &[("value", value)],
+        ),
+        ("kv-pool", "full") => crate::i18n::tr_f(
+            "Value {value}: the KV pool is preallocated in full at start.",
+            &[("value", value)],
+        ),
+        ("gpu-mode", "peer") => crate::i18n::tr_f(
+            "Value {value}: the listed GPUs exchange data directly (P2P).",
+            &[("value", value)],
+        ),
+        ("gpu-mode", "split") => crate::i18n::tr_f(
+            "Value {value}: the model is split between the GPUs.",
+            &[("value", value)],
+        ),
+        _ => return None,
+    };
+    Some(text)
+}
+
+/// `config_value_facts`: facts about the model for the hover bubble. `value`
+/// is the hovered value (empty when the key itself is hovered) — some facts
+/// judge it (e.g. whether the kv format is allowed for this model).
+pub fn config_value_facts(key: &str, value: &str, facts: Option<&ValueFacts>) -> Vec<String> {
     let mut out = Vec::new();
     let facts = match facts {
         Some(f) => f,
@@ -316,6 +365,22 @@ pub fn config_value_facts(key: &str, facts: Option<&ValueFacts>) -> Vec<String> 
             "Allowed kv values for this model: {values}",
             &[("values", &vals)],
         ));
+        if !value.is_empty() {
+            let allowed = crate::gguf::arch_kv_options(arch)
+                .iter()
+                .any(|v| v == value);
+            out.push(if allowed {
+                crate::i18n::tr_f(
+                    "Value {value} is supported by this model's architecture.",
+                    &[("value", value)],
+                )
+            } else {
+                crate::i18n::tr_f(
+                    "Value {value} is not supported by this model's architecture; the engine will not start.",
+                    &[("value", value)],
+                )
+            });
+        }
     }
     if key == "vision" && !arch.is_empty() {
         out.push(if crate::gguf::arch_vision_supported(arch) {
@@ -329,6 +394,15 @@ pub fn config_value_facts(key: &str, facts: Option<&ValueFacts>) -> Vec<String> 
             crate::i18n::tr("Peer GPU mode is supported by this model's architecture.")
         } else {
             crate::i18n::tr("Peer GPU mode is not supported by this model's architecture.")
+        });
+    }
+    if key == "ple-io" {
+        // The n-gram (PLE/engram) table tensor decides whether the mode has
+        // any effect at all (models without the table never read it).
+        out.push(if facts.ple_present {
+            crate::i18n::tr("This model has an n-gram (PLE) table.")
+        } else {
+            crate::i18n::tr("This model has no n-gram (PLE) table.")
         });
     }
     out
@@ -554,6 +628,102 @@ mod tests {
     }
 
     #[test]
+    fn ple_tensor_detected_from_pack_meta() {
+        // The n-gram (PLE/engram) table tensor `per_layer_token_embd.weight`
+        // decides the `ple-io` hover facts (user hit 29.12.2026: «"ple-io":
+        // "ram" в редакторе не переводится»). Synthetic meta JSON — the same
+        // shape the real packs carry.
+        let with = serde_json::json!({
+            "tensors": [
+                {"name": "token_embd.weight", "dst_type": "BF16"},
+                {"name": "per_layer_token_embd.weight", "dst_type": "IQ4_NL"}
+            ]
+        });
+        assert_eq!(
+            crate::gguf::ple_tensor_type_from_meta(with.as_object().unwrap()).as_deref(),
+            Some("IQ4_NL")
+        );
+        let without = serde_json::json!({
+            "tensors": [{"name": "token_embd.weight", "dst_type": "BF16"}]
+        });
+        assert_eq!(
+            crate::gguf::ple_tensor_type_from_meta(without.as_object().unwrap()),
+            None
+        );
+        let no_array = serde_json::json!({"name": "x"});
+        assert_eq!(
+            crate::gguf::ple_tensor_type_from_meta(no_array.as_object().unwrap()),
+            None
+        );
+    }
+
+    #[test]
+    fn value_help_explains_enumerated_values() {
+        // User request 29.12.2026: «все переводились значения» — every
+        // documented enumerated value gets its own explanation line (locale
+        // catalog; the base language falls back to the English key).
+        let _guard = crate::ui::lang_test_guard();
+        let ram = config_value_help("ple-io", "ram").expect("ple-io ram");
+        assert!(ram.contains("ram"), "{ram}");
+        let direct = config_value_help("ple-io", "direct").expect("ple-io direct");
+        assert!(direct.contains("direct"), "{direct}");
+        assert_ne!(ram, direct, "the two modes must read differently");
+        // Hovering the KEY itself (empty value) → no value line.
+        assert!(config_value_help("ple-io", "").is_none());
+        // Unknown keys/values → None.
+        assert!(config_value_help("no-such-key", "x").is_none());
+        assert!(config_value_help("ple-io", "turbo").is_none());
+        // The other documented enums.
+        assert!(config_value_help("vision", "dynamic").is_some());
+        assert!(config_value_help("vision", "off").is_some());
+        assert!(config_value_help("kv-pool", "full").is_some());
+        assert!(config_value_help("gpu-mode", "peer").is_some());
+        assert!(config_value_help("gpu-mode", "split").is_some());
+    }
+
+    #[test]
+    fn value_facts_judge_values_and_ple_presence() {
+        // Model-specific supplemental data for the hovered value (user
+        // request 29.12.2026: «подсвечивались дополнительные данные для
+        // модели»). Base language → English key text.
+        let _guard = crate::ui::lang_test_guard();
+        let with_ple = ValueFacts {
+            arch: "deepseek41".to_string(),
+            context: 0,
+            ple_present: true,
+        };
+        let without_ple = ValueFacts {
+            arch: "deepseek41".to_string(),
+            context: 0,
+            ple_present: false,
+        };
+        // ple-io: the table's presence decides whether the mode has effect.
+        let with = config_value_facts("ple-io", "ram", Some(&with_ple));
+        let without = config_value_facts("ple-io", "ram", Some(&without_ple));
+        assert_eq!(with.len(), 1);
+        assert_eq!(without.len(), 1);
+        assert_ne!(with[0], without[0], "presence must change the fact");
+        // The key itself (empty value) also gets the presence fact.
+        assert_eq!(config_value_facts("ple-io", "", Some(&with_ple)).len(), 1);
+        // kv: the hovered value is judged against the arch's allowed list.
+        let ok = config_value_facts("kv", "fp8", Some(&with_ple));
+        assert!(
+            ok.iter().any(|s| s.contains("fp8") && s.contains("supported")),
+            "{ok:?}"
+        );
+        let bad = config_value_facts("kv", "int8", Some(&with_ple));
+        assert!(
+            bad.iter().any(|s| s.contains("int8") && s.contains("not supported")),
+            "{bad:?}"
+        );
+        // Empty value (key hover) → no verdict line, only the allowed list.
+        let key_only = config_value_facts("kv", "", Some(&with_ple));
+        assert_eq!(key_only.len(), 1, "{key_only:?}");
+        // No facts at all → nothing.
+        assert!(config_value_facts("ple-io", "ram", None).is_empty());
+    }
+
+    #[test]
     fn split_translation_chunks_keeps_concat_and_bounds() {
         // Multi-line help block (the long --kv description shape): chunks
         // stay within the limit and concatenate back to the original.
@@ -589,8 +759,9 @@ mod tests {
         let facts = ValueFacts {
             arch: "qwen".to_string(),
             context: 8192,
+            ple_present: false,
         };
-        let out = config_value_facts("max-context", Some(&facts));
+        let out = config_value_facts("max-context", "", Some(&facts));
         assert_eq!(out.len(), 1);
         assert!(out[0].contains("8192"));
         // The embedded catalogs must carry the renamed key and no longer the

@@ -897,6 +897,8 @@ mod tests {
 
     #[test]
     fn selection_and_button_labels_respect_url_and_installed() {
+        // Asserts translated labels: serialized with the lang-mutating tests.
+        let _lang = crate::ui::lang_test_guard();
         let rows = vec![
             rel("v1.2.0", "2026-01-02", "", false),
             rel("v1.1.0", "2026-01-01", "u1", false),
@@ -918,6 +920,8 @@ mod tests {
 
     #[test]
     fn row_tooltips_join_parts_in_original_order() {
+        // Asserts translated labels: serialized with the lang-mutating tests.
+        let _lang = crate::ui::lang_test_guard();
         let t = row_tooltip(true, true, false);
         assert_eq!(t, i18n::wrap_tip("installed · pre-release · No archive for this platform", 50));
         assert!(t.replace('\n', " ").contains("installed · pre-release · No archive for this platform"));
@@ -932,6 +936,8 @@ mod tests {
     /// Previous-versions stepper (all desktop-parity controls).
     #[test]
     fn versions_tab_renders_desktop_list_and_stepper() {
+        // Asserts translated labels: serialized with the lang-mutating tests.
+        let _lang = crate::ui::lang_test_guard();
         let rt = tokio::runtime::Runtime::new().unwrap();
         let shared = crate::ui::new_context(
             crate::config::Config::default(),

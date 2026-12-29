@@ -873,6 +873,17 @@
     "Engine endpoint": "引擎端点",
     "{count} models": "{count} 个模型",
     "Verified": "已验证",
-    "Unverified": "未验证"
+    "Unverified": "未验证",
+    "Value {value}: the whole n-gram table is locked in RAM at start (mmap); its rows are read from memory.": "值 {value}：整个 n-gram 表在启动时锁定在 RAM 中（mmap）；其行从内存读取。",
+    "Value {value}: the table's rows are read from the SSD on demand (4 KiB reads); the table stays out of RAM. Default mode.": "值 {value}：表的行按需从 SSD 读取（4 KiB 读取）；表不占用 RAM。默认模式。",
+    "Value {value}: the vision encoder runs only for requests with images.": "值 {value}：视觉编码器仅对包含图像的请求运行。",
+    "Value {value}: image input is disabled.": "值 {value}：图像输入已禁用。",
+    "Value {value}: the KV pool is preallocated in full at start.": "值 {value}：KV 池在启动时完全预分配。",
+    "Value {value}: the listed GPUs exchange data directly (P2P).": "值 {value}：列出的 GPU 直接交换数据（P2P）。",
+    "Value {value}: the model is split between the GPUs.": "值 {value}：模型在多个 GPU 之间划分。",
+    "Value {value} is supported by this model's architecture.": "此模型架构支持值 {value}。",
+    "Value {value} is not supported by this model's architecture; the engine will not start.": "此模型架构不支持值 {value}；引擎将无法启动。",
+    "This model has an n-gram (PLE) table.": "此模型有 n-gram（PLE）表。",
+    "This model has no n-gram (PLE) table.": "此模型没有 n-gram（PLE）表。"
   }
 }

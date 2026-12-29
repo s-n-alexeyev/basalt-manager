@@ -137,6 +137,32 @@ pub struct PackMeta {
     pub gguf_kv: Map<String, Value>,
     pub has_vision: bool,
     pub has_mtp: bool,
+    /// Destination quantization type of the pack's n-gram (PLE/engram) table
+    /// tensor `per_layer_token_embd.weight`, when the pack carries one
+    /// (hover facts for `--ple-io`; the engine's side-table readers —
+    /// qwen4exp/deepseek41/hy4flash — all look up exactly this tensor).
+    pub ple_tensor_type: Option<String>,
+}
+
+/// Scan a parsed pack `meta` object for the n-gram (PLE/engram) table tensor
+/// `per_layer_token_embd.weight` and return its destination type (e.g.
+/// `IQ4_NL`). Pure helper over the already-parsed JSON (the 12 MB meta is
+/// parsed once per path and cached by the caller); `None` when the pack has
+/// no such tensor (models without a PLE table — `--ple-io` is inert there).
+pub fn ple_tensor_type_from_meta(obj: &Map<String, Value>) -> Option<String> {
+    let tensors = obj.get("tensors").and_then(|v| v.as_array())?;
+    for t in tensors {
+        let name = t.get("name").and_then(|v| v.as_str()).unwrap_or("");
+        if name == "per_layer_token_embd.weight" {
+            return Some(
+                t.get("dst_type")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string(),
+            );
+        }
+    }
+    None
 }
 
 /// Parse the first JSON value of the pack `meta` section text, tolerating
@@ -210,12 +236,14 @@ pub fn read_basalt_pack_meta(path: &Path) -> PackMeta {
         .to_string();
     let has_vision = header.sections.iter().any(|s| s.name.starts_with("vision/"));
     let has_mtp = header.sections.iter().any(|s| s.name.starts_with("mtp/"));
+    let ple_tensor_type = ple_tensor_type_from_meta(obj);
     PackMeta {
         pack_name,
         license: license_name,
         gguf_kv: gguf_kv.clone(),
         has_vision,
         has_mtp,
+        ple_tensor_type,
     }
 }
 

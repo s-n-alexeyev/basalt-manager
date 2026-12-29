@@ -15,7 +15,7 @@ use egui::{Align2, Color32, FontId, Pos2, Rect, RichText, Ui, pos2};
 use serde_json::{Map, Value};
 
 use crate::config_translate::{
-    ValueFacts, config_key_help, config_value_facts, editor_entry_model, editor_hover_token,
+    ValueFacts, config_value_facts, config_value_help, editor_entry_model, editor_hover_token,
     fetch_engine_translation, pack_value_facts,
 };
 use crate::gguf::Hardware;
@@ -704,24 +704,31 @@ impl EngineConfigApp {
         v
     }
 
-    /// `_render_tr_bubble`: base text plus editor facts (when an editor hover
-    /// target is active), anchored below the editor anchor or key item.
+    /// `_render_tr_bubble`: base text plus the hovered VALUE's explanation
+    /// and the model facts (when an editor hover target is active), anchored
+    /// below the editor anchor or key item. The value line and the facts are
+    /// locale-catalog text (deterministic translation); the base text is the
+    /// machine-translated key description.
     fn render_tr_bubble(&mut self) {
-        if self.tr_base_text.is_empty() {
-            return;
-        }
         let mut text = self.tr_base_text.clone();
-        if let Some((key, model_path)) = self
-            .editor_hover
-            .as_ref()
-            .map(|h| (h.key.clone(), h.model_path.clone()))
-        {
-            if let Some(f) = self.facts_for_path(&model_path) {
-                let fs = config_value_facts(&key, Some(&f));
-                if !fs.is_empty() {
-                    text = format!("{text}\n{}", fs.join("\n"));
-                }
+        if let Some(h) = self.editor_hover.clone() {
+            let mut extras: Vec<String> = Vec::new();
+            if let Some(vh) = config_value_help(&h.key, &h.value) {
+                extras.push(vh);
             }
+            if let Some(f) = self.facts_for_path(&h.model_path) {
+                extras.extend(config_value_facts(&h.key, &h.value, Some(&f)));
+            }
+            if !extras.is_empty() {
+                text = if text.is_empty() {
+                    extras.join("\n")
+                } else {
+                    format!("{text}\n{}", extras.join("\n"))
+                };
+            }
+        }
+        if text.is_empty() {
+            return;
         }
         let anchor = if let Some(t) = &self.key_target {
             BubbleAnchor {
@@ -759,17 +766,23 @@ impl EngineConfigApp {
         use egui::text::{CCursor, CCursorRange};
         use egui::widgets::text_edit::TextEditState;
 
-        let range = TextEditState::load(ctx, id)
+        let state_range = TextEditState::load(ctx, id)
             .and_then(|s| s.cursor.char_range())
             .filter(|r| !r.is_empty());
         match action {
             "copy" => {
-                let text = match range {
-                    Some(r) => r.slice_str(&self.text).to_string(),
-                    None => self.text.clone(),
-                };
-                if !text.is_empty() {
-                    ctx.copy_text(text);
+                // Copy the SELECTION (user hit 29.12.2026: «копирование
+                // выделенного текста не работает»): the restore in the menu
+                // block has already written the preserved range back, and
+                // the snapshot is the last-resort source. NO selection →
+                // copy nothing: the old whole-buffer fallback silently
+                // masked the selection loss.
+                let range = state_range.or_else(|| self.sel_snapshot.filter(|r| !r.is_empty()));
+                if let Some(r) = range {
+                    let text = r.slice_str(&self.text).to_string();
+                    if !text.is_empty() {
+                        ctx.copy_text(text);
+                    }
                 }
             }
             "paste" => {
@@ -777,7 +790,7 @@ impl EngineConfigApp {
                     .and_then(|mut c| c.get_text())
                     .ok();
                 let Some(clip) = clip else { return };
-                let (start, end) = match range {
+                let (start, end) = match state_range {
                     Some(r) => {
                         let sorted = r.as_sorted_char_range();
                         (sorted.start.0, sorted.end.0)
@@ -955,6 +968,16 @@ impl EngineConfigApp {
         crate::config_translate::hover_help_desc(&self.keys, key)
     }
 
+    /// Whether an editor token gets a hover target: the key has a description
+    /// (curated table OR the parsed `basalt --help`), the hovered value has a
+    /// documented meaning, or the help is still loading (the async `keys_rx`
+    /// result is re-checked by `editor_hover_show` once it arrives).
+    fn token_hoverable(&self, key: &str, value: &str) -> bool {
+        self.hover_help_desc(key).is_some()
+            || config_value_help(key, value).is_some()
+            || self.keys_state == KeysState::Loading
+    }
+
     /// `_editor_hover_show` (1000 ms editor timer).
     fn editor_hover_show(&mut self, now: Instant) {
         let Some(h) = self.editor_hover.as_ref() else {
@@ -968,10 +991,19 @@ impl EngineConfigApp {
         {
             return;
         }
-        let key = self.editor_hover.as_ref().unwrap().key.clone();
-        let Some(help) = self.hover_help_desc(&key) else {
-            return;
+        let (key, value) = {
+            let h = self.editor_hover.as_ref().unwrap();
+            (h.key.clone(), h.value.clone())
         };
+        // The bubble needs at least one of: the key description (curated
+        // table or parsed `basalt --help`), the value explanation. When
+        // neither is available yet the help may still be loading (async
+        // `keys_rx`): leave `timer_done` false so the next frames re-check.
+        let help = self.hover_help_desc(&key);
+        let has_value_help = config_value_help(&key, &value).is_some();
+        if help.is_none() && !has_value_help {
+            return;
+        }
         let Some(h) = self.editor_hover.as_mut() else {
             return;
         };
@@ -983,7 +1015,13 @@ impl EngineConfigApp {
         }
         // Stop the 300 ms hide timer, then fetch/show the help text.
         self.hide_at = None;
-        self.start_tr_for(&help, &lang);
+        match help {
+            Some(help) => self.start_tr_for(&help, &lang),
+            // No description (key absent from --help and the curated table)
+            // but the value has a documented meaning: show the locale value
+            // line (+ model facts appended by `render_tr_bubble`) directly.
+            None => self.show_tr_bubble(String::new()),
+        }
     }
 
     /// `_on_key_hover` (fires after the 1000 ms key-description timer).
@@ -1690,10 +1728,34 @@ impl EngineConfigApp {
                                     ui.ctx().input(|i| i.pointer.secondary_pressed());
                                 let secondary_down = ui.ctx().input(|i| i.pointer.secondary_down());
                                 let primary_down = ui.ctx().input(|i| i.pointer.primary_down());
-                                if primary_down {
-                                    // New primary interaction (menu item click,
-                                    // new caret/selection): never fight it with
-                                    // the old snapshot.
+                                // A primary press INSIDE the open menu (a menu
+                                // item click) must NOT end the restore window:
+                                // the item's click fires on the RELEASE frame,
+                                // where no press event exists anymore — ending
+                                // the window on the press frame lost the
+                                // selection exactly when Copy read it (user hit
+                                // 29.12.2026: «копирование выделенного текста не
+                                // работает, после нажатия пункта меню выделение
+                                // сбрасывается»).
+                                let primary_press_pos = ui.ctx().input(|i| {
+                                    i.pointer
+                                        .press_origin()
+                                        .or_else(|| i.pointer.interact_pos())
+                                });
+                                let press_on_menu = primary_down
+                                    && self.ctx_menu_open
+                                    && primary_press_pos
+                                        .map(|p| {
+                                            self.menu_rect
+                                                .map(|r| r.contains(p))
+                                                .unwrap_or(false)
+                                        })
+                                        .unwrap_or(false);
+                                if primary_down && !press_on_menu {
+                                    // New primary interaction (new caret/
+                                    // selection, drag, click away from the
+                                    // menu): never fight it with the old
+                                    // snapshot.
                                     self.right_click_at = None;
                                 }
                                 // Keyboard input (Esc closing the menu, typing)
@@ -1720,6 +1782,41 @@ impl EngineConfigApp {
                                 {
                                     self.right_click_at = Some(std::time::Instant::now());
                                 }
+                                // Same context-menu mechanism and chrome as
+                                // the models table menu: egui context_menu
+                                // with flat items (user: "меню сделай такое
+                                // же, как в выборе модели, не делай разнобой").
+                                // A primary press outside the menu (starting
+                                // a drag selection or clicking elsewhere)
+                                // closes it at once, like a native editor menu.
+                                // Drawn BEFORE the selection restore: an item
+                                // click sets `cfg_menu_action` on the very
+                                // frame the restore decision is made (the
+                                // release frame of a slow click carries no
+                                // press event, so the action flag is the only
+                                // signal left that a menu item was clicked).
+                                super::widgets::context_menu_close_away(
+                                    &output.response.response,
+                                    &mut self.menu_rect,
+                                    |ui| {
+                                        if super::widgets::menu_item(ui, &i18n::tr("Copy"), true) {
+                                            cfg_menu_action = Some("copy");
+                                            ui.close();
+                                        }
+                                        if super::widgets::menu_item(ui, &i18n::tr("Paste"), true) {
+                                            cfg_menu_action = Some("paste");
+                                            ui.close();
+                                        }
+                                        if super::widgets::menu_item(
+                                            ui,
+                                            &i18n::tr("Select all"),
+                                            true,
+                                        ) {
+                                            cfg_menu_action = Some("select_all");
+                                            ui.close();
+                                        }
+                                    },
+                                );
                                 // egui collapses the selection on the press AND
                                 // on the release frame of a right click; restore
                                 // the snapshot on both, and on every frame the
@@ -1742,7 +1839,10 @@ impl EngineConfigApp {
                                 // A fast click delivers press and release in
                                 // ONE frame, so `primary_down` is already
                                 // false by the end of it — the press EVENT
-                                // must drive the restore too.
+                                // must drive the restore too. A SLOW click
+                                // fires the item on the release frame, where
+                                // neither flag exists — there the action the
+                                // menu just recorded is the signal.
                                 let primary_press = ui.ctx().input(|i| {
                                     i.events.iter().any(|e| {
                                         matches!(
@@ -1755,8 +1855,9 @@ impl EngineConfigApp {
                                         )
                                     })
                                 });
-                                let menu_click =
-                                    (primary_down || primary_press) && self.ctx_menu_open;
+                                let menu_click = ((primary_down || primary_press)
+                                    && self.ctx_menu_open)
+                                    || cfg_menu_action.is_some();
                                 let restore = ctx_menu_selection_transition(
                                     &mut self.sel_snapshot,
                                     cur_range,
@@ -1791,35 +1892,6 @@ impl EngineConfigApp {
                                     }
                                 }
                                 ed_id_out = Some(ed_id);
-                                // Same context-menu mechanism and chrome as
-                                // the models table menu: egui context_menu
-                                // with flat items (user: "меню сделай такое
-                                // же, как в выборе модели, не делай разнобой").
-                                // A primary press outside the menu (starting
-                                // a drag selection or clicking elsewhere)
-                                // closes it at once, like a native editor menu.
-                                super::widgets::context_menu_close_away(
-                                    &output.response.response,
-                                    &mut self.menu_rect,
-                                    |ui| {
-                                        if super::widgets::menu_item(ui, &i18n::tr("Copy"), true) {
-                                            cfg_menu_action = Some("copy");
-                                            ui.close();
-                                        }
-                                        if super::widgets::menu_item(ui, &i18n::tr("Paste"), true) {
-                                            cfg_menu_action = Some("paste");
-                                            ui.close();
-                                        }
-                                        if super::widgets::menu_item(
-                                            ui,
-                                            &i18n::tr("Select all"),
-                                            true,
-                                        ) {
-                                            cfg_menu_action = Some("select_all");
-                                            ui.close();
-                                        }
-                                    },
-                                );
                                 self.ctx_menu_open = output.response.response.context_menu_opened();
                                 self.editor_rect = Some(output.response.response.rect);
                                 if !self.ctx_menu_open && !secondary_down && !secondary_active {
@@ -1841,7 +1913,19 @@ impl EngineConfigApp {
                                             if let Some((key, value)) =
                                                 editor_hover_token(line, col_byte)
                                             {
-                                                if config_key_help(&key).is_some() {
+                                                // Hoverable when the key has a
+                                                // description (curated table OR
+                                                // the parsed `basalt --help` —
+                                                // user request 29.12.2026:
+                                                // «"ple-io": "ram" не
+                                                // переводится»), the value has
+                                                // a documented meaning, or the
+                                                // help is still loading (the
+                                                // async `keys_rx` result is
+                                                // re-checked by
+                                                // `editor_hover_show` once it
+                                                // arrives).
+                                                if self.token_hoverable(&key, &value) {
                                                     let model_path =
                                                         editor_entry_model(&lines, line_no);
                                                     editor_detected = Some(EditorDetect {
@@ -2616,6 +2700,143 @@ mod tests {
         );
     }
 
+    /// The hover gate (user request 29.12.2026: «"ple-io": "ram" в редакторе
+    /// не переводится»): a key outside the curated 17 must still become a
+    /// hover target when the parsed `basalt --help` describes it, when the
+    /// hovered value has a documented meaning, or while the help loads.
+    #[test]
+    fn editor_token_hoverable_gate() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let shared = crate::ui::new_context(
+            crate::config::Config::default(),
+            crate::sudo::Sudo::new(""),
+            rt.handle().clone(),
+        );
+        let mut app = EngineConfigApp::new(shared);
+        app.keys = vec![("ple-io".to_string(), "n-gram table reads.".to_string())];
+        app.keys_state = KeysState::Ok;
+        // ple-io: not curated, but the parsed --help description makes it
+        // hoverable (the old gate only accepted the curated 17).
+        assert!(app.token_hoverable("ple-io", "ram"));
+        assert!(app.token_hoverable("ple-io", ""));
+        // An unknown key with no description → no hover target.
+        assert!(!app.token_hoverable("no-such-key", ""));
+        assert!(!app.token_hoverable("no-such-key", "x"));
+        // The value's documented meaning alone is enough (key absent from
+        // --help and the curated table).
+        assert!(app.token_hoverable("kv-pool", "full"));
+        // While the help loads, every token is a candidate: the timer
+        // re-checks once `keys_rx` delivers the descriptions.
+        app.keys_state = KeysState::Loading;
+        assert!(app.token_hoverable("anything", "x"));
+    }
+
+    /// Value-only hover: a key WITHOUT any description (absent from the
+    /// curated table and from the parsed --help) but with a documented value
+    /// meaning must still raise the bubble with the locale value line
+    /// (user request 29.12.2026: «все переводились значения»).
+    #[test]
+    fn editor_hover_value_only_shows_bubble() {
+        let _lang = crate::ui::lang_test_guard();
+        let orig = i18n::current_lang();
+        i18n::set_language("ru", None);
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let shared = crate::ui::new_context(
+            crate::config::Config::default(),
+            crate::sudo::Sudo::new(""),
+            rt.handle().clone(),
+        );
+        let mut app = EngineConfigApp::new(shared);
+        // `kv-pool` is outside the curated table; keep `keys` empty so no
+        // description exists either — only the value meaning is left.
+        app.keys.clear();
+        app.keys_state = KeysState::Ok;
+        app.editor_hover = Some(EditorHover {
+            key: "kv-pool".to_string(),
+            value: "full".to_string(),
+            model_path: String::new(),
+            anchor: egui::pos2(40.0, 120.0),
+            since: Instant::now() - Duration::from_millis(1500),
+            timer_done: false,
+            identity: 3,
+        });
+        app.editor_hover_show(Instant::now());
+        let text = app
+            .bubble
+            .as_ref()
+            .expect("value-only hover must show the bubble")
+            .text
+            .clone();
+        i18n::set_language(&orig, None);
+        assert!(
+            text.contains("KV"),
+            "the ru value line must reach the bubble: {text:?}"
+        );
+    }
+
+    /// Copy must copy the SELECTION, not the whole buffer (user hit
+    /// 29.12.2026: «копирование выделенного текста не работает»): with a
+    /// selection the command carries exactly the selected substring; with
+    /// nothing selected NOTHING is copied (the old whole-buffer fallback is
+    /// gone — it silently masked the selection loss).
+    #[test]
+    fn ctx_copy_copies_selection_not_whole_buffer() {
+        let ctx = egui::Context::default();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let shared = crate::ui::new_context(
+            crate::config::Config::default(),
+            crate::sudo::Sudo::new(""),
+            rt.handle().clone(),
+        );
+        let mut app = EngineConfigApp::new(shared);
+        app.text = "alpha beta".to_string();
+        let raw = || egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), egui::vec2(600.0, 200.0))),
+            ..Default::default()
+        };
+        let copied_text = |out: egui::FullOutput| -> Option<String> {
+            out.platform_output
+                .commands
+                .iter()
+                .find_map(|c| match c {
+                    egui::OutputCommand::CopyText(t) => Some(t.clone()),
+                    _ => None,
+                })
+        };
+        // Selection over "beta" (chars 6..10).
+        let ed_id = egui::Id::unique("ctx_copy_test_editor");
+        let mut state = egui::widgets::text_edit::TextEditState::default();
+        state.cursor.set_char_range(Some(egui::text::CCursorRange::two(
+            egui::text::CCursor::new(6),
+            egui::text::CCursor::new(10),
+        )));
+        state.store(&ctx, ed_id);
+        let out = ctx.run_ui(raw(), |ui| {
+            app.apply_ctx_action(ui.ctx(), "copy", ed_id);
+        });
+        let mut out = out;
+        out.textures_delta.clear();
+        assert_eq!(
+            copied_text(out).as_deref(),
+            Some("beta"),
+            "Copy must carry exactly the selection"
+        );
+        // No selection and no snapshot → nothing copied.
+        app.sel_snapshot = None;
+        let ed_id2 = egui::Id::unique("ctx_copy_test_editor_empty");
+        egui::widgets::text_edit::TextEditState::default().store(&ctx, ed_id2);
+        let out2 = ctx.run_ui(raw(), |ui| {
+            app.apply_ctx_action(ui.ctx(), "copy", ed_id2);
+        });
+        let mut out2 = out2;
+        out2.textures_delta.clear();
+        assert_eq!(
+            copied_text(out2),
+            None,
+            "Copy without a selection must not copy the whole buffer"
+        );
+    }
+
     /// The frameless editor stays viewport-sized with long content: the
     /// visible scroll rect is far below the full text height, and no static
     /// pane-bordered frame is painted anywhere in the page (user request
@@ -3013,7 +3234,22 @@ mod tests {
                                                 ui.ctx().input(|i| i.pointer.secondary_down());
                                             let primary_down =
                                                 ui.ctx().input(|i| i.pointer.primary_down());
-                                            if primary_down {
+                                            let primary_press_pos = ui.ctx().input(|i| {
+                                                i.pointer
+                                                    .press_origin()
+                                                    .or_else(|| i.pointer.interact_pos())
+                                            });
+                                            let press_on_menu = primary_down
+                                                && ctx_menu_open.get()
+                                                && primary_press_pos
+                                                    .map(|p| {
+                                                        menu_rect
+                                                            .borrow()
+                                                            .map(|r| r.contains(p))
+                                                            .unwrap_or(false)
+                                                    })
+                                                    .unwrap_or(false);
+                                            if primary_down && !press_on_menu {
                                                 right_click_at = None;
                                             }
                                             if secondary
@@ -3030,6 +3266,31 @@ mod tests {
                                             {
                                                 right_click_at = Some(std::time::Instant::now());
                                             }
+                                            // Menu drawn BEFORE the restore
+                                            // decision (mirrors the app): a
+                                            // slow item click fires on the
+                                            // release frame, where the only
+                                            // signal left is `clicked_item`.
+                                            super::super::widgets::context_menu_close_away(
+                                                &output.response.response,
+                                                &mut menu_rect.borrow_mut(),
+                                                |ui| {
+                                                    if super::super::widgets::menu_item(
+                                                        ui, "Copy", true,
+                                                    ) {
+                                                        clicked_item.set(Some("copy"));
+                                                        ui.close();
+                                                    }
+                                                    let _ = super::super::widgets::menu_item(
+                                                        ui, "Paste", true,
+                                                    );
+                                                    let _ = super::super::widgets::menu_item(
+                                                        ui,
+                                                        "Select all",
+                                                        true,
+                                                    );
+                                                },
+                                            );
                                             let secondary_active =
                                                 secondary || secondary_pressed || secondary_down;
                                             let force_window = right_click_at
@@ -3057,8 +3318,9 @@ mod tests {
                                                     )
                                                 })
                                             });
-                                            let menu_click = (primary_down || primary_press)
-                                                && ctx_menu_open.get();
+                                            let menu_click = ((primary_down || primary_press)
+                                                && ctx_menu_open.get())
+                                                || clicked_item.get().is_some();
                                             let restore = ctx_menu_selection_transition(
                                                 &mut snapshot,
                                                 cur_range,
@@ -3082,26 +3344,6 @@ mod tests {
                                                     ui.ctx().request_repaint();
                                                 }
                                             }
-                                            super::super::widgets::context_menu_close_away(
-                                                &output.response.response,
-                                                &mut menu_rect.borrow_mut(),
-                                                |ui| {
-                                                    if super::super::widgets::menu_item(
-                                                        ui, "Copy", true,
-                                                    ) {
-                                                        clicked_item.set(Some("copy"));
-                                                        ui.close();
-                                                    }
-                                                    let _ = super::super::widgets::menu_item(
-                                                        ui, "Paste", true,
-                                                    );
-                                                    let _ = super::super::widgets::menu_item(
-                                                        ui,
-                                                        "Select all",
-                                                        true,
-                                                    );
-                                                },
-                                            );
                                             ctx_menu_open.set(
                                                 output.response.response.context_menu_opened(),
                                             );
@@ -3214,13 +3456,26 @@ mod tests {
             ctx_menu_open.get(),
             "press on a menu item must keep the menu open until release"
         );
-        frame(vec![pb(item_pt, egui::PointerButton::Primary, false)]);
+        let (_, end_state) = frame(vec![pb(item_pt, egui::PointerButton::Primary, false)]);
         assert_eq!(
             clicked_item.get(),
             Some("copy"),
             "menu item click must fire"
         );
         assert!(!ctx_menu_open.get(), "menu closes after item click");
+        // THE REGRESSION (user hit 29.12.2026: «копирование выделенного
+        // текста не работает, после нажатия пункта меню выделение
+        // сбрасывается»): on the RELEASE frame of a slow menu-item click no
+        // press event exists and `primary_down` is already false, so the
+        // old code refreshed the snapshot from the collapsed cursor — Copy
+        // then read an empty range (and fell back to the whole buffer).
+        // The restore window must survive the click: the state right after
+        // the release frame (what Copy reads) is still the selection.
+        assert_eq!(
+            end_state,
+            Some(sel),
+            "selection must survive the menu-item release frame (Copy reads {end_state:?}, expected {sel:?})"
+        );
     }
 }
 

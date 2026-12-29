@@ -906,6 +906,17 @@
       "other": "{count} мадэлі"
     },
     "Verified": "Пацверджана",
-    "Unverified": "Не пацверджана"
+    "Unverified": "Не пацверджана",
+    "Value {value}: the whole n-gram table is locked in RAM at start (mmap); its rows are read from memory.": "Значэнне {value}: вся n-gram таблица фіксуецца ў RAM пры старце (mmap); яе радкі чытаюцца з памяці.",
+    "Value {value}: the table's rows are read from the SSD on demand (4 KiB reads); the table stays out of RAM. Default mode.": "Значэнне {value}: радкі табліцы чытаюцца з SSD па патрэбе (чыхтанні па 4 КіБ); таблица не займае RAM. Рэжым па змаўчанні.",
+    "Value {value}: the vision encoder runs only for requests with images.": "Значэнне {value}: vision-энкодер запускаецца толькі для запытаў з выявамі.",
+    "Value {value}: image input is disabled.": "Значэнне {value}: прыём выяваў адключаны.",
+    "Value {value}: the KV pool is preallocated in full at start.": "Значэнне {value}: KV-пул выдзяляецца цалкам пры старце.",
+    "Value {value}: the listed GPUs exchange data directly (P2P).": "Значэнне {value}: пералічаныя GPU абменьваюцца данымі напрамую (P2P).",
+    "Value {value}: the model is split between the GPUs.": "Значэнне {value}: мадэль размяркоўваецца паміж GPU.",
+    "Value {value} is supported by this model's architecture.": "Значэнне {value} падтрымліваецца архітэктурай гэтай мадэлі.",
+    "Value {value} is not supported by this model's architecture; the engine will not start.": "Значэнне {value} не падтрымліваецца архітэктурай гэтай мадэлі; рухавік не запусціцца.",
+    "This model has an n-gram (PLE) table.": "У гэтай мадэлі ёсць n-gram (PLE) табліца.",
+    "This model has no n-gram (PLE) table.": "У гэтай мадэлі няма n-gram (PLE) табліцы."
   }
 }

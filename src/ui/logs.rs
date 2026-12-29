@@ -503,10 +503,12 @@ impl LogsApp {
         // the text area fills the window; closing goes through Esc / window X.
         egui::CentralPanel::no_frame().show(ui, |ui| {
             // The log text lives in a card-style bordered panel; its fill is
-            // the very colour the config editor's TextEdit paints
-            // (`text_edit_bg_color`), so both screens share one background.
+            // the TAB CARD tone (`tab_pane_fill` — user request 29.12.2026:
+            // «фон у лога сделай того же цвета как у вкладки»), so the log
+            // surface matches the tabbed pages instead of the darker
+            // editor tone.
             let frame = egui::Frame::new()
-                .fill(ui.visuals().text_edit_bg_color())
+                .fill(crate::ui::widgets::tab_pane_fill(ui))
                 .corner_radius(egui::CornerRadius::same(
                     crate::ui::widgets::CORNER_R as u8,
                 ))
@@ -591,7 +593,28 @@ impl LogsApp {
                             ui.ctx().input(|i| i.pointer.secondary_pressed());
                         let secondary_down = ui.ctx().input(|i| i.pointer.secondary_down());
                         let primary_down = ui.ctx().input(|i| i.pointer.primary_down());
-                        if primary_down {
+                        // A primary press INSIDE the open menu (a menu item
+                        // click) must not end the restore window: the item's
+                        // click fires on the RELEASE frame, where no press
+                        // event exists anymore — ending the window on the
+                        // press frame lost the selection exactly when Copy
+                        // read it (same fix as the config editor, user hit
+                        // 29.12.2026).
+                        let primary_press_pos = ui.ctx().input(|i| {
+                            i.pointer
+                                .press_origin()
+                                .or_else(|| i.pointer.interact_pos())
+                        });
+                        let press_on_menu = primary_down
+                            && self.ctx_menu_open
+                            && primary_press_pos
+                                .map(|p| {
+                                    self.menu_rect
+                                        .map(|r| r.contains(p))
+                                        .unwrap_or(false)
+                                })
+                                .unwrap_or(false);
+                        if primary_down && !press_on_menu {
                             // New primary interaction: never fight it with
                             // the old snapshot.
                             self.right_click_at = None;
@@ -617,6 +640,38 @@ impl LogsApp {
                         {
                             self.right_click_at = Some(Instant::now());
                         }
+                        // Same flat context menu as the models table and
+                        // the config editor (user: «меню сделай такое же,
+                        // как в выборе модели, не делай разнобой»): Copy +
+                        // Select all (no Paste — the log is read-only).
+                        // Drawn BEFORE the selection restore: an item click
+                        // sets `menu_action` on the very frame the restore
+                        // decision is made (the release frame of a slow
+                        // click carries no press event, so the action flag
+                        // is the only signal left that an item was clicked).
+                        let mut menu_action: Option<&'static str> = None;
+                        super::widgets::context_menu_close_away(
+                            resp,
+                            &mut self.menu_rect,
+                            |ui| {
+                                if super::widgets::menu_item(
+                                    ui,
+                                    &i18n::tr("Copy"),
+                                    true,
+                                ) {
+                                    menu_action = Some("copy");
+                                    ui.close();
+                                }
+                                if super::widgets::menu_item(
+                                    ui,
+                                    &i18n::tr("Select all"),
+                                    true,
+                                ) {
+                                    menu_action = Some("select_all");
+                                    ui.close();
+                                }
+                            },
+                        );
                         // egui collapses the selection on the press AND on
                         // the release frame of a right click; restore the
                         // snapshot on both and while the button stays held.
@@ -640,7 +695,10 @@ impl LogsApp {
                         // selection through egui's press-frame collapse. A
                         // fast click delivers press and release in ONE frame
                         // (`primary_down` already false by the end of it), so
-                        // the press EVENT must drive the restore too.
+                        // the press EVENT must drive the restore too. A SLOW
+                        // click fires the item on the release frame, where
+                        // neither flag exists — there the action the menu
+                        // just recorded is the signal.
                         let primary_press = ui.ctx().input(|i| {
                             i.events.iter().any(|e| {
                                 matches!(
@@ -653,8 +711,9 @@ impl LogsApp {
                                 )
                             })
                         });
-                        let menu_click =
-                            (primary_down || primary_press) && self.ctx_menu_open;
+                        let menu_click = ((primary_down || primary_press)
+                            && self.ctx_menu_open)
+                            || menu_action.is_some();
                         let restore =
                             crate::ui::engine_config::ctx_menu_selection_transition(
                                 &mut self.sel_snapshot,
@@ -679,85 +738,60 @@ impl LogsApp {
                                 ui.ctx().request_repaint();
                             }
                         }
-                        // Same flat context menu as the models table and
-                        // the config editor (user: «меню сделай такое же,
-                        // как в выборе модели, не делай разнобой»): Copy +
-                        // Select all (no Paste — the log is read-only).
-                        let mut menu_action: Option<&'static str> = None;
-                        super::widgets::context_menu_close_away(
-                            resp,
-                            &mut self.menu_rect,
-                            |ui| {
-                                if super::widgets::menu_item(
-                                    ui,
-                                    &i18n::tr("Copy"),
-                                    true,
-                                ) {
-                                    menu_action = Some("copy");
-                                    ui.close();
-                                }
-                                if super::widgets::menu_item(
-                                    ui,
-                                    &i18n::tr("Select all"),
-                                    true,
-                                ) {
-                                    menu_action = Some("select_all");
-                                    ui.close();
-                                }
-                            },
-                        );
                         self.ctx_menu_open = resp.context_menu_opened();
                         self.log_rect = Some(resp.rect);
                         if !self.ctx_menu_open && !secondary_down && !secondary_active {
                             self.right_click_at = None;
                         }
                         if let Some(action) = menu_action {
-                            use egui::text::{CCursor, CCursorRange};
-                            match action {
-                                "copy" => {
-                                    let range = egui::widgets::text_edit::TextEditState::load(
-                                        ui.ctx(),
-                                        log_id,
-                                    )
-                                    .and_then(|s| s.cursor.char_range())
-                                    .filter(|r| !r.is_empty());
-                                    let text = match range {
-                                        Some(r) => r.slice_str(&self.text).to_string(),
-                                        None => self.text.clone(),
-                                    };
-                                    if !text.is_empty() {
-                                        ui.ctx().copy_text(text);
-                                    }
-                                }
-                                "select_all" => {
-                                    let n = self.text.chars().count();
-                                    if let Some(mut state) =
-                                        egui::widgets::text_edit::TextEditState::load(
-                                            ui.ctx(),
-                                            log_id,
-                                        )
-                                    {
-                                        state.cursor.set_char_range(Some(
-                                            CCursorRange::two(
-                                                CCursor::new(0),
-                                                CCursor::new(n),
-                                            ),
-                                        ));
-                                        state.store(ui.ctx(), log_id);
-                                    }
-                                    ui.ctx().request_repaint();
-                                }
-                                _ => {}
-                            }
-                            // The popup click may have cleared focus; egui
-                            // collapses the selection at the START of
-                            // `show` without focus, so re-focus right after.
-                            ui.ctx().memory_mut(|mem| mem.request_focus(log_id));
+                            self.apply_log_menu_action(ui.ctx(), action, log_id);
                         }
                     }
                 });
             });
         });
+    }
+
+    /// Context-menu action on the log TextEdit state (read-only log: Copy /
+    /// Select all). Mirrors the config editor's `apply_ctx_action`: Copy
+    /// copies the SELECTION (the restore in the menu block has already
+    /// written the preserved range back; the snapshot is the last-resort
+    /// source) and nothing when no selection exists — the old whole-text
+    /// fallback silently masked the selection loss (user hit
+    /// 29.12.2026: «копирование выделенного текста не работает»).
+    fn apply_log_menu_action(&self, ctx: &egui::Context, action: &'static str, log_id: egui::Id) {
+        use egui::text::{CCursor, CCursorRange};
+        use egui::widgets::text_edit::TextEditState;
+        match action {
+            "copy" => {
+                let range = TextEditState::load(ctx, log_id)
+                    .and_then(|s| s.cursor.char_range())
+                    .filter(|r| !r.is_empty())
+                    .or_else(|| self.sel_snapshot.filter(|r| !r.is_empty()));
+                if let Some(r) = range {
+                    let text = r.slice_str(&self.text).to_string();
+                    if !text.is_empty() {
+                        ctx.copy_text(text);
+                    }
+                }
+            }
+            "select_all" => {
+                let n = self.text.chars().count();
+                if let Some(mut state) = TextEditState::load(ctx, log_id) {
+                    state.cursor.set_char_range(Some(CCursorRange::two(
+                        CCursor::new(0),
+                        CCursor::new(n),
+                    )));
+                    state.store(ctx, log_id);
+                }
+                ctx.request_repaint();
+            }
+            _ => {}
+        }
+        // The popup click may have cleared focus; egui collapses the
+        // selection at the START of `show` without focus, so re-focus right
+        // after.
+        ctx.memory_mut(|mem| mem.request_focus(log_id));
     }
 }
 
@@ -988,18 +1022,19 @@ mod tests {
             _ => false,
         });
         assert!(!backdrop, "logs page must not paint a pane-tone backdrop");
-        // The text card carries the editor TextEdit background colour and
-        // the uniform corner radius, borderless (user decision 27.12.2026:
-        // no outlines on panels/cards).
+        // The text card carries the TAB CARD tone (`tab_pane_fill`: dark
+        // #22262A — user request 29.12.2026: «фон у лога сделай того же
+        // цвета как у вкладки») and the uniform corner radius, borderless
+        // (user decision 27.12.2026: no outlines on panels/cards).
         let _ = border;
-        let card_fill = ctx.global_style().visuals.text_edit_bg_color();
+        let card_fill = egui::Color32::from_rgb(0x22, 0x26, 0x2A);
         let panel = out.shapes.iter().any(|sh| match &sh.shape {
             egui::epaint::Shape::Rect(r) => {
                 r.fill == card_fill && r.stroke.width == 0.0 && r.corner_radius == cr4
             }
             _ => false,
         });
-        assert!(panel, "logs text panel with editor-tone fill missing");
+        assert!(panel, "logs text panel with tab-tone fill missing");
     }
 
     #[test]
@@ -1077,18 +1112,19 @@ mod tests {
                 modifiers: egui::Modifiers::default(),
             }
         };
-        let mut frame = |evts: Vec<egui::Event>| {
+        let mut frame = |app: &mut LogsApp, evts: Vec<egui::Event>| -> egui::FullOutput {
             input.events = evts;
             let mut out = ctx.run_ui(input.clone(), |ui| app.render(ui));
             out.textures_delta.clear();
+            out
         };
         let p1 = egui::pos2(30.0, 30.0);
         let p2 = egui::pos2(200.0, 30.0);
-        frame(vec![egui::Event::PointerMoved(p1)]);
-        frame(vec![pb(p1, egui::PointerButton::Primary, true)]);
-        frame(vec![egui::Event::PointerMoved(p2)]);
-        frame(vec![pb(p2, egui::PointerButton::Primary, false)]);
-        frame(Vec::new());
+        frame(&mut app, vec![egui::Event::PointerMoved(p1)]);
+        frame(&mut app, vec![pb(p1, egui::PointerButton::Primary, true)]);
+        frame(&mut app, vec![egui::Event::PointerMoved(p2)]);
+        frame(&mut app, vec![pb(p2, egui::PointerButton::Primary, false)]);
+        frame(&mut app, Vec::new());
         let log_id = egui::Id::unique("logs_editor_text");
         let sel_before = egui::widgets::text_edit::TextEditState::load(&ctx, log_id)
             .and_then(|s| s.cursor.char_range())
@@ -1096,16 +1132,16 @@ mod tests {
         assert!(!sel_before.is_empty(), "drag selection expected");
         // Right press, keep the button held, then release: the snapshot
         // protection must keep the selection alive through all of it.
-        frame(vec![pb(p2, egui::PointerButton::Secondary, true)]);
-        frame(Vec::new());
+        frame(&mut app, vec![pb(p2, egui::PointerButton::Secondary, true)]);
+        frame(&mut app, Vec::new());
         let held = egui::widgets::text_edit::TextEditState::load(&ctx, log_id)
             .and_then(|s| s.cursor.char_range());
         assert!(
             held.map(|r| !r.is_empty()).unwrap_or(false),
             "selection must survive the right-click press"
         );
-        frame(vec![pb(p2, egui::PointerButton::Secondary, false)]);
-        frame(Vec::new());
+        frame(&mut app, vec![pb(p2, egui::PointerButton::Secondary, false)]);
+        frame(&mut app, Vec::new());
         let post = egui::widgets::text_edit::TextEditState::load(&ctx, log_id)
             .and_then(|s| s.cursor.char_range());
         assert!(
@@ -1117,10 +1153,10 @@ mod tests {
         // leg must restore the selection (user hit 26.12.2026: «почему после
         // выбора контестного пункта меню в редакторе или логе, выделение
         // слетает»).
-        frame(vec![pb(p2, egui::PointerButton::Secondary, true)]);
-        frame(vec![pb(p2, egui::PointerButton::Secondary, false)]);
-        frame(Vec::new()); // sizing pass: the popup opens
-        frame(vec![pb(p2, egui::PointerButton::Primary, true)]);
+        frame(&mut app, vec![pb(p2, egui::PointerButton::Secondary, true)]);
+        frame(&mut app, vec![pb(p2, egui::PointerButton::Secondary, false)]);
+        frame(&mut app, Vec::new()); // sizing pass: the popup opens
+        frame(&mut app, vec![pb(p2, egui::PointerButton::Primary, true)]);
         // NB: headless cannot reproduce the popup geometry faithfully (the
         // menu leg below guards that the selection survives any press while
         // the editor keeps focus); the exact snapshot-restore semantics are
@@ -1134,10 +1170,10 @@ mod tests {
         // Fast click: press and release in ONE frame (coalesced by the
         // event loop) — `primary_down` is false by the end of that frame,
         // so the press EVENT must drive the restore too.
-        frame(vec![pb(p2, egui::PointerButton::Secondary, true)]);
-        frame(vec![pb(p2, egui::PointerButton::Secondary, false)]);
-        frame(Vec::new()); // sizing pass: the popup opens
-        frame(vec![
+        frame(&mut app, vec![pb(p2, egui::PointerButton::Secondary, true)]);
+        frame(&mut app, vec![pb(p2, egui::PointerButton::Secondary, false)]);
+        frame(&mut app, Vec::new()); // sizing pass: the popup opens
+        frame(&mut app, vec![
             pb(p2, egui::PointerButton::Primary, true),
             pb(p2, egui::PointerButton::Primary, false),
         ]);
@@ -1147,5 +1183,92 @@ mod tests {
             after_fast_click.map(|r| !r.is_empty()).unwrap_or(false),
             "selection must survive a fast (same-frame) menu click"
         );
+        // Slow menu-item click (press and release in DIFFERENT frames — the
+        // release frame carries no press event): Copy must copy the
+        // SELECTION, not the whole log (user hit 29.12.2026: «копирование
+        // выделенного текста не работает, после нажатия пункта меню
+        // выделение сбрасывается»).
+        // NB: the slow menu-item click (press and release in DIFFERENT
+        // frames) is covered frame-accurately by the config editor replica
+        // `right_click_selection_survives_held_button_headless` (the log
+        // mirrors the same ordering); headless popup geometry here is too
+        // flaky to drive an item click, so the COPY mechanics are unit-
+        // tested deterministically in `logs_menu_copy_copies_selection`.
+    }
+
+    /// Copy mechanics of the log context menu (user hit 29.12.2026:
+    /// «копирование выделенного текста не работает»): with a selection the
+    /// command carries exactly the selected substring; with nothing
+    /// selected NOTHING is copied (the old whole-text fallback is gone);
+    /// Select all fills the range.
+    #[test]
+    fn logs_menu_copy_copies_selection() {
+        let _guard = crate::ui::measure_guard();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let shared = crate::ui::new_context(
+            crate::config::Config::default(),
+            crate::sudo::Sudo::new(""),
+            rt.handle().clone(),
+        );
+        let mut app = LogsApp::new(shared);
+        app.text = "alpha beta
+gamma delta".to_string();
+        let ctx = egui::Context::default();
+        let raw = || egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(600.0, 200.0))),
+            ..Default::default()
+        };
+        let copied_text = |out: egui::FullOutput| -> Option<String> {
+            out.platform_output
+                .commands
+                .iter()
+                .find_map(|c| match c {
+                    egui::OutputCommand::CopyText(t) => Some(t.clone()),
+                    _ => None,
+                })
+        };
+        let log_id = egui::Id::unique("logs_menu_copy_test");
+        // Selection over "beta" (chars 6..10).
+        let mut state = egui::widgets::text_edit::TextEditState::default();
+        state.cursor.set_char_range(Some(egui::text::CCursorRange::two(
+            egui::text::CCursor::new(6),
+            egui::text::CCursor::new(10),
+        )));
+        state.store(&ctx, log_id);
+        let out = ctx.run_ui(raw(), |ui| {
+            app.apply_log_menu_action(ui.ctx(), "copy", log_id);
+        });
+        let mut out = out;
+        out.textures_delta.clear();
+        assert_eq!(
+            copied_text(out).as_deref(),
+            Some("beta"),
+            "Copy must carry exactly the selection"
+        );
+        // No selection and no snapshot → nothing copied.
+        app.sel_snapshot = None;
+        let log_id2 = egui::Id::unique("logs_menu_copy_test_empty");
+        egui::widgets::text_edit::TextEditState::default().store(&ctx, log_id2);
+        let out2 = ctx.run_ui(raw(), |ui| {
+            app.apply_log_menu_action(ui.ctx(), "copy", log_id2);
+        });
+        let mut out2 = out2;
+        out2.textures_delta.clear();
+        assert_eq!(
+            copied_text(out2),
+            None,
+            "Copy without a selection must not copy the whole log"
+        );
+        // Select all fills the whole text.
+        let out3 = ctx.run_ui(raw(), |ui| {
+            app.apply_log_menu_action(ui.ctx(), "select_all", log_id2);
+        });
+        let mut out3 = out3;
+        out3.textures_delta.clear();
+        let range = egui::widgets::text_edit::TextEditState::load(&ctx, log_id2)
+            .and_then(|s| s.cursor.char_range())
+            .expect("select_all must write a range");
+        assert!(!range.is_empty(), "select_all range expected");
+        assert_eq!(range.slice_str(&app.text), app.text);
     }
 }

@@ -1555,6 +1555,9 @@ mod tests {
     /// GPU metrics and translated system rows.
     #[test]
     fn hardware_tab_renders_gpu_card_and_system_rows() {
+        // Asserts translated labels: serialized with the lang-mutating tests
+        // (a parallel `set_language` otherwise leaks into this render).
+        let _lang = crate::ui::lang_test_guard();
         let rt = tokio::runtime::Runtime::new().unwrap();
         let dir = std::env::temp_dir().join(format!("bm-engine-hw-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);

@@ -894,6 +894,17 @@
     "Engine endpoint": "Point d'accès du moteur",
     "{count} models": "{count} modèles",
     "Verified": "Vérifié",
-    "Unverified": "Non vérifié"
+    "Unverified": "Non vérifié",
+    "Value {value}: the whole n-gram table is locked in RAM at start (mmap); its rows are read from memory.": "Valeur {value} : toute la table n-grammes est verrouillée en RAM au démarrage (mmap) ; ses lignes sont lues depuis la mémoire.",
+    "Value {value}: the table's rows are read from the SSD on demand (4 KiB reads); the table stays out of RAM. Default mode.": "Valeur {value} : les lignes de la table sont lues depuis le SSD à la demande (lectures de 4 Kio) ; la table n'occupe pas la RAM. Mode par défaut.",
+    "Value {value}: the vision encoder runs only for requests with images.": "Valeur {value} : l'encodeur visuel ne s'exécute que pour les requêtes avec des images.",
+    "Value {value}: image input is disabled.": "Valeur {value} : la saisie d'images est désactivée.",
+    "Value {value}: the KV pool is preallocated in full at start.": "Valeur {value} : la pool KV est préallouée entièrement au démarrage.",
+    "Value {value}: the listed GPUs exchange data directly (P2P).": "Valeur {value} : les GPU listés échangent des données directement (P2P).",
+    "Value {value}: the model is split between the GPUs.": "Valeur {value} : le modèle est réparti entre les GPU.",
+    "Value {value} is supported by this model's architecture.": "La valeur {value} est prise en charge par l'architecture de ce modèle.",
+    "Value {value} is not supported by this model's architecture; the engine will not start.": "La valeur {value} n'est pas prise en charge par l'architecture de ce modèle ; le moteur ne démarrera pas.",
+    "This model has an n-gram (PLE) table.": "Ce modèle possède une table n-grammes (PLE).",
+    "This model has no n-gram (PLE) table.": "Ce modèle ne possède pas de table n-grammes (PLE)."
   }
 }

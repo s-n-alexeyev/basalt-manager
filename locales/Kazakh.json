@@ -873,6 +873,17 @@
     "Engine endpoint": "Қозғалтқыш endpoint",
     "{count} models": "{count} модель",
     "Verified": "Расталған",
-    "Unverified": "Расталмаған"
+    "Unverified": "Расталмаған",
+    "Value {value}: the whole n-gram table is locked in RAM at start (mmap); its rows are read from memory.": "Мән {value}: бүкіл n-gram кестесі қосу кезінде RAM-да бекітіледі (mmap); оның жолдары жадыдан оқылады.",
+    "Value {value}: the table's rows are read from the SSD on demand (4 KiB reads); the table stays out of RAM. Default mode.": "Мән {value}: кесте жолдары SSD-ден қажет кезде оқылады (4 КиБ оқу); кесте RAM-ды иеленбейді. Әдепкі режим.",
+    "Value {value}: the vision encoder runs only for requests with images.": "Мән {value}: vision-энкодер тек суреттері бар сұраныстар үшін іске қосылады.",
+    "Value {value}: image input is disabled.": "Мән {value}: суреттерді қабылдау өшірулі.",
+    "Value {value}: the KV pool is preallocated in full at start.": "Мән {value}: KV-пул қосу кезінде толық бөлінеді.",
+    "Value {value}: the listed GPUs exchange data directly (P2P).": "Мән {value}: тізімдегі GPU-лар деректерді тікелей алмасады (P2P).",
+    "Value {value}: the model is split between the GPUs.": "Мән {value}: модель GPU-лар арасында бөлінеді.",
+    "Value {value} is supported by this model's architecture.": "{value} мәні осы модельдің архитектурасында қолдау табады.",
+    "Value {value} is not supported by this model's architecture; the engine will not start.": "{value} мәні осы модельдің архитектурасында қолдау таппайды; қозғалтқыш іске қосылмайды.",
+    "This model has an n-gram (PLE) table.": "Осы модельде n-gram (PLE) кестесі бар.",
+    "This model has no n-gram (PLE) table.": "Осы модельде n-gram (PLE) кестесі жоқ."
   }
 }

@@ -517,6 +517,40 @@ mod tests {
     }
 
     #[test]
+    fn config_value_help_keys_present_in_every_locale() {
+        // The editor hover value explanations and model facts (user request
+        // 29.12.2026: «все переводились значения и подсвечивались
+        // дополнительные данные для модели»).
+        for (_stem, json) in BUILTIN_LOCALES {
+            let v: serde_json::Value = serde_json::from_str(json).unwrap();
+            let strings = v
+                .get("strings")
+                .and_then(|s| s.as_object())
+                .unwrap_or_else(|| panic!("{_stem}: no strings object"));
+            for key in [
+                "Value {value}: the whole n-gram table is locked in RAM at start (mmap); its rows are read from memory.",
+                "Value {value}: the table's rows are read from the SSD on demand (4 KiB reads); the table stays out of RAM. Default mode.",
+                "Value {value}: the vision encoder runs only for requests with images.",
+                "Value {value}: image input is disabled.",
+                "Value {value}: the KV pool is preallocated in full at start.",
+                "Value {value}: the listed GPUs exchange data directly (P2P).",
+                "Value {value}: the model is split between the GPUs.",
+                "Value {value} is supported by this model's architecture.",
+                "Value {value} is not supported by this model's architecture; the engine will not start.",
+                "This model has an n-gram (PLE) table.",
+                "This model has no n-gram (PLE) table.",
+            ] {
+                assert!(strings.contains_key(key), "{_stem} missing {key}");
+                // The {value} placeholder must survive the translation.
+                if key.contains("{value}") {
+                    let tr = strings.get(key).and_then(|v| v.as_str()).unwrap_or("");
+                    assert!(tr.contains("{value}"), "{_stem} lost {{value}} in {key}");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn translate_button_key_present_in_every_locale() {
         // The «Translate» toolbar button caption (user request 26.12.2026:
         // «сделай заголовок кнопки Перевод»). The Google menu entry is the

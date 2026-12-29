@@ -922,6 +922,17 @@
       "other": "{count} نموذج"
     },
     "Verified": "موثّق",
-    "Unverified": "غير موثّق"
+    "Unverified": "غير موثّق",
+    "Value {value}: the whole n-gram table is locked in RAM at start (mmap); its rows are read from memory.": "القيمة {value}: يُقفل جدول n-gram بالكامل في RAM عند البدء (mmap)؛ تُقرأ صفوفه من الذاكرة.",
+    "Value {value}: the table's rows are read from the SSD on demand (4 KiB reads); the table stays out of RAM. Default mode.": "القيمة {value}: تُقرأ صفوف الجدول من SSD عند الطلب (قراءات بحجم 4 KiB)؛ الجدول لا يشغل RAM. الوضع الافتراضي.",
+    "Value {value}: the vision encoder runs only for requests with images.": "القيمة {value}: يعمل مُرمّز الرؤية فقط للطلبات التي تحتوي على صور.",
+    "Value {value}: image input is disabled.": "القيمة {value}: إدخال الصور معطّل.",
+    "Value {value}: the KV pool is preallocated in full at start.": "القيمة {value}: يُخصَّص مجمّع KV كاملاً عند البدء.",
+    "Value {value}: the listed GPUs exchange data directly (P2P).": "القيمة {value}: تتبادل وحدات GPU المدرجة البيانات مباشرة (P2P).",
+    "Value {value}: the model is split between the GPUs.": "القيمة {value}: يُقسَّم النموذج بين وحدات GPU.",
+    "Value {value} is supported by this model's architecture.": "القيمة {value} مدعومة ببنية هذا النموذج.",
+    "Value {value} is not supported by this model's architecture; the engine will not start.": "القيمة {value} غير مدعومة ببنية هذا النموذج؛ لن يبدأ المحرك.",
+    "This model has an n-gram (PLE) table.": "لدى هذا النموذج جدول n-gram (PLE).",
+    "This model has no n-gram (PLE) table.": "ليس لدى هذا النموذج جدول n-gram (PLE)."
   }
 }

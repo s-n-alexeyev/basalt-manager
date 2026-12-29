@@ -917,6 +917,17 @@
       "other": "{count} модели"
     },
     "Verified": "Подтверждено",
-    "Unverified": "Не подтверждено"
+    "Unverified": "Не подтверждено",
+    "Value {value}: the whole n-gram table is locked in RAM at start (mmap); its rows are read from memory.": "Значение {value}: вся n-gram таблица фиксируется в RAM при старте (mmap); её строки читаются из памяти.",
+    "Value {value}: the table's rows are read from the SSD on demand (4 KiB reads); the table stays out of RAM. Default mode.": "Значение {value}: строки таблицы читаются с SSD по требованию (чтения по 4 КиБ); таблица не занимает RAM. Режим по умолчанию.",
+    "Value {value}: the vision encoder runs only for requests with images.": "Значение {value}: vision-энкодер запускается только для запросов с изображениями.",
+    "Value {value}: image input is disabled.": "Значение {value}: приём изображений отключён.",
+    "Value {value}: the KV pool is preallocated in full at start.": "Значение {value}: KV-пул выделяется целиком при старте.",
+    "Value {value}: the listed GPUs exchange data directly (P2P).": "Значение {value}: перечисленные GPU обмениваются данными напрямую (P2P).",
+    "Value {value}: the model is split between the GPUs.": "Значение {value}: модель распределяется между GPU.",
+    "Value {value} is supported by this model's architecture.": "Значение {value} поддерживается архитектурой этой модели.",
+    "Value {value} is not supported by this model's architecture; the engine will not start.": "Значение {value} не поддерживается архитектурой этой модели; движок не запустится.",
+    "This model has an n-gram (PLE) table.": "У этой модели есть n-gram (PLE) таблица.",
+    "This model has no n-gram (PLE) table.": "У этой модели нет n-gram (PLE) таблицы."
   }
 }

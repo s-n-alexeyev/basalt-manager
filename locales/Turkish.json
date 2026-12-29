@@ -873,6 +873,17 @@
     "Engine endpoint": "Motor uç noktası",
     "{count} models": "{count} model",
     "Verified": "Doğrulandı",
-    "Unverified": "Doğrulanmadı"
+    "Unverified": "Doğrulanmadı",
+    "Value {value}: the whole n-gram table is locked in RAM at start (mmap); its rows are read from memory.": "Değer {value}: tüm n-gram tablosu başlangıçta RAM'e kilitlenir (mmap); satırları bellekten okunur.",
+    "Value {value}: the table's rows are read from the SSD on demand (4 KiB reads); the table stays out of RAM. Default mode.": "Değer {value}: tablonun satırları SSD'den talep üzerine okunur (4 KiB okumalar); tablo RAM'e yerleştirilmez. Varsayılan kip.",
+    "Value {value}: the vision encoder runs only for requests with images.": "Değer {value}: görüntü kodlayıcı yalnızca görüntü içeren isteklerde çalışır.",
+    "Value {value}: image input is disabled.": "Değer {value}: görüntü girişi devre dışı.",
+    "Value {value}: the KV pool is preallocated in full at start.": "Değer {value}: KV havuzu başlangıçta tamamen önceden ayrılır.",
+    "Value {value}: the listed GPUs exchange data directly (P2P).": "Değer {value}: listelenen GPU'lar verileri doğrudan aktarır (P2P).",
+    "Value {value}: the model is split between the GPUs.": "Değer {value}: model GPU'lar arasında bölünür.",
+    "Value {value} is supported by this model's architecture.": "{value} değeri bu modelin mimarisi tarafından desteklenir.",
+    "Value {value} is not supported by this model's architecture; the engine will not start.": "{value} değeri bu modelin mimarisi tarafından desteklenmiyor; motor başlamayacak.",
+    "This model has an n-gram (PLE) table.": "Bu modelde n-gram (PLE) tablosu var.",
+    "This model has no n-gram (PLE) table.": "Bu modelde n-gram (PLE) tablosu yok."
   }
 }
