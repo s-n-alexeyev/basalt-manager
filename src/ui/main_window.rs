@@ -4902,11 +4902,19 @@ mod tests {
             texts.contains(&start.as_str()),
             "bar power control missing: {joined}"
         );
+        // The checks link is now a Hardware-tab control cell (moved out of the
+        // info row), so it IS present; the info row (status text) is gone.
         let checks = i18n::tr("Checks");
         assert!(
             texts.contains(&checks.as_str()),
-            "bar checks link missing: {joined}"
+            "checks control missing on Hardware bar: {joined}"
         );
+        for gone in ["Running", "Stopped", "No model loaded"] {
+            assert!(
+                !texts.contains(&i18n::tr(gone).as_str()),
+                "info status row must be gone ({gone}): {joined}"
+            );
+        }
         for key in ["Hardware", "Versions", "Log", "Engine config"] {
             let want = i18n::tr(key);
             assert!(texts.contains(&want.as_str()), "tab {key:?} ({want}) missing: {joined}");

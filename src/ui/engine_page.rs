@@ -19,7 +19,7 @@ use crate::ui::engine_config::EngineConfigApp;
 use crate::ui::engine_version::EngineVersionApp;
 use crate::ui::logs::LogsApp;
 use crate::ui::main_window::{EngineAction, EngineProbe, ResourceProbe, run_engine_action};
-use crate::ui::vector_icons::{self, VectorIcon};
+use crate::ui::vector_icons::VectorIcon;
 use crate::ui::{Shared, widgets};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -475,21 +475,7 @@ impl EnginePage {
                 .is_some_and(|v| v.is_some())
     }
 
-    fn loading_model(&self) -> bool {
-        self.model_states
-            .values()
-            .any(|v| matches!(normalize_server_state(v).as_str(), "loading" | "unloading"))
-    }
 
-    fn any_loaded(&self) -> bool {
-        self.model_states
-            .values()
-            .any(|v| is_loaded_server_state(&normalize_server_state(v)))
-            || self.shared.engine_dashboard.lock().ok().is_some_and(|v| {
-                v.as_ref()
-                    .is_some_and(|d| !d.engine.model.trim().is_empty())
-            })
-    }
 
     // ---------------------------------------------------------------------
     // Render
@@ -539,27 +525,17 @@ impl EnginePage {
     /// Log → search / filter / pause / copy. The in-pane toolbars of the
     /// embedded apps are suppressed via `bar_in_page` so the page has ONE
     /// menu.
+    /// Top bar: ONLY the control cells of the active tab. The former info row
+    /// (status / version / checks) is removed per user request 29.12.2026
+    /// («убери эту хуету из меню с баром»). Each tab lays its own cells out,
+    /// and the embedded apps wrap their own row, so captions are never clipped
+    /// by a nested wrap (the previous single outer `horizontal_wrapped` cut
+    /// the config/versions captions — user: «ты ломаешь сам тулбар»).
     fn render_toolbar(&mut self, ui: &mut Ui) {
-        let ctx = ui.ctx().clone();
         let active = self.active();
         let action_label = self.action.map(|a| a.label());
-        let loading = self.loading_model();
         let status_color = crate::ui::main_window::success_color(ui);
         let weak = ui.visuals().weak_text_color();
-        let (status_text, status_col) = if let Some(lbl) = &action_label {
-            (lbl.clone(), ui.visuals().selection.bg_fill)
-        } else if active && loading {
-            (i18n::tr("Loading"), ui.visuals().selection.bg_fill)
-        } else if active && !self.any_loaded() {
-            (i18n::tr("No model loaded"), weak)
-        } else if active {
-            (i18n::tr("Running"), status_color)
-        } else {
-            (i18n::tr("Stopped"), weak)
-        };
-
-        let mut go_versions = false;
-        let mut go_checks = false;
         let mut power_action: Option<EngineAction> = None;
         let mut menu_open = self.model_menu_open;
         let mut model_pick: Option<(String, &'static str)> = None;
@@ -573,89 +549,10 @@ impl EnginePage {
         model_ids.sort();
         let model_count = model_ids.len();
 
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing.x = 8.0;
-            // --- info: status dot + text ---
-            let (dot, _) = ui.allocate_exact_size(vec2(8.0, 8.0), Sense::hover());
-            ui.painter().circle_filled(dot.center(), 4.0, status_col);
-            ui.label(RichText::new(status_text.as_str()).size(13.0).color(status_col));
-            // --- info: version link → Versions tab ---
-            let version_s = self.active_version();
-            if !version_s.is_empty() {
-                let label = format!("Basalt {}", version_s);
-                let g = ui.ctx().fonts_mut(|f| {
-                    f.layout_no_wrap(label.clone(), FontId::proportional(13.0), Color32::WHITE)
-                });
-                let w = g.size().x + 24.0;
-                let (r, resp) = ui.allocate_exact_size(vec2(w, 20.0), Sense::click());
-                if resp.hovered() {
-                    ui.painter().rect_filled(
-                        r,
-                        CornerRadius::same(4),
-                        ui.visuals().widgets.hovered.bg_fill,
-                    );
-                }
-                ui.painter().text(
-                    pos2(r.left() + 6.0, r.center().y),
-                    Align2::LEFT_CENTER,
-                    label,
-                    FontId::proportional(13.0),
-                    ui.visuals().text_color(),
-                );
-                vector_icons::paint_icon(
-                    ui,
-                    Rect::from_center_size(pos2(r.right() - 10.0, r.center().y), vec2(12.0, 12.0)),
-                    VectorIcon::TriangleRight,
-                    weak,
-                );
-                if resp
-                    .on_hover_cursor(egui::CursorIcon::PointingHand)
-                    .on_hover_text(i18n::tr("All versions"))
-                    .clicked()
-                {
-                    go_versions = true;
-                }
-            }
-            // --- info: checks link (state-coloured) ---
-            let (title, color) = self.checks_link_state(ui);
-            {
-                let g = ui.ctx().fonts_mut(|f| {
-                    f.layout_no_wrap(title.clone(), FontId::proportional(13.0), Color32::WHITE)
-                });
-                let w = 10.0 + 6.0 + g.size().x + 6.0 + 13.0;
-                let (r, resp) = ui.allocate_exact_size(vec2(w, 20.0), Sense::click());
-                if resp.hovered() {
-                    ui.painter().rect_filled(
-                        r,
-                        CornerRadius::same(4),
-                        ui.visuals().widgets.hovered.bg_fill,
-                    );
-                }
-                ui.painter().circle_filled(pos2(r.left() + 5.0, r.center().y), 4.5, color);
-                ui.painter().text(
-                    pos2(r.left() + 14.0, r.center().y),
-                    Align2::LEFT_CENTER,
-                    title,
-                    FontId::proportional(13.0),
-                    color,
-                );
-                vector_icons::paint_icon(
-                    ui,
-                    Rect::from_center_size(pos2(r.right() - 8.0, r.center().y), vec2(12.0, 12.0)),
-                    VectorIcon::TriangleRight,
-                    weak,
-                );
-                if resp
-                    .on_hover_cursor(egui::CursorIcon::PointingHand)
-                    .clicked()
-                {
-                    go_checks = true;
-                }
-            }
-            widgets::tool_separator(ui);
-            // --- per-tab control cells ---
-            match self.tab {
-                EngineTab::Hardware => {
+        match self.tab {
+            EngineTab::Hardware => {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
                     let power_enabled = self.action.is_none();
                     let power_label = action_label.clone().unwrap_or_else(|| {
                         if active {
@@ -673,13 +570,13 @@ impl EnginePage {
                             EngineAction::Start
                         });
                     }
-                    let cap = models_caption(if model_count == 0
-                        && !self.current_engine_model().is_empty()
-                    {
-                        1
-                    } else {
-                        model_count as i64
-                    });
+                    let cap = models_caption(
+                        if model_count == 0 && !self.current_engine_model().is_empty() {
+                            1
+                        } else {
+                            model_count as i64
+                        },
+                    );
                     let models_resp = widgets::tool_button(
                         ui,
                         VectorIcon::Models,
@@ -721,8 +618,7 @@ impl EnginePage {
                                         ui.visuals().widgets.hovered.bg_fill,
                                     );
                                 }
-                                let (hex, _) =
-                                    ui.allocate_exact_size(vec2(8.0, 8.0), Sense::hover());
+                                let (hex, _) = ui.allocate_exact_size(vec2(8.0, 8.0), Sense::hover());
                                 ui.painter().circle_filled(hex.center(), 4.0, st_col);
                                 ui.painter().text(
                                     pos2(r.left() + 18.0, r.center().y),
@@ -741,11 +637,8 @@ impl EnginePage {
                                 if row_resp.1.clicked() {
                                     copied = Some(id.clone());
                                 }
-                                if !loaded
-                                    && !matches!(state.as_str(), "loading" | "unloading")
-                                {
-                                    let act =
-                                        ui.allocate_exact_size(vec2(60.0, 22.0), Sense::click());
+                                if !loaded && !matches!(state.as_str(), "loading" | "unloading") {
+                                    let act = ui.allocate_exact_size(vec2(60.0, 22.0), Sense::click());
                                     let ar = act.0;
                                     if act.1.hovered() {
                                         ui.painter().rect_filled(
@@ -765,8 +658,7 @@ impl EnginePage {
                                         model_pick = Some((id.clone(), "load"));
                                     }
                                 } else if loaded {
-                                    let act =
-                                        ui.allocate_exact_size(vec2(60.0, 22.0), Sense::click());
+                                    let act = ui.allocate_exact_size(vec2(60.0, 22.0), Sense::click());
                                     let ar = act.0;
                                     if act.1.hovered() {
                                         ui.painter().rect_filled(
@@ -789,8 +681,11 @@ impl EnginePage {
                             }
                         });
                     self.render_hardware_bar(ui);
-                }
-                EngineTab::Versions => {
+                    self.render_checks_link(ui);
+                });
+            }
+            EngineTab::Versions => {
+                ui.horizontal(|ui| {
                     if self.versions.is_none() {
                         let mut app = EngineVersionApp::new(self.shared.clone());
                         app.bar_in_page = true;
@@ -800,29 +695,25 @@ impl EnginePage {
                         v.bar_in_page = true;
                         v.render_bar(ui);
                     }
+                });
+            }
+            EngineTab::Config => {
+                if self.config.is_none() {
+                    let mut app = EngineConfigApp::new(self.shared.clone());
+                    app.page_mode = true;
+                    app.bar_in_page = true;
+                    self.config = Some(app);
                 }
-                EngineTab::Config => {
-                    if self.config.is_none() {
-                        let mut app = EngineConfigApp::new(self.shared.clone());
-                        app.page_mode = true;
-                        app.bar_in_page = true;
-                        self.config = Some(app);
-                    }
-                    if let Some(c) = self.config.as_mut() {
-                        c.render_bar(ui);
-                    }
-                }
-                EngineTab::Log => {
-                    self.render_log_bar(ui);
+                if let Some(c) = self.config.as_mut() {
+                    c.render_bar(ui);
                 }
             }
-        });
+            EngineTab::Log => {
+                self.render_log_bar(ui);
+            }
+        }
 
         self.model_menu_open = menu_open;
-        if go_versions {
-            self.set_tab(EngineTab::Versions);
-            ctx.request_repaint();
-        }
         if let Some(a) = power_action {
             self.request_action(a);
         }
@@ -834,7 +725,43 @@ impl EnginePage {
             self.post_model_action(&id, verb);
             self.model_menu_open = false;
         }
-        if go_checks {
+    }
+
+    /// Preflight-checks link (state-coloured), shown on the Hardware tab bar
+    /// (diagnostics belong there); opens the checks dialog on click.
+    fn render_checks_link(&mut self, ui: &mut Ui) {
+        let (title, color) = self.checks_link_state(ui);
+        let weak = ui.visuals().weak_text_color();
+        let g = ui.ctx().fonts_mut(|f| {
+            f.layout_no_wrap(title.clone(), FontId::proportional(13.0), Color32::WHITE)
+        });
+        let w = 10.0 + 6.0 + g.size().x + 6.0 + 13.0;
+        let (r, resp) = ui.allocate_exact_size(vec2(w, 20.0), Sense::click());
+        if resp.hovered() {
+            ui.painter().rect_filled(
+                r,
+                CornerRadius::same(4),
+                ui.visuals().widgets.hovered.bg_fill,
+            );
+        }
+        ui.painter().circle_filled(pos2(r.left() + 5.0, r.center().y), 4.5, color);
+        ui.painter().text(
+            pos2(r.left() + 14.0, r.center().y),
+            Align2::LEFT_CENTER,
+            title,
+            FontId::proportional(13.0),
+            color,
+        );
+        crate::ui::vector_icons::paint_icon(
+            ui,
+            Rect::from_center_size(pos2(r.right() - 8.0, r.center().y), vec2(12.0, 12.0)),
+            VectorIcon::TriangleRight,
+            weak,
+        );
+        if resp
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .clicked()
+        {
             self.click_check_link();
         }
     }
@@ -890,7 +817,13 @@ impl EnginePage {
                 vec2(200.0, 28.0),
                 widgets::text_field(&mut self.log_search).hint_text(i18n::tr("Search")),
             );
-            let fb = widgets::tool_button_sub(ui, VectorIcon::Filter, &i18n::tr("Filter"), &cur_label, true);
+            let fb = widgets::tool_button_sub(
+                ui,
+                VectorIcon::Filter,
+                &i18n::tr("Filter"),
+                &cur_label,
+                true,
+            );
             if fb.clicked() {
                 self.log_filter_menu_open = !self.log_filter_menu_open;
             }
@@ -940,32 +873,6 @@ impl EnginePage {
         });
     }
 
-    fn active_version(&self) -> String {
-        let v = self
-            .shared
-            .engine_dashboard
-            .lock()
-            .ok()
-            .and_then(|d| d.as_ref().map(|d| d.engine.version.clone()))
-            .filter(|s| !s.trim().is_empty())
-            .or_else(|| {
-                self.shared
-                    .engine_version
-                    .lock()
-                    .ok()
-                    .map(|v| v.clone())
-                    .filter(|s| !s.trim().is_empty())
-            })
-            .unwrap_or_default();
-        let v = v.trim();
-        if v.is_empty() {
-            String::new()
-        } else if v.starts_with('v') {
-            v.to_string()
-        } else {
-            format!("v{v}")
-        }
-    }
 
     fn post_model_action(&mut self, model: &str, verb: &str) {
         let shared = self.shared.clone();
@@ -1728,8 +1635,12 @@ mod tests {
             walk(&sh.shape, &mut texts);
         }
         let joined = texts.join(" | ");
-        // The hero header is gone; the toolbar bar carries the status.
-        assert!(texts.contains(&i18n::tr("Running")), "bar status: {joined}");
+        // The hero header AND the info row are gone; the bar carries only the
+        // active tab's control cells (user 29.12.2026).
+        assert!(
+            !texts.contains(&i18n::tr("Running")),
+            "info status row must be gone: {joined}"
+        );
         assert!(texts.contains(&i18n::tr("Graphics cards")), "{joined}");
         assert!(texts.contains(&i18n::tr("Graphics driver")), "{joined}");
         assert!(texts.contains(&i18n::tr("System memory")), "{joined}");
