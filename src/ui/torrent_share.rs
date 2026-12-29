@@ -18,6 +18,7 @@ use crate::torrent::load_torrent_registry;
 use crate::torrent::telemetry::{
     FileDetail, PeerDetail, TorrentPhase, TorrentSnapshot, TrackerDetail, WebSeedDetail,
 };
+use crate::ui::vector_icons::VectorIcon;
 use crate::ui::{Shared, widgets};
 
 /// Seeder spec for a registry entry (used by the models-table context-menu
@@ -1544,54 +1545,82 @@ impl TorrentShareApp {
                                             | TorrentPhase::Checking
                                             | TorrentPhase::Completed
                                     );
+                                    // Flat menu rows with leading glyphs (user
+                                    // request 29.12.2026: no separator strips,
+                                    // icons in every context menu).
                                     if active {
-                                        if widgets::menu_item(ui, &i18n::tr("Stop"), true) {
+                                        if widgets::menu_item_icon(
+                                            ui,
+                                            &i18n::tr("Stop"),
+                                            true,
+                                            Some(VectorIcon::Stop),
+                                        ) {
                                             ctx_kind = Some(RowActionKind::Stop);
                                             ui.close();
                                         }
-                                    } else if widgets::menu_item(ui, &i18n::tr("Start"), true) {
+                                    } else if widgets::menu_item_icon(
+                                        ui,
+                                        &i18n::tr("Start"),
+                                        true,
+                                        Some(VectorIcon::Play),
+                                    ) {
                                         ctx_kind = Some(RowActionKind::Start);
                                         ui.close();
                                     }
-                                    if widgets::menu_item(ui, &i18n::tr("Open folder"), true) {
+                                    if widgets::menu_item_icon(
+                                        ui,
+                                        &i18n::tr("Open folder"),
+                                        true,
+                                        Some(VectorIcon::Folder),
+                                    ) {
                                         ctx_kind = Some(RowActionKind::OpenFolder);
                                         ui.close();
                                     }
-                                    ui.separator();
                                     let can_mag = !snap.magnet.is_empty();
-                                    if widgets::menu_item(
+                                    if widgets::menu_item_icon(
                                         ui,
                                         &i18n::tr("Copy magnet link"),
                                         can_mag,
+                                        Some(VectorIcon::Link),
                                     ) {
                                         ctx_kind = Some(RowActionKind::CopyMagnet);
                                         ui.close();
                                     }
                                     let can_hash = !snap.info_hash.is_empty();
-                                    if widgets::menu_item(ui, &i18n::tr("Copy info hash"), can_hash)
-                                    {
+                                    if widgets::menu_item_icon(
+                                        ui,
+                                        &i18n::tr("Copy info hash"),
+                                        can_hash,
+                                        Some(VectorIcon::Info),
+                                    ) {
                                         ctx_kind = Some(RowActionKind::CopyHash);
                                         ui.close();
                                     }
                                     let can_save = !snap.torrent_path.is_empty()
                                         && PathBuf::from(&snap.torrent_path).is_file();
-                                    if widgets::menu_item(
+                                    if widgets::menu_item_icon(
                                         ui,
                                         &i18n::tr("Save .torrent with web seed"),
                                         can_save,
+                                        Some(VectorIcon::Save),
                                     ) {
                                         ctx_kind = Some(RowActionKind::SaveWebseed);
                                         ui.close();
                                     }
-                                    ui.separator();
-                                    if widgets::menu_item(ui, &i18n::tr("Remove torrent"), true) {
+                                    if widgets::menu_item_icon(
+                                        ui,
+                                        &i18n::tr("Remove torrent"),
+                                        true,
+                                        Some(VectorIcon::Trash),
+                                    ) {
                                         ctx_kind = Some(RowActionKind::Remove);
                                         ui.close();
                                     }
-                                    if widgets::menu_item(
+                                    if widgets::menu_item_icon(
                                         ui,
                                         &i18n::tr("Remove torrent and delete files"),
                                         true,
+                                        Some(VectorIcon::Trash),
                                     ) {
                                         ctx_kind = Some(RowActionKind::RemoveDelete);
                                         ui.close();

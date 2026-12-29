@@ -1229,7 +1229,7 @@ impl HostApp {
                 DialogKind::TorrentShare,
             ),
             "torrent_search" => self.open_target_or_dialog(
-                MainTarget::Subpage(Subpage::TorrentSearch(None)),
+                MainTarget::TorrentsSearch(None),
                 DialogKind::TorrentSearch(None),
             ),
             "update" => self.open_target_or_dialog(
@@ -2462,10 +2462,7 @@ pub fn run_tray_daemon(shared: Shared, tray: TrayIcon, wizard_needed: bool) -> !
                             daemon_spawn_main(&mut children, &MainTarget::Page(MainPage::Torrents));
                         }
                         "torrent_search" => {
-                            daemon_spawn_main(
-                                &mut children,
-                                &MainTarget::Subpage(Subpage::TorrentSearch(None)),
-                            );
+                            daemon_spawn_main(&mut children, &MainTarget::TorrentsSearch(None));
                         }
                         "update" => {
                             daemon_spawn_main(
@@ -2698,7 +2695,19 @@ pub fn run_tray_daemon(shared: Shared, tray: TrayIcon, wizard_needed: bool) -> !
                     force_poll = true;
                 }
                 crate::ipc::Msg::OpenDialog(spawn) => {
-                    daemon_spawn(&mut children, spawn.to_dialog_kind())
+                    // The torrent search lives inside the main window's
+                    // Torrents page now (user request 29.12.2026): a dialog
+                    // child asking for it navigates the main window instead
+                    // of spawning a separate window.
+                    match spawn {
+                        crate::ui::SpawnKind::TorrentSearch(p) => {
+                            daemon_spawn_main(
+                                &mut children,
+                                &MainTarget::TorrentsSearch(p),
+                            );
+                        }
+                        other => daemon_spawn(&mut children, other.to_dialog_kind()),
+                    }
                 }
                 crate::ipc::Msg::OpenWizard => daemon_spawn(&mut children, DialogKind::SetupWizard),
                 crate::ipc::Msg::EngineVersionInstall(req) => {

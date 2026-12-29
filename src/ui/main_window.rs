@@ -105,7 +105,6 @@ impl MainPage {
 pub enum Subpage {
     Bench(String, PathBuf),
     ModelParams(PathBuf),
-    TorrentSearch(Option<String>),
     About,
     SetupWizard,
 }
@@ -118,6 +117,11 @@ pub enum MainTarget {
     /// Navigation request to a specific Engine page tab (from dialogs/menus).
     /// Once entered the target normalizes to `Page(MainPage::Engine)`.
     Engine(crate::ui::engine_page::EngineTab),
+    /// Navigation request to the Torrents page with the embedded «Поиск»
+    /// tab active and the query pre-filled (user request 29.12.2026: the
+    /// torrent search merged into the Torrents page). Normalizes to
+    /// `Page(MainPage::Torrents)`.
+    TorrentsSearch(Option<String>),
     Subpage(Subpage),
 }
 
@@ -142,7 +146,7 @@ pub fn target_from_dialog(kind: &DialogKind) -> Option<MainTarget> {
         DialogKind::EngineConfig => MainTarget::Engine(
             crate::ui::engine_page::EngineTab::Config,
         ),
-        DialogKind::TorrentSearch(p) => MainTarget::Subpage(Subpage::TorrentSearch(p.clone())),
+        DialogKind::TorrentSearch(p) => MainTarget::TorrentsSearch(p.clone()),
         DialogKind::Bench(n, p) => MainTarget::Subpage(Subpage::Bench(n.clone(), p.clone())),
         DialogKind::ModelParams(p) => MainTarget::Subpage(Subpage::ModelParams(p.clone())),
         DialogKind::About => MainTarget::Subpage(Subpage::About),
@@ -1835,7 +1839,6 @@ impl HomePage {
 enum SubpageState {
     Bench(crate::ui::bench::BenchApp),
     ModelParams(crate::ui::model_params::ModelParamsApp),
-    TorrentSearch(crate::ui::torrent_search::TorrentSearchApp),
     About(crate::ui::about::AboutApp),
     SetupWizard(crate::ui::setup_wizard::SetupWizardApp),
 }
@@ -1845,7 +1848,6 @@ impl SubpageState {
         match self {
             SubpageState::Bench(a) => a.render(ui),
             SubpageState::ModelParams(a) => a.render(ui),
-            SubpageState::TorrentSearch(a) => a.render(ui),
             SubpageState::About(a) => a.render(ui),
             SubpageState::SetupWizard(a) => a.render(ui),
         }
@@ -1855,7 +1857,6 @@ impl SubpageState {
         match self {
             SubpageState::Bench(a) => a.should_close,
             SubpageState::ModelParams(a) => a.should_close,
-            SubpageState::TorrentSearch(a) => a.should_close,
             SubpageState::About(a) => a.should_close,
             SubpageState::SetupWizard(a) => a.should_close,
         }
@@ -1867,7 +1868,6 @@ fn subpage_title(shared: &Shared, sub: &Subpage) -> String {
     match sub {
         Subpage::Bench(n, p) => DialogKind::Bench(n.clone(), p.clone()).title(&cfg),
         Subpage::ModelParams(p) => DialogKind::ModelParams(p.clone()).title(&cfg),
-        Subpage::TorrentSearch(_) => i18n::tr("Torrent Search"),
         Subpage::About => i18n::tr_f("About {app}", &[("app", paths::APP_NAME)]),
         Subpage::SetupWizard => i18n::tr("Basalt Manager Setup"),
     }
@@ -1882,9 +1882,6 @@ fn make_subpage(shared: &Shared, sub: &Subpage) -> SubpageState {
         )),
         Subpage::ModelParams(p) => SubpageState::ModelParams(
             crate::ui::model_params::ModelParamsApp::new(shared.clone(), p.clone()),
-        ),
-        Subpage::TorrentSearch(p) => SubpageState::TorrentSearch(
-            crate::ui::torrent_search::TorrentSearchApp::new(shared.clone(), p.clone()),
         ),
         Subpage::About => {
             let mut app = crate::ui::about::AboutApp::new(shared.clone());
@@ -1915,6 +1912,10 @@ pub struct MainWindowApp {
     models: Option<crate::ui::models::ModelsApp>,
     logs: Option<crate::ui::logs::LogsApp>,
     torrents: Option<crate::ui::torrent_share::TorrentShareApp>,
+    /// Active tab of the Torrents page: 0 = share list, 1 = the embedded
+    /// torrent search (user request 29.12.2026: search merged into the page).
+    torrents_tab: usize,
+    torrent_search: Option<crate::ui::torrent_search::TorrentSearchApp>,
     settings: Option<crate::ui::settings::SettingsApp>,
 
     /// In-process host opener queue (non-modal dialogs navigate in-window).
@@ -1965,6 +1966,8 @@ impl MainWindowApp {
             models: None,
             logs: None,
             torrents: None,
+            torrents_tab: 0,
+            torrent_search: None,
             settings: None,
             open_rx,
             cmd_rx,
@@ -2091,6 +2094,7 @@ impl MainWindowApp {
                     self.torrents = Some(app);
                 }
             }
+            MainTarget::TorrentsSearch(_) => {}
             MainTarget::Page(MainPage::Settings) => {
                 if self.settings.is_none() {
                     let mut app = crate::ui::settings::SettingsApp::new(self.shared.clone());
@@ -2117,6 +2121,21 @@ impl MainWindowApp {
     }
 
     fn navigate(&mut self, target: MainTarget) {
+        // Torrent search is a tab of the Torrents page now (user request
+        // 29.12.2026): entering with a pre-filled query recreates the
+        // embedded search app so the query lands in the input.
+        if let MainTarget::TorrentsSearch(prefill) = target {
+            self.leave_current();
+            self.history.clear();
+            self.torrents_tab = 1;
+            self.torrent_search = Some(crate::ui::torrent_search::TorrentSearchApp::new(
+                self.shared.clone(),
+                prefill.clone(),
+            ));
+            self.current = MainTarget::Page(MainPage::Torrents);
+            self.enter_current(true);
+            return;
+        }
         if let MainTarget::Engine(tab) = target {
             self.leave_current();
             self.history.clear();
@@ -2142,6 +2161,9 @@ impl MainWindowApp {
                 }
             }
             MainTarget::Engine(_) => {}
+            // Handled by the early return above (normalizes to the Torrents
+            // page with the search tab active).
+            MainTarget::TorrentsSearch(_) => {}
         }
         self.current = target;
         self.enter_current(true);
@@ -2505,6 +2527,9 @@ impl MainWindowApp {
 
     fn render_page(&mut self, ui: &mut Ui) -> Option<Subpage> {
         match self.current.clone() {
+            // Normalizes to `Page(Torrents)` on entry (navigate), so this arm
+            // only keeps the match exhaustive.
+            MainTarget::TorrentsSearch(_) => None,
             MainTarget::Page(MainPage::Home) => {
                 let act = self.home.as_mut().and_then(|p| p.render(ui));
                 if let Some(HomeAction::OpenVersions) = act {
@@ -2536,9 +2561,41 @@ impl MainWindowApp {
                 None
             }
             MainTarget::Page(MainPage::Torrents) => {
-                if let Some(a) = self.torrents.as_mut() {
-                    a.render(ui);
+                // The Torrents page hosts two tabs (user request
+                // 29.12.2026: «поиск в торрентах совместить с меню торренты»):
+                // the share list and the embedded torrent search.
+                let tabs = vec![
+                    widgets::TabSpec::new(i18n::tr("Torrents")),
+                    widgets::TabSpec::new(i18n::tr("Torrent Search")),
+                ];
+                let bar = widgets::tab_bar(
+                    ui,
+                    "torrents_page_tabs",
+                    &tabs,
+                    self.torrents_tab.min(1),
+                );
+                if let Some(i) = bar.clicked {
+                    self.torrents_tab = i;
                 }
+                widgets::tab_pane(ui, &bar, |ui| {
+                    if self.torrents_tab == 0 {
+                        if let Some(a) = self.torrents.as_mut() {
+                            a.render(ui);
+                        }
+                    } else {
+                        if self.torrent_search.is_none() {
+                            self.torrent_search = Some(
+                                crate::ui::torrent_search::TorrentSearchApp::new(
+                                    self.shared.clone(),
+                                    None,
+                                ),
+                            );
+                        }
+                        if let Some(a) = self.torrent_search.as_mut() {
+                            a.render(ui);
+                        }
+                    }
+                });
                 None
             }
             MainTarget::Page(MainPage::Settings) => {
@@ -3564,7 +3621,7 @@ mod tests {
             MainTarget::Engine(crate::ui::engine_page::EngineTab::Log),
             MainTarget::Subpage(Subpage::Bench("m".into(), PathBuf::from("/tmp/m"))),
             MainTarget::Subpage(Subpage::ModelParams(PathBuf::from("/tmp/m"))),
-            MainTarget::Subpage(Subpage::TorrentSearch(Some("q".into()))),
+            MainTarget::TorrentsSearch(Some("q".into())),
             MainTarget::Subpage(Subpage::About),
             MainTarget::Subpage(Subpage::SetupWizard),
         ];
@@ -4023,6 +4080,48 @@ mod tests {
         assert!(MainPage::PRIMARY.contains(&MainPage::Engine));
         assert!(MainPage::ALL.contains(&MainPage::Engine));
         assert_eq!(MainPage::ALL.len(), 6);
+    }
+
+    /// The Torrents page hosts the share list and the embedded torrent
+    /// search as two tabs (user request 29.12.2026: «поиск в торрентах
+    /// совместить с меню торренты»); the `TorrentsSearch` target opens the
+    /// search tab with the pre-filled query.
+    #[test]
+    fn torrents_page_hosts_search_tab_and_target_opens_it() {
+        let (_rt, shared) = shared();
+        let mut app = MainWindowApp::new(
+            shared,
+            MainTarget::Page(MainPage::Torrents),
+            None,
+            None,
+        );
+        let ctx = egui::Context::default();
+        let size = egui::vec2(1100.0, 700.0);
+        let texts = |out: &egui::FullOutput| -> Vec<String> {
+            out.shapes
+                .iter()
+                .filter_map(|sh| match &sh.shape {
+                    egui::epaint::Shape::Text(t) => Some(t.galley.text().to_string()),
+                    _ => None,
+                })
+                .collect()
+        };
+        let t = texts(&render_frame(&ctx, &mut app, raw_input_with_pointer(size, None)));
+        let joined = t.join("|");
+        assert!(joined.contains(&i18n::tr("Torrents")), "tabs: {joined}");
+        assert!(
+            joined.contains(&i18n::tr("Torrent Search")),
+            "search tab missing: {joined}"
+        );
+        app.open_target(MainTarget::TorrentsSearch(Some("q".into())));
+        assert_eq!(app.torrents_tab, 1, "target opens the search tab");
+        assert!(app.torrent_search.is_some(), "search app recreated");
+        let t = texts(&render_frame(&ctx, &mut app, raw_input_with_pointer(size, None)));
+        let joined = t.join("|");
+        assert!(
+            joined.contains(&i18n::tr("Torrent Search")),
+            "search tab renders: {joined}"
+        );
     }
 
     /// The footer holds Settings above About; Engine Config left the sidebar

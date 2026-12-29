@@ -18,6 +18,7 @@ use serde_json::Value;
 
 use crate::i18n;
 use crate::service;
+use crate::ui::vector_icons::VectorIcon;
 use crate::ui::Shared;
 
 const DEFAULT_API_URL: &str = "http://127.0.0.1:8080/api/logs";
@@ -654,18 +655,20 @@ impl LogsApp {
                             resp,
                             &mut self.menu_rect,
                             |ui| {
-                                if super::widgets::menu_item(
+                                if super::widgets::menu_item_icon(
                                     ui,
                                     &i18n::tr("Copy"),
                                     true,
+                                    Some(VectorIcon::Copy),
                                 ) {
                                     menu_action = Some("copy");
                                     ui.close();
                                 }
-                                if super::widgets::menu_item(
+                                if super::widgets::menu_item_icon(
                                     ui,
                                     &i18n::tr("Select all"),
                                     true,
+                                    Some(VectorIcon::Check),
                                 ) {
                                     menu_action = Some("select_all");
                                     ui.close();

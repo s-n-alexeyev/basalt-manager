@@ -20,6 +20,7 @@ use crate::config_translate::{
 };
 use crate::gguf::Hardware;
 use crate::i18n;
+use crate::ui::vector_icons::VectorIcon;
 use crate::ui::Shared;
 
 fn json_token_regex() -> &'static regex::Regex {
@@ -1799,18 +1800,29 @@ impl EngineConfigApp {
                                     &output.response.response,
                                     &mut self.menu_rect,
                                     |ui| {
-                                        if super::widgets::menu_item(ui, &i18n::tr("Copy"), true) {
+                                        if super::widgets::menu_item_icon(
+                                            ui,
+                                            &i18n::tr("Copy"),
+                                            true,
+                                            Some(VectorIcon::Copy),
+                                        ) {
                                             cfg_menu_action = Some("copy");
                                             ui.close();
                                         }
-                                        if super::widgets::menu_item(ui, &i18n::tr("Paste"), true) {
+                                        if super::widgets::menu_item_icon(
+                                            ui,
+                                            &i18n::tr("Paste"),
+                                            true,
+                                            Some(VectorIcon::Paste),
+                                        ) {
                                             cfg_menu_action = Some("paste");
                                             ui.close();
                                         }
-                                        if super::widgets::menu_item(
+                                        if super::widgets::menu_item_icon(
                                             ui,
                                             &i18n::tr("Select all"),
                                             true,
+                                            Some(VectorIcon::Check),
                                         ) {
                                             cfg_menu_action = Some("select_all");
                                             ui.close();

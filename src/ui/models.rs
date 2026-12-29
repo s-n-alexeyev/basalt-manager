@@ -2796,7 +2796,7 @@ impl ModelsApp {
                 })
                 .collect();
             let sha_busy_local = self.sha_busy;
-            let row_ctx = |ri: usize, items: &mut Vec<(String, String, bool)>| {
+            let row_ctx = |ri: usize, items: &mut Vec<(String, String, bool, Option<VectorIcon>)>| {
                 // DISPLAY row → model row (group headers have no menu).
                 let Some(&mi) = disp_to_model.get(ri) else { return };
                 let Some(info) = per_row.get(mi) else { return };
@@ -2878,10 +2878,6 @@ impl ModelsApp {
                             if let Some(c) = &self.sha_cancel {
                                 c.store(true, Ordering::Relaxed);
                             }
-                        }
-                        "edit_config" => {
-                            self.shared
-                                .open_dialog(crate::ui::DialogKind::EngineConfig);
                         }
                         "bench" => {
                             let path = self.models_dir.join(&r.name);
@@ -4601,12 +4597,17 @@ struct RowCtxInfo {
 
 /// Context menu items for one row, in the original's order (empty label =
 /// separator; third element = enabled).
+/// Right-click menu rows of the Models table: `(label, action id, enabled,
+/// leading glyph)`. No separator strips and no «Править конфиг» (user request
+/// 29.12.2026: «убрать разделительную полосу, убрать править конфиг»); every
+/// row carries a vector glyph (user request 29.12.2026: «добавить в
+/// контекстное мню значки, во всех контекстных меню»).
 fn models_row_menu_items(
     info: &RowCtxInfo,
     dl: bool,
     sha_here: bool,
-) -> Vec<(String, String, bool)> {
-    let mut items: Vec<(String, String, bool)> = Vec::new();
+) -> Vec<(String, String, bool, Option<VectorIcon>)> {
+    let mut items: Vec<(String, String, bool, Option<VectorIcon>)> = Vec::new();
     if info.installed {
         items.push((
             i18n::tr(if info.loaded {
@@ -4617,6 +4618,11 @@ fn models_row_menu_items(
             .to_string(),
             "toggle_load".to_string(),
             !info.loading,
+            Some(if info.loaded {
+                VectorIcon::TriangleUp
+            } else {
+                VectorIcon::TriangleDown
+            }),
         ));
     }
     if dl {
@@ -4624,6 +4630,7 @@ fn models_row_menu_items(
             i18n::tr("Stop Download").to_string(),
             "stop_dl".to_string(),
             true,
+            Some(VectorIcon::Stop),
         ));
     } else if download_button_enabled(info.installed, info.installed_in_search, info.update) {
         // Same logic as the toolbar update button (user request 28.12.2026:
@@ -4641,6 +4648,7 @@ fn models_row_menu_items(
             label.to_string(),
             "download".to_string(),
             !info.url.is_empty(),
+            Some(VectorIcon::TriangleDown),
         ));
     }
     if info.installed || info.has_partial {
@@ -4648,6 +4656,7 @@ fn models_row_menu_items(
             i18n::tr("Delete Selected").to_string(),
             "delete".to_string(),
             !dl,
+            Some(VectorIcon::Trash),
         ));
     }
     if info.installed {
@@ -4660,23 +4669,24 @@ fn models_row_menu_items(
             .to_string(),
             if sha_here { "sha_cancel" } else { "sha" }.to_string(),
             true,
+            Some(if sha_here {
+                VectorIcon::Cancel
+            } else {
+                VectorIcon::Check
+            }),
         ));
     }
-    items.push((String::new(), String::new(), false));
-    items.push((
-        i18n::tr("Edit Config").to_string(),
-        "edit_config".to_string(),
-        true,
-    ));
     items.push((
         i18n::tr("Benchmark").to_string(),
         "bench".to_string(),
         info.installed,
+        Some(VectorIcon::Calculator),
     ));
     items.push((
         i18n::tr("Find in torrents…").to_string(),
         "torrents".to_string(),
         true,
+        Some(VectorIcon::Search),
     ));
     if info.installed {
         items.push((
@@ -4688,6 +4698,11 @@ fn models_row_menu_items(
             .to_string(),
             if info.reg { "magnet" } else { "create_torrent" }.to_string(),
             true,
+            Some(if info.reg {
+                VectorIcon::Link
+            } else {
+                VectorIcon::Plus
+            }),
         ));
     }
     if info.installed && info.reg {
@@ -4700,6 +4715,11 @@ fn models_row_menu_items(
             .to_string(),
             if info.seeded { "stop_seed" } else { "seed" }.to_string(),
             true,
+            Some(if info.seeded {
+                VectorIcon::Stop
+            } else {
+                VectorIcon::Play
+            }),
         ));
     }
     items
@@ -6796,14 +6816,15 @@ mod tests {
             reg,
             seeded: false,
         };
-        fn ids(v: &[(String, String, bool)]) -> Vec<&str> {
+        fn ids(v: &[(String, String, bool, Option<VectorIcon>)]) -> Vec<&str> {
             v.iter().map(|i| i.1.as_str()).collect()
         }
         // Installed, up to date (no update available): there is NO
         // download/update entry at all — same logic as the toolbar button
         // (user request 28.12.2026: «обновить выбранную не должно появляться,
-        // если не нуждается в обновлении»). The rest keeps the original order
-        // (empty id = separator).
+        // если не нуждается в обновлении»). No separator strips and no
+        // «Править конфиг» (user request 29.12.2026); every row carries a
+        // glyph.
         let items = models_row_menu_items(&base(true, true), false, false);
         assert_eq!(
             ids(&items),
@@ -6811,8 +6832,6 @@ mod tests {
                 "toggle_load",
                 "delete",
                 "sha",
-                "",
-                "edit_config",
                 "bench",
                 "torrents",
                 "magnet",
@@ -6820,8 +6839,12 @@ mod tests {
             ]
         );
         assert!(!items.iter().any(|i| i.0 == i18n::tr("Update Selected")));
-        // Separators carry enabled=false by convention; everything else on.
-        assert!(items.iter().filter(|i| !i.0.is_empty()).all(|i| i.2));
+        assert!(!items.iter().any(|i| i.0.is_empty()));
+        assert!(items.iter().all(|i| i.2));
+        assert!(
+            items.iter().all(|i| i.3.is_some()),
+            "every context-menu row carries a glyph"
+        );
         // Installed WITH an update: Update Selected appears (same label as
         // the toolbar button).
         let mut update = base(true, true);
@@ -6834,8 +6857,6 @@ mod tests {
                 "download",
                 "delete",
                 "sha",
-                "",
-                "edit_config",
                 "bench",
                 "torrents",
                 "magnet",
@@ -6872,7 +6893,10 @@ mod tests {
         let items = models_row_menu_items(&info, false, true);
         assert_eq!(items[0].0, i18n::tr("Unload from Engine"));
         assert_eq!(items[3].1, "sha_cancel");
-        assert_eq!(items[9].0, i18n::tr("Stop seeding"));
+        // No separator / edit-config rows any more, so the seeding toggle
+        // sits at index 7 (toggle_load, download, delete, sha_cancel,
+        // bench, torrents, magnet, stop_seed).
+        assert_eq!(items[7].0, i18n::tr("Stop seeding"));
     }
 
     #[test]

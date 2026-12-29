@@ -190,12 +190,31 @@ pub fn control_row<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
 /// hover highlight, dimmed disabled items; returns true on click. Used by the
 /// context menus (models table, engine config) so they look like native menus.
 pub fn menu_item(ui: &mut Ui, label: &str, enabled: bool) -> bool {
+    menu_item_icon(ui, label, enabled, None)
+}
+
+/// Context-menu row with an optional leading vector glyph (user request
+/// 29.12.2026: «добавить в контекстное мню значки, во всех контекстных меню»).
+/// The glyph uses the same 16 px stroke family as the toolbar icons and the
+/// label colour; the hover fill still spans the whole row.
+pub fn menu_item_icon(
+    ui: &mut Ui,
+    label: &str,
+    enabled: bool,
+    icon: Option<VectorIcon>,
+) -> bool {
     let font = egui::TextStyle::Body.resolve(ui.style());
     let galley = ui
         .ctx()
         .fonts_mut(|f| f.layout_no_wrap(label.to_string(), font.clone(), egui::Color32::WHITE));
     let pad_x = 10.0;
-    let w = galley.size().x + 2.0 * pad_x;
+    const ICON: f32 = 16.0;
+    const GAP: f32 = 8.0;
+    let lead = match icon {
+        Some(_) => pad_x + ICON + GAP,
+        None => pad_x,
+    };
+    let w = galley.size().x + lead + pad_x;
     let h = 24.0;
     let (rect, resp) = ui.allocate_at_least(vec2(w, h), egui::Sense::click());
     if enabled && resp.hovered() {
@@ -207,8 +226,15 @@ pub fn menu_item(ui: &mut Ui, label: &str, enabled: bool) -> bool {
     } else {
         ui.visuals().weak_text_color()
     };
+    if let Some(icon) = icon {
+        let irect = egui::Rect::from_min_size(
+            egui::pos2(rect.left() + pad_x, rect.center().y - ICON / 2.0),
+            vec2(ICON, ICON),
+        );
+        crate::ui::vector_icons::paint_icon_on(ui.painter(), irect, icon, color);
+    }
     ui.painter().text(
-        egui::pos2(rect.left() + pad_x, rect.center().y),
+        egui::pos2(rect.left() + lead, rect.center().y),
         egui::Align2::LEFT_CENTER,
         label,
         font,
@@ -1399,7 +1425,11 @@ pub struct TableConfig<'a> {
     /// Dynamic per-row context menu (original `_show_table_menu`): the
     /// callback fills `(label, id, enabled)` items; an empty label renders a
     /// separator. Takes precedence over [`Self::context_actions`].
-    pub row_context: Option<&'a (dyn Fn(usize, &mut Vec<(String, String, bool)>) + 'a)>,
+    /// Right-click menu rows: `(label, action id, enabled, leading glyph)`.
+    /// An empty label draws a separator strip.
+    pub row_context: Option<
+        &'a (dyn Fn(usize, &mut Vec<(String, String, bool, Option<VectorIcon>)>) + 'a),
+    >,
     /// Row overlay callback (original `RowProgressDelegate`): called after
     /// each row is painted with `(row_index, row_rect, painter, phase)` — the
     /// caller paints download progress / sweep bands over the row.
@@ -1475,7 +1505,7 @@ impl<'a> TableConfig<'a> {
     }
     pub fn row_context(
         mut self,
-        f: &'a (dyn Fn(usize, &mut Vec<(String, String, bool)>) + 'a),
+        f: &'a (dyn Fn(usize, &mut Vec<(String, String, bool, Option<VectorIcon>)>) + 'a),
     ) -> Self {
         self.row_context = Some(f);
         self
@@ -2003,20 +2033,20 @@ pub fn table(ui: &mut Ui, state: &mut TableState, cfg: TableConfig<'_>) -> Table
                 let row_ctx = cfg.row_context;
                 let actions = cfg.context_actions;
                 context_menu_close_away(&resp, &mut menu_rect, |ui| {
-                    let mut items: Vec<(String, String, bool)> = Vec::new();
+                    let mut items: Vec<(String, String, bool, Option<VectorIcon>)> = Vec::new();
                     if let Some(f) = row_ctx {
                         f(ri, &mut items);
                     } else {
                         for (label, id) in actions {
-                            items.push(((*label).to_string(), (*id).to_string(), true));
+                            items.push(((*label).to_string(), (*id).to_string(), true, None));
                         }
                     }
-                    for (label, id, enabled) in &items {
+                    for (label, id, enabled, icon) in &items {
                         if label.is_empty() {
                             ui.separator();
                             continue;
                         }
-                        if menu_item(ui, label, *enabled) {
+                        if menu_item_icon(ui, label, *enabled, *icon) {
                             chosen = Some(id.clone());
                             ui.close();
                         }
@@ -3225,6 +3255,44 @@ mod tests {
             s.interaction.tooltip_delay = old_delay;
             s.interaction.show_tooltips_only_when_still = old_still;
         });
+    }
+
+    /// Context-menu rows with a leading glyph paint the glyph image mesh
+    /// (user request 29.12.2026: «добавить в контекстное мню значки, во всех
+    /// контекстных меню»); the plain row stays text-only.
+    #[test]
+    fn menu_item_icon_paints_glyph_mesh() {
+        let ctx = egui::Context::default();
+        let size = egui::vec2(300.0, 200.0);
+        let input = || {
+            let mut i = egui::RawInput::default();
+            i.screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size));
+            i.viewports = std::iter::once((
+                egui::ViewportId::ROOT,
+                egui::ViewportInfo {
+                    inner_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                    ..Default::default()
+                },
+            ))
+            .collect();
+            i
+        };
+        let meshes = |icon: Option<VectorIcon>| {
+            let mut out = ctx.run_ui(input(), |ui| {
+                menu_item_icon(ui, "Label", true, icon);
+            });
+            out.textures_delta.clear();
+            out.shapes
+                .iter()
+                .filter(|s| matches!(s.shape, egui::epaint::Shape::Mesh(_)))
+                .count()
+        };
+        let plain = meshes(None);
+        let with_icon = meshes(Some(VectorIcon::Copy));
+        assert!(
+            with_icon > plain,
+            "glyph row must paint the icon mesh: plain {plain}, icon {with_icon}"
+        );
     }
 
     /// Every tab keeps its TOP-LEFT corner square (user request 29.12.2026:

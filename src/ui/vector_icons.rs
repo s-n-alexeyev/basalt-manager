@@ -41,6 +41,9 @@ pub enum VectorIcon {
     Search,
     /// Copy: two overlapping sheets.
     Copy,
+    /// Paste: clipboard with the sheet inside (context-menu glyph, user
+    /// request 29.12.2026: icons in every context menu).
+    Paste,
     /// Check mark.
     Check,
     /// Back: outlined triangle pointing left — pure (no bar), same stroke
@@ -119,7 +122,7 @@ pub enum VectorIcon {
 
 impl VectorIcon {
     /// Every icon variant — used by tests and the asset rasteriser.
-    pub const ALL: [VectorIcon; 45] = [
+    pub const ALL: [VectorIcon; 46] = [
         VectorIcon::Home,
         VectorIcon::Models,
         VectorIcon::Monitoring,
@@ -132,6 +135,7 @@ impl VectorIcon {
         VectorIcon::Restart,
         VectorIcon::Search,
         VectorIcon::Copy,
+        VectorIcon::Paste,
         VectorIcon::Check,
         VectorIcon::TriangleLeft,
         VectorIcon::TriangleRight,
@@ -196,6 +200,7 @@ impl VectorIcon {
             VectorIcon::Restart => include_str!("../../assets/icons/restart.svg"),
             VectorIcon::Search => include_str!("../../assets/icons/search.svg"),
             VectorIcon::Copy => include_str!("../../assets/icons/copy.svg"),
+            VectorIcon::Paste => include_str!("../../assets/icons/paste.svg"),
             VectorIcon::Check => include_str!("../../assets/icons/check.svg"),
             VectorIcon::TriangleLeft => include_str!("../../assets/icons/triangle_left.svg"),
             VectorIcon::TriangleRight => include_str!("../../assets/icons/triangle_right.svg"),
