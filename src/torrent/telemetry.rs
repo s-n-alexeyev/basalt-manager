@@ -211,31 +211,6 @@ pub fn client_name_from_peer_id(peer_id: &[u8; 20]) -> String {
     hex::encode(peer_id)
 }
 
-fn to_rates(
-    prev: &mut Option<(Instant, u64, u64, u64, u64)>,
-    now: Instant,
-    dl: u64,
-    up: u64,
-) -> (u64, u64) {
-    // `prev` carries (sample time, dl bytes, up bytes, last dl rate, last up
-    // rate). On a too-short interval we KEEP the last computed rate instead of
-    // returning 0: the registry monitor (~300 ms) and the UI poll both call
-    // snapshot(), and when they land <100 ms apart the old zero-return blanked
-    // the ЗАГРУЗКА/ОТДАЧА columns intermittently (user report 29.12.2026).
-    if let Some((t, pdl, pup, last_dl, last_up)) = *prev {
-        let dt_ms = now.saturating_duration_since(t).as_millis() as f64;
-        if dt_ms >= 100.0 {
-            let dl_bps = ((dl.saturating_sub(pdl)) as f64 * 1000.0 / dt_ms) as u64;
-            let up_bps = ((up.saturating_sub(pup)) as f64 * 1000.0 / dt_ms) as u64;
-            *prev = Some((now, dl, up, dl_bps, up_bps));
-            return (dl_bps, up_bps);
-        }
-        return (last_dl, last_up);
-    }
-    *prev = Some((now, dl, up, 0, 0));
-    (0, 0)
-}
-
 /// Internal peer record (byte counters + sampling state on top of the public
 /// [`PeerDetail`]).
 #[derive(Clone, Debug)]
@@ -287,7 +262,6 @@ pub struct TorrentTelemetry {
     pub peers: Mutex<HashMap<u64, PeerRecord>>,
     pub webseeds: Mutex<Vec<WebSeedDetail>>,
     pub files: Mutex<Vec<FileDetail>>,
-    rate_prev: Mutex<Option<(Instant, u64, u64, u64, u64)>>,
 }
 
 impl TorrentTelemetry {
@@ -323,7 +297,6 @@ impl TorrentTelemetry {
             peers: Mutex::new(HashMap::new()),
             webseeds: Mutex::new(Vec::new()),
             files: Mutex::new(Vec::new()),
-            rate_prev: Mutex::new(None),
         }
     }
 
@@ -575,17 +548,11 @@ impl TorrentTelemetry {
         }
     }
 
-    /// Build a consistent snapshot (also updates byte-rate samples).
+    /// Build a consistent snapshot (also refreshes the per-peer rate samples).
     pub fn snapshot(&self) -> TorrentSnapshot {
         let now = Instant::now();
         let dl = self.downloaded.load(Ordering::Relaxed);
         let up = self.uploaded.load(Ordering::Relaxed);
-        let (dl_bps, up_bps) = {
-            let mut prev = self.rate_prev.lock().unwrap();
-            to_rates(&mut prev, now, dl, up)
-        };
-        self.dl_bps.store(dl_bps, Ordering::Relaxed);
-        self.up_bps.store(up_bps, Ordering::Relaxed);
         let total = self.total.load(Ordering::Relaxed);
         let progress = if total > 0 {
             (dl as f64 / total as f64).clamp(0.0, 1.0)
@@ -615,6 +582,17 @@ impl TorrentTelemetry {
             out
         };
         peer_details.sort_by(|a, b| a.ip.cmp(&b.ip).then(a.port.cmp(&b.port)));
+        // Aggregate rates = sum of the per-peer BYTE-granular rates. The
+        // piece-granular `downloaded`/`uploaded` counters only move on piece
+        // completion / per-chunk send, so their delta over a short UI window is
+        // usually 0 and the aggregate ЗАГРУЗКА/ОТДАЧА columns + status bar read
+        // 0 while a transfer is clearly running (user report 29.12.2026). The
+        // per-peer counters advance per received/sent block and are held stable
+        // on short intervals, so summing them yields the real aggregate rate.
+        let dl_bps: u64 = peer_details.iter().map(|p| p.dl_bps).sum();
+        let up_bps: u64 = peer_details.iter().map(|p| p.up_bps).sum();
+        self.dl_bps.store(dl_bps, Ordering::Relaxed);
+        self.up_bps.store(up_bps, Ordering::Relaxed);
         TorrentSnapshot {
             name: self.name.lock().map(|s| s.clone()).unwrap_or_default(),
             registry_key: String::new(),
@@ -658,28 +636,35 @@ mod tests {
     use super::*;
     use std::time::Duration;
 
-    /// A too-short sampling interval must KEEP the last computed rate instead
-    /// of zeroing it (user report 29.12.2026: the ЗАГРУЗКА/ОТДАЧА columns
-    /// blinked because the registry monitor (~300 ms) and the UI poll both
-    /// call snapshot(), sometimes <100 ms apart).
+    /// The aggregate ЗАГРУЗКА/ОТДАЧА rates must reflect the per-peer
+    /// BYTE-granular flow, not the piece-granular `downloaded` counter (whose
+    /// delta over a short UI window is usually 0 and left the columns empty
+    /// while a transfer was clearly running — user report 29.12.2026).
     #[test]
-    fn to_rates_keeps_last_rate_on_short_intervals() {
-        let mut prev = None;
-        let t0 = Instant::now();
-        assert_eq!(to_rates(&mut prev, t0, 0, 0), (0, 0));
-        let t1 = t0 + Duration::from_millis(500);
-        let (dl, up) = to_rates(&mut prev, t1, 500_000, 250_000);
-        assert!(dl > 0 && up > 0, "rates computed after a long interval: {dl}/{up}");
-        let t2 = t1 + Duration::from_millis(10);
-        let (dl2, up2) = to_rates(&mut prev, t2, 500_000, 250_000);
-        assert_eq!(
-            (dl2, up2),
-            (dl, up),
-            "a short interval keeps the previous rate"
+    fn snapshot_rates_sum_the_per_peer_byte_rates() {
+        let tel = TorrentTelemetry::new(
+            "t",
+            "0123456789abcdef0123456789abcdef01234567",
         );
-        // Long interval with no new bytes → honest zero.
-        let t3 = t2 + Duration::from_millis(500);
-        let (dl3, up3) = to_rates(&mut prev, t3, 500_000, 250_000);
-        assert_eq!((dl3, up3), (0, 0), "idle → zero");
+        let key = tel.register_peer("1.2.3.4".into(), 6881, "out", "D", "test".into(), false, 0.0);
+        tel.update_peer(key, |rec| {
+            rec.dl_bytes = 500_000;
+            rec.up_bytes = 250_000;
+            rec.prev_dl = 0;
+            rec.prev_up = 0;
+            // make the >=100 ms sample gate fire on the first snapshot
+            rec.last_sample = Instant::now() - Duration::from_secs(1);
+        });
+        let snap = tel.snapshot();
+        assert!(
+            snap.dl_bps > 0,
+            "aggregate download rate from peers: {}",
+            snap.dl_bps
+        );
+        assert!(
+            snap.up_bps > 0,
+            "aggregate upload rate from peers: {}",
+            snap.up_bps
+        );
     }
 }
