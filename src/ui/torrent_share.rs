@@ -1122,10 +1122,20 @@ impl TorrentShareApp {
                 rate0(up_bps)
             );
             egui::Panel::bottom("ts_status_bar")
-                .exact_size(STATUS_BAR_H)
+                .exact_size(STATUS_BAR_H + 8.0)
                 .resizable(false)
                 .show_separator_line(false)
-                .frame(widgets::bar_frame())
+                // Separate rounded card (user request 29.12.2026: the page
+                // regions must read as distinct cards, not one surface):
+                // 8 px outer gap on top, pane-fill background.
+                .frame(widgets::card_frame(
+                    ui,
+                    egui::Margin::symmetric(8, 2),
+                    egui::Margin {
+                        top: 8,
+                        ..Default::default()
+                    },
+                ))
                 .show(ui, |ui| {
                     ui.horizontal_centered(|ui| {
                         ui.label(left);
@@ -1141,8 +1151,17 @@ impl TorrentShareApp {
         egui::Panel::left("ts_sidebar")
             .resizable(false)
             .show_separator_line(false)
-            .exact_size(SIDEBAR_W)
-            .frame(widgets::bar_frame())
+            // Separate rounded card with an 8 px gap to the table (the
+            // allocation carries the gap so the card keeps SIDEBAR_W).
+            .exact_size(SIDEBAR_W + 8.0)
+            .frame(widgets::card_frame(
+                ui,
+                egui::Margin::symmetric(8, 2),
+                egui::Margin {
+                    right: 8,
+                    ..Default::default()
+                },
+            ))
             .show(ui, |ui| {
                 egui::ScrollArea::vertical()
                     .id_salt("ts_sidebar_scroll")
@@ -1283,9 +1302,18 @@ impl TorrentShareApp {
         egui::Panel::bottom("ts_details")
             .resizable(false)
             .show_separator_line(false)
-            .default_size(DETAILS_DEFAULT_H)
-            .frame(widgets::bar_frame())
-            .min_size(DETAILS_MIN_H)
+            // Separate rounded card: 8 px gap above (to the table) and the
+            // status card below keeps its own 8 px top gap.
+            .default_size(DETAILS_DEFAULT_H + 8.0)
+            .frame(widgets::card_frame(
+                ui,
+                egui::Margin::symmetric(8, 2),
+                egui::Margin {
+                    top: 8,
+                    ..Default::default()
+                },
+            ))
+            .min_size(DETAILS_MIN_H + 8.0)
             .show(ui, |ui| {
                 ui.add_space(2.0);
                 ui.horizontal(|ui| {
@@ -1323,7 +1351,16 @@ impl TorrentShareApp {
         let mut menu_rect = self.ctx_menu_rect;
         let align_right = [false, true, true, false, true, true, true, true];
 
-        egui::CentralPanel::no_frame().show(ui, |ui| {
+        // Separate rounded card for the table (user request 29.12.2026:
+        // regions must read as distinct cards): pane-fill background with a
+        // small inner margin so rows/selection never bleed past the corners.
+        egui::CentralPanel::default()
+            .frame(widgets::card_frame(
+                ui,
+                egui::Margin::same(6),
+                egui::Margin::ZERO,
+            ))
+            .show(ui, |ui| {
             if !self.polled {
                 // Synchronous placeholder until the first runtime snapshot
                 // arrives (user report 29.12.2026: toolbar renders first,
@@ -2513,6 +2550,117 @@ mod tests {
         assert!(
             joined.contains(&i18n::tr("Trackers").to_uppercase()),
             "trackers header stays: {joined}"
+        );
+    }
+
+    /// Every region of the Torrents page is its own rounded card with an
+    /// 8 px gap to the neighbours (user request 29.12.2026: «сделай чтобы
+    /// визуально были разграничения между таблицей, нижними вкладками и
+    /// левым меню, а то все как в одной куче»): sidebar / table / details /
+    /// status each sit on a `pane_fill` card over the pane background.
+    #[test]
+    fn torrents_page_regions_are_separate_cards_with_gaps() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let shared = crate::ui::new_context(
+            crate::config::Config::default(),
+            crate::sudo::Sudo::new(""),
+            rt.handle().clone(),
+        );
+        let mut app = TorrentShareApp::new(shared);
+        app.last_refresh = std::time::Instant::now();
+        let ctx = egui::Context::default();
+        let size = egui::vec2(1200.0, 700.0);
+        let mut input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+            ..Default::default()
+        };
+        input.viewports = std::iter::once((
+            egui::ViewportId::ROOT,
+            egui::ViewportInfo {
+                inner_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                ..Default::default()
+            },
+        ))
+        .collect();
+        let mut card_fill = egui::Color32::TRANSPARENT;
+        let mut out = ctx.run_ui(input, |ui| {
+            card_fill = widgets::pane_fill(ui);
+            app.render_body(ui);
+        });
+        out.textures_delta.clear();
+        // The four region cards: pane-fill background + shared corner radius.
+        let radius = egui::CornerRadius::same(widgets::CORNER_R as u8);
+        let cards: Vec<Rect> = out
+            .shapes
+            .iter()
+            .filter_map(|sh| match &sh.shape {
+                egui::epaint::Shape::Rect(r)
+                    if r.fill == card_fill && r.corner_radius == radius =>
+                {
+                    Some(r.rect)
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(cards.len(), 4, "expected 4 region cards, got {cards:?}");
+        // Identify each card by its expected slot.
+        let sidebar = cards
+            .iter()
+            .copied()
+            .find(|r| r.left().abs() < 1.0 && r.width() < 300.0)
+            .expect("sidebar card");
+        let status = cards
+            .iter()
+            .copied()
+            .find(|r| r.bottom() > size.y - 1.0)
+            .expect("status card");
+        let central = cards
+            .iter()
+            .copied()
+            .find(|r| r.left() > 100.0 && r.top() < 10.0)
+            .expect("central table card");
+        let details = cards
+            .iter()
+            .copied()
+            .find(|r| r.left() > 100.0 && r.top() > 100.0)
+            .expect("details card");
+        // Cards keep their designed sizes.
+        assert!(
+            (sidebar.width() - SIDEBAR_W).abs() < 1.5,
+            "sidebar card width: {:?}",
+            sidebar.width()
+        );
+        assert!(
+            (status.height() - STATUS_BAR_H).abs() < 1.5,
+            "status card height: {:?}",
+            status.height()
+        );
+        assert!(
+            (details.height() - DETAILS_DEFAULT_H).abs() < 1.5,
+            "details card height: {:?}",
+            details.height()
+        );
+        // Uniform 8 px gaps between the regions (pane background shows).
+        let gap = |a: f32, b: f32| (a - b - 8.0).abs();
+        assert!(
+            gap(central.left(), sidebar.right()) < 1.5,
+            "sidebar↔table gap: {:?}",
+            central.left() - sidebar.right()
+        );
+        assert!(
+            gap(details.top(), central.bottom()) < 1.5,
+            "table↔details gap: {:?}",
+            details.top() - central.bottom()
+        );
+        assert!(
+            gap(status.top(), details.bottom()) < 1.5,
+            "details↔status gap: {:?}",
+            status.top() - details.bottom()
+        );
+        assert!(
+            gap(status.top(), sidebar.bottom()) < 1.5,
+            "sidebar↔status gap: {:?}",
+            status.top() - sidebar.bottom()
         );
     }
 
