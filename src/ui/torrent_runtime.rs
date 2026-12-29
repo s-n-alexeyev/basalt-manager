@@ -869,7 +869,14 @@ pub fn remove_torrent(shared: Shared, selector: &str, info_hash: &str, delete_fi
     // and (if requested) any files it installed.
     let mut active_job_hash = String::new();
     if let Ok(map) = shared.downloads.lock() {
-        for job in map.values() {
+        // Iterate with keys: the `dl:` selector branch must match ONLY the job
+        // whose key equals the selector's job key (iterating values() and
+        // testing mere existence matched EVERY job). The lock is held for the
+        // whole loop — never re-lock `shared.downloads` inside it (a second
+        // lock of the same non-reentrant mutex from one thread deadlocked the
+        // caller; user report 29.12.2026: deleting a downloading row froze the
+        // whole app until killed).
+        for (job_key, job) in map.iter() {
             let h = job
                 .telemetry
                 .info_hash
@@ -878,13 +885,7 @@ pub fn remove_torrent(shared: Shared, selector: &str, info_hash: &str, delete_fi
                 .unwrap_or_default();
             let matches_selector = selector
                 .strip_prefix("dl:")
-                .map(|jkey| {
-                    if let Ok(m) = shared.downloads.lock() {
-                        m.get(jkey).is_some()
-                    } else {
-                        false
-                    }
-                })
+                .map(|jkey| jkey == job_key)
                 .unwrap_or(false)
                 || selector == job.source.caption()
                 || (!h.is_empty() && h.eq_ignore_ascii_case(selector));
@@ -1464,6 +1465,66 @@ mod tests {
         assert!(
             !j2.removed.load(Ordering::Relaxed),
             "the other job is NOT removed"
+        );
+        assert!(j2.running.load(Ordering::Relaxed), "the other job runs on");
+        drop(map);
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    /// Removing a DOWNLOADING row (selector `dl:<job key>`) used to (a) re-lock
+    /// `shared.downloads` from inside its own guard and deadlock the caller —
+    /// the whole app froze until killed (user report 29.12.2026) — and (b)
+    /// match every job instead of the target. The removal must complete (no
+    /// hang, enforced by a receive timeout) and leave the other jobs untouched.
+    #[test]
+    fn remove_torrent_dl_selector_does_not_hang_and_keeps_others() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let tmp = std::env::temp_dir().join(format!(
+            "bm-remove-dl-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let mut cfg = Config::default();
+        cfg.models_dir = tmp.to_string_lossy().to_string();
+        let shared = crate::ui::new_context(cfg, crate::sudo::Sudo::new(""), rt.handle().clone());
+        let h1 = "0123456789abcdef0123456789abcdef01234567";
+        let h2 = "7654321098fedcba7654321098fedcba76543210";
+        for (key, h) in [("dl-1", h1), ("dl-2", h2)] {
+            shared.downloads.lock().unwrap().insert(
+                key.to_string(),
+                DownloadJob {
+                    telemetry: Arc::new(TorrentTelemetry::new(key, h)),
+                    running: Arc::new(AtomicBool::new(true)),
+                    source: TorrentSource::Hash(h.to_string()),
+                    removed: Arc::new(AtomicBool::new(false)),
+                    delete_on_remove: Arc::new(AtomicBool::new(false)),
+                },
+            );
+        }
+        // Run on a worker thread and wait with a timeout: the old re-lock
+        // deadlock would never deliver the result.
+        let (tx, rx) = std::sync::mpsc::channel();
+        let shared2 = shared.clone();
+        std::thread::spawn(move || {
+            remove_torrent(shared2, "dl:dl-1", "", false);
+            let _ = tx.send(());
+        });
+        assert!(
+            rx.recv_timeout(std::time::Duration::from_secs(5)).is_ok(),
+            "remove_torrent with a dl: selector deadlocked"
+        );
+        let map = shared.downloads.lock().unwrap();
+        let j1 = map.get("dl-1").unwrap();
+        let j2 = map.get("dl-2").unwrap();
+        assert!(j1.removed.load(Ordering::Relaxed), "target marked removed");
+        assert!(!j1.running.load(Ordering::Relaxed), "target stopped");
+        assert!(
+            !j2.removed.load(Ordering::Relaxed),
+            "the dl: selector must NOT match the other job"
         );
         assert!(j2.running.load(Ordering::Relaxed), "the other job runs on");
         drop(map);
