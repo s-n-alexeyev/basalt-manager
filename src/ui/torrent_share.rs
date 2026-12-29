@@ -1348,10 +1348,9 @@ impl TorrentShareApp {
             // The drag grip lives in its own band between the table and this
             // panel (user request 29.12.2026), so no top outer margin here;
             // height is driven by that grip, persisted in split_sizes. The
-            // panel itself is TRANSPARENT so the main-window backdrop shows
-            // behind the detail tab row (user request 29.12.2026: «подложка
-            // была цвета главного окна»), and the content sits in the shared
-            // `tab_pane` card below the row (our common tab style).
+            // panel frame is TRANSPARENT; the chip row gets its OWN window-
+            // colour band below (see under), and the content sits in the
+            // shared `tab_pane` card (our common tab style).
             .exact_size(self.details_h)
             .frame(
                 egui::Frame::new()
@@ -1367,6 +1366,27 @@ impl TorrentShareApp {
                     widgets::TabSpec::new(i18n::tr("Web seeds")).icon(VectorIcon::TabWebseeds),
                     widgets::TabSpec::new(i18n::tr("Files")).icon(VectorIcon::TabFiles),
                 ];
+                // Window-colour band behind the chip row (user request
+                // 30.12.2026: «по вкладкам должен быть цвет окна, самый
+                // тёмный цвет, точно также как выглядят другие вкладки»):
+                // this panel lives INSIDE the big page card (lighter
+                // `tab_pane_fill` tone), so a transparent panel alone put
+                // the chips on the card tone instead of the dark window
+                // backdrop. Paint the exact window tone (`page_fill`, the
+                // colour the shell paints the whole window with) across the
+                // chip row so the detail tabs sit on the darkest colour —
+                // identical to the Engine/Models/Settings tab rows. The
+                // `tab_pane` card below covers everything under the row.
+                let row_top = ui.cursor().min;
+                let band = Rect::from_min_size(
+                    row_top,
+                    egui::vec2(ui.available_width(), widgets::TAB_H),
+                );
+                ui.painter().rect_filled(
+                    band,
+                    egui::CornerRadius::ZERO,
+                    widgets::page_fill(ui),
+                );
                 let bar = widgets::tab_bar(ui, "ts_detail_tabs", &specs, detail_tab);
                 if let Some(i) = bar.clicked {
                     detail_tab = i;
@@ -2785,9 +2805,11 @@ mod tests {
         .collect();
         let mut card_fill = egui::Color32::TRANSPARENT;
         let mut pane_tone = egui::Color32::TRANSPARENT;
+        let mut page_bg = egui::Color32::TRANSPARENT;
         let mut out = ctx.run_ui(input, |ui| {
             card_fill = widgets::pane_fill(ui);
             pane_tone = widgets::tab_pane_fill(ui);
+            page_bg = widgets::page_fill(ui);
             app.render_body(ui);
         });
         out.textures_delta.clear();
@@ -2857,6 +2879,56 @@ mod tests {
             (details.height() - (DETAILS_DEFAULT_H + 8.0 - widgets::TAB_H)).abs() < 2.0,
             "details card height: {:?}",
             details.height()
+        );
+        // Window-colour band behind the detail chip row (user request
+        // 30.12.2026: the detail tabs must sit on the DARKEST window tone
+        // exactly like every other tab row, not on the lighter page-card
+        // tone). The selected chip is the pane-tone rounded rect of chip
+        // height (TAB_H + CORNER_R fill overflow) in the details area; the
+        // band is the page_fill rect starting at the very same row top.
+        let chip_h = widgets::TAB_H + widgets::CORNER_R as f32;
+        let chip_idx = out
+            .shapes
+            .iter()
+            .position(|sh| {
+                matches!(
+                    &sh.shape,
+                    egui::epaint::Shape::Rect(r)
+                        if r.fill == pane_tone
+                            && r.corner_radius == radius
+                            && r.rect.top() > 100.0
+                            && (r.rect.height() - chip_h).abs() < 1.5
+                )
+            })
+            .expect("selected detail chip");
+        let chip = match &out.shapes[chip_idx].shape {
+            egui::epaint::Shape::Rect(r) => r.rect,
+            _ => unreachable!(),
+        };
+        let band_idx = out
+            .shapes
+            .iter()
+            .position(|sh| {
+                matches!(
+                    &sh.shape,
+                    egui::epaint::Shape::Rect(r)
+                        if r.fill == page_bg
+                            && (r.rect.top() - chip.top()).abs() < 1.5
+                            && (r.rect.height() - widgets::TAB_H).abs() < 1.5
+                )
+            })
+            .expect("window-colour band behind the detail tab row");
+        let band = match &out.shapes[band_idx].shape {
+            egui::epaint::Shape::Rect(r) => r.rect,
+            _ => unreachable!(),
+        };
+        assert!(
+            band.width() >= chip.width() && band.left() <= chip.left(),
+            "band {band:?} must span the chip row (chip {chip:?})"
+        );
+        assert!(
+            band_idx < chip_idx,
+            "the window-colour band must be painted BEFORE the chips (band idx {band_idx}, chip idx {chip_idx})"
         );
         // Uniform 8 px gaps between the regions (pane background shows); the
         // table↔details gap additionally spans the details tab row.
