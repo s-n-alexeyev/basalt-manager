@@ -61,6 +61,11 @@ pub struct Config {
     /// Main-window sidebar collapsed to the icon rail (user request
     /// 25.12.2026): persisted so the choice survives a restart.
     pub sidebar_collapsed: bool,
+    /// Torrents page sidebar group collapse (user request 29.12.2026: each
+    /// group folds down to its header and the total count): persisted per
+    /// group so the choice survives a restart.
+    pub ts_state_collapsed: bool,
+    pub ts_trackers_collapsed: bool,
     /// Global table zoom factor (user request 26.12.2026: Ctrl+wheel scales
     /// every table): 1.0 = default geometry; clamped to 0.7..=1.5 at use.
     #[serde(default = "default_table_zoom")]
@@ -125,6 +130,8 @@ impl Default for Config {
             window_sizes: default_window_sizes(),
             split_sizes: HashMap::new(),
             sidebar_collapsed: false,
+            ts_state_collapsed: false,
+            ts_trackers_collapsed: false,
             table_zoom: 1.0,
             table_columns: HashMap::new(),
             seeding_port: 6881,

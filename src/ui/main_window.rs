@@ -2563,7 +2563,15 @@ impl MainWindowApp {
             MainTarget::Page(MainPage::Torrents) => {
                 // The Torrents page hosts two tabs (user request
                 // 29.12.2026: «поиск в торрентах совместить с меню торренты»):
-                // the share list and the embedded torrent search.
+                // the share list and the embedded torrent search. The share
+                // toolbar sits ABOVE the tab strip (user request 29.12.2026:
+                // «сам тулбар перенести наверх, а не внутри вкладок»); the
+                // search tab keeps its own toolbar inside the tab.
+                if self.torrents_tab == 0 {
+                    if let Some(a) = self.torrents.as_mut() {
+                        a.render_toolbar(ui);
+                    }
+                }
                 let tabs = vec![
                     widgets::TabSpec::new(i18n::tr("Torrents")),
                     widgets::TabSpec::new(i18n::tr("Torrent Search")),
@@ -2580,7 +2588,7 @@ impl MainWindowApp {
                 widgets::tab_pane(ui, &bar, |ui| {
                     if self.torrents_tab == 0 {
                         if let Some(a) = self.torrents.as_mut() {
-                            a.render(ui);
+                            a.render_body(ui);
                         }
                     } else {
                         if self.torrent_search.is_none() {
@@ -4131,6 +4139,42 @@ mod tests {
         assert!(
             joined.contains(&i18n::tr("Torrent Search")),
             "search tab renders: {joined}"
+        );
+    }
+
+    /// The share toolbar sits ABOVE the tab strip, not inside the tab
+    /// (user request 29.12.2026: «сам тулбар перенести наверх, а не внутри
+    /// вкладок»).
+    #[test]
+    fn torrents_toolbar_above_the_tab_strip() {
+        let (_rt, shared) = shared();
+        let mut app = MainWindowApp::new(
+            shared,
+            MainTarget::Page(MainPage::Torrents),
+            None,
+            None,
+        );
+        let ctx = egui::Context::default();
+        let size = egui::vec2(1200.0, 800.0);
+        let out = render_frame(&ctx, &mut app, raw_input_with_pointer(size, None));
+        let mut cell_y = None;
+        let mut tab_y = None;
+        for sh in &out.shapes {
+            if let egui::epaint::Shape::Text(t) = &sh.shape {
+                let text = t.galley.text().to_string();
+                if text.starts_with("Open .torrent") && cell_y.is_none() {
+                    cell_y = Some(t.pos.y);
+                }
+                if text == i18n::tr("Torrent Search") && tab_y.is_none() {
+                    tab_y = Some(t.pos.y);
+                }
+            }
+        }
+        let cell_y = cell_y.expect("toolbar cell rendered");
+        let tab_y = tab_y.expect("tab label rendered");
+        assert!(
+            cell_y < tab_y,
+            "toolbar above tabs: cell {cell_y}, tab {tab_y}"
         );
     }
 

@@ -880,6 +880,20 @@ impl TorrentShareApp {
         }
     }
 
+    /// Persist the Torrents sidebar group collapse state (merge-safe config
+    /// save; user request 29.12.2026: groups fold to header + total).
+    fn persist_ts_collapse(&self, state_group: bool, val: bool) {
+        {
+            let mut cfg = self.shared.cfg.lock().unwrap();
+            if state_group {
+                cfg.ts_state_collapsed = val;
+            } else {
+                cfg.ts_trackers_collapsed = val;
+            }
+        }
+        self.shared.save_config();
+    }
+
     fn apply_action(&mut self, action: UiAction) {
         match action {
             UiAction::OpenTorrent => self.request_open_torrent(),
@@ -896,28 +910,27 @@ impl TorrentShareApp {
         }
     }
 
-    /// Render the qBittorrent-style Torrents window.
+    /// Render the qBittorrent-style Torrents window (dialog mode: the
+    /// toolbar sits on top of the body, one row).
     pub fn render(&mut self, ui: &mut Ui) {
         if !self.page_mode && super::esc_pressed(ui) {
             self.should_close = true;
             return;
         }
-        if let Some(text) = self.pending_clipboard.take() {
-            ui.ctx().copy_text(text);
-        }
-        self.poll_channels();
-        self.refresh(false);
-        ui.ctx()
-            .request_repaint_after(if self.snapshots.iter().any(|s| s.is_active()) {
-                Duration::from_millis(400)
-            } else {
-                Duration::from_millis(900)
-            });
+        self.render_toolbar(ui);
+        self.render_body(ui);
+    }
 
+    /// Top toolbar: ONE ribbon row with the filter field (user request
+    /// 29.12.2026: «фильтр перенести наверх, не надо делать двухэтажное
+    /// меню»). The state combo used to live in the second row and duplicated
+    /// the sidebar «СОСТОЯНИЕ» group — it is gone; state is filtered from the
+    /// sidebar only («убрать инструмент из тулбара где сейчас написано все»).
+    pub fn render_toolbar(&mut self, ui: &mut Ui) {
         let pre_sel = self.selected_snapshot().cloned();
         let mut action: Option<UiAction> = None;
 
-        // --- 1. Toolbar + filter row (top panel) -----------------------------
+        // --- 1. Toolbar (top panel) ------------------------------------------
         let toolbar = egui::Panel::top("ts_toolbar")
             .show_separator_line(false)
             .frame(widgets::toolbar_frame(ui));
@@ -1037,45 +1050,17 @@ impl TorrentShareApp {
                 {
                     action = Some(UiAction::Settings);
                 }
-            });
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 6.0;
-                // Stacked compact filter control (user request 26.12.2026:
-                // the same styling as the Models search — icon above a
-                // narrow short field with a short hint).
+                widgets::tool_separator(ui);
+                // Stacked compact filter control in the SAME row (single-
+                // storey toolbar): icon above a narrow short field.
                 let _field = widgets::tool_field(
                     ui,
-                    crate::ui::vector_icons::VectorIcon::Filter,
+                    VectorIcon::Filter,
                     &mut self.filter_text,
                     &i18n::tr("Filter"),
                     widgets::FIELD_W,
                     false,
                 );
-                let labels = [
-                    ("all", i18n::tr("All")),
-                    ("seeding", i18n::tr("Seeding")),
-                    ("downloading", i18n::tr("Downloading")),
-                    ("stopped", i18n::tr("Stopped")),
-                    ("error", i18n::tr("Error")),
-                ];
-                let current = labels
-                    .iter()
-                    .find(|(k, _)| *k == self.state_filter.as_str())
-                    .map(|(_, l)| l.clone())
-                    .unwrap_or_else(|| i18n::tr("All"));
-                egui::ComboBox::from_id_salt("ts_kind_combo")
-                    .selected_text(current)
-                    .show_ui(ui, |ui| {
-                        for (k, label) in &labels {
-                            if ui
-                                .selectable_label(self.state_filter == *k, label.clone())
-                                .clicked()
-                            {
-                                self.state_filter = (*k).to_string();
-                                self.selected_key = None;
-                            }
-                        }
-                    });
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let total = self.snapshots.len();
                     ui.label(
@@ -1087,8 +1072,28 @@ impl TorrentShareApp {
                     );
                 });
             });
-            ui.add_space(2.0);
         });
+        if let Some(act) = action {
+            self.apply_action(act);
+        }
+    }
+
+    /// Everything below the toolbar: status bar, the collapsible sidebar
+    /// groups, the details panel and the central table. Page mode calls this
+    /// inside the tab pane; dialog mode calls it right after
+    /// [`Self::render_toolbar`].
+    pub fn render_body(&mut self, ui: &mut Ui) {
+        if let Some(text) = self.pending_clipboard.take() {
+            ui.ctx().copy_text(text);
+        }
+        self.poll_channels();
+        self.refresh(false);
+        ui.ctx()
+            .request_repaint_after(if self.snapshots.iter().any(|s| s.is_active()) {
+                Duration::from_millis(400)
+            } else {
+                Duration::from_millis(900)
+            });
 
         // --- 2. Status bar (bottom-most stripe) ------------------------------
         {
@@ -1143,27 +1148,44 @@ impl TorrentShareApp {
                     .id_salt("ts_sidebar_scroll")
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
-                        sidebar_group(ui, &i18n::tr("State").to_uppercase());
-                        let states = [
-                            ("all", i18n::tr("All")),
-                            ("seeding", i18n::tr("Seeding")),
-                            ("downloading", i18n::tr("Downloading")),
-                            ("stopped", i18n::tr("Stopped")),
-                            ("error", i18n::tr("Error")),
-                        ];
-                        for (kind, label) in states {
-                            let count = self
-                                .snapshots
-                                .iter()
-                                .filter(|s| s.matches_kind(kind))
-                                .count();
-                            let selected = self.state_filter == kind;
-                            if sidebar_row(ui, &label, count, selected).clicked() {
-                                side_action = Some(format!("kind:{kind}"));
+                        // Collapsible groups: the header folds the group
+                        // down to «header + total count» (user request
+                        // 29.12.2026), persisted in the config.
+                        let mut state_collapsed =
+                            self.shared.with_config(|c| c.ts_state_collapsed);
+                        let total_all = self.snapshots.len();
+                        if sidebar_group_header(
+                            ui,
+                            &i18n::tr("State").to_uppercase(),
+                            state_collapsed,
+                            total_all,
+                        ) {
+                            state_collapsed = !state_collapsed;
+                            self.persist_ts_collapse(true, state_collapsed);
+                        }
+                        if !state_collapsed {
+                            let states = [
+                                ("all", i18n::tr("All")),
+                                ("seeding", i18n::tr("Seeding")),
+                                ("downloading", i18n::tr("Downloading")),
+                                ("stopped", i18n::tr("Stopped")),
+                                ("error", i18n::tr("Error")),
+                            ];
+                            for (kind, label) in states {
+                                let count = self
+                                    .snapshots
+                                    .iter()
+                                    .filter(|s| s.matches_kind(kind))
+                                    .count();
+                                let selected = self.state_filter == kind;
+                                if sidebar_row(ui, &label, count, selected).clicked() {
+                                    side_action = Some(format!("kind:{kind}"));
+                                }
                             }
                         }
                         ui.add_space(8.0);
-                        sidebar_group(ui, &i18n::tr("Trackers").to_uppercase());
+                        let mut trackers_collapsed =
+                            self.shared.with_config(|c| c.ts_trackers_collapsed);
                         let mut urls: Vec<String> = Vec::new();
                         for s in &self.snapshots {
                             for t in &s.trackers {
@@ -1172,24 +1194,36 @@ impl TorrentShareApp {
                                 }
                             }
                         }
-                        if urls.is_empty() {
-                            ui.add_space(4.0);
-                            ui.label(egui::RichText::new("—").weak());
+                        if sidebar_group_header(
+                            ui,
+                            &i18n::tr("Trackers").to_uppercase(),
+                            trackers_collapsed,
+                            urls.len(),
+                        ) {
+                            trackers_collapsed = !trackers_collapsed;
+                            self.persist_ts_collapse(false, trackers_collapsed);
                         }
-                        for url in urls {
-                            let count = self
-                                .snapshots
-                                .iter()
-                                .filter(|s| s.trackers.iter().any(|t| t.url == url))
-                                .count();
-                            let selected = self.tracker_filter.as_deref() == Some(url.as_str());
-                            let label = tracker_host(&url);
-                            let resp = sidebar_row(ui, &label, count, selected);
-                            if resp.clicked() {
-                                side_action = Some(format!("tracker:{url}"));
+                        if !trackers_collapsed {
+                            if urls.is_empty() {
+                                ui.add_space(4.0);
+                                ui.label(egui::RichText::new("—").weak());
                             }
-                            let resp = resp.on_hover_text(url.clone());
-                            let _ = resp;
+                            for url in urls {
+                                let count = self
+                                    .snapshots
+                                    .iter()
+                                    .filter(|s| s.trackers.iter().any(|t| t.url == url))
+                                    .count();
+                                let selected =
+                                    self.tracker_filter.as_deref() == Some(url.as_str());
+                                let label = tracker_host(&url);
+                                let resp = sidebar_row(ui, &label, count, selected);
+                                if resp.clicked() {
+                                    side_action = Some(format!("tracker:{url}"));
+                                }
+                                let resp = resp.on_hover_text(url.clone());
+                                let _ = resp;
+                            }
                         }
                     });
             });
@@ -1680,9 +1714,6 @@ impl TorrentShareApp {
             self.apply_action(act);
         }
         self.ctx_menu_rect = menu_rect.filter(|r| r.is_finite() && *r != Rect::NOTHING);
-        if let Some(act) = action {
-            self.apply_action(act);
-        }
     }
 }
 
@@ -1735,10 +1766,54 @@ fn text_on_selection(ui: &Ui) -> egui::Color32 {
     }
 }
 
-fn sidebar_group(ui: &mut Ui, label: &str) {
+/// Collapsible sidebar group header: chevron + label + the total count on
+/// the right; clicking folds the group down to «header + total» (user
+/// request 29.12.2026: «сворачиваемым до заголовка и общей цифры»). Returns
+/// true when the header was clicked (the caller flips the persisted state).
+fn sidebar_group_header(ui: &mut Ui, label: &str, collapsed: bool, total: usize) -> bool {
     ui.add_space(6.0);
-    ui.label(egui::RichText::new(label).weak().size(11.0).strong());
+    let w = ui.available_width().max(80.0);
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, 24.0), egui::Sense::click());
+    let painter = ui.painter();
+    if resp.hovered() {
+        painter.rect_filled(
+            rect,
+            3.0,
+            if ui.visuals().dark_mode {
+                egui::Color32::from_white_alpha(10)
+            } else {
+                egui::Color32::from_white_alpha(6)
+            },
+        );
+    }
+    let weak = ui.visuals().weak_text_color();
+    let icon = if collapsed {
+        VectorIcon::TriangleRight
+    } else {
+        VectorIcon::TriangleDown
+    };
+    let irect = egui::Rect::from_min_size(
+        egui::pos2(rect.left() + 4.0, rect.center().y - 6.0),
+        egui::vec2(12.0, 12.0),
+    );
+    crate::ui::vector_icons::paint_icon_on(painter, irect, icon, weak);
+    let font = egui::FontId::proportional(11.0);
+    painter.text(
+        egui::pos2(rect.left() + 22.0, rect.center().y),
+        egui::Align2::LEFT_CENTER,
+        label,
+        font.clone(),
+        ui.visuals().text_color(),
+    );
+    painter.text(
+        egui::pos2(rect.right() - 6.0, rect.center().y),
+        egui::Align2::RIGHT_CENTER,
+        &total.to_string(),
+        font,
+        weak,
+    );
     ui.add_space(2.0);
+    resp.clicked()
 }
 
 fn sidebar_row(ui: &mut Ui, label: &str, count: usize, selected: bool) -> egui::Response {
@@ -2318,6 +2393,110 @@ mod tests {
         s.trackers.clear();
         s.peers_known = 5;
         assert_eq!(known_leechers(&s), 5);
+    }
+
+    /// The toolbar is a single row: the state combo («Все …») is gone (state
+    /// lives in the sidebar group) and the filter field sits in the cells row
+    /// (user request 29.12.2026: «убрать инструмент из тулбара где сейчас
+    /// написано все», «фильтр перенести наверх, не надо делать двухэтажное
+    /// меню»).
+    #[test]
+    fn torrents_toolbar_single_row_without_state_combo() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let shared = crate::ui::new_context(
+            crate::config::Config::default(),
+            crate::sudo::Sudo::new(""),
+            rt.handle().clone(),
+        );
+        let mut app = TorrentShareApp::new(shared);
+        let ctx = egui::Context::default();
+        let size = egui::vec2(1200.0, 400.0);
+        let mut input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+            ..Default::default()
+        };
+        input.viewports = std::iter::once((
+            egui::ViewportId::ROOT,
+            egui::ViewportInfo {
+                inner_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                ..Default::default()
+            },
+        ))
+        .collect();
+        let mut out = ctx.run_ui(input, |ui| app.render_toolbar(ui));
+        out.textures_delta.clear();
+        let texts: Vec<String> = out
+            .shapes
+            .iter()
+            .filter_map(|sh| match &sh.shape {
+                egui::epaint::Shape::Text(t) => Some(t.galley.text().to_string()),
+                _ => None,
+            })
+            .collect();
+        let joined = texts.join("|");
+        assert!(
+            !texts.iter().any(|t| t == &i18n::tr("All")),
+            "state combo must be gone from the toolbar: {joined}"
+        );
+        assert!(
+            joined.contains(&i18n::tr("Filter")),
+            "filter field in the toolbar row: {joined}"
+        );
+        assert!(
+            joined.contains(&i18n::tr("Open .torrent…")),
+            "ribbon cells stay in the toolbar: {joined}"
+        );
+    }
+
+    /// Collapsed sidebar groups fold down to the header with the total
+    /// count (user request 29.12.2026: «сворачиваемым до заголовка и общей
+    /// цифры»); the state rows disappear while the header stays.
+    #[test]
+    fn torrents_sidebar_collapsed_groups_hide_rows_keep_header() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let mut cfg = crate::config::Config::default();
+        cfg.ts_state_collapsed = true;
+        let shared = crate::ui::new_context(cfg, crate::sudo::Sudo::new(""), rt.handle().clone());
+        let mut app = TorrentShareApp::new(shared);
+        app.last_refresh = std::time::Instant::now();
+        let ctx = egui::Context::default();
+        let size = egui::vec2(1000.0, 700.0);
+        let mut input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+            ..Default::default()
+        };
+        input.viewports = std::iter::once((
+            egui::ViewportId::ROOT,
+            egui::ViewportInfo {
+                inner_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                ..Default::default()
+            },
+        ))
+        .collect();
+        let mut out = ctx.run_ui(input, |ui| app.render_body(ui));
+        out.textures_delta.clear();
+        let texts: Vec<String> = out
+            .shapes
+            .iter()
+            .filter_map(|sh| match &sh.shape {
+                egui::epaint::Shape::Text(t) => Some(t.galley.text().to_string()),
+                _ => None,
+            })
+            .collect();
+        let joined = texts.join("|");
+        assert!(
+            !joined.contains(&i18n::tr("Seeding")),
+            "collapsed state group must hide its rows: {joined}"
+        );
+        assert!(
+            joined.contains(&i18n::tr("State").to_uppercase()),
+            "group header stays: {joined}"
+        );
+        // The trackers group is NOT collapsed: its header is there too.
+        assert!(
+            joined.contains(&i18n::tr("Trackers").to_uppercase()),
+            "trackers header stays: {joined}"
+        );
     }
 
     /// Fresh page shows a synchronous loading placeholder until the first
