@@ -1,7 +1,9 @@
-//! Torrent search dialog — parity with `TorrentSearchDialog`: sources menu
-//! button + "Show all", search field with Search/Stop, magnet paste row with
-//! Open magnet, hint + status labels, a sortable results table (Name/Size/
-//! Seeds/Source) with an Open/Copy magnet context menu, and Close.
+//! Torrent search tab — qBittorrent-style (user request 29.12.2026): one
+//! toolbar row (sources menu + "Show all" + query field with Search/Stop),
+//! a sortable results table (Name/Size/Seeds/Source) filling the tab with an
+//! Open/Copy magnet context menu carrying glyphs, and the status line in a
+//! bottom strip. Magnet-by-address lives in the Torrents page toolbar; the
+//! window closes via X / Esc.
 
 use std::collections::HashMap;
 use std::sync::mpsc;
@@ -29,14 +31,13 @@ pub struct TorrentSearchApp {
     search_done: bool,
     /// Transient status messages (copy feedback, hash notice, network error).
     message: Option<String>,
-    magnet_input: String,
     sort_col: Option<usize>,
     sort_desc: bool,
     table_state: TableState,
     selected: Option<usize>,
     /// Clipboard text applied on the next frame (egui writes via the output).
     pending_copy: Option<String>,
-    /// Set by the Close button; the host closes the viewport (the legacy
+    /// Set on Esc / window X; the host closes the viewport (the legacy
     /// `eframe::App` wrapper translates it into a close command).
     pub should_close: bool,
 }
@@ -101,7 +102,6 @@ impl TorrentSearchApp {
             failed: Vec::new(),
             search_done: false,
             message: None,
-            magnet_input: String::new(),
             sort_col: None,
             sort_desc: false,
             table_state: TableState::default().with_key("torrent_search.results"),
@@ -240,12 +240,15 @@ impl TorrentSearchApp {
             ui.ctx().request_repaint();
         }
 
-        let mut close = false;
         let mut row_action: Option<(usize, bool)> = None;
 
-        // Unified top toolbar (user request 26.12.2026): sources menu, Show
-        // all, search field + Search/Stop, magnet field + Open magnet and
-        // Close in one top panel — the old bottom Close row is gone.
+        // qBittorrent-style search tab (user request 29.12.2026): ONE toolbar
+        // row (sources, show-all, query field, Search/Stop) and the results
+        // table filling the page; the status line sits in a bottom strip like
+        // the client's status bar. The magnet paste / Open magnet / Close
+        // cells are gone: adding a torrent by magnet address lives in the
+        // page toolbar («Открыть адрес…» on the Torrents page), and the
+        // window closes via X / Esc.
         let bar = egui::Panel::top("search_toolbar")
             .show_separator_line(false)
             .frame(crate::ui::widgets::toolbar_frame(ui));
@@ -282,7 +285,7 @@ impl TorrentSearchApp {
                 let resp = ui.add(
                     crate::ui::widgets::text_field(&mut self.query)
                         .hint_text(i18n::tr("Search torrents…"))
-                        .desired_width(200.0),
+                        .desired_width(260.0),
                 );
                 if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                     self.start_search();
@@ -312,82 +315,51 @@ impl TorrentSearchApp {
                         self.start_search();
                     }
                 }
-                crate::ui::widgets::tool_separator(ui);
-                let mresp = ui.add(
-                    crate::ui::widgets::text_field(&mut self.magnet_input)
-                        .hint_text(i18n::tr("Paste magnet link…"))
-                        .desired_width(200.0),
-                );
-                let magnet_enter =
-                    mresp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                let can_open = !search::normalize_magnet(&self.magnet_input).is_empty();
-                let open_clicked = crate::ui::widgets::tool_button(
-                    ui,
-                    crate::ui::vector_icons::VectorIcon::Link,
-                    &i18n::tr("Open magnet"),
-                    can_open,
-                )
-                .clicked();
-                if magnet_enter || open_clicked {
-                    let text = self.magnet_input.clone();
-                    self.open_magnet(&text);
-                }
-                crate::ui::widgets::tool_separator(ui);
-                if crate::ui::widgets::tool_button(
-                    ui,
-                    crate::ui::vector_icons::VectorIcon::Close,
-                    &i18n::tr("Close"),
-                    true,
-                )
-                .clicked()
-                {
-                    close = true;
-                }
             });
         });
 
-        egui::CentralPanel::no_frame().show(ui, |ui| {
-            // Hint label (gray, word wrap) + status label.
-            ui.add(
-                egui::Label::new(
-                    egui::RichText::new(i18n::tr(
-                        "Torrent indexes are searched by name; a magnet link or a 40-character info hash pasted above opens without searching.",
-                    ))
-                    .weak()
-                    .small(),
-                )
-                .wrap(),
-            );
-            let status = if self.searching {
-                Some(i18n::tr("Searching…"))
-            } else if let Some(m) = &self.message {
-                Some(m.clone())
-            } else if self.search_done {
-                let count = displayed_rows(&self.query, &self.all_rows, self.show_all).len();
-                let mut sources: Vec<String> = self
-                    .sources
+        // Bottom status strip (qBittorrent status bar parity): the search
+        // status line lives at the bottom of the tab, not above the table.
+        let status = if self.searching {
+            Some(i18n::tr("Searching…"))
+        } else if let Some(m) = &self.message {
+            Some(m.clone())
+        } else if self.search_done {
+            let count = displayed_rows(&self.query, &self.all_rows, self.show_all).len();
+            let mut sources: Vec<String> = self
+                .sources
+                .iter()
+                .filter(|s| TORRENT_SOURCES.contains(&s.as_str()))
+                .cloned()
+                .collect();
+            sources.sort_by_key(|s| {
+                TORRENT_SOURCES
                     .iter()
-                    .filter(|s| TORRENT_SOURCES.contains(&s.as_str()))
-                    .cloned()
-                    .collect();
-                sources.sort_by_key(|s| TORRENT_SOURCES.iter().position(|x| *x == s.as_str()).unwrap_or(usize::MAX));
-                Some(search_status_text(
-                    &self.query,
-                    count,
-                    self.all_rows.len(),
-                    &self.counts,
-                    &self.failed,
-                    self.show_all,
-                    &sources,
-                ))
-            } else {
-                None
-            };
-            if let Some(s) = status {
-                ui.add(egui::Label::new(egui::RichText::new(s)).wrap());
-            }
-            ui.add_space(6.0);
+                    .position(|x| *x == s.as_str())
+                    .unwrap_or(usize::MAX)
+            });
+            Some(search_status_text(
+                &self.query,
+                count,
+                self.all_rows.len(),
+                &self.counts,
+                &self.failed,
+                self.show_all,
+                &sources,
+            ))
+        } else {
+            None
+        };
+        if let Some(s) = status {
+            egui::Panel::bottom("search_status")
+                .show_separator_line(false)
+                .frame(crate::ui::widgets::toolbar_frame(ui))
+                .show(ui, |ui| {
+                    ui.add(egui::Label::new(egui::RichText::new(s)).wrap());
+                });
+        }
 
+        egui::CentralPanel::no_frame().show(ui, |ui| {
             // Results table (Name / Size / Seeds / Source).
             let rows = self.displayed();
             let seeding: std::collections::HashSet<String> = {
@@ -436,10 +408,22 @@ impl TorrentSearchApp {
                     .sort(sort)
                     .stretch(Some(0))
                     .stretch_min_content(false)
-                    .context(&[
-                        ("open", i18n::tr("Open magnet").as_str()),
-                        ("copy", i18n::tr("Copy magnet").as_str()),
-                    ])
+                    // Context menu with leading glyphs (user request
+                    // 29.12.2026: icons in every context menu).
+                    .row_context(&|_ri, items| {
+                        items.push((
+                            i18n::tr("Open magnet").to_string(),
+                            "open".to_string(),
+                            true,
+                            Some(crate::ui::vector_icons::VectorIcon::Link),
+                        ));
+                        items.push((
+                            i18n::tr("Copy magnet").to_string(),
+                            "copy".to_string(),
+                            true,
+                            Some(crate::ui::vector_icons::VectorIcon::Copy),
+                        ));
+                    })
                     .row_height(24.0)
                     .header_height(26.0),
             );
@@ -472,10 +456,6 @@ impl TorrentSearchApp {
         if let Some(text) = self.pending_copy.take() {
             ui.ctx().copy_text(text);
         }
-        if close {
-            self.persist_sources();
-            self.should_close = true;
-        }
     }
 }
 
@@ -493,6 +473,70 @@ mod tests {
             infohash: String::new(),
             detail: String::new(),
         }
+    }
+
+    /// qBittorrent-style search tab (user request 29.12.2026): one toolbar
+    // row without the Close / magnet-paste cells, the results table filling
+    // the tab and the status line in a bottom strip.
+    #[test]
+    fn search_tab_has_single_toolbar_and_bottom_status() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let shared = crate::ui::new_context(
+            crate::config::Config::default(),
+            crate::sudo::Sudo::new(""),
+            rt.handle().clone(),
+        );
+        let mut app = TorrentSearchApp::new(shared, None);
+        app.search_done = true;
+        app.query = "ubuntu".to_string();
+        app.all_rows = vec![row("ubuntu 24.04 iso", 100, 5)];
+        let ctx = egui::Context::default();
+        let size = egui::vec2(900.0, 500.0);
+        let mut input = egui::RawInput::default();
+        input.screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size));
+        input.viewports = std::iter::once((
+            egui::ViewportId::ROOT,
+            egui::ViewportInfo {
+                inner_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                ..Default::default()
+            },
+        ))
+        .collect();
+        let mut out = ctx.run_ui(input, |ui| app.render(ui));
+        out.textures_delta.clear();
+        let texts: Vec<(String, f32)> = out
+            .shapes
+            .iter()
+            .filter_map(|sh| match &sh.shape {
+                egui::epaint::Shape::Text(t) => Some((t.galley.text().to_string(), t.pos.y)),
+                _ => None,
+            })
+            .collect();
+        let joined = texts
+            .iter()
+            .map(|(t, _)| t.clone())
+            .collect::<Vec<_>>()
+            .join("|");
+        assert!(
+            !joined.contains(&i18n::tr("Close")),
+            "no Close cell on the tab: {joined}"
+        );
+        assert!(
+            !joined.contains("Paste magnet link"),
+            "no magnet-paste cell on the tab: {joined}"
+        );
+        // Results table headers sit near the top (the table uppercases
+        // headers)…
+        assert!(
+            joined.contains(&i18n::tr("Name").to_uppercase()),
+            "headers: {joined}"
+        );
+        // …and the status line lives in the bottom strip, far below them.
+        let bottom = texts
+            .iter()
+            .filter(|(t, y)| !t.is_empty() && *y > size.y - 60.0)
+            .count();
+        assert!(bottom >= 1, "status strip missing at the bottom: {texts:?}");
     }
 
     #[test]
