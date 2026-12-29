@@ -543,28 +543,12 @@ fn sidebar_row(
     };
     let max_label_w = (row_width - 50.0 - SIDEBAR_LABEL_RIGHT_PAD).max(20.0);
     let shown = sidebar_label_text(ui, label, max_label_w);
-    // The highlight hugs its row (user report 29.12.2026: «пустого места от
-    // текста справа больше чем слева»): left pad before the icon equals the
-    // right pad after the label, in any language; the card itself is sized
-    // to the longest label, so the widest row's pill reaches the card pad.
-    let pill_w = if collapsed {
-        row_width
-    } else {
-        let lg = ui.ctx().fonts_mut(|f| {
-            f.layout_no_wrap(
-                shown.clone(),
-                egui::FontId::proportional(14.0),
-                Color32::WHITE,
-            )
-        });
-        (SIDEBAR_ICON_LEFT
-            + SIDEBAR_ICON_W
-            + SIDEBAR_ICON_GAP
-            + lg.size().x
-            + SIDEBAR_LABEL_RIGHT_PAD)
-            .min(row_width)
-    };
-    let hl = egui::Rect::from_min_size(rect.left_top(), egui::vec2(pill_w, rect.height()));
+    // The highlight spans the WHOLE inner zone of the row (user report
+    // 29.12.2026: «выделение пункта меню должно быть не по длинне пункта, а
+    // по длинне самого длинного пункта!»): every row's selection/hover pill
+    // has the same width; the card is sized to the longest label, so the
+    // inner zone IS the longest item's width.
+    let hl = egui::Rect::from_min_size(rect.left_top(), egui::vec2(row_width, rect.height()));
     ui.painter().rect(
         hl,
         CornerRadius::same(widgets::CORNER_R as u8),
@@ -3822,27 +3806,25 @@ mod tests {
                 _ => None,
             })
             .expect("selected row highlight");
-        let g = {
-            let mut txt = String::new();
-            let mut t_out = ctx.run_ui(egui::RawInput::default(), |ui| {
-                txt = i18n::tr("Overview");
-            });
-            t_out.textures_delta.clear();
-            ctx
-                .fonts_mut(|f| {
-                    f.layout_no_wrap(txt, egui::FontId::proportional(14.0), Color32::WHITE)
-                })
-        };
-        // Direct check: pill width == icon column + label + pads.
-        let expect_pill = SIDEBAR_ICON_LEFT
-            + SIDEBAR_ICON_W
-            + SIDEBAR_ICON_GAP
-            + g.size().x
-            + SIDEBAR_LABEL_RIGHT_PAD;
+        // The highlight spans the whole inner zone (longest-item width).
+        let inner_w = pane.width() - 2.0 * SIDEBAR_PAD as f32;
         assert!(
-            (pill.width() - expect_pill).abs() < 0.5,
-            "pill must hug its label: {:?} vs {expect_pill}",
+            (pill.width() - inner_w).abs() < 0.5,
+            "pill must span the inner zone: {:?} vs {inner_w}",
             pill.width()
+        );
+        // Right pad from the LONGEST label to the card edge == 14 px.
+        // Text edge → highlight edge == 14 px; highlight edge → card edge
+        // == the card pad (12).
+        assert!(
+            (pill.right() - long_right - SIDEBAR_LABEL_RIGHT_PAD).abs() < 0.5,
+            "right pad after the longest label: {:?} vs {:?}",
+            pill.right() - long_right,
+            SIDEBAR_LABEL_RIGHT_PAD
+        );
+        assert!(
+            (pane.right() - pill.right() - SIDEBAR_PAD as f32).abs() < 0.5,
+            "card pad right of the highlight"
         );
         assert!(
             (pill.left() - pane.left() - SIDEBAR_PAD as f32).abs() < 0.5,
@@ -3973,16 +3955,23 @@ mod tests {
                     _ => None,
                 })
                 .expect("selected highlight");
-            let overview = labels
-                .iter()
-                .find(|(t, _, _)| t == &i18n::tr("Overview"))
-                .cloned()
-                .expect("overview label");
+            // The highlight spans the whole inner zone in every language.
+            let inner_w = pane.width() - 2.0 * SIDEBAR_PAD as f32;
             assert!(
-                (pill.right() - overview.2 - SIDEBAR_LABEL_RIGHT_PAD).abs() < 0.5,
-                "lang {lang}: right pad after text: {:?} vs {:?}",
-                pill.right() - overview.2,
+                (pill.width() - inner_w).abs() < 0.5,
+                "lang {lang}: pill must span the inner zone: {:?}",
+                pill.width()
+            );
+            let max_right = labels.iter().map(|(_, _, r)| *r).fold(0.0, f32::max);
+            assert!(
+                (pill.right() - max_right - SIDEBAR_LABEL_RIGHT_PAD).abs() < 0.5,
+                "lang {lang}: right pad after the longest label: {:?} vs {:?}",
+                pill.right() - max_right,
                 SIDEBAR_LABEL_RIGHT_PAD
+            );
+            assert!(
+                (pane.right() - pill.right() - SIDEBAR_PAD as f32).abs() < 0.5,
+                "lang {lang}: card pad right of the highlight"
             );
             assert!(
                 (pill.left() - pane.left() - SIDEBAR_PAD as f32).abs() < 0.5,
