@@ -523,6 +523,7 @@
     "Source": "Джерело",
     "Searching…": "Триває пошук…",
     "The magnet link was copied to the clipboard": "Magnet-посилання скопійовано в буфер обміну",
+    "Search tab": "Пошук",
     "Torrent Search": "Пошук торрентів",
     "Search public torrent networks for the selected model by name": "Шукати у публічних торрент-мережах за назвою вибраної моделі",
     "Torrents found: {count} — {sources}": "Знайдено: {count} — {sources}",

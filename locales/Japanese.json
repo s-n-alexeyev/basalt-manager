@@ -499,6 +499,7 @@
     "Source": "提供元",
     "Searching…": "検索中…",
     "The magnet link was copied to the clipboard": "magnetリンクをクリップボードにコピーしました",
+    "Search tab": "検索",
     "Torrent Search": "Torrent検索",
     "Search public torrent networks for the selected model by name": "選択したモデルの名前を公開 Torrent ネットワークで検索",
     "Torrents found: {count} — {sources}": "検索結果: {count} — {sources}",

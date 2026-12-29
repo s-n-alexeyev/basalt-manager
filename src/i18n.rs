@@ -459,6 +459,20 @@ mod tests {
     use super::*;
 
     #[test]
+    fn search_tab_key_present_in_every_locale() {
+        // The Torrents page tab is called «Поиск», not «Поиск торрентов»
+        // (user request 29.12.2026): every catalog carries the label.
+        for (_stem, json) in BUILTIN_LOCALES {
+            let v: serde_json::Value = serde_json::from_str(json).unwrap();
+            let strings = v
+                .get("strings")
+                .and_then(|s| s.as_object())
+                .unwrap_or_else(|| panic!("{_stem}: no strings object"));
+            assert!(strings.contains_key("Search tab"), "{_stem} missing Search tab");
+        }
+    }
+
+    #[test]
     fn auth_dialog_keys_present_in_every_locale() {
         // The polkit-style password dialog (user request 22.12.2026) needs its
         // title / user line / placeholder translated in every catalog.

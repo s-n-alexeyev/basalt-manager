@@ -2571,10 +2571,27 @@ impl MainWindowApp {
                     if let Some(a) = self.torrents.as_mut() {
                         a.render_toolbar(ui);
                     }
+                } else {
+                    // The search tab replaces the toolbar above the strip
+                    // with its own toolbar (user request 29.12.2026).
+                    if self.torrent_search.is_none() {
+                        self.torrent_search = Some(
+                            crate::ui::torrent_search::TorrentSearchApp::new(
+                                self.shared.clone(),
+                                None,
+                            ),
+                        );
+                    }
+                    if let Some(a) = self.torrent_search.as_mut() {
+                        a.render_search_toolbar(ui);
+                    }
                 }
                 let tabs = vec![
                     widgets::TabSpec::new(i18n::tr("Torrents")),
-                    widgets::TabSpec::new(i18n::tr("Torrent Search")),
+                    // «Поиск», not «Поиск торрентов» (user request
+                    // 29.12.2026: «вкладка поиск торееното должна называть
+                    // просто поиск»).
+                    widgets::TabSpec::new(i18n::tr("Search tab")),
                 ];
                 let bar = widgets::tab_bar(
                     ui,
@@ -2600,7 +2617,7 @@ impl MainWindowApp {
                             );
                         }
                         if let Some(a) = self.torrent_search.as_mut() {
-                            a.render(ui);
+                            a.render_search_body(ui);
                         }
                     }
                 });
@@ -4128,7 +4145,7 @@ mod tests {
         let joined = t.join("|");
         assert!(joined.contains(&i18n::tr("Torrents")), "tabs: {joined}");
         assert!(
-            joined.contains(&i18n::tr("Torrent Search")),
+            joined.contains(&i18n::tr("Search tab")),
             "search tab missing: {joined}"
         );
         app.open_target(MainTarget::TorrentsSearch(Some("q".into())));
@@ -4137,7 +4154,7 @@ mod tests {
         let t = texts(&render_frame(&ctx, &mut app, raw_input_with_pointer(size, None)));
         let joined = t.join("|");
         assert!(
-            joined.contains(&i18n::tr("Torrent Search")),
+            joined.contains(&i18n::tr("Search tab")),
             "search tab renders: {joined}"
         );
     }
@@ -4165,7 +4182,7 @@ mod tests {
                 if text.starts_with("Open .torrent") && cell_y.is_none() {
                     cell_y = Some(t.pos.y);
                 }
-                if text == i18n::tr("Torrent Search") && tab_y.is_none() {
+                if text == i18n::tr("Search tab") && tab_y.is_none() {
                     tab_y = Some(t.pos.y);
                 }
             }

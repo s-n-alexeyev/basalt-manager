@@ -499,6 +499,7 @@
     "Source": "来源",
     "Searching…": "正在搜索…",
     "The magnet link was copied to the clipboard": "magnet 链接已复制到剪贴板",
+    "Search tab": "搜索",
     "Torrent Search": "Torrent 搜索",
     "Search public torrent networks for the selected model by name": "按名称在公开 Torrent 网络中搜索所选模型",
     "Torrents found: {count} — {sources}": "找到：{count} — {sources}",

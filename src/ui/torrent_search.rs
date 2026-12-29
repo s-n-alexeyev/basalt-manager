@@ -218,6 +218,16 @@ impl TorrentSearchApp {
             return;
         }
 
+        self.render_search_toolbar(ui);
+        self.render_search_body(ui);
+    }
+
+    /// Search toolbar: ONE row (sources, show-all, query field, Search/Stop).
+    /// On the Torrents page it is drawn ABOVE the tab strip while the
+    /// «Поиск» tab is active (user request 29.12.2026: «тулбар при выборе
+    /// ее тулбар должен заменяться на тулбар поиска»); dialog mode calls it
+    /// right before [`Self::render_search_body`].
+    pub fn render_search_toolbar(&mut self, ui: &mut Ui) {
         // Poll search results.
         if let Some(rx) = self.search_rx.as_ref() {
             if let Ok(result) = rx.try_recv() {
@@ -239,8 +249,6 @@ impl TorrentSearchApp {
         if self.searching {
             ui.ctx().request_repaint();
         }
-
-        let mut row_action: Option<(usize, bool)> = None;
 
         // qBittorrent-style search tab (user request 29.12.2026): ONE toolbar
         // row (sources, show-all, query field, Search/Stop) and the results
@@ -317,6 +325,11 @@ impl TorrentSearchApp {
                 }
             });
         });
+    }
+
+    /// Search body: the bottom status strip and the results table.
+    pub fn render_search_body(&mut self, ui: &mut Ui) {
+        let mut row_action: Option<(usize, bool)> = None;
 
         // Bottom status strip (qBittorrent status bar parity): the search
         // status line lives at the bottom of the tab, not above the table.

@@ -517,6 +517,7 @@
     "Source": "Fuente",
     "Searching…": "Buscando…",
     "The magnet link was copied to the clipboard": "Enlace magnet copiado al portapapeles",
+    "Search tab": "Búsqueda",
     "Torrent Search": "Búsqueda de torrents",
     "Search public torrent networks for the selected model by name": "Buscar en redes torrent públicas por el nombre del modelo seleccionado",
     "Torrents found: {count} — {sources}": "Torrents encontrados: {count} — {sources}",
