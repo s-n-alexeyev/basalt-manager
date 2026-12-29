@@ -1260,7 +1260,7 @@ impl EngineCardView {
     ) {
         let mut requested: Option<EngineAction> = None;
         card(ui, "engine_card", |ui| {
-            card_heading(ui, VectorIcon::Engine, &i18n::tr("Engine"));
+            card_heading(ui, VectorIcon::Gauge, &i18n::tr("Engine"));
             if let Some((_, at)) = *copied {
                 if at.elapsed() >= Duration::from_secs(2) {
                     *copied = None;
@@ -4842,7 +4842,7 @@ mod tests {
     /// tabs Hardware/Versions/Config/Log, the Basalt Engine header and the
     /// Hardware cards/System sections (Config embeds the full editor toolbar).
     #[test]
-    fn engine_page_has_desktop_tabs_header_hardware_and_embedded_config() {
+    fn engine_page_has_toolbar_bar_tabs_hardware_and_embedded_config() {
         let _guard = crate::ui::measure_guard();
         let ctx = crate::ui::measure_context();
         let rt = tokio::runtime::Runtime::new().unwrap();
@@ -4894,7 +4894,19 @@ mod tests {
         let t = collect(&out);
         let texts: Vec<&str> = t.iter().map(|x| x.0.as_str()).collect();
         let joined = texts.join(" | ");
-        assert!(texts.contains(&"Basalt Engine"), "header title: {joined}");
+        // The hero header is replaced by the toolbar bar (user decision
+        // 29.12.2026): the control cells (power / models / checks) live in
+        // the bar instead of the old 30-px title.
+        let start = i18n::tr("Start engine");
+        assert!(
+            texts.contains(&start.as_str()),
+            "bar power control missing: {joined}"
+        );
+        let checks = i18n::tr("Checks");
+        assert!(
+            texts.contains(&checks.as_str()),
+            "bar checks link missing: {joined}"
+        );
         for key in ["Hardware", "Versions", "Log", "Engine config"] {
             let want = i18n::tr(key);
             assert!(texts.contains(&want.as_str()), "tab {key:?} ({want}) missing: {joined}");

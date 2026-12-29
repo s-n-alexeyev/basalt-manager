@@ -431,7 +431,9 @@ fn build_menu(
         "monitor",
         i18n::tr("Engine"),
         !wizard_open,
-        Some("bolt"),
+        // Engine identity is the gauge glyph everywhere (sidebar + tray);
+        // the lightning bolt stays on the «Basalt update» item below.
+        Some("gauge"),
     );
     let _ = menu.append(&monitor);
     let models = mk(

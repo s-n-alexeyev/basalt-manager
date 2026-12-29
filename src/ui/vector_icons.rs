@@ -30,8 +30,9 @@ pub enum VectorIcon {
     Settings,
     /// About: circled information mark.
     About,
-    /// Engine: lightning bolt.
-    Engine,
+    /// Engine: speedometer gauge (open arc + needle), user choice 29.12.2026
+    /// («значок для меню используй такой» — the gauge, not the lightning bolt).
+    Gauge,
     /// Power / start-stop.
     Power,
     /// Restart / update: circular arrow.
@@ -126,7 +127,7 @@ impl VectorIcon {
         VectorIcon::Torrents,
         VectorIcon::Settings,
         VectorIcon::About,
-        VectorIcon::Engine,
+        VectorIcon::Gauge,
         VectorIcon::Power,
         VectorIcon::Restart,
         VectorIcon::Search,
@@ -172,7 +173,7 @@ impl VectorIcon {
         match page {
             MainPage::Home => VectorIcon::Home,
             MainPage::Models => VectorIcon::Models,
-            MainPage::Engine => VectorIcon::Engine,
+            MainPage::Engine => VectorIcon::Gauge,
             MainPage::Logs => VectorIcon::Logs,
             MainPage::Torrents => VectorIcon::Torrents,
             MainPage::Settings => VectorIcon::Settings,
@@ -190,7 +191,7 @@ impl VectorIcon {
             VectorIcon::Torrents => include_str!("../../assets/icons/torrents.svg"),
             VectorIcon::Settings => include_str!("../../assets/icons/settings.svg"),
             VectorIcon::About => include_str!("../../assets/icons/about.svg"),
-            VectorIcon::Engine => include_str!("../../assets/icons/engine.svg"),
+            VectorIcon::Gauge => include_str!("../../assets/icons/gauge.svg"),
             VectorIcon::Power => include_str!("../../assets/icons/power.svg"),
             VectorIcon::Restart => include_str!("../../assets/icons/restart.svg"),
             VectorIcon::Search => include_str!("../../assets/icons/search.svg"),

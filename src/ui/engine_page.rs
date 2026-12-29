@@ -1,8 +1,10 @@
 //! «Движок» page (user request 28.12.2026): replaces the old Monitoring page
 //! and replicates the basalt-desktop Basalt Engine screen. Tabs: Hardware,
 //! Versions, Config, Log (Overview and Requests stay on their own pages).
-//! The header carries the engine status, active-version link, the animated
-//! power hexagon + model count menu and the doctor checks link.
+//! Styling follows every other page (user request 29.12.2026): a standard
+//! toolbar band on top carries the status, the version link and the control
+//! cells (power / models menu / checks), and the tabs use the shared
+//! [`widgets::tab_bar`] + [`widgets::tab_pane`] card like Overview/Models.
 
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::time::{Duration, Instant};
@@ -490,28 +492,41 @@ impl EnginePage {
 
     pub fn render(&mut self, ui: &mut Ui) {
         self.poll(ui.ctx());
-        let dark = ui.visuals().dark_mode;
-        let page = ui.available_rect_before_wrap();
-        let inner = page.shrink2(vec2(12.0, 10.0));
-        let _ = dark;
-        ui.scope_builder(
-            egui::UiBuilder::new()
-                .max_rect(inner)
-                .layout(egui::Layout::top_down(Align::Min)),
-            |ui| {
-                self.render_header(ui);
-                ui.add_space(6.0);
-                self.render_tabs(ui);
-                self.render_tab_body(ui);
-            },
-        );
+        // Unified top bar (user decision 29.12.2026: «шапку заменю на бар с
+        // меню и помести туда пункты управления»): the former hero header is
+        // gone; status + version and the control cells (power, models menu,
+        // checks) live in the standard toolbar band every other page uses.
+        let bar = egui::Panel::top("engine_toolbar")
+            .show_separator_line(false)
+            .frame(widgets::toolbar_frame(ui));
+        bar.show(ui, |ui| self.render_toolbar(ui));
+        // Tabs + content pane identical to Overview/Models/Settings
+        // («вкладки тоже должны быть как и у остальных»).
+        let tabs: Vec<widgets::TabSpec> =
+            EngineTab::ALL.iter().map(|t| widgets::TabSpec::new(t.title())).collect();
+        let selected = EngineTab::ALL
+            .iter()
+            .position(|t| *t == self.tab)
+            .unwrap_or(0);
+        let out = widgets::tab_bar(ui, "engine_tabs", &tabs, selected);
+        if let Some(i) = out.clicked {
+            if let Some(t) = EngineTab::ALL.get(i) {
+                self.set_tab(*t);
+            }
+        }
+        widgets::tab_pane(ui, &out, |ui| self.render_tab_body(ui));
         // Repaint while something is animating/loading.
         if self.action.is_some() || self.engine_probe.active {
             ui.ctx().request_repaint_after(Duration::from_millis(100));
         }
     }
 
-    fn render_header(&mut self, ui: &mut Ui) {
+    /// Top bar: status + version on the left, then the control cells (power,
+    /// models menu) and the checks link — the standard toolbar vocabulary
+    /// (tool cells + separators) used by every other page (user decision
+    /// 29.12.2026: «шапку заменю на бар с меню и помести туда пункты
+    /// управления»).
+    fn render_toolbar(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
         let active = self.active();
         let action_label = self.action.map(|a| a.label());
@@ -530,38 +545,37 @@ impl EnginePage {
             (i18n::tr("Stopped"), weak)
         };
 
-        let row_w = ui.available_width();
-        let (row, _) = ui.allocate_exact_size(vec2(row_w, 64.0), Sense::hover());
-        // Left column: title + status meta.
-        let mut title_ui = ui.new_child(
-            egui::UiBuilder::new()
-                .max_rect(Rect::from_min_size(row.left_top(), vec2(row.width() - 180.0, row.height())))
-                .layout(egui::Layout::top_down(Align::Min)),
-        );
-        title_ui.spacing_mut().item_spacing.y = 2.0;
-        title_ui.label(RichText::new("Basalt Engine").size(30.0).strong());
-        let mut meta_actions: Vec<(&'static str, bool)> = Vec::new();
-        let version_s = self.active_version();
-        title_ui.horizontal(|ui| {
+        let mut go_versions = false;
+        let mut go_checks = false;
+        let mut power_action: Option<EngineAction> = None;
+        let mut menu_open = self.model_menu_open;
+        let mut model_pick: Option<(String, &'static str)> = None;
+        let mut copied: Option<String> = None;
+
+        ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
+            // Status dot + text.
             let (dot, _) = ui.allocate_exact_size(vec2(8.0, 8.0), Sense::hover());
             ui.painter().circle_filled(dot.center(), 4.0, status_col);
             ui.label(RichText::new(status_text.as_str()).size(13.0).color(status_col));
+            // Version link → Versions tab.
+            let version_s = self.active_version();
             if !version_s.is_empty() {
-                let sep_rect = Rect::from_min_size(ui.cursor().min, vec2(1.0, 12.0));
-                let (sep, _) = ui.allocate_exact_size(sep_rect.size(), Sense::hover());
-                ui.painter().rect_filled(sep, 0.0, ui.visuals().widgets.noninteractive.bg_stroke.color);
                 let label = format!("Basalt {}", version_s);
                 let g = ui.ctx().fonts_mut(|f| {
-                    f.layout_no_wrap(label.clone(), FontId::proportional(13.0), weak)
+                    f.layout_no_wrap(label.clone(), FontId::proportional(13.0), Color32::WHITE)
                 });
-                let w = g.size().x + 14.0;
+                let w = g.size().x + 24.0;
                 let (r, resp) = ui.allocate_exact_size(vec2(w, 20.0), Sense::click());
                 if resp.hovered() {
-                    ui.painter().rect_filled(r, CornerRadius::same(4), ui.visuals().widgets.hovered.bg_fill);
+                    ui.painter().rect_filled(
+                        r,
+                        CornerRadius::same(4),
+                        ui.visuals().widgets.hovered.bg_fill,
+                    );
                 }
                 ui.painter().text(
-                    pos2(r.left() + 4.0, r.center().y),
+                    pos2(r.left() + 6.0, r.center().y),
                     Align2::LEFT_CENTER,
                     label,
                     FontId::proportional(13.0),
@@ -569,7 +583,10 @@ impl EnginePage {
                 );
                 vector_icons::paint_icon(
                     ui,
-                    Rect::from_center_size(pos2(r.right() - 10.0, r.center().y), vec2(12.0, 12.0)),
+                    Rect::from_center_size(
+                        pos2(r.right() - 10.0, r.center().y),
+                        vec2(12.0, 12.0),
+                    ),
                     VectorIcon::TriangleRight,
                     weak,
                 );
@@ -578,109 +595,42 @@ impl EnginePage {
                     .on_hover_text(i18n::tr("All versions"))
                     .clicked()
                 {
-                    meta_actions.push(("versions", true));
+                    go_versions = true;
                 }
             }
-        });
-        if meta_actions.iter().any(|(k, _)| *k == "versions") {
-            self.set_tab(EngineTab::Versions);
-            ctx.request_repaint();
-        }
-
-        // Right column: animated power hexagon + caption/menu.
-        let tools_w = 180.0;
-        let tools_rect = Rect::from_min_size(
-            pos2(row.right() - tools_w, row.top()),
-            vec2(tools_w, row.height()),
-        );
-        let core_rect = Rect::from_min_size(
-            pos2(tools_rect.left(), tools_rect.center().y - 22.0),
-            vec2(44.0, 44.0),
-        );
-        let core_resp = ui.interact(core_rect, ui.scope_id().with("engine_power_core"), Sense::click());
-        let level = if self.action.is_some() {
-            0.45
-        } else if active {
-            1.0
-        } else {
-            0.0
-        };
-        paint_engine_core(ui, core_rect, level);
-        let core_tip = if self.action.is_some() {
-            i18n::tr("Engine operation in progress")
-        } else if active {
-            i18n::tr("Stop engine")
-        } else {
-            i18n::tr("Start engine")
-        };
-        let core_resp = if self.action.is_none() {
-            core_resp.on_hover_cursor(egui::CursorIcon::PointingHand)
-        } else {
-            core_resp
-        };
-        let core_resp = core_resp.on_hover_text(core_tip);
-        if core_resp.clicked() && self.action.is_none() {
-            let action = if active {
-                EngineAction::Stop
-            } else {
-                EngineAction::Start
-            };
-            self.request_action(action);
-        }
-
-        // Caption under the mark: when running -> "N models v" dropdown menu;
-        // otherwise -> Start/Stopped caption.
-        let cap_pos = pos2(core_rect.center().x, core_rect.bottom() + 8.0);
-        if active && self.action.is_none() {
-            let count = self.model_states.len();
-            let count = if count == 0 && !self.current_engine_model().is_empty() {
-                1
-            } else {
-                count
-            };
-            let word = models_caption(count as i64);
-            let font = FontId::proportional(11.0);
-            let g = ui.ctx().fonts_mut(|f| {
-                f.layout_no_wrap(word.clone(), font.clone(), weak)
+            widgets::tool_separator(ui);
+            // Power / start-stop cell.
+            let power_enabled = self.action.is_none();
+            let power_label = action_label.clone().unwrap_or_else(|| {
+                if active {
+                    i18n::tr("Stop engine")
+                } else {
+                    i18n::tr("Start engine")
+                }
             });
-            let trigger_rect = Rect::from_center_size(
-                pos2(cap_pos.x, cap_pos.y + 2.0),
-                vec2((g.size().x + 16.0).max(72.0), 20.0),
-            );
-            let resp = ui.interact(
-                trigger_rect,
-                ui.scope_id().with("engine_models_trigger"),
-                Sense::click(),
-            );
-            if resp.hovered() {
-                ui.painter().rect_filled(
-                    trigger_rect,
-                    CornerRadius::same(4),
-                    ui.visuals().widgets.hovered.bg_fill,
-                );
+            if widgets::tool_button(ui, VectorIcon::Power, &power_label, power_enabled).clicked() {
+                power_action = Some(if active {
+                    EngineAction::Stop
+                } else {
+                    EngineAction::Start
+                });
             }
-            ui.painter().galley(
-                pos2(trigger_rect.left() + 6.0, trigger_rect.center().y - g.size().y * 0.5),
-                g.clone(),
-                weak,
-            );
-            vector_icons::paint_icon(
+            // Models menu cell.
+            let mut count = self.model_states.len();
+            if count == 0 && !self.current_engine_model().is_empty() {
+                count = 1;
+            }
+            let models_cap = models_caption(count as i64);
+            let models_resp = widgets::tool_button(
                 ui,
-                Rect::from_center_size(
-                    pos2(trigger_rect.right() - 9.0, trigger_rect.center().y),
-                    vec2(12.0, 12.0),
-                ),
-                VectorIcon::TriangleDown,
-                weak,
+                VectorIcon::Models,
+                &models_cap,
+                active && self.action.is_none(),
             );
-            if resp.clicked() {
-                self.model_menu_open = !self.model_menu_open;
-                ctx.request_repaint();
+            if models_resp.clicked() {
+                menu_open = !menu_open;
             }
-            let mut menu_open = self.model_menu_open;
-            let mut clicked_model: Option<(String, &'static str)> = None;
-            let mut copied: Option<String> = None;
-            egui::Popup::from_response(&resp)
+            egui::Popup::from_response(&models_resp)
                 .open_bool(&mut menu_open)
                 .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
                 .layout(egui::Layout::top_down_justified(Align::Min))
@@ -693,7 +643,11 @@ impl EnginePage {
                         ui.label(RichText::new(i18n::tr("No model loaded")).weak());
                     }
                     for id in ids {
-                        let raw = self.model_states.get(&id).map(String::as_str).unwrap_or("");
+                        let raw = self
+                            .model_states
+                            .get(&id)
+                            .map(String::as_str)
+                            .unwrap_or("");
                         let state = normalize_server_state(raw);
                         let loaded = is_loaded_server_state(&state);
                         let (st_word, st_col) = if loaded {
@@ -734,9 +688,7 @@ impl EnginePage {
                         if row_resp.1.clicked() {
                             copied = Some(id.clone());
                         }
-                        if !loaded
-                            && !matches!(state.as_str(), "loading" | "unloading")
-                        {
+                        if !loaded && !matches!(state.as_str(), "loading" | "unloading") {
                             let act = ui.allocate_exact_size(vec2(60.0, 22.0), Sense::click());
                             let ar = act.0;
                             if act.1.hovered() {
@@ -754,7 +706,7 @@ impl EnginePage {
                                 ui.visuals().text_color(),
                             );
                             if act.1.clicked() {
-                                clicked_model = Some((id.clone(), "load"));
+                                model_pick = Some((id.clone(), "load"));
                             }
                         } else if loaded {
                             let act = ui.allocate_exact_size(vec2(60.0, 22.0), Sense::click());
@@ -774,34 +726,71 @@ impl EnginePage {
                                 ui.visuals().text_color(),
                             );
                             if act.1.clicked() {
-                                clicked_model = Some((id.clone(), "unload"));
+                                model_pick = Some((id.clone(), "unload"));
                             }
                         }
                     }
                 });
-            self.model_menu_open = menu_open;
-            if let Some(name) = copied {
-                ui.ctx().copy_text(name.clone());
-                self.copied_model = Some((name, Instant::now()));
-            }
-            if let Some((id, verb)) = clicked_model {
-                self.post_model_action(&id, verb);
-                self.model_menu_open = false;
-            }
-        } else {
-            let cap = if self.action.is_some() {
-                i18n::tr("Starting…")
-            } else {
-                i18n::tr("Start")
-            };
-            let g = ui.ctx().fonts_mut(|f| {
-                f.layout_no_wrap(cap.clone(), FontId::proportional(11.0), weak)
+            // Checks link (state-coloured), right-aligned.
+            ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                let (title, color) = self.checks_link_state(ui);
+                let g = ui.ctx().fonts_mut(|f| {
+                    f.layout_no_wrap(title.clone(), FontId::proportional(13.0), Color32::WHITE)
+                });
+                let w = 10.0 + 6.0 + g.size().x + 6.0 + 13.0;
+                let (r, resp) = ui.allocate_exact_size(vec2(w, 20.0), Sense::click());
+                if resp.hovered() {
+                    ui.painter().rect_filled(
+                        r,
+                        CornerRadius::same(4),
+                        ui.visuals().widgets.hovered.bg_fill,
+                    );
+                }
+                vector_icons::paint_icon(
+                    ui,
+                    Rect::from_center_size(
+                        pos2(r.right() - 8.0, r.center().y),
+                        vec2(12.0, 12.0),
+                    ),
+                    VectorIcon::TriangleRight,
+                    weak,
+                );
+                ui.painter().text(
+                    pos2(r.right() - 18.0, r.center().y),
+                    Align2::RIGHT_CENTER,
+                    title,
+                    FontId::proportional(13.0),
+                    color,
+                );
+                ui.painter()
+                    .circle_filled(pos2(r.left() + 5.0, r.center().y), 4.5, color);
+                if resp
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .clicked()
+                {
+                    go_checks = true;
+                }
             });
-            ui.painter().galley(
-                pos2(cap_pos.x - g.size().x * 0.5, cap_pos.y),
-                g,
-                weak,
-            );
+        });
+
+        self.model_menu_open = menu_open;
+        if go_versions {
+            self.set_tab(EngineTab::Versions);
+            ctx.request_repaint();
+        }
+        if let Some(a) = power_action {
+            self.request_action(a);
+        }
+        if let Some(name) = copied {
+            ui.ctx().copy_text(name.clone());
+            self.copied_model = Some((name, Instant::now()));
+        }
+        if let Some((id, verb)) = model_pick {
+            self.post_model_action(&id, verb);
+            self.model_menu_open = false;
+        }
+        if go_checks {
+            self.click_check_link();
         }
     }
 
@@ -861,120 +850,6 @@ impl EnginePage {
             }
         });
         self.last_models_poll = Instant::now() - Duration::from_secs(2);
-    }
-
-    fn render_tabs(&mut self, ui: &mut Ui) {
-        let row_w = ui.available_width();
-        let (row, _) = ui.allocate_exact_size(vec2(row_w, 40.0), Sense::hover());
-        let accent = ui.visuals().selection.bg_fill;
-        let weak = ui.visuals().weak_text_color();
-        let strong = ui.visuals().strong_text_color();
-        let border = widgets::pane_border_color(ui);
-        ui.painter().line_segment(
-            [pos2(row.left(), row.bottom() - 0.5), pos2(row.right(), row.bottom() - 0.5)],
-            Stroke::new(1.0, border),
-        );
-        let mut x = row.left();
-        let mut clicked: Option<EngineTab> = None;
-        for tab in EngineTab::ALL {
-            let label = tab.title();
-            let font = FontId::proportional(14.0);
-            let g = ui.ctx().fonts_mut(|f| {
-                f.layout_no_wrap(label.clone(), font.clone(), strong)
-            });
-            let w = g.size().x + 22.0;
-            let tr = Rect::from_min_size(pos2(x, row.top()), vec2(w, row.height()));
-            let resp = ui.interact(
-                tr,
-                ui.scope_id().with(("engine_tab", tab as u8)),
-                Sense::click(),
-            );
-            let selected = self.tab == tab;
-            let color = if selected { strong } else { weak };
-            let galley = ui.ctx().fonts_mut(|f| {
-                f.layout_no_wrap(label, font, color)
-            });
-            ui.painter().galley(
-                pos2(tr.center().x - galley.size().x * 0.5, tr.center().y - galley.size().y * 0.5),
-                galley,
-                color,
-            );
-            if selected {
-                ui.painter().rect_filled(
-                    Rect::from_min_max(
-                        pos2(tr.left() + 2.0, tr.bottom() - 2.0),
-                        pos2(tr.right() - 2.0, tr.bottom()),
-                    ),
-                    0.0,
-                    accent,
-                );
-            } else if resp.hovered() {
-                ui.painter().rect_filled(
-                    Rect::from_min_max(pos2(tr.left(), tr.bottom() - 2.0), pos2(tr.right(), tr.bottom())),
-                    0.0,
-                    border,
-                );
-            }
-            if resp
-                .on_hover_cursor(egui::CursorIcon::PointingHand)
-                .clicked()
-            {
-                clicked = Some(tab);
-            }
-            x += w + 8.0;
-        }
-        // Checks link at the far right of the strip.
-        let (title, color) = self.checks_link_state(ui);
-        let font = FontId::proportional(13.0);
-        let g = ui.ctx().fonts_mut(|f| {
-            f.layout_no_wrap(title.clone(), font.clone(), color)
-        });
-        let link_w = g.size().x + 46.0;
-        let link_rect = Rect::from_min_size(
-            pos2(row.right() - link_w, row.top() + 8.0),
-            vec2(link_w, 24.0),
-        );
-        let link_resp = ui.interact(
-            link_rect,
-            ui.scope_id().with("engine_checks_link"),
-            Sense::click(),
-        );
-        if link_resp.hovered() {
-            ui.painter().rect_filled(
-                link_rect,
-                CornerRadius::same(4),
-                ui.visuals().widgets.hovered.bg_fill,
-            );
-        }
-        let (dot, _) = ui.allocate_exact_size(vec2(8.0, 8.0), Sense::hover());
-        let _ = dot;
-        let dx = link_rect.left() + 8.0;
-        paint_status_hex(ui.painter(), pos2(dx, link_rect.center().y), 4.5, color);
-        ui.painter().text(
-            pos2(dx + 12.0, link_rect.center().y),
-            Align2::LEFT_CENTER,
-            title,
-            font,
-            color,
-        );
-        vector_icons::paint_icon(
-            ui,
-            Rect::from_center_size(
-                pos2(link_rect.right() - 16.0, link_rect.center().y),
-                vec2(13.0, 13.0),
-            ),
-            VectorIcon::TriangleRight,
-            weak,
-        );
-        if link_resp
-            .on_hover_cursor(egui::CursorIcon::PointingHand)
-            .clicked()
-        {
-            self.click_check_link();
-        }
-        if let Some(tab) = clicked {
-            self.set_tab(tab);
-        }
     }
 
     fn checks_link_state(&self, ui: &Ui) -> (String, Color32) {
@@ -1595,37 +1470,6 @@ fn checks_lines(rep: &PreflightReport) -> String {
     lines.join("\n")
 }
 
-/// Seven-hexagon engine core mark: cells light up with the power level.
-fn paint_engine_core(ui: &Ui, rect: Rect, level: f32) {
-    let accent = ui.visuals().selection.bg_fill;
-    let muted = widgets::pane_border_color(ui);
-    let scale = rect.width() / 68.0;
-    let center = rect.center();
-    let unit = |i: f32| -> egui::Vec2 {
-        let a = i * std::f32::consts::FRAC_PI_3;
-        vec2(a.cos() * scale, a.sin() * scale)
-    };
-    let light = |index: usize| -> f32 {
-        let t = ((level * 782.0 - index as f32 * 92.0) / 230.0).clamp(0.0, 1.0);
-        1.0 - (1.0 - t).powi(2)
-    };
-    for index in 0..7usize {
-        let mut c = center;
-        if index > 0 {
-            c += unit(index as f32 - 0.5) * 22.0 * scale;
-        }
-        let mut pts = Vec::with_capacity(6);
-        for i in 0..6 {
-            let a = i as f32 * std::f32::consts::FRAC_PI_3 - std::f32::consts::FRAC_PI_2;
-            let r = 11.14 * scale;
-            pts.push(pos2(c.x + a.cos() * r, c.y + a.sin() * r));
-        }
-        let t = light(index).clamp(0.0, 1.0);
-        let col = widgets::mix_color(muted, accent, t);
-        ui.painter().add(egui::Shape::convex_polygon(pts, col, Stroke::NONE));
-    }
-}
-
 fn paint_status_hex(p: &egui::Painter, center: egui::Pos2, r: f32, color: Color32) {
     let mut pts = Vec::with_capacity(6);
     for i in 0..6 {
@@ -1827,8 +1671,8 @@ mod tests {
             walk(&sh.shape, &mut texts);
         }
         let joined = texts.join(" | ");
-        assert!(texts.iter().any(|t| t == "Basalt Engine"), "{joined}");
-        assert!(texts.contains(&i18n::tr("Running")), "header status: {joined}");
+        // The hero header is gone; the toolbar bar carries the status.
+        assert!(texts.contains(&i18n::tr("Running")), "bar status: {joined}");
         assert!(texts.contains(&i18n::tr("Graphics cards")), "{joined}");
         assert!(texts.contains(&i18n::tr("Graphics driver")), "{joined}");
         assert!(texts.contains(&i18n::tr("System memory")), "{joined}");
