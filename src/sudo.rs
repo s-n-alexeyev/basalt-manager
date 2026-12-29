@@ -265,6 +265,20 @@ fn capture(mut cmd: Command, stdin_body: Option<&str>) -> CmdResult {
     }
 }
 
+/// True when `res` is sudo REJECTING the supplied password (wrong password /
+/// too many attempts / faillock block), as opposed to the command itself
+/// failing. Used to drop the cached password so we never retry with it
+/// (retrying burns faillock and blocks sudo).
+#[cfg(unix)]
+fn sudo_auth_failure(res: &CmdResult) -> bool {
+    let e = res.stderr.to_ascii_lowercase();
+    e.contains("sorry, try again")
+        || e.contains("incorrect password")
+        || e.contains("too many")
+        || e.contains("blocked")
+        || e.contains("authentication failure")
+}
+
 /// Holds the cached sudo password and runs privileged / plain commands.
 pub struct Sudo {
     password: Mutex<String>,
@@ -290,21 +304,66 @@ impl Sudo {
     /// Run `sudo -S args…` with the cached password (plus optional body) on
     /// stdin. Mirrors Python `_run_sudo`. On Windows there is no sudo: the
     /// command runs directly with `body` as stdin (no password).
+    ///
+    /// Faillock-safe (user complaint 29.12.2026: «он блокируется»): never
+    /// spawns sudo with an empty (unknown / just-rejected) password and drops
+    /// the cached password the moment sudo rejects it, so a stale password is
+    /// never retried — retrying a bad password is what burns faillock and
+    /// eventually blocks sudo.
     pub fn run_sudo(&self, args: &[String], body: Option<&str>) -> CmdResult {
         let arg_refs: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
-        #[cfg(unix)]
-        {
-            let pw = self.password();
-            let mut stdin = format!("{pw}\n");
-            if let Some(b) = body {
-                stdin.push_str(b);
+        self.run_sudo_guarded(&arg_refs, body, None)
+    }
+
+    /// Faillock-safe `sudo -S` runner shared by every privileged path.
+    #[cfg(unix)]
+    fn run_sudo_guarded(
+        &self,
+        args: &[&str],
+        body: Option<&str>,
+        cwd: Option<&Path>,
+    ) -> CmdResult {
+        let pw = self.password();
+        if pw.is_empty() {
+            // Spawning `sudo -S` with an empty password feeds sudo a wrong
+            // password and burns a faillock attempt; require a fresh one
+            // (the UI prompts) instead of hammering.
+            return CmdResult {
+                code: 126,
+                stdout: String::new(),
+                stderr: "sudo password not cached".into(),
+            };
+        }
+        let mut stdin = pw.clone();
+        stdin.push('\n');
+        if let Some(b) = body {
+            stdin.push_str(b);
+        }
+        let res = run_sudo_raw_in_dir(args, Some(&stdin), cwd);
+        if sudo_auth_failure(&res) {
+            // sudo rejected the cached password: drop it so no later call
+            // retries with it. Surface a hard block instead of failing quiet.
+            self.set_password("");
+            let low = res.stderr.to_ascii_lowercase();
+            if low.contains("blocked") || low.contains("too many") {
+                let body = if res.stderr.trim().is_empty() {
+                    "sudo blocked after too many attempts".to_string()
+                } else {
+                    res.stderr.trim().to_string()
+                };
+                crate::notify::notify(&crate::paths::APP_NAME, &body);
             }
-            run_sudo_raw(&arg_refs, Some(&stdin))
         }
-        #[cfg(not(unix))]
-        {
-            run_sudo_raw(&arg_refs, body)
-        }
+        res
+    }
+    #[cfg(not(unix))]
+    fn run_sudo_guarded(
+        &self,
+        args: &[&str],
+        body: Option<&str>,
+        _cwd: Option<&Path>,
+    ) -> CmdResult {
+        run_sudo_raw(args, body)
     }
 
     /// Run a command without sudo.
@@ -342,8 +401,7 @@ impl Sudo {
         #[cfg(unix)]
         {
             let arg_refs: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
-            let pw = self.password();
-            run_sudo_raw_in_dir(&arg_refs, Some(&format!("{pw}\n")), Some(dir))
+            self.run_sudo_guarded(&arg_refs, None, Some(dir))
         }
         #[cfg(not(unix))]
         {
@@ -357,8 +415,7 @@ impl Sudo {
     pub fn run_uv_sync(&self, dir: &Path) -> CmdResult {
         #[cfg(unix)]
         {
-            let pw = self.password();
-            run_sudo_raw_in_dir(&["uv", "sync"], Some(&format!("{pw}\n")), Some(dir))
+            self.run_sudo_guarded(&["uv", "sync"], None, Some(dir))
         }
         #[cfg(not(unix))]
         {
@@ -540,6 +597,42 @@ fn json_equal_unordered(a: &serde_json::Value, b: &serde_json::Value) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[cfg(unix)]
+    fn sudo_auth_failure_detects_rejection_not_command_failure() {
+        let mk = |code: i32, stderr: &str| CmdResult {
+            code,
+            stdout: String::new(),
+            stderr: stderr.to_string(),
+        };
+        // sudo rejecting the password (these burn faillock):
+        assert!(sudo_auth_failure(&mk(
+            1,
+            "sudo: [sudo] password for user:\nsorry, try again.\n"
+        )));
+        assert!(sudo_auth_failure(&mk(1, "sudo: 3 incorrect password attempts")));
+        assert!(sudo_auth_failure(&mk(1, "sudo: too many attempts")));
+        assert!(sudo_auth_failure(&mk(1, "faillock: user is blocked")));
+        // A plain command failure is NOT an auth rejection (must not clear
+        // the cached password):
+        assert!(!sudo_auth_failure(&mk(1, "cat: /x: Permission denied")));
+        assert!(!sudo_auth_failure(&mk(127, "uv: command not found")));
+        assert!(!sudo_auth_failure(&mk(0, "")));
+    }
+
+    #[test]
+    fn sudo_guarded_never_spawns_with_empty_password() {
+        // An empty (unknown / just-rejected) cache must not spawn `sudo -S`
+        // (that would feed sudo a wrong password and burn a faillock attempt);
+        // it returns a "password required" result instead.
+        let s = Sudo::new("");
+        let res = s.run_sudo(&["true".to_string()], None);
+        assert_eq!(res.code, 126);
+        assert!(res.stderr.contains("not cached"));
+        let res2 = s.run_sudo_in_dir(&["true".to_string()], std::path::Path::new("/tmp"));
+        assert_eq!(res2.code, 126);
+    }
 
     #[test]
     fn unordered_json_equality_ignores_key_order() {

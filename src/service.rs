@@ -32,9 +32,15 @@ pub fn daemon_requires_password() -> bool {
 /// Run `systemctl args…` without root; retry with sudo only if the plain call
 /// fails. Mirrors `_query_systemd`.
 pub fn query_systemd(sudo: &Sudo, args: &[&str]) -> CmdResult {
+    // Plain `systemctl` only: background queries must never fall back to
+    // sudo (user complaint 29.12.2026: repeated sudo attempts with a stale
+    // cached password burn faillock and block sudo). Read-only systemctl
+    // queries work without root; privileged actions go through the explicit
+    // start/stop/restart paths instead.
+    let _ = sudo;
     let mut plain = Command::new("systemctl");
     plain.args(args).stdout(Stdio::piped()).stderr(Stdio::piped());
-    let res = match plain.output() {
+    match plain.output() {
         Ok(out) => CmdResult {
             code: out.status.code().unwrap_or(-1),
             stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
@@ -45,17 +51,6 @@ pub fn query_systemd(sudo: &Sudo, args: &[&str]) -> CmdResult {
             stdout: String::new(),
             stderr: e.to_string(),
         },
-    };
-    if res.code == 0 {
-        return res;
-    }
-    let mut sargs = vec!["systemctl".to_string()];
-    sargs.extend(args.iter().map(|s| s.to_string()));
-    let fallback = sudo.run_sudo(&sargs, None);
-    if fallback.code == 0 {
-        fallback
-    } else {
-        res
     }
 }
 
@@ -315,20 +310,16 @@ pub fn service_is_active(sudo: &Sudo, service: &str) -> bool {
     }
     #[cfg(unix)]
     {
+        // Plain `is-active` only: background status polls must not fall back
+        // to sudo (stale-password retries burn faillock and block sudo,
+        // user complaint 29.12.2026). `is-active` is readable without root.
+        let _ = sudo;
         let mut plain = Command::new("systemctl");
         plain.args(["is-active", "--quiet", service]);
-        if let Ok(out) = plain.output() {
-            match out.status.code().unwrap_or(-1) {
-                0 => return true,
-                1 | 3 | 4 => return false,
-                _ => {}
-            }
+        match plain.output() {
+            Ok(out) => out.status.code().unwrap_or(-1) == 0,
+            Err(_) => false,
         }
-        let res = sudo.run_sudo(
-            &["systemctl".to_string(), "is-active".to_string(), "--quiet".to_string(), service.to_string()],
-            None,
-        );
-        res.code == 0
     }
 }
 
