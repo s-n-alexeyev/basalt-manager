@@ -813,9 +813,17 @@ impl EnginePage {
             .unwrap_or_default();
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
-            ui.add_sized(
-                vec2(200.0, 28.0),
-                widgets::text_field(&mut self.log_search).hint_text(i18n::tr("Search")),
+            // Standard stacked search cell (magnifier above a narrow field),
+            // same as the Models toolbar — the log search used to be a wide
+            // lone input (user 29.12.2026: «поиск тоже оформлен нетипично»).
+            // The icon is decorative: log filtering is live on keystrokes.
+            let _field = widgets::tool_field(
+                ui,
+                VectorIcon::Search,
+                &mut self.log_search,
+                &i18n::tr("Search"),
+                widgets::FIELD_W,
+                false,
             );
             let fb = widgets::tool_button_sub(
                 ui,
