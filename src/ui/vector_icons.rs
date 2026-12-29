@@ -85,6 +85,9 @@ pub enum VectorIcon {
     /// SHA-256 / hash: hashtag (user request 29.12.2026: «значок посчитать
     /// sha256 … должен быть значком хэштега»).
     Hash,
+    /// Visibility eye: the «Показывать все» toggle cell of the torrent
+    /// search toolbar (user request 29.12.2026: «нормальные кнопки»).
+    Eye,
     /// Start / load into engine: play triangle.
     Play,
     /// Stop / cancel an active action: square.
@@ -125,7 +128,7 @@ pub enum VectorIcon {
 
 impl VectorIcon {
     /// Every icon variant — used by tests and the asset rasteriser.
-    pub const ALL: [VectorIcon; 47] = [
+    pub const ALL: [VectorIcon; 48] = [
         VectorIcon::Home,
         VectorIcon::Models,
         VectorIcon::Monitoring,
@@ -158,6 +161,7 @@ impl VectorIcon {
         VectorIcon::Pencil,
         VectorIcon::Calculator,
         VectorIcon::Hash,
+        VectorIcon::Eye,
         VectorIcon::Play,
         VectorIcon::Stop,
         VectorIcon::Cancel,
@@ -228,6 +232,7 @@ impl VectorIcon {
             VectorIcon::Pencil => include_str!("../../assets/icons/pencil.svg"),
             VectorIcon::Calculator => include_str!("../../assets/icons/calculator.svg"),
             VectorIcon::Hash => include_str!("../../assets/icons/hash.svg"),
+            VectorIcon::Eye => include_str!("../../assets/icons/eye.svg"),
             VectorIcon::Play => include_str!("../../assets/icons/play.svg"),
             VectorIcon::Stop => include_str!("../../assets/icons/stop.svg"),
             VectorIcon::Cancel => include_str!("../../assets/icons/cancel.svg"),

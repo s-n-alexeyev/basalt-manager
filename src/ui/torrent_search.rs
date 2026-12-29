@@ -21,6 +21,8 @@ pub struct TorrentSearchApp {
     shared: Shared,
     query: String,
     sources: Vec<String>,
+    /// Sources ribbon cell popup open state (user request 29.12.2026).
+    sources_menu_open: bool,
     show_all: bool,
     searching: bool,
     search_rx: Option<mpsc::Receiver<SearchResult>>,
@@ -94,6 +96,7 @@ impl TorrentSearchApp {
             shared,
             query,
             sources,
+            sources_menu_open: false,
             show_all: false,
             searching: false,
             search_rx: None,
@@ -263,45 +266,82 @@ impl TorrentSearchApp {
         bar.show(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
+                use crate::ui::vector_icons::VectorIcon;
+                // Ribbon-cell vocabulary for the whole row (user request
+                // 29.12.2026: «сделай нормальные кнопки у тулбара»): sources
+                // cell with the enabled-count sub-caption and a check-marked
+                // popup, a show-all toggle cell, the stacked search field and
+                // the Search/Stop cell — no pill menu button, no bare
+                // checkbox.
                 let enabled = self.sources.len();
                 let total = TORRENT_SOURCES.len();
-                let label = i18n::tr_f(
-                    "Sources: {enabled} of {total}",
-                    &[
-                        ("enabled", &enabled.to_string()),
-                        ("total", &total.to_string()),
-                    ],
+                let sources_resp = crate::ui::widgets::tool_button_sub(
+                    ui,
+                    VectorIcon::Filter,
+                    &i18n::tr("Sources"),
+                    &format!("{enabled}/{total}"),
+                    true,
                 );
-                ui.menu_button(label, |ui| {
-                    for source in TORRENT_SOURCES {
-                        let mut on = self.sources.contains(&source.to_string());
-                        if ui.checkbox(&mut on, *source).changed() {
-                            if on {
-                                if !self.sources.iter().any(|s| s == source) {
+                if sources_resp.clicked() {
+                    self.sources_menu_open = !self.sources_menu_open;
+                }
+                egui::Popup::from_response(&sources_resp)
+                    .open_bool(&mut self.sources_menu_open)
+                    .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                    .layout(egui::Layout::top_down_justified(egui::Align::Min))
+                    .show(|ui| {
+                        for source in TORRENT_SOURCES {
+                            let mark = if self.sources.iter().any(|s| s == source) {
+                                "✓ "
+                            } else {
+                                ""
+                            };
+                            if crate::ui::widgets::menu_item(
+                                ui,
+                                &format!("{mark}{source}"),
+                                true,
+                            ) {
+                                if self.sources.iter().any(|s| s == source) {
+                                    self.sources.retain(|s| s != source);
+                                } else {
                                     self.sources.push(source.to_string());
                                 }
-                            } else {
-                                self.sources.retain(|s| s != source);
                             }
                         }
-                    }
-                });
-                ui.checkbox(&mut self.show_all, i18n::tr("Show all")).on_hover_text(i18n::tr(
+                    });
+                let show_all_resp = crate::ui::widgets::tool_toggle(
+                    ui,
+                    VectorIcon::Eye,
+                    &i18n::tr("Show all"),
+                    self.show_all,
+                    true,
+                )
+                .on_hover_text(i18n::tr(
                     "Show every returned row, including results that share no words with the query.",
                 ));
+                if show_all_resp.clicked() {
+                    self.show_all = !self.show_all;
+                }
                 crate::ui::widgets::tool_separator(ui);
-                let resp = ui.add(
-                    crate::ui::widgets::text_field(&mut self.query)
-                        .hint_text(i18n::tr("Search torrents…"))
-                        .desired_width(260.0),
+                let outcome = crate::ui::widgets::tool_field(
+                    ui,
+                    VectorIcon::Search,
+                    &mut self.query,
+                    &i18n::tr("Search torrents…"),
+                    crate::ui::widgets::FIELD_W,
+                    false,
                 );
-                if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                if (outcome.icon_clicked
+                    || (outcome.field.lost_focus()
+                        && ui.input(|i| i.key_pressed(egui::Key::Enter))))
+                    && !self.searching
+                {
                     self.start_search();
                 }
                 if self.searching {
                     if crate::ui::widgets::tool_button(
                         ui,
-                        crate::ui::vector_icons::VectorIcon::Stop,
+                        VectorIcon::Stop,
                         &i18n::tr("Stop"),
                         true,
                     )
@@ -314,7 +354,7 @@ impl TorrentSearchApp {
                     let can = !self.query.trim().is_empty() && !self.sources.is_empty();
                     if crate::ui::widgets::tool_button(
                         ui,
-                        crate::ui::vector_icons::VectorIcon::Search,
+                        VectorIcon::Search,
                         &i18n::tr("Search"),
                         can,
                     )
@@ -550,6 +590,56 @@ mod tests {
             .filter(|(t, y)| !t.is_empty() && *y > size.y - 60.0)
             .count();
         assert!(bottom >= 1, "status strip missing at the bottom: {texts:?}");
+    }
+
+    /// The search toolbar uses the ribbon-cell vocabulary (user request
+    /// 29.12.2026: «сделай нормальные кнопки у тулбара»): the sources cell
+    /// carries the enabled-count sub-caption, «Показывать все» is a toggle
+    /// cell — the old pill label «Sources: 5 of 5» is gone.
+    #[test]
+    fn search_toolbar_uses_ribbon_cells() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let shared = crate::ui::new_context(
+            crate::config::Config::default(),
+            crate::sudo::Sudo::new(""),
+            rt.handle().clone(),
+        );
+        let mut app = TorrentSearchApp::new(shared, None);
+        let ctx = egui::Context::default();
+        let size = egui::vec2(1200.0, 400.0);
+        let mut input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+            ..Default::default()
+        };
+        input.viewports = std::iter::once((
+            egui::ViewportId::ROOT,
+            egui::ViewportInfo {
+                inner_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                ..Default::default()
+            },
+        ))
+        .collect();
+        let mut out = ctx.run_ui(input, |ui| app.render_search_toolbar(ui));
+        out.textures_delta.clear();
+        let texts: Vec<String> = out
+            .shapes
+            .iter()
+            .filter_map(|sh| match &sh.shape {
+                egui::epaint::Shape::Text(t) => Some(t.galley.text().to_string()),
+                _ => None,
+            })
+            .collect();
+        let joined = texts.join("|");
+        assert!(joined.contains(&i18n::tr("Sources")), "sources cell: {joined}");
+        assert!(joined.contains("5/5"), "enabled-count sub-caption: {joined}");
+        assert!(
+            !joined.contains("Sources: 5 of 5"),
+            "old pill label must be gone: {joined}"
+        );
+        assert!(
+            joined.contains(&i18n::tr("Show all")),
+            "show-all toggle cell: {joined}"
+        );
     }
 
     #[test]
