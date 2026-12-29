@@ -513,9 +513,10 @@ impl EngineVersionApp {
                     title_ui.add(
                         egui::Label::new(RichText::new(desc).size(12.5).weak()).wrap(),
                     );
-                    // Right status hexagon.
+                    // Right status hexagon (static status colour: the accent
+                    // treatment belongs to the Overview hourglass, not here).
                     let center = pos2(rect.right() - 26.0, rect.center().y);
-                    let status_col = if installed { green } else if actionable { weak } else { weak };
+                    let status_col = if installed { green } else { weak };
                     paint_versions_hex(ui.painter(), center, 8.0, status_col, installed);
                     if resp.clicked() && actionable {
                         clicked_row = Some(idx);
@@ -888,6 +889,63 @@ mod tests {
             notes: String::new(),
             size: None,
         }
+    }
+
+    /// Status hexagons keep their static status colours (green filled for
+    /// the installed row, weak outline for the rest): the accent / «живой»
+    /// treatment belongs to the Overview hourglass (user clarification
+    /// 29.12.2026: «я имел в виду анимация песочные часы захардкожена»).
+    #[test]
+    fn versions_hexagons_keep_static_status_colors() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let shared = crate::ui::new_context(
+            crate::config::Config::default(),
+            crate::sudo::Sudo::new(""),
+            rt.handle().clone(),
+        );
+        let mut app = EngineVersionApp::new(shared.clone());
+        app.rx = None;
+        app.releases = vec![
+            rel("v1.2.0", "2026-01-03", "u2", false),
+            rel("v1.1.0", "2026-01-02", "u1", false),
+        ];
+        app.current = "v1.1.0".into();
+        app.loading = false;
+        app.error.clear();
+        let ctx = egui::Context::default();
+        let size = vec2(1100.0, 800.0);
+        let mut input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+            ..Default::default()
+        };
+        input.viewports = std::iter::once((
+            egui::ViewportId::ROOT,
+            egui::ViewportInfo {
+                inner_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                ..Default::default()
+            },
+        ))
+        .collect();
+        let mut out = ctx.run_ui(input, |ui| app.render_versions_tab(ui));
+        out.textures_delta.clear();
+        let green = Color32::from_rgb(0x4A, 0xDE, 0x80); // dark-mode success colour
+        let weak = ctx.global_style().visuals.weak_text_color();
+        let mut filled_green = false;
+        let mut outline_weak = false;
+        for sh in &out.shapes {
+            if let egui::epaint::Shape::Path(p) = &sh.shape {
+                if p.stroke.width == 0.0 && p.fill == green {
+                    filled_green = true;
+                }
+                if p.fill == Color32::TRANSPARENT
+                    && p.stroke.color == egui::epaint::ColorMode::Solid(weak)
+                {
+                    outline_weak = true;
+                }
+            }
+        }
+        assert!(filled_green, "installed hexagon must be filled green");
+        assert!(outline_weak, "other hexagons keep a weak outline");
     }
 
     /// While the releases load the list area shows a synchronous placeholder

@@ -2620,7 +2620,7 @@ fn hg_tone_at(ux: f32, uy: f32, f: &HourglassFrame) -> f32 {
 }
 
 /// Halftone paint for a tone level: a discrete `(colour, alpha)` pair built
-/// only from the board palette (amber tier, background, white). `None` for dark
+/// only from the board palette (system accent, background, white). `None` for dark
 /// cells so the grid outline shows through. `glow` scales the two dimmest
 /// spill steps (the slow "breathing" of the bloom).
 fn hg_tone_paint(t: f32, pal: &BoardPalette, glow: f32) -> Option<(Color32, u8)> {
@@ -2628,24 +2628,26 @@ fn hg_tone_paint(t: f32, pal: &BoardPalette, glow: f32) -> Option<(Color32, u8)>
         return None;
     }
     // Quantise into halftone steps so every hexagon is a flat tone. The dim
-    // steps stay pure amber (golden bloom over the dark pane) rather than
-    // mixing towards the background, which would desaturate to olive.
+    // steps stay pure base colour (bloom over the dark pane) rather than
+    // mixing towards the background, which would desaturate to olive. The
+    // base is the SYSTEM ACCENT (live, user request 29.12.2026: «должен быть
+    // акцентный», «системный акцент, живой»), not a hard-coded amber.
     let q = (t * 7.0).round() / 7.0;
-    let amber = pal.tiers[3];
+    let base = pal.accent;
     let (col, a) = if q <= 1.0 / 7.0 {
-        (mix(amber, pal.bg, 0.45), 60.0)
+        (mix(base, pal.bg, 0.45), 60.0)
     } else if q <= 2.0 / 7.0 {
-        (mix(amber, pal.bg, 0.18), 104.0)
+        (mix(base, pal.bg, 0.18), 104.0)
     } else if q <= 3.0 / 7.0 {
-        (amber, 148.0)
+        (base, 148.0)
     } else if q <= 4.0 / 7.0 {
-        (mix(amber, Color32::WHITE, 0.14), 188.0)
+        (mix(base, Color32::WHITE, 0.14), 188.0)
     } else if q <= 5.0 / 7.0 {
-        (mix(amber, Color32::WHITE, 0.26), 214.0)
+        (mix(base, Color32::WHITE, 0.26), 214.0)
     } else if q <= 6.0 / 7.0 {
-        (mix(amber, Color32::WHITE, 0.42), 236.0)
+        (mix(base, Color32::WHITE, 0.42), 236.0)
     } else {
-        (mix(amber, Color32::WHITE, 0.66), 253.0)
+        (mix(base, Color32::WHITE, 0.66), 253.0)
     };
     let a = if q <= 2.0 / 7.0 { a * glow } else { a };
     Some((col, a.clamp(0.0, 255.0) as u8))
@@ -4673,6 +4675,57 @@ mod tests {
         assert!(cells > 100, "hourglass cells are actually painted, got {cells}");
     }
 
+    /// The hourglass halftone hexagons are tinted with the SYSTEM ACCENT
+    /// (user request 29.12.2026: «должен быть акцентный», «системный акцент,
+    /// живой»), not the hard-coded amber tier colour. The bright steps carry
+    /// fixed alphas, so their exact colors are predictable; the old amber
+    /// palette must not show up at all.
+    #[test]
+    fn hourglass_hexagons_use_system_accent() {
+        let mut d = EngineDashboard::default();
+        d.engine.model = "M".into();
+        d.live.state = "idle".into();
+        let mut board = BoardView::default();
+        let ctx = egui::Context::default();
+        let size = vec2(1280.0, 900.0);
+        let mut out = ctx.run_ui(headless_board_input(size, None), |ui| {
+            board.render(ui, &d);
+        });
+        out.textures_delta.clear();
+        let accent = ctx.global_style().visuals.selection.bg_fill;
+        let amber = Color32::from_rgb(0xC9, 0xA2, 0x4B);
+        let accent_steps: Vec<Color32> = vec![
+            with_alpha(accent, 148),
+            with_alpha(mix(accent, Color32::WHITE, 0.14), 188),
+            with_alpha(mix(accent, Color32::WHITE, 0.26), 214),
+            with_alpha(mix(accent, Color32::WHITE, 0.42), 236),
+            with_alpha(mix(accent, Color32::WHITE, 0.66), 253),
+        ];
+        let amber_steps: Vec<Color32> = vec![
+            with_alpha(amber, 148),
+            with_alpha(mix(amber, Color32::WHITE, 0.14), 188),
+            with_alpha(mix(amber, Color32::WHITE, 0.26), 214),
+            with_alpha(mix(amber, Color32::WHITE, 0.42), 236),
+            with_alpha(mix(amber, Color32::WHITE, 0.66), 253),
+        ];
+        let mut has_accent = false;
+        let mut has_amber = false;
+        for sh in &out.shapes {
+            if let egui::epaint::Shape::Path(p) = &sh.shape {
+                if p.points.len() == 6 && p.fill.a() >= 40 {
+                    if accent_steps.contains(&p.fill) {
+                        has_accent = true;
+                    }
+                    if amber_steps.contains(&p.fill) {
+                        has_amber = true;
+                    }
+                }
+            }
+        }
+        assert!(has_accent, "hourglass cells must be tinted with the accent");
+        assert!(!has_amber, "hard-coded amber must be gone from the hourglass");
+    }
+
     #[test]
     fn hourglass_is_hidden_once_the_matrix_has_data() {
         // Live lookup activity (engine serving + rates on the map) switches
@@ -4809,12 +4862,12 @@ mod tests {
                 prev = a;
             }
         }
-        // The hottest step is the brightest, and the colour is warm (amber mixed
-        // towards white), proving the ramp reads the palette rather than a fixed
-        // hue.
+        // The hottest step is the brightest and is exactly the palette accent
+        // mixed towards white, proving the ramp reads the palette accent
+        // (system accent, user request 29.12.2026) rather than a fixed hue.
         let (hot_col, hot_a) = hg_tone_paint(1.0, &pal, 1.0).unwrap();
         assert_eq!(hot_a, 253);
-        assert!(hot_col.g() > hot_col.b(), "hot tone is warm");
+        assert_eq!(hot_col, mix(pal.accent, Color32::WHITE, 0.66));
     }
 
     #[test]
