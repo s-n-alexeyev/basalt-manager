@@ -323,45 +323,47 @@ impl TorrentSearchApp {
                     self.show_all = !self.show_all;
                 }
                 crate::ui::widgets::tool_separator(ui);
+                // The search trigger lives on the field's own magnifier
+                // (user request 29.12.2026: «ты зачем отдельно кнопку найти
+                // поилепил???» — no separate ribbon cell): click starts the
+                // search, click during a search cancels it; the busy ring
+                // rotates on the icon while running (Models pattern) and
+                // Enter in the field also starts.
                 let outcome = crate::ui::widgets::tool_field(
                     ui,
                     VectorIcon::Search,
                     &mut self.query,
                     &i18n::tr("Search torrents…"),
                     crate::ui::widgets::FIELD_W,
-                    false,
+                    true,
                 );
-                if (outcome.icon_clicked
-                    || (outcome.field.lost_focus()
-                        && ui.input(|i| i.key_pressed(egui::Key::Enter))))
-                    && !self.searching
-                {
+                let enter =
+                    outcome.field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                let can = !self.query.trim().is_empty() && !self.sources.is_empty();
+                if outcome.icon_clicked {
+                    if self.searching {
+                        self.searching = false;
+                        self.search_rx = None;
+                    } else if can {
+                        self.start_search();
+                    }
+                } else if enter && can && !self.searching {
                     self.start_search();
                 }
                 if self.searching {
-                    if crate::ui::widgets::tool_button(
+                    let phase = (ui.input(|i| i.time) as f32 * 1.3).fract();
+                    crate::ui::widgets::paint_busy_arc(
                         ui,
-                        VectorIcon::Stop,
-                        &i18n::tr("Stop"),
-                        true,
-                    )
-                    .clicked()
-                    {
-                        self.searching = false;
-                        self.search_rx = None;
-                    }
-                } else {
-                    let can = !self.query.trim().is_empty() && !self.sources.is_empty();
-                    if crate::ui::widgets::tool_button(
-                        ui,
-                        VectorIcon::Search,
-                        &i18n::tr("Search"),
-                        can,
-                    )
-                    .clicked()
-                    {
-                        self.start_search();
-                    }
+                        outcome.icon_rect.center(),
+                        12.5,
+                        phase,
+                        crate::ui::accent_color(!ui.visuals().dark_mode),
+                    );
+                    let _ = outcome
+                        .icon_resp
+                        .on_hover_text(i18n::tr("Searching…"));
+                    ui.ctx()
+                        .request_repaint_after(std::time::Duration::from_millis(60));
                 }
             });
         });
@@ -640,6 +642,62 @@ mod tests {
             joined.contains(&i18n::tr("Show all")),
             "show-all toggle cell: {joined}"
         );
+        assert!(
+            !texts.iter().any(|t| t == &i18n::tr("Search")),
+            "the separate «Найти» cell must be gone: {joined}"
+        );
+    }
+
+    /// While a search runs the busy ring rotates on the field's own
+    /// magnifier (Models pattern, user request 29.12.2026: no separate
+    /// search cell) — one extra painted shape versus the idle toolbar.
+    #[test]
+    fn search_toolbar_busy_ring_on_icon_while_searching() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let shared = crate::ui::new_context(
+            crate::config::Config::default(),
+            crate::sudo::Sudo::new(""),
+            rt.handle().clone(),
+        );
+        let ctx = egui::Context::default();
+        let size = egui::vec2(1200.0, 400.0);
+        let input = || {
+            let mut i = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                ..Default::default()
+            };
+            i.viewports = std::iter::once((
+                egui::ViewportId::ROOT,
+                egui::ViewportInfo {
+                    inner_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                    ..Default::default()
+                },
+            ))
+            .collect();
+            i
+        };
+        let mut idle = TorrentSearchApp::new(shared.clone(), None);
+        let mut busy = TorrentSearchApp::new(shared, None);
+        busy.query = "x".to_string();
+        busy.searching = true;
+        let mut out_idle = ctx.run_ui(input(), |ui| idle.render_search_toolbar(ui));
+        out_idle.textures_delta.clear();
+        let mut out_busy = ctx.run_ui(input(), |ui| busy.render_search_toolbar(ui));
+        out_busy.textures_delta.clear();
+        // The busy ring is a 2 px accent-coloured path over the icon; the
+        // idle toolbar has no such shape.
+        let ring = |out: &egui::FullOutput| -> bool {
+            let accent = crate::ui::accent_color(false);
+            out.shapes.iter().any(|sh| match &sh.shape {
+                egui::epaint::Shape::Path(p) => {
+                    p.stroke.width == 2.0
+                        && p.stroke.color == egui::epaint::ColorMode::Solid(accent)
+                }
+                _ => false,
+            })
+        };
+        assert!(ring(&out_busy), "busy ring painted on the icon");
+        assert!(!ring(&out_idle), "no ring while idle");
     }
 
     #[test]
