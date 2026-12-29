@@ -77,12 +77,14 @@ impl MainPage {
     ];
 
     /// Pages listed in the main body of the sidebar. Settings lives in the
-    /// footer; Config/Versions are tabs inside Engine now.
-    pub const PRIMARY: [MainPage; 5] = [
+    /// footer; Config/Versions are tabs inside Engine now; the Logs page left
+    /// the sidebar (user request 29.12.2026: «пункт журнал убрать из
+    /// вертикального меню») — the journal lives as the Engine page «Журнал»
+    /// tab and stays reachable from the tray item / the Logs dialog.
+    pub const PRIMARY: [MainPage; 4] = [
         MainPage::Home,
         MainPage::Models,
         MainPage::Engine,
-        MainPage::Logs,
         MainPage::Torrents,
     ];
 
@@ -4009,9 +4011,13 @@ mod tests {
         let back: Config = serde_json::from_str(&json).unwrap();
         assert!(back.sidebar_collapsed);
         // Settings moved to the footer before About; the primary list drops it.
-        assert_eq!(MainPage::PRIMARY.len(), 5);
+        // Logs left the sidebar too (29.12.2026): the journal is the Engine
+        // page tab now, the page itself stays in ALL for tray/dialog routing.
+        assert_eq!(MainPage::PRIMARY.len(), 4);
         assert!(!MainPage::PRIMARY.contains(&MainPage::Settings));
+        assert!(!MainPage::PRIMARY.contains(&MainPage::Logs));
         assert!(MainPage::ALL.contains(&MainPage::Settings));
+        assert!(MainPage::ALL.contains(&MainPage::Logs));
         // Engine (formerly Monitoring) is a primary page; Config/Versions
         // are tabs inside it now.
         assert!(MainPage::PRIMARY.contains(&MainPage::Engine));
