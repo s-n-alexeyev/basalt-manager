@@ -169,6 +169,21 @@ pub fn board_busy(d: &EngineDashboard) -> bool {
     s == "generating" || s == "reading" || d.slots.iter().any(|s| s.is_processing)
 }
 
+/// True while the engine is actively serving a request that touches experts
+/// (decoding, or a busy non-prefill slot). Prefill and idle are NOT serving:
+/// there the matrix has no live lookups, so the hourglass placeholder may run
+/// (user complaint 29.12.2026: «опять нет анимации при простое» — the engine
+/// keeps the previous request's rates in the map after it finishes, so the
+/// placeholder must key off current serving + decayed heat, not the raw
+/// stale rates).
+fn board_serving(d: &EngineDashboard) -> bool {
+    d.live.state.eq_ignore_ascii_case("generating")
+        || d
+            .slots
+            .iter()
+            .any(|s| s.is_processing && !s.state.eq_ignore_ascii_case("prefill"))
+}
+
 /// Speed (tok/s) → hero figure size: continuous log scale, 1 → min, 1k →
 /// max (10 tok/s ≈ 37 px, 100 ≈ 47 px, 1000 ≈ 56 px). Missing/zero stays at
 /// the minimum size.
@@ -1009,17 +1024,24 @@ impl BoardView {
         // Routing scale: from the quieter cells (30th percentile) to the busy
         // end (97th) — a cell glows for being busier than most, not for being
         // looked up at all (web Console `actFeed`).
-        let rates: Vec<f32> = map
-            .routed
-            .iter()
-            .map(|v| {
-                if v.is_finite() && *v > 0.0 {
-                    *v as f32
-                } else {
-                    0.0
-                }
-            })
-            .collect();
+        // When the engine is not serving (idle / prefill) the previous
+        // request's rates may still sit in the map; treat them as zero so the
+        // glow fades and the hourglass placeholder can take over.
+        let serving = board_serving(d);
+        let rates: Vec<f32> = if serving {
+            map.routed
+                .iter()
+                .map(|v| {
+                    if v.is_finite() && *v > 0.0 {
+                        *v as f32
+                    } else {
+                        0.0
+                    }
+                })
+                .collect()
+        } else {
+            vec![0.0; n]
+        };
         let mut sorted = rates.clone();
         sorted.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
         let base = sorted
@@ -1662,16 +1684,15 @@ impl BoardView {
         };
 
         // «Plain» matrix (user decisions 29.12.2026: «простая/неактивная
-        // матрица» + «когда делается префил, тоже должна быть анимации»): the
-        // hourglass runs while the map shows NO visible lookup activity — no
-        // recent/routed rates and no heat/sparks/ripples. That covers both the
-        // idle grid and the prefill phase (the prompt is being read but expert
-        // lookups have not reported yet, so the map would be a dead grid); the
-        // moment routed/recent rates (or a decaying glow) show up, the live
-        // map/sweep takes over again.
-        let recent_active = map.recent.iter().any(|&v| v.is_finite() && v > 0.0);
-        let routed_active = map.routed.iter().any(|&v| v.is_finite() && v > 0.0);
-        let plain_matrix = !recent_active && !routed_active && !self.animating;
+        // матрица» + «когда делается префил, тоже должна быть анимации» +
+        // «опять нет анимации при простое»): the hourglass runs while the
+        // engine is NOT serving a request and the lookup glow has faded —
+        // i.e. idle and prefill. Keying off the raw `recent`/`routed` arrays
+        // is wrong: the engine keeps the previous request's rates in the map
+        // after it finishes, which would block the placeholder at idle. The
+        // moment a request is served (or a decaying glow is still present),
+        // the live map/sweep takes over again.
+        let plain_matrix = !self.animating && !board_serving(d);
 
         if let Some((_mt, _mtotal, cells)) = map_open {
             let layout = map_layout(cells, map_rect);
@@ -4593,8 +4614,11 @@ mod tests {
 
     #[test]
     fn hourglass_is_hidden_once_the_matrix_has_data() {
-        // Live lookup activity on the map switches the placeholder off.
+        // Live lookup activity (engine serving + rates on the map) switches
+        // the placeholder off. Stale rates alone at idle would NOT (the engine
+        // keeps the last request's rates after it finishes).
         let mut d = test_board_dashboard();
+        d.live.state = "generating".into();
         d.experts_map.routed = vec![1.0; 576];
         let mut board = BoardView::default();
         let ctx = egui::Context::default();
@@ -4631,6 +4655,33 @@ mod tests {
         assert!(board.hourglass_active(), "idle plain matrix runs the hourglass");
         let cores = hg_core_count(&out);
         assert!(cores > 60, "hourglass painted over the idle map, got {cores}");
+    }
+
+    /// User complaint 29.12.2026 («опять нет анимации при простое»): after a
+    /// request the engine keeps the previous rates in the map; at idle those
+    /// STALE rates must not block the hourglass placeholder.
+    #[test]
+    fn idle_with_stale_rates_still_runs_the_hourglass() {
+        let mut d = EngineDashboard::default();
+        d.engine.model = "M".into();
+        d.live.state = "idle".into();
+        d.experts_map.kind = "experts".into();
+        d.experts_map.total = 16;
+        d.experts_map.tier = vec![0; 547];
+        // Stale leftover rates from the previous request.
+        d.experts_map.routed = vec![1.0; 547];
+        d.experts_map.recent = vec![1.0; 547];
+        let mut board = BoardView::default();
+        let ctx = egui::Context::default();
+        let mut out = ctx.run_ui(headless_board_input(vec2(1280.0, 900.0), None), |ui| {
+            board.render(ui, &d);
+        });
+        out.textures_delta.clear();
+        assert!(
+            board.hourglass_active(),
+            "idle with stale rates still runs the hourglass"
+        );
+        assert!(hg_core_count(&out) > 60, "hourglass painted over stale map");
     }
 
     /// User decision 29.12.2026 («когда делается префил, тоже должна быть
@@ -5141,11 +5192,12 @@ mod tests {
     #[test]
     fn expert_map_tooltip_describes_cells_tiers_and_glow() {
         let mut d = test_board_dashboard();
-        d.live.state = "idle".into();
+        d.live.state = "generating".into();
         d.live.tok_s = 0.0;
         // Visible lookup activity: the live map (and its descriptive tooltip)
-        // only shows while routed/recent report rates — an idle map with zero
-        // rates runs the hourglass placeholder instead (29.12.2026 rule).
+        // shows while the engine is serving with rates on the map — an idle
+        // (non-serving) map runs the hourglass placeholder instead, even if it
+        // still carries the previous request's stale rates (29.12.2026 rule).
         d.experts_map.routed = vec![1.0; 576];
         d.experts_map.recent = vec![1.0; 576];
         d.engine.expert_slots = 720;
