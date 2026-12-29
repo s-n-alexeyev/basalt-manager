@@ -265,7 +265,11 @@ impl VectorIcon {
             VectorIcon::TabTrackers => include_str!("../../assets/icons/tab_trackers.svg"),
             VectorIcon::TabPeers => include_str!("../../assets/icons/tab_peers.svg"),
             VectorIcon::TabWebseeds => include_str!("../../assets/icons/tab_webseeds.svg"),
-            VectorIcon::TabFiles => include_str!("../../assets/icons/tab_files.svg"),
+            // The Files tab carries the app's standard folder glyph (the
+            // same asset as the toolbar «Open folder» button — user request
+            // 30.12.2026: «для файлов нужен значок папки»); the old
+            // qBittorrent-style tab_files.svg is removed.
+            VectorIcon::TabFiles => include_str!("../../assets/icons/folder.svg"),
         }
     }
 }
