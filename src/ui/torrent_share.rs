@@ -1354,15 +1354,30 @@ impl TorrentShareApp {
                 ui.add_space(2.0);
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 2.0;
-                    let tabs: [(&str, String); 5] = [
-                        ("info", i18n::tr("General")),
-                        ("gauge", i18n::tr("Trackers")),
-                        ("files", i18n::tr("Peers")),
-                        ("download", i18n::tr("Web seeds")),
-                        ("folder", i18n::tr("Files")),
+                    let tabs: [(crate::ui::vector_icons::VectorIcon, String); 5] = [
+                        (
+                            crate::ui::vector_icons::VectorIcon::TabGeneral,
+                            i18n::tr("General"),
+                        ),
+                        (
+                            crate::ui::vector_icons::VectorIcon::TabTrackers,
+                            i18n::tr("Trackers"),
+                        ),
+                        (
+                            crate::ui::vector_icons::VectorIcon::TabPeers,
+                            i18n::tr("Peers"),
+                        ),
+                        (
+                            crate::ui::vector_icons::VectorIcon::TabWebseeds,
+                            i18n::tr("Web seeds"),
+                        ),
+                        (
+                            crate::ui::vector_icons::VectorIcon::TabFiles,
+                            i18n::tr("Files"),
+                        ),
                     ];
-                    for (i, (glyph, label)) in tabs.iter().enumerate() {
-                        if detail_tab_button(ui, glyph, label, detail_tab == i).clicked() {
+                    for (i, (icon, label)) in tabs.iter().enumerate() {
+                        if detail_tab_button(ui, *icon, label, detail_tab == i).clicked() {
                             detail_tab = i;
                         }
                     }
@@ -1998,16 +2013,11 @@ fn sidebar_row(ui: &mut Ui, label: &str, count: usize, selected: bool) -> egui::
     resp
 }
 
-/// qBittorrent-style flat detail tab with a small glyph and an accent bottom
-/// line on the selected tab (same rule as `widgets::tab_bar`).
 /// `H:MM:SS` duration (language-neutral) for the qBittorrent-style General tab.
 fn fmt_hms(secs: u64) -> String {
     format!("{}:{:02}:{:02}", secs / 3600, (secs % 3600) / 60, secs % 60)
 }
 
-/// One qBittorrent-style detail group: centred title + a row-major
-/// label:value grid (3 pairs per row); `mono` marks value indices rendered
-/// monospaced (hashes / paths).
 /// qBittorrent-style progress row: «Прогресс: [full-width bar] NN,N%», painted
 /// manually so the bar spans the whole width (user request 29.12.2026).
 fn progress_row(ui: &mut Ui, snap: &TorrentSnapshot) {
@@ -2049,14 +2059,40 @@ fn progress_row(ui: &mut Ui, snap: &TorrentSnapshot) {
             egui::Stroke::NONE,
             egui::StrokeKind::Inside,
         );
-        let fill_w = bar.width() * (snap.progress.clamp(0.0, 1.0) as f32);
-        ui.painter().rect(
-            Rect::from_min_size(bar.min, egui::vec2(fill_w, bar.height())),
-            egui::CornerRadius::same(3),
-            crate::ui::accent_color(!ui.visuals().dark_mode),
-            egui::Stroke::NONE,
-            egui::StrokeKind::Inside,
-        );
+        // qBittorrent-style piece map: one segment per piece, downloaded
+        // pieces painted (user request 29.12.2026: «показываться какие части
+        // скачались»). Fall back to a smooth fill when pieces are unknown.
+        let n = snap.pieces_total as usize;
+        if n > 0 && !snap.pieces_have.is_empty() {
+            let seg_w = bar.width() / n as f32;
+            let accent = crate::ui::accent_color(!ui.visuals().dark_mode);
+            for (i, &have) in snap.pieces_have.iter().enumerate() {
+                if have == 0 {
+                    continue;
+                }
+                let x0 = bar.min.x + i as f32 * seg_w;
+                let w = if seg_w >= 1.0 { seg_w } else { 1.5 };
+                let x1 = (x0 + w).min(bar.max.x);
+                if x1 > x0 {
+                    ui.painter().rect(
+                        Rect::from_min_max(pos2(x0, bar.min.y), pos2(x1, bar.max.y)),
+                        egui::CornerRadius::same(1),
+                        accent,
+                        egui::Stroke::NONE,
+                        egui::StrokeKind::Inside,
+                    );
+                }
+            }
+        } else {
+            let fill_w = bar.width() * (snap.progress.clamp(0.0, 1.0) as f32);
+            ui.painter().rect(
+                Rect::from_min_size(bar.min, egui::vec2(fill_w, bar.height())),
+                egui::CornerRadius::same(3),
+                crate::ui::accent_color(!ui.visuals().dark_mode),
+                egui::Stroke::NONE,
+                egui::StrokeKind::Inside,
+            );
+        }
     }
     ui.painter().galley(
         pos2(row_rect.right() - pct_w, cy - pct_h * 0.5),
@@ -2173,32 +2209,32 @@ fn paint_details_grip(ui: &egui::Ui, rect: Rect, active: bool) {
     }
 }
 
-fn detail_tab_button(ui: &mut Ui, glyph: &str, label: &str, selected: bool) -> egui::Response {
+/// Detail tab chip in our tab vocabulary: qBittorrent-shaped glyph (bigger,
+/// user request 29.12.2026: «значки на табах сделай крупнее»), accent bottom
+/// line on the selected tab + pane fill / hover tint (same rules as
+/// `widgets::tab_bar`).
+fn detail_tab_button(
+    ui: &mut Ui,
+    icon: crate::ui::vector_icons::VectorIcon,
+    label: &str,
+    selected: bool,
+) -> egui::Response {
     let dark = ui.visuals().dark_mode;
-    let rgba = crate::icon::cached_mono_menu_icon(glyph, 14, dark);
-    let img = egui::ColorImage::from_rgba_unmultiplied([14, 14], &rgba);
-    let tex = ui.ctx().load_texture_cached(
-        format!("ts_tab_{glyph}"),
-        egui::Id::unique(("ts_tab_glyph", glyph, dark)),
-        img,
-        egui::TextureOptions::LINEAR,
-    );
-    let visuals = ui.visuals();
-    let strong = visuals.strong_text_color();
-    let normal = visuals.text_color();
-    let color = if selected { strong } else { normal };
     let font = egui::TextStyle::Button.resolve(ui.style());
-    // Lay the glyph out with the actual theme colour: laying it out WHITE
-    // baked white sections into the galley, so fallback colour was ignored and
-    // labels turned invisible on light themes.
+    let color = if selected {
+        ui.visuals().strong_text_color()
+    } else {
+        ui.visuals().text_color()
+    };
     let g_text = ui
         .ctx()
         .fonts_mut(|f| f.layout_no_wrap(label.to_string(), font, color));
-    let w = 14.0 + 6.0 + g_text.size().x + 24.0;
-    let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, 28.0), egui::Sense::click());
+    let icon_size = 20.0;
+    let w = 12.0 + icon_size + 8.0 + g_text.size().x + 12.0;
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, 30.0), egui::Sense::click());
     let painter = ui.painter().with_clip_rect(rect);
     if selected {
-        painter.rect_filled(rect, 3.0, super::widgets::pane_fill(ui));
+        painter.rect_filled(rect, 4.0, super::widgets::pane_fill(ui));
         let accent = super::accent_color(!dark);
         painter.hline(
             rect.x_range(),
@@ -2208,7 +2244,7 @@ fn detail_tab_button(ui: &mut Ui, glyph: &str, label: &str, selected: bool) -> e
     } else if resp.hovered() {
         painter.rect_filled(
             rect,
-            3.0,
+            4.0,
             if dark {
                 egui::Color32::from_white_alpha(10)
             } else {
@@ -2216,18 +2252,14 @@ fn detail_tab_button(ui: &mut Ui, glyph: &str, label: &str, selected: bool) -> e
             },
         );
     }
-    painter.image(
-        tex.id(),
-        Rect::from_min_size(
-            egui::pos2(rect.left() + 10.0, rect.center().y - 7.0),
-            egui::vec2(14.0, 14.0),
-        ),
-        Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
-        if selected { strong } else { normal },
+    let icon_rect = Rect::from_center_size(
+        pos2(rect.left() + 12.0 + icon_size * 0.5, rect.center().y),
+        egui::vec2(icon_size, icon_size),
     );
+    crate::ui::vector_icons::paint_icon(ui, icon_rect, icon, color);
     painter.galley(
-        egui::pos2(
-            rect.left() + 10.0 + 14.0 + 6.0,
+        pos2(
+            rect.left() + 12.0 + icon_size + 8.0,
             rect.center().y - g_text.size().y * 0.5,
         ),
         g_text,
@@ -3122,5 +3154,61 @@ mod tests {
             "info hash v1 row: {joined}"
         );
         assert!(joined.contains("50.0%"), "progress percent: {joined}");
+    }
+
+    /// The General-tab progress bar is a qBittorrent-style piece map: one
+    /// segment per piece, downloaded pieces painted (user request
+    /// 29.12.2026: «показываться какие части скачались»).
+    #[test]
+    fn general_piece_map_paints_downloaded_pieces() {
+        let _guard = crate::ui::measure_guard();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let shared = crate::ui::new_context(
+            crate::config::Config::default(),
+            crate::sudo::Sudo::new(""),
+            rt.handle().clone(),
+        );
+        let mut app = TorrentShareApp::new(shared);
+        app.polled = true;
+        app.last_refresh = std::time::Instant::now();
+        app.details_h = DETAILS_MAX_H;
+        let mut s = snap("gta", 1000, 0.25, TorrentPhase::Downloading);
+        s.registry_key = "k".into();
+        s.pieces_total = 8;
+        s.pieces_have = vec![1, 0, 0, 1, 0, 0, 0, 0];
+        app.snapshots = vec![s];
+        app.selected_key = Some("k".into());
+        let ctx = egui::Context::default();
+        let size = egui::vec2(1200.0, 800.0);
+        let mut i = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+            ..Default::default()
+        };
+        i.viewports = std::iter::once((
+            egui::ViewportId::ROOT,
+            egui::ViewportInfo {
+                inner_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                ..Default::default()
+            },
+        ))
+        .collect();
+        let mut out = ctx.run_ui(i, |ui| app.render_body(ui));
+        out.textures_delta.clear();
+        let dark = ctx.global_style().visuals.dark_mode;
+        let accent = crate::ui::accent_color(!dark);
+        let segs = out
+            .shapes
+            .iter()
+            .filter(|sh| match &sh.shape {
+                egui::epaint::Shape::Rect(r) => {
+                    r.fill == accent && r.rect.height() < 14.0 && r.rect.height() > 0.0
+                }
+                _ => false,
+            })
+            .count();
+        assert_eq!(
+            segs, 2,
+            "exactly the two downloaded pieces painted as segments: {segs}"
+        );
     }
 }

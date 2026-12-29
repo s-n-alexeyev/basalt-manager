@@ -124,11 +124,18 @@ pub enum VectorIcon {
     /// Likes count: heart outline (models table metrics column, user
     /// request 27.12.2026).
     Heart,
+    /// qBittorrent-shaped tab glyphs (user request 29.12.2026: «сами значки
+    /// возьми из qbittorenta»): General / Trackers / Peers / Web seeds / Files.
+    TabGeneral,
+    TabTrackers,
+    TabPeers,
+    TabWebseeds,
+    TabFiles,
 }
 
 impl VectorIcon {
     /// Every icon variant — used by tests and the asset rasteriser.
-    pub const ALL: [VectorIcon; 48] = [
+    pub const ALL: [VectorIcon; 53] = [
         VectorIcon::Home,
         VectorIcon::Models,
         VectorIcon::Monitoring,
@@ -178,6 +185,11 @@ impl VectorIcon {
         VectorIcon::CloudOff,
         VectorIcon::Warning,
         VectorIcon::Heart,
+        VectorIcon::TabGeneral,
+        VectorIcon::TabTrackers,
+        VectorIcon::TabPeers,
+        VectorIcon::TabWebseeds,
+        VectorIcon::TabFiles,
     ];
 
     pub fn page_icon(page: crate::ui::main_window::MainPage) -> Self {
@@ -249,6 +261,11 @@ impl VectorIcon {
             VectorIcon::CloudOff => include_str!("../../assets/icons/cloud_off.svg"),
             VectorIcon::Warning => include_str!("../../assets/icons/warning.svg"),
             VectorIcon::Heart => include_str!("../../assets/icons/heart.svg"),
+            VectorIcon::TabGeneral => include_str!("../../assets/icons/tab_general.svg"),
+            VectorIcon::TabTrackers => include_str!("../../assets/icons/tab_trackers.svg"),
+            VectorIcon::TabPeers => include_str!("../../assets/icons/tab_peers.svg"),
+            VectorIcon::TabWebseeds => include_str!("../../assets/icons/tab_webseeds.svg"),
+            VectorIcon::TabFiles => include_str!("../../assets/icons/tab_files.svg"),
         }
     }
 }

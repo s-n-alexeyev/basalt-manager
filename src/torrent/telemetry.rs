@@ -139,6 +139,8 @@ pub struct TorrentSnapshot {
     pub source: String,
     pub pieces_total: u64,
     pub piece_length: u64,
+    /// Per-piece downloaded state (0/1) for the piece-map progress bar.
+    pub pieces_have: Vec<u8>,
     /// Hash-build progress of a `Checking` phase (pieces hashed / total).
     pub validate_done: u64,
     pub validate_total: u64,
@@ -256,6 +258,10 @@ pub struct TorrentTelemetry {
     pub source: Mutex<String>,
     pub pieces_total: AtomicU64,
     pub piece_length: AtomicU64,
+    /// Per-piece downloaded state (0/1), indexed by piece — powers the
+    /// qBittorrent-style piece-map progress bar (user request 29.12.2026:
+    /// «показываться какие части скачались»).
+    pub pieces_have: Mutex<Vec<u8>>,
     pub validate_done: AtomicU64,
     pub validate_total: AtomicU64,
     pub trackers: Mutex<Vec<TrackerDetail>>,
@@ -291,6 +297,7 @@ impl TorrentTelemetry {
             source: Mutex::new(String::new()),
             pieces_total: AtomicU64::new(0),
             piece_length: AtomicU64::new(0),
+            pieces_have: Mutex::new(Vec::new()),
             validate_done: AtomicU64::new(0),
             validate_total: AtomicU64::new(0),
             trackers: Mutex::new(Vec::new()),
@@ -548,6 +555,35 @@ impl TorrentTelemetry {
         }
     }
 
+    /// Resize the per-piece have vector to `total` pieces (all zero).
+    pub fn set_pieces_have_len(&self, total: u64) {
+        let mut g = self.pieces_have.lock().unwrap();
+        g.resize(total as usize, 0);
+    }
+
+    /// Mark one piece as downloaded.
+    pub fn set_piece_have(&self, index: u64) {
+        let mut g = self.pieces_have.lock().unwrap();
+        if (index as usize) < g.len() {
+            g[index as usize] = 1;
+        }
+    }
+
+    /// Replace the whole have vector from a resume/seed bitfield.
+    pub fn set_pieces_have_from(&self, have: &[bool]) {
+        let mut g = self.pieces_have.lock().unwrap();
+        g.clear();
+        g.extend(have.iter().map(|&h| if h { 1u8 } else { 0u8 }));
+    }
+
+    /// Set every piece to downloaded / not (seeding, re-check).
+    pub fn set_pieces_have_all(&self, on: bool) {
+        let mut g = self.pieces_have.lock().unwrap();
+        for v in g.iter_mut() {
+            *v = if on { 1 } else { 0 };
+        }
+    }
+
     /// Build a consistent snapshot (also refreshes the per-peer rate samples).
     pub fn snapshot(&self) -> TorrentSnapshot {
         let now = Instant::now();
@@ -625,6 +661,7 @@ impl TorrentTelemetry {
             source: self.source.lock().map(|s| s.clone()).unwrap_or_default(),
             pieces_total: self.pieces_total.load(Ordering::Relaxed),
             piece_length: self.piece_length.load(Ordering::Relaxed),
+            pieces_have: self.pieces_have.lock().map(|g| g.clone()).unwrap_or_default(),
             validate_done: self.validate_done.load(Ordering::Relaxed),
             validate_total: self.validate_total.load(Ordering::Relaxed),
         }

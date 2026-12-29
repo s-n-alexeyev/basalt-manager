@@ -219,6 +219,9 @@ pub async fn start_seeder_with(
     telemetry.total.store(total_size as u64, Ordering::Relaxed);
     telemetry.piece_length.store(piece_length as u64, Ordering::Relaxed);
     telemetry.pieces_total.store(total_pieces, Ordering::Relaxed);
+    // Seeding: every piece is already on disk → full piece-map bar.
+    telemetry.set_pieces_have_len(total_pieces);
+    telemetry.set_pieces_have_all(true);
     telemetry.set_files(
         spec
             .entries
@@ -348,6 +351,11 @@ pub async fn start_seeder_with(
         Ordering::Relaxed,
     );
     telemetry.piece_length.store(piece_length as u64, Ordering::Relaxed);
+    // Seeding: all pieces on disk → full piece-map bar.
+    telemetry.set_pieces_have_len(
+        if acc == 0 { 0 } else { (acc + piece_length as u64 - 1) / piece_length as u64 },
+    );
+    telemetry.set_pieces_have_all(true);
     telemetry.set_files(
         spec.entries
             .iter()

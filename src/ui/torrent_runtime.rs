@@ -1123,6 +1123,7 @@ fn registry_entry_snapshot(key: &str, obj: &Map<String, Value>) -> TorrentSnapsh
         uploaded: 0,
         dl_bps: 0,
         up_bps: 0,
+        pieces_have: Vec::new(),
         ratio: 0.0,
         seeds_connected: 0,
         peers_connected: 0,

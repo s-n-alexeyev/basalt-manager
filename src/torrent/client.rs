@@ -803,6 +803,7 @@ fn finish_piece(
         (fp, plen, done_bytes, all)
     };
     let _ = piece_len;
+    telemetry.set_piece_have(index as u64);
     telemetry.downloaded.store(done_bytes, Ordering::Relaxed);
     telemetry.set_files(file_progs);
     if all_done {
@@ -1798,6 +1799,7 @@ fn apply_meta_telemetry(
     telemetry
         .pieces_total
         .store(meta.piece_count() as u64, Ordering::Relaxed);
+    telemetry.set_pieces_have_len(meta.piece_count() as u64);
     telemetry.piece_length.store(meta.piece_length, Ordering::Relaxed);
     telemetry.set_trackers(trackers);
     telemetry.set_files(
@@ -2145,6 +2147,9 @@ pub async fn run_download(p: DownloadParams) -> DownloadEnd {
     ));
     telemetry.set_save_path(&p.models_dir.to_string_lossy());
 
+    // Sync the piece-map have vector with the (possibly resumed) bitfield
+    // before `have` is moved into the shared state.
+    telemetry.set_pieces_have_from(&have);
     let shared = Arc::new(Mutex::new(SharedDl {
         meta: Arc::new(meta.clone()),
         have,
