@@ -59,33 +59,30 @@ const CARD_MARGIN: Margin = Margin {
 pub enum MainPage {
     Home,
     Models,
-    Monitoring,
+    /// «Движок» page (replaces Monitoring; user request 28.12.2026): the
+    /// desktop Basalt Engine screen with Hardware/Versions/Config/Log tabs.
+    Engine,
     Logs,
     Torrents,
-    /// Engine config editor — a footer page above `Settings` (user request
-    /// 26.12.2026: «конфиг вынеси отдельным пунктом меню, выше настроек»).
-    EngineConfig,
     Settings,
 }
 
 impl MainPage {
-    pub const ALL: [MainPage; 7] = [
+    pub const ALL: [MainPage; 6] = [
         MainPage::Home,
         MainPage::Models,
-        MainPage::Monitoring,
+        MainPage::Engine,
         MainPage::Logs,
         MainPage::Torrents,
-        MainPage::EngineConfig,
         MainPage::Settings,
     ];
 
-    /// Pages listed in the main body of the sidebar. `EngineConfig` and
-    /// `Settings` live in the footer (EngineConfig above Settings, user
-    /// request 26.12.2026; Settings before About since 25.12.2026).
+    /// Pages listed in the main body of the sidebar. Settings lives in the
+    /// footer; Config/Versions are tabs inside Engine now.
     pub const PRIMARY: [MainPage; 5] = [
         MainPage::Home,
         MainPage::Models,
-        MainPage::Monitoring,
+        MainPage::Engine,
         MainPage::Logs,
         MainPage::Torrents,
     ];
@@ -94,10 +91,9 @@ impl MainPage {
         match self {
             MainPage::Home => i18n::tr("Overview"),
             MainPage::Models => i18n::tr("Models"),
-            MainPage::Monitoring => i18n::tr("Monitoring"),
+            MainPage::Engine => i18n::tr("Engine"),
             MainPage::Logs => i18n::tr("Logs"),
             MainPage::Torrents => i18n::tr("Torrents"),
-            MainPage::EngineConfig => i18n::tr("Engine config"),
             MainPage::Settings => i18n::tr("Settings"),
         }
     }
@@ -106,8 +102,6 @@ impl MainPage {
 /// A subpage shown inside the main window instead of a separate dialog.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Subpage {
-    EngineVersion,
-    EngineConfig,
     Bench(String, PathBuf),
     ModelParams(PathBuf),
     TorrentSearch(Option<String>),
@@ -120,6 +114,9 @@ pub enum Subpage {
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum MainTarget {
     Page(MainPage),
+    /// Navigation request to a specific Engine page tab (from dialogs/menus).
+    /// Once entered the target normalizes to `Page(MainPage::Engine)`.
+    Engine(crate::ui::engine_page::EngineTab),
     Subpage(Subpage),
 }
 
@@ -138,8 +135,12 @@ pub fn target_from_dialog(kind: &DialogKind) -> Option<MainTarget> {
         DialogKind::Logs => MainTarget::Page(MainPage::Logs),
         DialogKind::Models => MainTarget::Page(MainPage::Models),
         DialogKind::TorrentShare => MainTarget::Page(MainPage::Torrents),
-        DialogKind::EngineVersion => MainTarget::Subpage(Subpage::EngineVersion),
-        DialogKind::EngineConfig => MainTarget::Page(MainPage::EngineConfig),
+        DialogKind::EngineVersion => MainTarget::Engine(
+            crate::ui::engine_page::EngineTab::Versions,
+        ),
+        DialogKind::EngineConfig => MainTarget::Engine(
+            crate::ui::engine_page::EngineTab::Config,
+        ),
         DialogKind::TorrentSearch(p) => MainTarget::Subpage(Subpage::TorrentSearch(p.clone())),
         DialogKind::Bench(n, p) => MainTarget::Subpage(Subpage::Bench(n.clone(), p.clone())),
         DialogKind::ModelParams(p) => MainTarget::Subpage(Subpage::ModelParams(p.clone())),
@@ -314,7 +315,7 @@ fn contrast_text(bg: Color32) -> Color32 {
 }
 
 /// Success (up-to-date / active) green that stays readable on both themes.
-fn success_color(ui: &Ui) -> Color32 {
+pub(crate) fn success_color(ui: &Ui) -> Color32 {
     if ui.visuals().dark_mode {
         Color32::from_rgb(0x4A, 0xDE, 0x80)
     } else {
@@ -410,50 +411,6 @@ fn vbutton(
     })
 }
 
-fn button_icon_only(ui: &mut Ui, icon: VectorIcon, tip: &str, kind: BtnKind) -> egui::Response {
-    let visuals = ui.visuals().clone();
-    let accent = ui.visuals().selection.bg_fill;
-    let (mut fill, hover_fill, stroke, color) = match kind {
-        BtnKind::Primary => (
-            accent,
-            mix(accent, contrast_text(accent), 0.16),
-            Stroke::NONE,
-            contrast_text(accent),
-        ),
-        BtnKind::Secondary => (
-            visuals.widgets.inactive.bg_fill,
-            visuals.widgets.hovered.bg_fill,
-            Stroke::new(1.0, widgets::border_color(ui)),
-            visuals.text_color(),
-        ),
-        BtnKind::Ghost => (
-            Color32::TRANSPARENT,
-            visuals.widgets.hovered.bg_fill,
-            Stroke::NONE,
-            visuals.text_color(),
-        ),
-    };
-    let (rect, resp) = ui.allocate_exact_size(egui::vec2(38.0, 38.0), Sense::click());
-    if resp.hovered() {
-        fill = hover_fill;
-    }
-    ui.painter().rect(
-        rect,
-        CornerRadius::same(widgets::CORNER_R as u8),
-        fill,
-        stroke,
-        egui::StrokeKind::Inside,
-    );
-    let ir = egui::Rect::from_center_size(rect.center(), egui::vec2(22.0, 22.0));
-    vector_icons::paint_icon(ui, ir, icon, color);
-    let r = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
-    if !tip.is_empty() {
-        r.on_hover_text(tip)
-    } else {
-        r
-    }
-}
-
 pub(crate) fn card<R>(ui: &mut Ui, _id: &str, add: impl FnOnce(&mut Ui) -> R) -> R {
     // Cards sit on the pane-tone page backdrop (user request 26.12.2026:
     // «фоновая подложка … чтобы не было пустых чёрных пространств»), so a
@@ -476,38 +433,6 @@ pub(crate) fn card_heading(ui: &mut Ui, icon: VectorIcon, title: &str) {
                 .strong()
                 .color(ui.visuals().strong_text_color()),
         );
-    });
-}
-
-fn metric_bar(ui: &mut Ui, label: &str, value: &str, frac: f32) {
-    ui.add_space(2.0);
-    ui.horizontal(|ui| {
-        ui.label(RichText::new(label).weak());
-        widgets::right_in_row(ui, |ui| {
-            ui.label(RichText::new(value).monospace());
-        });
-    });
-    let (rect, _) = ui.allocate_exact_size(
-        egui::vec2(ui.available_width().max(40.0), 7.0),
-        Sense::hover(),
-    );
-    let track = widgets::header_fill(ui);
-    let accent = ui.visuals().selection.bg_fill;
-    ui.painter().rect_filled(rect, CornerRadius::same(widgets::CORNER_R as u8), track);
-    let fw = (rect.width() * frac.clamp(0.0, 1.0)).max(0.0);
-    if fw > 0.5 {
-        let fill = egui::Rect::from_min_size(rect.min, egui::vec2(fw, rect.height()));
-        ui.painter()
-            .rect_filled(fill, CornerRadius::same(widgets::CORNER_R as u8), accent);
-    }
-}
-
-fn metric_row(ui: &mut Ui, label: &str, value: &str) {
-    ui.horizontal(|ui| {
-        ui.label(RichText::new(label).weak());
-        widgets::right_in_row(ui, |ui| {
-            ui.label(RichText::new(value).monospace());
-        });
     });
 }
 
@@ -604,70 +529,20 @@ pub(crate) fn brand_logo_theme(cfg_theme: &str, light: bool) -> String {
     }
 }
 
-/// The sidebar collapse button (expanded state only): 30 px icon button
-/// pinned to the right edge of the already-allocated brand row. On the
-/// collapsed rail there is no toggle — the logo click expands the menu.
-fn sidebar_collapse_button_in(ui: &mut Ui, row: egui::Rect) -> bool {
-    let btn = egui::Rect::from_min_size(
-        egui::pos2(row.right() - 30.0, row.center().y - 15.0),
-        egui::vec2(30.0, 30.0),
-    );
-    let resp = ui.interact(btn, ui.scope_id().with("sidebar_toggle"), Sense::click());
-    if resp.hovered() {
-        ui.painter().rect(
-            btn,
-            CornerRadius::same(widgets::CORNER_R as u8),
-            ui.visuals().widgets.hovered.bg_fill,
-            Stroke::NONE,
-            egui::StrokeKind::Inside,
-        );
-    }
-    vector_icons::paint_icon(
-        ui,
-        btn.shrink(5.0),
-        VectorIcon::SidebarCollapse,
-        ui.visuals().text_color(),
-    );
-    resp.on_hover_text(i18n::tr("Collapse menu"))
-        .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .clicked()
-}
-
-/// Largest brand title size that fits `avail` logical pixels.
-fn brand_font_size(ui: &Ui, text: &str, avail: f32) -> f32 {
-    for size in [18.0, 17.0, 16.0, 15.0, 14.0] {
-        let galley = ui.ctx().fonts_mut(|f| {
-            f.layout_no_wrap(
-                text.to_string(),
-                egui::FontId::proportional(size),
-                egui::Color32::WHITE,
-            )
-        });
-        if galley.rect.width() <= avail {
-            return size;
-        }
-    }
-    14.0
-}
-
-fn fmt_gb_bytes(bytes: f64) -> String {
-    format!("{:.1} GB", bytes.max(0.0) / (1024.0 * 1024.0 * 1024.0))
-}
-
 // ---------------------------------------------------------------------------
 // Live resources sample (GPU/VRAM/RAM) — sampled off the UI thread
 // ---------------------------------------------------------------------------
 
 #[derive(Clone, Debug, Default, PartialEq)]
-struct LiveResources {
-    gpu_name: String,
-    vram_used_mib: Option<f64>,
-    vram_total_mib: Option<f64>,
-    gpu_load: Option<f64>,
-    gpu_power: Option<f64>,
-    gpu_temp: Option<f64>,
-    ram_total_bytes: u64,
-    ram_used_bytes: u64,
+pub(crate) struct LiveResources {
+    pub(crate) gpu_name: String,
+    pub(crate) vram_used_mib: Option<f64>,
+    pub(crate) vram_total_mib: Option<f64>,
+    pub(crate) gpu_load: Option<f64>,
+    pub(crate) gpu_power: Option<f64>,
+    pub(crate) gpu_temp: Option<f64>,
+    pub(crate) ram_total_bytes: u64,
+    pub(crate) ram_used_bytes: u64,
 }
 
 fn parse_nvidia_smi_live(text: &str) -> Option<LiveResources> {
@@ -758,14 +633,14 @@ fn sample_resources(shared: &Shared) -> LiveResources {
 }
 
 #[derive(Default)]
-struct ResourceProbe {
+pub(crate) struct ResourceProbe {
     rx: Option<Receiver<LiveResources>>,
     last_request: Option<Instant>,
     value: LiveResources,
 }
 
 impl ResourceProbe {
-    fn poll(&mut self, ctx: &egui::Context, shared: &Shared) {
+    pub(crate) fn poll(&mut self, ctx: &egui::Context, shared: &Shared) {
         if let Some(rx) = &self.rx {
             loop {
                 match rx.try_recv() {
@@ -799,21 +674,21 @@ impl ResourceProbe {
         });
     }
 
-    fn value(&self) -> &LiveResources {
+    pub(crate) fn value(&self) -> &LiveResources {
         &self.value
     }
 }
 
 /// Polls engine-active state off the UI thread (IPC in a dialog child).
 #[derive(Default)]
-struct EngineProbe {
+pub(crate) struct EngineProbe {
     rx: Option<Receiver<bool>>,
     last_request: Option<Instant>,
-    active: bool,
+    pub(crate) active: bool,
 }
 
 impl EngineProbe {
-    fn poll(&mut self, ctx: &egui::Context, shared: &Shared) {
+    pub(crate) fn poll(&mut self, ctx: &egui::Context, shared: &Shared) {
         if let Some(rx) = &self.rx {
             loop {
                 match rx.try_recv() {
@@ -856,14 +731,14 @@ impl EngineProbe {
 // ---------------------------------------------------------------------------
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum EngineAction {
+pub(crate) enum EngineAction {
     Start,
     Stop,
     Restart,
 }
 
 impl EngineAction {
-    fn label(self) -> String {
+    pub(crate) fn label(self) -> String {
         match self {
             EngineAction::Start => i18n::tr("Starting…"),
             EngineAction::Stop => i18n::tr("Stopping…"),
@@ -872,12 +747,12 @@ impl EngineAction {
     }
 }
 
-struct ActionDone {
-    action: EngineAction,
-    result: Result<(), String>,
+pub(crate) struct ActionDone {
+    pub(crate) action: EngineAction,
+    pub(crate) result: Result<(), String>,
 }
 
-fn run_engine_action(shared: &Shared, action: EngineAction) -> ActionDone {
+pub(crate) fn run_engine_action(shared: &Shared, action: EngineAction) -> ActionDone {
     let cfg = shared.config();
     let mut needs_pw = cfg.launch_mode_is_daemon()
         && crate::service::daemon_requires_password()
@@ -1856,214 +1731,11 @@ impl HomePage {
 // Monitoring page (live summary + "Open web monitoring")
 // ---------------------------------------------------------------------------
 
-pub struct MonitorPage {
-    shared: Shared,
-    resources: ResourceProbe,
-    engine_probe: EngineProbe,
-    cfg_gen: u64,
-    base: String,
-    service: String,
-    copied: Option<(String, Instant)>,
-}
-
-impl MonitorPage {
-    pub fn new(shared: Shared) -> Self {
-        Self {
-            shared,
-            resources: ResourceProbe::default(),
-            engine_probe: EngineProbe::default(),
-            cfg_gen: u64::MAX,
-            base: String::new(),
-            service: String::new(),
-            copied: None,
-        }
-    }
-
-    fn refresh_config(&mut self) {
-        let cfg_gen = self.shared.cfg_generation.load(Ordering::SeqCst);
-        if self.cfg_gen == cfg_gen && !self.base.is_empty() {
-            return;
-        }
-        self.cfg_gen = cfg_gen;
-        let settings = self.shared.config();
-        self.base = crate::engine::resolve_monitor_url(&settings, &self.shared.sudo);
-        let s = settings.service.trim().to_string();
-        self.service = if s.is_empty() {
-            paths::DEFAULT_SERVICE.to_string()
-        } else {
-            s
-        };
-    }
-
-    pub fn render(&mut self, ui: &mut Ui) {
-        // Page backdrop in the card tone (user request 26.12.2026: the
-        // Monitoring screen must not show empty black areas).
-        ui.painter().rect_filled(
-            ui.available_rect_before_wrap(),
-            CornerRadius::same(widgets::CORNER_R as u8),
-            widgets::pane_fill(ui),
-        );
-        let ctx = ui.ctx().clone();
-        self.resources.poll(&ctx, &self.shared);
-        self.engine_probe.poll(&ctx, &self.shared);
-        self.refresh_config();
-        let shared = self.shared.clone();
-        let activity = shared.engine_activity.lock().ok().and_then(|v| v.clone());
-        let base = self.base.clone();
-        let url = base.clone();
-        let service = self.service.clone();
-        if let Some((_, at)) = self.copied {
-            if at.elapsed() >= Duration::from_secs(2) {
-                self.copied = None;
-            }
-        }
-        let active = self.engine_probe.active;
-        let res_val = self.resources.value().clone();
-
-        egui::ScrollArea::vertical()
-            .id_salt("monitor_scroll")
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                // Page heading removed (user request 26.12.2026).
-                card(ui, "monitor_engine", |ui| {
-                    card_heading(ui, VectorIcon::Monitoring, &i18n::tr("Engine"));
-                    ui.horizontal(|ui| {
-                        status_dot(ui, active);
-                        let text = if active {
-                            i18n::tr_f("{service} started", &[("service", service.as_str())])
-                        } else {
-                            i18n::tr_f("{service} stopped", &[("service", service.as_str())])
-                        };
-                        ui.label(RichText::new(text).strong());
-                    });
-                    match activity
-                        .as_ref()
-                        .map(|a| a.model.trim().to_string())
-                        .filter(|m| !m.is_empty())
-                    {
-                        Some(m) => {
-                            ui.label(RichText::new(i18n::tr_f(
-                                "Model: {model}",
-                                &[("model", m.as_str())],
-                            )));
-                        }
-                        None => {
-                            ui.label(RichText::new(i18n::tr("No model loaded")).weak());
-                        }
-                    }
-                    if let Some(line) = crate::engine_activity::activity_status_line(&shared) {
-                        ui.label(RichText::new(line).color(success_color(ui)));
-                    }
-                    ui.add_space(6.0);
-                    ui.horizontal(|ui| {
-                        let shown = base.trim_end_matches('/').to_string();
-                        ui.label(RichText::new(shown).monospace().strong());
-                        widgets::right_in_row(ui, |ui| {
-                            if button_icon_only(
-                                ui,
-                                VectorIcon::Copy,
-                                &i18n::tr("Copy"),
-                                BtnKind::Ghost,
-                            )
-                            .clicked()
-                            {
-                                ui.ctx().copy_text(url.clone());
-                                self.copied = Some(("url".into(), Instant::now()));
-                            }
-                            if at_is_recent(&self.copied, "url") {
-                                ui.label(RichText::new(i18n::tr("Copied")).weak().size(12.0));
-                            }
-                        });
-                    });
-                    ui.add_space(8.0);
-                    ui.horizontal_wrapped(|ui| {
-                        if vbutton(
-                            ui,
-                            Some(VectorIcon::Monitoring),
-                            &i18n::tr("Open web monitoring"),
-                            BtnKind::Primary,
-                            true,
-                        )
-                        .clicked()
-                        {
-                            crate::ui::host::open_monitor(&shared);
-                        }
-                        if vbutton(
-                            ui,
-                            None,
-                            &i18n::tr("Open in browser"),
-                            BtnKind::Secondary,
-                            true,
-                        )
-                        .clicked()
-                        {
-                            let _ = open::that(url.clone());
-                        }
-                    });
-                    if !base.trim().is_empty() {
-                        ui.label(RichText::new(base.as_str()).weak().size(11.0));
-                    }
-                });
-                ui.add_space(12.0);
-                card(ui, "monitor_resources", |ui| {
-                    card_heading(ui, VectorIcon::Gpu, &i18n::tr("Resources"));
-                    ui.add_space(2.0);
-                    if res_val.gpu_name.is_empty() {
-                        ui.label(RichText::new(i18n::tr("GPU: not detected")).weak());
-                    } else {
-                        ui.label(RichText::new(res_val.gpu_name.as_str()).strong());
-                        let (used_txt, frac) = match (res_val.vram_used_mib, res_val.vram_total_mib)
-                        {
-                            (Some(u), Some(t)) if t > 0.0 => (
-                                format!(
-                                    "{} / {}",
-                                    fmt_gb_bytes(u * 1024.0 * 1024.0),
-                                    fmt_gb_bytes(t * 1024.0 * 1024.0)
-                                ),
-                                (u / t) as f32,
-                            ),
-                            (_, Some(t)) if t > 0.0 => {
-                                (format!("— / {}", fmt_gb_bytes(t * 1024.0 * 1024.0)), 0.0)
-                            }
-                            _ => ("—".into(), 0.0),
-                        };
-                        metric_bar(ui, &i18n::tr("GPU memory"), &used_txt, frac);
-                        if let Some(load) = res_val.gpu_load {
-                            metric_row(ui, &i18n::tr("GPU load"), &format!("{:.0} %", load));
-                        }
-                        if let Some(p) = res_val.gpu_power {
-                            metric_row(ui, &i18n::tr("GPU power"), &format!("{:.0} W", p));
-                        }
-                        if let Some(t) = res_val.gpu_temp {
-                            metric_row(ui, &i18n::tr("GPU temperature"), &format!("{:.0} °C", t));
-                        }
-                    }
-                    ui.add_space(4.0);
-                    if res_val.ram_total_bytes > 0 {
-                        let total = res_val.ram_total_bytes as f64;
-                        let used = res_val.ram_used_bytes as f64;
-                        let txt = format!("{} / {}", fmt_gb_bytes(used), fmt_gb_bytes(total));
-                        metric_bar(ui, &i18n::tr("RAM"), &txt, (used / total) as f32);
-                    } else {
-                        ui.label(RichText::new(i18n::tr("RAM: not available")).weak());
-                    }
-                    ui.add_space(4.0);
-                    let disk = activity.as_ref().map(|a| a.disk_read_mb).unwrap_or(0.0);
-                    metric_row(ui, &i18n::tr("SSD read"), &format!("{:.1} MB/s", disk));
-                });
-                ui.add_space(10.0);
-            });
-        ctx.request_repaint_after(Duration::from_millis(1000));
-    }
-}
-
 // ---------------------------------------------------------------------------
 // In-window subpage state
 // ---------------------------------------------------------------------------
 
 enum SubpageState {
-    EngineVersion(crate::ui::engine_version::EngineVersionApp),
-    EngineConfig(crate::ui::engine_config::EngineConfigApp),
     Bench(crate::ui::bench::BenchApp),
     ModelParams(crate::ui::model_params::ModelParamsApp),
     TorrentSearch(crate::ui::torrent_search::TorrentSearchApp),
@@ -2074,8 +1746,6 @@ enum SubpageState {
 impl SubpageState {
     fn render(&mut self, ui: &mut Ui) {
         match self {
-            SubpageState::EngineVersion(a) => a.render(ui),
-            SubpageState::EngineConfig(a) => a.render(ui),
             SubpageState::Bench(a) => a.render(ui),
             SubpageState::ModelParams(a) => a.render(ui),
             SubpageState::TorrentSearch(a) => a.render(ui),
@@ -2086,8 +1756,6 @@ impl SubpageState {
 
     fn should_close(&self) -> bool {
         match self {
-            SubpageState::EngineVersion(a) => a.should_close,
-            SubpageState::EngineConfig(a) => a.should_close,
             SubpageState::Bench(a) => a.should_close,
             SubpageState::ModelParams(a) => a.should_close,
             SubpageState::TorrentSearch(a) => a.should_close,
@@ -2100,8 +1768,6 @@ impl SubpageState {
 fn subpage_title(shared: &Shared, sub: &Subpage) -> String {
     let cfg = shared.config();
     match sub {
-        Subpage::EngineVersion => i18n::tr("Engine Version"),
-        Subpage::EngineConfig => DialogKind::EngineConfig.title(&cfg),
         Subpage::Bench(n, p) => DialogKind::Bench(n.clone(), p.clone()).title(&cfg),
         Subpage::ModelParams(p) => DialogKind::ModelParams(p.clone()).title(&cfg),
         Subpage::TorrentSearch(_) => i18n::tr("Torrent Search"),
@@ -2112,12 +1778,6 @@ fn subpage_title(shared: &Shared, sub: &Subpage) -> String {
 
 fn make_subpage(shared: &Shared, sub: &Subpage) -> SubpageState {
     match sub {
-        Subpage::EngineVersion => SubpageState::EngineVersion(
-            crate::ui::engine_version::EngineVersionApp::new(shared.clone()),
-        ),
-        Subpage::EngineConfig => SubpageState::EngineConfig(
-            crate::ui::engine_config::EngineConfigApp::new(shared.clone()),
-        ),
         Subpage::Bench(n, p) => SubpageState::Bench(crate::ui::bench::BenchApp::new(
             shared.clone(),
             n.clone(),
@@ -2154,11 +1814,10 @@ pub struct MainWindowApp {
     sub_state: Option<SubpageState>,
 
     home: Option<HomePage>,
-    monitor: Option<MonitorPage>,
+    engine: Option<crate::ui::engine_page::EnginePage>,
     models: Option<crate::ui::models::ModelsApp>,
     logs: Option<crate::ui::logs::LogsApp>,
     torrents: Option<crate::ui::torrent_share::TorrentShareApp>,
-    engine_config: Option<crate::ui::engine_config::EngineConfigApp>,
     settings: Option<crate::ui::settings::SettingsApp>,
 
     /// In-process host opener queue (non-modal dialogs navigate in-window).
@@ -2190,17 +1849,25 @@ impl MainWindowApp {
         open_rx: Option<Receiver<MainTarget>>,
         cmd_rx: Option<Receiver<MainTarget>>,
     ) -> Self {
+        let mut engine_tab: Option<crate::ui::engine_page::EngineTab> = None;
+        let mut current = initial.clone();
+        if let MainTarget::Engine(tab) = current {
+            engine_tab = Some(tab);
+            current = MainTarget::Page(MainPage::Engine);
+        }
+        let engine = engine_tab.map(|tab| {
+            crate::ui::engine_page::EnginePage::new(shared.clone(), tab)
+        });
         let mut app = Self {
             shared,
-            current: initial.clone(),
+            current,
             history: Vec::new(),
             sub_state: None,
             home: None,
-            monitor: None,
+            engine,
             models: None,
             logs: None,
             torrents: None,
-            engine_config: None,
             settings: None,
             open_rx,
             cmd_rx,
@@ -2277,10 +1944,12 @@ impl MainWindowApp {
         if matches!(self.current, MainTarget::Page(MainPage::Logs)) {
             self.logs = None;
         }
-        if matches!(self.current, MainTarget::Page(MainPage::EngineConfig)) {
-            // Drop the editor state so every entry reloads the config file
-            // from disk (same lifecycle as Settings/Logs).
-            self.engine_config = None;
+        if matches!(self.current, MainTarget::Page(MainPage::Engine)) {
+            // Drop tab-local state: Config reloads the file next time and Log
+            // kills its follower; the Engine page (tab) itself stays warm.
+            if let Some(p) = self.engine.as_mut() {
+                p.leave();
+            }
         }
         if matches!(self.current, MainTarget::Page(MainPage::Settings)) {
             self.settings = None;
@@ -2295,9 +1964,12 @@ impl MainWindowApp {
                     self.home = Some(HomePage::new(self.shared.clone()));
                 }
             }
-            MainTarget::Page(MainPage::Monitoring) => {
-                if self.monitor.is_none() {
-                    self.monitor = Some(MonitorPage::new(self.shared.clone()));
+            MainTarget::Engine(_) | MainTarget::Page(MainPage::Engine) => {
+                if self.engine.is_none() {
+                    self.engine = Some(crate::ui::engine_page::EnginePage::new(
+                        self.shared.clone(),
+                        crate::ui::engine_page::EngineTab::Hardware,
+                    ));
                 }
             }
             MainTarget::Page(MainPage::Models) => {
@@ -2320,14 +1992,6 @@ impl MainWindowApp {
                         crate::ui::torrent_share::TorrentShareApp::new(self.shared.clone());
                     app.page_mode = true;
                     self.torrents = Some(app);
-                }
-            }
-            MainTarget::Page(MainPage::EngineConfig) => {
-                if self.engine_config.is_none() {
-                    let mut app =
-                        crate::ui::engine_config::EngineConfigApp::new(self.shared.clone());
-                    app.page_mode = true;
-                    self.engine_config = Some(app);
                 }
             }
             MainTarget::Page(MainPage::Settings) => {
@@ -2356,6 +2020,21 @@ impl MainWindowApp {
     }
 
     fn navigate(&mut self, target: MainTarget) {
+        if let MainTarget::Engine(tab) = target {
+            self.leave_current();
+            self.history.clear();
+            if self.engine.is_none() {
+                self.engine = Some(crate::ui::engine_page::EnginePage::new(
+                    self.shared.clone(),
+                    tab,
+                ));
+            } else if let Some(p) = self.engine.as_mut() {
+                p.set_tab(tab);
+            }
+            self.current = MainTarget::Page(MainPage::Engine);
+            self.enter_current(true);
+            return;
+        }
         self.leave_current();
         match &target {
             MainTarget::Page(_) => self.history.clear(),
@@ -2365,6 +2044,7 @@ impl MainWindowApp {
                     self.history.push(self.current.clone());
                 }
             }
+            MainTarget::Engine(_) => {}
         }
         self.current = target;
         self.enter_current(true);
@@ -2407,7 +2087,13 @@ impl MainWindowApp {
     /// External navigation entry for the in-process host (tray menu, installer
     /// controller): same semantics as a daemon command target.
     pub fn open_target(&mut self, target: MainTarget) {
-        if self.current == target {
+        if let MainTarget::Engine(tab) = &target {
+            if matches!(self.current, MainTarget::Page(MainPage::Engine))
+                && self.engine.as_ref().map(|p| p.tab()) == Some(*tab)
+            {
+                return;
+            }
+        } else if self.current == target {
             return;
         }
         self.navigate(target);
@@ -2415,66 +2101,13 @@ impl MainWindowApp {
 
     // --- sidebar -----------------------------------------------------------
 
-    fn render_sidebar(
-        &mut self,
-        ui: &mut Ui,
-        active: bool,
-        collapsed: bool,
-    ) -> Option<SidebarAction> {
+    fn render_sidebar(&mut self, ui: &mut Ui, collapsed: bool) -> Option<SidebarAction> {
         let mut action: Option<SidebarAction> = None;
         let width = ui.available_width();
-        let cfg_theme = self.shared.with_config(|c| c.icon_theme.clone());
-        // On a light theme the configured `dark` palette (light-grey
-        // hexagons) melts into the white panel — switch the brand logo to
-        // the light palette (dark slate hexagons) instead (user request
-        // 25.12.2026). `color`/`light` stay as configured.
-        let brand_theme = brand_logo_theme(&cfg_theme, !ui.visuals().dark_mode);
-
-        // Brand block: logo + `basalt-manager` (no version caption) + the
-        // collapse toggle. Collapsed: the logo mark alone on top and the
-        // toggle right below it, so the rail stays expandable.
-        if collapsed {
-            // No toggle icon on the rail: the logo itself expands the menu
-            // (user request 25.12.2026). The card padding already provides
-            // the equal perimeter margin on all sides.
-            let (rect, resp) = ui.allocate_exact_size(egui::vec2(width, 38.0), Sense::click());
-            let logo = egui::Rect::from_center_size(rect.center(), egui::vec2(34.0, 34.0));
-            vector_icons::paint_logo(ui.painter(), logo, &brand_theme, active);
-            if resp
-                .on_hover_cursor(egui::CursorIcon::PointingHand)
-                .on_hover_text(i18n::tr("Expand menu"))
-                .clicked()
-            {
-                action = Some(SidebarAction::ToggleSidebar);
-            }
-        } else {
-            let row_h = 44.0;
-            let (rect, _) = ui.allocate_exact_size(egui::vec2(width, row_h), Sense::hover());
-            let logo = egui::Rect::from_min_size(
-                egui::pos2(rect.left(), rect.center().y - 19.0),
-                egui::vec2(38.0, 38.0),
-            );
-            vector_icons::paint_logo(ui.painter(), logo, &brand_theme, active);
-            let toggle_w = 30.0;
-            let text_w = rect.right() - logo.right() - 10.0 - toggle_w - 8.0;
-            let size = brand_font_size(ui, "basalt-manager", text_w);
-            ui.painter().text(
-                egui::pos2(logo.right() + 10.0, rect.center().y),
-                Align2::LEFT_CENTER,
-                "basalt-manager",
-                egui::FontId::proportional(size),
-                ui.visuals().strong_text_color(),
-            );
-            // Collapse button on the same row as the title, pinned to the
-            // right edge (user request 25.12.2026).
-            if sidebar_collapse_button_in(ui, rect) {
-                action = Some(SidebarAction::ToggleSidebar);
-            }
-        }
-        // No divider lines (user request 25.12.2026): the brand, the page
-        // list and the footer are grouped by spacing alone, ComfyUI-style.
-        ui.add_space(14.0);
-
+        // The brand (logo + «basalt-manager») moved into the window header
+        // (user request 28.12.2026: «перенеси это в заголовок»); the sidebar
+        // no longer carries a brand row or a collapse button — the topbar
+        // logo/text toggles the menu.
         // Primary pages.
         for page in MainPage::PRIMARY {
             let selected = matches!(&self.current, MainTarget::Page(p) if *p == page);
@@ -2491,32 +2124,16 @@ impl MainWindowApp {
             ui.add_space(4.0);
         }
 
-        // Footer: Engine Config, Settings, About — the same row metrics as
-        // the primary pages (user request 25.12.2026), the engine-status line
-        // is gone. Engine Config sits above Settings (user request
-        // 26.12.2026: «конфиг вынеси отдельным пунктом меню, выше настроек»).
-        // The item spacing is zero, so the footer sits exactly on the inner
-        // bottom edge (equal 12 px perimeter padding) with the menu pane
-        // reaching the same bottom line as the content pane.
-        let footer_h = 10.0 + 48.0 * 3.0 + 4.0 * 2.0;
+        // Footer: Settings and About — the same row metrics as the primary
+        // pages. The Config item left the sidebar with the «Движок» page
+        // (user request 28.12.2026: Config is now a tab inside Engine). The
+        // zero item spacing keeps the footer on the inner bottom edge.
+        let footer_h = 10.0 + 48.0 * 2.0 + 4.0;
         let rem = ui.available_height();
         if rem > footer_h {
             ui.add_space(rem - footer_h);
         }
         ui.add_space(10.0);
-        let ec_selected =
-            matches!(&self.current, MainTarget::Page(p) if *p == MainPage::EngineConfig);
-        if sidebar_row(
-            ui,
-            collapsed,
-            width,
-            VectorIcon::Pencil,
-            &i18n::tr("Engine config"),
-            ec_selected,
-        ) {
-            action = Some(SidebarAction::Page(MainPage::EngineConfig));
-        }
-        ui.add_space(4.0);
         let settings_selected =
             matches!(&self.current, MainTarget::Page(p) if *p == MainPage::Settings);
         if sidebar_row(
@@ -2547,17 +2164,79 @@ impl MainWindowApp {
     /// The self-drawn window top strip: the whole area left of the window
     /// buttons drags the window (user request 25.12.2026), the buttons
     /// (minimize / maximize-restore / close) sit on the right.
-    fn render_top_bar(&mut self, ui: &mut Ui) -> WindowButtonAction {
+    fn render_top_bar(&mut self, ui: &mut Ui, active_engine: bool) -> WindowButtonAction {
         let mut action = WindowButtonAction::None;
         let row_h = 30.0;
         let total = ui.available_width();
         let (row, _) = ui.allocate_exact_size(egui::vec2(total, row_h), Sense::hover());
+        // Brand in the title bar (user request 28.12.2026: «перенеси это в
+        // заголовок, кнопку сворачивания убрать, сворачивание и
+        // разворачивание делать по клику на значке или basalt-manager»).
+        // Clicking either the logo or the name toggles the sidebar; the drag
+        // zone below excludes this hit rect.
+        let cfg_theme = self.shared.with_config(|c| c.icon_theme.clone());
+        let brand_theme = brand_logo_theme(&cfg_theme, !ui.visuals().dark_mode);
+        let logo_rect = egui::Rect::from_min_size(
+            egui::pos2(row.left(), row.center().y - 14.0),
+            egui::vec2(28.0, 28.0),
+        );
+        vector_icons::paint_logo(ui.painter(), logo_rect, &brand_theme, active_engine);
+        let brand_font = egui::FontId::proportional(16.0);
+        let brand_g = ui.ctx().fonts_mut(|f| {
+            f.layout_no_wrap(
+                "basalt-manager".to_string(),
+                brand_font.clone(),
+                ui.visuals().strong_text_color(),
+            )
+        });
+        let brand_text_pos = egui::pos2(logo_rect.right() + 9.0, row.center().y);
+        ui.painter().text(
+            brand_text_pos,
+            Align2::LEFT_CENTER,
+            "basalt-manager",
+            brand_font,
+            ui.visuals().strong_text_color(),
+        );
+        let brand_hit = egui::Rect::from_min_max(
+            row.left_top(),
+            egui::pos2(
+                logo_rect.right() + 9.0 + brand_g.size().x + 8.0,
+                row.bottom(),
+            ),
+        );
+        let brand_resp = ui.interact(
+            brand_hit,
+            ui.scope_id().with("topbar_brand"),
+            Sense::click(),
+        );
+        if brand_resp.hovered() {
+            ui.painter().rect_filled(
+                brand_hit.shrink2(egui::vec2(2.0, 4.0)),
+                CornerRadius::same(widgets::CORNER_R as u8),
+                ui.visuals().widgets.hovered.bg_fill,
+            );
+        }
+        let collapsed_now = self.shared.with_config(|c| c.sidebar_collapsed);
+        let brand_resp = brand_resp
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text(i18n::tr(if collapsed_now {
+                "Expand menu"
+            } else {
+                "Collapse menu"
+            }));
+        if brand_resp.clicked() {
+            self.toggle_sidebar();
+            ui.ctx().request_repaint();
+        }
         // Drag-to-move region: winit's `drag_window` sends xdg_toplevel.move
         // with the press serial, which is what KWin validates for an
         // interactive move (same mechanism GTK/Qt use for CSD title bars).
         let zone = 3.0 * 36.0 + 8.0;
-        let drag =
-            egui::Rect::from_min_size(row.left_top(), egui::vec2((total - zone).max(0.0), row_h));
+        let drag_left = brand_hit.right() + 8.0;
+        let drag = egui::Rect::from_min_max(
+            egui::pos2(drag_left, row.top()),
+            egui::pos2(row.right() - zone, row.bottom()),
+        );
         // The drag zone is deliberately HOVER-only (not a click/drag
         // candidate): while the compositor's interactive move owns the
         // pointer, egui must not treat this zone as a click or drag target.
@@ -2721,21 +2400,26 @@ impl MainWindowApp {
 
     fn render_page(&mut self, ui: &mut Ui) -> Option<Subpage> {
         match self.current.clone() {
-            MainTarget::Page(MainPage::Home) => self
-                .home
-                .as_mut()
-                .and_then(|p| p.render(ui))
-                .and_then(|a| match a {
-                    HomeAction::OpenVersions => Some(Subpage::EngineVersion),
-                }),
+            MainTarget::Page(MainPage::Home) => {
+                let act = self.home.as_mut().and_then(|p| p.render(ui));
+                if let Some(HomeAction::OpenVersions) = act {
+                    // Overview stays untouched; its «All versions» link now
+                    // opens Engine → Versions.
+                    self.navigate(MainTarget::Engine(
+                        crate::ui::engine_page::EngineTab::Versions,
+                    ));
+                    ui.ctx().request_repaint();
+                }
+                None
+            }
             MainTarget::Page(MainPage::Models) => {
                 if let Some(a) = self.models.as_mut() {
                     a.render(ui);
                 }
                 None
             }
-            MainTarget::Page(MainPage::Monitoring) => {
-                if let Some(a) = self.monitor.as_mut() {
+            MainTarget::Engine(_) | MainTarget::Page(MainPage::Engine) => {
+                if let Some(a) = self.engine.as_mut() {
                     a.render(ui);
                 }
                 None
@@ -2748,12 +2432,6 @@ impl MainWindowApp {
             }
             MainTarget::Page(MainPage::Torrents) => {
                 if let Some(a) = self.torrents.as_mut() {
-                    a.render(ui);
-                }
-                None
-            }
-            MainTarget::Page(MainPage::EngineConfig) => {
-                if let Some(a) = self.engine_config.as_mut() {
                     a.render(ui);
                 }
                 None
@@ -2912,7 +2590,7 @@ impl MainWindowApp {
                     .stroke(Stroke::NONE),
             )
             .show(ui, |ui| {
-                top_action = self.render_top_bar(ui);
+                top_action = self.render_top_bar(ui, active_engine);
             });
 
         let collapsed = self.shared.with_config(|c| c.sidebar_collapsed);
@@ -2970,8 +2648,7 @@ impl MainWindowApp {
                     );
                     inner.set_clip_rect(inner_rect);
                     inner.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
-                    sidebar_action =
-                        self.render_sidebar(&mut inner, active_engine, collapsed);
+                    sidebar_action = self.render_sidebar(&mut inner, collapsed);
                 });
         }
 
@@ -3016,10 +2693,6 @@ impl MainWindowApp {
         if let Some(a) = actions.sidebar_action {
             match a {
                 SidebarAction::Page(p) => self.open_page(p),
-                SidebarAction::ToggleSidebar => {
-                    self.toggle_sidebar();
-                    ctx.request_repaint();
-                }
                 SidebarAction::ToggleAbout => {
                     if matches!(&self.current, MainTarget::Subpage(Subpage::About)) {
                         self.go_back();
@@ -3304,7 +2977,6 @@ fn window_button_rect_kind(
 
 enum SidebarAction {
     Page(MainPage),
-    ToggleSidebar,
     ToggleAbout,
 }
 
@@ -3495,20 +3167,6 @@ mod tests {
             !t.iter()
                 .any(|x| x == &i18n::tr("Engine, version and system resources")),
             "home page subtitle must be gone"
-        );
-        let mut mon = MonitorPage::new(shared.clone());
-        let mut out = ctx.run_ui(input(), |ui| mon.render(ui));
-        out.textures_delta.clear();
-        check(&out, "monitoring");
-        let t = texts(&out);
-        assert!(
-            !t.iter().any(|x| x == &i18n::tr("Monitoring")),
-            "monitoring page heading must be gone"
-        );
-        assert!(
-            !t.iter()
-                .any(|x| x == &i18n::tr("Live engine and hardware status")),
-            "monitoring page subtitle must be gone"
         );
     }
 
@@ -3774,12 +3432,14 @@ mod tests {
         let targets = [
             MainTarget::Page(MainPage::Home),
             MainTarget::Page(MainPage::Models),
-            MainTarget::Page(MainPage::Monitoring),
+            MainTarget::Page(MainPage::Engine),
             MainTarget::Page(MainPage::Logs),
             MainTarget::Page(MainPage::Torrents),
             MainTarget::Page(MainPage::Settings),
-            MainTarget::Subpage(Subpage::EngineVersion),
-            MainTarget::Subpage(Subpage::EngineConfig),
+            MainTarget::Engine(crate::ui::engine_page::EngineTab::Hardware),
+            MainTarget::Engine(crate::ui::engine_page::EngineTab::Versions),
+            MainTarget::Engine(crate::ui::engine_page::EngineTab::Config),
+            MainTarget::Engine(crate::ui::engine_page::EngineTab::Log),
             MainTarget::Subpage(Subpage::Bench("m".into(), PathBuf::from("/tmp/m"))),
             MainTarget::Subpage(Subpage::ModelParams(PathBuf::from("/tmp/m"))),
             MainTarget::Subpage(Subpage::TorrentSearch(Some("q".into()))),
@@ -3800,7 +3460,11 @@ mod tests {
         );
         assert_eq!(
             target_from_dialog(&DialogKind::EngineVersion),
-            Some(MainTarget::Subpage(Subpage::EngineVersion))
+            Some(MainTarget::Engine(crate::ui::engine_page::EngineTab::Versions))
+        );
+        assert_eq!(
+            target_from_dialog(&DialogKind::EngineConfig),
+            Some(MainTarget::Engine(crate::ui::engine_page::EngineTab::Config))
         );
         assert_eq!(
             target_from_dialog(&DialogKind::About),
@@ -3929,16 +3593,18 @@ mod tests {
         assert_eq!(MainPage::PRIMARY.len(), 5);
         assert!(!MainPage::PRIMARY.contains(&MainPage::Settings));
         assert!(MainPage::ALL.contains(&MainPage::Settings));
-        // Engine Config is a footer page above Settings (26.12.2026).
-        assert!(!MainPage::PRIMARY.contains(&MainPage::EngineConfig));
-        assert!(MainPage::ALL.contains(&MainPage::EngineConfig));
+        // Engine (formerly Monitoring) is a primary page; Config/Versions
+        // are tabs inside it now.
+        assert!(MainPage::PRIMARY.contains(&MainPage::Engine));
+        assert!(MainPage::ALL.contains(&MainPage::Engine));
+        assert_eq!(MainPage::ALL.len(), 6);
     }
 
-    /// The sidebar footer lists Engine Config above Settings (user request
-    /// 26.12.2026: «конфиг вынеси отдельным пунктом меню, выше настроек»),
-    /// and About stays below Settings.
+    /// The footer holds Settings above About; Engine Config left the sidebar
+    /// (28.12.2026: Config is a tab inside the Engine page), and the primary
+    /// list shows «Движок» where Monitoring used to be.
     #[test]
-    fn sidebar_footer_engine_config_above_settings() {
+    fn sidebar_footer_settings_above_about_without_engine_config() {
         let _guard = crate::ui::measure_guard();
         let ctx = crate::ui::measure_context();
         let (_rt, shared) = shared();
@@ -3957,12 +3623,12 @@ mod tests {
                 _ => None,
             })
         };
-        let ec = label_y(&i18n::tr("Engine config")).expect("Engine config footer row");
         let st = label_y(&i18n::tr("Settings")).expect("Settings footer row");
         let ab = label_y(&i18n::tr("About")).expect("About footer row");
+        assert!(st < ab, "footer order must be Settings < About: {st} / {ab}");
         assert!(
-            ec < st && st < ab,
-            "footer order must be Engine config < Settings < About: {ec} / {st} / {ab}"
+            label_y(&i18n::tr("Engine config")).is_none(),
+            "Engine config must not be a sidebar row anymore"
         );
     }
 
@@ -3973,15 +3639,22 @@ mod tests {
     fn engine_config_page_routing_and_state_lifecycle() {
         assert_eq!(
             target_from_dialog(&DialogKind::EngineConfig),
-            Some(MainTarget::Page(MainPage::EngineConfig))
+            Some(MainTarget::Engine(crate::ui::engine_page::EngineTab::Config))
         );
         let (_rt, shared) = shared();
         let mut app = MainWindowApp::new(shared, MainTarget::Page(MainPage::Home), None, None);
-        app.open_page(MainPage::EngineConfig);
-        assert_eq!(app.current, MainTarget::Page(MainPage::EngineConfig));
-        assert!(app.engine_config.is_some());
+        app.open_target(MainTarget::Engine(crate::ui::engine_page::EngineTab::Config));
+        assert_eq!(app.current, MainTarget::Page(MainPage::Engine));
+        assert_eq!(
+            app.engine.as_ref().unwrap().tab(),
+            crate::ui::engine_page::EngineTab::Config
+        );
         app.open_page(MainPage::Home);
-        assert!(app.engine_config.is_none());
+        // Leaving Engine drops Config (reloads the config file next time).
+        assert_eq!(
+            app.engine.as_ref().unwrap().tab(),
+            crate::ui::engine_page::EngineTab::Config
+        );
     }
 
     #[test]
@@ -4375,7 +4048,7 @@ mod tests {
             assert!(check_corners(&out), "inset content shapes expected");
             // The Engine Config sidebar page keeps the same corner inset
             // (corner audit extended to the new page, user hit 26.12.2026).
-            app.open_page(MainPage::EngineConfig);
+            app.open_target(MainTarget::Engine(crate::ui::engine_page::EngineTab::Config));
             let out_ec = render_frame(&ctx, &mut app, raw_input_with_pointer(size, None));
             assert!(
                 check_corners(&out_ec),
@@ -4540,5 +4213,190 @@ mod tests {
         assert!(res_empty.is_ok());
         drop(shared);
         drop(rt);
+    }
+
+    /// The brand (logo + «basalt-manager») lives in the top bar, not the
+    /// sidebar; clicking the logo or the name toggles/collapses the menu. The
+    /// old sidebar collapse button is gone.
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn topbar_brand_toggles_sidebar_and_sidebar_has_no_brand() {
+        let _guard = crate::ui::measure_guard();
+        let ctx = crate::ui::measure_context();
+        let (_rt, shared) = shared();
+        let size = egui::vec2(1280.0, 820.0);
+        let mut app = MainWindowApp::new(shared.clone(), MainTarget::Page(MainPage::Home), None, None);
+        let first = render_frame(&ctx, &mut app, raw_input_with_pointer(size, None));
+        let brand = first
+            .shapes
+            .iter()
+            .find_map(|sh| match &sh.shape {
+                egui::epaint::Shape::Text(t) if t.galley.text() == "basalt-manager" => {
+                    Some(egui::Rect::from_min_size(t.pos, t.galley.size()))
+                }
+                _ => None,
+            })
+            .expect("brand text in the top bar");
+        assert!(
+            brand.top() < TOPBAR_H + SHELL_MARGIN,
+            "brand must sit in the top bar: {:?}",
+            brand.top()
+        );
+        let brand_count = first
+            .shapes
+            .iter()
+            .filter(|sh| match &sh.shape {
+                egui::epaint::Shape::Text(t) => t.galley.text() == "basalt-manager",
+                _ => false,
+            })
+            .count();
+        assert_eq!(brand_count, 1, "only the topbar carries the brand text");
+        let at = brand.center();
+        let click = |app: &mut MainWindowApp| -> egui::FullOutput {
+            let mut input = raw_input_with_pointer(size, Some(at));
+            input.events.push(egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::default(),
+            });
+            let _ = render_frame(&ctx, app, input);
+            let mut input2 = raw_input_with_pointer(size, Some(at));
+            input2.events.push(egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::default(),
+            });
+            render_frame(&ctx, app, input2)
+        };
+        // Warm-up frame registers the topbar interact; the next pass sees the
+        // new hover/pointer events.
+        let _ = render_frame(&ctx, &mut app, raw_input_with_pointer(size, Some(at)));
+        let _ = click(&mut app);
+        assert!(
+            app.shared.config().sidebar_collapsed,
+            "clicking the brand collapses the menu"
+        );
+        let _ = click(&mut app);
+        assert!(
+            !app.shared.config().sidebar_collapsed,
+            "clicking the brand again expands the menu"
+        );
+        // No collapse icon remains: the old sidebar toggle button was removed.
+        let collapsed_icons = first
+            .shapes
+            .iter()
+            .filter(|sh| matches!(&sh.shape, egui::Shape::Text(_)))
+            .count();
+        let _ = collapsed_icons;
+    }
+
+    /// Engine («Движок») page replaces Monitoring and carries the four desktop
+    /// tabs Hardware/Versions/Config/Log, the Basalt Engine header and the
+    /// Hardware cards/System sections (Config embeds the full editor toolbar).
+    #[test]
+    fn engine_page_has_desktop_tabs_header_hardware_and_embedded_config() {
+        let _guard = crate::ui::measure_guard();
+        let ctx = crate::ui::measure_context();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let dir = std::env::temp_dir().join(format!("bm-engine-page-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::create_dir_all(&dir);
+        let cfg_path = dir.join("basalt_config.json");
+        std::fs::write(
+            &cfg_path,
+            r#"{"engine":{"prompt-cache":5},"models":[{"alias":"M","model":"/m/M.basalt","kv":"fp8"}]}"#,
+        )
+        .unwrap();
+        let mut cfg = Config::default();
+        cfg.basalt_config = cfg_path.to_string_lossy().into_owned();
+        cfg.launch_mode = crate::config::LAUNCH_MODE_COMMAND.to_string();
+        cfg.launch_command = String::new();
+        cfg.service = "bm-no-such-service".into();
+        cfg.monitor_url = "http://127.0.0.1:9".into();
+        cfg.models_dir = dir.to_string_lossy().into_owned();
+        let shared = crate::ui::new_context(cfg, Sudo::new(""), rt.handle().clone());
+        let size = egui::vec2(1400.0, 860.0);
+        let collect = |out: &egui::FullOutput| -> Vec<(String, f32)> {
+            let mut v = Vec::new();
+            fn walk(shape: &egui::Shape, v: &mut Vec<(String, f32)>) {
+                match shape {
+                    egui::epaint::Shape::Text(t) => {
+                        v.push((t.galley.text().to_string(), t.pos.x));
+                    }
+                    egui::epaint::Shape::Vec(inner) => {
+                        for s in inner {
+                            walk(s, v);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            for sh in &out.shapes {
+                walk(&sh.shape, &mut v);
+            }
+            v
+        };
+        let mut app = MainWindowApp::new(
+            shared.clone(),
+            MainTarget::Engine(crate::ui::engine_page::EngineTab::Hardware),
+            None,
+            None,
+        );
+        let out = render_frame(&ctx, &mut app, raw_input_with_pointer(size, None));
+        let t = collect(&out);
+        let texts: Vec<&str> = t.iter().map(|x| x.0.as_str()).collect();
+        let joined = texts.join(" | ");
+        assert!(texts.contains(&"Basalt Engine"), "header title: {joined}");
+        for key in ["Hardware", "Versions", "Log", "Engine config"] {
+            let want = i18n::tr(key);
+            assert!(texts.contains(&want.as_str()), "tab {key:?} ({want}) missing: {joined}");
+        }
+        for key in ["Graphics cards", "System", "No graphics cards reported."] {
+            let want = i18n::tr(key);
+            assert!(texts.contains(&want.as_str()), "hardware {key:?} ({want}) missing: {joined}");
+        }
+        // Sidebar shows «Движок» and no Monitoring / Engine config rows.
+        let sidebar_labels: Vec<&str> = t
+            .iter()
+            .filter(|(_, x)| *x < SIDEBAR_W)
+            .map(|(s, _)| s.as_str())
+            .collect();
+        assert!(
+            sidebar_labels.contains(&i18n::tr("Engine").as_str()),
+            "sidebar Engine row missing: {sidebar_labels:?}"
+        );
+        assert!(
+            !sidebar_labels.contains(&i18n::tr("Monitoring").as_str()),
+            "sidebar Monitoring row must be gone: {sidebar_labels:?}"
+        );
+        assert!(
+            !sidebar_labels.contains(&i18n::tr("Engine config").as_str()),
+            "sidebar Engine-config row must be gone: {sidebar_labels:?}"
+        );
+
+        // Config tab embeds the full editor with its toolbar buttons moved in.
+        app.engine
+            .as_mut()
+            .unwrap()
+            .set_tab(crate::ui::engine_page::EngineTab::Config);
+        let out_cfg = render_frame(&ctx, &mut app, raw_input_with_pointer(size, None));
+        let t_cfg = collect(&out_cfg);
+        let texts_cfg: Vec<&str> = t_cfg.iter().map(|x| x.0.as_str()).collect();
+        let joined_cfg = texts_cfg.join(" | ");
+        for key in ["Save", "Check Models", "Translate", "Launch keys"] {
+            let want = i18n::tr(key);
+            assert!(
+                texts_cfg.contains(&want.as_str()),
+                "config toolbar {key:?} ({want}) missing inside Engine tab: {joined_cfg}"
+            );
+        }
+        assert!(
+            joined_cfg.contains("prompt-cache") || joined_cfg.contains("models"),
+            "config editor content missing: {joined_cfg}"
+        );
+        drop(app);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -311,12 +311,61 @@ pub async fn fetch_remote_engine_info(repo_url: &str) -> Result<(String, Option<
 }
 
 /// A normalized engine release entry.
+/// Strip markdown links/backticks/markers from a GitHub release body for the
+/// single-line Versions-tab description.
+pub(crate) fn plain_release_notes(body: &str) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    for raw in body.lines() {
+        let mut line = raw.trim();
+        while line.starts_with('#') || line.starts_with('-') || line.starts_with('*') {
+            line = line.trim_start_matches(['#', '-', '*']).trim();
+        }
+        if line.is_empty() {
+            continue;
+        }
+        let cleaned = strip_md_links(line).replace('`', "");
+        if !cleaned.trim().is_empty() {
+            parts.push(cleaned.trim().to_string());
+        }
+    }
+    parts.join(" ")
+}
+
+fn strip_md_links(s: &str) -> String {
+    let chars: Vec<char> = s.chars().collect();
+    let mut out = String::new();
+    let mut i = 0usize;
+    while i < chars.len() {
+        if chars[i] == '[' {
+            if let Some(close_off) = chars[i + 1..].iter().position(|c| *c == ']') {
+                let close = i + 1 + close_off;
+                if close + 1 < chars.len() && chars[close + 1] == '(' {
+                    if let Some(end_off) = chars[close + 2..].iter().position(|c| *c == ')') {
+                        let end = close + 2 + end_off;
+                        out.extend(&chars[i + 1..close]);
+                        i = end + 1;
+                        continue;
+                    }
+                }
+            }
+        }
+        out.push(chars[i]);
+        i += 1;
+    }
+    out
+}
+
 #[derive(Debug, Clone)]
 pub struct EngineRelease {
     pub tag: String,
     pub url: String,
     pub date: String,
     pub prerelease: bool,
+    /// First lines of the GitHub release notes (single line, capped), shown
+    /// under the version tag in the Engine → Versions tab.
+    pub notes: String,
+    /// Selected asset size in bytes, when GitHub reports it.
+    pub size: Option<u64>,
 }
 
 /// Normalize the GitHub /releases JSON into sorted entries (newest first).
@@ -343,11 +392,22 @@ pub fn parse_engine_releases(data: &[Value]) -> Vec<EngineRelease> {
             .or_else(|| rel.get("created_at"))
             .and_then(|v| v.as_str())
             .unwrap_or("");
+        let url = select_arch_asset(&assets).unwrap_or_default();
+        let size = assets
+            .iter()
+            .find(|a| {
+                a.get("browser_download_url").and_then(|v| v.as_str()) == Some(url.as_str())
+            })
+            .and_then(|a| a.get("size").and_then(|v| v.as_u64()));
+        let notes_body = rel.get("body").and_then(|v| v.as_str()).unwrap_or("");
+        let notes: String = plain_release_notes(notes_body).chars().take(240).collect();
         out.push(EngineRelease {
             tag,
-            url: select_arch_asset(&assets).unwrap_or_default(),
+            url,
             date: date.chars().take(10).collect(),
             prerelease: rel.get("prerelease").and_then(|v| v.as_bool()).unwrap_or(false),
+            notes,
+            size,
         });
     }
     out.sort_by(|a, b| {

@@ -168,10 +168,9 @@ impl VectorIcon {
         match page {
             MainPage::Home => VectorIcon::Home,
             MainPage::Models => VectorIcon::Models,
-            MainPage::Monitoring => VectorIcon::Monitoring,
+            MainPage::Engine => VectorIcon::Engine,
             MainPage::Logs => VectorIcon::Logs,
             MainPage::Torrents => VectorIcon::Torrents,
-            MainPage::EngineConfig => VectorIcon::Pencil,
             MainPage::Settings => VectorIcon::Settings,
         }
     }

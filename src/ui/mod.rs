@@ -6,6 +6,7 @@
 pub mod about;
 pub mod bench;
 pub mod engine_config;
+pub mod engine_page;
 pub mod engine_version;
 pub mod file_picker;
 pub mod home_board;

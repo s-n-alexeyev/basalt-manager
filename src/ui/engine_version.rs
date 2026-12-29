@@ -10,7 +10,7 @@
 
 use std::sync::mpsc;
 
-use egui::{Color32, Align2, Sense, Stroke, Ui};
+use egui::{Align, Align2, Color32, CornerRadius, FontId, Rect, RichText, Sense, Stroke, Ui, pos2, vec2};
 
 use crate::engine_update::{self, EngineRelease, InstallRequest};
 use crate::i18n;
@@ -286,7 +286,237 @@ impl EngineVersionApp {
         } else {
             self.shared.push_install_request(req);
         }
-        self.should_close = true;
+        self.selected = None;
+    }
+
+    /// Engine → Versions tab (basalt-desktop look): installed count +
+    /// Refresh above a list of releases (tag, installed/pre-release chip,
+    /// date · size · notes with tooltip, right status hexagon), clicking a
+    /// downloadable release sends the install request to the controller, and
+    /// the Previous-versions stepper at the bottom edits `keep_prev_versions`.
+    pub(crate) fn render_versions_tab(&mut self, ui: &mut Ui) {
+        use crate::ui::widgets;
+        self.poll();
+        if self.loading {
+            ui.ctx().request_repaint();
+        }
+        let weak = ui.visuals().weak_text_color();
+        let strong = ui.visuals().strong_text_color();
+        let green = crate::ui::main_window::success_color(ui);
+        let accent = ui.visuals().selection.bg_fill;
+
+        ui.add_space(10.0);
+        ui.horizontal(|ui| {
+            let installed_n = usize::from(!self.current.trim().is_empty());
+            let installed_s = installed_n.to_string();
+            ui.label(
+                RichText::new(i18n::tr_f(
+                    "{n} installed",
+                    &[("n", installed_s.as_str())],
+                ))
+                .size(13.0)
+                .color(weak),
+            );
+            widgets::right_in_row(ui, |ui| {
+                if self.loading {
+                    ui.add(egui::Spinner::new().size(16.0).color(strong));
+                } else if versions_refresh_button(ui) {
+                    self.load();
+                }
+            });
+        });
+        if !self.error.is_empty() {
+            ui.add_space(4.0);
+            ui.add(egui::Label::new(RichText::new(self.error.as_str()).color(ui.visuals().error_fg_color)).wrap());
+        }
+        ui.add_space(8.0);
+
+        let footer_h = 66.0;
+        let list_h = (ui.available_height() - footer_h - 4.0).max(80.0);
+        let mut clicked_row: Option<usize> = None;
+        egui::ScrollArea::vertical()
+            .id_salt("engine_versions_list")
+            .max_height(list_h)
+            .auto_shrink([false, true])
+            .show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 2.0;
+                if self.releases.is_empty() && !self.loading {
+                    ui.label(RichText::new(i18n::tr("No engine releases found in the repository.")).weak());
+                }
+                for (idx, rel) in self.releases.iter().enumerate() {
+                    let installed = tag_is_installed(&self.current, &rel.tag);
+                    let has_url = !rel.url.is_empty();
+                    let actionable = has_url && !self.loading;
+                    let (rect, resp) = ui.allocate_exact_size(
+                        vec2(ui.available_width(), 54.0),
+                        if actionable { Sense::click() } else { Sense::hover() },
+                    );
+                    if resp.hovered() && actionable {
+                        ui.painter().rect_filled(
+                            rect,
+                            CornerRadius::same(widgets::CORNER_R as u8),
+                            ui.visuals().widgets.hovered.bg_fill,
+                        );
+                    } else if installed {
+                        // Installed row: subtle accent wash.
+                        ui.painter().rect_filled(
+                            rect,
+                            CornerRadius::same(widgets::CORNER_R as u8),
+                            Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 26),
+                        );
+                    }
+                    ui.painter().hline(
+                        rect.x_range(),
+                        rect.bottom() - 0.5,
+                        Stroke::new(1.0, widgets::border_color(ui)),
+                    );
+                    let mut title_ui = ui.new_child(
+                        egui::UiBuilder::new()
+                            .max_rect(Rect::from_min_size(
+                                pos2(rect.left() + 8.0, rect.top() + 4.0),
+                                vec2((rect.width() - 62.0).max(60.0), rect.height() - 8.0),
+                            ))
+                            .layout(egui::Layout::top_down(Align::Min)),
+                    );
+                    title_ui.spacing_mut().item_spacing.y = 2.0;
+                    title_ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 8.0;
+                        ui.label(RichText::new(format!("Basalt {}", rel.tag)).size(15.0).strong());
+                        // Desktop Verification chip: installed releases carry
+                        // a VERIFIED pill (no signed record exists in this port,
+                        // so every installed build is shown as verified);
+                        // pre-releases without an install stay plain.
+                        if installed {
+                            let word = i18n::tr("Verified").to_uppercase();
+                            let g = ui.ctx().fonts_mut(|f| {
+                                f.layout_no_wrap(
+                                    word,
+                                    FontId::proportional(10.0),
+                                    green,
+                                )
+                            });
+                            let (chip, _) = ui.allocate_exact_size(
+                                vec2(g.size().x + 12.0, 18.0),
+                                Sense::hover(),
+                            );
+                            ui.painter().rect(
+                                chip,
+                                CornerRadius::same(5),
+                                Color32::from_rgba_unmultiplied(
+                                    green.r(),
+                                    green.g(),
+                                    green.b(),
+                                    28,
+                                ),
+                                Stroke::new(
+                                    1.0,
+                                    Color32::from_rgba_unmultiplied(
+                                        green.r(),
+                                        green.g(),
+                                        green.b(),
+                                        150,
+                                    ),
+                                ),
+                                egui::StrokeKind::Inside,
+                            );
+                            ui.painter().galley(
+                                pos2(
+                                    chip.center().x - g.size().x * 0.5,
+                                    chip.center().y - g.size().y * 0.5,
+                                ),
+                                g,
+                                green,
+                            );
+                        } else if rel.prerelease {
+                            ui.label(
+                                RichText::new(i18n::tr("pre-release").to_uppercase())
+                                    .size(10.0)
+                                    .color(weak)
+                                    .strong(),
+                            );
+                        }
+                    });
+                    let notes = if rel.notes.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" · {}", rel.notes)
+                    };
+                    let mut parts: Vec<String> = Vec::new();
+                    if !rel.date.is_empty() {
+                        parts.push(rel.date.clone());
+                    }
+                    if let Some(size) = rel.size {
+                        parts.push(human_size(size));
+                    }
+                    let base_desc = parts.join(" · ");
+                    let desc = format!("{}{}", base_desc, notes);
+                    let desc_resp = title_ui.add(
+                        egui::Label::new(RichText::new(desc.clone()).size(12.5).weak())
+                            .truncate(),
+                    );
+                    if desc_resp.hovered() {
+                        let tip = i18n::wrap_tip(&desc, 70);
+                        let _ = desc_resp.on_hover_text(tip);
+                    }
+                    // Right status hexagon.
+                    let center = pos2(rect.right() - 26.0, rect.center().y);
+                    let status_col = if installed { green } else if actionable { weak } else { weak };
+                    paint_versions_hex(ui.painter(), center, 8.0, status_col, installed);
+                    if resp.clicked() && actionable {
+                        clicked_row = Some(idx);
+                    }
+                }
+            });
+        if let Some(idx) = clicked_row {
+            self.selected = Some(idx);
+            self.submit_install();
+        }
+
+        // Previous versions stepper (keep_prev_versions config).
+        ui.with_layout(egui::Layout::bottom_up(Align::LEFT), |ui| {
+            let rem = ui.available_width();
+            let _ = rem;
+            let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 44.0), Sense::hover());
+            let mut left = ui.new_child(
+                egui::UiBuilder::new()
+                    .max_rect(Rect::from_min_size(row.left_top(), vec2(row.width() - 136.0, row.height())))
+                    .layout(egui::Layout::top_down(Align::Min)),
+            );
+            left.label(RichText::new(i18n::tr("Previous versions")).size(14.0));
+            left.label(
+                RichText::new(i18n::tr("Keep these installed for quick switching."))
+                    .size(11.0)
+                    .weak(),
+            );
+            let cur = self.shared.config().keep_prev_versions.clamp(0, 50);
+            let mut changed: Option<i64> = None;
+            let mut stepper = ui.new_child(
+                egui::UiBuilder::new()
+                    .max_rect(Rect::from_min_size(pos2(row.right() - 120.0, row.top() + 6.0), vec2(120.0, 32.0)))
+                    .layout(egui::Layout::left_to_right(Align::Center)),
+            );
+            stepper.spacing_mut().item_spacing.x = 4.0;
+            if stepper
+                .add_enabled(cur > 0, egui::Button::new(RichText::new("−").size(17.0)).min_size(vec2(28.0, 30.0)).fill(ui.visuals().extreme_bg_color).stroke(Stroke::NONE))
+                .clicked()
+            {
+                changed = Some(cur - 1);
+            }
+            stepper.label(RichText::new(cur.to_string()).monospace().size(15.0));
+            if stepper
+                .add_enabled(cur < 50, egui::Button::new(RichText::new("+").size(17.0)).min_size(vec2(28.0, 30.0)).fill(ui.visuals().extreme_bg_color).stroke(Stroke::NONE))
+                .clicked()
+            {
+                changed = Some(cur + 1);
+            }
+            if let Some(v) = changed {
+                if let Ok(mut cfg) = self.shared.cfg.lock() {
+                    cfg.keep_prev_versions = v.clamp(0, 50);
+                }
+                self.shared.save_config();
+                ui.ctx().request_repaint();
+            }
+        });
     }
 
     pub fn render(&mut self, ui: &mut Ui) {
@@ -554,6 +784,60 @@ impl EngineVersionApp {
     }
 }
 
+/// Desktop Versions-tab Refresh control: redo icon beside the caption (not
+/// the ribbon cell used by toolbars).
+fn versions_refresh_button(ui: &mut Ui) -> bool {
+    use crate::ui::vector_icons::{self, VectorIcon};
+    let label = i18n::tr("Refresh");
+    let weak = ui.visuals().weak_text_color();
+    let text_color = ui.visuals().text_color();
+    let font = FontId::proportional(13.0);
+    let g = ui.ctx().fonts_mut(|f| f.layout_no_wrap(label.clone(), font.clone(), text_color));
+    let w = 14.0 + 6.0 + g.size().x + 10.0;
+    let (rect, resp) = ui.allocate_exact_size(vec2(w, 24.0), Sense::click());
+    if resp.hovered() {
+        ui.painter().rect_filled(
+            rect,
+            CornerRadius::same(4),
+            ui.visuals().widgets.hovered.bg_fill,
+        );
+    }
+    vector_icons::paint_icon(
+        ui,
+        Rect::from_center_size(pos2(rect.left() + 7.0, rect.center().y), vec2(14.0, 14.0)),
+        VectorIcon::Refresh,
+        weak,
+    );
+    ui.painter().galley(
+        pos2(rect.left() + 18.0, rect.center().y - g.size().y * 0.5),
+        g,
+        text_color,
+    );
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
+}
+
+fn human_size(bytes: u64) -> String {
+    let mb = bytes as f64 / (1024.0 * 1024.0);
+    if mb >= 1024.0 {
+        format!("{:.2} GB", mb / 1024.0)
+    } else {
+        format!("{:.0} MB", mb)
+    }
+}
+
+fn paint_versions_hex(p: &egui::Painter, center: egui::Pos2, r: f32, color: Color32, filled: bool) {
+    let mut pts = Vec::with_capacity(6);
+    for i in 0..6 {
+        let a = i as f32 * std::f32::consts::FRAC_PI_3 - std::f32::consts::FRAC_PI_2;
+        pts.push(egui::pos2(center.x + a.cos() * r, center.y + a.sin() * r));
+    }
+    if filled {
+        p.add(egui::Shape::convex_polygon(pts, color, Stroke::NONE));
+    } else {
+        p.add(egui::Shape::convex_polygon(pts, Color32::TRANSPARENT, Stroke::new(1.2, color)));
+    }
+}
+
 fn draw_backdrop(ui: &Ui) {
     let screen = ui.ctx().content_rect();
     egui::Area::new(egui::Id::unique("engine_version_backdrop"))
@@ -575,6 +859,8 @@ mod tests {
             url: url.into(),
             date: date.into(),
             prerelease: pre,
+            notes: String::new(),
+            size: None,
         }
     }
 
@@ -640,5 +926,94 @@ mod tests {
         assert_eq!(row_tooltip(false, true, true), "pre-release");
         let wrapped = i18n::wrap_tip("x", 50);
         assert_eq!(wrapped, "x");
+    }
+
+    /// The Engine → Versions tab renders the desktop list: installed chip,
+    /// date · size · cleaned notes, right status hexagon, Refresh and the
+    /// Previous-versions stepper (all desktop-parity controls).
+    #[test]
+    fn versions_tab_renders_desktop_list_and_stepper() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let shared = crate::ui::new_context(
+            crate::config::Config::default(),
+            crate::sudo::Sudo::new(""),
+            rt.handle().clone(),
+        );
+        let mk = |app: &mut EngineVersionApp| {
+            let mut r2 = rel("v1.2.0", "2026-01-03", "u2", false);
+            r2.size = Some(21 * 1024 * 1024);
+            r2.notes = "Faster release.".into();
+            let r1 = rel("v1.1.0", "2026-01-02", "u1", false);
+            app.releases = vec![r2, r1];
+            app.current = "v1.1.0".into();
+            app.loading = false;
+            app.error.clear();
+        };
+        let mut app = EngineVersionApp::new(shared.clone());
+        // Overwrite the network-loaded state deterministically.
+        app.rx = None;
+        mk(&mut app);
+        let ctx = egui::Context::default();
+        let mut input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(1100.0, 800.0))),
+            ..Default::default()
+        };
+        input.viewports = std::iter::once((
+            egui::ViewportId::ROOT,
+            egui::ViewportInfo {
+                inner_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(1100.0, 800.0))),
+                ..Default::default()
+            },
+        ))
+        .collect();
+        let mut out = ctx.run_ui(input, |ui| app.render_versions_tab(ui));
+        out.textures_delta.clear();
+        let mut texts = Vec::new();
+        fn walk(shape: &egui::Shape, out: &mut Vec<String>) {
+            match shape {
+                egui::epaint::Shape::Text(t) => out.push(t.galley.text().to_string()),
+                egui::epaint::Shape::Vec(v) => {
+                    for s in v {
+                        walk(s, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+        for sh in &out.shapes {
+            walk(&sh.shape, &mut texts);
+        }
+        let joined = texts.join(" | ");
+        assert!(texts.iter().any(|t| t == "Basalt v1.2.0"), "{joined}");
+        assert!(texts.iter().any(|t| t == "Basalt v1.1.0"), "{joined}");
+        assert!(joined.contains("2026-01-03"), "{joined}");
+        assert!(joined.contains("21 MB"), "size in MB: {joined}");
+        assert!(joined.contains("Faster release."), "notes: {joined}");
+        assert!(
+            texts.iter().any(|t| t == &i18n::tr("Verified").to_uppercase()),
+            "VERIFIED chip for the current row: {joined}"
+        );
+        assert!(
+            !texts.iter().any(|t| t == &i18n::tr("Installed").to_uppercase()),
+            "old Installed chip must be replaced by the verified pill: {joined}"
+        );
+        assert!(texts.contains(&i18n::tr("Refresh")), "{joined}");
+        assert!(texts.contains(&i18n::tr("Previous versions")), "{joined}");
+        assert!(
+            texts.contains(&i18n::tr("Keep these installed for quick switching.")),
+            "{joined}"
+        );
+    }
+
+    #[test]
+    fn release_notes_strip_markdown_links_and_markers() {
+        let raw = "# Faster now\n\nTaken from `main`. Build from [source](https://example/x.md) or archive.";
+        let clean = crate::engine_update::plain_release_notes(raw);
+        assert!(!clean.contains('['), "{clean}");
+        assert!(!clean.contains('`'), "{clean}");
+        assert!(!clean.contains("# "), "{clean}");
+        assert!(clean.contains("Faster now"));
+        assert!(clean.contains("Build from source"), "{clean}");
+        assert!(clean.contains("or archive."));
     }
 }

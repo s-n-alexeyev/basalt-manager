@@ -20,16 +20,25 @@ const HERO_GAP: f32 = 24.0;
 /// the compact hero figure (user request 27.12.2026: the live values were too
 /// huge, the hexagon should use the freed top/bottom space).
 const CHART_TOP: f32 = 104.0;
-/// Hero figure font sizes (user request 27.12.2026: «цифры значений
-/// увеличенный и подсвеченные когда они активные, уменьшенные когда не
-/// активные как на оригинале»): a live figure is big and heat-tinted, an idle
-/// one small and plain.
-const HERO_VALUE_ACTIVE_PX: f32 = 56.0;
-const HERO_VALUE_IDLE_PX: f32 = 32.0;
-/// Fixed baseline (offset from the column top) every hero value sits on: the
-/// figure grows/shrinks around it, so the unit, the sub-line, the legend, the
-/// charts and the expert map never move when the state changes.
-const HERO_VALUE_BASE: f32 = 84.0;
+/// Hero figure font range (user request 28.12.2026: «поправь масштабирование
+/// цифр чтобы они увеличивались или уменьшались от уровня tok/s и VRAM,
+/// иначе цифры скачут вверх вниз»): the size follows the VALUE's level, not
+/// the active/idle state — faster tok/s and higher VRAM share grow the figure
+/// continuously, smaller values shrink it. Active highlighting only changes
+/// the colour now, so a figure never jumps size between requests.
+const HERO_VALUE_MIN_PX: f32 = 28.0;
+const HERO_VALUE_MAX_PX: f32 = 56.0;
+/// Fixed glyph baseline (offset from the column top) every hero value sits
+/// on: the figure grows/shrinks upward from it, so the unit (`tok/s`), the
+/// swatch and the tier label — and the sub-line, legend, charts and expert
+/// map — always stay on one level (user request 29.12.2026: «цифры и tok/s
+/// на одно уровне»). The value is the typographic baseline, not the galley's
+/// descent box; the largest figure (56 px, ascent 52, descent 13) fits
+/// caption→baseline with 6 px air, and its descent box reaches y≈84.
+const HERO_VALUE_BASE: f32 = 71.0;
+/// Constant offset of the sub-line / legend row under the fixed baseline
+/// (was `num.bottom() + 2` when the descent box bottom was pinned at 84).
+const HERO_SUB_TOP: f32 = 86.0;
 /// Heat position of the highlight for a figure that has no rate of its own
 /// (Experts): palette-derived, never a hard-coded colour.
 const HERO_BUSY_HEAT: f64 = 0.78;
@@ -160,14 +169,71 @@ pub fn board_busy(d: &EngineDashboard) -> bool {
     s == "generating" || s == "reading" || d.slots.iter().any(|s| s.is_processing)
 }
 
-/// Hero value font for a state, shrunk when the figure plus its trailing unit
-/// would overflow the column (a long translated value must never be clipped).
-fn hero_value_font(ui: &Ui, text: &str, active: bool, trail_w: f32, col_w: f32) -> FontId {
-    let want = if active {
-        HERO_VALUE_ACTIVE_PX
-    } else {
-        HERO_VALUE_IDLE_PX
+/// Speed (tok/s) → hero figure size: continuous log scale, 1 → min, 1k →
+/// max (10 tok/s ≈ 37 px, 100 ≈ 47 px, 1000 ≈ 56 px). Missing/zero stays at
+/// the minimum size.
+/// Offset of a galley's first glyph baseline from its top-left corner.
+fn galley_baseline(g: &egui::Galley) -> f32 {
+    g.rows
+        .first()
+        .and_then(|r| r.glyphs.first().map(|gl| r.pos.y + gl.pos.y))
+        .unwrap_or(g.size().y)
+}
+
+/// Draw a hero figure with its glyph baseline exactly at `baseline_y`.
+/// Returns the galley rect (its bottom includes font descent).
+fn paint_hero_figure(
+    p: &Painter,
+    left_x: f32,
+    baseline_y: f32,
+    text: &str,
+    font: FontId,
+    color: Color32,
+) -> Rect {
+    let g = p.fonts_mut(|f| f.layout_no_wrap(text.to_owned(), font, color));
+    let top = baseline_y - galley_baseline(&g);
+    let rect = Rect::from_min_size(pos2(left_x, top), g.size());
+    p.galley(rect.left_top(), g, color);
+    rect
+}
+
+/// Draw a galley whose glyph baseline sits at `baseline_y`, left edge `x`.
+/// Returns the drawn rect.
+fn paint_galley_on_baseline(
+    p: &Painter,
+    x: f32,
+    baseline_y: f32,
+    g: &std::sync::Arc<egui::Galley>,
+    color: Color32,
+) -> Rect {
+    let top = baseline_y - galley_baseline(g);
+    let rect = Rect::from_min_size(pos2(x, top), g.size());
+    p.galley(rect.left_top(), g.clone(), color);
+    rect
+}
+
+fn hero_speed_font_px(rate: Option<f64>) -> f32 {
+    let Some(r) = rate.filter(|v| v.is_finite() && *v > 0.0) else {
+        return HERO_VALUE_MIN_PX;
     };
+    let t = (r.log10() / 3.0).clamp(0.0, 1.0) as f32;
+    HERO_VALUE_MIN_PX + (HERO_VALUE_MAX_PX - HERO_VALUE_MIN_PX) * t
+}
+
+/// Share 0..1 (VRAM % / weights fraction) → hero figure size, linear from
+/// min to max (62% ≈ 45 px).
+fn hero_share_font_px(share: Option<f64>) -> f32 {
+    let Some(s) = share.filter(|v| v.is_finite()) else {
+        return HERO_VALUE_MIN_PX;
+    };
+    HERO_VALUE_MIN_PX
+        + (HERO_VALUE_MAX_PX - HERO_VALUE_MIN_PX) * s.clamp(0.0, 1.0) as f32
+}
+
+/// Hero value font for the value-driven size, shrunk only when the figure
+/// plus its trailing unit would overflow the column (a long translated value
+/// must never be clipped).
+fn hero_value_font(ui: &Ui, text: &str, want: f32, trail_w: f32, col_w: f32) -> FontId {
     let avail = (col_w - trail_w - 10.0).max(24.0);
     let g = ui.fonts_mut(|f| {
         f.layout_no_wrap(
@@ -1034,19 +1100,20 @@ impl BoardView {
         let unit_g = ui.fonts_mut(|f| {
             f.layout_no_wrap("tok/s".to_string(), unit_font.clone(), pal.weak)
         });
-        let font = hero_value_font(ui, &val_str, live, unit_g.size().x + 8.0, rect.width());
-        let num = p.text(
-            pos2(rect.left(), rect.top() + HERO_VALUE_BASE),
-            Align2::LEFT_BOTTOM,
-            val_str,
-            font,
-            val_color,
+        let font = hero_value_font(
+            ui,
+            &val_str,
+            hero_speed_font_px(val),
+            unit_g.size().x + 8.0,
+            rect.width(),
         );
-        let unit = p.text(
-            pos2(num.right() + 8.0, num.bottom() - 3.0),
-            Align2::LEFT_BOTTOM,
-            "tok/s",
-            unit_font,
+        let baseline_y = rect.top() + HERO_VALUE_BASE;
+        let num = paint_hero_figure(&p, rect.left(), baseline_y, &val_str, font, val_color);
+        let unit = paint_galley_on_baseline(
+            &p,
+            num.right() + 8.0,
+            baseline_y,
+            &unit_g,
             pal.weak,
         );
         let sub = if total > 1 {
@@ -1067,7 +1134,7 @@ impl BoardView {
             i18n::tr("1 slot · idle")
         };
         p.text(
-            pos2(rect.left(), num.bottom() + 2.0),
+            pos2(rect.left(), rect.top() + HERO_SUB_TOP),
             Align2::LEFT_TOP,
             sub,
             FontId::proportional(11.0),
@@ -1188,19 +1255,20 @@ impl BoardView {
         let unit_g = ui.fonts_mut(|f| {
             f.layout_no_wrap("tok/s".to_string(), unit_font.clone(), pal.weak)
         });
-        let font = hero_value_font(ui, &val_str, live, unit_g.size().x + 8.0, rect.width());
-        let num = p.text(
-            pos2(rect.left(), rect.top() + HERO_VALUE_BASE),
-            Align2::LEFT_BOTTOM,
-            val_str,
-            font,
-            val_color,
+        let font = hero_value_font(
+            ui,
+            &val_str,
+            hero_speed_font_px(val),
+            unit_g.size().x + 8.0,
+            rect.width(),
         );
-        let unit = p.text(
-            pos2(num.right() + 8.0, num.bottom() - 3.0),
-            Align2::LEFT_BOTTOM,
-            "tok/s",
-            unit_font,
+        let baseline_y = rect.top() + HERO_VALUE_BASE;
+        let num = paint_hero_figure(&p, rect.left(), baseline_y, &val_str, font, val_color);
+        let unit = paint_galley_on_baseline(
+            &p,
+            num.right() + 8.0,
+            baseline_y,
+            &unit_g,
             pal.weak,
         );
         // Sub line: the newest request's prompt (plain / timed, cached hitch).
@@ -1244,7 +1312,7 @@ impl BoardView {
                 pal.weak,
                 rect.width(),
             );
-            p.galley(pos2(rect.left(), num.bottom() + 2.0), g, pal.weak);
+            p.galley(pos2(rect.left(), rect.top() + HERO_SUB_TOP), g, pal.weak);
         }
         // Value tooltip: last prompt, prefix cache hit, best prefill.
         let mut tip_lines: Vec<String> = Vec::new();
@@ -1454,35 +1522,44 @@ impl BoardView {
         } else {
             pal.text
         };
-        let font = hero_value_font(ui, &val_str, busy, trail, rect.width());
-        let num = p.text(
-            pos2(rect.left(), rect.top() + HERO_VALUE_BASE),
-            Align2::LEFT_BOTTOM,
+        // Value-driven size: the VRAM share (or dense weights' share of the
+        // whole weights) sets the figure height; busy only tints the colour.
+        let share = if dense {
+            let total: f64 = tiers.iter().filter_map(|t| t.value).filter(|v| *v > 0.0).sum();
+            first.value.map(|v| if total > 0.0 { v / total } else { 0.0 })
+        } else {
+            first.value
+        };
+        let font = hero_value_font(ui, &val_str, hero_share_font_px(share), trail, rect.width());
+        let baseline_y = rect.top() + HERO_VALUE_BASE;
+        let num = paint_hero_figure(
+            &p,
+            rect.left(),
+            baseline_y,
             &val_str,
             font,
             val_color,
         );
         // Small suffix next to the hero number: [unit] + hex swatch + label,
-        // every piece sitting on the figure baseline.
-        let base_y = num.bottom() - 3.0;
+        // every piece sharing the figure's typographic baseline.
         let mut sx = num.right() + 10.0;
         if let Some(ug) = &unit_g {
-            p.galley(pos2(sx, base_y - ug.size().y), ug.clone(), pal.weak);
-            sx += ug.size().x + 6.0;
+            let ur = paint_galley_on_baseline(&p, sx, baseline_y, ug, pal.weak);
+            sx = ur.right() + 6.0;
         }
         paint_tier_swatch(
             &p,
-            pos2(sx, base_y - 10.0),
+            pos2(sx, baseline_y - 10.0),
             first.tier,
             first.color,
             !dense && !map.tier.is_empty(),
             &pal,
         );
         sx += 9.0 + 5.0;
-        p.galley(pos2(sx, base_y - label_g.size().y), label_g, pal.weak);
+        paint_galley_on_baseline(&p, sx, baseline_y, &label_g, pal.weak);
 
         // Legend row under the figure: remaining tiers as swatch + name + value.
-        let ly = num.bottom() + 2.0;
+        let ly = rect.top() + HERO_SUB_TOP;
         let mut x = rect.left();
         let ram_style = !dense && !map.tier.is_empty();
         for spec in tiers.iter().skip(1) {
@@ -3534,8 +3611,45 @@ mod tests {
         })
     }
 
+    /// Typographic baseline (absolute y) of painted galleys with exactly
+    /// `text`; `min_h` filters by galley height (≥ 20 keeps only hero figures,
+    /// dropping same-text body-table rows like the request rate column).
+    fn text_baselines_filtered(out: &egui::FullOutput, text: &str, min_h: f32) -> Vec<f32> {
+        out.shapes
+            .iter()
+            .filter_map(|sh| match &sh.shape {
+                egui::Shape::Text(t)
+                    if t.galley.text() == text && t.galley.size().y >= min_h =>
+                {
+                    let r = t.galley.rows.first()?;
+                    let gl = r.glyphs.first()?;
+                    Some(t.pos.y + r.pos.y + gl.pos.y)
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn text_baselines(out: &egui::FullOutput, text: &str) -> Vec<f32> {
+        text_baselines_filtered(out, text, 0.0)
+    }
+
     #[test]
-    fn hero_values_grow_and_highlight_when_active_and_shrink_when_idle() {
+    fn hero_values_scale_by_rate_and_vram_with_a_fixed_baseline() {
+        // Value-driven sizing (user report 28.12.2026: digits scaled from the
+        // tok/s and VRAM levels, no jumps active↔idle).
+        let s1 = hero_speed_font_px(Some(1.0));
+        let s10 = hero_speed_font_px(Some(10.0));
+        let s100 = hero_speed_font_px(Some(100.0));
+        let s1000 = hero_speed_font_px(Some(1000.0));
+        assert!(s1 < s10 && s10 < s100 && s100 < s1000);
+        assert_eq!(s1000, HERO_VALUE_MAX_PX);
+        assert_eq!(hero_speed_font_px(None), HERO_VALUE_MIN_PX);
+        assert_eq!(hero_speed_font_px(Some(0.0)), HERO_VALUE_MIN_PX);
+        assert!(hero_share_font_px(Some(0.1)) < hero_share_font_px(Some(0.63)));
+        assert_eq!(hero_share_font_px(Some(1.0)), HERO_VALUE_MAX_PX);
+        assert_eq!(hero_share_font_px(None), HERO_VALUE_MIN_PX);
+
         let ctx = egui::Context::default();
         let size = vec2(1280.0, 900.0);
         let mut board = BoardView::default();
@@ -3546,8 +3660,9 @@ mod tests {
             out.textures_delta.clear();
             out
         };
-        // Live: generating with a rate, plus a real read so Prefill shows a
-        // plain (idle) figure next to the highlighted Decode one.
+        // Live: generating at a slow 10 tok/s plus one real long read (2000
+        // tok/s), so Decode is a small active figure and Prefill a big plain
+        // one — size follows the rate level, colour the activity.
         let mut live = test_board_dashboard();
         live.live.state = "generating".into();
         live.live.tok_s = 10.0;
@@ -3557,8 +3672,8 @@ mod tests {
             ..Default::default()
         });
         let out_live = frame(&live);
-        // Idle: no live state and no busy slot — the same Decode figure is
-        // small and plain (the last request still carries its rate).
+        // Idle: same last request rate 10 tok/s — the same figure size, only
+        // its colour turns plain.
         let mut idle = test_board_dashboard();
         idle.live.state = "ready".into();
         idle.live.tok_s = 0.0;
@@ -3570,39 +3685,87 @@ mod tests {
         let out_idle = frame(&idle);
 
         let (live_pos, live_c, live_h) = text_galley(&out_live, "10.0").expect("live decode value");
-        let (idle_pos, idle_c, idle_h) = text_galley(&out_idle, "10.0").expect("idle decode value");
+        let (_idle_pos, idle_c, idle_h) = text_galley(&out_idle, "10.0").expect("idle decode value");
+        // Same value → identical size regardless of active/idle: no jump.
         assert!(
-            live_h > idle_h * 1.4,
-            "the active figure must be bigger: {live_h} vs {idle_h}"
+            (live_h - idle_h).abs() < 0.5,
+            "same rate must keep the same size: {live_h} vs {idle_h}"
         );
-        assert!(HERO_VALUE_ACTIVE_PX > HERO_VALUE_IDLE_PX);
-        // The caption row stays clear of the biggest figure.
+        // Higher reading rate (2000 tok/s) → visibly larger than 10 tok/s.
+        let (_, pre_c, pre_h) = text_galley(&out_live, "2,000").expect("prefill value");
+        assert!(
+            pre_h > live_h * 1.25,
+            "higher tok/s must enlarge the figure: {pre_h} vs {live_h}"
+        );
         assert!(
             live_pos.y >= 14.0,
-            "the active figure touches the caption: top {}",
+            "the figure touches the caption: top {}",
             live_pos.y
         );
-        // Bottom-anchored on one baseline: the figure grows upwards only, so
-        // the unit, the sub-line and the charts never move.
+        // Glyph baseline is fixed (user request 29.12.2026: «цифры и tok/s
+        // на одно уровне»): the same rate keeps the identical baseline, and
+        // a larger figure shares that same baseline instead of moving.
+        let live_bases = text_baselines_filtered(&out_live, "10.0", 20.0);
+        let idle_bases = text_baselines_filtered(&out_idle, "10.0", 20.0);
+        assert_eq!(live_bases.len(), 1, "one live decode figure");
+        assert_eq!(idle_bases.len(), 1, "one idle decode figure");
+        let live_base = live_bases[0];
+        let idle_base = idle_bases[0];
         assert!(
-            (live_pos.y + live_h - (idle_pos.y + idle_h)).abs() < 0.5,
-            "baseline moved: {} vs {}",
-            live_pos.y + live_h,
-            idle_pos.y + idle_h
+            (live_base - idle_base).abs() < 0.5,
+            "same rate must keep the same glyph baseline: {live_base} vs {idle_base}"
         );
-        // Highlighted when active, plain text when idle. Prefill is idle in the
-        // live frame, so it carries the plain colour too.
-        let (_, pre_c, _) = text_galley(&out_live, "2,000").expect("idle prefill value");
+        let pre_base = text_baselines_filtered(&out_live, "2,000", 20.0)[0];
+        assert!(
+            (pre_base - live_base).abs() < 0.5,
+            "different figure sizes must sit on one baseline: {pre_base} vs {live_base}"
+        );
+        // Decode and Prefill units («tok/s») sit on their figures' baseline,
+        // not below it.
+        let unit_bases = text_baselines(&out_live, "tok/s");
+        assert_eq!(unit_bases.len(), 2, "decode + prefill units: {unit_bases:?}");
+        for ub in &unit_bases {
+            assert!(
+                (*ub - live_base).abs() < 0.5 || (*ub - pre_base).abs() < 0.5,
+                "tok/s baseline {ub} must equal a figure baseline ({live_base} / {pre_base})"
+            );
+        }
+        // Highlighted when active, plain when idle; an idle Prefill shares
+        // the plain colour even though its rate makes it larger.
         assert_ne!(live_c, idle_c, "the active figure must be highlighted");
         assert_eq!(pre_c, idle_c, "idle figures share the plain colour");
-        // The sub-line sits on the same baseline in both states.
+        // The sub-line sits at a constant offset below the fixed baseline.
         let sub_live = text_galley_prefix(&out_live, "1 slot").expect("live sub line");
         let sub_idle = text_galley_prefix(&out_idle, "1 slot").expect("idle sub line");
-        let off_live = sub_live.0.y - (live_pos.y + live_h);
-        let off_idle = sub_idle.0.y - (idle_pos.y + idle_h);
+        let off_live = sub_live.0.y - live_base;
+        let off_idle = sub_idle.0.y - idle_base;
         assert!(
-            (off_live - off_idle).abs() < 0.5 && (off_live - 2.0).abs() < 0.5,
-            "sub line must hug the baseline: {off_live} / {off_idle}"
+            (off_live - off_idle).abs() < 0.5
+                && (off_live - (HERO_SUB_TOP - HERO_VALUE_BASE)).abs() < 0.5,
+            "sub line must hold a constant offset under the baseline: {off_live} / {off_idle}"
+        );
+        // Experts figure scales with the VRAM share too: 20% smaller than 80%.
+        let mut low = test_board_dashboard();
+        low.requests.push(DashRequest {
+            hit_rate: Some(0.2),
+            pcie_share: Some(0.0),
+            ssd_share: Some(0.0),
+            ..Default::default()
+        });
+        let mut high = test_board_dashboard();
+        high.requests.push(DashRequest {
+            hit_rate: Some(0.8),
+            pcie_share: Some(0.0),
+            ssd_share: Some(0.0),
+            ..Default::default()
+        });
+        let out_low = frame(&low);
+        let out_high = frame(&high);
+        let (_, _, low_h) = text_galley(&out_low, "19.9%").or_else(|| text_galley(&out_low, "20.0%")).expect("low VRAM value");
+        let (_, _, high_h) = text_galley(&out_high, "79.9%").or_else(|| text_galley(&out_high, "80.0%")).expect("high VRAM value");
+        assert!(
+            high_h > low_h * 1.15,
+            "higher VRAM share must enlarge Experts: {high_h} vs {low_h}"
         );
     }
 

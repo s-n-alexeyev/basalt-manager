@@ -427,6 +427,36 @@ impl LogsApp {
     }
 
     /// Render the dialog into `ui` (host viewport).
+    /// Poll the log source without drawing (Engine → Log tab reuses the same
+    /// reader with the desktop toolbar in `engine_page.rs`; the standalone
+    /// «Журнал» page keeps its own render untouched).
+    pub(crate) fn poll_only(&mut self, ctx: &egui::Context) {
+        let cfg_gen_now = self.shared.cfg_generation.load(Ordering::SeqCst);
+        if cfg_gen_now != self.cfg_gen {
+            self.cfg_gen = cfg_gen_now;
+            self.on_config_changed();
+        }
+        self.drain_async();
+        if self.command_mode
+            && !self.api_stopped
+            && self.api_rx.is_none()
+            && self.last_poll.elapsed() >= Duration::from_secs(1)
+        {
+            self.poll_api();
+        }
+        let active = self.api_rx.is_some()
+            || self.follow_child.is_some()
+            || self.follow_rx.is_some()
+            || (self.command_mode && !self.api_stopped);
+        if active {
+            ctx.request_repaint_after(Duration::from_millis(150));
+        }
+    }
+
+    pub(crate) fn raw_text(&self) -> &str {
+        &self.text
+    }
+
     pub fn render(&mut self, ui: &mut Ui) {
         // Escape closes the dialog (Qt QDialog reject parity); hosted as a
         // main-window page it is ignored.

@@ -1247,7 +1247,7 @@ fn path_row_hint(
 fn click_combo(ui: &mut Ui, w: f32, id: &str, value: &mut String) {
     let items = [
         ("window", i18n::tr("Main window")),
-        ("monitor", i18n::tr("Monitoring")),
+        ("monitor", i18n::tr("Engine")),
         ("log", i18n::tr("View Logs")),
         ("toggle", i18n::tr("Start / stop service")),
         ("models", i18n::tr("Models Manager")),

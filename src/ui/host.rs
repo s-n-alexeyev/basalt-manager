@@ -429,9 +429,9 @@ fn build_menu(
     let _ = menu.append(&log);
     let monitor = mk(
         "monitor",
-        i18n::tr("Monitoring"),
+        i18n::tr("Engine"),
         !wizard_open,
-        Some("monitor"),
+        Some("bolt"),
     );
     let _ = menu.append(&monitor);
     let models = mk(
@@ -1215,8 +1215,8 @@ impl HostApp {
                     self.shared.open_dialog(DialogKind::Models);
                 }
             }
-            "monitor" => {
-                self.open_target_or_dialog(MainTarget::Page(MainPage::Monitoring), DialogKind::Logs)
+            "monitor" | "engine" => {
+                self.open_target_or_dialog(MainTarget::Page(MainPage::Engine), DialogKind::Logs)
             }
             "log" => self.open_target_or_dialog(MainTarget::Page(MainPage::Logs), DialogKind::Logs),
             "models" => {
@@ -1231,7 +1231,7 @@ impl HostApp {
                 DialogKind::TorrentSearch(None),
             ),
             "update" => self.open_target_or_dialog(
-                MainTarget::Subpage(Subpage::EngineVersion),
+                MainTarget::Engine(crate::ui::engine_page::EngineTab::Versions),
                 DialogKind::EngineVersion,
             ),
             "settings" => self
@@ -1264,7 +1264,7 @@ impl HostApp {
                 .open_target_or_dialog(MainTarget::Page(MainPage::Settings), DialogKind::Settings),
             // "monitor" and unknown restored defaults open the Monitoring page.
             _ => {
-                self.open_target_or_dialog(MainTarget::Page(MainPage::Monitoring), DialogKind::Logs)
+                self.open_target_or_dialog(MainTarget::Page(MainPage::Engine), DialogKind::Logs)
             }
         }
     }
@@ -2444,10 +2444,10 @@ pub fn run_tray_daemon(shared: Shared, tray: TrayIcon, wizard_needed: bool) -> !
                         "open" => {
                             daemon_focus_or_spawn_main(&mut children);
                         }
-                        "monitor" => {
+                        "monitor" | "engine" => {
                             daemon_spawn_main(
                                 &mut children,
-                                &MainTarget::Page(MainPage::Monitoring),
+                                &MainTarget::Page(MainPage::Engine),
                             );
                         }
                         "log" => {
@@ -2468,7 +2468,7 @@ pub fn run_tray_daemon(shared: Shared, tray: TrayIcon, wizard_needed: bool) -> !
                         "update" => {
                             daemon_spawn_main(
                                 &mut children,
-                                &MainTarget::Subpage(Subpage::EngineVersion),
+                                &MainTarget::Engine(crate::ui::engine_page::EngineTab::Versions),
                             );
                         }
                         "settings" => {
@@ -2592,7 +2592,7 @@ pub fn run_tray_daemon(shared: Shared, tray: TrayIcon, wizard_needed: bool) -> !
                             _ => {
                                 daemon_spawn_main(
                                     &mut children,
-                                    &MainTarget::Page(MainPage::Monitoring),
+                                    &MainTarget::Page(MainPage::Engine),
                                 );
                             }
                         }
