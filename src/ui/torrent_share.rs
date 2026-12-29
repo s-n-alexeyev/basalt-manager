@@ -1385,46 +1385,38 @@ impl TorrentShareApp {
                 // отступ от верхнего границ таба, чтобы они не прилипали к
                 // верхнему блоку»).
                 ui.add_space(8.0);
-                // The dark window-colour band behind the chip row was
-                // REMOVED (user request 30.12.2026: «там идет общая
-                // подложка, а на ней уже расположены отдельные сегменты» +
-                // «тёмных разделительных полос не надо»): the body is now
-                // ONE `pane_fill` backing, so a dark band here would be a
-                // dark dividing strip. The detail chips sit directly on
-                // the backing; the content card below keeps the slightly
-                // lighter `tab_pane_fill` tone (the selected chip merges
-                // with it).
                 // Chips: the app-wide standard tab style (user request
                 // 30.12.2026: «просто повтори табы которые используются в
                 // других местах!» + «не все табы должны иметь одинаковый
                 // цвет, только выделенная»): plain `tab_bar` — the selected
                 // chip gets the pane tone + accent underline + strong text,
-                // the inactive chips the standard grey.
+                // the inactive chips the standard grey. The chips and the
+                // content below both sit directly on the one `pane_fill`
+                // backing — no lighter card edge anywhere («убрать светлую
+                // кромку карточки»).
                 let bar = widgets::tab_bar(ui, "ts_detail_tabs", &specs, detail_tab);
                 if let Some(i) = bar.clicked {
                     detail_tab = i;
                 }
-                // Content card: the STANDARD tab pane (user request
-                // 30.12.2026: «просто сделай точно также как остальные табы,
-                // в точности!!!») — the card touches the row, the seam patch
-                // squares the top edge under the chips (no dangling rounded
-                // bottoms) and the selected chip MERGES with the card (same
-                // `tab_pane_fill` tone + accent underline), exactly like the
-                // Engine/Models/Settings and «Торренты/Поиск» rows.
-                widgets::tab_pane(ui, &bar, |ui| {
-                    egui::ScrollArea::vertical()
-                        .id_salt("ts_details_scroll")
-                        .auto_shrink([false, false])
-                        .show(ui, |ui| match &selected_snapshot {
-                            Some(snap) => render_detail_body(ui, detail_tab, snap),
-                            None => {
-                                ui.add_space(12.0);
-                                ui.label(
-                                    egui::RichText::new(i18n::tr("No torrent selected")).weak(),
-                                );
-                            }
-                        });
-                });
+                // Content directly on the backing — NO `tab_pane` card
+                // (user request 30.12.2026: «убрать светлую кромку карточки»:
+                // the card's lighter `tab_pane_fill` edge showed as a bright
+                // strip under the chip row AND above the status bar; the
+                // content now sits on the one `pane_fill` backing, so there
+                // is no light edge anywhere and the bottom of the details
+                // area matches the backing/status tone).
+                egui::ScrollArea::vertical()
+                    .id_salt("ts_details_scroll")
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| match &selected_snapshot {
+                        Some(snap) => render_detail_body(ui, detail_tab, snap),
+                        None => {
+                            ui.add_space(12.0);
+                            ui.label(
+                                egui::RichText::new(i18n::tr("No torrent selected")).weak(),
+                            );
+                        }
+                    });
             });
         self.detail_tab = detail_tab;
 
@@ -2879,27 +2871,6 @@ mod tests {
             .copied()
             .find(|r| r.left() > 100.0 && r.top() < 10.0)
             .expect("central table card");
-        // The details region is the STANDARD tab card (`tab_pane_fill`,
-        // touching the row, the selected chip merged into it — user request
-        // 30.12.2026: «точно также как остальные табы, в точности»), so it
-        // is located separately from the pane cards.
-        let details = out
-            .shapes
-            .iter()
-            .filter_map(|sh| match &sh.shape {
-                egui::epaint::Shape::Rect(r)
-                    if r.fill == pane_tone
-                        && r.corner_radius == radius
-                        && r.rect.left() > 100.0
-                        && r.rect.top() > 100.0
-                        && r.rect.height() > 50.0 =>
-                {
-                    Some(r.rect)
-                }
-                _ => None,
-            })
-            .next()
-            .expect("details tab card");
         // Cards keep their designed sizes.
         assert!(
             (sidebar.width() - SIDEBAR_W).abs() < 1.5,
@@ -2911,20 +2882,13 @@ mod tests {
             "status card height: {:?}",
             status.height()
         );
-        // The details tab card fills the panel under the tab row (the 8 px
-        // dark space above the row cancels the +8 of details_h).
-        assert!(
-            (details.height() - (DETAILS_DEFAULT_H - widgets::TAB_H)).abs() < 2.0,
-            "details card height: {:?}",
-            details.height()
-        );
         // The selected detail chip: the pane-tone rounded rect of chip
         // height (TAB_H + CORNER_R fill overflow) — standard tab style
         // (user request: «повтори табы в других местах»), so only the
-        // selected chip carries pane_tone in the details area. The dark
-        // window-colour band behind the row was removed (user request
-        // 30.12.2026: «тёмных разделительных полос не надо» — the body is
-        // one pane_fill backing now), so there is no band to assert.
+        // selected chip carries pane_tone in the details area. There is no
+        // details CARD anymore (user request 30.12.2026: «убрать светлую
+        // кромку карточки» — the content sits directly on the backing), so
+        // no card rect is asserted.
         let chip_h = widgets::TAB_H + widgets::CORNER_R as f32;
         let chip_idx = out
             .shapes
@@ -2945,8 +2909,10 @@ mod tests {
             _ => unreachable!(),
         };
         assert!(chip.width() > 0.0, "detail chip has width");
-        // Uniform 8 px gaps between the regions (pane background shows); the
-        // table↔details gap additionally spans the details tab row.
+        // Uniform 8 px gaps between the regions (backing shows); the
+        // table↔details gap spans the grip band + the 8 px space above the
+        // chip row (the chip top IS the row top — there is no details card
+        // anymore).
         let gap = |a: f32, b: f32| (a - b - 8.0).abs();
         assert!(
             gap(central.left(), sidebar.right()) < 1.5,
@@ -2954,15 +2920,14 @@ mod tests {
             central.left() - sidebar.right()
         );
         assert!(
-            (details.top() - central.bottom() - 8.0 - 8.0 - widgets::TAB_H).abs() < 2.0,
+            (chip.top() - central.bottom() - 8.0 - 8.0).abs() < 2.0,
             "table↔details gap: {:?}",
-            details.top() - central.bottom()
+            chip.top() - central.bottom()
         );
-        assert!(
-            gap(status.top(), details.bottom()) < 1.5,
-            "details↔status gap: {:?}",
-            status.top() - details.bottom()
-        );
+        // No details↔status gap assertion: the details CARD is gone (the
+        // content sits on the backing), so there is no card bottom edge to
+        // measure — the panel allocation puts the status strip below the
+        // details region by construction.
         assert!(
             gap(status.top(), sidebar.bottom()) < 1.5,
             "sidebar↔status gap: {:?}",
