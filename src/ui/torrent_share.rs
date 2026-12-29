@@ -1348,17 +1348,16 @@ impl TorrentShareApp {
             // The drag grip lives in its own band between the table and this
             // panel (user request 29.12.2026), so no top outer margin here;
             // height is driven by that grip, persisted in split_sizes. The
-            // WHOLE region is one `tab_pane_fill` card (tabs row + content),
-            // so the dark window backdrop never shows behind the detail tabs
-            // (user request 29.12.2026: «у табов просвечивает задник главного
-            // окна»); the selected chip shares the card tone and merges.
+            // panel itself is TRANSPARENT so the main-window backdrop shows
+            // behind the detail tab row (user request 29.12.2026: «подложка
+            // была цвета главного окна»), and the content sits in the shared
+            // `tab_pane` card below the row (our common tab style).
             .exact_size(self.details_h)
             .frame(
                 egui::Frame::new()
-                    .fill(widgets::tab_pane_fill(ui))
-                    .inner_margin(egui::Margin::symmetric(8, 2))
-                    .corner_radius(egui::CornerRadius::same(widgets::CORNER_R as u8))
-                    .outer_margin(egui::Margin::ZERO),
+                    .fill(egui::Color32::TRANSPARENT)
+                    .inner_margin(egui::Margin::ZERO)
+                    .stroke(egui::Stroke::NONE),
             )
             .show(ui, |ui| {
                 let specs: Vec<widgets::TabSpec> = vec![
@@ -1372,17 +1371,20 @@ impl TorrentShareApp {
                 if let Some(i) = bar.clicked {
                     detail_tab = i;
                 }
-                ui.add_space(2.0);
-                egui::ScrollArea::vertical()
-                    .id_salt("ts_details_scroll")
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| match &selected_snapshot {
-                        Some(snap) => render_detail_body(ui, detail_tab, snap),
-                        None => {
-                            ui.add_space(12.0);
-                            ui.label(egui::RichText::new(i18n::tr("No torrent selected")).weak());
-                        }
-                    });
+                widgets::tab_pane(ui, &bar, |ui| {
+                    egui::ScrollArea::vertical()
+                        .id_salt("ts_details_scroll")
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| match &selected_snapshot {
+                            Some(snap) => render_detail_body(ui, detail_tab, snap),
+                            None => {
+                                ui.add_space(12.0);
+                                ui.label(
+                                    egui::RichText::new(i18n::tr("No torrent selected")).weak(),
+                                );
+                            }
+                        });
+                });
             });
         self.detail_tab = detail_tab;
 
@@ -2850,13 +2852,14 @@ mod tests {
             "status card height: {:?}",
             status.height()
         );
-        // The details region is one tab_pane_fill card (tabs row + content).
+        // The details tab card fills the panel under the tab row.
         assert!(
-            (details.height() - (DETAILS_DEFAULT_H + 8.0)).abs() < 1.5,
+            (details.height() - (DETAILS_DEFAULT_H + 8.0 - widgets::TAB_H)).abs() < 2.0,
             "details card height: {:?}",
             details.height()
         );
-        // Uniform 8 px gaps between the regions (pane background shows).
+        // Uniform 8 px gaps between the regions (pane background shows); the
+        // table↔details gap additionally spans the details tab row.
         let gap = |a: f32, b: f32| (a - b - 8.0).abs();
         assert!(
             gap(central.left(), sidebar.right()) < 1.5,
@@ -2864,7 +2867,7 @@ mod tests {
             central.left() - sidebar.right()
         );
         assert!(
-            gap(details.top(), central.bottom()) < 1.5,
+            (details.top() - central.bottom() - 8.0 - widgets::TAB_H).abs() < 2.0,
             "table↔details gap: {:?}",
             details.top() - central.bottom()
         );
