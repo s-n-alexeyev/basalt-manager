@@ -1073,10 +1073,11 @@ pub fn tab_bar(ui: &mut Ui, id_salt: &str, tabs: &[TabSpec], selected: usize) ->
     let accent = crate::ui::accent_color(!visuals.dark_mode);
     let disabled_text = visuals.widgets.noninteractive.fg_stroke.color;
 
-    // Icon size derived from the chip height (no magic constant): the glyph
-    // always fits inside the chip (user request 29.12.2026: «вписывай в сам
-    // таб, не делай фиксированный размер»).
-    let icon_size = TAB_H * 0.6;
+    // Icon size derived from the chip height with a quarter padding on each
+    // side (no magic constant): the glyph always fits inside the chip
+    // (user request 29.12.2026: «вписывай в сам таб, не делай фиксированный
+    // размер»).
+    let icon_size = TAB_H * 0.5;
     let widths: Vec<f32> = tabs
         .iter()
         .map(|tab| {
@@ -1114,23 +1115,6 @@ pub fn tab_bar(ui: &mut Ui, id_salt: &str, tabs: &[TabSpec], selected: usize) ->
     let mut selected_rect = Rect::ZERO;
     let mut row_right = 0.0;
     let bar_top = ui.cursor().min.y;
-    let bar_left = ui.cursor().min.x;
-    // Card-tone band behind the whole tab row (user request 29.12.2026:
-    // «у табов просвечивает задник главного окна, он тёмного цвета»): the
-    // chips sit on the card tone (same as the pane below) instead of the dark
-    // window backdrop. Top corners rounded, bottom square so the band merges
-    // with the tab pane drawn underneath.
-    let band = Rect::from_min_size(pos2(bar_left, bar_top), vec2(ui.available_width(), TAB_H));
-    ui.painter().rect_filled(
-        band,
-        CornerRadius {
-            nw: CORNER_R as u8,
-            ne: CORNER_R as u8,
-            sw: 0,
-            se: 0,
-        },
-        base_fill,
-    );
     ui.push_id(id_salt, |ui| {
         ui.horizontal(|ui| {
             // Visible gap between tabs: flush tabs merged into one block.
