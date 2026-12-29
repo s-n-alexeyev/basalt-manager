@@ -1306,13 +1306,16 @@ pub fn tab_pane<R>(ui: &mut Ui, bar: &TabBarOutcome, add: impl FnOnce(&mut Ui) -
 /// 8 px between the page blocks). The card no longer touches the row, so
 /// all four corners stay rounded (no seam patch) and the selected-tab
 /// merge with the card does not apply — the accent underline marks it.
+/// `fill` is explicit (user request 30.12.2026: «содержимое табов того же
+/// цвета» — the detail card takes the tone of the block above it,
+/// `pane_fill`, not the lighter `tab_pane_fill`).
 pub fn tab_pane_gapped<R>(
     ui: &mut Ui,
     bar: &TabBarOutcome,
     gap: f32,
+    fill: Color32,
     add: impl FnOnce(&mut Ui) -> R,
 ) -> R {
-    let fill = bar.pane_fill;
     let cursor = ui.cursor().min;
     let view_bottom = cursor.y + ui.available_height();
     let frame_top = (bar.bottom + gap).min(view_bottom);

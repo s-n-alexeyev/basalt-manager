@@ -1366,6 +1366,11 @@ impl TorrentShareApp {
                     widgets::TabSpec::new(i18n::tr("Web seeds")).icon(VectorIcon::TabWebseeds),
                     widgets::TabSpec::new(i18n::tr("Files")).icon(VectorIcon::TabFiles),
                 ];
+                // 8 px gap above the row (user request 30.12.2026: «сделать
+                // отступ от верхнего границ таба, чтобы они не прилипали к
+                // верхнему блоку»): the chip row no longer touches the
+                // grip/table block above it.
+                ui.add_space(8.0);
                 // Window-colour band behind the chip row (user request
                 // 30.12.2026: «по вкладкам должен быть цвет окна, самый
                 // тёмный цвет, точно также как выглядят другие вкладки»):
@@ -1401,11 +1406,13 @@ impl TorrentShareApp {
                 if let Some(i) = bar.clicked {
                     detail_tab = i;
                 }
-                // Content card with the uniform 8 px gap below the row
-                // (user request 30.12.2026: «добавь пространство между
-                // блоками»); all four corners rounded — the card no longer
-                // touches the row.
-                widgets::tab_pane_gapped(ui, &bar, 8.0, |ui| {
+                // Content card on the tone of the block above (user request
+                // 30.12.2026: «содержимое табов того же цвета» — `pane_fill`,
+                // the table-card tone, not the lighter `tab_pane_fill`) with
+                // the uniform 8 px gap below the row («добавь пространство
+                // между блоками»); all four corners rounded — the card no
+                // longer touches the row.
+                widgets::tab_pane_gapped(ui, &bar, 8.0, widgets::pane_fill(ui), |ui| {
                     egui::ScrollArea::vertical()
                         .id_salt("ts_details_scroll")
                         .auto_shrink([false, false])
@@ -2818,18 +2825,16 @@ mod tests {
         ))
         .collect();
         let mut card_fill = egui::Color32::TRANSPARENT;
-        let mut pane_tone = egui::Color32::TRANSPARENT;
         let mut page_bg = egui::Color32::TRANSPARENT;
         let mut out = ctx.run_ui(input, |ui| {
             card_fill = widgets::pane_fill(ui);
-            pane_tone = widgets::tab_pane_fill(ui);
             page_bg = widgets::page_fill(ui);
             app.render_body(ui);
         });
         out.textures_delta.clear();
-        // Region cards: sidebar / status / table are pane-fill cards; the
-        // details region is a tab card (tab_pane_fill) with the tab row above
-        // it (same widgets as the Engine page), so it is located separately.
+        // Region cards: sidebar / status / table AND the details content card
+        // are all pane-fill cards now (user request 30.12.2026: «содержимое
+        // табов того же цвета»); each is located by its slot below.
         let radius = egui::CornerRadius::same(widgets::CORNER_R as u8);
         // The detail chips sit on `pane_fill` too (user request
         // 30.12.2026: «фон самих чипов как верхний блок»), so chip-sized
@@ -2850,7 +2855,7 @@ mod tests {
                 _ => None,
             })
             .collect();
-        assert_eq!(cards.len(), 3, "expected 3 pane region cards, got {cards:?}");
+        assert_eq!(cards.len(), 4, "expected 4 pane region cards, got {cards:?}");
         // Identify each card by its expected slot.
         let sidebar = cards
             .iter()
@@ -2867,23 +2872,11 @@ mod tests {
             .copied()
             .find(|r| r.left() > 100.0 && r.top() < 10.0)
             .expect("central table card");
-        let details = out
-            .shapes
+        let details = cards
             .iter()
-            .filter_map(|sh| match &sh.shape {
-                egui::epaint::Shape::Rect(r)
-                    if r.fill == pane_tone
-                        && r.corner_radius == radius
-                        && r.rect.left() > 100.0
-                        && r.rect.top() > 100.0
-                        && r.rect.height() > 50.0 =>
-                {
-                    Some(r.rect)
-                }
-                _ => None,
-            })
-            .next()
-            .expect("details tab card");
+            .copied()
+            .find(|r| r.left() > 100.0 && r.top() > 100.0)
+            .expect("details content card");
         // Cards keep their designed sizes.
         assert!(
             (sidebar.width() - SIDEBAR_W).abs() < 1.5,
@@ -2895,11 +2888,11 @@ mod tests {
             "status card height: {:?}",
             status.height()
         );
-        // The details content card fills the panel under the tab row AND
-        // the 8 px gap (user request 30.12.2026: «пространство между
-        // блоками»).
+        // The details content card fills the panel under the row minus the
+        // 8 px gap above AND below (user request 30.12.2026: «пространство
+        // между блоками» + «отступ от верхнего границ таба»).
         assert!(
-            (details.height() - (DETAILS_DEFAULT_H + 8.0 - widgets::TAB_H - 8.0)).abs() < 2.0,
+            (details.height() - (DETAILS_DEFAULT_H - 8.0 - widgets::TAB_H)).abs() < 2.0,
             "details card height: {:?}",
             details.height()
         );
@@ -2962,7 +2955,7 @@ mod tests {
             central.left() - sidebar.right()
         );
         assert!(
-            (details.top() - central.bottom() - 8.0 - widgets::TAB_H - 8.0).abs() < 2.0,
+            (details.top() - central.bottom() - 8.0 - 8.0 - widgets::TAB_H - 8.0).abs() < 2.0,
             "table↔details gap: {:?}",
             details.top() - central.bottom()
         );
