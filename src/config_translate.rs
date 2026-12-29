@@ -34,6 +34,21 @@ pub const CONFIG_KEY_HELP_KEYS: [&str; 17] = [
     "port",
 ];
 
+/// Help text for an editor-hover key: the curated table first (richer,
+/// model-aware), then the parsed `basalt --help` descriptions so EVERY key
+/// gets a tooltip — not just the hardcoded 17 (user complaint 29.12.2026:
+/// «тултип появляется не для всех значений… нет ple-io»). `keys` is the
+/// `parse_cli_help` result (key without dashes → description).
+pub fn hover_help_desc(keys: &[(String, String)], key: &str) -> Option<String> {
+    config_key_help(key)
+        .map(|s| s.to_string())
+        .or_else(|| {
+            keys.iter()
+                .find(|(k, _)| k == key)
+                .map(|(_, d)| d.clone())
+        })
+}
+
 /// `_CONFIG_KEY_HELP`: help text shown in the editor hover bubble.
 pub fn config_key_help(key: &str) -> Option<&'static str> {
     Some(match key {
@@ -517,6 +532,25 @@ mod tests {
         for k in CONFIG_KEY_HELP_KEYS {
             assert!(config_key_help(k).is_some(), "missing help for {k}");
         }
+    }
+
+    #[test]
+    fn hover_help_falls_back_to_parsed_cli_help_for_every_key() {
+        // Parsed `basalt --help` descriptions (keys without dashes).
+        let keys: Vec<(String, String)> = vec![
+            ("ple-io".into(), "n-gram table reads.".into()),
+            ("kv-pool".into(), "KV pool mode.".into()),
+            ("kv".into(), "--kv help text.".into()),
+        ];
+        // A key OUTSIDE the curated 17 (ple-io) still gets a tooltip from --help.
+        let ple = hover_help_desc(&keys, "ple-io");
+        assert_eq!(ple.as_deref(), Some("n-gram table reads."));
+        // Curated table wins for keys present in both (richer model-aware text).
+        let kv = hover_help_desc(&keys, "kv");
+        assert_eq!(kv.as_deref(), config_key_help("kv"));
+        assert_ne!(kv.as_deref(), Some("--kv help text."));
+        // Unknown key with no --help entry → no tooltip source.
+        assert!(hover_help_desc(&keys, "no-such-key").is_none());
     }
 
     #[test]

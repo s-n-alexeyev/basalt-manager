@@ -15,7 +15,8 @@ use egui::{Align, Align2, Color32, CornerRadius, FontId, Rect, RichText, Sense, 
 use crate::engine_update::{self, EngineRelease, InstallRequest};
 use crate::i18n;
 use crate::paths;
-use crate::ui::Shared;
+use crate::ui::vector_icons::VectorIcon;
+use crate::ui::{Shared, widgets};
 
 struct ReleaseLoad {
     ok: bool,
@@ -157,7 +158,8 @@ impl EngineVersionApp {
                     .size(16.0)
                     .color(ui.visuals().strong_text_color()),
             );
-        } else if versions_refresh_button(ui) {
+        } else if widgets::tool_button(ui, VectorIcon::Refresh, &i18n::tr("Refresh"), true).clicked()
+        {
             self.load();
         }
     }
@@ -338,7 +340,15 @@ impl EngineVersionApp {
             widgets::right_in_row(ui, |ui| {
                 if self.loading {
                     ui.add(egui::Spinner::new().size(16.0).color(strong));
-                } else if !self.bar_in_page && versions_refresh_button(ui) {
+                } else if !self.bar_in_page
+                    && widgets::tool_button(
+                        ui,
+                        VectorIcon::Refresh,
+                        &i18n::tr("Refresh"),
+                        true,
+                    )
+                    .clicked()
+                {
                     self.load();
                 }
             });
@@ -804,35 +814,6 @@ impl EngineVersionApp {
 
 /// Desktop Versions-tab Refresh control: redo icon beside the caption (not
 /// the ribbon cell used by toolbars).
-fn versions_refresh_button(ui: &mut Ui) -> bool {
-    use crate::ui::vector_icons::{self, VectorIcon};
-    let label = i18n::tr("Refresh");
-    let weak = ui.visuals().weak_text_color();
-    let text_color = ui.visuals().text_color();
-    let font = FontId::proportional(13.0);
-    let g = ui.ctx().fonts_mut(|f| f.layout_no_wrap(label.clone(), font.clone(), text_color));
-    let w = 14.0 + 6.0 + g.size().x + 10.0;
-    let (rect, resp) = ui.allocate_exact_size(vec2(w, 24.0), Sense::click());
-    if resp.hovered() {
-        ui.painter().rect_filled(
-            rect,
-            CornerRadius::same(4),
-            ui.visuals().widgets.hovered.bg_fill,
-        );
-    }
-    vector_icons::paint_icon(
-        ui,
-        Rect::from_center_size(pos2(rect.left() + 7.0, rect.center().y), vec2(14.0, 14.0)),
-        VectorIcon::Refresh,
-        weak,
-    );
-    ui.painter().galley(
-        pos2(rect.left() + 18.0, rect.center().y - g.size().y * 0.5),
-        g,
-        text_color,
-    );
-    resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
-}
 
 fn human_size(bytes: u64) -> String {
     let mb = bytes as f64 / (1024.0 * 1024.0);

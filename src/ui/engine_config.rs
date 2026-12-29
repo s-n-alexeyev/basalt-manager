@@ -947,6 +947,14 @@ impl EngineConfigApp {
         self.show_tr_bubble(translated);
     }
 
+    /// Description for an editor-hover key: the curated table first (richer,
+    /// model-aware text), then the parsed `basalt --help` description so EVERY
+    /// key gets a tooltip — not just the hardcoded 17 (user complaint
+    /// 29.12.2026: «тултип появляется не для всех значений… нет ple-io»).
+    fn hover_help_desc(&self, key: &str) -> Option<String> {
+        crate::config_translate::hover_help_desc(&self.keys, key)
+    }
+
     /// `_editor_hover_show` (1000 ms editor timer).
     fn editor_hover_show(&mut self, now: Instant) {
         let Some(h) = self.editor_hover.as_ref() else {
@@ -961,7 +969,7 @@ impl EngineConfigApp {
             return;
         }
         let key = self.editor_hover.as_ref().unwrap().key.clone();
-        let Some(help) = config_key_help(&key) else {
+        let Some(help) = self.hover_help_desc(&key) else {
             return;
         };
         let Some(h) = self.editor_hover.as_mut() else {
@@ -975,7 +983,7 @@ impl EngineConfigApp {
         }
         // Stop the 300 ms hide timer, then fetch/show the help text.
         self.hide_at = None;
-        self.start_tr_for(help, &lang);
+        self.start_tr_for(&help, &lang);
     }
 
     /// `_on_key_hover` (fires after the 1000 ms key-description timer).
