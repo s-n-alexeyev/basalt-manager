@@ -479,10 +479,13 @@ fn sidebar_panel_width(ui: &Ui) -> f32 {
         + max_w
         + SIDEBAR_LABEL_RIGHT_PAD;
     // No upper bound at the old fixed width: any language's longest label
-    // fits exactly (user: «это должно работать для любого языка!!»). The cap
-    // only guards against pathological labels; the ellipsis helper then keeps
-    // the right pad.
-    let card = (content + 2.0 * SIDEBAR_PAD as f32).clamp(140.0, 320.0);
+    // fits exactly (user: «это должно работать для любого языка!!»). NO lower
+    // clamp either (user report 29.12.2026, zh screenshot: «отступы не равны
+    // справа и слева»): a 140 px floor made the card wider than its content
+    // for short labels (zh/ja), leaving a bigger gap right of the pill than
+    // left of the icon. Only a pathological cap remains; the ellipsis helper
+    // then keeps the right pad.
+    let card = (content + 2.0 * SIDEBAR_PAD as f32).min(320.0);
     card + 2.0 * SHELL_MARGIN
 }
 
@@ -3784,12 +3787,13 @@ mod tests {
             "margins must match: left {left_margin} vs right {right_margin}"
         );
         // Card width == paddings + icon column + longest label.
-        let expected = 2.0 * SIDEBAR_PAD as f32
+        let expected = (2.0 * SIDEBAR_PAD as f32
             + SIDEBAR_ICON_LEFT
             + SIDEBAR_ICON_W
             + SIDEBAR_ICON_GAP
             + (long_right - long_left)
-            + SIDEBAR_LABEL_RIGHT_PAD;
+            + SIDEBAR_LABEL_RIGHT_PAD)
+            .min(320.0);
         assert!(
             (pane.width() - expected).abs() < 0.5,
             "card width {:?} != longest-label-driven {expected}",
@@ -3948,7 +3952,7 @@ mod tests {
                 .iter()
                 .map(|(_, l, r)| r - l)
                 .fold(0.0, f32::max);
-            let expected = (2.0 * SIDEBAR_PAD as f32 + 64.0 + max_w).clamp(140.0, 320.0);
+            let expected = (2.0 * SIDEBAR_PAD as f32 + 64.0 + max_w).min(320.0);
             assert!(
                 (pane.width() - expected).abs() < 0.5,
                 "lang {lang}: card {:?} != longest-label-driven {expected} (max label {max_w})",
