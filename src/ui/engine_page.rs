@@ -170,13 +170,18 @@ impl EnginePage {
         match self.tab {
             EngineTab::Versions => {
                 if self.versions.is_none() {
-                    self.versions = Some(EngineVersionApp::new(self.shared.clone()));
+                    let mut app = EngineVersionApp::new(self.shared.clone());
+                    // The refresh control lives in the page top bar now.
+                    app.bar_in_page = true;
+                    self.versions = Some(app);
                 }
             }
             EngineTab::Config => {
                 if self.config.is_none() {
                     let mut app = EngineConfigApp::new(self.shared.clone());
                     app.page_mode = true;
+                    // The config toolbar lives in the page top bar now.
+                    app.bar_in_page = true;
                     self.config = Some(app);
                 }
             }
@@ -526,6 +531,14 @@ impl EnginePage {
     /// (tool cells + separators) used by every other page (user decision
     /// 29.12.2026: «шапку заменю на бар с меню и помести туда пункты
     /// управления»).
+    /// Top bar: always-on info (status + version + checks) on the left, then
+    /// the control cells of the ACTIVE tab (user request 29.12.2026: «при
+    /// переключении вкладок меню должно заменяться на то, которое
+    /// соответствует вкладке»). Hardware → power / models / monitoring;
+    /// Versions → refresh; Config → save / check / translate / keys;
+    /// Log → search / filter / pause / copy. The in-pane toolbars of the
+    /// embedded apps are suppressed via `bar_in_page` so the page has ONE
+    /// menu.
     fn render_toolbar(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
         let active = self.active();
@@ -551,14 +564,22 @@ impl EnginePage {
         let mut menu_open = self.model_menu_open;
         let mut model_pick: Option<(String, &'static str)> = None;
         let mut copied: Option<String> = None;
+        // Pre-copy the model list so the popup closure does not borrow self.
+        let mut model_ids: Vec<(String, String)> = self
+            .model_states
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        model_ids.sort();
+        let model_count = model_ids.len();
 
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
-            // Status dot + text.
+            // --- info: status dot + text ---
             let (dot, _) = ui.allocate_exact_size(vec2(8.0, 8.0), Sense::hover());
             ui.painter().circle_filled(dot.center(), 4.0, status_col);
             ui.label(RichText::new(status_text.as_str()).size(13.0).color(status_col));
-            // Version link → Versions tab.
+            // --- info: version link → Versions tab ---
             let version_s = self.active_version();
             if !version_s.is_empty() {
                 let label = format!("Basalt {}", version_s);
@@ -583,10 +604,7 @@ impl EnginePage {
                 );
                 vector_icons::paint_icon(
                     ui,
-                    Rect::from_center_size(
-                        pos2(r.right() - 10.0, r.center().y),
-                        vec2(12.0, 12.0),
-                    ),
+                    Rect::from_center_size(pos2(r.right() - 10.0, r.center().y), vec2(12.0, 12.0)),
                     VectorIcon::TriangleRight,
                     weak,
                 );
@@ -598,142 +616,9 @@ impl EnginePage {
                     go_versions = true;
                 }
             }
-            widgets::tool_separator(ui);
-            // Power / start-stop cell.
-            let power_enabled = self.action.is_none();
-            let power_label = action_label.clone().unwrap_or_else(|| {
-                if active {
-                    i18n::tr("Stop engine")
-                } else {
-                    i18n::tr("Start engine")
-                }
-            });
-            if widgets::tool_button(ui, VectorIcon::Power, &power_label, power_enabled).clicked() {
-                power_action = Some(if active {
-                    EngineAction::Stop
-                } else {
-                    EngineAction::Start
-                });
-            }
-            // Models menu cell.
-            let mut count = self.model_states.len();
-            if count == 0 && !self.current_engine_model().is_empty() {
-                count = 1;
-            }
-            let models_cap = models_caption(count as i64);
-            let models_resp = widgets::tool_button(
-                ui,
-                VectorIcon::Models,
-                &models_cap,
-                active && self.action.is_none(),
-            );
-            if models_resp.clicked() {
-                menu_open = !menu_open;
-            }
-            egui::Popup::from_response(&models_resp)
-                .open_bool(&mut menu_open)
-                .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-                .layout(egui::Layout::top_down_justified(Align::Min))
-                .width(320.0)
-                .show(|ui| {
-                    ui.spacing_mut().item_spacing.y = 2.0;
-                    let mut ids: Vec<String> = self.model_states.keys().cloned().collect();
-                    ids.sort();
-                    if ids.is_empty() {
-                        ui.label(RichText::new(i18n::tr("No model loaded")).weak());
-                    }
-                    for id in ids {
-                        let raw = self
-                            .model_states
-                            .get(&id)
-                            .map(String::as_str)
-                            .unwrap_or("");
-                        let state = normalize_server_state(raw);
-                        let loaded = is_loaded_server_state(&state);
-                        let (st_word, st_col) = if loaded {
-                            (i18n::tr("Loaded"), status_color)
-                        } else if matches!(state.as_str(), "loading" | "unloading") {
-                            (i18n::tr("Loading"), ui.visuals().selection.bg_fill)
-                        } else {
-                            (i18n::tr("Unloaded"), weak)
-                        };
-                        let row_resp = ui.allocate_exact_size(
-                            vec2(ui.available_width(), 28.0),
-                            Sense::click(),
-                        );
-                        let r = row_resp.0;
-                        if row_resp.1.hovered() {
-                            ui.painter().rect_filled(
-                                r,
-                                CornerRadius::same(4),
-                                ui.visuals().widgets.hovered.bg_fill,
-                            );
-                        }
-                        let (hex, _) = ui.allocate_exact_size(vec2(8.0, 8.0), Sense::hover());
-                        ui.painter().circle_filled(hex.center(), 4.0, st_col);
-                        ui.painter().text(
-                            pos2(r.left() + 18.0, r.center().y),
-                            Align2::LEFT_CENTER,
-                            &id,
-                            FontId::proportional(13.0),
-                            ui.visuals().text_color(),
-                        );
-                        ui.painter().text(
-                            pos2(r.right() - 8.0, r.center().y),
-                            Align2::RIGHT_CENTER,
-                            st_word,
-                            FontId::proportional(11.0),
-                            st_col,
-                        );
-                        if row_resp.1.clicked() {
-                            copied = Some(id.clone());
-                        }
-                        if !loaded && !matches!(state.as_str(), "loading" | "unloading") {
-                            let act = ui.allocate_exact_size(vec2(60.0, 22.0), Sense::click());
-                            let ar = act.0;
-                            if act.1.hovered() {
-                                ui.painter().rect_filled(
-                                    ar,
-                                    CornerRadius::same(4),
-                                    ui.visuals().widgets.hovered.bg_fill,
-                                );
-                            }
-                            ui.painter().text(
-                                ar.center(),
-                                Align2::CENTER_CENTER,
-                                i18n::tr("Load"),
-                                FontId::proportional(11.0),
-                                ui.visuals().text_color(),
-                            );
-                            if act.1.clicked() {
-                                model_pick = Some((id.clone(), "load"));
-                            }
-                        } else if loaded {
-                            let act = ui.allocate_exact_size(vec2(60.0, 22.0), Sense::click());
-                            let ar = act.0;
-                            if act.1.hovered() {
-                                ui.painter().rect_filled(
-                                    ar,
-                                    CornerRadius::same(4),
-                                    ui.visuals().widgets.hovered.bg_fill,
-                                );
-                            }
-                            ui.painter().text(
-                                ar.center(),
-                                Align2::CENTER_CENTER,
-                                i18n::tr("Unload"),
-                                FontId::proportional(11.0),
-                                ui.visuals().text_color(),
-                            );
-                            if act.1.clicked() {
-                                model_pick = Some((id.clone(), "unload"));
-                            }
-                        }
-                    }
-                });
-            // Checks link (state-coloured), right-aligned.
-            ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                let (title, color) = self.checks_link_state(ui);
+            // --- info: checks link (state-coloured) ---
+            let (title, color) = self.checks_link_state(ui);
+            {
                 let g = ui.ctx().fonts_mut(|f| {
                     f.layout_no_wrap(title.clone(), FontId::proportional(13.0), Color32::WHITE)
                 });
@@ -746,31 +631,191 @@ impl EnginePage {
                         ui.visuals().widgets.hovered.bg_fill,
                     );
                 }
-                vector_icons::paint_icon(
-                    ui,
-                    Rect::from_center_size(
-                        pos2(r.right() - 8.0, r.center().y),
-                        vec2(12.0, 12.0),
-                    ),
-                    VectorIcon::TriangleRight,
-                    weak,
-                );
+                ui.painter().circle_filled(pos2(r.left() + 5.0, r.center().y), 4.5, color);
                 ui.painter().text(
-                    pos2(r.right() - 18.0, r.center().y),
-                    Align2::RIGHT_CENTER,
+                    pos2(r.left() + 14.0, r.center().y),
+                    Align2::LEFT_CENTER,
                     title,
                     FontId::proportional(13.0),
                     color,
                 );
-                ui.painter()
-                    .circle_filled(pos2(r.left() + 5.0, r.center().y), 4.5, color);
+                vector_icons::paint_icon(
+                    ui,
+                    Rect::from_center_size(pos2(r.right() - 8.0, r.center().y), vec2(12.0, 12.0)),
+                    VectorIcon::TriangleRight,
+                    weak,
+                );
                 if resp
                     .on_hover_cursor(egui::CursorIcon::PointingHand)
                     .clicked()
                 {
                     go_checks = true;
                 }
-            });
+            }
+            widgets::tool_separator(ui);
+            // --- per-tab control cells ---
+            match self.tab {
+                EngineTab::Hardware => {
+                    let power_enabled = self.action.is_none();
+                    let power_label = action_label.clone().unwrap_or_else(|| {
+                        if active {
+                            i18n::tr("Stop engine")
+                        } else {
+                            i18n::tr("Start engine")
+                        }
+                    });
+                    if widgets::tool_button(ui, VectorIcon::Power, &power_label, power_enabled)
+                        .clicked()
+                    {
+                        power_action = Some(if active {
+                            EngineAction::Stop
+                        } else {
+                            EngineAction::Start
+                        });
+                    }
+                    let cap = models_caption(if model_count == 0
+                        && !self.current_engine_model().is_empty()
+                    {
+                        1
+                    } else {
+                        model_count as i64
+                    });
+                    let models_resp = widgets::tool_button(
+                        ui,
+                        VectorIcon::Models,
+                        &cap,
+                        active && self.action.is_none(),
+                    );
+                    if models_resp.clicked() {
+                        menu_open = !menu_open;
+                    }
+                    egui::Popup::from_response(&models_resp)
+                        .open_bool(&mut menu_open)
+                        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                        .layout(egui::Layout::top_down_justified(Align::Min))
+                        .width(320.0)
+                        .show(|ui| {
+                            ui.spacing_mut().item_spacing.y = 2.0;
+                            if model_ids.is_empty() {
+                                ui.label(RichText::new(i18n::tr("No model loaded")).weak());
+                            }
+                            for (id, raw) in model_ids.iter() {
+                                let state = normalize_server_state(raw);
+                                let loaded = is_loaded_server_state(&state);
+                                let (st_word, st_col) = if loaded {
+                                    (i18n::tr("Loaded"), status_color)
+                                } else if matches!(state.as_str(), "loading" | "unloading") {
+                                    (i18n::tr("Loading"), ui.visuals().selection.bg_fill)
+                                } else {
+                                    (i18n::tr("Unloaded"), weak)
+                                };
+                                let row_resp = ui.allocate_exact_size(
+                                    vec2(ui.available_width(), 28.0),
+                                    Sense::click(),
+                                );
+                                let r = row_resp.0;
+                                if row_resp.1.hovered() {
+                                    ui.painter().rect_filled(
+                                        r,
+                                        CornerRadius::same(4),
+                                        ui.visuals().widgets.hovered.bg_fill,
+                                    );
+                                }
+                                let (hex, _) =
+                                    ui.allocate_exact_size(vec2(8.0, 8.0), Sense::hover());
+                                ui.painter().circle_filled(hex.center(), 4.0, st_col);
+                                ui.painter().text(
+                                    pos2(r.left() + 18.0, r.center().y),
+                                    Align2::LEFT_CENTER,
+                                    id,
+                                    FontId::proportional(13.0),
+                                    ui.visuals().text_color(),
+                                );
+                                ui.painter().text(
+                                    pos2(r.right() - 8.0, r.center().y),
+                                    Align2::RIGHT_CENTER,
+                                    st_word,
+                                    FontId::proportional(11.0),
+                                    st_col,
+                                );
+                                if row_resp.1.clicked() {
+                                    copied = Some(id.clone());
+                                }
+                                if !loaded
+                                    && !matches!(state.as_str(), "loading" | "unloading")
+                                {
+                                    let act =
+                                        ui.allocate_exact_size(vec2(60.0, 22.0), Sense::click());
+                                    let ar = act.0;
+                                    if act.1.hovered() {
+                                        ui.painter().rect_filled(
+                                            ar,
+                                            CornerRadius::same(4),
+                                            ui.visuals().widgets.hovered.bg_fill,
+                                        );
+                                    }
+                                    ui.painter().text(
+                                        ar.center(),
+                                        Align2::CENTER_CENTER,
+                                        i18n::tr("Load"),
+                                        FontId::proportional(11.0),
+                                        ui.visuals().text_color(),
+                                    );
+                                    if act.1.clicked() {
+                                        model_pick = Some((id.clone(), "load"));
+                                    }
+                                } else if loaded {
+                                    let act =
+                                        ui.allocate_exact_size(vec2(60.0, 22.0), Sense::click());
+                                    let ar = act.0;
+                                    if act.1.hovered() {
+                                        ui.painter().rect_filled(
+                                            ar,
+                                            CornerRadius::same(4),
+                                            ui.visuals().widgets.hovered.bg_fill,
+                                        );
+                                    }
+                                    ui.painter().text(
+                                        ar.center(),
+                                        Align2::CENTER_CENTER,
+                                        i18n::tr("Unload"),
+                                        FontId::proportional(11.0),
+                                        ui.visuals().text_color(),
+                                    );
+                                    if act.1.clicked() {
+                                        model_pick = Some((id.clone(), "unload"));
+                                    }
+                                }
+                            }
+                        });
+                    self.render_hardware_bar(ui);
+                }
+                EngineTab::Versions => {
+                    if self.versions.is_none() {
+                        let mut app = EngineVersionApp::new(self.shared.clone());
+                        app.bar_in_page = true;
+                        self.versions = Some(app);
+                    }
+                    if let Some(v) = self.versions.as_mut() {
+                        v.bar_in_page = true;
+                        v.render_bar(ui);
+                    }
+                }
+                EngineTab::Config => {
+                    if self.config.is_none() {
+                        let mut app = EngineConfigApp::new(self.shared.clone());
+                        app.page_mode = true;
+                        app.bar_in_page = true;
+                        self.config = Some(app);
+                    }
+                    if let Some(c) = self.config.as_mut() {
+                        c.render_bar(ui);
+                    }
+                }
+                EngineTab::Log => {
+                    self.render_log_bar(ui);
+                }
+            }
         });
 
         self.model_menu_open = menu_open;
@@ -792,6 +837,107 @@ impl EnginePage {
         if go_checks {
             self.click_check_link();
         }
+    }
+
+    /// Hardware-tab top-bar controls (web monitoring / browser), moved out of
+    /// the pane so the page keeps ONE menu per tab.
+    fn render_hardware_bar(&mut self, ui: &mut Ui) {
+        if widgets::tool_button(
+            ui,
+            VectorIcon::Monitoring,
+            &i18n::tr("Open web monitoring"),
+            true,
+        )
+        .clicked()
+        {
+            crate::ui::host::open_monitor(&self.shared);
+        }
+        if widgets::tool_button(ui, VectorIcon::Copy, &i18n::tr("Open in browser"), true).clicked()
+        {
+            let _ = open::that(self.base.clone());
+        }
+    }
+
+    /// Log-tab top-bar controls (search / filter / pause / copy), moved out of
+    /// the pane so the page keeps ONE menu per tab.
+    fn render_log_bar(&mut self, ui: &mut Ui) {
+        let Some(logs) = self.logs.as_mut() else { return };
+        logs.poll_only(ui.ctx());
+        if self.log_paused && self.log_paused_text.is_none() {
+            self.log_paused_text = Some(logs.raw_text().to_string());
+        }
+        let raw = if self.log_paused {
+            self.log_paused_text.as_deref().unwrap_or("")
+        } else {
+            logs.raw_text()
+        };
+        let view = filter_log_lines(raw, &self.log_search, self.log_filter);
+        let cur_filter = self.log_filter;
+        let filter_labels = [
+            i18n::tr("All"),
+            i18n::tr("Manager"),
+            i18n::tr("Engine"),
+            i18n::tr("Warnings"),
+            i18n::tr("Errors"),
+        ];
+        let cur_label = filter_labels
+            .get(cur_filter.min(4))
+            .cloned()
+            .unwrap_or_default();
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            ui.add_sized(
+                vec2(200.0, 28.0),
+                widgets::text_field(&mut self.log_search).hint_text(i18n::tr("Search")),
+            );
+            let fb = widgets::tool_button_sub(ui, VectorIcon::Filter, &i18n::tr("Filter"), &cur_label, true);
+            if fb.clicked() {
+                self.log_filter_menu_open = !self.log_filter_menu_open;
+            }
+            let mut open = self.log_filter_menu_open;
+            let mut picked: Option<usize> = None;
+            egui::Popup::from_response(&fb)
+                .open_bool(&mut open)
+                .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                .layout(egui::Layout::top_down_justified(Align::Min))
+                .show(|ui| {
+                    for (idx, label) in filter_labels.iter().enumerate() {
+                        let mark = if idx == cur_filter { "✓ " } else { "" };
+                        if widgets::menu_item(ui, &format!("{mark}{label}"), true) {
+                            picked = Some(idx);
+                        }
+                    }
+                });
+            self.log_filter_menu_open = open;
+            if let Some(idx) = picked {
+                self.log_filter = idx;
+                self.log_filter_menu_open = false;
+            }
+            if self.log_paused {
+                if widgets::tool_button(ui, VectorIcon::Play, &i18n::tr("Resume"), true).clicked()
+                {
+                    self.log_paused = false;
+                    self.log_paused_text = None;
+                }
+            } else if widgets::tool_button(ui, VectorIcon::Stop, &i18n::tr("Pause"), true).clicked()
+            {
+                self.log_paused = true;
+                self.log_paused_text = Some(logs.raw_text().to_string());
+            }
+            if widgets::tool_button(ui, VectorIcon::Copy, &i18n::tr("Copy"), true).clicked() {
+                if !view.is_empty() {
+                    ui.ctx().copy_text(view.clone());
+                    self.log_copied = Some(Instant::now());
+                }
+            }
+            if let Some(t) = self.log_copied {
+                if t.elapsed() >= Duration::from_millis(1500) {
+                    self.log_copied = None;
+                } else {
+                    ui.label(RichText::new(i18n::tr("Copied")).size(12.0).weak());
+                }
+            }
+        });
     }
 
     fn active_version(&self) -> String {
@@ -1015,22 +1161,6 @@ impl EnginePage {
                     &i18n::tr("Engine endpoint"),
                     &self.base.trim_end_matches('/').to_string(),
                 );
-                ui.add_space(12.0);
-                // Web monitoring shortcuts (former Monitoring page).
-                ui.horizontal_wrapped(|ui| {
-                    let copy_tip = i18n::tr("Copy");
-                    if widgets::tool_button(ui, VectorIcon::Monitoring, &i18n::tr("Open web monitoring"), true)
-                        .on_hover_text(copy_tip.clone())
-                        .clicked()
-                    {
-                        crate::ui::host::open_monitor(&self.shared);
-                    }
-                    if widgets::tool_button(ui, VectorIcon::Copy, &i18n::tr("Open in browser"), true).clicked()
-                    {
-                        let _ = open::that(self.base.clone());
-                    }
-                });
-                ui.add_space(10.0);
             });
         ui.ctx().request_repaint_after(Duration::from_millis(900));
     }
@@ -1067,79 +1197,6 @@ impl EnginePage {
         let strong = ui.visuals().strong_text_color();
         let err = ui.visuals().error_fg_color;
 
-        ui.add_space(8.0);
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 8.0;
-            ui.add_sized(
-                vec2((ui.available_width() * 0.40).clamp(160.0, 360.0), 28.0),
-                widgets::text_field(&mut self.log_search).hint_text(i18n::tr("Search")),
-            );
-            let filter_labels = [
-                i18n::tr("All"),
-                i18n::tr("Manager"),
-                i18n::tr("Engine"),
-                i18n::tr("Warnings"),
-                i18n::tr("Errors"),
-            ];
-            let cur_label = filter_labels
-                .get(self.log_filter.min(4))
-                .cloned()
-                .unwrap_or_default();
-            let fb = widgets::tool_button_sub(
-                ui,
-                VectorIcon::Filter,
-                &i18n::tr("Filter"),
-                &cur_label,
-                true,
-            );
-            if fb.clicked() {
-                self.log_filter_menu_open = !self.log_filter_menu_open;
-            }
-            let mut open = self.log_filter_menu_open;
-            let mut picked: Option<usize> = None;
-            egui::Popup::from_response(&fb)
-                .open_bool(&mut open)
-                .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-                .layout(egui::Layout::top_down_justified(egui::Align::Min))
-                .show(|ui| {
-                    for (idx, label) in filter_labels.iter().enumerate() {
-                        let mark = if idx == self.log_filter { "✓ " } else { "" };
-                        if widgets::menu_item(ui, &format!("{mark}{label}"), true) {
-                            picked = Some(idx);
-                        }
-                    }
-                });
-            self.log_filter_menu_open = open;
-            if let Some(idx) = picked {
-                self.log_filter = idx;
-                self.log_filter_menu_open = false;
-            }
-            if self.log_paused {
-                if widgets::tool_button(ui, VectorIcon::Play, &i18n::tr("Resume"), true).clicked()
-                {
-                    self.log_paused = false;
-                    self.log_paused_text = None;
-                }
-            } else if widgets::tool_button(ui, VectorIcon::Stop, &i18n::tr("Pause"), true).clicked()
-            {
-                self.log_paused = true;
-                self.log_paused_text = Some(logs.raw_text().to_string());
-            }
-            if widgets::tool_button(ui, VectorIcon::Copy, &i18n::tr("Copy"), true).clicked() {
-                if !view.is_empty() {
-                    ui.ctx().copy_text(view.clone());
-                    self.log_copied = Some(Instant::now());
-                }
-            }
-            if let Some(t) = self.log_copied {
-                if t.elapsed() >= Duration::from_millis(1500) {
-                    self.log_copied = None;
-                } else {
-                    ui.label(RichText::new(i18n::tr("Copied")).size(12.0).weak());
-                }
-            }
-        });
-        ui.add_space(6.0);
         // Log card (same text-edit tone as the standalone Logs page).
         let frame = egui::Frame::new()
             .fill(ui.visuals().text_edit_bg_color())

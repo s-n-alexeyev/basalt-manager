@@ -38,6 +38,9 @@ pub struct EngineVersionApp {
     /// the separator snaps back to the content width, Qt `HeaderAutosize`).
     col0_override: Option<f32>,
     pub should_close: bool,
+    /// When embedded in the Engine page, the refresh control is drawn by the
+    /// page top bar (one menu per tab) instead of the in-pane row.
+    pub bar_in_page: bool,
 }
 
 /// Whether `tag` is the installed version (original `is_installed`:
@@ -139,9 +142,24 @@ impl EngineVersionApp {
                 .get("engine_version.col0")
                 .and_then(|w| w.first().copied()),
             should_close: false,
+            bar_in_page: false,
         };
         app.load();
         app
+    }
+
+    /// Top-bar control for the Versions tab: the refresh cell (spinner while
+    /// loading). Drawn by the Engine page top bar when `bar_in_page`.
+    pub fn render_bar(&mut self, ui: &mut Ui) {
+        if self.loading {
+            ui.add(
+                egui::Spinner::new()
+                    .size(16.0)
+                    .color(ui.visuals().strong_text_color()),
+            );
+        } else if versions_refresh_button(ui) {
+            self.load();
+        }
     }
 
     fn load(&mut self) {
@@ -320,7 +338,7 @@ impl EngineVersionApp {
             widgets::right_in_row(ui, |ui| {
                 if self.loading {
                     ui.add(egui::Spinner::new().size(16.0).color(strong));
-                } else if versions_refresh_button(ui) {
+                } else if !self.bar_in_page && versions_refresh_button(ui) {
                     self.load();
                 }
             });

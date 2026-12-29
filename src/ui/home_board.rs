@@ -2427,15 +2427,19 @@ const HG_FLIP_DUR: f32 = 0.85;
 const HG_CYCLE: f32 = HG_FLOW_DUR + HG_PAUSE_DUR + HG_FLIP_DUR;
 
 /// Hourglass geometry in isotropic grid units (see module comment above).
-/// Proportions follow the reference art: a wide two-row cap, funnel walls that
-/// taper to a narrow neck, a funnel-dipped top sand surface and a conical
-/// bottom pile.
-const HG_CAP_Y: f32 = 9.6; // cap rows sit at Y = ±this (row ±11)
+/// Proportions follow the reference art, refined by user feedback 29.12.2026:
+/// a thin single-row cap (not a thick two-row bar), rounded (bulged) bulb walls
+/// instead of straight triangular tapers, and a rounded bottom mound.
+const HG_CAP_Y: f32 = 9.6; // cap row sits at Y = ±this (row ±11)
 const HG_CAP_HALF: f32 = 5.8; // cap half-width in columns (~12 cells, h/w ≈ ref)
 const HG_NECK_Y: f32 = 0.95; // neck half-height (~1 row)
 const HG_NECK_HALF: f32 = 0.6; // neck half-width
 const HG_WALL_T: f32 = 0.55; // wall stroke thickness
 const HG_ROW: f32 = 0.866; // one lattice row in isotropic units
+/// Bulge: how much the bulb walls bow outward mid-way (0 = straight taper,
+/// higher = rounder flask). User 29.12.2026: «колбу сделай округлую и не
+/// треугольную».
+const HG_BULGE: f32 = 0.3;
 /// Sand/pile span (distance from the centre): inner edge near the neck, outer
 /// edge near the cap. Top and bottom share the span so a full flipped pile
 /// matches the upright full bulb (seamless 180° flip).
@@ -2444,7 +2448,7 @@ const HG_SAND_OUTER: f32 = 8.7;
 /// Funnel dip: how much lower the top sand surface sits at the centre when the
 /// bulb is half drained (the surface is highest against the walls).
 const HG_DIP: f32 = 1.15;
-/// Conical bottom pile: surface rise per column from the tip (pyramid slope).
+/// Bottom mound: parabolic dome steepness (rise at the cap flank).
 const HG_CONE_SLOPE: f32 = 1.3;
 
 #[derive(Clone, Copy)]
@@ -2494,11 +2498,13 @@ fn hourglass_frame(clock: f32) -> HourglassFrame {
     }
 }
 
-/// Outer wall x at absolute height `ay` (linear neck→cap taper).
+/// Outer wall x at absolute height `ay`. The bulb sides bow outward mid-way
+/// (`HG_BULGE`) so the flask reads rounded rather than a straight triangle.
 fn hg_wall_x(ay: f32) -> f32 {
-    let y_cap = HG_CAP_Y - 0.9;
+    let y_cap = HG_CAP_Y - 0.5;
     let t = ((ay - HG_NECK_Y) / (y_cap - HG_NECK_Y)).clamp(0.0, 1.0);
-    HG_NECK_HALF + (HG_CAP_HALF - HG_NECK_HALF) * t
+    let bulge = HG_BULGE * (std::f32::consts::PI * t).sin();
+    HG_NECK_HALF + (HG_CAP_HALF - HG_NECK_HALF) * (t + bulge).min(1.0)
 }
 
 /// Top sand surface height (distance from the centre) at column `ax`. The
@@ -2512,12 +2518,13 @@ fn hg_top_surface(ax: f32, f: &HourglassFrame) -> f32 {
 }
 
 /// Bottom pile surface height (distance from the centre) at column `ax`. The
-/// pile is a cone: its tip sits at the centre and the surface slopes down to
-/// the cap. The cone flattens into a full bulb as `bot_fill` → 1 so the flipped
-/// state matches the upright full bulb.
+/// pile is a rounded mound: a parabolic dome (flat-ish tip, steeper at the
+/// flanks) instead of a straight cone. It flattens into the full bulb as
+/// `bot_fill` → 1 so the flipped state matches the upright full bulb.
 fn hg_pile_surface(ax: f32, f: &HourglassFrame) -> f32 {
     let h = (HG_SAND_OUTER - HG_SAND_INNER) * f.bot_fill;
-    HG_SAND_OUTER - h + HG_CONE_SLOPE * ax * (1.0 - f.bot_fill)
+    let dome = HG_CONE_SLOPE * (ax * ax) / HG_CAP_HALF;
+    HG_SAND_OUTER - h + dome * (1.0 - f.bot_fill)
 }
 
 /// Glass tone (caps, walls, neck) at absolute coordinates. Depends only on
@@ -2525,36 +2532,34 @@ fn hg_pile_surface(ax: f32, f: &HourglassFrame) -> f32 {
 /// 0..1 intensity: 1 = hottest core, fading through the halftone skirt.
 fn hg_glass_tone(ax: f32, ay: f32) -> f32 {
     let mut t = 0.0f32;
-    // Caps: two rows (outer row a step dimmer, inner row hottest), rounded ends,
-    // with a soft vertical bloom above and below the bar.
-    let cap_inner = HG_CAP_Y - HG_ROW;
-    let d_row = (ay - HG_CAP_Y).abs().min((ay - cap_inner).abs());
-    if d_row < 1.6 && ax < HG_CAP_HALF + 0.7 {
-        let vt = if d_row < 0.5 {
+    // Caps: a SINGLE hot row at Y = ±CAP_Y with rounded ends and a tight bloom.
+    // (The former two-row bar + wide skirt read as «слишком толстые» top/bottom,
+    // user 29.12.2026.)
+    let d_row = (ay - HG_CAP_Y).abs();
+    if d_row < 1.0 && ax < HG_CAP_HALF + 0.6 {
+        let vt = if d_row < 0.45 {
             1.0
         } else {
-            (1.0 - (d_row - 0.5) / 1.1).max(0.0)
+            (1.0 - (d_row - 0.45) / 0.55).max(0.0)
         };
-        let end = HG_CAP_HALF + 0.45 - ax;
-        let ht = if end > 0.9 {
+        let end = HG_CAP_HALF + 0.4 - ax;
+        let ht = if end > 0.8 {
             1.0
         } else {
-            (end / 0.9).max(0.0)
+            (end / 0.8).max(0.0)
         };
-        let inner_row = (ay - cap_inner).abs() < (ay - HG_CAP_Y).abs();
-        let level = if inner_row { 1.0 } else { 0.72 };
-        t = t.max(vt * ht * level);
+        t = t.max(vt * ht);
     }
-    // Walls: the diagonal band from cap edge to neck — a crisp ~1-cell hot core
-    // with a wide, dim halftone skirt (the bloom), so the bulbs read as glowing
-    // outlined glass rather than solid bars.
-    if ay > HG_NECK_Y - 0.25 && ay < cap_inner + 0.35 {
+    // Walls: the curved band from cap edge to neck — a crisp ~1-cell hot core
+    // with a halftone skirt (the bloom), so the bulbs read as glowing outlined
+    // glass rather than solid bars.
+    if ay > HG_NECK_Y - 0.25 && ay < HG_CAP_Y - 0.15 {
         let dw = (ax - hg_wall_x(ay)).abs();
-        if dw < 1.7 {
+        if dw < 1.5 {
             let wt = if dw < 0.45 {
                 0.98
             } else {
-                (0.98 * (1.0 - (dw - 0.45) / 1.25)).max(0.0)
+                (0.98 * (1.0 - (dw - 0.45) / 1.05)).max(0.0)
             };
             t = t.max(wt);
         }
@@ -2670,6 +2675,54 @@ fn hg_grains(f: &HourglassFrame) -> Vec<f32> {
     ys
 }
 
+/// Drop isolated lit cells: a lit cell whose six lattice neighbours are all
+/// dark is a stray pixel («отдельно торчащие пиксели это позор», user
+/// 29.12.2026). Falling grains are added after this pass so they survive.
+fn hg_despeckle(tones: &mut [f32], centers: &[Pos2], sx: f32) {
+    if sx <= 0.0 || centers.is_empty() {
+        return;
+    }
+    let mut grid: std::collections::HashMap<(i32, i32), Vec<usize>> = Default::default();
+    for (i, c) in centers.iter().enumerate() {
+        grid.entry(((c.x / sx) as i32, (c.y / sx) as i32))
+            .or_default()
+            .push(i);
+    }
+    let lim2 = (sx * 1.2) * (sx * 1.2);
+    let stray: Vec<usize> = tones
+        .iter()
+        .enumerate()
+        .filter(|&(_, &t)| t >= 0.07)
+        .filter(|&(i, _)| {
+            let c = centers[i];
+            let bx = (c.x / sx) as i32;
+            let by = (c.y / sx) as i32;
+            for dy in -1..=1 {
+                for dx in -1..=1 {
+                    if let Some(v) = grid.get(&(bx + dx, by + dy)) {
+                        for &j in v {
+                            if j == i {
+                                continue;
+                            }
+                            let o = centers[j];
+                            let ddx = o.x - c.x;
+                            let ddy = o.y - c.y;
+                            if ddx * ddx + ddy * ddy < lim2 && tones[j] >= 0.07 {
+                                return false;
+                            }
+                        }
+                    }
+                }
+            }
+            true
+        })
+        .map(|(i, _)| i)
+        .collect();
+    for i in stray {
+        tones[i] = 0.0;
+    }
+}
+
 /// Light the hourglass cells of an empty matrix in halftone tones. `clock` is
 /// the BoardView's hourglass phase in seconds.
 fn paint_hourglass(p: &Painter, layout: &MapLayout, clock: f32, pal: &BoardPalette) {
@@ -2688,10 +2741,24 @@ fn paint_hourglass(p: &Painter, layout: &MapLayout, clock: f32, pal: &BoardPalet
     // Slow "breathing" of the glow skirts; the sand/glass bodies stay steady.
     let glow = 0.86 + 0.14 * (clock * 1.7).sin();
     let grains = hg_grains(&f);
+    // Structural + sand tone field first, so strays can be despeckled before
+    // the falling grains (which are intentionally isolated) are added.
+    let mut tones: Vec<f32> = Vec::with_capacity(layout.centers.len());
     for &c in layout.centers.iter() {
         let ux = (c.x - center.x) / sx;
         let uy = (c.y - center.y) / sx;
-        let mut tone = 0.0f32;
+        let (xr, yr) = if flipping {
+            (ux * cos + uy * sin, -ux * sin + uy * cos)
+        } else {
+            (ux, uy)
+        };
+        tones.push(hg_tone_at(xr, yr, &f));
+    }
+    hg_despeckle(&mut tones, &layout.centers, sx);
+    for (i, &c) in layout.centers.iter().enumerate() {
+        let ux = (c.x - center.x) / sx;
+        let uy = (c.y - center.y) / sx;
+        let mut tone = tones[i];
         // Falling grains: discrete hot dots in the central column (screen
         // space). Kept small enough that consecutive grains stay separated by a
         // dark gap, so the stream reads as individual falling pellets.
@@ -2708,12 +2775,6 @@ fn paint_hourglass(p: &Painter, layout: &MapLayout, clock: f32, pal: &BoardPalet
                 }
             }
         }
-        let (xr, yr) = if flipping {
-            (ux * cos + uy * sin, -ux * sin + uy * cos)
-        } else {
-            (ux, uy)
-        };
-        tone = tone.max(hg_tone_at(xr, yr, &f));
         if let Some((col, a)) = hg_tone_paint(tone, pal, glow) {
             p.add(egui::Shape::Path(PathShape::convex_polygon(
                 hex_points(c.x, c.y, layout.radius),

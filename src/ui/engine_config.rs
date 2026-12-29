@@ -330,6 +330,9 @@ pub struct EngineConfigApp {
     /// Rendered as a sidebar page of the main window (user request
     /// 26.12.2026): Esc does not close, the toolbar drops the Close button.
     pub page_mode: bool,
+    /// When embedded in the Engine page, the toolbar cells are drawn by the
+    /// page top bar (one menu per tab) instead of an inline band here.
+    pub bar_in_page: bool,
     /// Set by the Close button; the host closes the viewport.
     pub should_close: bool,
 }
@@ -573,6 +576,7 @@ impl EngineConfigApp {
             models_dir,
             auto_checked: false,
             page_mode: false,
+            bar_in_page: false,
             should_close: false,
         };
         let _ = &mut app.keys_rx;
@@ -1363,202 +1367,15 @@ impl EngineConfigApp {
             }
         }
 
-        let models_enabled = self
-            .models_dir
-            .as_ref()
-            .map(|p| p.is_dir())
-            .unwrap_or(false);
-        let has_model = !self.loaded_models.is_empty();
-        let keys_enabled = self.engine_bin.is_some();
-
-        let mut close_clicked = false;
-        let mut save_clicked = false;
-        let mut check_clicked = false;
-        let mut keys_toggle_clicked = false;
-        let mut source_choice: Option<String> = None;
-        // Popup open state lives in a local copy so the menu closure can
-        // mutate it without borrowing `self` mutably (the toolbar closure
-        // only reads `self.translate_source` etc.); written back below.
-        let mut tr_menu_open = self.tr_menu_open;
-
-        // Unified top toolbar (user request 26.12.2026): Check Models,
-        // Launch keys, translation combo, Save and Close in one top panel —
-        // the old bottom row is gone. Panels must be declared before the
-        // CentralPanel so it keeps only the remaining space.
-        egui::Panel::top("engine_config_toolbar")
-            .show_separator_line(false)
-            .frame(crate::ui::widgets::toolbar_frame(ui))
-            .show(ui, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing.x = 4.0;
-                    use crate::ui::vector_icons::VectorIcon;
-                    // «Save» is always the leftmost cell (user request
-                    // 26.12.2026: «сохранить всегда и везде крайняя левая
-                    // кнопка»).
-                    if crate::ui::widgets::tool_button(
-                        ui,
-                        VectorIcon::Save,
-                        &i18n::tr("Save"),
-                        true,
-                    )
-                    .clicked()
-                    {
-                        save_clicked = true;
-                    }
-                    if models_enabled {
-                        if crate::ui::widgets::tool_button(
-                            ui,
-                            VectorIcon::Search,
-                            &i18n::tr("Check Models"),
-                            true,
-                        )
-                        .clicked()
-                        {
-                            check_clicked = true;
-                        }
-                    }
-                    // The «Launch keys» toolbar button is gone (user request
-                    // 26.12.2026): a right-aligned arrow toggle now controls
-                    // the keys panel — see the end of the toolbar.
-                    // «Translate» toolbar button (user request 26.12.2026:
-                    // «сделай заголовок кнопки Перевод», not the selected
-                    // service name «Перевод Google»): a compact ribbon cell
-                    // whose popup lists the translation services. The Google
-                    // entry is the plain brand «Google» (user: «оставь просто
-                    // Google»). Standard Lucide «languages» glyph.
-                    // Active service always visible on a second caption line
-                    // (user request 26.12.2026: «чтобы было видно чем
-                    // осуществляется перевод»): short name of the current
-                    // source under the «Перевод» caption.
-                    let tr_sub = match self.translate_source.as_str() {
-                        "mymemory" => i18n::tr("MyMemory"),
-                        // Same key as the menu item: the caption must read
-                        // «Моделью», not the bare noun «Модель» (user hit
-                        // 26.12.2026: «почему по русски перевод модель,
-                        // должно быть перевод моделью»). The bare-noun key
-                        // «Model» belongs to Bench/Models headers.
-                        "model" => i18n::tr("Model translation"),
-                        "none" => i18n::tr("Off"),
-                        _ => i18n::tr("Google"),
-                    };
-                    let tr_btn = crate::ui::widgets::tool_button_sub(
-                        ui,
-                        VectorIcon::Translate,
-                        &i18n::tr("Translate"),
-                        &tr_sub,
-                        true,
-                    );
-                    // `on_hover_text` consumes the Response; rebind so the
-                    // same response still serves the click toggle and the
-                    // popup anchor below.
-                    let tr_btn = tr_btn.on_hover_text(i18n::wrap_tip(
-                        &i18n::tr(
-                            "Translation method for key descriptions on hover; the model option needs a model loaded in the engine",
-                        ),
-                        50,
-                    ));
-                    if tr_btn.clicked() {
-                        tr_menu_open = !tr_menu_open;
-                    }
-                    let mut picked_source: Option<String> = None;
-                    egui::Popup::from_response(&tr_btn)
-                        .open_bool(&mut tr_menu_open)
-                        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-                        .layout(egui::Layout::top_down_justified(egui::Align::Min))
-                        .show(|ui| {
-                            let options = [
-                                ("google", i18n::tr("Google")),
-                                ("mymemory", i18n::tr("MyMemory")),
-                                ("model", i18n::tr("Model translation")),
-                                ("none", i18n::tr("Don't translate")),
-                            ];
-                            for (val, label) in options {
-                                // «Model translation» needs a model loaded in
-                                // the engine (same guard as the old combo).
-                                let enabled = val != "model" || has_model;
-                                let mark =
-                                    if self.translate_source == val { "✓ " } else { "" };
-                                if crate::ui::widgets::menu_item(
-                                    ui,
-                                    &format!("{mark}{label}"),
-                                    enabled,
-                                ) {
-                                    picked_source = Some(val.to_string());
-                                }
-                            }
-                        });
-                    if let Some(src) = picked_source {
-                        source_choice = Some(src);
-                        tr_menu_open = false;
-                    }
-                    // No group separator after the Translate cell (user
-                    // request 26.12.2026: «зачем этот разделитель, я не
-                    // просил его!») — in page mode nothing follows it on the
-                    // left (Close is hidden), so the line dangles in emptiness.
-                    // The Close button belongs to the dialog era; as a sidebar
-                    // page there is nothing to close (user request 26.12.2026).
-                    if !self.page_mode
-                        && crate::ui::widgets::tool_button(
-                            ui,
-                            VectorIcon::Close,
-                            &i18n::tr("Close"),
-                            true,
-                        )
-                        .clicked()
-                    {
-                        close_clicked = true;
-                    }
-                    // Right-aligned arrow toggle for the launch-keys panel.
-                    // The arrow points where the panel travels (user request
-                    // 26.12.2026: «стрелки для действий поменяй местами»):
-                    // hidden → ‹ (click opens, panel slides in from the
-                    // right edge), shown → › (click collapses toward the
-                    // edge). Caption «Launch keys» added per user request
-                    // («сделай подпись, а не только стрелки»).
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.spacing_mut().item_spacing.x = 4.0;
-                        let arrow_icon = if self.keys_visible {
-                            VectorIcon::TriangleRight
-                        } else {
-                            VectorIcon::TriangleLeft
-                        };
-                        let tip = if !keys_enabled {
-                            i18n::tr("Engine help is not available")
-                        } else if self.keys_visible {
-                            i18n::tr("Hide keys")
-                        } else {
-                            i18n::tr("Launch keys")
-                        };
-                        if crate::ui::widgets::tool_button(
-                            ui,
-                            arrow_icon,
-                            &i18n::tr("Launch keys"),
-                            keys_enabled,
-                        )
-                        .on_hover_text(i18n::wrap_tip(&tip, 50))
-                        .clicked()
-                        {
-                            keys_toggle_clicked = true;
-                        }
-                    });
-                });
-            });
-
-        self.tr_menu_open = tr_menu_open;
-        if keys_toggle_clicked {
-            self.keys_visible = !self.keys_visible;
-        }
-        if let Some(src) = source_choice {
-            self.change_translate_source(src);
-        }
-        if check_clicked {
-            self.check_models(true);
-        }
-        if save_clicked && self.modal_rx.is_none() {
-            self.save();
-        }
-        if close_clicked {
-            self.should_close = true;
+        // Unified top toolbar (user request 26.12.2026). When embedded in the
+        // Engine page the bar cells are drawn by the page top bar instead
+        // (user request 29.12.2026: one menu per tab), so `bar_in_page` skips
+        // the inline band here.
+        if !self.bar_in_page {
+            egui::Panel::top("engine_config_toolbar")
+                .show_separator_line(false)
+                .frame(crate::ui::widgets::toolbar_frame(ui))
+                .show(ui, |ui| self.draw_bar(ui));
         }
 
         let mut copied_key: Option<String> = None;
@@ -3396,5 +3213,218 @@ mod tests {
             "menu item click must fire"
         );
         assert!(!ctx_menu_open.get(), "menu closes after item click");
+    }
+}
+
+
+impl EngineConfigApp {
+    /// Toolbar cells (Save / Check Models / Translate / Launch keys). Rendered
+    /// inline by `render` (dialog / standalone) or by the Engine page top bar
+    /// via [`Self::render_bar`] when embedded (`bar_in_page`). Handles its own
+    /// actions so both hosts behave identically.
+    fn draw_bar(&mut self, ui: &mut Ui) {
+        let models_enabled = self
+            .models_dir
+            .as_ref()
+            .map(|p| p.is_dir())
+            .unwrap_or(false);
+        let has_model = !self.loaded_models.is_empty();
+        let keys_enabled = self.engine_bin.is_some();
+
+        let mut close_clicked = false;
+        let mut save_clicked = false;
+        let mut check_clicked = false;
+        let mut keys_toggle_clicked = false;
+        let mut source_choice: Option<String> = None;
+        // Popup open state lives in a local copy so the menu closure can
+        // mutate it without borrowing `self` mutably (the toolbar closure
+        // only reads `self.translate_source` etc.); written back below.
+        let mut tr_menu_open = self.tr_menu_open;
+
+        // Unified top toolbar (user request 26.12.2026): Check Models,
+        // Launch keys, translation combo, Save and Close in one top panel —
+        // the old bottom row is gone. Panels must be declared before the
+        // CentralPanel so it keeps only the remaining space.
+        egui::Panel::top("engine_config_toolbar")
+            .show_separator_line(false)
+            .frame(crate::ui::widgets::toolbar_frame(ui))
+            .show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing.x = 4.0;
+                    use crate::ui::vector_icons::VectorIcon;
+                    // «Save» is always the leftmost cell (user request
+                    // 26.12.2026: «сохранить всегда и везде крайняя левая
+                    // кнопка»).
+                    if crate::ui::widgets::tool_button(
+                        ui,
+                        VectorIcon::Save,
+                        &i18n::tr("Save"),
+                        true,
+                    )
+                    .clicked()
+                    {
+                        save_clicked = true;
+                    }
+                    if models_enabled {
+                        if crate::ui::widgets::tool_button(
+                            ui,
+                            VectorIcon::Search,
+                            &i18n::tr("Check Models"),
+                            true,
+                        )
+                        .clicked()
+                        {
+                            check_clicked = true;
+                        }
+                    }
+                    // The «Launch keys» toolbar button is gone (user request
+                    // 26.12.2026): a right-aligned arrow toggle now controls
+                    // the keys panel — see the end of the toolbar.
+                    // «Translate» toolbar button (user request 26.12.2026:
+                    // «сделай заголовок кнопки Перевод», not the selected
+                    // service name «Перевод Google»): a compact ribbon cell
+                    // whose popup lists the translation services. The Google
+                    // entry is the plain brand «Google» (user: «оставь просто
+                    // Google»). Standard Lucide «languages» glyph.
+                    // Active service always visible on a second caption line
+                    // (user request 26.12.2026: «чтобы было видно чем
+                    // осуществляется перевод»): short name of the current
+                    // source under the «Перевод» caption.
+                    let tr_sub = match self.translate_source.as_str() {
+                        "mymemory" => i18n::tr("MyMemory"),
+                        // Same key as the menu item: the caption must read
+                        // «Моделью», not the bare noun «Модель» (user hit
+                        // 26.12.2026: «почему по русски перевод модель,
+                        // должно быть перевод моделью»). The bare-noun key
+                        // «Model» belongs to Bench/Models headers.
+                        "model" => i18n::tr("Model translation"),
+                        "none" => i18n::tr("Off"),
+                        _ => i18n::tr("Google"),
+                    };
+                    let tr_btn = crate::ui::widgets::tool_button_sub(
+                        ui,
+                        VectorIcon::Translate,
+                        &i18n::tr("Translate"),
+                        &tr_sub,
+                        true,
+                    );
+                    // `on_hover_text` consumes the Response; rebind so the
+                    // same response still serves the click toggle and the
+                    // popup anchor below.
+                    let tr_btn = tr_btn.on_hover_text(i18n::wrap_tip(
+                        &i18n::tr(
+                            "Translation method for key descriptions on hover; the model option needs a model loaded in the engine",
+                        ),
+                        50,
+                    ));
+                    if tr_btn.clicked() {
+                        tr_menu_open = !tr_menu_open;
+                    }
+                    let mut picked_source: Option<String> = None;
+                    egui::Popup::from_response(&tr_btn)
+                        .open_bool(&mut tr_menu_open)
+                        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                        .layout(egui::Layout::top_down_justified(egui::Align::Min))
+                        .show(|ui| {
+                            let options = [
+                                ("google", i18n::tr("Google")),
+                                ("mymemory", i18n::tr("MyMemory")),
+                                ("model", i18n::tr("Model translation")),
+                                ("none", i18n::tr("Don't translate")),
+                            ];
+                            for (val, label) in options {
+                                // «Model translation» needs a model loaded in
+                                // the engine (same guard as the old combo).
+                                let enabled = val != "model" || has_model;
+                                let mark =
+                                    if self.translate_source == val { "✓ " } else { "" };
+                                if crate::ui::widgets::menu_item(
+                                    ui,
+                                    &format!("{mark}{label}"),
+                                    enabled,
+                                ) {
+                                    picked_source = Some(val.to_string());
+                                }
+                            }
+                        });
+                    if let Some(src) = picked_source {
+                        source_choice = Some(src);
+                        tr_menu_open = false;
+                    }
+                    // No group separator after the Translate cell (user
+                    // request 26.12.2026: «зачем этот разделитель, я не
+                    // просил его!») — in page mode nothing follows it on the
+                    // left (Close is hidden), so the line dangles in emptiness.
+                    // The Close button belongs to the dialog era; as a sidebar
+                    // page there is nothing to close (user request 26.12.2026).
+                    if !self.page_mode
+                        && crate::ui::widgets::tool_button(
+                            ui,
+                            VectorIcon::Close,
+                            &i18n::tr("Close"),
+                            true,
+                        )
+                        .clicked()
+                    {
+                        close_clicked = true;
+                    }
+                    // Right-aligned arrow toggle for the launch-keys panel.
+                    // The arrow points where the panel travels (user request
+                    // 26.12.2026: «стрелки для действий поменяй местами»):
+                    // hidden → ‹ (click opens, panel slides in from the
+                    // right edge), shown → › (click collapses toward the
+                    // edge). Caption «Launch keys» added per user request
+                    // («сделай подпись, а не только стрелки»).
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.spacing_mut().item_spacing.x = 4.0;
+                        let arrow_icon = if self.keys_visible {
+                            VectorIcon::TriangleRight
+                        } else {
+                            VectorIcon::TriangleLeft
+                        };
+                        let tip = if !keys_enabled {
+                            i18n::tr("Engine help is not available")
+                        } else if self.keys_visible {
+                            i18n::tr("Hide keys")
+                        } else {
+                            i18n::tr("Launch keys")
+                        };
+                        if crate::ui::widgets::tool_button(
+                            ui,
+                            arrow_icon,
+                            &i18n::tr("Launch keys"),
+                            keys_enabled,
+                        )
+                        .on_hover_text(i18n::wrap_tip(&tip, 50))
+                        .clicked()
+                        {
+                            keys_toggle_clicked = true;
+                        }
+                    });
+                });
+            });
+
+        self.tr_menu_open = tr_menu_open;
+        if keys_toggle_clicked {
+            self.keys_visible = !self.keys_visible;
+        }
+        if let Some(src) = source_choice {
+            self.change_translate_source(src);
+        }
+        if check_clicked {
+            self.check_models(true);
+        }
+        if save_clicked && self.modal_rx.is_none() {
+            self.save();
+        }
+        if close_clicked {
+            self.should_close = true;
+        }
+    }
+
+    /// Public entry for the Engine page top bar: draws the config toolbar
+    /// cells (and handles their actions) into the given ui.
+    pub fn render_bar(&mut self, ui: &mut Ui) {
+        self.draw_bar(ui);
     }
 }
