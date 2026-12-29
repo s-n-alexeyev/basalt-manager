@@ -1117,22 +1117,24 @@ pub fn tab_bar(ui: &mut Ui, id_salt: &str, tabs: &[TabSpec], selected: usize) ->
                 // old half-pixel inset offset them into a smudge where the
                 // tab merges into the pane).
                 let tab_rect = rect;
-                // User request 29.12.2026: the TOP-LEFT corner of every tab
-                // stays square («для вкладок левый верхний угол закруглять не
-                // надо, ни для одной вкладки»); the top-right keeps the shared
-                // card radius, the bottom stays flush with the pane.
-                let cr = CornerRadius {
-                    nw: 0,
-                    ne: CORNER_R as u8,
-                    sw: 0,
-                    se: 0,
-                };
+                // User requests 29.12.2026: «сами табы не должны иметь
+                // острого угла» and the clarification «я просил не скруглять
+                // верхний угол содержимого табов, а не сами табы» — the TABS
+                // are rounded at all corners, the pane keeps a square top
+                // seam (see [`tab_pane_corner_radius`]). The bottom rounding
+                // is hidden under the seam: the fill rectangle extends one
+                // radius below the allocated rect and the pane (drawn after
+                // the tab row) covers that strip, so the seam stays a clean
+                // line without background notches.
+                let cr = CornerRadius::same(CORNER_R as u8);
                 let _ = is_sel;
-                let painter = ui.painter().with_clip_rect(rect);
+                let fill_rect =
+                    Rect::from_min_size(rect.min, vec2(rect.width(), rect.height() + CORNER_R));
+                let painter = ui.painter().with_clip_rect(fill_rect);
                 // Borderless tab cards (user decision 27.12.2026): the fill is
                 // the only separator; the selected tab merges with the pane
                 // below because both share `tab_pane_fill`.
-                painter.rect_filled(tab_rect, cr, fill);
+                painter.rect_filled(fill_rect, cr, fill);
                 if is_sel {
                     // Accent highlight on the BOTTOM edge of the selected
                     // tab (user request 27.12.2026); the inset clears the
@@ -1171,11 +1173,11 @@ pub fn tab_bar(ui: &mut Ui, id_salt: &str, tabs: &[TabSpec], selected: usize) ->
 }
 
 /// Corner radius of the content pane card (`tab_pane`). The TOP edge is
-/// square: the tab row sits directly on it, and rounding the top corners
-/// left a background notch at the seam with every unselected tab (user
-/// report 29.12.2026: «рваный край слева»). The bottom corners keep the
-/// shared card radius; the tabs themselves keep their own rounded
-/// top-right (see [`tab_bar`]).
+/// square: the user asked NOT to round the top corners of the tab CONTENT
+/// (clarification 29.12.2026: «я просил не скруглять верхний угол
+/// содержимого табов, а не сами табы») — the rounded corners belong to the
+/// tabs themselves ([`tab_bar`]), while the pane keeps a straight top seam
+/// and rounded bottom corners.
 pub fn tab_pane_corner_radius() -> CornerRadius {
     CornerRadius {
         nw: 0,
@@ -3295,11 +3297,12 @@ mod tests {
         );
     }
 
-    /// Every tab keeps its TOP-LEFT corner square (user request 29.12.2026:
-    /// «для вкладок левый верхний угол закруглять не надо, ни для одной
-    /// вкладки»); the top-right keeps the shared card radius.
+    /// Every tab card is rounded at ALL corners (user request 29.12.2026:
+    /// «сами табы не должны иметь острого угла»); the bottom rounding is
+    /// hidden under the pane seam because the fill rect extends one radius
+    /// below the allocated rect.
     #[test]
-    fn tab_top_left_corner_is_square_for_every_tab() {
+    fn tab_corners_rounded_with_hidden_bottom() {
         let _guard = crate::ui::measure_guard();
         let ctx = egui::Context::default();
         let size = egui::vec2(600.0, 200.0);
@@ -3322,11 +3325,11 @@ mod tests {
             .shapes
             .iter()
             .filter_map(|sh| match &sh.shape {
-                // Tab cards are the only full-height (TAB_H) borderless rects
-                // in this probe; the selected one uses the pane fill, the
-                // others the inactive fill.
+                // Tab cards are the only borderless rects at the extended
+                // height (TAB_H + one corner radius) in this probe.
                 egui::epaint::Shape::Rect(r)
-                    if r.stroke.width == 0.0 && (r.rect.height() - TAB_H).abs() < 0.5 =>
+                    if r.stroke.width == 0.0
+                        && (r.rect.height() - (TAB_H + CORNER_R)).abs() < 0.5 =>
                 {
                     Some(r)
                 }
@@ -3335,10 +3338,11 @@ mod tests {
             .collect();
         assert_eq!(tab_rects.len(), 3, "three tab cards: {tab_rects:?}");
         for r in tab_rects {
-            assert_eq!(r.corner_radius.nw, 0, "tab top-left must be square: {r:?}");
-            assert_eq!(r.corner_radius.ne, CORNER_R as u8, "tab top-right stays rounded");
-            assert_eq!(r.corner_radius.sw, 0);
-            assert_eq!(r.corner_radius.se, 0);
+            assert_eq!(
+                r.corner_radius,
+                egui::CornerRadius::same(CORNER_R as u8),
+                "every tab corner is rounded: {r:?}"
+            );
         }
     }
 
@@ -3380,7 +3384,9 @@ mod tests {
             .iter()
             .filter_map(|sh| match &sh.shape {
                 egui::epaint::Shape::Rect(r)
-                    if r.fill == fill && r.stroke.width == 0.0 && r.rect.height() > TAB_H =>
+                    if r.fill == fill
+                        && r.stroke.width == 0.0
+                        && r.rect.height() > TAB_H + CORNER_R =>
                 {
                     Some(r)
                 }
