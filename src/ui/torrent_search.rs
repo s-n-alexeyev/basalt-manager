@@ -23,6 +23,9 @@ pub struct TorrentSearchApp {
     sources: Vec<String>,
     /// Sources ribbon cell popup open state (user request 29.12.2026).
     sources_menu_open: bool,
+    /// The query field owns the keyboard (arrow/Enter table navigation is
+    /// ignored while it is focused).
+    field_focused: bool,
     show_all: bool,
     searching: bool,
     search_rx: Option<mpsc::Receiver<SearchResult>>,
@@ -97,6 +100,7 @@ impl TorrentSearchApp {
             query,
             sources,
             sources_menu_open: false,
+            field_focused: false,
             show_all: false,
             searching: false,
             search_rx: None,
@@ -337,6 +341,12 @@ impl TorrentSearchApp {
                     crate::ui::widgets::FIELD_W,
                     true,
                 );
+                if outcome.field.gained_focus() {
+                    self.field_focused = true;
+                }
+                if outcome.field.lost_focus() {
+                    self.field_focused = false;
+                }
                 let enter =
                     outcome.field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                 let can = !self.query.trim().is_empty() && !self.sources.is_empty();
@@ -372,6 +382,77 @@ impl TorrentSearchApp {
     /// Search body: the bottom status strip and the results table.
     pub fn render_search_body(&mut self, ui: &mut Ui) {
         let mut row_action: Option<(usize, bool)> = None;
+
+        // Selection details card (user request 29.12.2026: «панель деталей
+        // выбора … как параметры модели в Моделях»): the selected result
+        // with its facts and primary/copy actions above the status strip.
+        if let Some(sel) = self.selected {
+            if let Some(row) = self.displayed().get(sel).cloned() {
+                let mut details_copy: Option<bool> = None;
+                egui::Panel::bottom("ts_search_details")
+                    .resizable(false)
+                    .show_separator_line(false)
+                    .frame(egui::Frame::new()
+                        .fill(crate::ui::widgets::pane_fill(ui))
+                        .inner_margin(egui::Margin::same(8))
+                        .corner_radius(egui::CornerRadius::same(
+                            crate::ui::widgets::CORNER_R as u8,
+                        ))
+                        .outer_margin(egui::Margin {
+                            top: 8,
+                            ..Default::default()
+                        }))
+                    .show(ui, |ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.spacing_mut().item_spacing.x = 10.0;
+                            ui.label(egui::RichText::new(row.name.clone()).strong());
+                            ui.label(
+                                egui::RichText::new(i18n::format_bytes(Some(row.size))).weak(),
+                            );
+                            ui.label(egui::RichText::new(row.seeds.to_string()).weak());
+                            ui.label(egui::RichText::new(row.source.clone()).weak());
+                            if !row.infohash.is_empty() {
+                                ui.label(egui::RichText::new(&row.infohash).monospace().weak());
+                            }
+                            let can_open = !row.magnet.is_empty() || !row.detail.is_empty();
+                            if crate::ui::widgets::tool_button(
+                                ui,
+                                crate::ui::vector_icons::VectorIcon::TriangleDown,
+                                &i18n::tr("Open magnet"),
+                                can_open,
+                            )
+                            .clicked()
+                            {
+                                details_copy = Some(false);
+                            }
+                            if crate::ui::widgets::tool_button(
+                                ui,
+                                crate::ui::vector_icons::VectorIcon::Copy,
+                                &i18n::tr("Copy magnet"),
+                                !row.magnet.is_empty(),
+                            )
+                            .clicked()
+                            {
+                                details_copy = Some(true);
+                            }
+                            if !row.infohash.is_empty()
+                                && crate::ui::widgets::tool_button(
+                                    ui,
+                                    crate::ui::vector_icons::VectorIcon::Info,
+                                    &i18n::tr("Copy info hash"),
+                                    true,
+                                )
+                                .clicked()
+                            {
+                                self.pending_copy = Some(row.infohash.clone());
+                            }
+                        });
+                    });
+                if let Some(copy) = details_copy {
+                    self.row_action(&row, copy);
+                }
+            }
+        }
 
         // Bottom status strip (qBittorrent status bar parity): the search
         // status line lives at the bottom of the tab, not above the table.
@@ -467,7 +548,9 @@ impl TorrentSearchApp {
                     .sortable(true)
                     .sort(sort)
                     .stretch(Some(0))
-                    .stretch_min_content(false)
+                    // Column fit parity with the Models table (user
+                    // request 29.12.2026: table behaviour like Models).
+                    .stretch_min_content(true)
                     // Context menu with leading glyphs (user request
                     // 29.12.2026: icons in every context menu).
                     .row_context(&|_ri, items| {
@@ -500,6 +583,48 @@ impl TorrentSearchApp {
             }
             if let Some(ri) = outcome.clicked_row {
                 self.selected = Some(ri);
+            }
+            // Double click runs the primary action, like the Models table
+            // (user request 29.12.2026).
+            if let Some(ri) = outcome.double_clicked_row {
+                self.selected = Some(ri);
+                row_action = Some((ri, false));
+            }
+            // Keyboard navigation: arrows move the selection (scrolled into
+            // view on the next frame), Enter runs the primary action; both
+            // ignored while the query field owns the keyboard.
+            if !self.field_focused {
+                let rows_len = self.displayed().len();
+                let (up, down, enter) = ui.input(|i| {
+                    (
+                        i.key_pressed(egui::Key::ArrowUp),
+                        i.key_pressed(egui::Key::ArrowDown),
+                        i.key_pressed(egui::Key::Enter),
+                    )
+                });
+                if (up || down) && rows_len > 0 {
+                    let cur = self.selected.unwrap_or(usize::MAX);
+                    let next = if down {
+                        if cur == usize::MAX {
+                            0
+                        } else {
+                            (cur + 1).min(rows_len - 1)
+                        }
+                    } else if cur == usize::MAX {
+                        rows_len - 1
+                    } else {
+                        cur.saturating_sub(1)
+                    };
+                    self.selected = Some(next);
+                    if let Some(rect) = outcome.row_rects.get(next) {
+                        ui.scroll_to_rect(*rect, Some(egui::Align::Center));
+                    }
+                }
+                if enter {
+                    if let Some(ri) = self.selected {
+                        row_action = Some((ri, false));
+                    }
+                }
             }
             if let Some((ri, action)) = outcome.context_action {
                 self.selected = Some(ri);
@@ -597,6 +722,79 @@ mod tests {
             .filter(|(t, y)| !t.is_empty() && *y > size.y - 60.0)
             .count();
         assert!(bottom >= 1, "status strip missing at the bottom: {texts:?}");
+    }
+
+    /// Keyboard navigation (↑/↓ move the selection, user request
+    /// 29.12.2026) and the selection details panel with the result facts.
+    #[test]
+    fn search_keyboard_navigation_and_details_panel() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let shared = crate::ui::new_context(
+            crate::config::Config::default(),
+            crate::sudo::Sudo::new(""),
+            rt.handle().clone(),
+        );
+        let mut app = TorrentSearchApp::new(shared, None);
+        app.search_done = true;
+        app.show_all = true;
+        app.query = "x".to_string();
+        let mut r0 = row("alpha", 100, 1);
+        r0.infohash = "aa11bb22".to_string();
+        let mut r1 = row("beta", 200, 2);
+        r1.infohash = "cc33dd44".to_string();
+        app.all_rows = vec![r0, r1];
+        let ctx = egui::Context::default();
+        let size = egui::vec2(1000.0, 700.0);
+        let input = |key: Option<egui::Key>| {
+            let mut i = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                ..Default::default()
+            };
+            i.viewports = std::iter::once((
+                egui::ViewportId::ROOT,
+                egui::ViewportInfo {
+                    inner_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                    ..Default::default()
+                },
+            ))
+            .collect();
+            if let Some(k) = key {
+                i.events.push(egui::Event::Key {
+                    key: k,
+                    pressed: true,
+                    modifiers: egui::Modifiers::default(),
+                    physical_key: None,
+                    repeat: false,
+                });
+            }
+            i
+        };
+        let mut out = ctx.run_ui(input(Some(egui::Key::ArrowDown)), |ui| {
+            app.render_search_body(ui)
+        });
+        out.textures_delta.clear();
+        assert_eq!(app.selected, Some(0), "first arrow selects the first row");
+        let mut out = ctx.run_ui(input(Some(egui::Key::ArrowDown)), |ui| {
+            app.render_search_body(ui)
+        });
+        out.textures_delta.clear();
+        assert_eq!(app.selected, Some(1), "second arrow moves the selection");
+        let mut out = ctx.run_ui(input(None), |ui| app.render_search_body(ui));
+        out.textures_delta.clear();
+        let texts: Vec<String> = out
+            .shapes
+            .iter()
+            .filter_map(|sh| match &sh.shape {
+                egui::epaint::Shape::Text(t) => Some(t.galley.text().to_string()),
+                _ => None,
+            })
+            .collect();
+        let joined = texts.join("|");
+        assert!(joined.contains("beta"), "details panel shows the name: {joined}");
+        assert!(
+            joined.contains("cc33dd44"),
+            "details panel shows the info hash: {joined}"
+        );
     }
 
     /// The search toolbar uses the ribbon-cell vocabulary (user request

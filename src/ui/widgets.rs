@@ -1586,12 +1586,18 @@ impl<'a> TableConfig<'a> {
 pub struct TableOutcome {
     pub sort_click: Option<usize>,
     pub clicked_row: Option<usize>,
+    /// Row under a double click (user request 29.12.2026: the torrent
+    /// search table runs its primary action on double click).
+    pub double_clicked_row: Option<usize>,
     pub context_action: Option<(usize, String)>,
     /// Row under the right-click that opened the context menu (the original
     /// selects the row before showing the menu).
     pub right_clicked_row: Option<usize>,
     /// `(row, col)` of a checkbox cell the user clicked (Seed toggles).
     pub check_toggle: Option<(usize, usize)>,
+    /// Row rects in ui coordinates (callers scroll the selection into
+    /// view on keyboard navigation).
+    pub row_rects: Vec<Rect>,
 }
 
 const CELL_PAD_X: f32 = 7.0;
@@ -1851,6 +1857,7 @@ pub fn table(ui: &mut Ui, state: &mut TableState, cfg: TableConfig<'_>) -> Table
                 pos2(origin.x, origin.y + head_h + ri as f32 * row_h),
                 vec2(content_w.max(1.0), row_h),
             );
+            out.row_rects.push(row_rect);
             if let Some(label) = row.group.as_ref() {
                 // Group header band (owner title above its models):
                 // spans every column on the header tint, bold-ish strong
@@ -2038,6 +2045,9 @@ pub fn table(ui: &mut Ui, state: &mut TableState, cfg: TableConfig<'_>) -> Table
             }
             if resp.clicked() {
                 out.clicked_row = Some(ri);
+            }
+            if resp.double_clicked() {
+                out.double_clicked_row = Some(ri);
             }
             if resp.secondary_clicked() {
                 out.right_clicked_row = Some(ri);
@@ -3308,6 +3318,72 @@ mod tests {
         assert!(
             with_icon > plain,
             "glyph row must paint the icon mesh: plain {plain}, icon {with_icon}"
+        );
+    }
+
+    /// Double click on a row reports `double_clicked_row` (the torrent
+    /// search table runs its primary action on it) and `row_rects` expose
+    /// the row geometry for keyboard scroll-into-view.
+    #[test]
+    fn table_double_click_and_row_rects() {
+        let _guard = crate::ui::measure_guard();
+        let ctx = egui::Context::default();
+        let headers = vec!["A".to_string(), "B".to_string()];
+        let rows = vec![
+            UiRow::new(vec![UiCell::new("r0"), UiCell::new("1")]),
+            UiRow::new(vec![UiCell::new("r1"), UiCell::new("2")]),
+        ];
+        let size = egui::vec2(400.0, 200.0);
+        let input = |events: Vec<egui::Event>| {
+            let mut i = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                ..Default::default()
+            };
+            i.viewports = std::iter::once((
+                egui::ViewportId::ROOT,
+                egui::ViewportInfo {
+                    inner_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                    ..Default::default()
+                },
+            ))
+            .collect();
+            i.events.extend(events);
+            i
+        };
+        let frame = |ev: Vec<egui::Event>| {
+            let mut outcome = TableOutcome::default();
+            let mut out = ctx.run_ui(input(ev), |ui| {
+                outcome = crate::ui::widgets::table(
+                    ui,
+                    &mut TableState::default(),
+                    TableConfig::new("dbl_test", &headers, &rows).selectable(true),
+                );
+            });
+            out.textures_delta.clear();
+            outcome
+        };
+        let first = frame(vec![]);
+        assert_eq!(first.row_rects.len(), 2, "row rects exposed");
+        let p = first.row_rects[0].center();
+        let mut last = first;
+        for pressed in [true, false, true, false] {
+            let ev = vec![
+                egui::Event::PointerMoved(p),
+                egui::Event::PointerButton {
+                    pos: p,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::default(),
+                },
+            ];
+            last = frame(ev);
+        }
+        assert_eq!(
+            last.double_clicked_row,
+            Some(0),
+            "double click reported: clicked={:?} double={:?}",
+            last.clicked_row,
+            last.double_clicked_row
         );
     }
 
