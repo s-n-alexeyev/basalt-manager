@@ -8779,9 +8779,12 @@ class EngineInstallWorker(CancellableWorker):
         if self.sudo_fn(["mkdir", "-p", str(target_dir)]).returncode != 0:
             raise RuntimeError("mkdir failed")
 
+        # .venv is kept: the release archive does not ship one (it is built from pyproject.toml + uv.lock
+        # by `uv sync`), so deleting it would leave the new engine without a Python environment.
+        # The sync below reconciles it with the new uv.lock, so a preserved venv is not trusted as-is.
         purge_cmd = (
             f'cd {shlex.quote(str(target_dir))} && '
-            'find . -mindepth 1 -maxdepth 1 ! -name "." ! -name "config" -exec rm -rf -- {} +'
+            'find . -mindepth 1 -maxdepth 1 ! -name "." ! -name "config" ! -name ".venv" -exec rm -rf -- {} +'
         )
         if self.sudo_fn(["sh", "-c", purge_cmd]).returncode != 0:
             raise RuntimeError("purge target dir failed")
@@ -8790,6 +8793,16 @@ class EngineInstallWorker(CancellableWorker):
             res_raw = self.sudo_fn(["tar", "-xf", str(tmp_archive), "-C", str(target_dir)])
             if res_raw.returncode != 0:
                 raise RuntimeError(res_raw.stderr.strip() or "tar extract failed")
+
+        # Create .venv on first install, or re-sync a preserved one against the new uv.lock.
+        # --locked refuses to re-resolve; --inexact keeps packages added to .venv by hand (as in a source build).
+        uv_bin = shutil.which("uv") or "uv"
+        sync_cmd = (
+            f'cd {shlex.quote(str(target_dir))} && '
+            f'{shlex.quote(uv_bin)} sync --locked --inexact'
+        )
+        if self.sudo_fn(["sh", "-c", sync_cmd]).returncode != 0:
+            raise RuntimeError("uv sync failed: install uv and run `uv sync` in the engine folder")
 
         if has_saved_config and tmp_config.exists():
             if self.sudo_fn(["rm", "-rf", str(cfg_target)]).returncode != 0:
