@@ -1052,23 +1052,6 @@ pub fn card_frame(ui: &Ui, inner: egui::Margin, outer: egui::Margin) -> egui::Fr
 /// Framed, rounded tab bar (Qt Fusion QTabBar look). Replaces the old flat
 /// underlined text buttons in Models and Benchmark.
 pub fn tab_bar(ui: &mut Ui, id_salt: &str, tabs: &[TabSpec], selected: usize) -> TabBarOutcome {
-    tab_bar_with_fill(ui, id_salt, tabs, selected, None)
-}
-
-/// [`tab_bar`] with a chip-fill override (user request 30.12.2026: «фон
-/// самих чипов как верхний блок»): every chip takes `chip_fill` instead of
-/// the default selected/inactive tones — the detail tab row uses the tone
-/// of the block above it. The selected tab keeps its accent underline and
-/// strong text, hover feedback stays; `None` keeps the app-wide default
-/// style (every other page goes through [`tab_bar`], which delegates here
-/// with `None` — the Engine/Models/Settings look is untouched).
-pub fn tab_bar_with_fill(
-    ui: &mut Ui,
-    id_salt: &str,
-    tabs: &[TabSpec],
-    selected: usize,
-    chip_fill: Option<Color32>,
-) -> TabBarOutcome {
     let visuals = ui.visuals().clone();
     let style = ui.style().clone();
     let font_id = TextStyle::Button.resolve(&style);
@@ -1157,15 +1140,10 @@ pub fn tab_bar_with_fill(
                     } else {
                         Color32::from_rgb(240, 242, 246)
                     }
-                } else if is_sel && chip_fill.is_none() {
+                } else if is_sel {
                     base_fill
                 } else if hovered {
                     hover_fill
-                } else if let Some(cf) = chip_fill {
-                    // Detail row: every chip on the tone of the block above
-                    // (user request 30.12.2026); the selected chip is told
-                    // apart by the accent underline + strong text below.
-                    cf
                 } else {
                     inactive_fill
                 };

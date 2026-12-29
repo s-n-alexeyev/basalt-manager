@@ -1368,41 +1368,35 @@ impl TorrentShareApp {
                 ];
                 // 8 px gap above the row (user request 30.12.2026: «сделать
                 // отступ от верхнего границ таба, чтобы они не прилипали к
-                // верхнему блоку»): the chip row no longer touches the
-                // grip/table block above it.
+                // верхнему блоку»).
                 ui.add_space(8.0);
-                // Window-colour band behind the chip row (user request
-                // 30.12.2026: «по вкладкам должен быть цвет окна, самый
-                // тёмный цвет, точно также как выглядят другие вкладки»):
-                // this panel lives INSIDE the big page card (lighter
-                // `tab_pane_fill` tone), so a transparent panel alone put
-                // the chips on the card tone instead of the dark window
-                // backdrop. Paint the exact window tone (`page_fill`, the
-                // colour the shell paints the whole window with) across the
-                // chip row so the detail tabs sit on the darkest colour —
-                // identical to the Engine/Models/Settings tab rows.
+                // Window-colour band behind the chip row, EXTENDED 8 px
+                // above the row (user request 30.12.2026: «по вкладкам
+                // должен быть цвет окна, самый тёмный цвет» + «пространство
+                // сверху есть, но ты его сделал не тёмного цвета!» — the
+                // gap above the row must be the dark window tone, not the
+                // lighter page-card tone): the band starts at the panel top
+                // so the dark space above the chips is continuous with the
+                // row. `page_fill` = the exact colour the shell paints the
+                // whole window with — the detail tabs sit on the darkest
+                // colour, identical to the Engine/Models/Settings rows.
                 let row_top = ui.cursor().min;
                 let band = Rect::from_min_size(
-                    row_top,
-                    egui::vec2(ui.available_width(), widgets::TAB_H),
+                    pos2(row_top.x, row_top.y - 8.0),
+                    egui::vec2(ui.available_width(), widgets::TAB_H + 8.0),
                 );
                 ui.painter().rect_filled(
                     band,
                     egui::CornerRadius::ZERO,
                     widgets::page_fill(ui),
                 );
-                // Chips on the tone of the block above (user request
-                // 30.12.2026: «фон самих чипов как верхний блок»): every
-                // chip takes `pane_fill` (the table-card tone) instead of
-                // the default selected/inactive tones; the selected tab
-                // keeps its accent underline + strong text.
-                let bar = widgets::tab_bar_with_fill(
-                    ui,
-                    "ts_detail_tabs",
-                    &specs,
-                    detail_tab,
-                    Some(widgets::pane_fill(ui)),
-                );
+                // Chips: the app-wide standard tab style (user request
+                // 30.12.2026: «просто повтори табы которые используются в
+                // других местах!» + «не все табы должны иметь одинаковый
+                // цвет, только выделенная»): plain `tab_bar` — the selected
+                // chip gets the pane tone + accent underline + strong text,
+                // the inactive chips the standard grey.
+                let bar = widgets::tab_bar(ui, "ts_detail_tabs", &specs, detail_tab);
                 if let Some(i) = bar.clicked {
                     detail_tab = i;
                 }
@@ -2825,9 +2819,11 @@ mod tests {
         ))
         .collect();
         let mut card_fill = egui::Color32::TRANSPARENT;
+        let mut pane_tone = egui::Color32::TRANSPARENT;
         let mut page_bg = egui::Color32::TRANSPARENT;
         let mut out = ctx.run_ui(input, |ui| {
             card_fill = widgets::pane_fill(ui);
+            pane_tone = widgets::tab_pane_fill(ui);
             page_bg = widgets::page_fill(ui);
             app.render_body(ui);
         });
@@ -2836,19 +2832,12 @@ mod tests {
         // are all pane-fill cards now (user request 30.12.2026: «содержимое
         // табов того же цвета»); each is located by its slot below.
         let radius = egui::CornerRadius::same(widgets::CORNER_R as u8);
-        // The detail chips sit on `pane_fill` too (user request
-        // 30.12.2026: «фон самих чипов как верхний блок»), so chip-sized
-        // rects (height TAB_H + CORNER_R) are excluded from the region
-        // cards; the chips are located separately below.
-        let chip_h = widgets::TAB_H + widgets::CORNER_R as f32;
         let cards: Vec<Rect> = out
             .shapes
             .iter()
             .filter_map(|sh| match &sh.shape {
                 egui::epaint::Shape::Rect(r)
-                    if r.fill == card_fill
-                        && r.corner_radius == radius
-                        && (r.rect.height() - chip_h).abs() >= 1.5 =>
+                    if r.fill == card_fill && r.corner_radius == radius =>
                 {
                     Some(r.rect)
                 }
@@ -2896,13 +2885,15 @@ mod tests {
             "details card height: {:?}",
             details.height()
         );
-        // Window-colour band behind the detail chip row (user request
-        // 30.12.2026: the detail tabs must sit on the DARKEST window tone
-        // exactly like every other tab row, not on the lighter page-card
-        // tone). The chip is the pane-fill rounded rect of chip height
-        // (TAB_H + CORNER_R fill overflow) in the details area — every
-        // detail chip takes the card tone now; the band is the page_fill
-        // rect starting at the very same row top.
+        // Window-colour band behind the detail chip row, extended 8 px
+        // ABOVE the row (user request 30.12.2026: «пространство сверху ...
+        // тёмного цвета» — the gap above the row is the dark window tone):
+        // the band is the page_fill rect from 8 px above the chip top,
+        // height TAB_H + 8. The selected chip is the pane-tone rounded rect
+        // of chip height (TAB_H + CORNER_R fill overflow) — standard tab
+        // style (user request: «повтори табы в других местах»), so only the
+        // selected chip carries pane_tone in the details area.
+        let chip_h = widgets::TAB_H + widgets::CORNER_R as f32;
         let chip_idx = out
             .shapes
             .iter()
@@ -2910,7 +2901,7 @@ mod tests {
                 matches!(
                     &sh.shape,
                     egui::epaint::Shape::Rect(r)
-                        if r.fill == card_fill
+                        if r.fill == pane_tone
                             && r.corner_radius == radius
                             && r.rect.top() > 100.0
                             && (r.rect.height() - chip_h).abs() < 1.5
@@ -2929,8 +2920,8 @@ mod tests {
                     &sh.shape,
                     egui::epaint::Shape::Rect(r)
                         if r.fill == page_bg
-                            && (r.rect.top() - chip.top()).abs() < 1.5
-                            && (r.rect.height() - widgets::TAB_H).abs() < 1.5
+                            && (r.rect.top() - (chip.top() - 8.0)).abs() < 1.5
+                            && (r.rect.height() - (widgets::TAB_H + 8.0)).abs() < 1.5
                 )
             })
             .expect("window-colour band behind the detail tab row");
