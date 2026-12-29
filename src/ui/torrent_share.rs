@@ -1435,17 +1435,28 @@ impl TorrentShareApp {
                             .scroll_bar_visibility(
                                 egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded,
                             )
-                            .show(ui, |ui| match &selected_snapshot {
-                                Some(snap) => render_detail_body(ui, detail_tab, snap),
-                                None => {
-                                    ui.add_space(12.0);
-                                    ui.label(
-                                        egui::RichText::new(
-                                            i18n::tr("No torrent selected"),
-                                        )
-                                        .weak(),
-                                    );
-                                }
+                            .show(ui, |ui| {
+                                // 8 px padding inside the card body so the
+                                // data doesn't stick to the card edges (user
+                                // request 30.12.2026: «в самом теле таба
+                                // сделай отступ чтобы не прилипали данные к
+                                // краям»).
+                                egui::Frame::new()
+                                    .inner_margin(egui::Margin::same(8))
+                                    .show(ui, |ui| match &selected_snapshot {
+                                        Some(snap) => {
+                                            render_detail_body(ui, detail_tab, snap)
+                                        }
+                                        None => {
+                                            ui.add_space(12.0);
+                                            ui.label(
+                                                egui::RichText::new(
+                                                    i18n::tr("No torrent selected"),
+                                                )
+                                                .weak(),
+                                            );
+                                        }
+                                    });
                             });
                     },
                 );
