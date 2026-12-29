@@ -1791,24 +1791,29 @@ fn sidebar_group_header(ui: &mut Ui, label: &str, collapsed: bool, total: usize)
         egui::pos2(rect.left() + 4.0, rect.center().y - 6.0),
         egui::vec2(12.0, 12.0),
     );
-    if collapsed {
-        crate::ui::vector_icons::paint_icon_on(painter, irect, VectorIcon::TriangleRight, weak);
+    // One caret geometry for both directions (user request 29.12.2026:
+    // «треугольники выглядят неидентично! сделай одинаковыми»): the svg
+    // `TriangleRight` glyph and the hand-drawn down triangle differed in
+    // proportions, so both directions are now painted from the same pure
+    // caret polygon (no download-family bar involved).
+    let pts = if collapsed {
+        vec![
+            egui::pos2(irect.left() + 3.0, irect.top() + 1.0),
+            egui::pos2(irect.left() + 3.0, irect.bottom() - 1.0),
+            egui::pos2(irect.right() - 1.0, irect.center().y),
+        ]
     } else {
-        // A PURE down triangle, not the `TriangleDown` glyph: that glyph
-        // carries the download-family bar under the triangle (user request
-        // 29.12.2026: «сворачивание должно быть треугольником вниз, а не
-        // значком скачивания»).
-        let pts = vec![
+        vec![
             egui::pos2(irect.left() + 1.0, irect.top() + 3.0),
             egui::pos2(irect.right() - 1.0, irect.top() + 3.0),
-            egui::pos2(irect.center().x, irect.top() + 9.0),
-        ];
-        painter.add(egui::epaint::Shape::convex_polygon(
-            pts,
-            egui::Color32::TRANSPARENT,
-            egui::Stroke::new(1.8, weak),
-        ));
-    }
+            egui::pos2(irect.center().x, irect.bottom() - 1.0),
+        ]
+    };
+    painter.add(egui::epaint::Shape::convex_polygon(
+        pts,
+        egui::Color32::TRANSPARENT,
+        egui::Stroke::new(1.8, weak),
+    ));
     let font = egui::FontId::proportional(11.0);
     painter.text(
         egui::pos2(rect.left() + 22.0, rect.center().y),
