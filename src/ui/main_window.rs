@@ -30,7 +30,6 @@ use crate::ui::{DialogKind, Shared, widgets};
 pub const MAIN_GEO_KEY: &str = "main";
 pub const MAIN_DEFAULT_SIZE: [f32; 2] = [1440.0, 860.0];
 pub const MAIN_MIN_SIZE: [f32; 2] = [1040.0, 680.0];
-const SIDEBAR_W: f32 = 236.0;
 /// Collapsed sidebar: an icon rail (logo mark, page icons, footer icons).
 const SIDEBAR_COLLAPSED_W: f32 = 68.0;
 /// Self-drawn window top strip (the system title bar is off on this window).
@@ -449,6 +448,71 @@ fn status_dot(ui: &mut Ui, active: bool) {
 /// One sidebar entry (primary page, footer Settings or About): 48 px row,
 /// 28 px icon at the same offset in both states, label at 16 px when the
 /// sidebar is expanded, tooltip when it is collapsed. Returns `clicked`.
+/// Menu row metrics: icon left pad, icon size, icon→label gap and the right
+/// pad the label keeps (user request 29.12.2026: the empty space to the right
+/// of the text must match the space to the left of the icon, in any language).
+const SIDEBAR_ICON_LEFT: f32 = 14.0;
+const SIDEBAR_ICON_W: f32 = 24.0;
+const SIDEBAR_ICON_GAP: f32 = 12.0;
+const SIDEBAR_LABEL_RIGHT_PAD: f32 = 14.0;
+
+/// Panel width of the EXPANDED sidebar: the menu card hugs its longest label
+/// (measured in the current language) instead of a fixed 236 px with a long
+/// empty tail (user report 29.12.2026: «пустого места от текста справа больше
+/// чем слева»). Paddings stay identical on both sides; the card is clamped so
+/// a very long label truncates with an ellipsis instead of blowing the rail
+/// past the former fixed width.
+fn sidebar_panel_width(ui: &Ui) -> f32 {
+    let mut labels: Vec<String> = MainPage::PRIMARY.iter().map(|p| p.label()).collect();
+    labels.push(i18n::tr("Settings"));
+    labels.push(i18n::tr("About"));
+    let mut max_w: f32 = 0.0;
+    for l in &labels {
+        let g = ui.ctx().fonts_mut(|f| {
+            f.layout_no_wrap(l.clone(), FontId::proportional(14.0), Color32::WHITE)
+        });
+        max_w = max_w.max(g.size().x);
+    }
+    let content = SIDEBAR_ICON_LEFT
+        + SIDEBAR_ICON_W
+        + SIDEBAR_ICON_GAP
+        + max_w
+        + SIDEBAR_LABEL_RIGHT_PAD;
+    // No upper bound at the old fixed width: any language's longest label
+    // fits exactly (user: «это должно работать для любого языка!!»). The cap
+    // only guards against pathological labels; the ellipsis helper then keeps
+    // the right pad.
+    let card = (content + 2.0 * SIDEBAR_PAD as f32).clamp(140.0, 320.0);
+    card + 2.0 * SHELL_MARGIN
+}
+
+/// Label text fitted to the row: ellipsis when even the clamped card cannot
+/// hold it, so the right pad always survives (any language).
+fn sidebar_label_text(ui: &Ui, label: &str, max_w: f32) -> String {
+    let fits = |t: &str| {
+        ui.ctx()
+            .fonts_mut(|f| {
+                f.layout_no_wrap(t.to_string(), FontId::proportional(14.0), Color32::WHITE)
+            })
+            .size()
+            .x
+            <= max_w
+    };
+    if fits(label) {
+        return label.to_string();
+    }
+    let mut cut = label.chars().count();
+    while cut > 1 {
+        cut -= 1;
+        let cand: String = label.chars().take(cut).collect();
+        let t = format!("{cand}…");
+        if fits(&t) {
+            return t;
+        }
+    }
+    "…".to_string()
+}
+
 fn sidebar_row(
     ui: &mut Ui,
     collapsed: bool,
@@ -474,8 +538,32 @@ fn sidebar_row(
     } else {
         Color32::TRANSPARENT
     };
+    let max_label_w = (row_width - 50.0 - SIDEBAR_LABEL_RIGHT_PAD).max(20.0);
+    let shown = sidebar_label_text(ui, label, max_label_w);
+    // The highlight hugs its row (user report 29.12.2026: «пустого места от
+    // текста справа больше чем слева»): left pad before the icon equals the
+    // right pad after the label, in any language; the card itself is sized
+    // to the longest label, so the widest row's pill reaches the card pad.
+    let pill_w = if collapsed {
+        row_width
+    } else {
+        let lg = ui.ctx().fonts_mut(|f| {
+            f.layout_no_wrap(
+                shown.clone(),
+                egui::FontId::proportional(14.0),
+                Color32::WHITE,
+            )
+        });
+        (SIDEBAR_ICON_LEFT
+            + SIDEBAR_ICON_W
+            + SIDEBAR_ICON_GAP
+            + lg.size().x
+            + SIDEBAR_LABEL_RIGHT_PAD)
+            .min(row_width)
+    };
+    let hl = egui::Rect::from_min_size(rect.left_top(), egui::vec2(pill_w, rect.height()));
     ui.painter().rect(
-        rect,
+        hl,
         CornerRadius::same(widgets::CORNER_R as u8),
         fill,
         Stroke::NONE,
@@ -498,20 +586,20 @@ fn sidebar_row(
     };
     vector_icons::paint_icon(ui, ir, icon, icon_color);
     let mut resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
-    if collapsed {
-        resp = resp.on_hover_text(label);
-    } else {
+    resp = resp.on_hover_text(label);
+    if !collapsed {
         let text_color = if selected {
             visuals.strong_text_color()
         } else {
             visuals.text_color()
         };
         // Smaller menu font (user request 26.12.2026); the icon size and the
-        // row metrics stay unchanged.
+        // row metrics stay unchanged. The label is ellipsised so the right
+        // pad survives in every language.
         ui.painter().text(
             egui::pos2(rect.left() + 50.0, rect.center().y),
             Align2::LEFT_CENTER,
-            label,
+            shown,
             egui::FontId::proportional(14.0),
             text_color,
         );
@@ -2622,13 +2710,12 @@ impl MainWindowApp {
             egui::Panel::left("mw_sidebar")
                 .resizable(false)
                 .show_separator_line(false)
-                .exact_size(
-                    if collapsed {
-                        SIDEBAR_COLLAPSED_W
-                    } else {
-                        SIDEBAR_W
-                    } + 2.0 * SHELL_MARGIN,
-                )
+                .exact_size(if collapsed {
+                    SIDEBAR_COLLAPSED_W + 2.0 * SHELL_MARGIN
+                } else {
+                    // Already includes the perimeter margin.
+                    sidebar_panel_width(ui)
+                })
                 .frame(
                     egui::Frame::new()
                         .fill(Color32::TRANSPARENT)
@@ -3002,6 +3089,17 @@ enum SidebarAction {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Right edge bound of the sidebar column for label filters: the panel
+    /// width follows the current language's longest label.
+    fn sidebar_bound(ctx: &egui::Context) -> f32 {
+        let mut w = 0.0;
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            w = sidebar_panel_width(ui);
+        });
+        out.textures_delta.clear();
+        w
+    }
     use crate::config::Config;
     use crate::sudo::Sudo;
 
@@ -3030,6 +3128,13 @@ mod tests {
         let pane = Color32::from_rgb(0x1B, 0x1E, 0x20);
         let card_fill = Color32::from_rgb(0x22, 0x26, 0x2A);
         let cr = CornerRadius::same(crate::ui::widgets::CORNER_R as u8);
+        let mut panel_w = 0.0;
+        let mut width_out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            panel_w = sidebar_panel_width(ui);
+        });
+        width_out.textures_delta.clear();
+        // The content pane starts exactly at the panel's right edge.
+        let content_bound = panel_w;
         let rect_with = |fill: Color32| -> Vec<egui::Rect> {
             out.shapes
                 .iter()
@@ -3038,7 +3143,7 @@ mod tests {
                         if r.fill == fill
                             && r.stroke.width == 0.0
                             && r.corner_radius == cr
-                            && r.rect.left() >= SIDEBAR_W
+                            && r.rect.left() >= content_bound
                         {
                             Some(r.rect)
                         } else {
@@ -3073,7 +3178,7 @@ mod tests {
             area.right()
         );
         // The card is centred in the content area (right of the sidebar).
-        let left = SIDEBAR_W + 2.0 * SHELL_MARGIN + SHELL_MARGIN;
+        let left = content_bound;
         let right = size.x - SHELL_MARGIN;
         let expect_x = (left + right) / 2.0;
         assert!(
@@ -3087,7 +3192,7 @@ mod tests {
                 r.stroke.width > 0.0
                     && r.stroke.color == border
                     && r.corner_radius == cr
-                    && r.rect.left() >= SIDEBAR_W
+                    && r.rect.left() >= content_bound
             }
             _ => false,
         });
@@ -3599,6 +3704,295 @@ mod tests {
         assert_eq!(brand_logo_theme("LIGHT", false), "LIGHT");
     }
 
+    /// The expanded menu card hugs its longest label (user report
+    /// 29.12.2026: «пустого места от текста справа больше чем слева»): the
+    /// empty space right of the text equals the space left of the icon, the
+    /// card width follows the current language, and a too-long label ellipsises
+    /// instead of eating the right pad.
+    #[test]
+    fn sidebar_card_hugs_longest_label_with_equal_margins() {
+        let _lang = crate::ui::lang_test_guard();
+        // Serialize on the shared measure context: this test runs several
+        // `run_ui` passes and a concurrent test would double-borrow root_ui.
+        // The Home page (not Settings) keeps the guard from deadlocking.
+        let _guard = crate::ui::measure_guard();
+        let ctx = crate::ui::measure_context();
+        let (_rt, shared) = shared();
+        let size = egui::vec2(1280.0, 820.0);
+        let mut app = MainWindowApp::new(shared, MainTarget::Page(MainPage::Home), None, None);
+        let mut panel_w = 0.0;
+        let mut width_out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            panel_w = sidebar_panel_width(ui);
+        });
+        width_out.textures_delta.clear();
+        let card_w = panel_w - 2.0 * SHELL_MARGIN;
+        // The card is narrower than the old fixed 236 for compact languages.
+        assert!(card_w < 236.0, "card must hug labels: {card_w}");
+        let mut out = ctx.run_ui(raw_input_with_pointer(size, None), |ui| app.render(ui));
+        out.textures_delta.clear();
+        let pane = out
+            .shapes
+            .iter()
+            .find_map(|sh| match &sh.shape {
+                egui::epaint::Shape::Rect(r) => {
+                    if (r.rect.left() - SHELL_MARGIN).abs() < 0.5
+                        && (r.rect.width() - card_w).abs() < 0.5
+                        && r.rect.height() > 400.0
+                    {
+                        Some(r.rect)
+                    } else {
+                        None
+                    }
+                }
+                _ => None,
+            })
+            .expect("sidebar pane");
+        // Label galleys inside the card (skip the topbar brand).
+        let mut labels: Vec<(String, f32, f32)> = Vec::new();
+        fn walk(shape: &egui::Shape, pane: egui::Rect, out: &mut Vec<(String, f32, f32)>) {
+            match shape {
+                egui::epaint::Shape::Text(t) => {
+                    let r = egui::Rect::from_min_size(t.pos, t.galley.size());
+                    if r.left() > pane.left() && r.right() < pane.right() && r.top() > pane.top() + 4.0 {
+                        out.push((t.galley.text().to_string(), r.left(), r.right()));
+                    }
+                }
+                egui::epaint::Shape::Vec(v) => {
+                    for s in v {
+                        walk(s, pane, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+        for sh in &out.shapes {
+            walk(&sh.shape, pane, &mut labels);
+        }
+        assert!(!labels.is_empty(), "menu labels missing");
+        let longest = labels
+            .iter()
+            .max_by(|a, b| (a.2 - a.1).partial_cmp(&(b.2 - b.1)).unwrap())
+            .cloned()
+            .expect("longest label");
+        let (_, long_left, long_right) = longest;
+        // Left margin of the card (to the icon) == right margin (to the card
+        // edge) for the longest label: 12 pad + 14 icon pad vs 14 + 12.
+        let left_margin = pane.left() + SIDEBAR_PAD as f32 + SIDEBAR_ICON_LEFT - pane.left();
+        let right_margin = pane.right() - long_right;
+        assert!(
+            (left_margin - right_margin).abs() < 0.5,
+            "margins must match: left {left_margin} vs right {right_margin}"
+        );
+        // Card width == paddings + icon column + longest label.
+        let expected = 2.0 * SIDEBAR_PAD as f32
+            + SIDEBAR_ICON_LEFT
+            + SIDEBAR_ICON_W
+            + SIDEBAR_ICON_GAP
+            + (long_right - long_left)
+            + SIDEBAR_LABEL_RIGHT_PAD;
+        assert!(
+            (pane.width() - expected).abs() < 0.5,
+            "card width {:?} != longest-label-driven {expected}",
+            pane.width()
+        );
+        // Every label starts at the same x (icon column + gap).
+        for (_, l, _) in &labels {
+            assert!(
+                (l - (pane.left() + SIDEBAR_PAD as f32 + 50.0)).abs() < 0.5,
+                "label x {l} off the icon column"
+            );
+        }
+        // The selected row's highlight hugs its own label: right pad after
+        // the text equals the left pad before the icon (14 px).
+        let mut accent = Color32::BLACK;
+        let mut acc_out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            accent = ui.visuals().selection.bg_fill;
+        });
+        acc_out.textures_delta.clear();
+        let tint = Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 46);
+        let pill = out
+            .shapes
+            .iter()
+            .find_map(|sh| match &sh.shape {
+                egui::epaint::Shape::Rect(r) if r.fill == tint => Some(r.rect),
+                _ => None,
+            })
+            .expect("selected row highlight");
+        let g = {
+            let mut txt = String::new();
+            let mut t_out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                txt = i18n::tr("Overview");
+            });
+            t_out.textures_delta.clear();
+            ctx
+                .fonts_mut(|f| {
+                    f.layout_no_wrap(txt, egui::FontId::proportional(14.0), Color32::WHITE)
+                })
+        };
+        // Direct check: pill width == icon column + label + pads.
+        let expect_pill = SIDEBAR_ICON_LEFT
+            + SIDEBAR_ICON_W
+            + SIDEBAR_ICON_GAP
+            + g.size().x
+            + SIDEBAR_LABEL_RIGHT_PAD;
+        assert!(
+            (pill.width() - expect_pill).abs() < 0.5,
+            "pill must hug its label: {:?} vs {expect_pill}",
+            pill.width()
+        );
+        assert!(
+            (pill.left() - pane.left() - SIDEBAR_PAD as f32).abs() < 0.5,
+            "pill starts at the card pad"
+        );
+
+        // Truncation helper keeps the right pad in any language.
+        let mut el = String::new();
+        let mut el_out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            el = sidebar_label_text(ui, "Sehr langer Menuepunkt mit langem Text", 60.0);
+        });
+        el_out.textures_delta.clear();
+        assert!(el.ends_with('…'), "long label must ellipsis: {el}");
+        let mut el_w = 0.0;
+        let mut el_w_out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            el_w = ui
+                .ctx()
+                .fonts_mut(|f| {
+                    f.layout_no_wrap(el.clone(), FontId::proportional(14.0), Color32::WHITE)
+                })
+                .size()
+                .x;
+        });
+        el_w_out.textures_delta.clear();
+        assert!(el_w <= 60.0 + 0.5, "elided label must fit: {el_w}");
+        // A short label stays untouched.
+        let mut short = String::new();
+        let mut short_out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            short = sidebar_label_text(ui, "Engine", 200.0);
+        });
+        short_out.textures_delta.clear();
+        assert_eq!(short, "Engine");
+        drop(app);
+    }
+
+    /// The hugging menu works in ANY language (user: «это должно работать
+    /// для любого языка!!»): the card width follows the current language's
+    /// longest label and the selected row's highlight keeps a 14 px right pad.
+    #[test]
+    fn sidebar_hugs_labels_in_every_language() {
+        let _guard = crate::ui::measure_guard();
+        let ctx = crate::ui::measure_context();
+        let (_rt, shared) = shared();
+        let size = egui::vec2(1280.0, 820.0);
+        let prev = i18n::current_lang();
+        for lang in ["en", "de", "ru", "tr", "zh", "ar"] {
+            let mut out_lang = ctx.run_ui(egui::RawInput::default(), |ui| {
+                let _ = ui;
+                i18n::set_language(lang, None);
+            });
+            out_lang.textures_delta.clear();
+            let mut app =
+                MainWindowApp::new(shared.clone(), MainTarget::Page(MainPage::Home), None, None);
+            let mut width_out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                sidebar_panel_width(ui);
+            });
+            width_out.textures_delta.clear();
+            let mut panel_w = 0.0;
+            let mut width_out2 = ctx.run_ui(egui::RawInput::default(), |ui| {
+                panel_w = sidebar_panel_width(ui);
+            });
+            width_out2.textures_delta.clear();
+            let card_w = panel_w - 2.0 * SHELL_MARGIN;
+            let mut out = ctx.run_ui(raw_input_with_pointer(size, None), |ui| app.render(ui));
+            out.textures_delta.clear();
+            let pane = out
+                .shapes
+                .iter()
+                .find_map(|sh| match &sh.shape {
+                    egui::epaint::Shape::Rect(r) => {
+                        if (r.rect.left() - SHELL_MARGIN).abs() < 0.5
+                            && (r.rect.width() - card_w).abs() < 0.5
+                            && r.rect.height() > 400.0
+                        {
+                            Some(r.rect)
+                        } else {
+                            None
+                        }
+                    }
+                    _ => None,
+                })
+                .expect("sidebar pane");
+            let mut labels: Vec<(String, f32, f32)> = Vec::new();
+            fn walk(shape: &egui::Shape, pane: egui::Rect, out: &mut Vec<(String, f32, f32)>) {
+                match shape {
+                    egui::epaint::Shape::Text(t) => {
+                        let r = egui::Rect::from_min_size(t.pos, t.galley.size());
+                        if r.left() > pane.left()
+                            && r.right() < pane.right()
+                            && r.top() > pane.top() + 4.0
+                        {
+                            out.push((t.galley.text().to_string(), r.left(), r.right()));
+                        }
+                    }
+                    egui::epaint::Shape::Vec(v) => {
+                        for s in v {
+                            walk(s, pane, out);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            for sh in &out.shapes {
+                walk(&sh.shape, pane, &mut labels);
+            }
+            let max_w = labels
+                .iter()
+                .map(|(_, l, r)| r - l)
+                .fold(0.0, f32::max);
+            let expected = (2.0 * SIDEBAR_PAD as f32 + 64.0 + max_w).clamp(140.0, 320.0);
+            assert!(
+                (pane.width() - expected).abs() < 0.5,
+                "lang {lang}: card {:?} != longest-label-driven {expected} (max label {max_w})",
+                pane.width()
+            );
+            // Selected row (Overview) highlight: 14 px right pad after text.
+            let mut accent = Color32::BLACK;
+            let mut acc_out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                accent = ui.visuals().selection.bg_fill;
+            });
+            acc_out.textures_delta.clear();
+            let tint = Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 46);
+            let pill = out
+                .shapes
+                .iter()
+                .find_map(|sh| match &sh.shape {
+                    egui::epaint::Shape::Rect(r) if r.fill == tint => Some(r.rect),
+                    _ => None,
+                })
+                .expect("selected highlight");
+            let overview = labels
+                .iter()
+                .find(|(t, _, _)| t == &i18n::tr("Overview"))
+                .cloned()
+                .expect("overview label");
+            assert!(
+                (pill.right() - overview.2 - SIDEBAR_LABEL_RIGHT_PAD).abs() < 0.5,
+                "lang {lang}: right pad after text: {:?} vs {:?}",
+                pill.right() - overview.2,
+                SIDEBAR_LABEL_RIGHT_PAD
+            );
+            assert!(
+                (pill.left() - pane.left() - SIDEBAR_PAD as f32).abs() < 0.5,
+                "lang {lang}: pill left pad"
+            );
+            drop(app);
+        }
+        let mut rest = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let _ = ui;
+            i18n::set_language(prev.as_str(), None);
+        });
+        rest.textures_delta.clear();
+    }
+
     #[test]
     fn sidebar_collapsed_config_roundtrip_and_primary_pages() {
         let cfg = Config::default();
@@ -3633,7 +4027,7 @@ mod tests {
         let label_y = |needle: &str| -> Option<f32> {
             out.shapes.iter().find_map(|sh| match &sh.shape {
                 egui::epaint::Shape::Text(t) => {
-                    if t.galley.text().to_string() == needle && t.pos.x < SIDEBAR_W {
+                    if t.galley.text().to_string() == needle && t.pos.x < sidebar_bound(&ctx) {
                         Some(t.pos.y)
                     } else {
                         None
@@ -3732,7 +4126,7 @@ mod tests {
             .iter()
             .find_map(|sh| match &sh.shape {
                 egui::epaint::Shape::Text(t)
-                    if t.galley.text() == i18n::tr("Models") && t.pos.x < SIDEBAR_W =>
+                    if t.galley.text() == i18n::tr("Models") && t.pos.x < sidebar_bound(&ctx) =>
                 {
                     Some(t.pos.y)
                 }
@@ -3966,10 +4360,16 @@ mod tests {
         let out = render_frame(&ctx, &mut app, raw_input_with_pointer(size, None));
         let expected_top = TOPBAR_H + SHELL_MARGIN;
         let expected_bottom = size.y - SHELL_MARGIN;
+        let mut panel_w = 0.0;
+        let mut width_out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            panel_w = sidebar_panel_width(ui);
+        });
+        width_out.textures_delta.clear();
+        let card_w = panel_w - 2.0 * SHELL_MARGIN;
         let sidebar = out.shapes.iter().find_map(|sh| {
             if let egui::epaint::Shape::Rect(r) = &sh.shape {
                 if (r.rect.left() - SHELL_MARGIN).abs() < 0.5
-                    && (r.rect.width() - SIDEBAR_W).abs() < 0.5
+                    && (r.rect.width() - card_w).abs() < 0.5
                     && (r.rect.height() - (expected_bottom - expected_top)).abs() < 0.5
                 {
                     return Some(r);
@@ -3992,7 +4392,7 @@ mod tests {
         let outlined = out.shapes.iter().any(|sh| {
             if let egui::epaint::Shape::Rect(r) = &sh.shape {
                 (r.rect.left() - SHELL_MARGIN).abs() < 0.5
-                    && (r.rect.width() - SIDEBAR_W).abs() < 0.5
+                    && (r.rect.width() - card_w).abs() < 0.5
                     && r.stroke.width > 0.0
             } else {
                 false
@@ -4002,7 +4402,7 @@ mod tests {
         // Content pane starts after the same lateral gap and ends at the same
         // right margin; both panes stop at the same bottom line.
         let content_right = size.x - SHELL_MARGIN;
-        let content_left = SHELL_MARGIN + SIDEBAR_W + SHELL_MARGIN;
+        let content_left = SHELL_MARGIN + card_w + SHELL_MARGIN;
         assert!((content_left - sidebar.rect.right() - SHELL_MARGIN).abs() < 0.5);
         assert!((content_right - (size.x - SHELL_MARGIN)).abs() < 0.5);
         // The window frame stroke is painted on the outer rounded rect.
@@ -4428,7 +4828,7 @@ mod tests {
         // Sidebar shows «Движок» and no Monitoring / Engine config rows.
         let sidebar_labels: Vec<&str> = t
             .iter()
-            .filter(|(_, x)| *x < SIDEBAR_W)
+            .filter(|(_, x)| *x < sidebar_bound(&ctx))
             .map(|(s, _)| s.as_str())
             .collect();
         assert!(
