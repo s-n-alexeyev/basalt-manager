@@ -2602,32 +2602,40 @@ impl MainWindowApp {
                 if let Some(i) = bar.clicked {
                     self.torrents_tab = i;
                 }
-                // The body sits DIRECTLY on the dark page background (user
-                // request 30.12.2026: «зазоры между блоками — тёмные»): the
-                // former big `tab_pane` wrapper (lighter `tab_pane_fill`
-                // tone) made every inter-block gap light; now the gaps show
-                // the window colour (`page_fill`) and lie exactly between
-                // the region cards, which keep their own tone and float on
-                // the page background like everywhere else in the app. The
-                // 8 px gap below the tab row is the standard one.
-                ui.add_space(8.0);
-                if self.torrents_tab == 0 {
-                    if let Some(a) = self.torrents.as_mut() {
-                        a.render_body(ui);
+                // Perimeter frame around the whole content (user request
+                // 30.12.2026: «сделай рамку того цвета которую убрал по всему
+                // периметру, чтобы смотрелось как единый блок и табы
+                // относились к этому блоку»): an 8 px `tab_pane_fill` border
+                // (rounded corners, drawn INSIDE the frame edge) around the
+                // page body; the interior stays dark (`page_fill`), so the
+                // inter-block gaps keep the window colour. The container
+                // touches the main tab row — its top edge is the seam the
+                // selected main tab merges into, and the chips' bottom
+                // rounding is covered by it.
+                let frame = egui::Frame::new()
+                    .fill(widgets::page_fill(ui))
+                    .inner_margin(egui::Margin::same(8))
+                    .corner_radius(egui::CornerRadius::same(widgets::CORNER_R as u8))
+                    .stroke(egui::Stroke::new(8.0, widgets::tab_pane_fill(ui)));
+                frame.show(ui, |ui| {
+                    if self.torrents_tab == 0 {
+                        if let Some(a) = self.torrents.as_mut() {
+                            a.render_body(ui);
+                        }
+                    } else {
+                        if self.torrent_search.is_none() {
+                            self.torrent_search = Some(
+                                crate::ui::torrent_search::TorrentSearchApp::new(
+                                    self.shared.clone(),
+                                    None,
+                                ),
+                            );
+                        }
+                        if let Some(a) = self.torrent_search.as_mut() {
+                            a.render_search_body(ui);
+                        }
                     }
-                } else {
-                    if self.torrent_search.is_none() {
-                        self.torrent_search = Some(
-                            crate::ui::torrent_search::TorrentSearchApp::new(
-                                self.shared.clone(),
-                                None,
-                            ),
-                        );
-                    }
-                    if let Some(a) = self.torrent_search.as_mut() {
-                        a.render_search_body(ui);
-                    }
-                }
+                });
                 // A search result was added to OUR torrents: switch to the
                 // transfer list so the progress is visible (user request
                 // 29.12.2026: «по двойному клику надо добавлять на закачку в

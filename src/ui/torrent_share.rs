@@ -1104,16 +1104,9 @@ impl TorrentShareApp {
                     widgets::FIELD_W,
                     false,
                 );
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let total = self.snapshots.len();
-                    ui.label(
-                        egui::RichText::new(i18n::tr_f(
-                            "{shown} of {total} torrents",
-                            &[("shown", &total.to_string()), ("total", &total.to_string())],
-                        ))
-                        .weak(),
-                    );
-                });
+                // The «{shown} of {total} torrents» counter was removed (user
+                // request 30.12.2026: «убери эту надпись»): it always read
+                // «N of N» (shown == total), carrying no information.
             });
         });
         if let Some(act) = action {
