@@ -1200,6 +1200,13 @@ impl TorrentShareApp {
                     .fill(widgets::tab_pane_fill(ui))
                     .inner_margin(egui::Margin::symmetric(8, 2))
                     .corner_radius(egui::CornerRadius::same(widgets::CORNER_R as u8))
+                    // The app-wide standard outline (user request
+                    // 30.12.2026: «сделай вокруг нее рамку» → «стандартный,
+                    // который используем везде»): `pane_border_color` — the
+                    // same 1 px frame as the main tables / pane sections
+                    // (#686D77 dark), drawn INSIDE the frame edge so the
+                    // content does not shift.
+                    .stroke(egui::Stroke::new(1.0, widgets::pane_border_color(ui)))
                     .outer_margin(egui::Margin {
                         right: 8,
                         ..Default::default()
