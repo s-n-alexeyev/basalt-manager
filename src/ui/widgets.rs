@@ -1052,6 +1052,23 @@ pub fn card_frame(ui: &Ui, inner: egui::Margin, outer: egui::Margin) -> egui::Fr
 /// Framed, rounded tab bar (Qt Fusion QTabBar look). Replaces the old flat
 /// underlined text buttons in Models and Benchmark.
 pub fn tab_bar(ui: &mut Ui, id_salt: &str, tabs: &[TabSpec], selected: usize) -> TabBarOutcome {
+    tab_bar_with_fill(ui, id_salt, tabs, selected, None)
+}
+
+/// [`tab_bar`] with a chip-fill override (user request 30.12.2026: «фон
+/// самих чипов как верхний блок»): every chip takes `chip_fill` instead of
+/// the default selected/inactive tones — the detail tab row uses the tone
+/// of the block above it. The selected tab keeps its accent underline and
+/// strong text, hover feedback stays; `None` keeps the app-wide default
+/// style (every other page goes through [`tab_bar`], which delegates here
+/// with `None` — the Engine/Models/Settings look is untouched).
+pub fn tab_bar_with_fill(
+    ui: &mut Ui,
+    id_salt: &str,
+    tabs: &[TabSpec],
+    selected: usize,
+    chip_fill: Option<Color32>,
+) -> TabBarOutcome {
     let visuals = ui.visuals().clone();
     let style = ui.style().clone();
     let font_id = TextStyle::Button.resolve(&style);
@@ -1140,10 +1157,15 @@ pub fn tab_bar(ui: &mut Ui, id_salt: &str, tabs: &[TabSpec], selected: usize) ->
                     } else {
                         Color32::from_rgb(240, 242, 246)
                     }
-                } else if is_sel {
+                } else if is_sel && chip_fill.is_none() {
                     base_fill
                 } else if hovered {
                     hover_fill
+                } else if let Some(cf) = chip_fill {
+                    // Detail row: every chip on the tone of the block above
+                    // (user request 30.12.2026); the selected chip is told
+                    // apart by the accent underline + strong text below.
+                    cf
                 } else {
                     inactive_fill
                 };
@@ -1269,6 +1291,35 @@ pub fn tab_pane<R>(ui: &mut Ui, bar: &TabBarOutcome, add: impl FnOnce(&mut Ui) -
         );
         ui.painter().rect_filled(patch, CornerRadius::ZERO, fill);
     }
+    let inner = frame_rect.shrink(6.0);
+    let out = ui.scope_builder(
+        egui::UiBuilder::new()
+            .max_rect(inner)
+            .layout(egui::Layout::top_down(egui::Align::Min)),
+        |ui| add(ui),
+    );
+    out.inner
+}
+
+/// [`tab_pane`] with a vertical gap between the tab row and the card (user
+/// request 30.12.2026: «добавь пространство между блоками» — the uniform
+/// 8 px between the page blocks). The card no longer touches the row, so
+/// all four corners stay rounded (no seam patch) and the selected-tab
+/// merge with the card does not apply — the accent underline marks it.
+pub fn tab_pane_gapped<R>(
+    ui: &mut Ui,
+    bar: &TabBarOutcome,
+    gap: f32,
+    add: impl FnOnce(&mut Ui) -> R,
+) -> R {
+    let fill = bar.pane_fill;
+    let cursor = ui.cursor().min;
+    let view_bottom = cursor.y + ui.available_height();
+    let frame_top = (bar.bottom + gap).min(view_bottom);
+    let h = (view_bottom - frame_top).max(24.0);
+    let frame_rect =
+        Rect::from_min_size(pos2(cursor.x, frame_top), vec2(ui.available_width(), h));
+    ui.painter().rect_filled(frame_rect, tab_pane_corner_radius(), fill);
     let inner = frame_rect.shrink(6.0);
     let out = ui.scope_builder(
         egui::UiBuilder::new()
