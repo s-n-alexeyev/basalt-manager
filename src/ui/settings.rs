@@ -473,10 +473,11 @@ impl SettingsApp {
                                         "auto".to_string(),
                                         i18n::tr("Auto-detect"),
                                     );
-                                    for (code, name) in &lang_choices {
-                                        if code == "en" {
-                                            continue;
-                                        }
+                                    // Every available language, English (the
+                                    // base language) included — the old skip
+                                    // hid it from the choice (user report
+                                    // 29.12.2026: «в выборе языка его нет!»).
+                                    for (code, name) in lang_combo_items(&lang_choices) {
                                         ui.selectable_value(
                                             &mut draft.lang,
                                             code.clone(),
@@ -1119,6 +1120,15 @@ fn form_row<R>(
 }
 
 /// A generic combo cell.
+/// Entries of the interface-language popup: every available language in
+/// list order. English (the base language) is NOT filtered out — the old
+/// `if code == "en" { continue; }` skip hid the app's primary language from
+/// the choice (user report 29.12.2026: «в выборе языка его нет!»). Extracted
+/// as a pure helper so the regression test can pin it.
+fn lang_combo_items(choices: &[(String, String)]) -> Vec<(String, String)> {
+    choices.to_vec()
+}
+
 fn combo(ui: &mut Ui, w: f32, id: &str, selected: impl AsRef<str>, body: impl FnOnce(&mut Ui)) {
     // Choice fields take about a third of the field column (user request
     // 26.12.2026: «поля с выбором … не нужны такие длинные! оставь где-то
@@ -1344,6 +1354,123 @@ fn sudo_label_width(avail: f32, set_w: f32, forget_w: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The interface-language popup must list English (the base language)
+    /// like any other language (user report 29.12.2026: «в выборе языка его
+    /// нет!»): the helper keeps every entry, and the opened combo really
+    /// paints the English item.
+    #[test]
+    fn lang_popup_lists_english() {
+        let choices = vec![
+            ("en".to_string(), "English".to_string()),
+            ("ru".to_string(), "Русский".to_string()),
+        ];
+        assert!(lang_combo_items(&choices)
+            .iter()
+            .any(|(c, _)| c == "en"));
+        let _lang = crate::ui::lang_test_guard();
+        let _ = i18n::load_languages(None);
+        let loaded = i18n::available_languages();
+        assert!(
+            loaded.iter().any(|(c, n)| c == "en" && n == "English"),
+            "available languages miss English: {loaded:?}"
+        );
+
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let mut cfg = Config::default();
+        cfg.lang = "ru".into();
+        let shared = crate::ui::new_context(cfg, crate::sudo::Sudo::new(""), rt.handle().clone());
+        let mut app = SettingsApp::new(shared);
+        // Interface tab (Движок → Интерфейс → Торренты).
+        app.settings_tab = 1;
+        let ctx = egui::Context::default();
+        let size = egui::vec2(SETTINGS_WIDTH, 1200.0);
+        let input = || {
+            let mut i = egui::RawInput::default();
+            i.screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size));
+            i.viewports = std::iter::once((
+                egui::ViewportId::ROOT,
+                egui::ViewportInfo {
+                    inner_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                    ..Default::default()
+                },
+            ))
+            .collect();
+            i
+        };
+        let texts = |out: &egui::FullOutput| -> Vec<String> {
+            let mut v = Vec::new();
+            fn walk(shape: &egui::Shape, v: &mut Vec<String>) {
+                match shape {
+                    egui::epaint::Shape::Text(t) => v.push(t.galley.text().to_string()),
+                    egui::epaint::Shape::Vec(inner) => {
+                        for s in inner {
+                            walk(s, v);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            for sh in &out.shapes {
+                walk(&sh.shape, &mut v);
+            }
+            v
+        };
+        let sel_name = i18n::available_languages()
+            .iter()
+            .find(|(c, _)| c == "ru")
+            .map(|(_, n)| n.clone())
+            .expect("ru present");
+        let mut out0 = ctx.run_ui(input(), |ui| app.render(ui));
+        out0.textures_delta.clear();
+        let sel = out0
+            .shapes
+            .iter()
+            .find_map(|sh| match &sh.shape {
+                egui::epaint::Shape::Text(t) if t.galley.text() == sel_name => {
+                    Some(egui::Rect::from_min_size(t.pos, t.galley.size()))
+                }
+                _ => None,
+            })
+            .expect("selected language label painted");
+        let at = sel.center();
+        let mut press = input();
+        press.events.push(egui::Event::PointerMoved(at));
+        press.events.push(egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::default(),
+        });
+        let mut out_press = ctx.run_ui(press, |ui| app.render(ui));
+        out_press.textures_delta.clear();
+        let mut release = input();
+        release.events.push(egui::Event::PointerMoved(at));
+        release.events.push(egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::default(),
+        });
+        let mut out_release = ctx.run_ui(release, |ui| app.render(ui));
+        out_release.textures_delta.clear();
+        // Popup sizing pass, then the item list.
+        let mut out = ctx.run_ui(input(), |ui| app.render(ui));
+        out.textures_delta.clear();
+        out = ctx.run_ui(input(), |ui| app.render(ui));
+        out.textures_delta.clear();
+        let t = texts(&out);
+        assert!(
+            t.iter().any(|x| x == "English"),
+            "English missing from the language popup: {t:?}"
+        );
+        assert!(
+            t.iter().any(|x| x == &sel_name),
+            "other languages must stay listed: {t:?}"
+        );
+        drop(app);
+        drop(rt);
+    }
 
     #[test]
     fn sudo_row_label_width_reserves_buttons_and_clamps() {
