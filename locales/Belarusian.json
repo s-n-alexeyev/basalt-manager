@@ -924,6 +924,26 @@
     "Already active in torrents: {name}": "Ужо актывна ў торрентах: {name}",
     "Could not add the torrent: {error}": "Не ўдалося дадаць торрэнт: {error}",
     "No magnet link found on the detail page": "На старонцы дэталяў не знойдзена magnet-спасылкі",
-    "Enter a query above and press Enter to search.": "Увядзіце запыт вышэй і націсніце Enter для пошуку."
+    "Enter a query above and press Enter to search.": "Увядзіце запыт вышэй і націсніце Enter для пошуку.",
+    "Torrent": "Торэнт",
+    "Information": "Інфармацыя",
+    "Remaining time": "Засталося часу",
+    "Connections": "Злучэнні",
+    "Download threshold": "Парог спамтавання",
+    "Upload threshold": "Парог аддачы",
+    "Rating": "Рейтынг",
+    "Seen completely": "Бачань цалкам",
+    "Lost": "Стратачана",
+    "Demand": "Спыт",
+    "Total size": "Агульны памер",
+    "Parts": "Частки",
+    "Created by": "Створаны ў",
+    "Added on": "Дата дадання",
+    "Completion date": "Дата завяршэння",
+    "Created on": "Дата стварэння",
+    "Private": "Прыватны",
+    "Info hash v1": "Інфа-хэш v1",
+    "Info hash v2": "Інфа-хэш v2",
+    "Comment": "Каментарый"
   }
 }

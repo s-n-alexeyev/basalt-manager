@@ -935,6 +935,26 @@
     "Already active in torrents: {name}": "Уже есть в торрентах: {name}",
     "Could not add the torrent: {error}": "Не удалось добавить торрент: {error}",
     "No magnet link found on the detail page": "На странице деталей не найдено magnet-ссылки",
-    "Enter a query above and press Enter to search.": "Введите запрос выше и нажмите Enter для поиска."
+    "Enter a query above and press Enter to search.": "Введите запрос выше и нажмите Enter для поиска.",
+    "Torrent": "Торрент",
+    "Information": "Информация",
+    "Remaining time": "Осталось времени",
+    "Connections": "Соединения",
+    "Download threshold": "Порог загрузки",
+    "Upload threshold": "Порог отдачи",
+    "Rating": "Рейтинг",
+    "Seen completely": "Замечен целиком",
+    "Lost": "Потеряно",
+    "Demand": "Спрос",
+    "Total size": "Общий размер",
+    "Parts": "Части",
+    "Created by": "Создан в",
+    "Added on": "Дата добавления",
+    "Completion date": "Дата завершения",
+    "Created on": "Дата создания",
+    "Private": "Частный",
+    "Info hash v1": "Инфо-хеш v1",
+    "Info hash v2": "Инфо-хеш v2",
+    "Comment": "Комментарий"
   }
 }

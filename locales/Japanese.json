@@ -891,6 +891,26 @@
     "Already active in torrents: {name}": "既にTorrentでアクティブ：{name}",
     "Could not add the torrent: {error}": "Torrentを追加できませんでした：{error}",
     "No magnet link found on the detail page": "詳細ページにmagnetリンクが見つかりません",
-    "Enter a query above and press Enter to search.": "上にクエリを入力してEnterで検索してください。"
+    "Enter a query above and press Enter to search.": "上にクエリを入力してEnterで検索してください。",
+    "Torrent": "トレント",
+    "Information": "情報",
+    "Remaining time": "残り時間",
+    "Connections": "接続",
+    "Download threshold": "ダウンロードしきい値",
+    "Upload threshold": "アップロードしきい値",
+    "Rating": "レート",
+    "Seen completely": "完全に見えた",
+    "Lost": "ロスト",
+    "Demand": "需要",
+    "Total size": "合計サイズ",
+    "Parts": "パート",
+    "Created by": "作成者",
+    "Added on": "追加日",
+    "Completion date": "完了日",
+    "Created on": "作成日",
+    "Private": "プライベート",
+    "Info hash v1": "情報ハッシュ v1",
+    "Info hash v2": "情報ハッシュ v2",
+    "Comment": "コメント"
   }
 }

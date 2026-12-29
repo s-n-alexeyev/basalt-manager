@@ -473,6 +473,44 @@ mod tests {
     }
 
     #[test]
+    fn qbittorrent_general_keys_present_in_every_locale() {
+        // The qBittorrent-style «General» details tab (user request
+        // 29.12.2026: «вкладку главное оформи как в qbittorrent, только стиль
+        // применяй наш») needs its field labels translated in every catalog.
+        for (_stem, json) in BUILTIN_LOCALES {
+            let v: serde_json::Value = serde_json::from_str(json).unwrap();
+            let strings = v
+                .get("strings")
+                .and_then(|s| s.as_object())
+                .unwrap_or_else(|| panic!("{_stem}: no strings object"));
+            for key in [
+                "Torrent",
+                "Information",
+                "Remaining time",
+                "Connections",
+                "Download threshold",
+                "Upload threshold",
+                "Rating",
+                "Seen completely",
+                "Lost",
+                "Demand",
+                "Total size",
+                "Parts",
+                "Created by",
+                "Added on",
+                "Completion date",
+                "Created on",
+                "Private",
+                "Info hash v1",
+                "Info hash v2",
+                "Comment",
+            ] {
+                assert!(strings.contains_key(key), "{_stem} missing {key}");
+            }
+        }
+    }
+
+    #[test]
     fn torrent_download_keys_present_in_every_locale() {
         // The search tab's internal-download action (user request 29.12.2026:
         // «по двойному клику надо добавлять на закачку в наш торрент») needs

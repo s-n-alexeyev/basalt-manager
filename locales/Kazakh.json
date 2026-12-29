@@ -891,6 +891,26 @@
     "Already active in torrents: {name}": "Торренттерде бар: {name}",
     "Could not add the torrent: {error}": "Торрентті қосу мүмкін болмады: {error}",
     "No magnet link found on the detail page": "Толық бетте magnet-сілтеме табылмады",
-    "Enter a query above and press Enter to search.": "Жоғарыға сұраныс енгізіп, іздеу үшін Enter басыңыз."
+    "Enter a query above and press Enter to search.": "Жоғарыға сұраныс енгізіп, іздеу үшін Enter басыңыз.",
+    "Torrent": "Торрент",
+    "Information": "Ақпарат",
+    "Remaining time": "Қалған уақыт",
+    "Connections": "Қосылыстар",
+    "Download threshold": "Жүктеу шегі",
+    "Upload threshold": "Жіберу шегі",
+    "Rating": "Рейтинг",
+    "Seen completely": "Толық көрінген",
+    "Lost": "Жоғалған",
+    "Demand": "Сұраныс",
+    "Total size": "Жалпы өлем",
+    "Parts": "Бөліктер",
+    "Created by": "Жасаған",
+    "Added on": "Қосылған күні",
+    "Completion date": "Аяқталған күні",
+    "Created on": "Жасалған күні",
+    "Private": "Жеке",
+    "Info hash v1": "Инфо-хеш v1",
+    "Info hash v2": "Инфо-хеш v2",
+    "Comment": "Пікір"
   }
 }

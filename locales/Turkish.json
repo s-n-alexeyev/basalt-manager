@@ -891,6 +891,26 @@
     "Already active in torrents: {name}": "Torrentlerde zaten etkin: {name}",
     "Could not add the torrent: {error}": "Torrent eklenemedi: {error}",
     "No magnet link found on the detail page": "Detay sayfasında magnet bağlantısı bulunamadı",
-    "Enter a query above and press Enter to search.": "Yukarıya bir sorgu girin ve aramak için Enter'a basın."
+    "Enter a query above and press Enter to search.": "Yukarıya bir sorgu girin ve aramak için Enter'a basın.",
+    "Torrent": "Torrent",
+    "Information": "Bilgi",
+    "Remaining time": "Kalan süre",
+    "Connections": "Bağlantılar",
+    "Download threshold": "İndirme eşiği",
+    "Upload threshold": "Yükleme eşiği",
+    "Rating": "Puan",
+    "Seen completely": "Tamamen görüldü",
+    "Lost": "Kayıp",
+    "Demand": "Talep",
+    "Total size": "Toplam boyut",
+    "Parts": "Parçalar",
+    "Created by": "Oluşturan",
+    "Added on": "Eklendiği",
+    "Completion date": "Tamamlanma tarihi",
+    "Created on": "Oluşturma tarihi",
+    "Private": "Özel",
+    "Info hash v1": "Info-hash v1",
+    "Info hash v2": "Info-hash v2",
+    "Comment": "Yorum"
   }
 }

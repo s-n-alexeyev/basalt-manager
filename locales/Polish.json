@@ -924,6 +924,26 @@
     "Already active in torrents: {name}": "Już aktywne w torrentach: {name}",
     "Could not add the torrent: {error}": "Nie można dodać torrent: {error}",
     "No magnet link found on the detail page": "Nie znaleziono linku magnet na stronie szczegółów",
-    "Enter a query above and press Enter to search.": "Wpisz zapytanie powyżej i naciśnij Enter, aby szukać."
+    "Enter a query above and press Enter to search.": "Wpisz zapytanie powyżej i naciśnij Enter, aby szukać.",
+    "Torrent": "Torrent",
+    "Information": "Informacje",
+    "Remaining time": "Pozostały czas",
+    "Connections": "Połączenia",
+    "Download threshold": "Próg pobierania",
+    "Upload threshold": "Próg wysyłania",
+    "Rating": "Ratio",
+    "Seen completely": "Widziany w całości",
+    "Lost": "Stracone",
+    "Demand": "Popyt",
+    "Total size": "Całkowity rozmiar",
+    "Parts": "Części",
+    "Created by": "Utworzony przez",
+    "Added on": "Dodano",
+    "Completion date": "Data ukończenia",
+    "Created on": "Data utworzenia",
+    "Private": "Prywatny",
+    "Info hash v1": "Info-hash v1",
+    "Info hash v2": "Info-hash v2",
+    "Comment": "Komentarz"
   }
 }

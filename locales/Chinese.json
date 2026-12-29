@@ -891,6 +891,26 @@
     "Already active in torrents: {name}": "已在种子中激活：{name}",
     "Could not add the torrent: {error}": "无法添加种子：{error}",
     "No magnet link found on the detail page": "详情页面未找到 magnet 链接",
-    "Enter a query above and press Enter to search.": "在上方输入查询并按 Enter 进行搜索。"
+    "Enter a query above and press Enter to search.": "在上方输入查询并按 Enter 进行搜索。",
+    "Torrent": "种子",
+    "Information": "信息",
+    "Remaining time": "剩余时间",
+    "Connections": "连接",
+    "Download threshold": "下载阈值",
+    "Upload threshold": "上传阈值",
+    "Rating": "份额",
+    "Seen completely": "完全看到",
+    "Lost": "丢失",
+    "Demand": "需求",
+    "Total size": "总大小",
+    "Parts": "块",
+    "Created by": "创建于",
+    "Added on": "添加日期",
+    "Completion date": "完成日期",
+    "Created on": "创建日期",
+    "Private": "私有",
+    "Info hash v1": "信息哈希 v1",
+    "Info hash v2": "信息哈希 v2",
+    "Comment": "注释"
   }
 }

@@ -122,6 +122,9 @@ pub struct TorrentShareApp {
     sort_desc: bool,
     col_w_override: [Option<f32>; 8],
     detail_tab: usize,
+    /// Height of the resizable info (details) section in px, persisted under
+    /// `split_sizes["torrents_details"]` (drag grip, user request 29.12.2026).
+    details_h: f32,
     last_refresh: Instant,
     pending_status: HashMap<String, (String, Instant)>,
     pending_clipboard: Option<String>,
@@ -143,6 +146,9 @@ const ROW_H: f32 = 24.0;
 const STATUS_BAR_H: f32 = 24.0;
 const DETAILS_MIN_H: f32 = 150.0;
 const DETAILS_DEFAULT_H: f32 = 230.0;
+/// Max height of the resizable info section (drag grip, user request
+/// 29.12.2026: «секцию информации можно двигать»).
+const DETAILS_MAX_H: f32 = 560.0;
 const SIDEBAR_W: f32 = 200.0;
 
 /// Format a transfer rate (`k/M/G` units via the app's byte formatter).
@@ -429,6 +435,14 @@ fn persist_share_widths(overrides: &[Option<f32>; 8]) {
 
 impl TorrentShareApp {
     pub(crate) fn new(shared: Shared) -> Self {
+        let details_h = shared
+            .with_config(|c| {
+                c.split_sizes
+                    .get("torrents_details")
+                    .and_then(|v| v.first().copied())
+                    .map(|h| (h as f32).clamp(DETAILS_MIN_H + 8.0, DETAILS_MAX_H))
+            })
+            .unwrap_or(DETAILS_DEFAULT_H + 8.0);
         Self {
             shared,
             snapshots: Vec::new(),
@@ -441,6 +455,7 @@ impl TorrentShareApp {
             sort_desc: false,
             col_w_override: saved_share_widths(),
             detail_tab: 0,
+            details_h,
             last_refresh: Instant::now() - Duration::from_secs(5),
             pending_status: HashMap::new(),
             pending_clipboard: None,
@@ -452,6 +467,17 @@ impl TorrentShareApp {
             address_rx: None,
             remove_rx: None,
         }
+    }
+
+    /// Persist the info-section height (`split_sizes["torrents_details"]`),
+    /// mirroring the models/home splitter persistence.
+    fn persist_details_h(&self) {
+        {
+            let mut cfg = self.shared.cfg.lock().unwrap();
+            cfg.split_sizes
+                .insert("torrents_details".to_string(), vec![self.details_h as u32]);
+        }
+        self.shared.save_config();
     }
 
     fn service_title(&self) -> String {
@@ -1311,8 +1337,10 @@ impl TorrentShareApp {
             .resizable(false)
             .show_separator_line(false)
             // Separate rounded card: 8 px gap above (to the table) and the
-            // status card below keeps its own 8 px top gap.
-            .default_size(DETAILS_DEFAULT_H + 8.0)
+            // status card below keeps its own 8 px top gap. Height is driven
+            // by the drag grip inside (user request 29.12.2026: «секцию
+            // информации можно двигать»), persisted in split_sizes.
+            .exact_size(self.details_h)
             .frame(widgets::card_frame(
                 ui,
                 egui::Margin::symmetric(8, 2),
@@ -1321,8 +1349,23 @@ impl TorrentShareApp {
                     ..Default::default()
                 },
             ))
-            .min_size(DETAILS_MIN_H + 8.0)
             .show(ui, |ui| {
+                // Drag grip to resize the info section (home/models splitter
+                // pattern): drag the pill up/down, persist on release.
+                let (grip_rect, grip_resp) = ui.allocate_at_least(
+                    egui::vec2(ui.available_width(), 12.0),
+                    egui::Sense::click_and_drag(),
+                );
+                let pill = Rect::from_center_size(grip_rect.center(), egui::vec2(40.0, 6.0));
+                paint_details_grip(ui, pill, grip_resp.hovered() || grip_resp.dragged());
+                if grip_resp.dragged() {
+                    let dy = ui.input(|i| i.pointer.delta().y);
+                    self.details_h =
+                        (self.details_h - dy).clamp(DETAILS_MIN_H + 8.0, DETAILS_MAX_H);
+                }
+                if grip_resp.drag_stopped() {
+                    self.persist_details_h();
+                }
                 ui.add_space(2.0);
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 2.0;
@@ -1938,6 +1981,59 @@ fn sidebar_row(ui: &mut Ui, label: &str, count: usize, selected: bool) -> egui::
 
 /// qBittorrent-style flat detail tab with a small glyph and an accent bottom
 /// line on the selected tab (same rule as `widgets::tab_bar`).
+/// `H:MM:SS` duration (language-neutral) for the qBittorrent-style General tab.
+fn fmt_hms(secs: u64) -> String {
+    format!("{}:{:02}:{:02}", secs / 3600, (secs % 3600) / 60, secs % 60)
+}
+
+/// One qBittorrent-style detail group: centred title + a row-major
+/// label:value grid (3 pairs per row); `mono` marks value indices rendered
+/// monospaced (hashes / paths).
+fn detail_group(ui: &mut Ui, salt: &'static str, title: &str, rows: &[(&str, String)], mono: &[usize]) {
+    ui.horizontal(|ui| {
+        ui.with_layout(egui::Layout::top_down(egui::Align::Center), |ui| {
+            ui.label(egui::RichText::new(i18n::tr(title)).strong());
+        });
+    });
+    ui.add_space(2.0);
+    egui::Grid::new(salt)
+        .num_columns(6)
+        .spacing([16.0, 4.0])
+        .show(ui, |ui| {
+            for (i, (k, v)) in rows.iter().enumerate() {
+                ui.label(egui::RichText::new(i18n::tr(k)).weak());
+                if mono.contains(&i) {
+                    ui.add(
+                        egui::Label::new(egui::RichText::new(v.clone()).monospace().size(11.0))
+                            .wrap(),
+                    );
+                } else {
+                    ui.label(v.clone());
+                }
+                if i % 3 == 2 {
+                    ui.end_row();
+                }
+            }
+        });
+}
+
+/// Horizontal drag grip pill for the resizable info section (user request
+/// 29.12.2026): a rounded pill with three dots, accent when hovered/dragged.
+fn paint_details_grip(ui: &egui::Ui, rect: Rect, active: bool) {
+    let color = if active {
+        crate::ui::accent_color(!ui.visuals().dark_mode)
+    } else {
+        widgets::pane_border_color(ui)
+    };
+    ui.painter()
+        .rect(rect, egui::CornerRadius::same(3), color, egui::Stroke::NONE, egui::StrokeKind::Inside);
+    let dot = 1.5;
+    for dx in [-8.0, 0.0, 8.0] {
+        let c = rect.center() + egui::vec2(dx, 0.0);
+        ui.painter().circle(c, dot, ui.visuals().window_fill(), egui::Stroke::NONE);
+    }
+}
+
 fn detail_tab_button(ui: &mut Ui, glyph: &str, label: &str, selected: bool) -> egui::Response {
     let dark = ui.visuals().dark_mode;
     let rgba = crate::icon::cached_mono_menu_icon(glyph, 14, dark);
@@ -2077,82 +2173,102 @@ fn fact_value_or_dash(v: &str) -> String {
 fn render_detail_body(ui: &mut Ui, tab: usize, snap: &TorrentSnapshot) {
     match tab {
         0 => {
-            let speed = |v: u64| fact_value_or_dash(&format_speed(v));
-            let ports = |v: u16| {
-                if v == 0 {
-                    "—".to_string()
-                } else {
-                    v.to_string()
-                }
-            };
+            // qBittorrent-style «General» tab (user request 29.12.2026:
+            // «вкладку главное оформи как в qbittorrent, только стиль
+            // применяй наш»): a progress bar on top, then the «Torrent»
+            // (transfer) and «Information» groups as row-major label:value
+            // grids; fields we don't track show «—».
+            let dash = "—".to_string();
             let ratio = if snap.downloaded > 0 {
                 snap.uploaded as f64 / snap.downloaded as f64
             } else {
                 0.0
             };
-            let pack = format!(
-                "{} × {}",
-                snap.pieces_total,
-                i18n::format_bytes(Some(snap.piece_length as i64))
-            );
-            let mapping = match snap.port_mapped {
-                Some(true) => i18n::tr("Yes"),
-                Some(false) => i18n::tr("No"),
-                None => "—".to_string(),
+            let eta = if snap.progress < 1.0 && snap.dl_bps > 0 {
+                fmt_hms(
+                    (snap.size.saturating_sub(snap.downloaded)) / snap.dl_bps.max(1) as u64,
+                )
+            } else {
+                "∞".to_string()
             };
-            let facts: Vec<(&str, String)> = vec![
-                ("Name", snap.name.clone()),
-                ("Info hash", snap.info_hash.clone()),
-                ("Size", i18n::format_bytes(Some(snap.size as i64))),
-                ("Status", share_status_text(snap)),
-                ("Progress", format_progress(snap.progress)),
-                ("Ratio", format!("{:.2}", ratio)),
+            let torrent_rows: Vec<(&str, String)> = vec![
+                ("Uptime", dash.clone()),
+                ("Remaining time", eta),
+                ("Connections", snap.peers_connected.to_string()),
                 (
                     "Downloaded",
                     i18n::format_bytes(Some(snap.downloaded as i64)),
                 ),
                 ("Uploaded", i18n::format_bytes(Some(snap.uploaded as i64))),
-                ("Download speed", speed(snap.dl_bps)),
-                ("Upload speed", speed(snap.up_bps)),
-                ("Pieces", pack),
-                ("Save path", fact_value_or_dash(&snap.save_path)),
-                ("Torrent file", fact_value_or_dash(&snap.torrent_path)),
-                ("Source", fact_value_or_dash(&snap.source)),
-                ("Seeding port", ports(snap.seeding_port)),
-                ("Web seed port", ports(snap.webseed_port)),
+                ("Seeds", snap.seeds_connected.to_string()),
+                ("Download speed", fact_value_or_dash(&format_speed(snap.dl_bps))),
+                ("Upload speed", fact_value_or_dash(&format_speed(snap.up_bps))),
                 (
-                    "DHT nodes",
-                    if snap.dht_enabled {
-                        snap.dht_nodes.to_string()
-                    } else {
-                        "—".to_string()
-                    },
+                    "Peers",
+                    format!("{} ({})", snap.peers_connected, snap.peers_known),
                 ),
-                ("Port mapping", mapping),
+                ("Download threshold", dash.clone()),
+                ("Upload threshold", dash.clone()),
+                ("Lost", dash.clone()),
+                ("Rating", format!("{:.2}", ratio)),
+                ("Next announce", dash.clone()),
+                ("Seen completely", dash.clone()),
+                ("Demand", dash.clone()),
+            ];
+            let info_rows: Vec<(&str, String)> = vec![
+                ("Total size", i18n::format_bytes(Some(snap.size as i64))),
+                (
+                    "Parts",
+                    format!(
+                        "{} × {}",
+                        snap.pieces_total,
+                        i18n::format_bytes(Some(snap.piece_length as i64))
+                    ),
+                ),
+                ("Created by", fact_value_or_dash(&snap.source)),
+                ("Added on", dash.clone()),
+                ("Completion date", dash.clone()),
+                ("Created on", dash.clone()),
+                ("Private", dash.clone()),
+                ("Info hash v1", snap.info_hash.clone()),
+                ("Info hash v2", dash.clone()),
+                ("Save path", fact_value_or_dash(&snap.save_path)),
+                ("Comment", dash.clone()),
             ];
             egui::ScrollArea::vertical()
                 .id_salt("ts_general_scroll")
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
-                    egui::Grid::new("ts_general_grid")
-                        .num_columns(2)
-                        .spacing([24.0, 4.0])
-                        .show(ui, |ui| {
-                            for (k, v) in facts {
-                                ui.label(egui::RichText::new(i18n::tr(k)).weak());
-                                if k == "Info hash" || k == "Torrent file" || k == "Save path" {
-                                    ui.add(
-                                        egui::Label::new(
-                                            egui::RichText::new(v).monospace().size(11.0),
-                                        )
-                                        .wrap(),
-                                    );
-                                } else {
-                                    ui.label(v);
-                                }
-                                ui.end_row();
-                            }
-                        });
+                    // Progress row: label + bar + percent.
+                    ui.horizontal(|ui| {
+                        ui.label(egui::RichText::new(i18n::tr("Progress")).weak());
+                        let bar_w = (ui.available_width() - 80.0).max(40.0);
+                        let (bar_rect, _) =
+                            ui.allocate_at_least(egui::vec2(bar_w, 10.0), egui::Sense::hover());
+                        ui.painter().rect(
+                            bar_rect,
+                            egui::CornerRadius::same(3),
+                            ui.visuals().widgets.noninteractive.bg_fill,
+                            egui::Stroke::NONE,
+                            egui::StrokeKind::Inside,
+                        );
+                        let fill_w = bar_rect.width() * (snap.progress.clamp(0.0, 1.0) as f32);
+                        ui.painter().rect(
+                            Rect::from_min_size(
+                                bar_rect.min,
+                                egui::vec2(fill_w, bar_rect.height()),
+                            ),
+                            egui::CornerRadius::same(3),
+                            crate::ui::accent_color(!ui.visuals().dark_mode),
+                            egui::Stroke::NONE,
+                            egui::StrokeKind::Inside,
+                        );
+                        ui.label(format_progress(snap.progress));
+                    });
+                    ui.add_space(6.0);
+                    detail_group(ui, "ts_gen_torrent", "Torrent", &torrent_rows, &[]);
+                    ui.add_space(6.0);
+                    detail_group(ui, "ts_gen_info", "Information", &info_rows, &[7, 9]);
                 });
         }
         1 => {
@@ -2716,5 +2832,155 @@ mod tests {
             texts.contains(&i18n::tr("Loading data…")),
             "loading placeholder missing: {texts:?}"
         );
+    }
+
+    /// Raw input with the ROOT viewport laid out to `size` (torrent_share tests).
+    fn share_input(size: egui::Vec2, ev: Vec<egui::Event>) -> egui::RawInput {
+        let mut i = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+            ..Default::default()
+        };
+        i.viewports = std::iter::once((
+            egui::ViewportId::ROOT,
+            egui::ViewportInfo {
+                inner_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                ..Default::default()
+            },
+        ))
+        .collect();
+        i.events.extend(ev);
+        i
+    }
+
+    /// The info section is resizable by dragging its grip (user request
+    /// 29.12.2026: «секцию информации можно двигать»): dragging the pill down
+    /// shrinks `details_h` and the height persists under split_sizes.
+    #[test]
+    fn details_grip_resizes_and_persists() {
+        let _guard = crate::ui::measure_guard();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let shared = crate::ui::new_context(
+            crate::config::Config::default(),
+            crate::sudo::Sudo::new(""),
+            rt.handle().clone(),
+        );
+        let mut app = TorrentShareApp::new(shared.clone());
+        app.polled = true;
+        app.last_refresh = std::time::Instant::now();
+        let ctx = egui::Context::default();
+        let size = egui::vec2(1200.0, 700.0);
+        let mut out = ctx.run_ui(share_input(size, vec![]), |ui| app.render_body(ui));
+        out.textures_delta.clear();
+        // The grip pill is the only ~40x6 rounded rect on the page.
+        let grip = out
+            .shapes
+            .iter()
+            .find_map(|sh| match &sh.shape {
+                egui::epaint::Shape::Rect(r)
+                    if (r.rect.width() - 40.0).abs() < 1.0
+                        && (r.rect.height() - 6.0).abs() < 1.0 =>
+                {
+                    Some(r.rect.center())
+                }
+                _ => None,
+            })
+            .expect("grip pill rendered");
+        let before = app.details_h;
+        let at = |pressed: bool, dy: f32| {
+            vec![
+                egui::Event::PointerMoved(egui::pos2(grip.x, grip.y + dy)),
+                egui::Event::PointerButton {
+                    pos: egui::pos2(grip.x, grip.y + dy),
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::default(),
+                },
+            ]
+        };
+        let mut out = ctx.run_ui(share_input(size, at(true, 0.0)), |ui| {
+            app.render_body(ui)
+        });
+        out.textures_delta.clear();
+        let mut out = ctx.run_ui(share_input(size, at(true, 40.0)), |ui| {
+            app.render_body(ui)
+        });
+        out.textures_delta.clear();
+        let mut out = ctx.run_ui(share_input(size, at(false, 40.0)), |ui| {
+            app.render_body(ui)
+        });
+        out.textures_delta.clear();
+        assert!(
+            app.details_h < before,
+            "dragging down shrinks the info section: {before} -> {}",
+            app.details_h
+        );
+        assert!(
+            shared.config().split_sizes.contains_key("torrents_details"),
+            "details height persisted under split_sizes"
+        );
+    }
+
+    /// The «General» tab follows the qBittorrent layout (user request
+    /// 29.12.2026: «вкладку главное оформи как в qbittorrent, только стиль
+    /// применяй наш»): progress bar + «Torrent» / «Information» groups.
+    #[test]
+    fn general_tab_follows_qbittorrent_layout() {
+        let _guard = crate::ui::measure_guard();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let shared = crate::ui::new_context(
+            crate::config::Config::default(),
+            crate::sudo::Sudo::new(""),
+            rt.handle().clone(),
+        );
+        let mut app = TorrentShareApp::new(shared);
+        app.polled = true;
+        app.last_refresh = std::time::Instant::now();
+        // Enough room for the whole General tab (progress + both groups).
+        app.details_h = DETAILS_MAX_H;
+        let mut s = snap("gta", 1000, 0.5, TorrentPhase::Downloading);
+        s.registry_key = "k".into();
+        s.info_hash = "ff949314d03e7bf498bd24757822a9d86851e0e8".into();
+        s.dl_bps = 1000;
+        app.snapshots = vec![s];
+        app.selected_key = Some("k".into());
+        let ctx = egui::Context::default();
+        let size = egui::vec2(1200.0, 800.0);
+        let mut i = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+            ..Default::default()
+        };
+        i.viewports = std::iter::once((
+            egui::ViewportId::ROOT,
+            egui::ViewportInfo {
+                inner_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                ..Default::default()
+            },
+        ))
+        .collect();
+        let mut out = ctx.run_ui(i, |ui| app.render_body(ui));
+        out.textures_delta.clear();
+        let texts: Vec<String> = out
+            .shapes
+            .iter()
+            .filter_map(|sh| match &sh.shape {
+                egui::epaint::Shape::Text(t) => Some(t.galley.text().to_string()),
+                _ => None,
+            })
+            .collect();
+        let joined = texts.join("|");
+        assert!(joined.contains(&i18n::tr("Torrent")), "Torrent group: {joined}");
+        assert!(
+            joined.contains(&i18n::tr("Information")),
+            "Information group: {joined}"
+        );
+        assert!(
+            joined.contains(&i18n::tr("Remaining time")),
+            "eta row: {joined}"
+        );
+        assert!(
+            joined.contains(&i18n::tr("Info hash v1")),
+            "info hash v1 row: {joined}"
+        );
+        assert!(joined.contains("50.0%"), "progress percent: {joined}");
     }
 }

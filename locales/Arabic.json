@@ -940,6 +940,26 @@
     "Already active in torrents: {name}": "نشط بالفعل في التورنت: {name}",
     "Could not add the torrent: {error}": "تعذّر إضافة التورنت: {error}",
     "No magnet link found on the detail page": "لم يتم العثور على رابط magnet في صفحة التفاصيل",
-    "Enter a query above and press Enter to search.": "أدخل استعلامًا أعلاه واضغط Enter للبحث."
+    "Enter a query above and press Enter to search.": "أدخل استعلامًا أعلاه واضغط Enter للبحث.",
+    "Torrent": "تورنت",
+    "Information": "معلومات",
+    "Remaining time": "الوقت المتبقي",
+    "Connections": "اتصالات",
+    "Download threshold": "عتبة التنزيل",
+    "Upload threshold": "عتبة الرفع",
+    "Rating": "التقييم",
+    "Seen completely": "تم مشاهدته كاملاً",
+    "Lost": "مفقود",
+    "Demand": "الطلب",
+    "Total size": "الحجم الإجمالي",
+    "Parts": "الأجزاء",
+    "Created by": "أنشئ بواسطة",
+    "Added on": "تاريخ الإضافة",
+    "Completion date": "تاريخ الإكمال",
+    "Created on": "تاريخ الإنشاء",
+    "Private": "خاص",
+    "Info hash v1": "تجزئة المعلومات v1",
+    "Info hash v2": "تجزئة المعلومات v2",
+    "Comment": "تعليق"
   }
 }

@@ -894,6 +894,26 @@
     "Already active in torrents: {name}": "이미 토렌트에 활성: {name}",
     "Could not add the torrent: {error}": "토렌트를 추가할 수 없습니다: {error}",
     "No magnet link found on the detail page": "상세 페이지에서 magnet 링크를 찾을 수 없습니다",
-    "Enter a query above and press Enter to search.": "위에 검색어를 입력하고 Enter를 눌러 검색하세요."
+    "Enter a query above and press Enter to search.": "위에 검색어를 입력하고 Enter를 눌러 검색하세요.",
+    "Torrent": "토렌트",
+    "Information": "정보",
+    "Remaining time": "남은 시간",
+    "Connections": "연결",
+    "Download threshold": "다운로드 임계값",
+    "Upload threshold": "업로드 임계값",
+    "Rating": "레이팅",
+    "Seen completely": "전체 확인됨",
+    "Lost": "손실",
+    "Demand": "수요",
+    "Total size": "전체 크기",
+    "Parts": "파트",
+    "Created by": "만든 사람",
+    "Added on": "추가일",
+    "Completion date": "완료일",
+    "Created on": "생성일",
+    "Private": "사설",
+    "Info hash v1": "정보 해시 v1",
+    "Info hash v2": "정보 해시 v2",
+    "Comment": "코멘트"
   }
 }
