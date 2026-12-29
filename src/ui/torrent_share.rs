@@ -108,6 +108,9 @@ enum PickerAction {
 pub struct TorrentShareApp {
     shared: Shared,
     snapshots: Vec<TorrentSnapshot>,
+    /// First runtime snapshot fetched (false while the list area would be
+    /// blank on page open; drives the synchronous loading placeholder).
+    polled: bool,
     /// Selected row identity: `TorrentSnapshot::registry_key`.
     selected_key: Option<String>,
     /// Sidebar/state combo filter: all/seeding/downloading/stopped/error.
@@ -429,6 +432,7 @@ impl TorrentShareApp {
         Self {
             shared,
             snapshots: Vec::new(),
+            polled: false,
             selected_key: None,
             state_filter: "all".to_string(),
             tracker_filter: None,
@@ -480,6 +484,7 @@ impl TorrentShareApp {
         }
         self.last_refresh = now;
         self.snapshots = self.fetch_snapshots();
+        self.polled = true;
         self.pending_status
             .retain(|_, (_, at)| now.duration_since(*at) < Duration::from_secs(5));
         if let Some(sel) = self.selected_key.clone() {
@@ -1285,6 +1290,13 @@ impl TorrentShareApp {
         let align_right = [false, true, true, false, true, true, true, true];
 
         egui::CentralPanel::no_frame().show(ui, |ui| {
+            if !self.polled {
+                // Synchronous placeholder until the first runtime snapshot
+                // arrives (user report 29.12.2026: toolbar renders first,
+                // content fills later).
+                ui.label(egui::RichText::new(i18n::tr("Loading data…")).weak());
+                ui.add_space(4.0);
+            }
             let panel_w = ui.available_width().max(320.0);
             // Global table zoom (Ctrl+wheel, 26.12.2026): stored column
             // widths are base-scale and rendered scaled by the zoom
@@ -2306,5 +2318,51 @@ mod tests {
         s.trackers.clear();
         s.peers_known = 5;
         assert_eq!(known_leechers(&s), 5);
+    }
+
+    /// Fresh page shows a synchronous loading placeholder until the first
+    /// runtime snapshot arrives (user report 29.12.2026: «сначала рендерится
+    /// тулбар, а потом уже все остальное» — the list area must never be
+    /// blank between the toolbar and the data).
+    #[test]
+    fn torrents_page_shows_loading_placeholder_before_first_poll() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let shared = crate::ui::new_context(
+            crate::config::Config::default(),
+            crate::sudo::Sudo::new(""),
+            rt.handle().clone(),
+        );
+        let mut app = TorrentShareApp::new(shared);
+        // Hold the poll interval open so the first frame renders before any
+        // snapshot fetch (the placeholder window a user actually sees).
+        app.last_refresh = std::time::Instant::now();
+        let ctx = egui::Context::default();
+        let size = egui::vec2(1000.0, 600.0);
+        let mut input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+            ..Default::default()
+        };
+        input.viewports = std::iter::once((
+            egui::ViewportId::ROOT,
+            egui::ViewportInfo {
+                inner_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                ..Default::default()
+            },
+        ))
+        .collect();
+        let mut out = ctx.run_ui(input, |ui| app.render(ui));
+        out.textures_delta.clear();
+        let texts: Vec<String> = out
+            .shapes
+            .iter()
+            .filter_map(|sh| match &sh.shape {
+                egui::epaint::Shape::Text(t) => Some(t.galley.text().to_string()),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            texts.contains(&i18n::tr("Loading data…")),
+            "loading placeholder missing: {texts:?}"
+        );
     }
 }

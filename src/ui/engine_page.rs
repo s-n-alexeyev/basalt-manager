@@ -994,11 +994,16 @@ impl EnginePage {
                 });
                 ui.add_space(10.0);
                 if gpus.is_empty() {
-                    ui.label(
-                        RichText::new(i18n::tr("No graphics cards reported."))
-                            .weak()
-                            .size(13.0),
-                    );
+                    // While the dashboard probe has not returned yet the
+                    // section shows a synchronous placeholder instead of a
+                    // blank area (user report 29.12.2026: toolbar first,
+                    // content fills later).
+                    let text = if dash.is_none() {
+                        i18n::tr("Loading data…")
+                    } else {
+                        i18n::tr("No graphics cards reported.")
+                    };
+                    ui.label(RichText::new(text).weak().size(13.0));
                 } else {
                     let card_w = if ui.available_width() >= 700.0 {
                         ((ui.available_width() - 20.0) * 0.5).max(260.0)

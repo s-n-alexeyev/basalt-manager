@@ -370,6 +370,11 @@ impl EngineVersionApp {
                 ui.spacing_mut().item_spacing.y = 2.0;
                 if self.releases.is_empty() && !self.loading {
                     ui.label(RichText::new(i18n::tr("No engine releases found in the repository.")).weak());
+                } else if self.releases.is_empty() && self.loading {
+                    // Synchronous placeholder: the list area is never blank
+                    // while the releases load (user report 29.12.2026:
+                    // toolbar renders first, content fills later).
+                    ui.label(RichText::new(i18n::tr("Loading data…")).weak());
                 }
                 for (idx, rel) in self.releases.iter().enumerate() {
                     let installed = tag_is_installed(&self.current, &rel.tag);
@@ -883,6 +888,51 @@ mod tests {
             notes: String::new(),
             size: None,
         }
+    }
+
+    /// While the releases load the list area shows a synchronous placeholder
+    /// instead of staying blank (user report 29.12.2026).
+    #[test]
+    fn versions_list_shows_loading_placeholder() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let shared = crate::ui::new_context(
+            crate::config::Config::default(),
+            crate::sudo::Sudo::new(""),
+            rt.handle().clone(),
+        );
+        let mut app = EngineVersionApp::new(shared.clone());
+        app.rx = None;
+        app.releases = Vec::new();
+        app.loading = true;
+        app.error.clear();
+        let ctx = egui::Context::default();
+        let size = vec2(1100.0, 800.0);
+        let mut input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+            ..Default::default()
+        };
+        input.viewports = std::iter::once((
+            egui::ViewportId::ROOT,
+            egui::ViewportInfo {
+                inner_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                ..Default::default()
+            },
+        ))
+        .collect();
+        let mut out = ctx.run_ui(input, |ui| app.render_versions_tab(ui));
+        out.textures_delta.clear();
+        let texts: Vec<String> = out
+            .shapes
+            .iter()
+            .filter_map(|sh| match &sh.shape {
+                egui::epaint::Shape::Text(t) => Some(t.galley.text().to_string()),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            texts.contains(&i18n::tr("Loading data…")),
+            "loading placeholder missing: {texts:?}"
+        );
     }
 
     /// Long release notes wrap over several lines instead of being cut with

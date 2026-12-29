@@ -2853,18 +2853,28 @@ impl MainWindowApp {
         }
         if let Some(a) = actions.sidebar_action {
             match a {
-                SidebarAction::Page(p) => self.open_page(p),
+                SidebarAction::Page(p) => {
+                    self.open_page(p);
+                    // Navigation happens AFTER the frame rendered the old
+                    // page (actions are applied post-render): repaint right
+                    // away so the new page lands on the next frame instead of
+                    // waiting for the idle heartbeat (user report 29.12.2026:
+                    // «сначала рендерится тулбар, а потом уже все остальное»).
+                    ctx.request_repaint();
+                }
                 SidebarAction::ToggleAbout => {
                     if matches!(&self.current, MainTarget::Subpage(Subpage::About)) {
                         self.go_back();
                     } else {
                         self.navigate_subpage(Subpage::About);
                     }
+                    ctx.request_repaint();
                 }
             }
         }
         if let Some(sub) = actions.open_sub {
             self.navigate_subpage(sub);
+            ctx.request_repaint();
         }
         ctx.request_repaint_after(self.idle_repaint());
     }
@@ -5024,7 +5034,9 @@ mod tests {
             let want = i18n::tr(key);
             assert!(texts.contains(&want.as_str()), "tab {key:?} ({want}) missing: {joined}");
         }
-        for key in ["Graphics cards", "System", "No graphics cards reported."] {
+        // Headless there is no dashboard probe, so the hardware section shows
+        // its synchronous loading placeholder until one arrives.
+        for key in ["Graphics cards", "System", "Loading data…"] {
             let want = i18n::tr(key);
             assert!(texts.contains(&want.as_str()), "hardware {key:?} ({want}) missing: {joined}");
         }
@@ -5069,5 +5081,39 @@ mod tests {
         );
         drop(app);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// With an (empty) dashboard in place the hardware tab reports «no
+    /// graphics cards» instead of the loading placeholder.
+    #[test]
+    fn hardware_tab_no_cards_label_when_dashboard_present() {
+        let _guard = crate::ui::measure_guard();
+        let ctx = crate::ui::measure_context();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let shared = crate::ui::new_context(Config::default(), Sudo::new(""), rt.handle().clone());
+        *shared.engine_dashboard.lock().unwrap() = Some(EngineDashboard::default());
+        let mut app = MainWindowApp::new(
+            shared,
+            MainTarget::Engine(crate::ui::engine_page::EngineTab::Hardware),
+            None,
+            None,
+        );
+        let out = render_frame(
+            &ctx,
+            &mut app,
+            raw_input_with_pointer(egui::vec2(1400.0, 860.0), None),
+        );
+        let texts: Vec<String> = out
+            .shapes
+            .iter()
+            .filter_map(|sh| match &sh.shape {
+                egui::epaint::Shape::Text(t) => Some(t.galley.text().to_string()),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            texts.contains(&i18n::tr("No graphics cards reported.")),
+            "no-cards label missing: {texts:?}"
+        );
     }
 }
