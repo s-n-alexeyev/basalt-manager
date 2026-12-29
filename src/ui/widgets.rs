@@ -1021,6 +1021,20 @@ pub fn bar_frame() -> egui::Frame {
         .stroke(egui::Stroke::NONE)
 }
 
+/// Rounded content card (user request 29.12.2026: regions of the Torrents
+/// page must read as SEPARATE cards — sidebar / table / details / status —
+/// instead of one surface): pane-fill background, the shared corner radius
+/// and an optional outer gap (the surrounding pane background shows
+/// through it). `outer` insets the drawn card inside the panel allocation;
+/// give the panel allocation `outer` extra so the card keeps its size.
+pub fn card_frame(ui: &Ui, inner: egui::Margin, outer: egui::Margin) -> egui::Frame {
+    egui::Frame::new()
+        .fill(pane_fill(ui))
+        .inner_margin(inner)
+        .corner_radius(CornerRadius::same(CORNER_R as u8))
+        .outer_margin(outer)
+}
+
 /// Framed, rounded tab bar (Qt Fusion QTabBar look). Replaces the old flat
 /// underlined text buttons in Models and Benchmark.
 pub fn tab_bar(ui: &mut Ui, id_salt: &str, tabs: &[TabSpec], selected: usize) -> TabBarOutcome {
@@ -2211,9 +2225,22 @@ pub fn table(ui: &mut Ui, state: &mut TableState, cfg: TableConfig<'_>) -> Table
             let _ = resp.on_hover_text(text.clone());
         }
 
-        // Resize handle on the right edge (stretch column is fixed by
-        // definition, QHeaderView stretch mode).
-        if Some(col) != fitted_col {
+        // Resize handle on the right edge. A stretched column is fixed by
+        // definition (QHeaderView stretch mode) — UNLESS another column sits
+        // to its right: then the boundary still resizes that neighbour from
+        // its FIXED right edge (the stretch column absorbs the delta), so a
+        // stretch-first table keeps every divider interactive (user request
+        // 29.12.2026: «я не могу менять размер столбцов!!!»).
+        let resize_target = if Some(col) == fitted_col {
+            if col + 1 < ncols {
+                Some(col + 1)
+            } else {
+                None
+            }
+        } else {
+            Some(col)
+        };
+        if let Some(target) = resize_target {
             let sep_rect = Rect::from_center_size(
                 pos2(cell_rect.right(), cell_rect.center().y),
                 vec2(7.0, head_h),
@@ -2227,19 +2254,28 @@ pub fn table(ui: &mut Ui, state: &mut TableState, cfg: TableConfig<'_>) -> Table
             // «авторазмер столбца по двойному клику на границе шапки»);
             // a single click on the separator does nothing, drag resizes.
             if resp.double_clicked() {
-                let nat = natural_col_width(ui, &cfg, col);
-                state.widths[col] = nat;
-                effective[col] = nat * zoom;
+                let nat = natural_col_width(ui, &cfg, target);
+                state.widths[target] = nat;
+                effective[target] = nat * zoom;
                 remember_column_widths(state.key, &state.widths);
                 recompute_stretch(&mut effective);
             } else if resp.dragged() {
                 if let Some(p) = ui.ctx().input(|i| i.pointer.interact_pos()) {
-                    let left = ox + row_hw + effective[..col].iter().sum::<f32>();
-                    let new_w = (p.x - left).clamp(cfg.min_col_w, 1200.0);
+                    let new_w = if target == col {
+                        // Own column: width measured from its LEFT edge.
+                        let left = ox + row_hw + effective[..col].iter().sum::<f32>();
+                        (p.x - left).clamp(cfg.min_col_w, 1200.0)
+                    } else {
+                        // Stretch boundary: the neighbour's RIGHT edge is
+                        // fixed, so dragging moves its LEFT edge instead.
+                        let right =
+                            ox + row_hw + effective[..=target].iter().sum::<f32>();
+                        (right - p.x).clamp(cfg.min_col_w, 1200.0)
+                    };
                     // Stored widths are base-scale: convert the dragged
                     // screen width back so the zoom keeps scaling it.
-                    state.widths[col] = new_w / zoom.max(f32::EPSILON);
-                    effective[col] = new_w;
+                    state.widths[target] = new_w / zoom.max(f32::EPSILON);
+                    effective[target] = new_w;
                     state.fitted = true;
                     remember_column_widths(state.key, &state.widths);
                     recompute_stretch(&mut effective);
@@ -3385,6 +3421,122 @@ mod tests {
             last.clicked_row,
             last.double_clicked_row
         );
+    }
+
+    /// A stretch-FIRST table keeps every divider interactive (user request
+    /// 29.12.2026: «я не могу менять размер столбцов!!! я же просил сделать
+    /// поведение как в таблице с моделями!»): dragging the boundary of the
+    /// stretched column resizes the NEIGHBOUR to its right from the
+    /// neighbour's fixed right edge, and a double click auto-fits that
+    /// neighbour. The stretch column itself keeps absorbing the remainder.
+    #[test]
+    fn stretch_first_divider_resizes_the_neighbour_column() {
+        let _guard = crate::ui::measure_guard();
+        let ctx = egui::Context::default();
+        let headers = vec!["A".to_string(), "B".to_string(), "C".to_string()];
+        let rows = vec![
+            UiRow::new(vec![
+                UiCell::new("a0"),
+                UiCell::new("b0"),
+                UiCell::new("c0"),
+            ]),
+            UiRow::new(vec![
+                UiCell::new("a1"),
+                UiCell::new("b1"),
+                UiCell::new("c1"),
+            ]),
+        ];
+        let size = egui::vec2(500.0, 200.0);
+        let input = |events: Vec<egui::Event>| {
+            let mut i = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                ..Default::default()
+            };
+            i.viewports = std::iter::once((
+                egui::ViewportId::ROOT,
+                egui::ViewportInfo {
+                    inner_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                    ..Default::default()
+                },
+            ))
+            .collect();
+            i.events.extend(events);
+            i
+        };
+        // Persisted widths must not leak into this probe.
+        let old_widths = saved_column_widths();
+        set_saved_column_widths(&HashMap::new());
+        let mut state = TableState::default();
+        let run = |st: &mut TableState, ev: Vec<egui::Event>| {
+            let mut out = ctx.run_ui(input(ev), |ui| {
+                crate::ui::widgets::table(
+                    ui,
+                    st,
+                    TableConfig::new("stretch_div", &headers, &rows)
+                        .stretch(Some(0))
+                        .stretch_min_content(true),
+                );
+            });
+            out.textures_delta.clear();
+        };
+        run(&mut state, vec![]);
+        let w1_before = state.widths[1];
+        // Column 0 is stretched: its right edge (the A|B divider) sits at
+        // view_w - (w1 + w2) since the stretch column absorbs the remainder.
+        let divider_x = size.x - (state.widths[1] + state.widths[2]);
+        let head_y = 13.0;
+        // Drag the divider 60 px to the LEFT: the B column's right edge is
+        // fixed, so its left edge follows the pointer and B grows.
+        run(&mut state, vec![egui::Event::PointerMoved(egui::pos2(divider_x, head_y))]);
+        run(&mut state, vec![
+            egui::Event::PointerMoved(egui::pos2(divider_x, head_y)),
+            egui::Event::PointerButton {
+                pos: egui::pos2(divider_x, head_y),
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::default(),
+            },
+        ]);
+        run(&mut state, vec![egui::Event::PointerMoved(egui::pos2(divider_x - 60.0, head_y))]);
+        run(&mut state, vec![
+            egui::Event::PointerMoved(egui::pos2(divider_x - 60.0, head_y)),
+            egui::Event::PointerButton {
+                pos: egui::pos2(divider_x - 60.0, head_y),
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::default(),
+            },
+        ]);
+        assert!(
+            state.widths[1] > w1_before + 30.0,
+            "dragging the stretch-column boundary must grow the neighbour: {:?} -> {:?}",
+            w1_before,
+            state.widths[1]
+        );
+        let w1_dragged = state.widths[1];
+        // Double click on the (now moved) divider auto-fits the neighbour.
+        let divider_x2 = size.x - (state.widths[1] + state.widths[2]);
+        run(&mut state, vec![egui::Event::PointerMoved(egui::pos2(divider_x2, head_y))]);
+        for pressed in [true, false, true, false] {
+            run(&mut state, vec![
+                egui::Event::PointerMoved(egui::pos2(divider_x2, head_y)),
+                egui::Event::PointerButton {
+                    pos: egui::pos2(divider_x2, head_y),
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::default(),
+                },
+            ]);
+        }
+        // The auto-fit width is the natural content width of column B
+        // («b0»/«b1» + header), back from the stretched drag width.
+        assert!(
+            state.widths[1] > 20.0 && state.widths[1] < w1_dragged - 30.0,
+            "double click must auto-fit the neighbour column, got {:?} (dragged {:?})",
+            state.widths[1],
+            w1_dragged
+        );
+        set_saved_column_widths(&old_widths);
     }
 
     /// Every tab card is rounded at ALL corners (user request 29.12.2026:

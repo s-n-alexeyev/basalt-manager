@@ -647,6 +647,7 @@ impl TorrentSearchApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ui::widgets;
 
     fn row(name: &str, size: i64, seeds: i64) -> TorrentRow {
         TorrentRow {
@@ -722,6 +723,94 @@ mod tests {
             .filter(|(t, y)| !t.is_empty() && *y > size.y - 60.0)
             .count();
         assert!(bottom >= 1, "status strip missing at the bottom: {texts:?}");
+    }
+
+    /// The search results table is stretch-FIRST (Name column): every
+    /// divider must stay interactive (user request 29.12.2026: «я не могу
+    /// менять размер столбцов!!! я же просил сделать поведение как в
+    /// таблице с моделями!»). Dragging the Name|Size boundary resizes the
+    /// Size column from its fixed right edge, and the width is recorded
+    /// for persistence under the table key.
+    #[test]
+    fn search_table_divider_resizes_and_persists() {
+        // The test swaps the global persisted-widths map; serialize with
+        // the other headless table probes that read it.
+        let _guard = crate::ui::measure_guard();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let shared = crate::ui::new_context(
+            crate::config::Config::default(),
+            crate::sudo::Sudo::new(""),
+            rt.handle().clone(),
+        );
+        let mut app = TorrentSearchApp::new(shared, None);
+        // Deterministic starting widths: the keyed table restores them on
+        // the first frame (Name 60 / Size 80 / Seeds 70 / Source 90).
+        let old_widths = widgets::saved_column_widths();
+        widgets::set_saved_column_widths(&HashMap::from([(
+            "torrent_search.results".to_string(),
+            vec![60.0, 80.0, 70.0, 90.0],
+        )]));
+        let ctx = egui::Context::default();
+        let size = egui::vec2(900.0, 500.0);
+        let mut frame = |ev: Vec<egui::Event>| {
+            let mut input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                ..Default::default()
+            };
+            input.viewports = std::iter::once((
+                egui::ViewportId::ROOT,
+                egui::ViewportInfo {
+                    inner_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                    ..Default::default()
+                },
+            ))
+            .collect();
+            input.events.extend(ev);
+            let mut out = ctx.run_ui(input, |ui| app.render_search_body(ui));
+            out.textures_delta.clear();
+        };
+        frame(vec![]);
+        // The Name column stretches: its right edge (the divider) sits at
+        // view_w - (Size + Seeds + Source) = 900 - 240 = 660.
+        let divider_x = size.x - (80.0 + 70.0 + 90.0);
+        let head_y = 13.0;
+        // Drag the divider 60 px left: Size grows from its fixed right edge.
+        frame(vec![egui::Event::PointerMoved(egui::pos2(divider_x, head_y))]);
+        frame(vec![
+            egui::Event::PointerMoved(egui::pos2(divider_x, head_y)),
+            egui::Event::PointerButton {
+                pos: egui::pos2(divider_x, head_y),
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::default(),
+            },
+        ]);
+        frame(vec![egui::Event::PointerMoved(egui::pos2(divider_x - 60.0, head_y))]);
+        frame(vec![
+            egui::Event::PointerMoved(egui::pos2(divider_x - 60.0, head_y)),
+            egui::Event::PointerButton {
+                pos: egui::pos2(divider_x - 60.0, head_y),
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::default(),
+            },
+        ]);
+        let persisted = widgets::saved_column_widths()
+            .get("torrent_search.results")
+            .cloned()
+            .expect("widths recorded under the table key");
+        assert!(
+            (persisted[1] - 140.0).abs() < 1.0,
+            "Size column must grow by the drag delta: {persisted:?}"
+        );
+        assert!(
+            (persisted[0] - 60.0).abs() < 1.0,
+            "the stretched Name column keeps its stored width: {persisted:?}"
+        );
+        // Drain the dirty set the drag filled, then restore the map: the
+        // round-trip probe asserts an empty dirty set when it runs.
+        widgets::take_column_width_changes();
+        widgets::set_saved_column_widths(&old_widths);
     }
 
     /// Keyboard navigation (↑/↓ move the selection, user request
