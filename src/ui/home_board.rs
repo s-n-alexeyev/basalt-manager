@@ -2406,12 +2406,25 @@ const HG_FLIP_DUR: f32 = 0.85;
 const HG_CYCLE: f32 = HG_FLOW_DUR + HG_PAUSE_DUR + HG_FLIP_DUR;
 
 /// Hourglass geometry in isotropic grid units (see module comment above).
-const HG_CAP_Y: f32 = 10.4; // cap rows sit at Y = ±this (row ±12)
-const HG_CAP_HALF: f32 = 5.0; // cap half-width in columns
+/// Proportions follow the reference art: a wide two-row cap, funnel walls that
+/// taper to a narrow neck, a funnel-dipped top sand surface and a conical
+/// bottom pile.
+const HG_CAP_Y: f32 = 9.6; // cap rows sit at Y = ±this (row ±11)
+const HG_CAP_HALF: f32 = 5.8; // cap half-width in columns (~12 cells, h/w ≈ ref)
 const HG_NECK_Y: f32 = 0.95; // neck half-height (~1 row)
 const HG_NECK_HALF: f32 = 0.6; // neck half-width
 const HG_WALL_T: f32 = 0.55; // wall stroke thickness
-const HG_TOP_FULL: f32 = 9.1; // top sand surface height when the bulb is full
+const HG_ROW: f32 = 0.866; // one lattice row in isotropic units
+/// Sand/pile span (distance from the centre): inner edge near the neck, outer
+/// edge near the cap. Top and bottom share the span so a full flipped pile
+/// matches the upright full bulb (seamless 180° flip).
+const HG_SAND_INNER: f32 = 1.2;
+const HG_SAND_OUTER: f32 = 8.7;
+/// Funnel dip: how much lower the top sand surface sits at the centre when the
+/// bulb is half drained (the surface is highest against the walls).
+const HG_DIP: f32 = 1.15;
+/// Conical bottom pile: surface rise per column from the tip (pyramid slope).
+const HG_CONE_SLOPE: f32 = 1.3;
 
 #[derive(Clone, Copy)]
 struct HourglassFrame {
@@ -2460,15 +2473,6 @@ fn hourglass_frame(clock: f32) -> HourglassFrame {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum HgCell {
-    Cap,
-    Wall,
-    Neck,
-    SandTop,
-    SandBot,
-}
-
 /// Outer wall x at absolute height `ay` (linear neck→cap taper).
 fn hg_wall_x(ay: f32) -> f32 {
     let y_cap = HG_CAP_Y - 0.9;
@@ -2476,71 +2480,182 @@ fn hg_wall_x(ay: f32) -> f32 {
     HG_NECK_HALF + (HG_CAP_HALF - HG_NECK_HALF) * t
 }
 
-/// Which hourglass part (if any) a point at `(x, y)` belongs to, given the
-/// current sand levels. Coordinates are in the hourglass's own frame (the
-/// caller un-rotates the flip before calling).
-fn hg_cell(x: f32, y: f32, f: &HourglassFrame) -> Option<HgCell> {
-    let ax = x.abs();
-    let ay = y.abs();
-    // Caps: horizontal bars at Y = ±CAP_Y.
-    if (ay - HG_CAP_Y).abs() <= 0.5 && ax <= HG_CAP_HALF + 0.3 {
-        return Some(HgCell::Cap);
+/// Top sand surface height (distance from the centre) at column `ax`. The
+/// surface is a funnel: highest against the walls, dipping towards the neck in
+/// the middle while the bulb drains (the dip fades out when full or empty).
+fn hg_top_surface(ax: f32, f: &HourglassFrame) -> f32 {
+    let base = HG_SAND_INNER + (HG_SAND_OUTER - HG_SAND_INNER) * f.top_fill;
+    let dip = HG_DIP * (std::f32::consts::PI * f.top_fill).sin();
+    let edge = (ax / HG_CAP_HALF).clamp(0.0, 1.0);
+    base - dip * (1.0 - edge.powf(1.3))
+}
+
+/// Bottom pile surface height (distance from the centre) at column `ax`. The
+/// pile is a cone: its tip sits at the centre and the surface slopes down to
+/// the cap. The cone flattens into a full bulb as `bot_fill` → 1 so the flipped
+/// state matches the upright full bulb.
+fn hg_pile_surface(ax: f32, f: &HourglassFrame) -> f32 {
+    let h = (HG_SAND_OUTER - HG_SAND_INNER) * f.bot_fill;
+    HG_SAND_OUTER - h + HG_CONE_SLOPE * ax * (1.0 - f.bot_fill)
+}
+
+/// Glass tone (caps, walls, neck) at absolute coordinates. Depends only on
+/// `|x|`/`|y|`, so the glass is 180°-symmetric by construction. Returns a
+/// 0..1 intensity: 1 = hottest core, fading through the halftone skirt.
+fn hg_glass_tone(ax: f32, ay: f32) -> f32 {
+    let mut t = 0.0f32;
+    // Caps: two rows (outer row a step dimmer, inner row hottest), rounded ends,
+    // with a soft vertical bloom above and below the bar.
+    let cap_inner = HG_CAP_Y - HG_ROW;
+    let d_row = (ay - HG_CAP_Y).abs().min((ay - cap_inner).abs());
+    if d_row < 1.6 && ax < HG_CAP_HALF + 0.7 {
+        let vt = if d_row < 0.5 {
+            1.0
+        } else {
+            (1.0 - (d_row - 0.5) / 1.1).max(0.0)
+        };
+        let end = HG_CAP_HALF + 0.45 - ax;
+        let ht = if end > 0.9 {
+            1.0
+        } else {
+            (end / 0.9).max(0.0)
+        };
+        let inner_row = (ay - cap_inner).abs() < (ay - HG_CAP_Y).abs();
+        let level = if inner_row { 1.0 } else { 0.72 };
+        t = t.max(vt * ht * level);
     }
-    // Neck: the narrow central column around Y = 0.
-    if ay <= HG_NECK_Y + 0.15 && ax <= HG_NECK_HALF + 0.25 {
-        return Some(HgCell::Neck);
-    }
-    // Bulbs: walls + sand between the neck and the caps.
-    if ay > HG_NECK_Y + 0.15 && ay < HG_CAP_Y - 0.5 {
-        let wx = hg_wall_x(ay);
-        if (ax - wx).abs() <= HG_WALL_T {
-            return Some(HgCell::Wall);
-        }
-        if ax < wx - HG_WALL_T * 0.5 {
-            if y < 0.0 {
-                // Top sand: from the neck up to the (draining) surface.
-                let surf =
-                    HG_NECK_Y + 0.35 + (HG_TOP_FULL - HG_NECK_Y - 0.35) * f.top_fill;
-                if ay <= surf {
-                    return Some(HgCell::SandTop);
-                }
+    // Walls: the diagonal band from cap edge to neck — a crisp ~1-cell hot core
+    // with a wide, dim halftone skirt (the bloom), so the bulbs read as glowing
+    // outlined glass rather than solid bars.
+    if ay > HG_NECK_Y - 0.25 && ay < cap_inner + 0.35 {
+        let dw = (ax - hg_wall_x(ay)).abs();
+        if dw < 1.7 {
+            let wt = if dw < 0.45 {
+                0.98
             } else {
-                // Bottom pile: from the cap up to the (growing) pile top.
-                let top = HG_CAP_Y - 0.4
-                    - (HG_CAP_Y - 0.4 - (HG_NECK_Y + 0.5)) * f.bot_fill;
-                if ay >= top {
-                    return Some(HgCell::SandBot);
-                }
-            }
+                (0.98 * (1.0 - (dw - 0.45) / 1.25)).max(0.0)
+            };
+            t = t.max(wt);
         }
     }
-    None
+    // Neck: the narrow central column.
+    let nd = (ay / (HG_NECK_Y + 0.25)).max(ax / (HG_NECK_HALF + 0.35));
+    if nd < 1.3 {
+        let nt = if nd < 0.85 {
+            0.95
+        } else {
+            (0.95 * (1.0 - (nd - 0.85) / 0.45)).max(0.0)
+        };
+        t = t.max(nt);
+    }
+    t
 }
 
-fn paint_hg_cell(p: &Painter, c: Pos2, radius: f32, col: Color32, glow_a: u8, core_a: u8) {
-    // Soft halo first, then the saturated cell core on top.
-    p.add(egui::Shape::Path(PathShape::convex_polygon(
-        hex_points(c.x, c.y, radius * 1.6),
-        with_alpha(col, glow_a),
-        Stroke::NONE,
-    )));
-    p.add(egui::Shape::Path(PathShape::convex_polygon(
-        hex_points(c.x, c.y, radius),
-        with_alpha(col, core_a),
-        Stroke::NONE,
-    )));
+/// Sand tone (top funnel / bottom cone) at signed coordinates. Returns 0..1:
+/// the body sits near the top of the ramp, the surface edge a step lower so the
+/// boundary reads as a halftone transition instead of a hard row.
+fn hg_sand_tone(ax: f32, uy: f32, f: &HourglassFrame) -> f32 {
+    let ay = uy.abs();
+    let cap_inner = HG_CAP_Y - HG_ROW;
+    if ay <= HG_NECK_Y + 0.1 || ay >= cap_inner {
+        return 0.0;
+    }
+    let wx = hg_wall_x(ay) - HG_WALL_T * 0.45;
+    if ax >= wx {
+        return 0.0; // outside the bulb wall
+    }
+    // `inside` > 0 when the cell is within the sand, measured from the surface.
+    let inside = if uy < 0.0 {
+        hg_top_surface(ax, f) - ay
+    } else {
+        ay - hg_pile_surface(ax, f)
+    };
+    if inside <= 0.0 {
+        // A faint bloom bleeding off the surface into the dark space above the
+        // funnel / cone, so the sand mass glows instead of ending hard.
+        return if inside > -0.55 {
+            0.2 * (1.0 + inside / 0.55)
+        } else {
+            0.0
+        };
+    }
+    // Sharp-ish surface: a short halftone ramp (≈0.6 units) from the boundary
+    // up to the sand body, so the funnel/cone shape reads clearly.
+    let edge = (inside / 0.6).clamp(0.0, 1.0);
+    0.45 + 0.41 * edge
 }
 
-/// Light the hourglass cells of an empty matrix. `clock` is the BoardView's
-/// hourglass phase in seconds.
+/// Combined hourglass intensity at a point in the hourglass's own frame (the
+/// caller un-rotates the flip before calling).
+fn hg_tone_at(ux: f32, uy: f32, f: &HourglassFrame) -> f32 {
+    let ax = ux.abs();
+    let ay = uy.abs();
+    hg_glass_tone(ax, ay).max(hg_sand_tone(ax, uy, f))
+}
+
+/// Halftone paint for a tone level: a discrete `(colour, alpha)` pair built
+/// only from the board palette (amber tier, background, white). `None` for dark
+/// cells so the grid outline shows through. `glow` scales the two dimmest
+/// spill steps (the slow "breathing" of the bloom).
+fn hg_tone_paint(t: f32, pal: &BoardPalette, glow: f32) -> Option<(Color32, u8)> {
+    if t < 0.07 {
+        return None;
+    }
+    // Quantise into halftone steps so every hexagon is a flat tone. The dim
+    // steps stay pure amber (golden bloom over the dark pane) rather than
+    // mixing towards the background, which would desaturate to olive.
+    let q = (t * 7.0).round() / 7.0;
+    let amber = pal.tiers[3];
+    let (col, a) = if q <= 1.0 / 7.0 {
+        (mix(amber, pal.bg, 0.45), 60.0)
+    } else if q <= 2.0 / 7.0 {
+        (mix(amber, pal.bg, 0.18), 104.0)
+    } else if q <= 3.0 / 7.0 {
+        (amber, 148.0)
+    } else if q <= 4.0 / 7.0 {
+        (mix(amber, Color32::WHITE, 0.14), 188.0)
+    } else if q <= 5.0 / 7.0 {
+        (mix(amber, Color32::WHITE, 0.26), 214.0)
+    } else if q <= 6.0 / 7.0 {
+        (mix(amber, Color32::WHITE, 0.42), 236.0)
+    } else {
+        (mix(amber, Color32::WHITE, 0.66), 253.0)
+    };
+    let a = if q <= 2.0 / 7.0 { a * glow } else { a };
+    Some((col, a.clamp(0.0, 255.0) as u8))
+}
+
+/// Falling grain positions (isotropic Y, screen space) while sand flows; empty
+/// when the stream is paused or flipping. Centre-column cells (ux = 0) exist on
+/// every other row, i.e. at Y = n·2·HG_ROW, so each grain is snapped to the
+/// nearest such row: the stream then reads as a straight column of crisp
+/// discrete dots (as in the reference) instead of smearing between rows. Grains
+/// that collapse onto the same row are dropped.
+fn hg_grains(f: &HourglassFrame) -> Vec<f32> {
+    if !f.flowing {
+        return Vec::new();
+    }
+    let y0 = HG_NECK_Y + 0.15;
+    let y1 = hg_pile_surface(0.0, f).max(y0 + 0.8);
+    let col_row = 2.0 * HG_ROW;
+    let mut ys: Vec<f32> = (0..3)
+        .map(|k| {
+            let raw = y0 + (f.t * 1.15 + k as f32 / 3.0).rem_euclid(1.0) * (y1 - y0);
+            (raw / col_row).round() * col_row
+        })
+        .collect();
+    ys.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    ys.dedup_by(|a, b| (*a - *b).abs() < 0.3);
+    ys
+}
+
+/// Light the hourglass cells of an empty matrix in halftone tones. `clock` is
+/// the BoardView's hourglass phase in seconds.
 fn paint_hourglass(p: &Painter, layout: &MapLayout, clock: f32, pal: &BoardPalette) {
     if layout.sx <= 0.0 || layout.centers.is_empty() {
         return;
     }
     let f = hourglass_frame(clock);
-    let amber = pal.tiers[3];
-    let sand = mix(amber, Color32::WHITE, 0.2);
-    let hot = mix(amber, Color32::WHITE, 0.55);
     let center = layout.center;
     let sx = layout.sx;
     let flipping = f.theta.abs() > 1e-4;
@@ -2549,28 +2664,27 @@ fn paint_hourglass(p: &Painter, layout: &MapLayout, clock: f32, pal: &BoardPalet
     } else {
         (1.0, 0.0)
     };
-    // Falling grain positions (isotropic Y) while sand flows.
-    let grains: Vec<f32> = if f.flowing {
-        let y0 = -HG_NECK_Y;
-        let pile_top = HG_CAP_Y - 0.4 - (HG_CAP_Y - 0.4 - (HG_NECK_Y + 0.5)) * f.bot_fill;
-        let y1 = pile_top.max(y0 + 0.6);
-        (0..3)
-            .map(|k| y0 + (f.t * 1.15 + k as f32 / 3.0).rem_euclid(1.0) * (y1 - y0))
-            .collect()
-    } else {
-        Vec::new()
-    };
+    // Slow "breathing" of the glow skirts; the sand/glass bodies stay steady.
+    let glow = 0.86 + 0.14 * (clock * 1.7).sin();
+    let grains = hg_grains(&f);
     for &c in layout.centers.iter() {
         let ux = (c.x - center.x) / sx;
         let uy = (c.y - center.y) / sx;
-        // A falling grain dot overrides the structural colour.
+        let mut tone = 0.0f32;
+        // Falling grains: discrete hot dots in the central column (screen
+        // space). Kept small enough that consecutive grains stay separated by a
+        // dark gap, so the stream reads as individual falling pellets.
         if f.flowing {
-            let dot = grains
-                .iter()
-                .any(|&gyc| (uy - gyc).abs() < 0.5 && ux.abs() < 0.65);
-            if dot {
-                paint_hg_cell(p, c, layout.radius, hot, 60, 255);
-                continue;
+            for &gyc in &grains {
+                let d = ((uy - gyc).abs() / 0.56).max(ux.abs() / 0.62);
+                if d < 1.0 {
+                    let gt = if d < 0.55 {
+                        1.0
+                    } else {
+                        1.0 - (d - 0.55) / 0.45
+                    };
+                    tone = tone.max(gt * 0.99);
+                }
             }
         }
         let (xr, yr) = if flipping {
@@ -2578,12 +2692,13 @@ fn paint_hourglass(p: &Painter, layout: &MapLayout, clock: f32, pal: &BoardPalet
         } else {
             (ux, uy)
         };
-        if let Some(cell) = hg_cell(xr, yr, &f) {
-            let (col, ga, ca) = match cell {
-                HgCell::Cap | HgCell::Wall | HgCell::Neck => (amber, 38, 205),
-                HgCell::SandTop | HgCell::SandBot => (sand, 52, 235),
-            };
-            paint_hg_cell(p, c, layout.radius, col, ga, ca);
+        tone = tone.max(hg_tone_at(xr, yr, &f));
+        if let Some((col, a)) = hg_tone_paint(tone, pal, glow) {
+            p.add(egui::Shape::Path(PathShape::convex_polygon(
+                hex_points(c.x, c.y, layout.radius),
+                with_alpha(col, a),
+                Stroke::NONE,
+            )));
         }
     }
 }
@@ -4295,11 +4410,12 @@ mod tests {
         map_layout(SPLIT_CELLS, Rect::from_min_size(pos2(0.0, 0.0), vec2(372.0, 220.0)))
     }
 
-    /// Count hourglass cells by role for a clock, mirroring `paint_hourglass`'
-    /// coordinate un-rotation so the tests exercise the same geometry.
-    fn hg_role_counts(layout: &MapLayout, clock: f32) -> [usize; 5] {
+    /// Count hourglass cells by category for a clock, mirroring
+    /// `paint_hourglass`' coordinate un-rotation so the tests exercise the same
+    /// geometry. Categories: `[glass, sand_top, sand_bot, lit]`.
+    fn hg_tone_counts(layout: &MapLayout, clock: f32) -> [usize; 4] {
         let f = hourglass_frame(clock);
-        let mut counts = [0usize; 5]; // Cap, Wall, Neck, SandTop, SandBot
+        let mut counts = [0usize; 4];
         let flipping = f.theta.abs() > 1e-4;
         let (cos, sin) = if flipping {
             (f.theta.cos(), f.theta.sin())
@@ -4314,15 +4430,20 @@ mod tests {
             } else {
                 (ux, uy)
             };
-            if let Some(cell) = hg_cell(xr, yr, &f) {
-                let idx = match cell {
-                    HgCell::Cap => 0,
-                    HgCell::Wall => 1,
-                    HgCell::Neck => 2,
-                    HgCell::SandTop => 3,
-                    HgCell::SandBot => 4,
-                };
-                counts[idx] += 1;
+            let ax = xr.abs();
+            let ay = yr.abs();
+            if hg_glass_tone(ax, ay) >= 0.5 {
+                counts[0] += 1;
+            }
+            if hg_sand_tone(ax, yr, &f) >= 0.4 {
+                if yr < 0.0 {
+                    counts[1] += 1;
+                } else {
+                    counts[2] += 1;
+                }
+            }
+            if hg_tone_at(xr, yr, &f) >= 0.07 {
+                counts[3] += 1;
             }
         }
         counts
@@ -4366,7 +4487,6 @@ mod tests {
         // 180° point reflection through the matrix centre, so the flip looks
         // identical at 0 and π.
         let layout = hg_test_layout();
-        let f = hourglass_frame(0.0);
         // Key each cell by (row offset from the centre row, doubled column so
         // half-integer columns of even rows stay distinct). The lattice maps
         // (row, col) → (-row, -col) under a 180° reflection.
@@ -4375,8 +4495,7 @@ mod tests {
         for (i, &c) in layout.centers.iter().enumerate() {
             let ux = (c.x - layout.center.x) / layout.sx;
             let uy = (c.y - layout.center.y) / layout.sx;
-            if matches!(hg_cell(ux, uy, &f), Some(HgCell::Cap) | Some(HgCell::Wall) | Some(HgCell::Neck))
-            {
+            if hg_glass_tone(ux.abs(), uy.abs()) >= 0.5 {
                 let row = layout.row_of[i] as isize - mid_row;
                 let col = (ux * 2.0).round() as isize;
                 glass.insert((row, col));
@@ -4394,24 +4513,27 @@ mod tests {
     #[test]
     fn hourglass_sand_drains_top_and_fills_bottom() {
         let layout = hg_test_layout();
-        let early = hg_role_counts(&layout, 0.1);
-        let late = hg_role_counts(&layout, HG_FLOW_DUR - 0.1);
+        let early = hg_tone_counts(&layout, 0.1);
+        let late = hg_tone_counts(&layout, HG_FLOW_DUR - 0.1);
         // Early: top bulb full of sand, bottom pile nearly empty.
-        assert!(early[3] > early[4], "early flow: top sand dominates");
-        assert!(early[3] > 20);
+        assert!(early[1] > early[2], "early flow: top sand dominates");
+        assert!(early[1] > 20);
         // Late: the top has drained into the bottom pile.
-        assert!(late[4] > late[3], "late flow: bottom pile dominates");
-        assert!(late[4] > 20);
-        assert!(early[3] > late[3], "top sand decreases over the flow");
-        assert!(late[4] > early[4], "bottom pile grows over the flow");
+        assert!(late[2] > late[1], "late flow: bottom pile dominates");
+        assert!(late[2] > 20);
+        assert!(early[1] > late[1], "top sand decreases over the flow");
+        assert!(late[2] > early[2], "bottom pile grows over the flow");
     }
 
     #[test]
     fn hourglass_stays_inside_the_matrix_and_is_centred() {
         let layout = hg_test_layout();
-        let counts = hg_role_counts(&layout, 0.1);
-        let total: usize = counts.iter().sum();
-        assert!(total > 60, "hourglass lights a meaningful subset of cells");
+        let counts = hg_tone_counts(&layout, 0.1);
+        assert!(
+            counts[3] > 60,
+            "hourglass lights a meaningful subset of cells, got {}",
+            counts[3]
+        );
         // Every lit cell is a matrix cell (by construction) and the hourglass
         // spans well within the 29-row hexagon: collect the lit cells' rows.
         let f = hourglass_frame(0.1);
@@ -4422,7 +4544,7 @@ mod tests {
         for &c in layout.centers.iter() {
             let ux = (c.x - layout.center.x) / layout.sx;
             let uy = (c.y - layout.center.y) / layout.sx;
-            if hg_cell(ux, uy, &f).is_some() {
+            if hg_tone_at(ux, uy, &f) >= 0.07 {
                 min_uy = min_uy.min(uy);
                 max_uy = max_uy.max(uy);
                 sum_x += ux;
@@ -4452,20 +4574,21 @@ mod tests {
         });
         out.textures_delta.clear();
         assert!(board.hourglass_active(), "empty matrix animates the hourglass");
-        // Count the saturated hourglass cores (6-point paths, high alpha) in
-        // the map band; the empty outline grid below is transparent-filled.
-        let mut cores = 0usize;
+        // Count the painted halftone cells (6-point hexagon paths with a
+        // non-transparent fill) in the map band; the empty outline grid below
+        // is stroke-only (transparent fill), so it is not counted.
+        let mut cells = 0usize;
         for sh in &out.shapes {
             if let egui::epaint::Shape::Path(p) = &sh.shape {
                 if p.points.len() == 6
-                    && p.fill.a() >= 150
+                    && p.fill.a() >= 40
                     && p.points.iter().map(|q| q.y).sum::<f32>() / 6.0 >= CHART_TOP
                 {
-                    cores += 1;
+                    cells += 1;
                 }
             }
         }
-        assert!(cores > 60, "hourglass cells are actually painted, got {cores}");
+        assert!(cells > 100, "hourglass cells are actually painted, got {cells}");
     }
 
     #[test]
@@ -4543,15 +4666,154 @@ mod tests {
         assert!(hg_core_count(&out) > 60, "hourglass painted during prefill");
     }
 
-    /// Count the saturated hourglass cell cores in a frame (6-point paths with
-    /// a strong fill inside the map band; the dim outline grid is transparent).
+    /// A test palette for the pure tone-ramp checks (amber tier = YELLOW here,
+    /// so the ramp is provably derived from the palette, not a hard-coded hue).
+    fn hg_test_palette() -> BoardPalette {
+        BoardPalette {
+            accent: Color32::WHITE,
+            weak: Color32::WHITE,
+            text: Color32::WHITE,
+            strong: Color32::WHITE,
+            bg: Color32::BLACK,
+            page_bg: Color32::BLACK,
+            outline: Color32::GRAY,
+            tiers: [Color32::RED, Color32::GREEN, Color32::BLUE, Color32::YELLOW],
+        }
+    }
+
+    #[test]
+    fn hourglass_tone_ramp_is_dark_below_floor_and_brightens_monotonically() {
+        let pal = hg_test_palette();
+        // Below the floor nothing is painted (the grid outline shows through).
+        assert!(hg_tone_paint(0.0, &pal, 1.0).is_none());
+        assert!(hg_tone_paint(0.06, &pal, 1.0).is_none());
+        // At and above the floor a colour is produced, and alpha never decreases
+        // as the tone rises (halftone steps get brighter, never darker).
+        let mut prev = 0u8;
+        for i in 0..=100 {
+            let t = i as f32 / 100.0;
+            if let Some((_, a)) = hg_tone_paint(t, &pal, 1.0) {
+                assert!(a >= prev, "alpha must not decrease at t={t}");
+                prev = a;
+            }
+        }
+        // The hottest step is the brightest, and the colour is warm (amber mixed
+        // towards white), proving the ramp reads the palette rather than a fixed
+        // hue.
+        let (hot_col, hot_a) = hg_tone_paint(1.0, &pal, 1.0).unwrap();
+        assert_eq!(hot_a, 253);
+        assert!(hot_col.g() > hot_col.b(), "hot tone is warm");
+    }
+
+    #[test]
+    fn hourglass_top_surface_has_funnel_dip() {
+        let f = HourglassFrame {
+            theta: 0.0,
+            top_fill: 0.5,
+            bot_fill: 0.5,
+            flowing: true,
+            t: 1.5,
+        };
+        // Half drained: the surface dips in the middle, highest against the walls.
+        let centre = hg_top_surface(0.0, &f);
+        let edge = hg_top_surface(HG_CAP_HALF, &f);
+        assert!(
+            centre < edge - 0.5,
+            "funnel centre {centre} must sit below the wall edge {edge}"
+        );
+        // Full: no dip (flat surface at the top of the span).
+        let full = HourglassFrame {
+            top_fill: 1.0,
+            ..f
+        };
+        assert!(
+            (hg_top_surface(0.0, &full) - hg_top_surface(HG_CAP_HALF, &full)).abs() < 1e-3,
+            "full bulb surface is flat"
+        );
+    }
+
+    #[test]
+    fn hourglass_bottom_pile_is_a_cone_that_flattens_when_full() {
+        let f = HourglassFrame {
+            theta: 0.0,
+            top_fill: 0.5,
+            bot_fill: 0.5,
+            flowing: true,
+            t: 1.5,
+        };
+        // Half full: the tip is at the centre, the surface slopes down to the cap.
+        let tip = hg_pile_surface(0.0, &f);
+        let edge = hg_pile_surface(4.0, &f);
+        assert!(
+            tip < edge - 0.5,
+            "cone tip {tip} must be above (smaller ay) the sloped edge {edge}"
+        );
+        // Full: the cone flattens into the whole bulb (seamless 180° flip).
+        let full = HourglassFrame {
+            bot_fill: 1.0,
+            ..f
+        };
+        assert!(
+            (hg_pile_surface(0.0, &full) - HG_SAND_INNER).abs() < 1e-3,
+            "full pile surface meets the inner span"
+        );
+        assert!(
+            (hg_pile_surface(5.0, &full) - HG_SAND_INNER).abs() < 1e-3,
+            "full pile is flat across the bulb"
+        );
+    }
+
+    #[test]
+    fn hourglass_falling_grains_run_only_while_flow() {
+        // Early flow: a long fall fits several snapped centre-column rows, so
+        // the stream is a column of discrete dots.
+        let flow = hourglass_frame(HG_FLOW_DUR * 0.3);
+        let grains = hg_grains(&flow);
+        assert!(grains.len() >= 2, "grains fall during the flow, got {grains:?}");
+        assert!(
+            grains.windows(2).all(|w| (w[0] - w[1]).abs() >= 2.0 * HG_ROW - 0.1),
+            "grains snap to distinct centre-column rows, got {grains:?}"
+        );
+        assert!(
+            grains.iter().all(|&y| y > HG_NECK_Y),
+            "grains fall below the neck"
+        );
+        // Paused and flipping: no stream.
+        assert!(hg_grains(&hourglass_frame(HG_FLOW_DUR + HG_PAUSE_DUR * 0.5)).is_empty());
+        assert!(hg_grains(&hourglass_frame(
+            HG_FLOW_DUR + HG_PAUSE_DUR + HG_FLIP_DUR * 0.5
+        ))
+        .is_empty());
+    }
+
+    #[test]
+    fn hourglass_halftone_spill_lights_neighbour_cells() {
+        // A cell just outside a wall catches a dim spill tone (the halftone
+        // bloom), the wall core is hot, and a far cell stays dark.
+        let f = hourglass_frame(0.0);
+        let ay = 5.0;
+        let wx = hg_wall_x(ay);
+        let on_wall = hg_tone_at(wx, -ay, &f);
+        let spill = hg_tone_at(wx + 1.1, -ay, &f);
+        let far = hg_tone_at(wx + 3.0, -ay, &f);
+        assert!(on_wall > 0.9, "wall core is hot, got {on_wall}");
+        assert!(
+            spill > 0.07 && spill < on_wall,
+            "neighbour cell catches a dim spill, got {spill}"
+        );
+        assert!(far < 0.07, "far cell stays dark, got {far}");
+    }
+
+    /// Count the lit hourglass halftone cells in a frame (6-point hexagon paths
+    /// with a copper-or-brighter fill inside the map band; the dim outline grid
+    /// is stroke-only/transparent and is not counted).
     fn hg_core_count(out: &egui::FullOutput) -> usize {
         out.shapes
             .iter()
             .filter(|sh| {
                 matches!(&sh.shape, egui::epaint::Shape::Path(p)
                     if p.points.len() == 6
-                        && p.fill.a() >= 150
+                        && p.fill.a() >= 100
                         && p.points.iter().map(|q| q.y).sum::<f32>() / 6.0 >= CHART_TOP)
             })
             .count()
