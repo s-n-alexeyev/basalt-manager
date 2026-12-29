@@ -885,6 +885,12 @@
     "Value {value} is supported by this model's architecture.": "このモデルのアーキテクチャは値 {value} をサポートしています。",
     "Value {value} is not supported by this model's architecture; the engine will not start.": "このモデルのアーキテクチャは値 {value} をサポートしていません；エンジンは起動しません。",
     "This model has an n-gram (PLE) table.": "このモデルには n-gram（PLE）テーブルがあります。",
-    "This model has no n-gram (PLE) table.": "このモデルには n-gram（PLE）テーブルがありません。"
+    "This model has no n-gram (PLE) table.": "このモデルには n-gram（PLE）テーブルがありません。",
+    "Download torrent": "Torrentをダウンロード",
+    "Added to torrent downloads: {name}": "Torrentダウンロードに追加しました：{name}",
+    "Already active in torrents: {name}": "既にTorrentでアクティブ：{name}",
+    "Could not add the torrent: {error}": "Torrentを追加できませんでした：{error}",
+    "No magnet link found on the detail page": "詳細ページにmagnetリンクが見つかりません",
+    "Enter a query above and press Enter to search.": "上にクエリを入力してEnterで検索してください。"
   }
 }

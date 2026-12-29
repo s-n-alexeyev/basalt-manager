@@ -494,6 +494,14 @@ impl TorrentShareApp {
         }
     }
 
+    /// Poll the runtime snapshot immediately, bypassing the idle interval.
+    /// Used when the page switches to the transfer list right after a search
+    /// result was added to OUR torrents, so the new row shows up at once
+    /// (user request 29.12.2026).
+    pub fn force_refresh(&mut self) {
+        self.refresh(true);
+    }
+
     fn selected_snapshot(&self) -> Option<&TorrentSnapshot> {
         let key = self.selected_key.as_deref()?;
         self.snapshots.iter().find(|s| s.registry_key == key)

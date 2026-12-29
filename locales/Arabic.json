@@ -934,6 +934,12 @@
     "Value {value} is supported by this model's architecture.": "القيمة {value} مدعومة ببنية هذا النموذج.",
     "Value {value} is not supported by this model's architecture; the engine will not start.": "القيمة {value} غير مدعومة ببنية هذا النموذج؛ لن يبدأ المحرك.",
     "This model has an n-gram (PLE) table.": "لدى هذا النموذج جدول n-gram (PLE).",
-    "This model has no n-gram (PLE) table.": "ليس لدى هذا النموذج جدول n-gram (PLE)."
+    "This model has no n-gram (PLE) table.": "ليس لدى هذا النموذج جدول n-gram (PLE).",
+    "Download torrent": "تنزيل التورنت",
+    "Added to torrent downloads: {name}": "أُضيف إلى تنزيلات التورنت: {name}",
+    "Already active in torrents: {name}": "نشط بالفعل في التورنت: {name}",
+    "Could not add the torrent: {error}": "تعذّر إضافة التورنت: {error}",
+    "No magnet link found on the detail page": "لم يتم العثور على رابط magnet في صفحة التفاصيل",
+    "Enter a query above and press Enter to search.": "أدخل استعلامًا أعلاه واضغط Enter للبحث."
   }
 }

@@ -1467,6 +1467,10 @@ pub struct TableConfig<'a> {
     /// acts as the shared line between strip and header (user request
     /// 26.12.2026: «смотрелось как часть таблицы»).
     pub flush_top: bool,
+    /// Text painted centred in the body when the table has no rows (the
+    /// search tab's empty state, user request 29.12.2026: a blank body read
+    /// as «the table is broken»). `None` keeps the plain empty body.
+    pub empty_text: Option<String>,
     /// Optional glyph painted instead of the textual caption of one header
     /// column (Models status column: user request 27.12.2026 — «вместо слова
     /// статус в шапке, сделаем глиф вместо надписи»). The sort arrow still
@@ -1502,6 +1506,7 @@ impl<'a> TableConfig<'a> {
             corner_bg: None,
             table_bg: None,
             flush_top: false,
+            empty_text: None,
             header_icons: Vec::new(),
             header_tips: Vec::new(),
         }
@@ -1519,6 +1524,11 @@ impl<'a> TableConfig<'a> {
     }
     pub fn flush_top(mut self, v: bool) -> Self {
         self.flush_top = v;
+        self
+    }
+    /// Centred hint painted in the body when the table has no rows.
+    pub fn empty_text(mut self, v: Option<String>) -> Self {
+        self.empty_text = v;
         self
     }
     pub fn corner_bg(mut self, v: Color32) -> Self {
@@ -2299,6 +2309,26 @@ pub fn table(ui: &mut Ui, state: &mut TableState, cfg: TableConfig<'_>) -> Table
     }
     // Hairline under the header (same thin line tone as the row separators).
     painter.hline(head_rect.x_range(), head_rect.bottom() - 0.5, line_stroke);
+    // Empty state: a centred hint instead of a blank body (user request
+    // 29.12.2026: an empty search table read as «the table is broken»). The
+    // text is wrapped to the body width so a long per-source status line
+    // cannot overflow the card.
+    if cfg.rows.is_empty() {
+        if let Some(t) = &cfg.empty_text {
+            let body = Rect::from_min_max(
+                pos2(view_rect.left(), head_y + head_h),
+                pos2(view_rect.right(), view_rect.bottom()),
+            );
+            if body.width() > 8.0 && body.height() > 8.0 {
+                let wrap_w = (body.width() - 24.0).max(40.0);
+                let galley = ui.ctx().fonts_mut(|f| {
+                    f.layout(t.clone(), header_font(ui), Color32::WHITE, wrap_w)
+                });
+                let pos = body.center() - galley.size() * 0.5;
+                ui.painter().galley(pos, galley, visuals.weak_text_color());
+            }
+        }
+    }
     // Photo-style card (27.12.2026): no outer stroke. Mask only the corner
     // wedges outside the rounded curve so square content fills cannot bleed
     // past the card's rounded corners.

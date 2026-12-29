@@ -8,10 +8,11 @@ use serde_json::Value;
 
 use super::create::magnet_link;
 use super::search::{
-    TorrentRow, merge_rows, parse_apibay, parse_btdigg, parse_rbg, parse_torlock, parse_ytb,
-    query_variants, relevance, relevance_threshold, source_url,
+    TorrentRow, merge_rows, parse_apibay, parse_btdigg, parse_rbg, parse_torlock,
+    parse_torlock_magnet, parse_ytb, query_variants, relevance, relevance_threshold, source_url,
 };
 use super::{load_torrent_registry, DEFAULT_TORRENT_TRACKERS};
+use crate::i18n;
 
 /// All searchable sources (menu order).
 pub const TORRENT_SOURCES: &[&str] =
@@ -166,4 +167,28 @@ pub async fn search_torrents(query: &str, sources: &[String]) -> SearchResult {
 
     result.rows = merge_rows(result.rows);
     result
+}
+
+/// Fetch a torrent detail page (TorLock and similar indexers publish the
+/// magnet only on the detail page) and extract the magnet link from it. Used
+/// by the search tab's internal download for rows that carry no magnet of
+/// their own (user request 29.12.2026: double-click adds to OUR torrent).
+pub async fn resolve_detail_magnet(url: &str) -> Result<String, String> {
+    let client = client();
+    let resp = client
+        .get(url)
+        .timeout(std::time::Duration::from_secs(15))
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+    let status = resp.status();
+    let text = resp.text().await.map_err(|e| e.to_string())?;
+    if !status.is_success() {
+        return Err(format!("HTTP {} — {url}", status.as_u16()));
+    }
+    let magnet = parse_torlock_magnet(&text);
+    if magnet.is_empty() {
+        return Err(i18n::tr("No magnet link found on the detail page"));
+    }
+    Ok(magnet)
 }

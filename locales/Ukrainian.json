@@ -918,6 +918,12 @@
     "Value {value} is supported by this model's architecture.": "Значення {value} підтримується архітектурою цієї моделі.",
     "Value {value} is not supported by this model's architecture; the engine will not start.": "Значення {value} не підтримується архітектурою цієї моделі; рушій не запуститься.",
     "This model has an n-gram (PLE) table.": "Ця модель має n-gram (PLE) таблицю.",
-    "This model has no n-gram (PLE) table.": "У цієї моделі немає n-gram (PLE) таблиці."
+    "This model has no n-gram (PLE) table.": "У цієї моделі немає n-gram (PLE) таблиці.",
+    "Download torrent": "Завантажити торрент",
+    "Added to torrent downloads: {name}": "Додано до торрент-завантажень: {name}",
+    "Already active in torrents: {name}": "Вже є у торрентах: {name}",
+    "Could not add the torrent: {error}": "Не вдалося додати торрент: {error}",
+    "No magnet link found on the detail page": "На сторінці деталей не знайдено magnet-посилання",
+    "Enter a query above and press Enter to search.": "Введіть запит вище та натисніть Enter для пошуку."
   }
 }

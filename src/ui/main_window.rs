@@ -2621,6 +2621,24 @@ impl MainWindowApp {
                         }
                     }
                 });
+                // A search result was added to OUR torrents: switch to the
+                // transfer list so the progress is visible (user request
+                // 29.12.2026: «по двойному клику надо добавлять на закачку в
+                // наш торрент»).
+                if self
+                    .torrent_search
+                    .as_ref()
+                    .is_some_and(|a| a.switch_to_share)
+                {
+                    if let Some(a) = self.torrent_search.as_mut() {
+                        a.switch_to_share = false;
+                    }
+                    self.torrents_tab = 0;
+                    if let Some(sh) = self.torrents.as_mut() {
+                        sh.force_refresh();
+                    }
+                    ui.ctx().request_repaint();
+                }
                 None
             }
             MainTarget::Page(MainPage::Settings) => {
@@ -4156,6 +4174,40 @@ mod tests {
         assert!(
             joined.contains(&i18n::tr("Search tab")),
             "search tab renders: {joined}"
+        );
+    }
+
+    /// After a search result is added to OUR torrents the page switches to the
+    /// transfer list (user request 29.12.2026: «по двойному клику надо
+    /// добавлять на закачку в наш торрент»).
+    #[test]
+    fn switch_to_share_flips_to_transfer_tab() {
+        let (_rt, shared) = shared();
+        let mut app = MainWindowApp::new(
+            shared,
+            MainTarget::Page(MainPage::Torrents),
+            None,
+            None,
+        );
+        let ctx = egui::Context::default();
+        let size = egui::vec2(1100.0, 700.0);
+        app.open_target(MainTarget::TorrentsSearch(Some("q".into())));
+        // First frame: the search tab renders and torrent_search exists.
+        render_frame(&ctx, &mut app, raw_input_with_pointer(size, None));
+        assert_eq!(app.torrents_tab, 1);
+        // Simulate the search body accepting a download.
+        app.torrent_search
+            .as_mut()
+            .expect("search app")
+            .switch_to_share = true;
+        render_frame(&ctx, &mut app, raw_input_with_pointer(size, None));
+        assert_eq!(
+            app.torrents_tab, 0,
+            "an accepted download switches to the transfer list"
+        );
+        assert!(
+            !app.torrent_search.as_ref().unwrap().switch_to_share,
+            "the flag is consumed"
         );
     }
 

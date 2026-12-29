@@ -885,6 +885,12 @@
     "Value {value} is supported by this model's architecture.": "{value} değeri bu modelin mimarisi tarafından desteklenir.",
     "Value {value} is not supported by this model's architecture; the engine will not start.": "{value} değeri bu modelin mimarisi tarafından desteklenmiyor; motor başlamayacak.",
     "This model has an n-gram (PLE) table.": "Bu modelde n-gram (PLE) tablosu var.",
-    "This model has no n-gram (PLE) table.": "Bu modelde n-gram (PLE) tablosu yok."
+    "This model has no n-gram (PLE) table.": "Bu modelde n-gram (PLE) tablosu yok.",
+    "Download torrent": "Torrent indir",
+    "Added to torrent downloads: {name}": "Torrent indirmelerine eklendi: {name}",
+    "Already active in torrents: {name}": "Torrentlerde zaten etkin: {name}",
+    "Could not add the torrent: {error}": "Torrent eklenemedi: {error}",
+    "No magnet link found on the detail page": "Detay sayfasında magnet bağlantısı bulunamadı",
+    "Enter a query above and press Enter to search.": "Yukarıya bir sorgu girin ve aramak için Enter'a basın."
   }
 }

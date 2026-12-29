@@ -473,6 +473,30 @@ mod tests {
     }
 
     #[test]
+    fn torrent_download_keys_present_in_every_locale() {
+        // The search tab's internal-download action (user request 29.12.2026:
+        // «по двойному клику надо добавлять на закачку в наш торрент») needs
+        // its labels / status messages translated in every catalog.
+        for (_stem, json) in BUILTIN_LOCALES {
+            let v: serde_json::Value = serde_json::from_str(json).unwrap();
+            let strings = v
+                .get("strings")
+                .and_then(|s| s.as_object())
+                .unwrap_or_else(|| panic!("{_stem}: no strings object"));
+            for key in [
+                "Download torrent",
+                "Added to torrent downloads: {name}",
+                "Already active in torrents: {name}",
+                "Could not add the torrent: {error}",
+                "No magnet link found on the detail page",
+                "Enter a query above and press Enter to search.",
+            ] {
+                assert!(strings.contains_key(key), "{_stem} missing {key}");
+            }
+        }
+    }
+
+    #[test]
     fn auth_dialog_keys_present_in_every_locale() {
         // The polkit-style password dialog (user request 22.12.2026) needs its
         // title / user line / placeholder translated in every catalog.

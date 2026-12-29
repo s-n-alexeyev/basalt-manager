@@ -885,6 +885,12 @@
     "Value {value} is supported by this model's architecture.": "此模型架构支持值 {value}。",
     "Value {value} is not supported by this model's architecture; the engine will not start.": "此模型架构不支持值 {value}；引擎将无法启动。",
     "This model has an n-gram (PLE) table.": "此模型有 n-gram（PLE）表。",
-    "This model has no n-gram (PLE) table.": "此模型没有 n-gram（PLE）表。"
+    "This model has no n-gram (PLE) table.": "此模型没有 n-gram（PLE）表。",
+    "Download torrent": "下载种子",
+    "Added to torrent downloads: {name}": "已添加到种子下载：{name}",
+    "Already active in torrents: {name}": "已在种子中激活：{name}",
+    "Could not add the torrent: {error}": "无法添加种子：{error}",
+    "No magnet link found on the detail page": "详情页面未找到 magnet 链接",
+    "Enter a query above and press Enter to search.": "在上方输入查询并按 Enter 进行搜索。"
   }
 }

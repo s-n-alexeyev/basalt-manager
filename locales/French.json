@@ -906,6 +906,12 @@
     "Value {value} is supported by this model's architecture.": "La valeur {value} est prise en charge par l'architecture de ce modèle.",
     "Value {value} is not supported by this model's architecture; the engine will not start.": "La valeur {value} n'est pas prise en charge par l'architecture de ce modèle ; le moteur ne démarrera pas.",
     "This model has an n-gram (PLE) table.": "Ce modèle possède une table n-grammes (PLE).",
-    "This model has no n-gram (PLE) table.": "Ce modèle ne possède pas de table n-grammes (PLE)."
+    "This model has no n-gram (PLE) table.": "Ce modèle ne possède pas de table n-grammes (PLE).",
+    "Download torrent": "Télécharger le torrent",
+    "Added to torrent downloads: {name}": "Ajouté aux téléchargements torrent : {name}",
+    "Already active in torrents: {name}": "Déjà actif dans les torrents : {name}",
+    "Could not add the torrent: {error}": "Impossible d'ajouter le torrent : {error}",
+    "No magnet link found on the detail page": "Aucun lien magnet trouvé sur la page de détails",
+    "Enter a query above and press Enter to search.": "Saisissez une requête ci-dessus et appuyez sur Entrée pour rechercher."
   }
 }

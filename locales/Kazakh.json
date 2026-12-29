@@ -885,6 +885,12 @@
     "Value {value} is supported by this model's architecture.": "{value} мәні осы модельдің архитектурасында қолдау табады.",
     "Value {value} is not supported by this model's architecture; the engine will not start.": "{value} мәні осы модельдің архитектурасында қолдау таппайды; қозғалтқыш іске қосылмайды.",
     "This model has an n-gram (PLE) table.": "Осы модельде n-gram (PLE) кестесі бар.",
-    "This model has no n-gram (PLE) table.": "Осы модельде n-gram (PLE) кестесі жоқ."
+    "This model has no n-gram (PLE) table.": "Осы модельде n-gram (PLE) кестесі жоқ.",
+    "Download torrent": "Торрентті жүктеу",
+    "Added to torrent downloads: {name}": "Торрент жүктелімдеріне қосылды: {name}",
+    "Already active in torrents: {name}": "Торренттерде бар: {name}",
+    "Could not add the torrent: {error}": "Торрентті қосу мүмкін болмады: {error}",
+    "No magnet link found on the detail page": "Толық бетте magnet-сілтеме табылмады",
+    "Enter a query above and press Enter to search.": "Жоғарыға сұраныс енгізіп, іздеу үшін Enter басыңыз."
   }
 }

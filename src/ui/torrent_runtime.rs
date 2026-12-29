@@ -56,7 +56,7 @@ fn dht_nodes_from_cfg(cfg: &Config) -> Vec<String> {
 /// Synchronous best-effort preview of a source: known info hash + display
 /// name (used for immediate registry/telemetry rows before the async job
 /// resolves; URL/remote inputs are unknown until fetched).
-fn preview_source(src: &TorrentSource) -> (String, String) {
+pub(crate) fn preview_source(src: &TorrentSource) -> (String, String) {
     match src {
         TorrentSource::Magnet(raw) => match parse_magnet(raw) {
             Ok(m) => {
@@ -159,17 +159,35 @@ fn seeder_name_active(shared: &Shared, name: &str) -> bool {
     false
 }
 
+/// Outcome of [`start_download`] for the calling UI: lets the search tab
+/// report «added» / «already active» instead of silently ignoring the click
+/// (user request 29.12.2026).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StartOutcome {
+    /// The job was inserted and runs in this process.
+    Started,
+    /// A download/seeder for this hash is already active; nothing started.
+    AlreadyActive,
+    /// Delegated to the tray daemon over IPC and delivered.
+    Forwarded,
+    /// The tray daemon socket could not be reached (the user was notified).
+    Unreachable,
+}
+
 /// Start a download job (magnet/URL/.torrent/hash) or focus/ignore duplicates.
 /// In tray-daemon dialog children the work is delegated to the daemon via IPC.
-pub fn start_download(shared: Shared, source: TorrentSource) {
+pub fn start_download(shared: Shared, source: TorrentSource) -> StartOutcome {
     if crate::ipc::is_child() {
-        ipc_lost_notice(&crate::ipc::Msg::TorrentStart(source));
-        return;
+        return if ipc_lost_notice(&crate::ipc::Msg::TorrentStart(source)) {
+            StartOutcome::Forwarded
+        } else {
+            StartOutcome::Unreachable
+        };
     }
     let cfg = shared.config();
     let (hash_hint, name_hint) = preview_source(&source);
     if !hash_hint.is_empty() && hash_present(&shared, &hash_hint) {
-        return;
+        return StartOutcome::AlreadyActive;
     }
     let telemetry = Arc::new(TorrentTelemetry::new(&name_hint, &hash_hint));
     telemetry.set_name(&name_hint);
@@ -194,7 +212,7 @@ pub fn start_download(shared: Shared, source: TorrentSource) {
                     .unwrap_or_default()
                     == low
             }) {
-                return;
+                return StartOutcome::AlreadyActive;
             }
         }
         map.insert(
@@ -348,6 +366,7 @@ pub fn start_download(shared: Shared, source: TorrentSource) {
             }
         }
     });
+    StartOutcome::Started
 }
 
 fn models_dir_of_shared(shared: &Shared) -> PathBuf {
@@ -356,8 +375,8 @@ fn models_dir_of_shared(shared: &Shared) -> PathBuf {
 
 /// Child→daemon torrent command with delivery feedback: a stale/dead daemon
 /// used to swallow start/stop/resume/remove silently (the row simply never
-/// changed). Warn loudly instead.
-fn ipc_lost_notice(msg: &crate::ipc::Msg) {
+/// changed). Warn loudly instead. Returns whether the command was delivered.
+fn ipc_lost_notice(msg: &crate::ipc::Msg) -> bool {
     if !crate::ipc::emit_checked(msg) {
         let cfg = crate::config::Config::load();
         let service = if cfg.service.trim().is_empty() {
@@ -369,6 +388,9 @@ fn ipc_lost_notice(msg: &crate::ipc::Msg) {
             &service,
             &crate::i18n::tr("Could not reach the tray daemon; the command was not executed."),
         );
+        false
+    } else {
+        true
     }
 }
 
