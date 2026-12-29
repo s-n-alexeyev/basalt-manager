@@ -63,6 +63,9 @@ pub enum VectorIcon {
     Info,
     /// Sidebar collapse toggle: panel with a chevron towards the edge.
     SidebarCollapse,
+    /// Sidebar expand (mirror of [`VectorIcon::SidebarCollapse`]: panel +
+    /// right chevron) — shown on brand hover while the rail is collapsed.
+    SidebarExpand,
     /// Window button: minimize (horizontal bar).
     Minimize,
     /// Window button: maximize (square outline).
@@ -115,7 +118,7 @@ pub enum VectorIcon {
 
 impl VectorIcon {
     /// Every icon variant — used by tests and the asset rasteriser.
-    pub const ALL: [VectorIcon; 44] = [
+    pub const ALL: [VectorIcon; 45] = [
         VectorIcon::Home,
         VectorIcon::Models,
         VectorIcon::Monitoring,
@@ -139,6 +142,7 @@ impl VectorIcon {
         VectorIcon::Speed,
         VectorIcon::Info,
         VectorIcon::SidebarCollapse,
+        VectorIcon::SidebarExpand,
         VectorIcon::Minimize,
         VectorIcon::Maximize,
         VectorIcon::Refresh,
@@ -203,6 +207,9 @@ impl VectorIcon {
             VectorIcon::Info => include_str!("../../assets/icons/info.svg"),
             VectorIcon::SidebarCollapse => {
                 include_str!("../../assets/icons/sidebar_collapse.svg")
+            }
+            VectorIcon::SidebarExpand => {
+                include_str!("../../assets/icons/sidebar_expand.svg")
             }
             VectorIcon::Minimize => include_str!("../../assets/icons/minimize.svg"),
             VectorIcon::Maximize => include_str!("../../assets/icons/maximize.svg"),

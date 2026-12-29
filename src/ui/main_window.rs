@@ -521,6 +521,17 @@ fn sidebar_row(
 
 /// Sidebar brand logo palette: on a light theme the `dark` palette is
 /// replaced with `light` so the hexagons stay visible on the white panel.
+/// Glyph painted next to the brand on hover: the sidebar collapse mark,
+/// mirrored into the expand mark while the rail is collapsed (user request
+/// 29.12.2026).
+fn brand_hover_icon(collapsed: bool) -> VectorIcon {
+    if collapsed {
+        VectorIcon::SidebarExpand
+    } else {
+        VectorIcon::SidebarCollapse
+    }
+}
+
 pub(crate) fn brand_logo_theme(cfg_theme: &str, light: bool) -> String {
     if light && cfg_theme.trim().eq_ignore_ascii_case("dark") {
         "light".to_string()
@@ -2197,26 +2208,34 @@ impl MainWindowApp {
             brand_font,
             ui.visuals().strong_text_color(),
         );
+        // Hover glyph slot (user request 29.12.2026: «убери плашку… при
+        // наведении добавлять значок… сворачивание меню, а когда меню
+        // свёрнуто — отзеркаленный значок разворачивания»): no background
+        // plate anymore, the old collapse mark appears in its own slot on
+        // hover; the slot stays inside the click hit rect.
+        let icon_slot_w = 26.0;
+        let icon_center = egui::pos2(
+            logo_rect.right() + 9.0 + brand_g.size().x + 6.0 + icon_slot_w * 0.5,
+            row.center().y,
+        );
         let brand_hit = egui::Rect::from_min_max(
             row.left_top(),
-            egui::pos2(
-                logo_rect.right() + 9.0 + brand_g.size().x + 8.0,
-                row.bottom(),
-            ),
+            egui::pos2(icon_center.x + icon_slot_w * 0.5 + 2.0, row.bottom()),
         );
         let brand_resp = ui.interact(
             brand_hit,
             ui.scope_id().with("topbar_brand"),
             Sense::click(),
         );
+        let collapsed_now = self.shared.with_config(|c| c.sidebar_collapsed);
         if brand_resp.hovered() {
-            ui.painter().rect_filled(
-                brand_hit.shrink2(egui::vec2(2.0, 4.0)),
-                CornerRadius::same(widgets::CORNER_R as u8),
-                ui.visuals().widgets.hovered.bg_fill,
+            vector_icons::paint_icon(
+                ui,
+                egui::Rect::from_center_size(icon_center, egui::vec2(18.0, 18.0)),
+                brand_hover_icon(collapsed_now),
+                ui.visuals().text_color(),
             );
         }
-        let collapsed_now = self.shared.with_config(|c| c.sidebar_collapsed);
         let brand_resp = brand_resp
             .on_hover_cursor(egui::CursorIcon::PointingHand)
             .on_hover_text(i18n::tr(if collapsed_now {
@@ -4290,6 +4309,55 @@ mod tests {
             .filter(|sh| matches!(&sh.shape, egui::Shape::Text(_)))
             .count();
         let _ = collapsed_icons;
+    }
+
+    /// Brand hover (user request 29.12.2026): the old background plate is
+    /// gone; instead the collapse glyph (mirrored into the expand glyph on
+    /// the collapsed rail) appears in its own slot.
+    #[test]
+    fn topbar_brand_hover_shows_glyph_without_plate() {
+        assert_eq!(brand_hover_icon(false), VectorIcon::SidebarCollapse);
+        assert_eq!(brand_hover_icon(true), VectorIcon::SidebarExpand);
+
+        let _guard = crate::ui::measure_guard();
+        let ctx = crate::ui::measure_context();
+        let (_rt, shared) = shared();
+        let size = egui::vec2(1280.0, 820.0);
+        let mut app = MainWindowApp::new(shared, MainTarget::Page(MainPage::Home), None, None);
+        let idle = render_frame(&ctx, &mut app, raw_input_with_pointer(size, None));
+        let brand = idle
+            .shapes
+            .iter()
+            .find_map(|sh| match &sh.shape {
+                egui::epaint::Shape::Text(t) if t.galley.text() == "basalt-manager" => {
+                    Some(egui::Rect::from_min_size(t.pos, t.galley.size()))
+                }
+                _ => None,
+            })
+            .expect("brand text");
+        // Warm-up so the hover interaction registers, then hover the brand.
+        let at = brand.center();
+        let _ = render_frame(&ctx, &mut app, raw_input_with_pointer(size, Some(at)));
+        let hover = render_frame(&ctx, &mut app, raw_input_with_pointer(size, Some(at)));
+        let hovered_fill = egui::Visuals::dark().widgets.hovered.bg_fill;
+        let plate = hover.shapes.iter().any(|sh| match &sh.shape {
+            egui::epaint::Shape::Rect(r) => {
+                r.fill == hovered_fill && r.rect.intersects(brand.expand(24.0))
+            }
+            _ => false,
+        });
+        assert!(!plate, "the hover plate must be gone");
+        let meshes = |out: &egui::FullOutput| {
+            out.shapes
+                .iter()
+                .filter(|sh| matches!(&sh.shape, egui::epaint::Shape::Mesh(_)))
+                .count()
+        };
+        assert_eq!(
+            meshes(&hover),
+            meshes(&idle) + 1,
+            "exactly the collapse glyph appears on hover"
+        );
     }
 
     /// Engine («Движок») page replaces Monitoring and carries the four desktop
