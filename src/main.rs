@@ -238,7 +238,11 @@ fn main() {
         ui::host::run_tray_daemon(shared.clone(), t, wizard_needed);
         // run_tray_daemon never returns.
     }
-    let mode = if tray.is_some() {
+    // Windows: the tray icon is an ADD-ON to the visible unified main
+    // window (user request: «окно при старте, закрытие в трей») — the
+    // hidden 1-px root Tray mode stays Unix-only (Wayland cannot unmap a
+    // mapped toplevel client-side, Windows has no such constraint).
+    let mode = if tray.is_some() && !cfg!(windows) {
         ui::host::HostMode::Tray
     } else {
         ui::host::HostMode::Window

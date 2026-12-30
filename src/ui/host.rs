@@ -771,6 +771,12 @@ pub struct HostApp {
     /// Context slot filled on the first MainChild frame so the command socket
     /// listener thread can wake the event loop.
     main_cmd_ctx: Option<Arc<Mutex<Option<egui::Context>>>>,
+    /// Windows tray host: the root window is currently hidden to the tray
+    /// (closed by the user) — «окно при старте, закрытие в трей».
+    root_hidden: bool,
+    /// Pending «show + focus the root window» request (tray menu / icon
+    /// click while hidden), consumed in `logic`.
+    want_show_root: bool,
 }
 
 impl HostApp {
@@ -872,6 +878,8 @@ impl HostApp {
             last_trim: Instant::now(),
             main_window,
             main_cmd_ctx: None,
+            root_hidden: false,
+            want_show_root: false,
         }
     }
 
@@ -968,6 +976,8 @@ impl HostApp {
             last_trim: Instant::now(),
             main_window: None,
             main_cmd_ctx: None,
+            root_hidden: false,
+            want_show_root: false,
         }
     }
 
@@ -1061,6 +1071,8 @@ impl HostApp {
             last_trim: Instant::now(),
             main_window,
             main_cmd_ctx: cmd_ctx,
+            root_hidden: false,
+            want_show_root: false,
         }
     }
 
@@ -1211,7 +1223,11 @@ impl HostApp {
         match id {
             "quit" => std::process::exit(0),
             "open" | "window" => {
-                if let Some(mw) = self.main_window.as_mut() {
+                if self.root_hidden {
+                    // Hidden to the tray: `logic` consumes the request
+                    // (show + focus + navigate), not the legacy fallback.
+                    self.want_show_root = true;
+                } else if let Some(mw) = self.main_window.as_mut() {
                     mw.open_target(MainTarget::Page(MainPage::Home));
                 } else {
                     self.shared.open_dialog(DialogKind::Models);
@@ -1253,7 +1269,9 @@ impl HostApp {
             // v2.0: tray click opens/focuses the unified window page; the
             // in-process Window mode is always visible here (focus no-op).
             "window" => {
-                if let Some(mw) = self.main_window.as_mut() {
+                if self.root_hidden {
+                    self.want_show_root = true;
+                } else if let Some(mw) = self.main_window.as_mut() {
                     mw.open_target(MainTarget::Page(MainPage::Home));
                 }
             }
@@ -1922,6 +1940,31 @@ impl eframe::App for HostApp {
         if let Some(mw) = self.main_window.as_mut() {
             mw.logic(ctx);
         }
+        // Windows tray host: closing the root window (self-drawn X or
+        // Alt+F4) hides it to the tray instead of exiting (user request:
+        // «окно при старте, закрытие в трей»). egui exits the app after a
+        // root close frame unless `CancelClose` is sent, so latch + cancel
+        // here, then hide the root; the tray keeps the engine alive.
+        if cfg!(windows) && self.tray.is_some() && !self.root_hidden {
+            let close_req = ctx.input(|i| {
+                i.raw
+                    .viewports
+                    .get(&ViewportId::ROOT)
+                    .map(|vi| vi.close_requested())
+                    .unwrap_or(false)
+            });
+            if close_req {
+                ctx.send_viewport_cmd_to(
+                    ViewportId::ROOT,
+                    egui::ViewportCommand::CancelClose,
+                );
+                ctx.send_viewport_cmd_to(
+                    ViewportId::ROOT,
+                    egui::ViewportCommand::Visible(false),
+                );
+                self.root_hidden = true;
+            }
+        }
         // 1. Menu events.
         loop {
             match MenuEvent::receiver().try_recv() {
@@ -1961,6 +2004,23 @@ impl eframe::App for HostApp {
                     self.refresh_tray();
                 }
                 _ => {}
+            }
+        }
+        // Windows tray host: a pending «show the root window» request (tray
+        // menu / icon click while hidden) restores visibility + focus and
+        // navigates the unified window to Home.
+        if self.want_show_root {
+            self.want_show_root = false;
+            if self.root_hidden {
+                self.root_hidden = false;
+                ctx.send_viewport_cmd_to(
+                    ViewportId::ROOT,
+                    egui::ViewportCommand::Visible(true),
+                );
+            }
+            ctx.send_viewport_cmd_to(ViewportId::ROOT, egui::ViewportCommand::Focus);
+            if let Some(mw) = self.main_window.as_mut() {
+                mw.open_target(MainTarget::Page(MainPage::Home));
             }
         }
         // 3. Sudo password result → run the pending action.
