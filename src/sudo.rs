@@ -409,6 +409,37 @@ impl Sudo {
         }
     }
 
+    /// Windows: locate the `uv` executable in the known install locations
+    /// before falling back to the bare name (PATH). A uv installed outside
+    /// PATH (cargo bin, pip/pipx, scoop, chocolatey, LocalAppData) still
+    /// resolves (user report: «program not found» on Windows).
+    #[cfg(windows)]
+    fn uv_program() -> String {
+        let mut candidates: Vec<std::path::PathBuf> = Vec::new();
+        if let Ok(local) = std::env::var("LOCALAPPDATA") {
+            candidates.push(
+                std::path::Path::new(&local)
+                    .join("Programs")
+                    .join("uv")
+                    .join("uv.exe"),
+            );
+        }
+        if let Ok(profile) = std::env::var("USERPROFILE") {
+            let p = std::path::Path::new(&profile);
+            candidates.push(p.join(".cargo").join("bin").join("uv.exe"));
+            candidates.push(p.join(".local").join("bin").join("uv.exe"));
+            candidates.push(p.join("scoop").join("shims").join("uv.exe"));
+        }
+        candidates
+            .push(std::path::Path::new(r"C:\ProgramData\chocolatey\bin\uv.exe").to_path_buf());
+        for cand in &candidates {
+            if cand.is_file() {
+                return cand.to_string_lossy().into_owned();
+            }
+        }
+        "uv".to_string()
+    }
+
     /// `cd <dir> && sudo uv sync` on Unix, plain `uv sync` in `<dir>` on
     /// Windows. Engine install/update requires this project sync after archive
     /// restore and before unit/service restart; failure/missing uv aborts.
@@ -419,7 +450,7 @@ impl Sudo {
         }
         #[cfg(not(unix))]
         {
-            self.run_plain_in_dir(&["uv".to_string(), "sync".to_string()], dir)
+            self.run_plain_in_dir(&[Self::uv_program(), "sync".to_string()], dir)
         }
     }
 

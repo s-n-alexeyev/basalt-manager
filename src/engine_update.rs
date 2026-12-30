@@ -842,10 +842,11 @@ fn run_required_uv_sync(sudo: &Sudo, target_dir: &Path) -> Result<(), String> {
     } else {
         output
     };
-    let missing = detail.to_ascii_lowercase().contains("uv")
-        && (detail.to_ascii_lowercase().contains("not found")
-            || detail.contains("No such file")
-            || res.code == 127);
+    let dl = detail.to_ascii_lowercase();
+    let missing = dl.contains("program not found")
+        || dl.contains("no such file")
+        || res.code == 127
+        || (dl.contains("uv") && dl.contains("not found"));
     Err(if missing {
         format!(
             "uv sync failed in {}: uv is not installed or not in PATH ({detail})",

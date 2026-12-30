@@ -2289,7 +2289,6 @@ impl eframe::App for HostApp {
         if let Some(mw) = self.main_window.as_mut() {
             // The top bar drags the window via winit's interactive move; the
             // handle is only available on the frame.
-            #[cfg(target_os = "linux")]
             mw.set_winit_window(frame.winit_window().cloned());
             mw.render(ui);
             // A press that started a compositor interactive move/resize lost

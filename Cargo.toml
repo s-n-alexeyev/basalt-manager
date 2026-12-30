@@ -23,6 +23,12 @@ tray-ksni = ["tray-icon/ksni"]
 tray-ayatana = ["tray-icon/libappindicator"]
 
 [dependencies]
+# winit is a common dependency now: the Windows frameless chrome drives
+# the interactive move/resize through the native handle (user report: the
+# window could not be dragged by the title nor resized on Windows). The
+# Wayland-only features stay linux-gated below; cargo unifies features
+# across both declarations of the same package.
+winit = { version = "0.30.13", default-features = false, features = ["rwh_06"] }
 # Clipboard read for the config editor context menu (Copy/Paste/Select all);
 # egui itself only writes the clipboard. Already in the tree via egui-winit.
 arboard = "3.7"
@@ -104,9 +110,9 @@ webkit2gtk = "3.1.0"
 
 # Wayland window backend (Linux only, no X11). Used for the
 # `EventLoopBuilderExtWayland::with_wayland` hook in main.rs.
+
 [target.'cfg(target_os = "linux")'.dependencies]
-winit = { version = "0.30.13", default-features = false, features = [
-    "rwh_06",
+winit = { version = "0.30.13", features = [
     "wayland",
     "wayland-dlopen",
     "wayland-csd-adwaita",
