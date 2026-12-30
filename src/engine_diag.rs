@@ -15,7 +15,7 @@ use crate::config::Config;
 use crate::i18n;
 use crate::service;
 use crate::sudo::Sudo;
-use crate::util::{expanduser, shlex_split};
+use crate::util::{expanduser, split_command_line};
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct DoctorCheck {
@@ -252,7 +252,7 @@ pub fn parse_gpu_plan_json(raw: &str) -> Option<GpuPlanSummary> {
 /// (command mode) or the resolved service/well-known target (daemon mode).
 pub fn resolve_engine_binary(cfg: &Config, sudo: &Sudo) -> (Option<PathBuf>, Option<PathBuf>) {
     if !cfg.launch_mode_is_daemon() {
-        let argv = shlex_split(cfg.launch_command.trim());
+        let argv = split_command_line(cfg.launch_command.trim());
         if let Some(first) = argv.first() {
             let exe = expanduser(first);
             if exe.is_file() {

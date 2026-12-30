@@ -500,8 +500,13 @@ fn run_install_work(
         setup_plan_override.or_else(|| engine_update::engine_setup_plan(&cfg, &shared.sudo));
     let mut base: InstallBase = engine_update::plan_engine_install(&cfg, &shared.sudo, setup);
     if base.needs_mode_prompt {
+        let service_label = if cfg!(windows) {
+            i18n::tr("Windows service (SCM)")
+        } else {
+            i18n::tr("System service (systemd)")
+        };
         let options = vec![
-            i18n::tr("System service (systemd)"),
+            service_label,
             i18n::tr("Launch command (run by the app)"),
         ];
         let text = i18n::tr_f(
@@ -642,13 +647,19 @@ fn run_install_work(
             install_error(shared, &tag, &err);
         }
         InstallResult::Ok { warning } => {
-            if mode == InstallMode::FreshCommand {
+            if mode == InstallMode::FreshCommand || (cfg!(windows) && mode == InstallMode::FreshUnit)
+            {
                 let config_path = base.config_path.clone();
                 let launch =
                     engine_update::engine_launch_command(&target_dir, config_path.as_deref(), lazy);
+                let launch_mode = if cfg!(windows) && mode == InstallMode::FreshUnit {
+                    crate::config::LAUNCH_MODE_DAEMON
+                } else {
+                    crate::config::LAUNCH_MODE_COMMAND
+                };
                 {
                     let mut cfg = shared.cfg.lock().unwrap();
-                    cfg.launch_mode = crate::config::LAUNCH_MODE_COMMAND.to_string();
+                    cfg.launch_mode = launch_mode.to_string();
                     cfg.launch_command = launch;
                 }
                 shared.save_config();

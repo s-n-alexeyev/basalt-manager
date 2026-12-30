@@ -797,7 +797,7 @@
     "idle · {ago} s ago": "خاملة · منذ {ago} ث",
     "{rate} tok/s · {ago} s ago": "منذ {ago} ث · {rate} tok/s",
     "{rate} tok/s · now": "الآن · {rate} tok/s",
-    "Each cell is {per} experts in layer order ({cells} cells, {total} experts). Tint: the slowest place serving over a quarter of its lookups (violet: a peer card, dark with an outline: RAM or SSD). Glow and sparks: busier than most cells right now.": "كل خلية تمثل {per} خبراء بترتيب الطبقات ({cells} خلية، {total} خبير). اللون: أبطأ مصدر خدم أكثر من ربع استدعاءاتها (بنفسجي: بطاقة أخرى، داكن بإطار: RAM أو SSD). الوهج والشرارات: خلايا أنشط من معظم الخلايا الآن.",
+    "Each cell is {per} experts in layer order ({cells} cells, {total} experts). Tint: the slowest place serving over a quarter of its lookups (violet: a peer card, slate: CPU, amber: SSD). Glow and sparks: busier than most cells right now.": "كل خلية تمثل {per} خبراء بترتيب الطبقات ({cells} خلية، {total} خبير). اللون: أبطأ مصدر خدم أكثر من ربع استدعاءاتها (بنفسجي: بطاقة أخرى، أردوازي: CPU، كهرماني: SSD). الوهج والشرارات: خلايا أنشط من معظم الخلايا الآن.",
     "{per} experts a cell · Glow: busier than usual": "خبراء لكل خلية: {per} · الوهج: نشاط أعلى من المعتاد",
     "{n} experts on SSD ({gib} GiB) · needs {gib} GiB more RAM": "خبراء على SSD: {n} ({gib} GiB) · يلزم {gib} GiB إضافية من RAM",
     "SSD in use": "يُستخدم SSD",

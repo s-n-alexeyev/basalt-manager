@@ -225,6 +225,16 @@ pub fn apply_wizard_choice(shared: &Shared, choice: &WizardChoice) -> Result<Vec
         }
     }
 
+    // Windows daemon mode with an already-present engine (skip-download
+    // wizard path): register/update the manager-owned Windows service now.
+    // The FreshUnit install path registers it in the elevated install worker.
+    #[cfg(windows)]
+    if launch_mode == crate::config::LAUNCH_MODE_DAEMON && choice.skip_download {
+        if let Err(e) = crate::service::ensure_windows_service(&shared.config()) {
+            notes.push(format!("Windows service registration failed: {e}"));
+        }
+    }
+
     // Side effects (mirror the tail of `_apply_setup_settings`): restart the
     // engine when it was active and the config moved/changed; rewrite the
     // systemd unit when the config moved in daemon mode.

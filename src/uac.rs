@@ -80,14 +80,11 @@ pub fn run_elevated(exe: &Path, args: &[String]) -> Result<(), String> {
     }
 }
 
-/// Quote one command-line argument (Windows convention: wrap in double quotes
-/// when it contains spaces; escape embedded quotes).
+/// Quote one command-line argument for the Windows command line (always
+/// double-quoted with proper backslash/quote escaping; single quotes are
+/// ordinary characters on Windows).
 fn quote_arg(s: &str) -> String {
-    if s.is_empty() || s.contains(' ') {
-        format!("\"{}\"", s.replace('"', "\\\""))
-    } else {
-        s.to_string()
-    }
+    crate::util::windows_quote_arg(s)
 }
 
 /// Whether writing into `dir` (creating it if needed) requires elevation.

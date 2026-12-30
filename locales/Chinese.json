@@ -755,7 +755,7 @@
     "idle · {ago} s ago": "空闲 · {ago} 秒前",
     "{rate} tok/s · {ago} s ago": "{rate} tok/s · {ago} 秒前",
     "{rate} tok/s · now": "{rate} tok/s · 当前",
-    "Each cell is {per} experts in layer order ({cells} cells, {total} experts). Tint: the slowest place serving over a quarter of its lookups (violet: a peer card, dark with an outline: RAM or SSD). Glow and sparks: busier than most cells right now.": "每格按层顺序代表 {per} 个专家（共 {cells} 格，{total} 个专家）。颜色表示承担超过四分之一调用的最慢位置（紫色：对等卡，深色带边框：内存或 SSD）。光晕和火花表示此刻比多数格子更忙。",
+    "Each cell is {per} experts in layer order ({cells} cells, {total} experts). Tint: the slowest place serving over a quarter of its lookups (violet: a peer card, slate: CPU, amber: SSD). Glow and sparks: busier than most cells right now.": "每格按层顺序代表 {per} 个专家（共 {cells} 格，{total} 个专家）。颜色表示承担超过四分之一调用的最慢位置（紫色：对等卡，石板灰：CPU，琥珀色：SSD）。光晕和火花表示此刻比多数格子更忙。",
     "{per} experts a cell · Glow: busier than usual": "每格 {per} 个专家 · 光晕：更忙",
     "{n} experts on SSD ({gib} GiB) · needs {gib} GiB more RAM": "{n} 个专家在 SSD（{gib} GiB）· 还需 {gib} GiB 内存",
     "SSD in use": "SSD 使用中",

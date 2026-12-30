@@ -43,4 +43,8 @@ pub mod wayland_icon;
 #[cfg(windows)]
 pub mod uac;
 #[cfg(windows)]
+pub mod win_process;
+#[cfg(windows)]
+pub mod win_service_runner;
+#[cfg(windows)]
 pub mod win_services;

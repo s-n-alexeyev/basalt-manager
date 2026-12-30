@@ -254,7 +254,7 @@ impl BenchApp {
         if preset.id == "community" {
             return None;
         }
-        Some(crate::util::shlex_split(&self.args_text))
+        Some(crate::util::split_command_line(&self.args_text))
     }
 
     fn build_current_command(&self, preset: &BenchPreset) -> Result<Vec<String>, String> {

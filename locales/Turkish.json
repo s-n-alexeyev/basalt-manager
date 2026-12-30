@@ -755,7 +755,7 @@
     "idle · {ago} s ago": "boşta · {ago} sn önce",
     "{rate} tok/s · {ago} s ago": "{rate} tok/s · {ago} sn önce",
     "{rate} tok/s · now": "{rate} tok/s · şimdi",
-    "Each cell is {per} experts in layer order ({cells} cells, {total} experts). Tint: the slowest place serving over a quarter of its lookups (violet: a peer card, dark with an outline: RAM or SSD). Glow and sparks: busier than most cells right now.": "Her hücre katman sırasında {per} uzmandır ({cells} hücre, {total} uzman). Renk: aramalarının dörtte birinden fazlasına hizmet eden en yavaş yer (mor: eş kart, koyu ve dış çizgili: RAM veya SSD). Parıltı ve kıvılcımlar: şu an çoğu hücreden daha meşgul.",
+    "Each cell is {per} experts in layer order ({cells} cells, {total} experts). Tint: the slowest place serving over a quarter of its lookups (violet: a peer card, slate: CPU, amber: SSD). Glow and sparks: busier than most cells right now.": "Her hücre katman sırasında {per} uzmandır ({cells} hücre, {total} uzman). Renk: aramalarının dörtte birinden fazlasına hizmet eden en yavaş yer (mor: eş kart, arduvaz: CPU, kehribar: SSD). Parıltı ve kıvılcımlar: şu an çoğu hücreden daha meşgul.",
     "{per} experts a cell · Glow: busier than usual": "Bir hücrede {per} uzman · Parlaklık: her zamankinden daha meşgul",
     "{n} experts on SSD ({gib} GiB) · needs {gib} GiB more RAM": "SSD'de {n} uzman ({gib} GiB) · {gib} GiB daha RAM gerekli",
     "SSD in use": "SSD kullanımda",

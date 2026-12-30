@@ -1192,7 +1192,8 @@ pub fn engine_is_active(shared: &Shared) -> bool {
         }
         return false;
     }
-    crate::service::service_is_active(&shared.sudo, &cfg.service)
+    let svc = crate::service::resolved_service_name(&cfg);
+    crate::service::service_is_active(&shared.sudo, &svc)
 }
 
 /// Engine-active check for dialog children: the tray daemon owns the command
@@ -1280,7 +1281,8 @@ pub fn stop_backend_result(shared: &Shared) -> Result<(), String> {
         crate::ipc::send(&crate::ipc::Msg::StopBusy);
     }
     if cfg.launch_mode_is_daemon() {
-        let res = crate::service::stop_daemon(&shared.sudo, &cfg.service);
+        let svc = crate::service::resolved_service_name(&cfg);
+        let res = crate::service::stop_daemon(&shared.sudo, &svc);
         if res.is_ok() {
             crate::ipc::send(&crate::ipc::Msg::ConfigChanged);
         }
@@ -1304,7 +1306,13 @@ pub fn start_backend(shared: &Shared) -> Result<(), String> {
         if crate::service::daemon_requires_password() && shared.sudo.password().is_empty() {
             return Err("sudo password required".to_string());
         }
-        match crate::service::start_daemon(&shared.sudo, &cfg.service) {
+        #[cfg(windows)]
+        if let Err(e) = crate::service::ensure_windows_service(&cfg) {
+            crate::util::warn(&format!("start failed: {e}"));
+            return Err(e);
+        }
+        let svc = crate::service::resolved_service_name(&cfg);
+        match crate::service::start_daemon(&shared.sudo, &svc) {
             Ok(()) => Ok(()),
             Err(e) => {
                 crate::util::warn(&format!("start failed: {e}"));

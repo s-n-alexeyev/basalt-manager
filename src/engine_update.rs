@@ -548,19 +548,44 @@ fn shlex_quote(s: &str) -> String {
     }
 }
 
+fn launch_command_text(windows: bool, exe: &str, cfg_path: &str, lazy: bool) -> String {
+    if windows {
+        // Windows: double quotes only, backslashes literal (never single
+        // quotes — the engine spawned a bogus path when the generated command
+        // used POSIX quoting).
+        let cmd = format!(
+            "{} serve --config {}",
+            crate::util::windows_quote_arg(exe),
+            crate::util::windows_quote_arg(cfg_path)
+        );
+        if lazy {
+            format!("{cmd} --lazy")
+        } else {
+            cmd
+        }
+    } else {
+        let cmd = format!(
+            "{} serve --config {}",
+            shlex_quote(exe),
+            shlex_quote(cfg_path)
+        );
+        if lazy {
+            format!("{cmd} --lazy")
+        } else {
+            cmd
+        }
+    }
+}
+
 pub fn engine_launch_command(target_dir: &Path, config_path: Option<&Path>, lazy: bool) -> String {
     let default_cfg = engine_config_path(target_dir);
     let cfg_path = config_path.unwrap_or(&default_cfg);
-    let cmd = format!(
-        "{} serve --config {}",
-        shlex_quote(&engine_bin_path(target_dir).to_string_lossy()),
-        shlex_quote(&cfg_path.to_string_lossy())
-    );
-    if lazy {
-        format!("{cmd} --lazy")
-    } else {
-        cmd
-    }
+    launch_command_text(
+        cfg!(windows),
+        &engine_bin_path(target_dir).to_string_lossy(),
+        &cfg_path.to_string_lossy(),
+        lazy,
+    )
 }
 
 pub fn engine_unit_text(service: &str, target_dir: &Path, config_path: Option<&Path>, lazy: bool) -> String {
@@ -1342,42 +1367,97 @@ fn copy_file_to(src: &Path, dst: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// Clear the read-only attribute recursively so Windows lets us delete the
+/// tree (read-only files fail removal with access denied / os error 5).
+#[cfg(windows)]
+fn clear_readonly_tree(path: &Path, errs: &mut Vec<String>) {
+    let Ok(meta) = std::fs::symlink_metadata(path) else {
+        return;
+    };
+    if meta.is_dir() {
+        if let Ok(entries) = std::fs::read_dir(path) {
+            for e in entries.flatten() {
+                clear_readonly_tree(&e.path(), errs);
+            }
+        }
+    } else if meta.permissions().readonly() {
+        let mut perm = meta.permissions();
+        perm.set_readonly(false);
+        if let Err(e) = std::fs::set_permissions(path, perm) {
+            errs.push(format!("{}: read-only unlock: {e}", path.display()));
+        }
+    }
+}
+
+#[cfg(windows)]
+fn remove_entry_force(path: &Path) -> std::io::Result<()> {
+    let meta = std::fs::symlink_metadata(path)?;
+    if meta.is_dir() {
+        let mut unlock_errs = Vec::new();
+        clear_readonly_tree(path, &mut unlock_errs);
+        std::fs::remove_dir_all(path)
+    } else {
+        if meta.permissions().readonly() {
+            let mut perm = meta.permissions();
+            perm.set_readonly(false);
+            let _ = std::fs::set_permissions(path, perm);
+        }
+        std::fs::remove_file(path)
+    }
+}
+
 /// Remove everything in `target` except the entry named `keep` (mirrors the
 /// Unix `find . -mindepth 1 -maxdepth 1 ! -name config -exec rm -rf`).
+/// Windows retries with backoff: files just released by a stopped engine /
+/// Python worker can stay locked for a moment (user report 30.12.2026:
+/// `Отказано в доступе` on `.venv` and `bin` during engine install).
 #[cfg(windows)]
 fn purge_dir_except(target: &Path, keep: &str) -> Result<(), String> {
-    let entries = std::fs::read_dir(target)
-        .map_err(|e| format!("purge: read_dir {}: {e}", target.display()))?;
-    let mut errs: Vec<String> = Vec::new();
-    for entry in entries {
-        let entry = match entry {
+    const RETRY_DELAYS_MS: [u64; 4] = [0, 500, 1000, 2000];
+    let mut last_errs: Vec<String> = Vec::new();
+    for (attempt, delay) in RETRY_DELAYS_MS.iter().enumerate() {
+        if *delay > 0 {
+            std::thread::sleep(std::time::Duration::from_millis(*delay));
+        }
+        let entries = match std::fs::read_dir(target) {
             Ok(e) => e,
             Err(e) => {
-                errs.push(e.to_string());
+                last_errs = vec![format!("{}: {e}", target.display())];
                 continue;
             }
         };
-        if entry.file_name() == keep {
-            continue;
-        }
-        let res = (|| -> std::io::Result<()> {
-            let ft = entry.file_type()?;
-            if ft.is_dir() {
-                std::fs::remove_dir_all(entry.path())?;
-            } else {
-                std::fs::remove_file(entry.path())?;
+        let mut errs: Vec<String> = Vec::new();
+        for entry in entries {
+            let entry = match entry {
+                Ok(e) => e,
+                Err(e) => {
+                    errs.push(e.to_string());
+                    continue;
+                }
+            };
+            if entry.file_name() == keep {
+                continue;
             }
-            Ok(())
-        })();
-        if let Err(e) = res {
-            errs.push(format!("{}: {e}", entry.path().display()));
+            let path = entry.path();
+            match remove_entry_force(&path) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => errs.push(format!("{}: {e}", path.display())),
+            }
+        }
+        if errs.is_empty() {
+            return Ok(());
+        }
+        last_errs = errs;
+        if attempt + 1 == RETRY_DELAYS_MS.len() {
+            break;
         }
     }
-    if errs.is_empty() {
-        Ok(())
-    } else {
-        Err(format!("purge target dir failed: {}", errs.join("; ")))
-    }
+    Err(format!(
+        "purge target dir failed: {}; close programs using files in {} (for example a running engine or a scanner holding them) and retry",
+        last_errs.join("; "),
+        target.display()
+    ))
 }
 
 /// Extract the downloaded archive into `target`. `tar.exe` (bsdtar, ships with
@@ -1444,6 +1524,10 @@ fn apply_archive_native(
         copy_file_to(&config_path, tmp_config_file)?;
         has_saved_config_file = true;
     }
+    // Stop engine processes running from the target dir first: a running
+    // `bin\basalt.exe` / `.venv` Python locks its DLLs and executables (and
+    // the prev-binary rename), which made the purge fail with access denied.
+    crate::win_process::stop_processes_in_dir(target_dir)?;
     std::fs::create_dir_all(target_dir)
         .map_err(|e| format!("mkdir {}: {e}", target_dir.display()))?;
     let keep_prev = crate::config::Config::load().keep_prev_versions;
@@ -1597,25 +1681,68 @@ async fn windows_install_phase(
         .config_path
         .clone()
         .unwrap_or_else(|| engine_config_path(&spec.target_dir));
+    // Windows daemon mode: FreshUnit registers the manager-owned service;
+    // Replace in daemon mode (restart_backend) updates/stops/restarts it.
+    let service_mode = matches!(spec.mode, InstallMode::FreshUnit) || spec.restart_backend;
+    let service_name = if spec.service.trim().is_empty() {
+        crate::paths::DEFAULT_SERVICE.to_string()
+    } else {
+        spec.service.clone()
+    };
+    let was_service_running = service_mode
+        && matches!(
+            win_services::query_state(&service_name),
+            Ok(win_services::SvcState::Running)
+        );
+    let launch = engine_launch_command(&spec.target_dir, Some(&config_path), spec.lazy);
+    let service_bin = if service_mode {
+        Some(crate::service::windows_service_desired_bin_path(
+            &launch,
+            &service_name,
+        )?)
+    } else {
+        None
+    };
 
-    if crate::uac::needs_elevation(&spec.target_dir) && !crate::uac::is_elevated() {
-        // Target needs admin rights and we are not elevated: hand the
-        // filesystem phase to an elevated helper process (UAC prompt).
-        let manifest_path = crate::platform::temp_dir().join(format!("basalt-engine-uac-{token}.json"));
+    let elevated_route =
+        !crate::uac::is_elevated() && (service_mode || crate::uac::needs_elevation(&spec.target_dir));
+    if elevated_route {
+        // Service registration (even for a user-writable engine dir) or a
+        // protected target needs admin rights: one elevated helper does the
+        // stop → replace → register → restart phase (single UAC prompt).
+        let manifest_path =
+            crate::platform::temp_dir().join(format!("basalt-engine-uac-{token}.json"));
         let manifest = serde_json::json!({
             "archive": tmp_archive.to_string_lossy(),
             "target_dir": spec.target_dir.to_string_lossy(),
             "config_path": config_path.to_string_lossy(),
             "seed_config": seed_text,
             "models_dir": spec.models_dir.as_ref().map(|p| p.to_string_lossy().into_owned()),
+            "service_install": service_mode,
+            "service_name": if service_mode { service_name.as_str() } else { "" },
+            "service_bin_path": service_bin.as_deref().unwrap_or(""),
+            "service_restart": was_service_running,
         });
-        std::fs::write(&manifest_path, serde_json::to_vec_pretty(&manifest).unwrap_or_default())
-            .map_err(|e| format!("manifest write failed: {e}"))?;
+        std::fs::write(
+            &manifest_path,
+            serde_json::to_vec_pretty(&manifest).unwrap_or_default(),
+        )
+        .map_err(|e| format!("manifest write failed: {e}"))?;
         let outcome = run_elevated_install_worker(&manifest_path).await;
         let _ = std::fs::remove_file(&manifest_path);
         warning = outcome?;
     } else {
-        // Elevated manager or user-writable target: apply directly.
+        // Elevated manager or user-writable command-mode target: apply
+        // directly. In daemon mode stop a running service first so its engine
+        // job releases the target dir locks before the purge.
+        if service_mode
+            && !matches!(
+                win_services::query_state(&service_name),
+                Ok(win_services::SvcState::Missing)
+            )
+        {
+            win_services::stop(&service_name)?;
+        }
         apply_archive_native(spec, tmp_archive, tmp_config, tmp_config_file)?;
         ensure_uv_installed(None, &crate::sudo::Sudo::new(""), &spec.target_dir)?;
         run_required_uv_sync(&crate::sudo::Sudo::new(""), &spec.target_dir)?;
@@ -1630,27 +1757,21 @@ async fn windows_install_phase(
         if let Some(seed) = &seed_text {
             ensure_seed_config_native(&config_path, seed)?;
         }
-    }
-
-    // Post-install: restart the backend (SCM service, if one exists).
-    if matches!(spec.mode, InstallMode::Replace) && spec.restart_backend {
-        if win_services::exists(&spec.service) {
-            if let Err(e) = win_services::restart(&spec.service) {
-                warning = append_warning(
-                    warning,
-                    &format!("Engine files are installed, but the service failed to restart: {e}"),
-                );
+        if service_mode {
+            let req = win_services::ServiceRequest::install(
+                &service_name,
+                service_bin.as_deref().unwrap_or(""),
+            );
+            win_services::run_service_action(&req)?;
+            if was_service_running {
+                if let Err(e) = win_services::restart(&service_name) {
+                    warning = append_warning(
+                        warning,
+                        &format!("Engine files are installed, but the service failed to restart: {e}"),
+                    );
+                }
             }
         }
-        // No Windows service: nothing to restart here (a command-mode engine
-        // is managed by the manager itself; the next start picks up the files).
-    }
-    if matches!(spec.mode, InstallMode::FreshUnit) {
-        // Mode selection avoids this on Windows; be defensive.
-        warning = append_warning(
-            warning,
-            "systemd service units are Unix-only; on Windows the engine runs in command mode",
-        );
     }
     Ok(warning)
 }
@@ -1695,6 +1816,22 @@ pub fn uac_install_worker(manifest_path: &str) -> i32 {
                 Some(PathBuf::from(s))
             }
         };
+        let flag = |k: &str| v.get(k).and_then(|x| x.as_bool()).unwrap_or(false);
+        let service_install = flag("service_install");
+        let service_restart = flag("service_restart");
+        let service_name = field("service_name");
+        let service_bin = field("service_bin_path");
+
+        // Stop a running Windows service before the purge: its engine job
+        // holds bin\basalt.exe / .venv files (access denied otherwise).
+        if service_install && !service_name.is_empty() {
+            if !matches!(
+                win_services::query_state(&service_name),
+                Ok(win_services::SvcState::Missing)
+            ) {
+                win_services::stop(&service_name)?;
+            }
+        }
 
         let token = crate::platform::user_token();
         let tmp = crate::platform::temp_dir();
@@ -1718,6 +1855,7 @@ pub fn uac_install_worker(manifest_path: &str) -> i32 {
             lazy: false,
         };
         apply_archive_native(&spec, &archive, &tmp_config, &tmp_config_file)?;
+        ensure_uv_installed(None, &crate::sudo::Sudo::new(""), &spec.target_dir)?;
         run_required_uv_sync(&crate::sudo::Sudo::new(""), &spec.target_dir)?;
         let mut warning = String::new();
         if let Some(md) = models_dir {
@@ -1730,6 +1868,20 @@ pub fn uac_install_worker(manifest_path: &str) -> i32 {
         }
         if let Some(seed) = seed_config {
             ensure_seed_config_native(&config_path, &seed)?;
+        }
+        if service_install && !service_name.is_empty() {
+            let req = win_services::ServiceRequest::install(&service_name, &service_bin);
+            crate::win_services::run_service_action(&req)?;
+            if service_restart {
+                if let Err(e) = win_services::restart(&service_name) {
+                    warning = append_warning(
+                        warning,
+                        &format!(
+                            "Engine files are installed, but the service failed to restart: {e}"
+                        ),
+                    );
+                }
+            }
         }
         Ok(warning)
     })();
@@ -1937,5 +2089,24 @@ mod tests {
         assert!(verify_pe_matches_host(&p).is_ok());
         let p = tmp_file("pe_missing", b"");
         assert!(verify_pe_matches_host(&p).is_ok());
+    }
+
+    #[test]
+    fn windows_engine_launch_command_uses_double_quotes_and_roundtrips() {
+        let exe = r"C:\Users\user\basalt\Engine\bin\basalt.exe";
+        let cfg = r"C:\Users\user\my configs\basalt_config.json";
+        let cmd = launch_command_text(true, exe, cfg, true);
+        assert_eq!(
+            cmd,
+            r#""C:\Users\user\basalt\Engine\bin\basalt.exe" serve --config "C:\Users\user\my configs\basalt_config.json" --lazy"#
+        );
+        assert!(!cmd.contains('\''), "no single-quote quoting: {cmd}");
+        assert_eq!(
+            crate::util::windows_split_command_line(&cmd),
+            vec![exe.to_string(), "serve".to_string(), "--config".to_string(), cfg.to_string(), "--lazy".to_string()]
+        );
+        // Unix keeps the POSIX single-quote form only when needed.
+        let unix = launch_command_text(false, "/opt/basalt/bin/basalt", "/opt/basalt/c f.json", false);
+        assert_eq!(unix, "/opt/basalt/bin/basalt serve --config '/opt/basalt/c f.json'");
     }
 }

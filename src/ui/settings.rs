@@ -138,6 +138,15 @@ impl SettingsApp {
             *cfg = self.draft.clone();
         }
         self.shared.save_config();
+        // Windows daemon mode: keep the registered service's runner binPath
+        // in sync with the edited launch mode/command/service name. A failed
+        // UAC registration is logged; the next Start retries it.
+        #[cfg(windows)]
+        if self.draft.launch_mode_is_daemon() {
+            if let Err(e) = crate::service::ensure_windows_service(&self.draft) {
+                crate::util::warn(&format!("Windows service registration failed: {e}"));
+            }
+        }
         crate::ipc::send(&crate::ipc::Msg::ConfigChanged);
         let lang = self.draft.lang.clone();
         i18n::set_language(&lang, Some(&self.draft));

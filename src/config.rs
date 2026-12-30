@@ -189,6 +189,26 @@ impl Config {
         if cfg.launch_mode != LAUNCH_MODE_DAEMON && cfg.launch_mode != LAUNCH_MODE_COMMAND {
             cfg.launch_mode = LAUNCH_MODE_COMMAND.to_string();
         }
+        // Legacy Windows launch commands were saved with POSIX single-quote
+        // quoting; the Windows engine splitter keeps backslashes literal, so
+        // rewrite the generated form to double quotes once (30.12.2026).
+        #[cfg(windows)]
+        {
+            cfg.launch_command = crate::util::normalize_windows_launch_command(&cfg.launch_command);
+            if cfg.launch_command.trim().is_empty() && !cfg.engine_dir.trim().is_empty() {
+                let target = crate::util::expanduser(&cfg.engine_dir);
+                let cfg_path = if cfg.basalt_config.trim().is_empty() {
+                    None
+                } else {
+                    Some(crate::util::expanduser(&cfg.basalt_config))
+                };
+                cfg.launch_command = crate::engine_update::engine_launch_command(
+                    &target,
+                    cfg_path.as_deref(),
+                    cfg.autostart_on_launch,
+                );
+            }
+        }
         Self::strip_stale_window_sizes(&mut cfg);
         cfg
     }

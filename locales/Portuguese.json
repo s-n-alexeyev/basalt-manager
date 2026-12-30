@@ -776,7 +776,7 @@
     "idle · {ago} s ago": "ocioso · há {ago} s",
     "{rate} tok/s · {ago} s ago": "{rate} tok/s · há {ago} s",
     "{rate} tok/s · now": "{rate} tok/s · agora",
-    "Each cell is {per} experts in layer order ({cells} cells, {total} experts). Tint: the slowest place serving over a quarter of its lookups (violet: a peer card, dark with an outline: RAM or SSD). Glow and sparks: busier than most cells right now.": "Cada célula representa {per} especialistas em ordem de camada ({cells} células, {total} especialistas). Tom: o local mais lento que serve mais de um quarto das consultas (violeta: uma placa extra, escuro com contorno: RAM ou SSD). Brilho e faíscas: mais ativa que a maioria das células agora.",
+    "Each cell is {per} experts in layer order ({cells} cells, {total} experts). Tint: the slowest place serving over a quarter of its lookups (violet: a peer card, slate: CPU, amber: SSD). Glow and sparks: busier than most cells right now.": "Cada célula representa {per} especialistas em ordem de camada ({cells} células, {total} especialistas). Tom: o local mais lento que serve mais de um quarto das consultas (violeta: uma placa extra, ardósia: CPU, âmbar: SSD). Brilho e faíscas: mais ativa que a maioria das células agora.",
     "{per} experts a cell · Glow: busier than usual": "{per} especialistas por célula · Brilho: mais ativos que o normal",
     "{n} experts on SSD ({gib} GiB) · needs {gib} GiB more RAM": "{n} especialistas em SSD ({gib} GiB) · precisa de mais {gib} GiB de RAM",
     "SSD in use": "SSD em uso",

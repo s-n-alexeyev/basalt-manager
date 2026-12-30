@@ -10,7 +10,7 @@ use std::process::{Command, Stdio};
 use crate::config::Config;
 use crate::paths;
 use crate::sudo::{CmdResult, Sudo};
-use crate::util::{expanduser, log_component, shlex_split};
+use crate::util::{expanduser, log_component, shlex_split, split_command_line};
 
 #[cfg(windows)]
 use crate::win_services::{self, SvcState};
@@ -108,7 +108,7 @@ pub fn systemd_service_argv(service: &str, sudo: &Sudo) -> (Vec<String>, Option<
 pub fn service_argv_and_dir(cfg: &Config, sudo: &Sudo) -> (Vec<String>, Option<PathBuf>) {
     if !cfg.launch_mode_is_daemon() {
         let command = cfg.launch_command.trim();
-        let argv = shlex_split(command);
+        let argv = split_command_line(command);
         let mut work_dir = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
         if let Some(first) = argv.first() {
             let exe = expanduser(first);
@@ -131,18 +131,18 @@ pub fn service_argv_and_dir(cfg: &Config, sudo: &Sudo) -> (Vec<String>, Option<P
     };
     #[cfg(windows)]
     {
-        // Daemon mode on Windows: the service's binary path is the argv; the
-        // working dir is the exe's parent (services otherwise run with
-        // System32 as CWD). No service → empty argv (config search falls back
-        // to the well-known roots).
+        // Daemon mode on Windows: the manager's service runner binPath embeds
+        // the engine argv after `--service-runner --name … --log …`; unwrap
+        // it so API key/port/config resolution sees the engine arguments. The
+        // working dir is the engine install dir (`bin/` parent). No service →
+        // empty argv (config search falls back to the well-known roots).
         let _ = sudo;
         match win_services::bin_path(svc) {
             Some(bp) => {
-                let argv = win_services::parse_bin_path(&bp);
-                let work_dir = argv
-                    .first()
-                    .and_then(|e| Path::new(e).parent())
-                    .map(|p| p.to_path_buf());
+                let argv = crate::util::parse_service_runner_bin_path(&bp)
+                    .map(|p| p.engine_argv)
+                    .unwrap_or_else(|| win_services::parse_bin_path(&bp));
+                let work_dir = crate::util::engine_argv_work_dir(&argv);
                 (argv, work_dir)
             }
             None => (Vec::new(), None),
@@ -162,26 +162,20 @@ pub fn resolve_engine_target(service: &str, sudo: &Sudo) -> (Option<PathBuf>, Op
     {
         let _ = sudo;
         if let Some(bp) = win_services::bin_path(service) {
-            let argv = win_services::parse_bin_path(&bp);
+            let argv = crate::util::parse_service_runner_bin_path(&bp)
+                .map(|p| p.engine_argv)
+                .unwrap_or_else(|| win_services::parse_bin_path(&bp));
             if let Some(exe) = argv.first() {
                 let exec_path = PathBuf::from(exe.clone());
-                let work_dir = exec_path.parent().map(|p| p.to_path_buf());
+                let work_dir = crate::util::engine_argv_work_dir(&argv)
+                    .or_else(|| exec_path.parent().map(|p| p.to_path_buf()));
                 return (Some(exec_path), work_dir);
             }
         }
-        // No service: fall back to the well-known engine dirs.
-        let svc = service.to_string();
-        let mut work_dir = None;
-        for cand in [
-            PathBuf::from(format!("/opt/{svc}")),
-            PathBuf::from("/opt/Basalt"),
-            crate::engine_update::engine_default_dir(),
-        ] {
-            if cand.exists() {
-                work_dir = Some(cand);
-                break;
-            }
-        }
+        // No service: fall back to the Windows default engine dir (never the
+        // Unix `/opt/...` paths).
+        let cand = crate::engine_update::engine_default_dir();
+        let work_dir = if cand.exists() { Some(cand) } else { None };
         (None, work_dir)
     }
     #[cfg(unix)]
@@ -256,8 +250,14 @@ fn resolve_engine_target_unix(service: &str, sudo: &Sudo) -> (Option<PathBuf>, O
 
 /// Log file for command-mode engine output. Mirrors `command_log_path`.
 pub fn command_log_path(cfg: &Config) -> PathBuf {
-    let svc = log_component(&cfg.service);
-    let command = cfg.launch_command.trim();
+    command_log_path_for(&cfg.service, &cfg.launch_command)
+}
+
+/// Log path from the service name and launch command (also used when building
+/// the Windows service runner binPath during an engine install).
+pub fn command_log_path_for(service: &str, launch_command: &str) -> PathBuf {
+    let svc = log_component(service);
+    let command = launch_command.trim();
     let digest = if command.is_empty() {
         "default".to_string()
     } else {
@@ -306,7 +306,12 @@ pub fn service_is_active(sudo: &Sudo, service: &str) -> bool {
     #[cfg(windows)]
     {
         let _ = sudo;
-        matches!(win_services::query_state(service), Ok(SvcState::Running))
+        let svc = if service.trim().is_empty() {
+            paths::DEFAULT_SERVICE
+        } else {
+            service
+        };
+        matches!(win_services::query_state(svc), Ok(SvcState::Running))
     }
     #[cfg(unix)]
     {
@@ -329,7 +334,12 @@ pub fn start_daemon(sudo: &Sudo, service: &str) -> Result<(), String> {
     #[cfg(windows)]
     {
         let _ = sudo;
-        win_services::start(service)
+        let svc = if service.trim().is_empty() {
+            paths::DEFAULT_SERVICE
+        } else {
+            service
+        };
+        win_services::start(svc)
     }
     #[cfg(unix)]
     {
@@ -404,20 +414,6 @@ fn windows_process_alive(pid: u32) -> bool {
             && exit_code == STILL_ACTIVE.0 as u32;
         let _ = CloseHandle(handle);
         alive
-    }
-}
-
-/// Terminate a Windows process by pid (OpenProcess + TerminateProcess).
-#[cfg(windows)]
-fn windows_terminate_pid(pid: u32) -> Result<(), String> {
-    use windows::Win32::Foundation::CloseHandle;
-    use windows::Win32::System::Threading::{OpenProcess, PROCESS_TERMINATE, TerminateProcess};
-    unsafe {
-        let handle = OpenProcess(PROCESS_TERMINATE, false, pid)
-            .map_err(|e| format!("OpenProcess({pid}): {e}"))?;
-        let res = TerminateProcess(handle, 1);
-        let _ = CloseHandle(handle);
-        res.map_err(|e| format!("TerminateProcess({pid}): {e}"))
     }
 }
 
@@ -722,7 +718,7 @@ fn command_identity(command: &str) -> Option<CommandIdentity> {
     if command.is_empty() {
         return None;
     }
-    let target_argv = shlex_split(command);
+    let target_argv = split_command_line(command);
     if target_argv.is_empty() {
         return None;
     }
@@ -937,21 +933,15 @@ pub fn command_process_pids(command: &str) -> Vec<i32> {
     out
 }
 
-#[cfg(not(unix))]
-pub fn command_process_pids(_command: &str) -> Vec<i32> {
-    Vec::new()
-}
-
-#[cfg(not(unix))]
-pub fn command_process_pids_cached(_command: &str, _ttl: std::time::Duration) -> Vec<i32> {
-    Vec::new()
+#[cfg(windows)]
+pub fn command_process_pids(command: &str) -> Vec<i32> {
+    crate::win_process::command_process_pids(command)
 }
 
 /// `command_process_pids` with a short-lived cache: the tray loops evaluate
 /// engine state dozens of times per second, while the full `/proc` scan costs
 /// a few milliseconds. Keyed by the command string; `ttl` bounds staleness
 /// (the status poll is ≥ 500 ms anyway).
-#[cfg(unix)]
 pub fn command_process_pids_cached(command: &str, ttl: std::time::Duration) -> Vec<i32> {
     static CACHE: std::sync::Mutex<(Option<std::time::Instant>, String, Vec<i32>)> =
         std::sync::Mutex::new((None, String::new(), Vec::new()));
@@ -1015,10 +1005,39 @@ pub fn stop_command(cfg: &Config, tracked_group: Option<i32>) -> Result<(), Stri
     }
     #[cfg(windows)]
     {
-        let _ = cfg;
-        match tracked_group {
-            Some(g) => stop_command_group(g),
-            None => Ok(()),
+        let command = cfg.launch_command.trim();
+        // Match by executable image rather than trusting a stored PID: after
+        // an engine replacement Windows may reuse the old PID for an unrelated
+        // process. The running engine is always found by its image path.
+        let _ = tracked_group;
+        let mut pids = crate::win_process::command_process_pids(command);
+        let myself = std::process::id() as i32;
+        pids.retain(|p| *p > 0 && *p != myself);
+        // No process groups on Windows: also terminate the tree below the
+        // engine launcher so Python/tool children don't keep the port/files.
+        let roots: Vec<u32> = pids.iter().map(|p| *p as u32).collect();
+        let mut extra = crate::win_process::descendant_pids(&roots);
+        for d in extra.drain(..) {
+            if d as i32 != myself && !pids.contains(&(d as i32)) {
+                pids.push(d as i32);
+            }
+        }
+        pids.sort_unstable();
+        pids.dedup();
+        if pids.is_empty() {
+            return Ok(());
+        }
+        let u32s: Vec<u32> = pids.iter().map(|p| *p as u32).collect();
+        crate::win_process::terminate_pids(&u32s)?;
+        let remaining: Vec<i32> = pids
+            .into_iter()
+            .filter(|p| pid_alive(*p))
+            .collect();
+        if remaining.is_empty() {
+            Ok(())
+        } else {
+            let details: Vec<String> = remaining.iter().map(|p| format!("pid {p}")).collect();
+            Err(details.join(", "))
         }
     }
 }
@@ -1030,7 +1049,7 @@ pub fn start_command(cfg: &Config) -> Result<CmdProcess, String> {
     if command.is_empty() {
         return Err("launch command is empty".to_string());
     }
-    let argv = shlex_split(command);
+    let argv = split_command_line(command);
     if argv.is_empty() {
         return Err("launch command is empty".to_string());
     }
@@ -1058,6 +1077,13 @@ pub fn start_command(cfg: &Config) -> Result<CmdProcess, String> {
         // New session => child becomes its own process-group leader.
         use std::os::unix::process::CommandExt;
         cmd.process_group(0);
+    }
+    #[cfg(windows)]
+    {
+        // GUI-subsystem manager spawning basalt.exe must not flash a console
+        // window for the engine.
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
     }
 
     let child = cmd.spawn().map_err(|e| e.to_string())?;
@@ -1103,7 +1129,7 @@ pub fn stop_command_group(group_id: i32) -> Result<(), String> {
         if group_id <= 0 {
             return Err("invalid pid".to_string());
         }
-        windows_terminate_pid(group_id as u32)
+        crate::win_process::terminate_pid_wait(group_id as u32, 5000)
     }
 }
 
@@ -1113,7 +1139,12 @@ pub fn stop_daemon(sudo: &Sudo, service: &str) -> Result<(), String> {
     #[cfg(windows)]
     {
         let _ = sudo;
-        win_services::stop(service)
+        let svc = if service.trim().is_empty() {
+            paths::DEFAULT_SERVICE
+        } else {
+            service
+        };
+        win_services::stop(svc)
     }
     #[cfg(unix)]
     {
@@ -1136,7 +1167,12 @@ pub fn restart_daemon(sudo: &Sudo, service: &str) -> Result<(), String> {
     #[cfg(windows)]
     {
         let _ = sudo;
-        win_services::restart(service)
+        let svc = if service.trim().is_empty() {
+            paths::DEFAULT_SERVICE
+        } else {
+            service
+        };
+        win_services::restart(svc)
     }
     #[cfg(unix)]
     {
@@ -1152,6 +1188,65 @@ pub fn restart_daemon(sudo: &Sudo, service: &str) -> Result<(), String> {
             Err(res.stderr.trim().to_string())
         }
     }
+}
+
+/// Resolved service name for a config (empty `service` falls back to the
+/// default name).
+pub fn resolved_service_name(cfg: &Config) -> String {
+    let s = cfg.service.trim();
+    if s.is_empty() {
+        paths::DEFAULT_SERVICE.to_string()
+    } else {
+        s.to_string()
+    }
+}
+
+/// Desired Windows service binPath for the manager's service runner wrapping
+/// the configured engine launch command.
+#[cfg(windows)]
+pub fn windows_service_desired_bin_path(
+    launch_command: &str,
+    service: &str,
+) -> Result<String, String> {
+    let argv = split_command_line(launch_command);
+    if argv.is_empty() {
+        return Err("launch command is empty".to_string());
+    }
+    let exe = std::env::current_exe()
+        .map_err(|e| format!("current_exe: {e}"))?
+        .to_string_lossy()
+        .into_owned();
+    let log = command_log_path_for(service, launch_command)
+        .to_string_lossy()
+        .into_owned();
+    Ok(crate::util::service_runner_bin_path(
+        &exe, service, &log, &argv,
+    ))
+}
+
+/// Windows daemon mode: ensure the manager-owned Windows service exists and
+/// its runner binPath matches the current config; create/update it through the
+/// UAC helper when needed. If the service was running and its binPath changed,
+/// restart it so the new command takes effect.
+#[cfg(windows)]
+pub fn ensure_windows_service(cfg: &Config) -> Result<(), String> {
+    let svc = resolved_service_name(cfg);
+    let desired = windows_service_desired_bin_path(cfg.launch_command.trim(), &svc)?;
+    let state = win_services::query_state(&svc)
+        .map_err(|e| format!("Windows service check failed: {e}"))?;
+    let needs_install = match state {
+        SvcState::Missing => true,
+        _ => win_services::bin_path(&svc).as_deref() != Some(desired.as_str()),
+    };
+    if !needs_install {
+        return Ok(());
+    }
+    let was_running = matches!(state, SvcState::Running);
+    win_services::run_service_action(&win_services::ServiceRequest::install(&svc, &desired))?;
+    if was_running {
+        win_services::restart(&svc)?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]

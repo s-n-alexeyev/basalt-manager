@@ -877,7 +877,7 @@ mod tests {
             "idle · {ago} s ago",
             "{rate} tok/s · {ago} s ago",
             "{rate} tok/s · now",
-            "Each cell is {per} experts in layer order ({cells} cells, {total} experts). Tint: the slowest place serving over a quarter of its lookups (violet: a peer card, dark with an outline: RAM or SSD). Glow and sparks: busier than most cells right now.",
+            "Each cell is {per} experts in layer order ({cells} cells, {total} experts). Tint: the slowest place serving over a quarter of its lookups (violet: a peer card, slate: CPU, amber: SSD). Glow and sparks: busier than most cells right now.",
             "{per} experts a cell · Glow: busier than usual",
             "{n} experts on SSD ({gib} GiB) · needs {gib} GiB more RAM",
             "SSD in use",

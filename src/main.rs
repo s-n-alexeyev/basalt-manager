@@ -93,6 +93,38 @@ fn main() {
         util::warn("--uac-install-worker is Windows-only (UAC elevation helper)");
         std::process::exit(2);
     }
+    // Windows service runner (the service's own binPath): enters the SCM
+    // dispatcher and starts the engine as a job child. Must run before the
+    // GUI, single-instance lock and tray initialization.
+    #[cfg(windows)]
+    if let Some(pos) = args.iter().position(|a| a == "--service-runner") {
+        std::process::exit(basalt_manager::win_service_runner::run_service_runner(
+            &args[pos + 1..],
+        ));
+    }
+    #[cfg(not(windows))]
+    if args.iter().any(|a| a == "--service-runner") {
+        util::warn("--service-runner is Windows-only (Windows service wrapper)");
+        std::process::exit(2);
+    }
+    // Elevated service registration/control helper (Windows-only UAC worker).
+    #[cfg(windows)]
+    if let Some(pos) = args.iter().position(|a| a == "--uac-service-worker") {
+        match args.get(pos + 1) {
+            Some(manifest) => {
+                std::process::exit(basalt_manager::win_services::uac_service_worker(manifest));
+            }
+            None => {
+                util::warn("--uac-service-worker requires a manifest path");
+                std::process::exit(2);
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    if args.iter().any(|a| a == "--uac-service-worker") {
+        util::warn("--uac-service-worker is Windows-only (UAC elevation helper)");
+        std::process::exit(2);
+    }
     if args.iter().any(|a| a == "--self-test") {
         self_test();
         return;

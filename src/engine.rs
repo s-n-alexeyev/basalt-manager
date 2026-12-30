@@ -12,7 +12,7 @@ use crate::config::Config;
 use crate::paths;
 use crate::service;
 use crate::sudo::Sudo;
-use crate::util::{argv_option, expanduser, shlex_split};
+use crate::util::{argv_option, expanduser, split_command_line};
 
 /// ENGINE_DEFAULT_DIR — `/opt/basalt` on Unix, `%ProgramFiles%\basalt` on
 /// Windows (delegates to [`crate::platform::engine_default_dir`]).
@@ -295,7 +295,7 @@ fn launch_command_api_key(cfg: &Config) -> String {
     if command.is_empty() {
         return String::new();
     }
-    let argv = shlex_split(command);
+    let argv = split_command_line(command);
     for (i, arg) in argv.iter().enumerate() {
         if arg == "--api-key" && i + 1 < argv.len() {
             return argv[i + 1].clone();

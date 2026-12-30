@@ -15,7 +15,7 @@ use crate::i18n;
 use crate::paths;
 use crate::service;
 use crate::sudo::Sudo;
-use crate::util::{expanduser, shlex_split};
+use crate::util::{expanduser, split_command_line};
 
 pub const BENCH_HISTORY_LIMIT: usize = 50;
 
@@ -49,7 +49,7 @@ fn bench_bin_dir(cfg: &Config, sudo: &Sudo) -> Option<PathBuf> {
     if !cfg.launch_mode_is_daemon() {
         let command = cfg.launch_command.trim();
         if !command.is_empty() {
-            let argv = shlex_split(command);
+            let argv = split_command_line(command);
             if let Some(first) = argv.first() {
                 let p = expanduser(first);
                 if let Some(par) = p.parent() {
