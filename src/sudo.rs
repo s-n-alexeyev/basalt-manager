@@ -409,12 +409,37 @@ impl Sudo {
         }
     }
 
-    /// Windows: locate the `uv` executable in the known install locations
-    /// before falling back to the bare name (PATH). A uv installed outside
+    /// Locate the `uv` executable. Windows: probe the known install
+    /// locations before falling back to the bare name (PATH); other
+    /// platforms: the bare name (PATH). A uv installed outside
     /// PATH (cargo bin, pip/pipx, scoop, chocolatey, LocalAppData) still
     /// resolves (user report: «program not found» on Windows).
+    pub fn uv_program(&self) -> String {
+        #[cfg(windows)]
+        {
+            Self::uv_program_windows()
+        }
+        #[cfg(not(windows))]
+        {
+            "uv".to_string()
+        }
+    }
+
+    /// Windows: locate the `uv` executable in the known install locations
+    /// before falling back to the bare name (PATH).
     #[cfg(windows)]
-    fn uv_program() -> String {
+    fn uv_program_windows() -> String {
+        // Bundled copy next to the executable first: the windows dist ships
+        // uv.exe/uvx.exe together with the app (user request: «имеет смысл
+        // эту утилиту скачать и поместить в инсталлятор windows»).
+        if let Ok(exe) = std::env::current_exe() {
+            if let Some(dir) = exe.parent() {
+                let bundled = dir.join("uv.exe");
+                if bundled.is_file() {
+                    return bundled.to_string_lossy().into_owned();
+                }
+            }
+        }
         let mut candidates: Vec<std::path::PathBuf> = Vec::new();
         if let Ok(local) = std::env::var("LOCALAPPDATA") {
             candidates.push(
@@ -450,7 +475,7 @@ impl Sudo {
         }
         #[cfg(not(unix))]
         {
-            self.run_plain_in_dir(&[Self::uv_program(), "sync".to_string()], dir)
+            self.run_plain_in_dir(&[self.uv_program(), "sync".to_string()], dir)
         }
     }
 

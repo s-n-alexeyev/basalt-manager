@@ -1933,13 +1933,6 @@ pub struct MainWindowApp {
     /// (`drag_window` → xdg_toplevel.move with the press serial) on Linux
     /// and for the app-side frameless drag/resize on Windows.
     winit_window: Option<std::sync::Arc<winit::window::Window>>,
-    /// Windows frameless chrome: pending interactive move (press pointer,
-    /// press outer position), pumped every frame while the button is down.
-    win_drag: Option<(egui::Pos2, egui::Pos2)>,
-    /// Windows frameless chrome: pending edge/corner resize (edge, press
-    /// pointer, press outer rect), pumped every frame while the button is
-    /// down.
-    win_resize: Option<(WindowResizeEdge, egui::Pos2, egui::Rect)>,
     /// Pointer position of a press that just started a compositor interactive
     /// move/resize: the host's `raw_input_hook` injects a synthetic release on
     /// the next frame (the compositor swallows the real one — see the hook).
@@ -1981,8 +1974,6 @@ impl MainWindowApp {
             sidebar_probe: EngineProbe::default(),
             window_maximized: false,
             winit_window: None,
-            win_drag: None,
-            win_resize: None,
             drag_release_pos: None,
         };
         app.enter_current(true);
@@ -2399,13 +2390,13 @@ impl MainWindowApp {
             if self.begin_window_drag() {
                 self.drag_release_pos = press_pos;
             } else if cfg!(windows) {
-                // Windows frameless chrome: app-side interactive move via
-                // the winit handle (user report: the window could not be
-                // dragged by the title strip).
-                if let (Some(pp), Some(w)) = (press_pos, self.winit_window.as_ref()) {
-                    if let Some((ox, oy)) = winit_outer_pos(w) {
-                        self.win_drag = Some((pp, egui::pos2(ox as f32, oy as f32)));
-                    }
+                // Windows frameless chrome: the SYSTEM move loop (winit
+                // posts WM_NCLBUTTONDOWN/HTCAPTION) — smooth drag, the OS
+                // invalidates the exposed region itself (no ghost trail, no
+                // per-frame SetWindowPos jitter; user report: the window
+                // jerked back and forth with a ghost of itself).
+                if let Some(w) = &self.winit_window {
+                    let _ = w.drag_window();
                 }
             }
         }
@@ -2471,9 +2462,6 @@ impl MainWindowApp {
     /// the press frame starts the compositor's interactive resize with the
     /// same press-serial path `drag_window` uses for the top strip.
     fn render_resize_edges(&mut self, ui: &mut Ui, outer: egui::Rect) {
-        // Windows frameless chrome: pump the pending interactive move/resize
-        // before anything else (the winit handle drives outer pos/size).
-        self.pump_window_chrome(ui);
         if self.window_maximized {
             return;
         }
@@ -2497,133 +2485,24 @@ impl MainWindowApp {
             if self.begin_window_resize(edge) {
                 self.drag_release_pos = press_pos;
             } else if cfg!(windows) {
-                // Windows frameless chrome: app-side edge/corner resize
-                // (user report: the window could not be resized).
-                if let (Some(pp), Some(w)) = (press_pos, self.winit_window.as_ref()) {
-                    if let Some(rect) = winit_outer_rect(w) {
-                        self.win_resize = Some((edge, pp, rect));
-                    }
-                }
+                // Windows frameless chrome: the SYSTEM resize loop (egui-winit
+                // maps BeginResize to winit drag_resize_window, i.e.
+                // WM_NCLBUTTONDOWN with the HT* hit-test) — smooth, OS-driven.
+                let dir = match edge {
+                    WindowResizeEdge::North => egui::viewport::ResizeDirection::North,
+                    WindowResizeEdge::South => egui::viewport::ResizeDirection::South,
+                    WindowResizeEdge::East => egui::viewport::ResizeDirection::East,
+                    WindowResizeEdge::West => egui::viewport::ResizeDirection::West,
+                    WindowResizeEdge::NorthEast => egui::viewport::ResizeDirection::NorthEast,
+                    WindowResizeEdge::NorthWest => egui::viewport::ResizeDirection::NorthWest,
+                    WindowResizeEdge::SouthEast => egui::viewport::ResizeDirection::SouthEast,
+                    WindowResizeEdge::SouthWest => egui::viewport::ResizeDirection::SouthWest,
+                };
+                ui.ctx().send_viewport_cmd(egui::ViewportCommand::BeginResize(dir));
             }
         }
     }
 
-    /// Windows frameless chrome: apply the pending interactive move/resize
-    /// while the button is held (user report: the window could not be
-    /// dragged by the title strip nor resized). Linux keeps the compositor
-    /// serial path; this pump is windows-only.
-    #[cfg(windows)]
-    fn pump_window_chrome(&mut self, ui: &Ui) {
-        let Some(w) = self.winit_window.clone() else {
-            return;
-        };
-        let down = ui.input(|i| i.pointer.any_down());
-        if let Some((press, outer)) = self.win_drag {
-            if down {
-                if let Some(ptr) = ui.input(|i| i.pointer.latest_pos()) {
-                    let _ = w.set_outer_position(winit::dpi::Position::Logical(
-                        winit::dpi::LogicalPosition::new(
-                            (outer.x + (ptr.x - press.x)) as f64,
-                            (outer.y + (ptr.y - press.y)) as f64,
-                        ),
-                    ));
-                }
-            } else {
-                self.win_drag = None;
-            }
-        }
-        if let Some((edge, press, rect)) = self.win_resize {
-            if !down {
-                self.win_resize = None;
-                return;
-            }
-            let Some(ptr) = ui.input(|i| i.pointer.latest_pos()) else {
-                return;
-            };
-            let dx = ptr.x - press.x;
-            let dy = ptr.y - press.y;
-            let (mut x, mut y) = (rect.min.x, rect.min.y);
-            let (mut wdt, mut hgt) = (rect.width(), rect.height());
-            match edge {
-                WindowResizeEdge::North => {
-                    y += dy;
-                    hgt -= dy;
-                }
-                WindowResizeEdge::South => {
-                    hgt += dy;
-                }
-                WindowResizeEdge::East => {
-                    wdt += dx;
-                }
-                WindowResizeEdge::West => {
-                    x += dx;
-                    wdt -= dx;
-                }
-                WindowResizeEdge::NorthEast => {
-                    wdt += dx;
-                    y += dy;
-                    hgt -= dy;
-                }
-                WindowResizeEdge::NorthWest => {
-                    x += dx;
-                    wdt -= dx;
-                    y += dy;
-                    hgt -= dy;
-                }
-                WindowResizeEdge::SouthEast => {
-                    wdt += dx;
-                    hgt += dy;
-                }
-                WindowResizeEdge::SouthWest => {
-                    x += dx;
-                    wdt -= dx;
-                    hgt += dy;
-                }
-            }
-            // Keep the minimum size, anchoring the opposite edge of the one
-            // that moves (West/North drag the origin, East/South the size).
-            if wdt < MAIN_MIN_SIZE[0] {
-                if matches!(
-                    edge,
-                    WindowResizeEdge::West | WindowResizeEdge::NorthWest | WindowResizeEdge::SouthWest
-                ) {
-                    x = rect.max.x - MAIN_MIN_SIZE[0];
-                }
-                wdt = MAIN_MIN_SIZE[0];
-            }
-            if hgt < MAIN_MIN_SIZE[1] {
-                if matches!(
-                    edge,
-                    WindowResizeEdge::North | WindowResizeEdge::NorthEast | WindowResizeEdge::NorthWest
-                ) {
-                    y = rect.max.y - MAIN_MIN_SIZE[1];
-                }
-                hgt = MAIN_MIN_SIZE[1];
-            }
-            let scale = w.scale_factor() as f32;
-            let _ = w.set_outer_position(winit::dpi::Position::Logical(
-                winit::dpi::LogicalPosition::new(x as f64, y as f64),
-            ));
-            // winit 0.30 has no set_outer_size: egui-winit resizes through
-            // request_inner_size (same call); decorations(false) keeps
-            // outer == inner on Windows, so inner == outer here.
-            let _ = w.request_inner_size(winit::dpi::PhysicalSize::new(
-                wdt * scale,
-                hgt * scale,
-            ));
-        }
-    }
-
-    /// Non-windows builds: the pump is a no-op (linux drives move/resize
-    /// through the compositor serial path).
-    #[cfg(not(windows))]
-    fn pump_window_chrome(&mut self, _ui: &Ui) {}
-
-    /// Pointer position of a press that started a compositor interactive
-    /// move/resize (drained by the host's `raw_input_hook` next frame).
-    pub fn take_drag_release(&mut self) -> Option<egui::Pos2> {
-        self.drag_release_pos.take()
-    }
 
     #[cfg(target_os = "linux")]
     fn begin_window_resize(&self, edge: WindowResizeEdge) -> bool {
@@ -2651,6 +2530,12 @@ impl MainWindowApp {
     #[cfg(not(target_os = "linux"))]
     fn begin_window_drag(&self) -> bool {
         false
+    }
+
+    /// Pointer position of a press that started a compositor interactive
+    /// move/resize (drained by the host's `raw_input_hook` next frame).
+    pub fn take_drag_release(&mut self) -> Option<egui::Pos2> {
+        self.drag_release_pos.take()
     }
 
     /// Persist the sidebar collapse toggle in the shared config.
@@ -3120,28 +3005,6 @@ const RESIZE_EDGE_PX: f32 = 5.0;
 const RESIZE_CORNER_PX: f32 = 9.0;
 
 /// The eight interactive resize edges of the CSD window.
-/// Outer position of the native window in logical pixels (windows
-/// frameless chrome only); winit reports physical i32, scaled back here.
-#[cfg_attr(not(windows), allow(dead_code))]
-fn winit_outer_pos(w: &std::sync::Arc<winit::window::Window>) -> Option<(f64, f64)> {
-    let scale = w.scale_factor();
-    w.outer_position()
-        .ok()
-        .map(|p| (p.x as f64 / scale, p.y as f64 / scale))
-}
-
-/// Outer rect of the native window (windows frameless chrome only).
-#[cfg_attr(not(windows), allow(dead_code))]
-fn winit_outer_rect(w: &std::sync::Arc<winit::window::Window>) -> Option<egui::Rect> {
-    let scale = w.scale_factor() as f32;
-    let (ox, oy) = winit_outer_pos(w)?;
-    let s = w.outer_size();
-    Some(egui::Rect::from_min_size(
-        egui::pos2(ox as f32, oy as f32),
-        egui::vec2(s.width as f32 / scale, s.height as f32 / scale),
-    ))
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum WindowResizeEdge {
     North,

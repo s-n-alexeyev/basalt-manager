@@ -828,6 +828,123 @@ pub enum InstallResult {
     Err(String),
 }
 
+/// Unpack a uv release zip into `dest`: copy `uv.exe`/`uvx.exe` out of it.
+/// Cross-platform (pure-Rust zip reader) so the download+install flow is
+/// unit-testable on any host (user request: «сделай тест на скачивание и
+/// установку»).
+#[cfg_attr(not(windows), allow(dead_code))]
+fn uv_install_from_zip(zip: &[u8], dest: &Path) -> Result<(), String> {
+    let mut archive =
+        zip::ZipArchive::new(std::io::Cursor::new(zip.to_vec()))
+            .map_err(|e| format!("uv zip parse failed: {e}"))?;
+    std::fs::create_dir_all(dest).map_err(|e| e.to_string())?;
+    let mut copied = 0;
+    for i in 0..archive.len() {
+        let mut file = archive.by_index(i).map_err(|e| e.to_string())?;
+        let name = file.name().to_string();
+        let base = name.rsplit('/').next().unwrap_or(&name).to_string();
+        if base == "uv.exe" || base == "uvx.exe" {
+            let mut buf = Vec::new();
+            std::io::Read::read_to_end(&mut file, &mut buf).map_err(|e| e.to_string())?;
+            std::fs::write(dest.join(&base), buf).map_err(|e| e.to_string())?;
+            copied += 1;
+        }
+    }
+    if copied == 0 {
+        return Err("uv zip contains no uv.exe/uvx.exe".to_string());
+    }
+    Ok(())
+}
+
+/// Download `url` into memory (shared by the uv auto-install and its tests).
+#[cfg_attr(not(windows), allow(dead_code))]
+async fn download_bytes(url: &str) -> Result<Vec<u8>, String> {
+    let client = reqwest::Client::builder()
+        .user_agent("basalt-manager")
+        .build()
+        .map_err(|e| e.to_string())?;
+    let resp = client.get(url).send().await.map_err(|e| e.to_string())?;
+    if !resp.status().is_success() {
+        return Err(format!("download failed: HTTP {}", resp.status()));
+    }
+    resp.bytes().await.map(|b| b.to_vec()).map_err(|e| e.to_string())
+}
+
+#[cfg(windows)]
+fn uv_bin_dir() -> Result<PathBuf, String> {
+    let profile = std::env::var("USERPROFILE").map_err(|e| e.to_string())?;
+    Ok(Path::new(&profile).join(".local").join("bin"))
+}
+
+/// Download the latest uv release zip and install `uv.exe`/`uvx.exe` into
+/// `%USERPROFILE%\.local\bin` (already probed by `Sudo::uv_program`).
+#[cfg(windows)]
+pub fn install_uv_auto() -> Result<(), String> {
+    const URL: &str =
+        "https://github.com/astral-sh/uv/releases/latest/download/uv-x86_64-pc-windows-msvc.zip";
+    let rt = tokio::runtime::Runtime::new().map_err(|e| e.to_string())?;
+    let bytes = rt.block_on(download_bytes(URL))?;
+    uv_install_from_zip(&bytes, &uv_bin_dir()?)
+}
+
+fn uv_missing(sudo: &Sudo, target_dir: &Path) -> bool {
+    !sudo
+        .run_plain_in_dir(&[sudo.uv_program(), "--version".to_string()], target_dir)
+        .success()
+}
+
+/// Make sure `uv` is resolvable before a required `uv sync`: probe, and when
+/// it is missing offer the automatic install (one simple dialog, Windows) or
+/// install silently (`shared == None`, e.g. the hidden UAC worker). Without
+/// an offer path the error carries the manual-install link.
+pub fn ensure_uv_installed(
+    shared: Option<&crate::ui::Shared>,
+    sudo: &Sudo,
+    target_dir: &Path,
+) -> Result<(), String> {
+    if !uv_missing(sudo, target_dir) {
+        return Ok(());
+    }
+    #[cfg(windows)]
+    {
+        let offer = shared.map(|sh| {
+            crate::ui::install::ask_confirm(
+                sh,
+                crate::paths::APP_NAME,
+                &i18n::tr("uv not found. Download and install automatically?"),
+                None,
+                &i18n::tr("Install"),
+                &i18n::tr("Cancel"),
+            )
+        });
+        // Refusal (or a closed dialog) aborts with the manual link; the
+        // silent path (shared == None, hidden UAC worker) installs.
+        match offer {
+            Some(Some(true)) => {}
+            Some(Some(false)) | Some(None) => {
+                return Err(
+                    "uv is not installed; manual install: https://github.com/astral-sh/uv"
+                        .to_string(),
+                );
+            }
+            None => {}
+        }
+        install_uv_auto()?;
+        if uv_missing(sudo, target_dir) {
+            return Err("uv installed but still not resolvable".to_string());
+        }
+        return Ok(());
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (shared, sudo, target_dir);
+        Err(
+            "uv is not installed or not in PATH; manual install: https://github.com/astral-sh/uv"
+                .to_string(),
+        )
+    }
+}
+
 /// Run the required `uv sync` in the installed engine directory. Missing `uv`
 /// or a non-zero exit returns an error containing the captured output; the
 /// caller propagates it before any unit/service restart.
@@ -1500,6 +1617,7 @@ async fn windows_install_phase(
     } else {
         // Elevated manager or user-writable target: apply directly.
         apply_archive_native(spec, tmp_archive, tmp_config, tmp_config_file)?;
+        ensure_uv_installed(None, &crate::sudo::Sudo::new(""), &spec.target_dir)?;
         run_required_uv_sync(&crate::sudo::Sudo::new(""), &spec.target_dir)?;
         if let Some(md) = &spec.models_dir {
             if !md.is_dir() && std::fs::create_dir_all(md).is_err() {
@@ -1636,6 +1754,51 @@ fn _unused() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn uv_install_from_zip_extracts_binaries() {
+        // Fake release zip: dummy uv.exe/uvx.exe + an unrelated entry.
+        use std::io::Write;
+        let mut buf: Vec<u8> = Vec::new();
+        {
+            let mut w = zip::ZipWriter::new(std::io::Cursor::new(&mut buf));
+            let opts = zip::write::SimpleFileOptions::default();
+            w.start_file("uv.exe", opts).unwrap();
+            w.write_all(b"DUMMY-UV").unwrap();
+            w.start_file("uvx.exe", opts).unwrap();
+            w.write_all(b"DUMMY-UVX").unwrap();
+            w.start_file("LICENSE", opts).unwrap();
+            w.write_all(b"lic").unwrap();
+            w.finish().unwrap();
+        }
+        let dest = std::env::temp_dir().join(format!("basalt-uv-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dest);
+        uv_install_from_zip(&buf, &dest).unwrap();
+        assert_eq!(std::fs::read(dest.join("uv.exe")).unwrap(), b"DUMMY-UV");
+        assert_eq!(std::fs::read(dest.join("uvx.exe")).unwrap(), b"DUMMY-UVX");
+        assert!(!dest.join("LICENSE").exists());
+        let _ = std::fs::remove_dir_all(&dest);
+    }
+
+    /// Real download + install of the uv release zip (network): run with
+    /// `--ignored` (user request: «тест на скачивание и установку»).
+    #[test]
+    #[ignore]
+    fn uv_release_zip_downloads_and_installs() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let bytes = rt
+            .block_on(download_bytes(
+                "https://github.com/astral-sh/uv/releases/latest/download/uv-x86_64-pc-windows-msvc.zip",
+            ))
+            .unwrap();
+        assert!(bytes.len() > 1_000_000, "uv zip too small: {}", bytes.len());
+        let dest = std::env::temp_dir().join(format!("basalt-uv-real-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dest);
+        uv_install_from_zip(&bytes, &dest).unwrap();
+        let meta = std::fs::metadata(dest.join("uv.exe")).unwrap();
+        assert!(meta.len() > 1_000_000, "uv.exe too small: {}", meta.len());
+        let _ = std::fs::remove_dir_all(&dest);
+    }
+
     use super::*;
     use serde_json::json;
 

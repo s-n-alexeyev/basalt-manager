@@ -575,6 +575,15 @@ fn run_install_work(
     };
     let state: Arc<Mutex<InstallProgress>> = Arc::new(Mutex::new(InstallProgress::default()));
     let (tx, rx) = std::sync::mpsc::channel::<InstallResult>();
+    // uv missing → offer the automatic install before the engine install
+    // (user request: «нужно все скачать и установить автоматически»); a
+    // refusal aborts the flow with the manual-install link.
+    if let Err(err) =
+        engine_update::ensure_uv_installed(Some(shared), &shared.sudo, &spec.target_dir)
+    {
+        let _ = tx.send(InstallResult::Err(err));
+        return;
+    }
     let rt = shared.rt.clone();
     let sh = shared.clone();
     let st = state.clone();

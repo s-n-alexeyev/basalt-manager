@@ -29,6 +29,9 @@ tray-ayatana = ["tray-icon/libappindicator"]
 # Wayland-only features stay linux-gated below; cargo unifies features
 # across both declarations of the same package.
 winit = { version = "0.30.13", default-features = false, features = ["rwh_06"] }
+# Pure-Rust zip reader: the uv release zip is unpacked without relying on
+# tar.exe, so the download+install flow is unit-testable on any host.
+zip = "2"
 # Clipboard read for the config editor context menu (Copy/Paste/Select all);
 # egui itself only writes the clipboard. Already in the tree via egui-winit.
 arboard = "3.7"
