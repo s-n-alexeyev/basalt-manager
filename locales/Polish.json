@@ -783,7 +783,7 @@
     "idle · {ago} s ago": "bezczynny · {ago} s temu",
     "{rate} tok/s · {ago} s ago": "{rate} tok/s · {ago} s temu",
     "{rate} tok/s · now": "{rate} tok/s · teraz",
-    "Each cell is {per} experts in layer order ({cells} cells, {total} experts). Tint: the slowest place serving over a quarter of its lookups (violet: a peer card, slate: CPU, amber: SSD). Glow and sparks: busier than most cells right now.": "Każda komórka to {per} ekspertów w kolejności warstw ({cells} komórek, {total} ekspertów). Odcień: najwolniejsze miejsce obsługujące ponad ćwierć wywołań (fiolet: dodatkowa karta, łupek: CPU, bursztyn: SSD). Poświata i iskry: teraz zajętsze niż większość komórek.",
+    "Each cell is {per} experts in layer order ({cells} cells, {total} experts). Tint: the slowest place serving over a quarter of its lookups (violet: a peer card, slate: CPU, outline: SSD). Glow and sparks: busier than most cells right now.": "Każda komórka to {per} ekspertów w kolejności warstw ({cells} komórek, {total} ekspertów). Odcień: najwolniejsze miejsce obsługujące ponad ćwierć wywołań (fiolet: dodatkowa karta, łupek: CPU, obrys: SSD). Poświata i iskry: teraz zajętsze niż większość komórek.",
     "{per} experts a cell · Glow: busier than usual": "{per} ekspertów na komórkę · Poświata: aktywniejsze niż zwykle",
     "{n} experts on SSD ({gib} GiB) · needs {gib} GiB more RAM": "{n} ekspertów na SSD ({gib} GiB) · brakuje jeszcze {gib} GiB RAM",
     "SSD in use": "SSD w użyciu",

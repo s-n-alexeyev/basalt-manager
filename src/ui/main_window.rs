@@ -15,7 +15,7 @@ use std::sync::atomic::Ordering;
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 
-use egui::{Align, Align2, Color32, CornerRadius, FontId, Frame, Margin, RichText, Sense, Stroke, Ui, vec2};
+use egui::{Align, Align2, Color32, CornerRadius, FontId, Frame, Margin, RichText, Rect, Sense, Stroke, Ui, pos2, vec2};
 
 use crate::engine_activity::EngineActivity;
 use crate::engine_dashboard::EngineDashboard;
@@ -1415,12 +1415,272 @@ pub enum HomeAction {
     OpenVersions,
 }
 
+const MODEL_STRIP_MAX_W: f32 = 460.0;
+const MODEL_STRIP_H: f32 = 32.0;
+/// Width reserved for the engine toggle + restart button + status line.
+const MODEL_STRIP_RIGHT_RESERVE: f32 = 420.0;
+const MODEL_POPUP_W: f32 = 420.0;
+const MODEL_ROW_H: f32 = 46.0;
+
+/// Fit text to `max_w`, truncating with an ellipsis when needed.
+fn fit_text_to_width(ui: &Ui, text: &str, font: FontId, max_w: f32) -> String {
+    let width = |t: &str| -> f32 {
+        ui.ctx()
+            .fonts_mut(|f| f.layout_no_wrap(t.to_string(), font.clone(), Color32::WHITE).size().x)
+    };
+    if width(text) <= max_w {
+        return text.to_string();
+    }
+    let ell_w = width("…");
+    let mut out = String::new();
+    for ch in text.chars() {
+        if width(&format!("{out}{ch}")) + ell_w > max_w {
+            break;
+        }
+        out.push(ch);
+    }
+    out.push('…');
+    out
+}
+
+/// Compact Overview model selector strip: status dot + ellipsised model name
+/// + chevron, styled like the app's interactive fields.
+fn model_strip(
+    ui: &mut Ui,
+    model: Option<&str>,
+    active: bool,
+    enabled: bool,
+    width: f32,
+) -> egui::Response {
+    let visuals = ui.visuals().clone();
+    let sense = if enabled {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
+    let (rect, resp) = ui.allocate_exact_size(vec2(width, MODEL_STRIP_H), sense);
+    let hovered = enabled && resp.hovered();
+    let base = widgets::tab_pane_fill(ui);
+    let fill = if hovered {
+        mix(base, visuals.selection.bg_fill, 0.20)
+    } else {
+        base
+    };
+    let stroke = if enabled {
+        Stroke::new(1.0, widgets::border_color(ui))
+    } else {
+        Stroke::new(
+            1.0,
+            visuals.widgets.inactive.bg_stroke.color.gamma_multiply(0.4),
+        )
+    };
+    ui.painter().rect(
+        rect,
+        CornerRadius::same(8),
+        fill,
+        stroke,
+        egui::StrokeKind::Inside,
+    );
+    let dot = pos2(rect.left() + 13.0, rect.center().y);
+    let dot_col = if active {
+        success_color(ui)
+    } else {
+        visuals.weak_text_color()
+    };
+    ui.painter().circle_filled(dot, 4.0, dot_col);
+    let chev = Rect::from_center_size(
+        pos2(rect.right() - 15.0, rect.center().y),
+        vec2(12.0, 12.0),
+    );
+    vector_icons::paint_icon_on(
+        ui.painter(),
+        chev,
+        VectorIcon::TriangleDown,
+        visuals.weak_text_color(),
+    );
+    let text_left = rect.left() + 25.0;
+    let text_right = chev.left() - 6.0;
+    let max_w = (text_right - text_left).max(20.0);
+    let has_model = model.is_some_and(|m| !m.is_empty());
+    let placeholder;
+    let raw = if has_model {
+        model.unwrap_or_default()
+    } else {
+        placeholder = i18n::tr("No model loaded");
+        placeholder.as_str()
+    };
+    let label = fit_text_to_width(ui, raw, FontId::proportional(14.0), max_w);
+    let g = ui.ctx().fonts_mut(|f| {
+        f.layout_no_wrap(label, FontId::proportional(14.0), Color32::WHITE)
+    });
+    let color = if has_model {
+        visuals.strong_text_color()
+    } else {
+        visuals.weak_text_color()
+    };
+    ui.painter()
+        .galley(pos2(text_left, rect.center().y - g.size().y * 0.5), g, color);
+    if hovered {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    resp
+}
+
+fn model_fact_text(row: &crate::engine::ServerModelRow) -> String {
+    let mut parts = Vec::new();
+    if let Some(ctx) = row.context_length {
+        parts.push(crate::engine::format_context_length(ctx));
+    }
+    if let Some(gpus) = row.gpus {
+        parts.push(format!("{gpus} GPU"));
+    }
+    parts.join(" · ")
+}
+
+/// Action verb for a model's power icon: None while loading/unloading.
+fn model_power_verb(row: &crate::engine::ServerModelRow) -> Option<&'static str> {
+    let st = crate::engine::normalize_server_state(&row.status);
+    if matches!(st.as_str(), "loading" | "unloading") {
+        None
+    } else if crate::engine::is_loaded_server_state(&st) {
+        Some("unload")
+    } else {
+        Some("load")
+    }
+}
+
+/// Popup list of models: name + facts line (context, cards, modality icons)
+/// and a power button on the right for Load / Unload.
+fn model_menu_rows(
+    ui: &mut Ui,
+    rows: &[crate::engine::ServerModelRow],
+    model_pick: &mut Option<(String, &'static str)>,
+    actions_enabled: bool,
+) {
+    ui.spacing_mut().item_spacing.y = 2.0;
+    if rows.is_empty() {
+        ui.label(RichText::new(i18n::tr("No model loaded")).weak());
+        return;
+    }
+    let visuals = ui.visuals().clone();
+    let accent = visuals.selection.bg_fill;
+    let weak = visuals.weak_text_color();
+    for row in rows {
+        let (rect, row_resp) = ui.allocate_exact_size(
+            vec2(ui.available_width(), MODEL_ROW_H),
+            Sense::hover(),
+        );
+        let norm = crate::engine::normalize_server_state(&row.status);
+        let loaded = crate::engine::is_loaded_server_state(&norm);
+        let loading = matches!(norm.as_str(), "loading" | "unloading");
+        let verb = model_power_verb(row);
+        let can_act = actions_enabled && verb.is_some();
+        let btn_rect = Rect::from_center_size(
+            pos2(rect.right() - 18.0, rect.center().y),
+            vec2(28.0, 28.0),
+        );
+        let btn_resp = ui.interact(
+            btn_rect,
+            ui.scope_id().with(("overview_model_power", row.id.as_str())),
+            if can_act {
+                Sense::click()
+            } else {
+                Sense::hover()
+            },
+        );
+        let btn_hovered = can_act && btn_resp.hovered();
+        let row_hovered = row_resp.hovered();
+        let bg = if row_hovered || btn_hovered {
+            visuals.widgets.hovered.bg_fill
+        } else if loaded {
+            mix(widgets::tab_pane_fill(ui), accent, 0.14)
+        } else {
+            Color32::TRANSPARENT
+        };
+        if bg != Color32::TRANSPARENT {
+            ui.painter()
+                .rect_filled(rect, CornerRadius::same(6), bg);
+        }
+        let name_left = rect.left() + 10.0;
+        let name_right = btn_rect.left() - 8.0;
+        let name = fit_text_to_width(
+            ui,
+            &row.id,
+            FontId::proportional(13.0),
+            (name_right - name_left).max(20.0),
+        );
+        let ng = ui.ctx().fonts_mut(|f| {
+            f.layout_no_wrap(name, FontId::proportional(13.0), Color32::WHITE)
+        });
+        ui.painter().galley(
+            pos2(name_left, rect.top() + 7.0),
+            ng,
+            visuals.strong_text_color(),
+        );
+        let facts = model_fact_text(row);
+        let fg = ui.ctx().fonts_mut(|f| {
+            f.layout_no_wrap(facts.clone(), FontId::proportional(11.0), Color32::WHITE)
+        });
+        let facts_y = rect.top() + 26.0;
+        let mut fx = name_left;
+        if !facts.is_empty() && fx + fg.size().x <= name_right {
+            ui.painter()
+                .galley(pos2(fx, facts_y), fg.clone(), weak);
+            fx += fg.size().x + 8.0;
+        }
+        if row.image {
+            let ir = Rect::from_min_size(pos2(fx, facts_y + 1.0), vec2(13.0, 13.0));
+            vector_icons::paint_icon_on(ui.painter(), ir, VectorIcon::Image, weak);
+            fx += 16.0;
+        }
+        if row.video {
+            let ir = Rect::from_min_size(pos2(fx, facts_y + 1.0), vec2(13.0, 13.0));
+            vector_icons::paint_icon_on(ui.painter(), ir, VectorIcon::Video, weak);
+        }
+        if btn_hovered {
+            ui.painter().rect_filled(
+                btn_rect,
+                CornerRadius::same(6),
+                visuals.widgets.hovered.bg_fill,
+            );
+        }
+        let icon_color = if loaded {
+            accent
+        } else if loading || !can_act {
+            weak
+        } else {
+            visuals.text_color()
+        };
+        let ir = Rect::from_center_size(btn_rect.center(), vec2(15.0, 15.0));
+        vector_icons::paint_icon_on(ui.painter(), ir, VectorIcon::Power, icon_color);
+        let tip = if loading {
+            i18n::tr("Loading")
+        } else if loaded {
+            i18n::tr("Unload")
+        } else {
+            i18n::tr("Load")
+        };
+        let clicked = can_act && btn_resp.clicked();
+        let _ = btn_resp.on_hover_text(tip);
+        if clicked {
+            if let Some(v) = verb {
+                *model_pick = Some((row.id.clone(), v));
+            }
+        }
+    }
+}
+
 pub struct HomePage {
     shared: Shared,
     engine_probe: EngineProbe,
     engine_card: EngineCardView,
     version: VersionState,
     board: crate::ui::home_board::BoardView,
+    /// Overview model strip menu state + `/v1/models` snapshot.
+    model_menu_open: bool,
+    server_models: Vec<crate::engine::ServerModelRow>,
+    models_rx: Option<Receiver<(bool, Vec<crate::engine::ServerModelRow>)>>,
+    last_models_poll: Instant,
 }
 
 /// True while the live snapshot is hot: generating / reading or a slot works.
@@ -1443,6 +1703,10 @@ impl HomePage {
             engine_card: EngineCardView::default(),
             version,
             board,
+            model_menu_open: false,
+            server_models: Vec::new(),
+            models_rx: None,
+            last_models_poll: Instant::now() - Duration::from_secs(2),
         }
     }
 
@@ -1460,6 +1724,86 @@ impl HomePage {
         self.engine_probe.poll(ctx, &self.shared);
         self.engine_card
             .poll(ctx, &self.shared, self.engine_probe.active);
+        self.poll_models(ctx);
+    }
+
+    /// Poll `/v1/models` while the engine is active so the Overview model
+    /// strip can show context length, card count, modality icons and
+    /// Load/Unload actions.
+    fn poll_models(&mut self, ctx: &egui::Context) {
+        let active_now = self.engine_probe.active
+            || self
+                .shared
+                .engine_dashboard
+                .lock()
+                .ok()
+                .is_some_and(|v| v.is_some());
+        if let Some(rx) = &self.models_rx {
+            match rx.try_recv() {
+                Ok((active, rows)) => {
+                    self.models_rx = None;
+                    if active && active_now {
+                        let states: std::collections::HashMap<String, String> = rows
+                            .iter()
+                            .map(|r| (r.id.clone(), r.status.clone()))
+                            .collect();
+                        super::apply_server_model_states(&self.shared, &states);
+                        self.server_models = rows;
+                    } else {
+                        self.server_models.clear();
+                    }
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {}
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => self.models_rx = None,
+            }
+        }
+        if !active_now {
+            self.server_models.clear();
+            self.model_menu_open = false;
+        }
+        if active_now
+            && self.models_rx.is_none()
+            && self.last_models_poll.elapsed() >= Duration::from_millis(1000)
+        {
+            self.last_models_poll = Instant::now();
+            let (tx, rx) = channel();
+            self.models_rx = Some(rx);
+            let shared = self.shared.clone();
+            let rt = shared.rt.clone();
+            let cfg = shared.config();
+            let url = format!(
+                "{}/v1/models",
+                crate::engine::resolve_monitor_url(&cfg, &shared.sudo)
+                    .trim_end_matches('/')
+            );
+            let key = crate::engine::resolve_api_key(&cfg, &shared.sudo);
+            rt.spawn(async move {
+                let client = reqwest::Client::builder()
+                    .timeout(Duration::from_millis(1500))
+                    .build()
+                    .ok();
+                let mut rows = Vec::new();
+                if let Some(client) = client {
+                    let mut req = client.get(&url);
+                    if !key.is_empty() {
+                        req = req.bearer_auth(key);
+                    }
+                    if let Ok(resp) = req.send().await {
+                        if let Ok(payload) = resp.json::<serde_json::Value>().await {
+                            rows = crate::engine::parse_server_models(&payload);
+                        }
+                    }
+                }
+                let _ = tx.send((true, rows));
+            });
+        }
+        if active_now {
+            ctx.request_repaint_after(if self.model_menu_open {
+                Duration::from_millis(250)
+            } else {
+                Duration::from_millis(900)
+            });
+        }
     }
 
     fn dashboard(&self) -> Option<EngineDashboard> {
@@ -1532,29 +1876,40 @@ impl HomePage {
         let mut open_versions = false;
         let mut check_clicked = false;
         let mut install_req: Option<EngineRelease> = None;
+        let rows = self.server_models.clone();
+        let mut menu_open = self.model_menu_open;
+        let mut model_pick: Option<(String, &'static str)> = None;
 
-        // Row 1: model + live state, engine controls on the right.
+        // Row 1: compact model strip + live state on the left, engine toggle
+        // and restart on the right.
         ui.horizontal(|ui| {
-            status_dot(ui, active);
-            ui.vertical(|ui| {
-                match &model {
-                    Some(m) => {
-                        ui.label(RichText::new(m.as_str()).size(18.0).strong());
-                    }
-                    None => {
-                        ui.label(
-                            RichText::new(i18n::tr("No model loaded"))
-                                .size(18.0)
-                                .weak(),
-                        );
-                    }
-                }
-                let line2 = match (&state_txt, active) {
-                    (Some(s), true) => format!("{} · {}", service, s),
-                    _ => i18n::tr_f("{service} stopped", &[("service", service)]),
-                };
-                ui.label(RichText::new(line2).size(11.0).weak());
-            });
+            let avail = ui.available_width();
+            let strip_w = (avail - MODEL_STRIP_RIGHT_RESERVE)
+                .clamp(150.0, MODEL_STRIP_MAX_W);
+            let strip_enabled = active && !rows.is_empty();
+            let strip_resp = model_strip(
+                ui,
+                model.as_deref(),
+                active,
+                strip_enabled,
+                strip_w,
+            );
+            if strip_resp.clicked() {
+                menu_open = !menu_open;
+            }
+            egui::Popup::from_response(&strip_resp)
+                .open_bool(&mut menu_open)
+                .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                .layout(egui::Layout::top_down_justified(Align::Min))
+                .width(MODEL_POPUP_W)
+                .show(|ui| {
+                    model_menu_rows(ui, &rows, &mut model_pick, action_idle);
+                });
+            let line2 = match (&state_txt, active) {
+                (Some(s), true) => format!("{} · {}", service, s),
+                _ => i18n::tr_f("{service} stopped", &[("service", service)]),
+            };
+            ui.label(RichText::new(line2).size(11.0).weak());
             ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                 if vbutton(
                     ui,
@@ -1567,31 +1922,37 @@ impl HomePage {
                 {
                     requested = Some(EngineAction::Restart);
                 }
-                if active {
-                    if vbutton(
-                        ui,
-                        Some(VectorIcon::Power),
-                        &i18n::tr("Stop engine"),
-                        BtnKind::Primary,
-                        action_idle,
-                    )
-                    .clicked()
-                    {
-                        requested = Some(EngineAction::Stop);
-                    }
-                } else if vbutton(
+                let sw = widgets::labeled_toggle_switch(
                     ui,
-                    Some(VectorIcon::Power),
-                    &i18n::tr("Start engine"),
-                    BtnKind::Primary,
+                    &i18n::tr("Engine"),
+                    active,
                     action_idle,
-                )
-                .clicked()
-                {
-                    requested = Some(EngineAction::Start);
+                );
+                let sw_clicked = sw.clicked();
+                let sw_tip = if active {
+                    i18n::tr("Stop engine")
+                } else {
+                    i18n::tr("Start engine")
+                };
+                let _ = sw.on_hover_text(sw_tip);
+                if sw_clicked {
+                    requested = Some(if active {
+                        EngineAction::Stop
+                    } else {
+                        EngineAction::Start
+                    });
                 }
             });
         });
+        self.model_menu_open = if model_pick.is_some() {
+            false
+        } else {
+            menu_open
+        };
+        if let Some((id, verb)) = model_pick {
+            super::post_model_action(shared, &id, verb);
+            self.last_models_poll = Instant::now() - Duration::from_secs(2);
+        }
 
         // Row 2: compact version line + version actions on the right.
         ui.add_space(4.0);
@@ -3724,6 +4085,130 @@ mod tests {
         assert!(joined.contains("SSD read"), "disk chart: {joined}");
         assert!(joined.contains("Uptime"), "uptime fact: {joined}");
         assert!(joined.contains("CUDA 13.5"), "driver fact: {joined}");
+    }
+
+    /// Overview redo: compact model strip with dropdown facts/Load-Unload
+    /// and a start/stop toggle instead of the big primary button.
+    #[test]
+    fn overview_header_model_strip_and_engine_toggle() {
+        let _lang = crate::ui::lang_test_guard();
+        let _guard = crate::ui::measure_guard();
+        let (_rt, shared) = shared();
+        let model = "DeepSeek-V4.1-Flash-1214-iq1";
+        *shared.engine_dashboard.lock().unwrap() = Some(crate::engine_dashboard::EngineDashboard {
+            engine: crate::engine_dashboard::DashEngine {
+                model: model.into(),
+                ..Default::default()
+            },
+            live: crate::engine_dashboard::DashLive {
+                state: "ready".into(),
+                ..Default::default()
+            },
+            ..Default::default()
+        });
+        let mut home = HomePage::new(shared.clone());
+        home.engine_probe.active = true;
+        // Keep the manual fixture from being replaced by a background poll.
+        home.last_models_poll = Instant::now();
+        home.server_models = vec![
+            crate::engine::ServerModelRow {
+                id: model.into(),
+                status: "loaded".into(),
+                context_length: Some(1_048_576),
+                gpus: Some(1),
+                image: true,
+                video: false,
+            },
+            crate::engine::ServerModelRow {
+                id: "Qwen4-35B-A3B".into(),
+                status: "unloaded".into(),
+                context_length: Some(524_288),
+                gpus: Some(2),
+                image: true,
+                video: true,
+            },
+        ];
+        assert_eq!(model_fact_text(&home.server_models[0]), "1M · 1 GPU");
+        assert_eq!(model_fact_text(&home.server_models[1]), "512k · 2 GPU");
+        assert_eq!(model_power_verb(&home.server_models[0]), Some("unload"));
+        assert_eq!(model_power_verb(&home.server_models[1]), Some("load"));
+
+        fn collect_texts(shape: &egui::Shape, out: &mut Vec<String>) {
+            match shape {
+                egui::Shape::Text(t) => out.push(t.galley.text().to_string()),
+                egui::Shape::Vec(v) => {
+                    for s in v {
+                        collect_texts(s, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let texts = |out: &egui::FullOutput| -> Vec<String> {
+            let mut v = Vec::new();
+            for sh in &out.shapes {
+                collect_texts(&sh.shape, &mut v);
+            }
+            v
+        };
+        let ctx = egui::Context::default();
+        let size = egui::vec2(1280.0, 820.0);
+        let mut out = ctx.run_ui(raw_input_with_pointer(size, None), |ui| {
+            let _ = home.render(ui);
+        });
+        out.textures_delta.clear();
+        let t = texts(&out);
+        let joined = t.join(" | ");
+        assert!(
+            t.iter().any(|x| x == model),
+            "compact strip must show the current model: {joined}"
+        );
+        assert!(
+            t.iter().any(|x| x == &i18n::tr("Engine")),
+            "Overview header must carry the labeled engine switch: {joined}"
+        );
+        assert!(
+            !t.iter().any(|x| x == &i18n::tr("Stop engine")),
+            "big Stop engine button must be gone from Overview: {joined}"
+        );
+        assert!(
+            !t.iter().any(|x| x == &i18n::tr("Start engine")),
+            "big Start engine button must be gone from Overview: {joined}"
+        );
+        assert!(
+            t.iter().any(|x| x == &i18n::tr("Restart engine")),
+            "Restart engine button stays: {joined}"
+        );
+        // Toggle track shape: compact rounded track + knob painted.
+        let track = out.shapes.iter().any(|sh| match &sh.shape {
+            egui::Shape::Rect(r)
+                if (r.rect.width() - widgets::SWITCH_W).abs() < 1.0
+                    && (r.rect.height() - widgets::SWITCH_H).abs() < 1.0 =>
+            {
+                true
+            }
+            _ => false,
+        });
+        assert!(track, "Overview must paint a toggle switch track");
+
+        // Open the compact model menu (first frame is egui's sizing pass).
+        home.model_menu_open = true;
+        let mut out = ctx.run_ui(raw_input_with_pointer(size, None), |ui| {
+            let _ = home.render(ui);
+        });
+        out.textures_delta.clear();
+        let mut out = ctx.run_ui(raw_input_with_pointer(size, None), |ui| {
+            let _ = home.render(ui);
+        });
+        out.textures_delta.clear();
+        let t = texts(&out);
+        let joined = t.join(" | ");
+        assert!(joined.contains("1M · 1 GPU"), "loaded row facts: {joined}");
+        assert!(joined.contains("512k · 2 GPU"), "unloaded row facts: {joined}");
+        assert!(
+            t.iter().any(|x| x == "Qwen4-35B-A3B"),
+            "model menu must list the unloaded model: {joined}"
+        );
     }
 
     #[test]

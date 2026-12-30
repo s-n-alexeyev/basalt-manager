@@ -783,7 +783,7 @@
     "idle · {ago} s ago": "простій · {ago} с тому",
     "{rate} tok/s · {ago} s ago": "{rate} ток/с · {ago} с тому",
     "{rate} tok/s · now": "{rate} ток/с · зараз",
-    "Each cell is {per} experts in layer order ({cells} cells, {total} experts). Tint: the slowest place serving over a quarter of its lookups (violet: a peer card, slate: CPU, amber: SSD). Glow and sparks: busier than most cells right now.": "Кожна комірка — {per} експертів за порядком шарів ({cells} комірок, {total} експертів). Відтінок: найповільніше місце, що обслуговує понад чверть звернень (фіолетовий: додаткова карта, сіро-синій: CPU, бурштиновий: SSD). Світіння та іскри: зараз активніше за більшість комірок.",
+    "Each cell is {per} experts in layer order ({cells} cells, {total} experts). Tint: the slowest place serving over a quarter of its lookups (violet: a peer card, slate: CPU, outline: SSD). Glow and sparks: busier than most cells right now.": "Кожна комірка — {per} експертів за порядком шарів ({cells} комірок, {total} експертів). Відтінок: найповільніше місце, що обслуговує понад чверть звернень (фіолетовий: додаткова карта, сіро-синій: CPU, контурний: SSD). Світіння та іскри: зараз активніше за більшість комірок.",
     "{per} experts a cell · Glow: busier than usual": "{per} експертів у комірці · Світіння: активніше, ніж зазвичай",
     "{n} experts on SSD ({gib} GiB) · needs {gib} GiB more RAM": "{n} експертів на SSD ({gib} ГіБ) · потрібно ще {gib} ГіБ RAM",
     "SSD in use": "SSD використовується",

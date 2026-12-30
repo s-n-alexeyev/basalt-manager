@@ -478,6 +478,112 @@ fn tool_button_state(
     resp
 }
 
+pub const SWITCH_W: f32 = 38.0;
+pub const SWITCH_H: f32 = 20.0;
+
+fn paint_switch_track(
+    painter: &egui::Painter,
+    rect: Rect,
+    on: bool,
+    enabled: bool,
+    visuals: &egui::Visuals,
+) {
+    let track = if !enabled {
+        mix_color(visuals.widgets.inactive.bg_fill, visuals.panel_fill, 0.35)
+    } else if on {
+        visuals.selection.bg_fill
+    } else {
+        visuals.widgets.inactive.bg_fill
+    };
+    painter.rect(
+        rect,
+        CornerRadius::same((SWITCH_H * 0.5) as u8),
+        track,
+        Stroke::NONE,
+        egui::StrokeKind::Inside,
+    );
+    let kr = 6.5_f32;
+    let kx = if on {
+        rect.right() - kr - 3.0
+    } else {
+        rect.left() + kr + 3.0
+    };
+    let knob = if enabled {
+        visuals.strong_text_color()
+    } else {
+        visuals.weak_text_color()
+    };
+    painter.circle_filled(pos2(kx, rect.center().y), kr, knob);
+}
+
+/// Compact toggle switch (track + knob). Active state uses the theme accent;
+/// disabled switches keep the visuals but never register clicks.
+pub fn toggle_switch(ui: &mut Ui, on: bool, enabled: bool) -> Response {
+    let visuals = ui.visuals().clone();
+    let sense = if enabled {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
+    let (rect, resp) = ui.allocate_exact_size(vec2(SWITCH_W, SWITCH_H), sense);
+    paint_switch_track(ui.painter(), rect, on, enabled, &visuals);
+    if enabled && resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    resp
+}
+
+/// Toggle switch with a short caption on its left (the Overview engine
+/// start/stop control): `Движок  (o)`. Clicking the caption or track toggles.
+pub fn labeled_toggle_switch(
+    ui: &mut Ui,
+    label: &str,
+    on: bool,
+    enabled: bool,
+) -> Response {
+    let visuals = ui.visuals().clone();
+    let font = FontId::proportional(12.0);
+    let text_color = if enabled {
+        visuals.text_color()
+    } else {
+        visuals.weak_text_color()
+    };
+    let galley = ui.ctx().fonts_mut(|f| {
+        f.layout_no_wrap(label.to_string(), font.clone(), Color32::WHITE)
+    });
+    let gap = 8.0;
+    let w = galley.size().x + gap + SWITCH_W;
+    let h = SWITCH_H.max(galley.size().y + 4.0);
+    let sense = if enabled {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
+    let (rect, resp) = ui.allocate_exact_size(vec2(w, h), sense);
+    let hovered = enabled && resp.hovered();
+    if hovered {
+        ui.painter().rect_filled(
+            rect,
+            CornerRadius::same(6),
+            visuals.widgets.hovered.bg_fill,
+        );
+    }
+    ui.painter().galley(
+        pos2(rect.left(), rect.center().y - galley.size().y * 0.5),
+        galley,
+        text_color,
+    );
+    let track = Rect::from_min_size(
+        pos2(rect.right() - SWITCH_W, rect.center().y - SWITCH_H * 0.5),
+        vec2(SWITCH_W, SWITCH_H),
+    );
+    paint_switch_track(ui.painter(), track, on, enabled, &visuals);
+    if hovered {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    resp
+}
+
 /// Greedy word wrap of a toolbar caption into at most `max_rows` lines of
 /// at most `max_w` px each; over-long single words and the dropped tail are
 /// ellipsised. Pure layout helper (unit-tested).
@@ -2860,6 +2966,100 @@ mod tests {
         });
         out.textures_delta.clear();
         assert!(!disabled_clicked, "disabled buttons must not click");
+    }
+
+    /// Overview engine toggle: track differs on/off, clickable only when
+    /// enabled, and disabled clicks never fire.
+    #[test]
+    fn toggle_switch_paints_states_and_respects_disabled() {
+        let _guard = crate::ui::measure_guard();
+        let ctx = crate::ui::measure_context();
+        let size = vec2(800.0, 600.0);
+        let input = |events: Vec<egui::Event>| {
+            let mut i = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                ..Default::default()
+            };
+            i.events = events;
+            i
+        };
+        let press = |p: egui::Pos2| {
+            input(vec![
+                egui::Event::PointerMoved(p),
+                egui::Event::PointerButton {
+                    pos: p,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::default(),
+                },
+            ])
+        };
+        let release = |p: egui::Pos2| {
+            input(vec![
+                egui::Event::PointerMoved(p),
+                egui::Event::PointerButton {
+                    pos: p,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::default(),
+                },
+            ])
+        };
+        let mut enabled_rect = egui::Rect::NOTHING;
+        let mut enabled_clicked = false;
+        let track_fill = |out: &egui::FullOutput| -> Color32 {
+            out.shapes
+                .iter()
+                .find_map(|sh| match &sh.shape {
+                    egui::Shape::Rect(r)
+                        if (r.rect.width() - SWITCH_W).abs() < 1.0
+                            && (r.rect.height() - SWITCH_H).abs() < 1.0 =>
+                    {
+                        Some(r.fill)
+                    }
+                    _ => None,
+                })
+                .expect("toggle track Rect shape")
+        };
+        let mut out = ctx.run_ui(input(vec![]), |ui| {
+            let r = toggle_switch(ui, true, true);
+            enabled_rect = r.rect;
+        });
+        let on_fill = track_fill(&out);
+        out.textures_delta.clear();
+        let mut out = ctx.run_ui(input(vec![]), |ui| {
+            let _ = toggle_switch(ui, false, true);
+        });
+        let off_fill = track_fill(&out);
+        out.textures_delta.clear();
+        assert_ne!(
+            on_fill, off_fill,
+            "toggle track must distinguish on and off states"
+        );
+        let at = enabled_rect.center();
+        let mut out = ctx.run_ui(press(at), |ui| {
+            let _ = toggle_switch(ui, true, true);
+        });
+        out.textures_delta.clear();
+        let mut out = ctx.run_ui(release(at), |ui| {
+            if toggle_switch(ui, true, true).clicked() {
+                enabled_clicked = true;
+            }
+        });
+        out.textures_delta.clear();
+        assert!(enabled_clicked, "enabled toggle switch must fire on click");
+        let mut disabled_clicked = false;
+        let mut out = ctx.run_ui(press(at), |ui| {
+            let _ = toggle_switch(ui, true, false);
+        });
+        out.textures_delta.clear();
+        let mut out = ctx.run_ui(release(at), |ui| {
+            if toggle_switch(ui, true, false).clicked() {
+                disabled_clicked = true;
+            }
+        });
+        out.textures_delta.clear();
+        assert!(!disabled_clicked, "disabled toggle switch must not click");
     }
 
     /// The unified toolbar is a visible band (user request 26.12.2026:

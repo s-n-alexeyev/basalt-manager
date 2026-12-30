@@ -755,7 +755,7 @@
     "idle · {ago} s ago": "бос · {ago} с бұрын",
     "{rate} tok/s · {ago} s ago": "{rate} ток/с · {ago} с бұрын",
     "{rate} tok/s · now": "{rate} ток/с · қазір",
-    "Each cell is {per} experts in layer order ({cells} cells, {total} experts). Tint: the slowest place serving over a quarter of its lookups (violet: a peer card, slate: CPU, amber: SSD). Glow and sparks: busier than most cells right now.": "Әр ұяшық — қабат ретімен {per} сарапшы ({cells} ұяшық, {total} сарапшы). Түс: барынша баяу орын, шақырулардың төрттен бірінен асығын қызмет еткен (күлгін: қосымша карта, сұрғылт көк: CPU, кәріпташ түстес: SSD). Жарық пен ұшқындар: қазір көп ұяшықтардан белсендірек.",
+    "Each cell is {per} experts in layer order ({cells} cells, {total} experts). Tint: the slowest place serving over a quarter of its lookups (violet: a peer card, slate: CPU, outline: SSD). Glow and sparks: busier than most cells right now.": "Әр ұяшық — қабат ретімен {per} сарапшы ({cells} ұяшық, {total} сарапшы). Түс: барынша баяу орын, шақырулардың төрттен бірінен асығын қызмет еткен (күлгін: қосымша карта, сұрғылт көк: CPU, контур: SSD). Жарық пен ұшқындар: қазір көп ұяшықтардан белсендірек.",
     "{per} experts a cell · Glow: busier than usual": "Ұяшыққа {per} сарапшы · Жарық: әдеттеден белсендірек",
     "{n} experts on SSD ({gib} GiB) · needs {gib} GiB more RAM": "SSD-дегі сарапшылар {n} ({gib} ГиБ) · тағы {gib} ГиБ RAM қажет",
     "SSD in use": "SSD қолданылуда",

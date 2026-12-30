@@ -79,8 +79,9 @@ fn tr_args(key: &str, args: &[(&str, String)]) -> String {
 }
 
 /// Theme-aware data palette: expert tiers follow basalt's web console palette
-/// (`--t-vram` gray, `--t-peer` violet, `--t-cpu` slate, `--warn` sulfur) with
-/// darker light-theme variants so they stay visible on the light pane. Heat is
+/// (`--t-vram` gray, `--t-peer` violet, `--t-cpu` slate) with darker
+/// light-theme variants so they stay visible on the light pane. SSD uses the
+/// console's neutral outlined cell instead of an invented fill colour. Heat is
 /// drawn in the app accent, never a hard-coded theme colour.
 struct BoardPalette {
     accent: Color32,
@@ -96,23 +97,26 @@ struct BoardPalette {
 
 fn palette(ui: &Ui) -> BoardPalette {
     let light = !ui.visuals().dark_mode;
+    let bg = widgets::pane_fill(ui);
+    let page_bg = widgets::page_fill(ui);
+    // Tier 3 (SSD) is painted as an outlined neutral cell (see
+    // `paint_tier_swatch` / map painters); its palette slot mirrors the map
+    // background and never carries an invented amber fill.
     let tiers = if light {
         [
             Color32::from_rgb(0x8C, 0x9B, 0xAE),
             Color32::from_rgb(0x7B, 0x68, 0xCC),
             Color32::from_rgb(0x69, 0x74, 0x80),
-            Color32::from_rgb(0xB8, 0x83, 0x2E),
+            page_bg,
         ]
     } else {
         [
             Color32::from_rgb(0xC2, 0xCA, 0xD0),
             Color32::from_rgb(0x9A, 0x86, 0xE0),
             Color32::from_rgb(0x5E, 0x6A, 0x75),
-            Color32::from_rgb(0xC9, 0xA2, 0x4B),
+            page_bg,
         ]
     };
-    let bg = widgets::pane_fill(ui);
-    let page_bg = widgets::page_fill(ui);
     let _ = light;
     BoardPalette {
         accent: ui.visuals().selection.bg_fill,
@@ -1604,7 +1608,7 @@ impl BoardView {
             let ur = paint_galley_on_baseline(&p, sx, baseline_y, ug, pal.weak);
             sx = ur.right() + 6.0;
         }
-        paint_tier_swatch(&p, pos2(sx, baseline_y - 10.0), first.tier, first.color);
+        paint_tier_swatch(&p, pos2(sx, baseline_y - 10.0), first.tier, first.color, &pal);
         sx += 9.0 + 5.0;
         paint_galley_on_baseline(&p, sx, baseline_y, &label_g, pal.weak);
 
@@ -1634,7 +1638,7 @@ impl BoardView {
             if x + need > rect.right() {
                 break;
             }
-            paint_tier_swatch(&p, pos2(x, ly + 1.0), spec.tier, spec.color);
+            paint_tier_swatch(&p, pos2(x, ly + 1.0), spec.tier, spec.color, &pal);
             let nx = x + 9.0 + 5.0;
             p.galley(pos2(nx, ly), ng.clone(), pal.weak);
             let vx = nx + ng.size().x + 4.0;
@@ -1752,7 +1756,7 @@ impl BoardView {
                 };
                 let per = ((total as f64) / cells as f64).round().max(1.0) as i64;
                 let title = tr_args(
-                    "Each cell is {per} experts in layer order ({cells} cells, {total} experts). Tint: the slowest place serving over a quarter of its lookups (violet: a peer card, slate: CPU, amber: SSD). Glow and sparks: busier than most cells right now.",
+                    "Each cell is {per} experts in layer order ({cells} cells, {total} experts). Tint: the slowest place serving over a quarter of its lookups (violet: a peer card, slate: CPU, outline: SSD). Glow and sparks: busier than most cells right now.",
                     &[
                         ("per", fmt_i(per)),
                         ("cells", fmt_i(cells as i64)),
@@ -2089,11 +2093,17 @@ fn split_classes(tiers: &[TierSpec], n: usize) -> Vec<Option<usize>> {
     out
 }
 
-/// Hex tier swatch of the hero and its legend row. Every tier is filled in
-/// its own palette colour: a hollow shared outline made CPU and SSD look like
-/// the same icon (user report 30.12.2026: «легенда неверная, два одинаковых
-/// значка»).
-fn paint_tier_swatch(p: &Painter, pos: Pos2, _tier: usize, color: Color32) -> Rect {
+/// Hex tier swatch of the hero and its legend row. VRAM/PCIe/CPU are filled
+/// with their own palette colours; SSD (tier 3) keeps the web Console's
+/// neutral outline so CPU and SSD stay distinct without inventing a legend
+/// colour, while CPU (slate fill) and SSD (outline) remain distinguishable.
+fn paint_tier_swatch(
+    p: &Painter,
+    pos: Pos2,
+    tier: usize,
+    color: Color32,
+    pal: &BoardPalette,
+) -> Rect {
     let rect = Rect::from_min_size(pos, vec2(9.0, 10.0));
     let (l, t, r, b) = (rect.left(), rect.top(), rect.right(), rect.bottom());
     let cx = rect.center().x;
@@ -2105,10 +2115,13 @@ fn paint_tier_swatch(p: &Painter, pos: Pos2, _tier: usize, color: Color32) -> Re
         pos2(l, t + 0.75 * (b - t)),
         pos2(l, t + 0.25 * (b - t)),
     ];
+    let (fill, stroke) = if tier == 3 {
+        (pal.page_bg, Stroke::new(1.1, pal.outline))
+    } else {
+        (color, Stroke::NONE)
+    };
     p.add(egui::Shape::Path(PathShape::convex_polygon(
-        pts,
-        color,
-        Stroke::NONE,
+        pts, fill, stroke,
     )));
     rect
 }
@@ -2250,8 +2263,15 @@ fn paint_flat_cells(
     for (i, center) in layout.centers.iter().enumerate() {
         let pts = hex_points(center.x, center.y, layout.radius);
         match classes.get(i).copied().flatten() {
+            Some(tier) if tier >= 3 => {
+                let fill = with_alpha(pal.page_bg, alpha);
+                let stroke = Stroke::new(1.0, with_alpha(pal.outline, alpha.max(90)));
+                p.add(egui::Shape::Path(PathShape::convex_polygon(
+                    pts, fill, stroke,
+                )));
+            }
             Some(tier) => {
-                let color = with_alpha(pal.tiers[tier.min(3)], alpha);
+                let color = with_alpha(pal.tiers[tier], alpha);
                 p.add(egui::Shape::Path(PathShape::convex_polygon(
                     pts,
                     color,
@@ -2288,16 +2308,25 @@ fn paint_experts_stone(
         let v = recent.get(i).copied().unwrap_or(0.0);
         let op = 0.14 + 0.26 * (1.0 - (-v / med / 6.0).exp());
         let alpha = (op * 255.0).clamp(0.0, 255.0) as u8;
-        // Every tier keeps its own colour (CPU slate, SSD amber): a shared
-        // dark outline made CPU and SSD cells indistinguishable and broke
-        // legend↔map parity (user report 30.12.2026).
-        let fill = with_alpha(pal.tiers[tier], alpha);
         let pts = hex_points(center.x, center.y, layout.radius);
-        p.add(egui::Shape::Path(PathShape::convex_polygon(
-            pts,
-            fill,
-            Stroke::NONE,
-        )));
+        // CPU keeps its slate fill; SSD is a neutral outlined cell (web
+        // Console style), so the two tiers never look identical and no new
+        // legend colour is invented.
+        if tier >= 3 {
+            let fill = with_alpha(pal.page_bg, alpha);
+            let stroke_alpha = ((alpha as f32) * 0.8 + 70.0).clamp(0.0, 235.0) as u8;
+            let stroke = Stroke::new(1.0, with_alpha(pal.outline, stroke_alpha));
+            p.add(egui::Shape::Path(PathShape::convex_polygon(
+                pts, fill, stroke,
+            )));
+        } else {
+            let fill = with_alpha(pal.tiers[tier], alpha);
+            p.add(egui::Shape::Path(PathShape::convex_polygon(
+                pts,
+                fill,
+                Stroke::NONE,
+            )));
+        }
     }
 }
 
@@ -5108,12 +5137,13 @@ mod tests {
         assert!((ratio0 - 20.0 / 25.5).abs() < 0.01);
     }
 
-    /// User report 30.12.2026 («легенда неверная, два одинаковых значка»):
-    /// CPU and SSD swatches used to share the same hollow outline, and the
-    /// experts map collapsed their cells to that outline too. Every tier now
-    /// keeps its own fill colour, in both the legend and the map.
+    /// User report 30.12.2026: first «легенда неверная, два одинаковых
+    /// значка» (CPU and SSD shared one hollow outline), then «зачем выдумал
+    /// цвет легенды для ssd???». Final choice through `question`: SSD keeps a
+    /// neutral outlined hexagon, CPU stays slate-filled; map cells follow the
+    /// same distinction and no amber fill is invented.
     #[test]
-    fn expert_legend_and_map_keep_distinct_cpu_and_ssd_colours() {
+    fn expert_legend_outlines_ssd_and_fills_cpu_without_invented_amber() {
         let mut d = EngineDashboard::default();
         d.live.state = "generating".into();
         d.live.tok_s = 10.0;
@@ -5144,49 +5174,96 @@ mod tests {
             |ui| board.render(ui, &d),
         );
         out.textures_delta.clear();
-        let mut swatches: Vec<Color32> = Vec::new();
-        let mut map_colours: std::collections::HashSet<[u8; 3]> =
-            std::collections::HashSet::new();
+        use egui::epaint::{ColorMode, PathStroke};
+        let stroke_color = |s: &PathStroke| -> Color32 {
+            match s.color {
+                ColorMode::Solid(c) => c,
+                _ => Color32::TRANSPARENT,
+            }
+        };
+        let mut legend: Vec<(Color32, PathStroke)> = Vec::new();
+        let mut map: Vec<(Color32, PathStroke)> = Vec::new();
         for sh in &out.shapes {
             if let egui::epaint::Shape::Path(p) = &sh.shape {
-                if p.points.len() != 6 || p.fill == Color32::TRANSPARENT {
+                if p.points.len() != 6 || p.fill.a() == 0 {
                     continue;
                 }
                 let cy = p.points.iter().map(|q| q.y).sum::<f32>() / 6.0;
                 if cy < CHART_TOP {
-                    swatches.push(p.fill);
+                    legend.push((p.fill, p.stroke.clone()));
                 } else {
-                    let u = p.fill.to_srgba_unmultiplied();
-                    if u[3] > 0 {
-                        map_colours.insert([u[0], u[1], u[2]]);
-                    }
+                    map.push((p.fill, p.stroke.clone()));
                 }
             }
         }
-        assert_eq!(swatches.len(), 4, "VRAM suffix + PCIe/CPU/SSD legend swatches");
+        assert_eq!(legend.len(), 4, "VRAM suffix + PCIe/CPU/SSD legend swatches");
         assert!(
-            swatches.iter().all(|c| c.a() == 255),
-            "swatches must be solid tier fills, not a hollow outline: {swatches:?}"
+            legend[0].1.width == 0.0
+                && legend[1].1.width == 0.0
+                && legend[2].1.width == 0.0,
+            "VRAM/PCIe/CPU swatches stay solid fills: {:?}",
+            legend
         );
-        let unique: std::collections::HashSet<[u8; 3]> = swatches
-            .iter()
-            .map(|c| [c.r(), c.g(), c.b()])
-            .collect();
-        assert_eq!(unique.len(), 4, "all four tier swatches must differ: {swatches:?}");
-        let cpu_u = swatches[2].to_srgba_unmultiplied();
-        let ssd_u = swatches[3].to_srgba_unmultiplied();
-        let cpu = [cpu_u[0], cpu_u[1], cpu_u[2]];
-        let ssd = [ssd_u[0], ssd_u[1], ssd_u[2]];
-        assert_ne!(cpu, ssd, "CPU and SSD must not share the same icon colour");
-        let near = |want: [u8; 3]| {
-            map_colours.iter().any(|c| {
-                (0..3).all(|i| (c[i] as i32 - want[i] as i32).abs() <= 3)
-            })
+        assert!(
+            legend[3].1.width > 0.0,
+            "SSD swatch must be outlined, not an invented solid amber fill: {:?}",
+            legend[3]
+        );
+        let rgb3 = |c: Color32| -> [u8; 3] {
+            let u = c.to_srgba_unmultiplied();
+            [u[0], u[1], u[2]]
         };
+        let near = |c: Color32, want: [u8; 3]| {
+            (0..3).all(|i| (rgb3(c)[i] as i32 - want[i] as i32).abs() <= 3)
+        };
+        // The rendered board uses the theme palette; derive CPU/SSD styles
+        // from the legend and require the map to paint matching cells.
+        let legend_cpu = legend[2].0;
+        let legend_ssd_fill = legend[3].0;
+        let legend_ssd_stroke = stroke_color(&legend[3].1);
         assert!(
-            near(cpu) && near(ssd),
-            "experts map cells must use the CPU/SSD tier colours: map {map_colours:?}, cpu {cpu:?}, ssd {ssd:?}"
+            legend[3].1.width > 0.0,
+            "SSD swatch must carry an outline stroke: {:?}",
+            legend[3]
         );
+        assert_ne!(
+            legend_cpu.to_srgba_unmultiplied()[..3],
+            legend_ssd_fill.to_srgba_unmultiplied()[..3],
+            "CPU fill and SSD neutral outline fill must differ"
+        );
+        assert!(
+            map.iter()
+                .any(|(f, st)| st.width == 0.0 && near(*f, rgb3(legend_cpu))),
+            "experts map must keep CPU cells filled with the CPU tier colour"
+        );
+        assert!(
+            map.iter().any(|(f, st)| {
+                st.width > 0.0
+                    && near(*f, rgb3(legend_ssd_fill))
+                    && near(stroke_color(st), rgb3(legend_ssd_stroke))
+            }),
+            "experts map must paint SSD cells as neutral outlined hexagons matching the legend"
+        );
+        // No filled invented amber on the map or in the legend.
+        let invented_amber = [0xC9u8, 0xA2, 0x4B];
+        assert!(
+            !map.iter().any(|(f, _)| near(*f, invented_amber)),
+            "invented amber fill must be gone from the experts map"
+        );
+        assert!(
+            !legend.iter().any(|(f, _)| near(*f, invented_amber)),
+            "invented amber fill must be gone from the legend"
+        );
+        // Палитра Обзора тоже не хранит янтарный tier 3.
+        let mut out2 = ctx.run_ui(Default::default(), |ui| {
+            let pal = palette(ui);
+            assert!(
+                pal.tiers.iter().all(|c| !near(*c, invented_amber)),
+                "palette must not carry an invented amber tier: {:?}",
+                pal.tiers
+            );
+        });
+        out2.textures_delta.clear();
     }
 
     fn test_board_dashboard() -> EngineDashboard {

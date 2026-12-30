@@ -783,7 +783,7 @@
     "idle · {ago} s ago": "просты · {ago} с таму",
     "{rate} tok/s · {ago} s ago": "{rate} ток/с · {ago} с таму",
     "{rate} tok/s · now": "{rate} ток/с · зараз",
-    "Each cell is {per} experts in layer order ({cells} cells, {total} experts). Tint: the slowest place serving over a quarter of its lookups (violet: a peer card, slate: CPU, amber: SSD). Glow and sparks: busier than most cells right now.": "Кожная ячэйка — {per} экспертаў у парадку слаёў ({cells} ячэек, {total} экспертаў). Адценне: самае павольнае месца, якое абслугоўвае больш за чвэрць зваротаў (фіялетавы: дадатковая карта, сланцавы: CPU, бурштынавы: SSD). Свечанне і іскры: цяпер актыўней за большасць ячэек.",
+    "Each cell is {per} experts in layer order ({cells} cells, {total} experts). Tint: the slowest place serving over a quarter of its lookups (violet: a peer card, slate: CPU, outline: SSD). Glow and sparks: busier than most cells right now.": "Кожная ячэйка — {per} экспертаў у парадку слаёў ({cells} ячэек, {total} экспертаў). Адценне: самае павольнае месца, якое абслугоўвае больш за чвэрць зваротаў (фіялетавы: дадатковая карта, сланцавы: CPU, контурны: SSD). Свечанне і іскры: цяпер актыўней за большасць ячэек.",
     "{per} experts a cell · Glow: busier than usual": "{per} экспертаў у ячэйцы · Свечанне: актыўней звычайнага",
     "{n} experts on SSD ({gib} GiB) · needs {gib} GiB more RAM": "{n} экспертаў на SSD ({gib} ГіБ) · патрэбна яшчэ {gib} ГіБ RAM",
     "SSD in use": "SSD выкарыстоўваецца",

@@ -88,6 +88,10 @@ pub enum VectorIcon {
     /// Visibility eye: the «Показывать все» toggle cell of the torrent
     /// search toolbar (user request 29.12.2026: «нормальные кнопки»).
     Eye,
+    /// Image input modality (model menu fact icon).
+    Image,
+    /// Video input modality (model menu fact icon).
+    Video,
     /// Start / load into engine: play triangle.
     Play,
     /// Stop / cancel an active action: square.
@@ -135,7 +139,7 @@ pub enum VectorIcon {
 
 impl VectorIcon {
     /// Every icon variant — used by tests and the asset rasteriser.
-    pub const ALL: [VectorIcon; 53] = [
+    pub const ALL: [VectorIcon; 55] = [
         VectorIcon::Home,
         VectorIcon::Models,
         VectorIcon::Monitoring,
@@ -169,6 +173,8 @@ impl VectorIcon {
         VectorIcon::Calculator,
         VectorIcon::Hash,
         VectorIcon::Eye,
+        VectorIcon::Image,
+        VectorIcon::Video,
         VectorIcon::Play,
         VectorIcon::Stop,
         VectorIcon::Cancel,
@@ -245,6 +251,8 @@ impl VectorIcon {
             VectorIcon::Calculator => include_str!("../../assets/icons/calculator.svg"),
             VectorIcon::Hash => include_str!("../../assets/icons/hash.svg"),
             VectorIcon::Eye => include_str!("../../assets/icons/eye.svg"),
+            VectorIcon::Image => include_str!("../../assets/icons/image.svg"),
+            VectorIcon::Video => include_str!("../../assets/icons/video.svg"),
             VectorIcon::Play => include_str!("../../assets/icons/play.svg"),
             VectorIcon::Stop => include_str!("../../assets/icons/stop.svg"),
             VectorIcon::Cancel => include_str!("../../assets/icons/cancel.svg"),

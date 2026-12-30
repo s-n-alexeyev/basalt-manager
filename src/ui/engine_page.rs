@@ -883,33 +883,7 @@ impl EnginePage {
 
 
     fn post_model_action(&mut self, model: &str, verb: &str) {
-        let shared = self.shared.clone();
-        let rt = shared.rt.clone();
-        let cfg = shared.config();
-        let base = engine::resolve_monitor_url(&cfg, &shared.sudo)
-            .trim_end_matches('/')
-            .to_string();
-        let key = engine::resolve_api_key(&cfg, &shared.sudo);
-        let model = model.to_string();
-        let verb = verb.to_string();
-        rt.spawn(async move {
-            let client = reqwest::Client::new();
-            let url = format!("{}/v1/{}", base, verb);
-            let mut req = client
-                .post(&url)
-                .json(&serde_json::json!({ "model": model }))
-                .timeout(Duration::from_secs(30));
-            if !key.is_empty() {
-                req = req.bearer_auth(key);
-            }
-            let ok = req.send().await.map(|r| r.status().is_success()).unwrap_or(false);
-            if !ok {
-                crate::notify::notify(
-                    &shared.with_config(|c| c.service.clone()),
-                    &i18n::tr_f("Model action failed: {err}", &[("err", verb.as_str())]),
-                );
-            }
-        });
+        super::post_model_action(&self.shared, model, verb);
         self.last_models_poll = Instant::now() - Duration::from_secs(2);
     }
 
@@ -1008,18 +982,19 @@ impl EnginePage {
                     };
                     ui.label(RichText::new(text).weak().size(13.0));
                 } else {
-                    // One device fills the whole row (the old half-width card
-                    // left a huge empty half and pushed VRAM value / GPU badge
-                    // into opposite corners — user report 30.12.2026). Two or
-                    // more devices keep the equal two-column card grid; each
-                    // card's internals use the same grouped block layout.
+                    // Compact card (user request 30.12.2026: «я просил
+                    // компактную карточку, а не портянку»): at most 560 px,
+                    // left aligned; several GPUs keep the two-column grid
+                    // when the row is wide enough.
                     let avail = ui.available_width().max(260.0);
                     let card_w = if gpus.len() == 1 {
-                        avail
+                        avail.min(GPU_CARD_MAX_W)
+                    } else if avail >= GPU_CARD_MAX_W * 2.0 + 20.0 {
+                        GPU_CARD_MAX_W
                     } else if avail >= 700.0 {
-                        ((avail - 20.0) * 0.5).max(260.0)
+                        ((avail - 20.0) * 0.5).max(260.0).min(GPU_CARD_MAX_W)
                     } else {
-                        avail
+                        avail.min(GPU_CARD_MAX_W)
                     };
                     ui.horizontal_wrapped(|ui| {
                         ui.spacing_mut().item_spacing = vec2(20.0, 16.0);
@@ -1278,6 +1253,29 @@ fn build_gpu_views(
     out
 }
 
+const GPU_CARD_MAX_W: f32 = 560.0;
+
+fn fit_gpu_name(ui: &Ui, text: &str, max_w: f32) -> String {
+    let font = FontId::proportional(14.0);
+    let width = |t: &str| -> f32 {
+        ui.ctx()
+            .fonts_mut(|f| f.layout_no_wrap(t.to_string(), font.clone(), Color32::WHITE).size().x)
+    };
+    if width(text) <= max_w {
+        return text.to_string();
+    }
+    let ell_w = width("…");
+    let mut out = String::new();
+    for ch in text.chars() {
+        if width(&format!("{out}{ch}")) + ell_w > max_w {
+            break;
+        }
+        out.push(ch);
+    }
+    out.push('…');
+    out
+}
+
 fn render_gpu_card(ui: &mut Ui, g: &DashGpuView) {
     let accent = ui.visuals().selection.bg_fill;
     let weak = ui.visuals().weak_text_color();
@@ -1286,27 +1284,49 @@ fn render_gpu_card(ui: &mut Ui, g: &DashGpuView) {
     let card = egui::Frame::new()
         .fill(widgets::pane_fill(ui))
         .corner_radius(CornerRadius::same(widgets::CORNER_R as u8))
-        .inner_margin(egui::Margin::same(16));
+        .inner_margin(egui::Margin::same(12));
     card.show(ui, |ui| {
-        ui.set_width(ui.available_width());
-        // Header: name and the GPU index/status badge grouped on the left
-        // (a top-right badge scattered the header across opposite corners).
-        ui.horizontal(|ui| {
-            let name = g.name.strip_prefix("NVIDIA ").unwrap_or(g.name.as_str());
-            let name = name.strip_prefix("GeForce ").unwrap_or(name);
-            ui.add(
-                egui::Label::new(RichText::new(name).size(14.0).strong()).truncate(),
-            );
-            ui.add_space(6.0);
-            let in_use = g.engine_mib > 0.0;
-            let color = if in_use { green } else { weak };
-            let (hex, _) = ui.allocate_exact_size(vec2(10.0, 10.0), Sense::hover());
-            paint_status_hex(ui.painter(), hex.center(), 4.5, color);
-            ui.label(RichText::new(format!("GPU {}", g.index)).size(12.0).color(color));
+        // The compact card sets its own vertical gaps; egui's default
+        // item_spacing.y would add 8 px between every row.
+        ui.spacing_mut().item_spacing.y = 0.0;
+        let width = ui.available_width().max(60.0);
+        ui.set_width(width);
+        // Header: GPU name left, status dot + GPU index right (reference
+        // card layout, compact at <=560 px).
+        let (hrect, _) = ui.allocate_exact_size(vec2(width, 20.0), Sense::hover());
+        let badge = format!("GPU {}", g.index);
+        let bg = ui.ctx().fonts_mut(|f| {
+            f.layout_no_wrap(badge, FontId::proportional(12.0), Color32::WHITE)
         });
-        ui.add_space(10.0);
+        let in_use = g.engine_mib > 0.0;
+        let badge_color = if in_use { green } else { weak };
+        let badge_left = hrect.right() - bg.size().x;
+        paint_status_hex(
+            ui.painter(),
+            pos2(badge_left - 11.0, hrect.center().y),
+            4.5,
+            badge_color,
+        );
+        ui.painter().galley(
+            pos2(badge_left, hrect.center().y - bg.size().y * 0.5),
+            bg.clone(),
+            badge_color,
+        );
+        let name = g.name.strip_prefix("NVIDIA ").unwrap_or(g.name.as_str());
+        let name = name.strip_prefix("GeForce ").unwrap_or(name);
+        let max_name_w = (hrect.width() - bg.size().x - 11.0 - 10.0).max(20.0);
+        let name_txt = fit_gpu_name(ui, name, max_name_w);
+        let ng = ui.ctx().fonts_mut(|f| {
+            f.layout_no_wrap(name_txt, FontId::proportional(14.0), Color32::WHITE)
+        });
+        ui.painter().galley(
+            pos2(hrect.left(), hrect.center().y - ng.size().y * 0.5),
+            ng,
+            strong,
+        );
+        ui.add_space(8.0);
 
-        // VRAM block: label and value sit together above a full-width meter.
+        // VRAM row: label left, usage right, thin meter underneath.
         let mem_txt = match (g.mem_used, g.mem_total) {
             (Some(u), Some(t)) if t > 0.0 => format!("{:.1} / {:.0} GB", u, t),
             (_, Some(t)) if t > 0.0 => format!("— / {:.0} GB", t),
@@ -1316,31 +1336,46 @@ fn render_gpu_card(ui: &mut Ui, g: &DashGpuView) {
             (Some(u), Some(t)) if t > 0.0 => (u / t).clamp(0.0, 1.0) as f32,
             _ => 0.0,
         };
-        ui.horizontal(|ui| {
-            ui.label(RichText::new(i18n::tr("VRAM")).size(12.0).weak());
-            ui.add_space(8.0);
-            ui.label(RichText::new(mem_txt).size(12.0).monospace().weak());
+        let (vrect, _) = ui.allocate_exact_size(vec2(width, 18.0), Sense::hover());
+        let vlabel = i18n::tr("VRAM");
+        let vg = ui.ctx().fonts_mut(|f| {
+            f.layout_no_wrap(vlabel, FontId::proportional(11.0), Color32::WHITE)
         });
-        ui.add_space(4.0);
-        let (rr, _) = ui.allocate_exact_size(vec2(ui.available_width().max(40.0), 6.0), Sense::hover());
-        ui.painter().rect_filled(rr, CornerRadius::same(3), widgets::header_fill(ui));
+        ui.painter().galley(
+            pos2(vrect.left(), vrect.center().y - vg.size().y * 0.5),
+            vg,
+            weak,
+        );
+        let mv = ui.ctx().fonts_mut(|f| {
+            f.layout_no_wrap(mem_txt, FontId::monospace(12.0), Color32::WHITE)
+        });
+        ui.painter().galley(
+            pos2(
+                vrect.right() - mv.size().x,
+                vrect.center().y - mv.size().y * 0.5,
+            ),
+            mv,
+            weak,
+        );
+        ui.add_space(5.0);
+        let (rr, _) = ui.allocate_exact_size(vec2(width, 4.0), Sense::hover());
+        ui.painter()
+            .rect_filled(rr, CornerRadius::same(2), widgets::header_fill(ui));
         let fw = rr.width() * frac;
         if fw > 0.5 {
             ui.painter().rect_filled(
                 Rect::from_min_size(rr.min, vec2(fw, rr.height())),
-                CornerRadius::same(3),
+                CornerRadius::same(2),
                 accent,
             );
         }
-        ui.add_space(10.0);
+        ui.add_space(8.0);
 
-        // Metrics: three equal-width cells spanning the card, label over its
-        // value (labels/values used to be three narrow columns crowded in the
-        // left corner while the right side stayed empty).
+        // Metrics: three equal columns, small label over the large value.
         let util = g.util.map(|v| format!("{:.0}%", v)).unwrap_or_else(|| "—".into());
         let power = g.power.map(|v| format!("{:.0} W", v)).unwrap_or_else(|| "—".into());
         let temp = g.temp.map(|v| format!("{:.0} °C", v)).unwrap_or_else(|| "—".into());
-        let gap = 16.0_f32;
+        let gap = 12.0_f32;
         let total_w = ui.available_width().max(90.0);
         let cell_w = ((total_w - gap * 2.0) / 3.0).max(40.0);
         ui.horizontal(|ui| {
@@ -1358,17 +1393,20 @@ fn render_gpu_card(ui: &mut Ui, g: &DashGpuView) {
         } else {
             i18n::tr("No engine memory allocated")
         };
-        ui.label(RichText::new(held).size(12.0).weak());
+        ui.label(RichText::new(held).size(11.0).weak());
     });
 }
 
 fn stat_col(ui: &mut Ui, width: f32, label: &str, value: &str, color: Color32) {
+    // Explicit height: desired_size.y = 0 made the top-down child claim the
+    // remaining scroll height and bloated the card to ~260 px.
     ui.allocate_ui_with_layout(
-        vec2(width, 0.0),
+        vec2(width, 38.0),
         egui::Layout::top_down(Align::Min),
         |ui| {
             ui.set_width(width);
             ui.label(RichText::new(label).size(11.0).weak());
+            ui.add_space(1.0);
             ui.label(RichText::new(value).size(17.0).color(color).strong());
         },
     );
@@ -1747,23 +1785,39 @@ mod tests {
             .max_by(|a, b| a.width().partial_cmp(&b.width()).unwrap())
             .expect("GPU card frame rendered");
         assert!(
-            card.width() > 1000.0,
-            "single GPU card must fill the Hardware row, got {} wide: {card:?}",
+            card.width() <= 560.5 && card.width() > 400.0,
+            "single GPU card must be compact (max 560 px): got {} wide: {card:?}",
             card.width()
+        );
+        assert!(
+            card.height() < 190.0,
+            "compact GPU card should stay low, got {}: {card:?}",
+            card.height()
+        );
+        let heading_rect = find_rect(&i18n::tr("Graphics cards"));
+        assert!(
+            (card.left() - heading_rect.left()).abs() < 4.0,
+            "compact GPU card must sit left-aligned: card {card:?}, heading {heading_rect:?}"
         );
         let name_rect = find_rect("RTX 5070 Ti");
         let badge_rect = find_rect("GPU 0");
         assert!(
-            badge_rect.left() > name_rect.left()
-                && badge_rect.left() - name_rect.right() < 90.0,
-            "GPU badge must sit next to the name, not in the far corner: name {name_rect:?}, badge {badge_rect:?}"
+            (card.right() - 12.0 - badge_rect.right()).abs() < 3.0,
+            "GPU badge must sit at the right edge of the compact card: card {card:?}, badge {badge_rect:?}"
+        );
+        assert!(
+            badge_rect.left() > name_rect.right() + 8.0,
+            "GPU name and badge must not overlap: name {name_rect:?}, badge {badge_rect:?}"
         );
         let vram_label = find_rect(&i18n::tr("VRAM"));
         let vram_value = find_rect("14.9 / 16 GB");
         assert!(
-            vram_value.left() > vram_label.right()
-                && vram_value.left() - vram_label.right() < 60.0,
-            "VRAM value must sit next to its label: label {vram_label:?}, value {vram_value:?}"
+            (vram_label.left() - (card.left() + 12.0)).abs() < 3.0,
+            "VRAM label must sit at the left edge: label {vram_label:?}, card {card:?}"
+        );
+        assert!(
+            (card.right() - 12.0 - vram_value.right()).abs() < 3.0,
+            "VRAM value must sit at the right edge: value {vram_value:?}, card {card:?}"
         );
         let util_rect = find_rect("18%");
         let power_rect = find_rect("53 W");

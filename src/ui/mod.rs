@@ -745,6 +745,43 @@ pub fn apply_server_model_states(shared: &Shared, states: &HashMap<String, Strin
     }
 }
 
+/// POST `/v1/load` or `/v1/unload` for one model. Shared by the Engine
+/// page's model menu and the Overview model strip; failed posts surface as a
+/// notification with the action verb.
+pub fn post_model_action(shared: &Shared, model: &str, verb: &str) {
+    let shared = shared.clone();
+    let rt = shared.rt.clone();
+    let cfg = shared.config();
+    let base = crate::engine::resolve_monitor_url(&cfg, &shared.sudo)
+        .trim_end_matches('/')
+        .to_string();
+    let key = crate::engine::resolve_api_key(&cfg, &shared.sudo);
+    let model = model.to_string();
+    let verb = verb.to_string();
+    rt.spawn(async move {
+        let client = reqwest::Client::new();
+        let url = format!("{}/v1/{}", base, verb);
+        let mut req = client
+            .post(&url)
+            .json(&serde_json::json!({ "model": model }))
+            .timeout(std::time::Duration::from_secs(30));
+        if !key.is_empty() {
+            req = req.bearer_auth(key);
+        }
+        let ok = req
+            .send()
+            .await
+            .map(|r| r.status().is_success())
+            .unwrap_or(false);
+        if !ok {
+            crate::notify::notify(
+                &shared.with_config(|c| c.service.clone()),
+                &crate::i18n::tr_f("Model action failed: {err}", &[("err", verb.as_str())]),
+            );
+        }
+    });
+}
+
 /// Original `_transfer_progress_text`: up to five `name — detail` lines and
 /// `… +N` when more are active.
 fn format_transfer_lines(jobs: &[(String, String)]) -> String {
@@ -1964,6 +2001,74 @@ pub(crate) fn fixed_size_refit_needed(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Shared Overview/Engine model action posts the named model to
+    /// `/v1/load` and `/v1/unload`.
+    #[test]
+    fn post_model_action_sends_load_and_unload_json() {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (tx, rx) = std::sync::mpsc::channel::<String>();
+        let server = std::thread::spawn(move || {
+            for _ in 0..2 {
+                let (mut stream, _) = listener.accept().unwrap();
+                stream
+                    .set_read_timeout(Some(std::time::Duration::from_secs(3)))
+                    .unwrap();
+                let mut raw: Vec<u8> = Vec::new();
+                let mut tmp = [0u8; 1024];
+                let mut body_len = 0usize;
+                let mut head_end = None;
+                loop {
+                    let n = stream.read(&mut tmp).unwrap_or(0);
+                    if n == 0 {
+                        break;
+                    }
+                    raw.extend_from_slice(&tmp[..n]);
+                    if head_end.is_none() {
+                        if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                            head_end = Some(pos + 4);
+                            let head = String::from_utf8_lossy(&raw[..pos]);
+                            for line in head.lines() {
+                                let l = line.to_ascii_lowercase();
+                                if let Some(v) = l.strip_prefix("content-length:") {
+                                    body_len = v.trim().parse().unwrap_or(0);
+                                }
+                            }
+                        }
+                    }
+                    if let Some(h) = head_end {
+                        if raw.len() >= h + body_len {
+                            break;
+                        }
+                    }
+                }
+                let text = String::from_utf8_lossy(&raw).to_string();
+                let _ = stream.write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}",
+                );
+                let _ = tx.send(text);
+            }
+        });
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let mut cfg = Config::default();
+        cfg.monitor_url = format!("http://127.0.0.1:{port}");
+        // `--port` in the launch argv drives resolve_monitor_url without
+        // touching the real ~/.basalt config.
+        cfg.launch_mode = crate::config::LAUNCH_MODE_COMMAND.to_string();
+        cfg.launch_command = format!("basalt serve --port {port}");
+        let shared = new_context(cfg, Sudo::new(""), rt.handle().clone());
+        post_model_action(&shared, "Qwen", "load");
+        post_model_action(&shared, "Qwen", "unload");
+        let a = rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+        let b = rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+        server.join().unwrap();
+        let reqs = [a, b];
+        assert!(reqs.iter().any(|r| r.starts_with("POST /v1/load ")), "{reqs:?}");
+        assert!(reqs.iter().any(|r| r.starts_with("POST /v1/unload ")), "{reqs:?}");
+        assert!(reqs.iter().all(|r| r.contains(r#"{"model":"Qwen"}"#)), "{reqs:?}");
+    }
 
     #[test]
     fn prompt_spawn_kind_roundtrip_and_literal_decode() {

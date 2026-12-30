@@ -406,29 +406,114 @@ fn server_state_text(value: Option<&Value>) -> String {
     }
 }
 
-/// Parse `/v1/models` into `model_id -> raw status string` (original
-/// `_on_loaded_models`): prefer the `data` list, fall back to `models`; each
-/// row's `status` may be an object with `value` or a scalar. Empty ids skipped.
-pub fn parse_server_model_states(payload: &Value) -> HashMap<String, String> {
-    let mut states = HashMap::new();
+/// One row of `/v1/models` with the facts the Overview model strip shows.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ServerModelRow {
+    pub id: String,
+    /// Raw status text (`loaded`, `unloaded`, `loading`, …).
+    pub status: String,
+    /// Context length (`context_length`, falling back to `meta.n_ctx`).
+    pub context_length: Option<i64>,
+    /// Card count (`basalt.gpus`).
+    pub gpus: Option<i64>,
+    /// The model accepts image inputs (`architecture.input_modalities`).
+    pub image: bool,
+    /// The model accepts video inputs (`architecture.input_modalities` or
+    /// `basalt.video`).
+    pub video: bool,
+}
+
+fn positive_i64(value: Option<&Value>) -> Option<i64> {
+    let n = match value? {
+        Value::Number(v) => v
+            .as_i64()
+            .or_else(|| v.as_f64().map(|f| f as i64))?,
+        Value::String(s) => s.trim().parse::<i64>().ok()?,
+        _ => return None,
+    };
+    (n > 0).then_some(n)
+}
+
+/// Parse `/v1/models` into structured rows in server order. Prefers the
+/// `data` list and falls back to `models`; empty ids are skipped. `status`
+/// may be an object with `value` or a scalar.
+pub fn parse_server_models(payload: &Value) -> Vec<ServerModelRow> {
+    let mut out = Vec::new();
     let rows = payload
         .get("data")
         .and_then(|v| v.as_array())
         .or_else(|| payload.get("models").and_then(|v| v.as_array()));
     for row in rows.into_iter().flatten() {
         let Some(obj) = row.as_object() else { continue };
-        let model_id = server_state_text(obj.get("id"));
-        if model_id.is_empty() {
+        let id = server_state_text(obj.get("id"));
+        if id.is_empty() {
             continue;
         }
-        let value = match obj.get("status") {
+        let status = match obj.get("status") {
             Some(Value::Object(o)) => server_state_text(o.get("value")),
             Some(v) => server_state_text(Some(v)),
             None => String::new(),
         };
-        states.insert(model_id, value);
+        let context_length = positive_i64(obj.get("context_length")).or_else(|| {
+            positive_i64(obj.get("meta").and_then(|m| m.get("n_ctx")))
+        });
+        let basalt = obj.get("basalt");
+        let gpus = positive_i64(basalt.and_then(|b| b.get("gpus")));
+        let mut image = false;
+        let mut video = basalt
+            .and_then(|b| b.get("video"))
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        if let Some(mods) = obj
+            .get("architecture")
+            .and_then(|a| a.get("input_modalities"))
+            .and_then(|m| m.as_array())
+        {
+            for m in mods {
+                match m.as_str().map(|s| s.trim().to_ascii_lowercase()).as_deref() {
+                    Some("image") => image = true,
+                    Some("video") => video = true,
+                    _ => {}
+                }
+            }
+        }
+        out.push(ServerModelRow {
+            id,
+            status,
+            context_length,
+            gpus,
+            image,
+            video,
+        });
     }
-    states
+    out
+}
+
+/// OpenAI-style context length for the compact model menu: `1048576 → 1M`,
+/// `524288 → 512k`, small values stay literal.
+pub fn format_context_length(n: i64) -> String {
+    if n >= 1_048_576 {
+        let m = n as f64 / 1_048_576.0;
+        if (m - m.round()).abs() < 0.05 {
+            format!("{:.0}M", m)
+        } else {
+            format!("{:.1}M", m)
+        }
+    } else if n >= 1024 {
+        format!("{}k", ((n as f64) / 1024.0).round() as i64)
+    } else {
+        n.to_string()
+    }
+}
+
+/// Parse `/v1/models` into `model_id -> raw status string` (original
+/// `_on_loaded_models`): prefer the `data` list, fall back to `models`; each
+/// row's `status` may be an object with `value` or a scalar. Empty ids skipped.
+pub fn parse_server_model_states(payload: &Value) -> HashMap<String, String> {
+    parse_server_models(payload)
+        .into_iter()
+        .map(|m| (m.id, m.status))
+        .collect()
 }
 
 /// Pick the model to load at startup (mirrors `_pick_autostart_model_id`):
@@ -485,6 +570,48 @@ mod tests {
         let st = parse_server_model_states(&fallback);
         assert_eq!(st.get("a").map(String::as_str), Some("running"));
         assert!(parse_server_model_states(&json!("nope")).is_empty());
+    }
+
+    #[test]
+    fn server_models_parse_context_gpus_and_modalities() {
+        use serde_json::json;
+        let payload = json!({
+            "data": [
+                {
+                    "id": "DeepSeek-V4.1-Flash-1214-iq1",
+                    "status": {"value": "loaded"},
+                    "context_length": 1048576,
+                    "architecture": {"input_modalities": ["text", "image", "video"]},
+                    "basalt": {"gpus": 1, "video": false}
+                },
+                {
+                    "id": "Qwen-32B",
+                    "status": "unloaded",
+                    "meta": {"n_ctx": 524288},
+                    "architecture": {"input_modalities": ["text", "image"]},
+                    "basalt": {"gpus": 2, "video": true}
+                },
+                {"id": "plain", "status": {"value": "loading"}}
+            ]
+        });
+        let rows = parse_server_models(&payload);
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[0].id, "DeepSeek-V4.1-Flash-1214-iq1");
+        assert_eq!(rows[0].status, "loaded");
+        assert_eq!(rows[0].context_length, Some(1_048_576));
+        assert_eq!(rows[0].gpus, Some(1));
+        assert!(rows[0].image && rows[0].video);
+        assert_eq!(rows[1].context_length, Some(524_288));
+        assert_eq!(rows[1].gpus, Some(2));
+        assert!(rows[1].image && rows[1].video);
+        assert_eq!(rows[2].context_length, None);
+        assert_eq!(rows[2].gpus, None);
+        assert!(!rows[2].image && !rows[2].video);
+        assert_eq!(format_context_length(1_048_576), "1M");
+        assert_eq!(format_context_length(1_572_864), "1.5M");
+        assert_eq!(format_context_length(524_288), "512k");
+        assert_eq!(format_context_length(8192), "8k");
+        assert_eq!(format_context_length(512), "512");
     }
 
     #[test]

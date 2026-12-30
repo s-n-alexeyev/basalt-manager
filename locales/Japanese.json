@@ -755,7 +755,7 @@
     "idle · {ago} s ago": "待機 · {ago} 秒前",
     "{rate} tok/s · {ago} s ago": "{rate} tok/s · {ago} 秒前",
     "{rate} tok/s · now": "{rate} tok/s · 現在",
-    "Each cell is {per} experts in layer order ({cells} cells, {total} experts). Tint: the slowest place serving over a quarter of its lookups (violet: a peer card, slate: CPU, amber: SSD). Glow and sparks: busier than most cells right now.": "各セルはレイヤー順に {per} エキスパートを表します（{cells} セル、{total} エキスパート）。色は呼び出しの 1/4 超を最も遅い場所で処理している所を示します（紫：別カード、スレート色：CPU、琥珀色：SSD）。光と火花は、いま多くのセルより処理が多いことを示します。",
+    "Each cell is {per} experts in layer order ({cells} cells, {total} experts). Tint: the slowest place serving over a quarter of its lookups (violet: a peer card, slate: CPU, outline: SSD). Glow and sparks: busier than most cells right now.": "各セルはレイヤー順に {per} エキスパートを表します（{cells} セル、{total} エキスパート）。色は呼び出しの 1/4 超を最も遅い場所で処理している所を示します（紫：別カード、スレート色：CPU、輪郭：SSD）。光と火花は、いま多くのセルより処理が多いことを示します。",
     "{per} experts a cell · Glow: busier than usual": "1 セル {per} エキスパート · 光：通常より混み合っています",
     "{n} experts on SSD ({gib} GiB) · needs {gib} GiB more RAM": "SSD のエキスパート {n}（{gib} GiB）· 追加で {gib} GiB の RAM が必要",
     "SSD in use": "SSD 使用中",
