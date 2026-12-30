@@ -2636,37 +2636,57 @@ impl MainWindowApp {
                 // «меню с кнопками ... к этой общей подложке не относятся»)
                 // and stay untouched; the backing merely meets the bottom
                 // edge of the tab row (the dark 8 px gap below it is gone).
-                let backing = egui::Frame::new()
-                    .fill(widgets::pane_fill(ui))
-                    // Rounded corners per the app-wide style (CORNER_R),
-                    // EXCEPT the top-left one, which stays square (user
-                    // request 30.12.2026: «не скруглённый должен быть левый
-                    // верхний угол»).
-                    .corner_radius(egui::CornerRadius {
+                // The backing card starts EXACTLY at `bar.bottom`, like
+                // `widgets::tab_pane` on every other page: `tab_bar` extends
+                // the chip fills CORNER_R below TAB_H to hide their bottom
+                // rounding, and the card fill drawn afterwards covers that
+                // overhang. A Frame shown as the next layout item started one
+                // vertical item spacing below the row, leaving the overhang
+                // visible and making «Торренты | Поиск» look stretched/taller
+                // than normal tabs with the accent line floating above the
+                // bottom (user report 30.12.2026). Keeps the square top-left
+                // corner requested earlier.
+                let card_top = ui.cursor().min;
+                let view_bottom = card_top.y + ui.available_height();
+                let frame_top = bar.bottom;
+                let frame_rect = egui::Rect::from_min_size(
+                    egui::pos2(card_top.x, frame_top),
+                    vec2(ui.available_width(), (view_bottom - frame_top).max(24.0)),
+                );
+                ui.painter().rect_filled(
+                    frame_rect,
+                    CornerRadius {
                         nw: 0,
                         ne: widgets::CORNER_R as u8,
                         sw: widgets::CORNER_R as u8,
                         se: widgets::CORNER_R as u8,
-                    });
-                backing.show(ui, |ui| {
-                    if self.torrents_tab == 0 {
-                        if let Some(a) = self.torrents.as_mut() {
-                            a.render_body(ui);
+                    },
+                    widgets::pane_fill(ui),
+                );
+                let _ = ui.scope_builder(
+                    egui::UiBuilder::new()
+                        .max_rect(frame_rect)
+                        .layout(egui::Layout::top_down(egui::Align::Min)),
+                    |ui| {
+                        if self.torrents_tab == 0 {
+                            if let Some(a) = self.torrents.as_mut() {
+                                a.render_body(ui);
+                            }
+                        } else {
+                            if self.torrent_search.is_none() {
+                                self.torrent_search = Some(
+                                    crate::ui::torrent_search::TorrentSearchApp::new(
+                                        self.shared.clone(),
+                                        None,
+                                    ),
+                                );
+                            }
+                            if let Some(a) = self.torrent_search.as_mut() {
+                                a.render_search_body(ui);
+                            }
                         }
-                    } else {
-                        if self.torrent_search.is_none() {
-                            self.torrent_search = Some(
-                                crate::ui::torrent_search::TorrentSearchApp::new(
-                                    self.shared.clone(),
-                                    None,
-                                ),
-                            );
-                        }
-                        if let Some(a) = self.torrent_search.as_mut() {
-                            a.render_search_body(ui);
-                        }
-                    }
-                });
+                    },
+                );
                 // A search result was added to OUR torrents: switch to the
                 // transfer list so the progress is visible (user request
                 // 29.12.2026: «по двойному клику надо добавлять на закачку в
@@ -4291,6 +4311,92 @@ mod tests {
         assert!(
             cell_y < tab_y,
             "toolbar above tabs: cell {cell_y}, tab {tab_y}"
+        );
+    }
+
+    /// User report 30.12.2026: «сами вкладки какие-то вытянутые, на такие
+    /// как другие, поправь». The Torrents body card used to start one item
+    /// spacing below the tab row, leaving tab_bar's CORNER_R bottom overhang
+    /// visible and making the chips taller than TAB_H. The backing fill now
+    /// starts exactly at bar.bottom and covers the overhang like tab_pane.
+    #[test]
+    fn torrents_page_tabs_sit_flush_on_the_body_card() {
+        let (_rt, shared) = shared();
+        let mut app = MainWindowApp::new(
+            shared,
+            MainTarget::Page(MainPage::Torrents),
+            None,
+            None,
+        );
+        let ctx = egui::Context::default();
+        let size = egui::vec2(1200.0, 800.0);
+        let out = render_frame(&ctx, &mut app, raw_input_with_pointer(size, None));
+        let mut tab_text_y = None;
+        for sh in &out.shapes {
+            if let egui::epaint::Shape::Text(t) = &sh.shape {
+                if t.galley.text() == i18n::tr("Search tab") {
+                    tab_text_y = Some(t.pos.y);
+                    break;
+                }
+            }
+        }
+        let tab_text_y = tab_text_y.expect("Search tab label rendered");
+
+        let tab_fill_h = widgets::TAB_H + widgets::CORNER_R;
+        let mut tab_fills: Vec<(usize, egui::Rect)> = Vec::new();
+        let mut backing_shapes: Vec<(usize, egui::Rect)> = Vec::new();
+        for (idx, sh) in out.shapes.iter().enumerate() {
+            let egui::epaint::Shape::Rect(r) = &sh.shape else {
+                continue;
+            };
+            let rect = r.rect;
+            if r.stroke.width == 0.0
+                && rect.width() > 50.0
+                && rect.width() < 260.0
+                && (rect.height() - tab_fill_h).abs() <= 1.0
+                && rect.top() <= tab_text_y
+                && rect.bottom() >= tab_text_y
+            {
+                // tab_bar chip fill: extends CORNER_R below the allocated
+                // TAB_H row and is hidden by the pane below on normal pages.
+                tab_fills.push((idx, rect));
+            }
+            if rect.width() > 600.0
+                && rect.height() > 300.0
+                && r.stroke.width == 0.0
+                && r.corner_radius
+                    == (egui::CornerRadius {
+                        nw: 0,
+                        ne: widgets::CORNER_R as u8,
+                        sw: widgets::CORNER_R as u8,
+                        se: widgets::CORNER_R as u8,
+                    })
+            {
+                backing_shapes.push((idx, rect));
+            }
+        }
+        assert!(
+            tab_fills.len() >= 2,
+            "both Torrents/Search chip fills should exist: {tab_fills:?}"
+        );
+        let tabs_top = tab_fills
+            .iter()
+            .map(|(_, r)| r.top())
+            .fold(f32::INFINITY, f32::min);
+        let (back_idx, backing) = backing_shapes
+            .into_iter()
+            .max_by(|a, b| a.1.width().partial_cmp(&b.1.width()).unwrap())
+            .expect("Torrents page body card rendered");
+        assert!(
+            (backing.top() - (tabs_top + widgets::TAB_H)).abs() <= 1.0,
+            "body card must start at the tab bar bottom (no item-spacing gap): tabs top {tabs_top}, expected {}, card top {}, rect {backing:?}",
+            tabs_top + widgets::TAB_H,
+            backing.top()
+        );
+        let max_tab_idx = tab_fills.iter().map(|(i, _)| *i).max().unwrap();
+        assert!(
+            back_idx > max_tab_idx,
+            "body card ({back_idx}) must be painted after the tab chips ({max_tab_idx}) so it covers their bottom overhang"
         );
     }
 

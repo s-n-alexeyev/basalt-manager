@@ -84,6 +84,12 @@ fn row_identity(row: &TorrentRow) -> String {
     }
 }
 
+/// Persisted column widths of the search results table. Versioned because the
+/// old stretch-first layout let Size/Seeds collapse to ~47 px (truncated
+/// headers «РА…»/«СИ…»); the v2 layout stretches the last Source column like
+/// the Models table, so stale broken widths under the old key are ignored.
+const TORRENT_SEARCH_WIDTHS_KEY: &str = "torrent_search.results.v2";
+
 pub struct TorrentSearchApp {
     shared: Shared,
     query: String,
@@ -192,7 +198,7 @@ impl TorrentSearchApp {
             message: None,
             sort_col: None,
             sort_desc: false,
-            table_state: TableState::default().with_key("torrent_search.results"),
+            table_state: TableState::default().with_key(TORRENT_SEARCH_WIDTHS_KEY),
             selected: None,
             selected_key: None,
             detail_fetch_rx: None,
@@ -767,9 +773,13 @@ impl TorrentSearchApp {
                     .selected(self.selected)
                     .sortable(true)
                     .sort(sort)
-                    .stretch(Some(0))
-                    // Column fit parity with the Models table (user
-                    // request 29.12.2026: table behaviour like Models).
+                    // Last column stretches, exactly like the Models table's
+                    // trailing Status column (user report 30.12.2026: column
+                    // resize behaved strangely with stretch-first Name, and
+                    // Size/Seeds/Source huddled at the right edge). Name, Size
+                    // and Seeds are content-fit and resized from their own
+                    // right border; Source absorbs the remainder.
+                    .stretch(Some(headers.len().saturating_sub(1)))
                     .stretch_min_content(true)
                     .empty_text(empty_text)
                     // Context menu with leading glyphs (user request
@@ -1210,12 +1220,12 @@ mod tests {
         assert!(bottom >= 1, "status strip missing at the bottom: {texts:?}");
     }
 
-    /// The search results table is stretch-FIRST (Name column): every
-    /// divider must stay interactive (user request 29.12.2026: «я не могу
-    /// менять размер столбцов!!! я же просил сделать поведение как в
-    /// таблице с моделями!»). Dragging the Name|Size boundary resizes the
-    /// Size column from its fixed right edge, and the width is recorded
-    /// for persistence under the table key.
+    /// Search table columns behave like the Models table (user report
+    /// 30.12.2026: «нормально не изменяется размер столбцов, очень странно
+    /// изменяется, сделай поведение как в таблице с моделями»): Name/Size/
+    /// Seeds are content-fit and each divider resizes its own left column from
+    /// its right edge; the trailing Source column stretches and absorbs the
+    /// delta. The new width is recorded under the v2 table key.
     #[test]
     fn search_table_divider_resizes_and_persists() {
         // The test swaps the global persisted-widths map; serialize with
@@ -1228,12 +1238,12 @@ mod tests {
             rt.handle().clone(),
         );
         let mut app = TorrentSearchApp::new(shared, None);
-        // Deterministic starting widths: the keyed table restores them on
-        // the first frame (Name 60 / Size 80 / Seeds 70 / Source 90).
+        // Deterministic starting widths restored on the first frame:
+        // Name 120 / Size 90 / Seeds 70 / Source 100 (natural minimum).
         let old_widths = widgets::saved_column_widths();
         widgets::set_saved_column_widths(&HashMap::from([(
-            "torrent_search.results".to_string(),
-            vec![60.0, 80.0, 70.0, 90.0],
+            TORRENT_SEARCH_WIDTHS_KEY.to_string(),
+            vec![120.0, 90.0, 70.0, 100.0],
         )]));
         let ctx = egui::Context::default();
         let size = egui::vec2(900.0, 500.0);
@@ -1255,11 +1265,11 @@ mod tests {
             out.textures_delta.clear();
         };
         frame(vec![]);
-        // The Name column stretches: its right edge (the divider) sits at
-        // view_w - (Size + Seeds + Source) = 900 - 240 = 660.
-        let divider_x = size.x - (80.0 + 70.0 + 90.0);
+        // Name does NOT stretch now: its right border is the divider at 120.
+        // Dragging it right by 40 grows Name by 40; the trailing Source
+        // column absorbs the loss (view 900 = 120 + 90 + 70 + 620).
+        let divider_x = 120.0;
         let head_y = 13.0;
-        // Drag the divider 60 px left: Size grows from its fixed right edge.
         frame(vec![egui::Event::PointerMoved(egui::pos2(divider_x, head_y))]);
         frame(vec![
             egui::Event::PointerMoved(egui::pos2(divider_x, head_y)),
@@ -1270,31 +1280,94 @@ mod tests {
                 modifiers: egui::Modifiers::default(),
             },
         ]);
-        frame(vec![egui::Event::PointerMoved(egui::pos2(divider_x - 60.0, head_y))]);
+        frame(vec![egui::Event::PointerMoved(egui::pos2(divider_x + 40.0, head_y))]);
         frame(vec![
-            egui::Event::PointerMoved(egui::pos2(divider_x - 60.0, head_y)),
+            egui::Event::PointerMoved(egui::pos2(divider_x + 40.0, head_y)),
             egui::Event::PointerButton {
-                pos: egui::pos2(divider_x - 60.0, head_y),
+                pos: egui::pos2(divider_x + 40.0, head_y),
                 button: egui::PointerButton::Primary,
                 pressed: false,
                 modifiers: egui::Modifiers::default(),
             },
         ]);
         let persisted = widgets::saved_column_widths()
-            .get("torrent_search.results")
+            .get(TORRENT_SEARCH_WIDTHS_KEY)
             .cloned()
-            .expect("widths recorded under the table key");
+            .expect("widths recorded under the v2 table key");
         assert!(
-            (persisted[1] - 140.0).abs() < 1.0,
-            "Size column must grow by the drag delta: {persisted:?}"
+            (persisted[0] - 160.0).abs() < 1.0,
+            "the Name column must grow by the drag delta: {persisted:?}"
         );
-        assert!(
-            (persisted[0] - 60.0).abs() < 1.0,
-            "the stretched Name column keeps its stored width: {persisted:?}"
-        );
+        for (i, want) in [(1, 90.0), (2, 70.0), (3, 100.0)] {
+            assert!(
+                (persisted[i] - want).abs() < 1.0,
+                "other columns keep their widths [{i}]={}, want {want}: {persisted:?}",
+                persisted[i]
+            );
+        }
         // Drain the dirty set the drag filled, then restore the map: the
         // round-trip probe asserts an empty dirty set when it runs.
         widgets::take_column_width_changes();
+        widgets::set_saved_column_widths(&old_widths);
+    }
+
+    /// Old stretch-first search widths (e.g. Size 47 / Seeds 46, truncated
+    /// headers «РА…»/«СИ…» in the user's screenshot) live under the legacy
+    /// key and must not be restored by the v2 stretch-last layout.
+    #[test]
+    fn search_table_ignores_stale_stretch_first_widths() {
+        let _guard = crate::ui::measure_guard();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let shared = crate::ui::new_context(
+            crate::config::Config::default(),
+            crate::sudo::Sudo::new(""),
+            rt.handle().clone(),
+        );
+        let mut app = TorrentSearchApp::new(shared, None);
+        let old_widths = widgets::saved_column_widths();
+        widgets::set_saved_column_widths(&HashMap::from([(
+            "torrent_search.results".to_string(),
+            vec![95.375, 47.151, 46.784, 94.625],
+        )]));
+        let ctx = egui::Context::default();
+        let size = egui::vec2(1100.0, 600.0);
+        let mut input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+            ..Default::default()
+        };
+        input.viewports = std::iter::once((
+            egui::ViewportId::ROOT,
+            egui::ViewportInfo {
+                inner_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                ..Default::default()
+            },
+        ))
+        .collect();
+        let mut out = ctx.run_ui(input, |ui| app.render_search_body(ui));
+        out.textures_delta.clear();
+        let mut texts: Vec<String> = Vec::new();
+        fn walk(shape: &egui::Shape, out: &mut Vec<String>) {
+            match shape {
+                egui::epaint::Shape::Text(t) => out.push(t.galley.text().to_string()),
+                egui::epaint::Shape::Vec(v) => {
+                    for s in v {
+                        walk(s, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+        for sh in &out.shapes {
+            walk(&sh.shape, &mut texts);
+        }
+        let joined = texts.join("|");
+        for header in ["Name", "Size", "Seeds", "Source"] {
+            let full = i18n::tr(header).to_uppercase();
+            assert!(
+                texts.contains(&full),
+                "header {header:?} must render un-truncated as {full:?}: {joined}"
+            );
+        }
         widgets::set_saved_column_widths(&old_widths);
     }
 

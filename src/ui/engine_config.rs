@@ -1592,11 +1592,23 @@ impl EngineConfigApp {
             } else {
                 avail_h.max(60.0)
             };
-            let editor_scroll_out = egui::ScrollArea::vertical()
-                .id_salt("engine_config_editor")
-                .max_height(editor_max_h)
+            // Rounded input field like the engine Log tab (user request
+            // 30.12.2026: «сделай скругленное поле ввдода, как в журнале»):
+            // the editor surface is the same text-edit-tone rounded card with
+            // an 8 px inner margin; the TextEdit itself stays borderless.
+            let editor_field = egui::Frame::new()
+                .fill(ui.visuals().text_edit_bg_color())
+                .corner_radius(egui::CornerRadius::same(
+                    crate::ui::widgets::CORNER_R as u8,
+                ))
+                .inner_margin(egui::Margin::same(8));
+            let editor_scroll_out = editor_field
                 .show(ui, |ui| {
-                    ui.horizontal_top(|ui| {
+                    egui::ScrollArea::vertical()
+                        .id_salt("engine_config_editor")
+                        .max_height((editor_max_h - 16.0).max(24.0))
+                        .show(ui, |ui| {
+                            ui.horizontal_top(|ui| {
                         ui.spacing_mut().item_spacing.x = 0.0;
                         let style = ui.style().clone();
                         let mono_font = egui::TextStyle::Monospace.resolve(&style);
@@ -1705,7 +1717,7 @@ impl EngineConfigApp {
                                 // mirrors the style frame so the layout stays
                                 // identical.
                                 let edit_frame = egui::Frame::new()
-                                    .fill(ui.visuals().text_edit_bg_color())
+                                    .fill(Color32::TRANSPARENT)
                                     .inner_margin(egui::Margin::from(
                                         ui.spacing().button_padding,
                                     ));
@@ -1981,7 +1993,9 @@ impl EngineConfigApp {
                             }
                         }
                     });
-                });
+                        })
+                    })
+                .inner;
             // No frame around the editor (user request 27.12.2026: «тут тоже
             // надо убрать рамки»): the TextEdit's own frame stays suppressed,
             // and no static viewport border is drawn. The viewport rect is
@@ -2899,6 +2913,24 @@ mod tests {
                 _ => false,
             });
         assert!(!framed, "the editor page must not paint a frame");
+        // User report 30.12.2026: «сделай скругленное поле ввдода, как в
+        // журнале» — the editor surface is a borderless rounded field in the
+        // text-edit tone.
+        let edit_fill = egui::Visuals::dark().text_edit_bg_color();
+        let rounded_field = out.shapes.iter().any(|sh| match &sh.shape {
+            egui::epaint::Shape::Rect(r) => {
+                r.fill == edit_fill
+                    && r.stroke.width == 0.0
+                    && r.corner_radius == egui::CornerRadius::same(crate::ui::widgets::CORNER_R as u8)
+                    && r.rect.width() > 300.0
+                    && r.rect.height() > 200.0
+            }
+            _ => false,
+        });
+        assert!(
+            rounded_field,
+            "the config editor must sit in a rounded text-edit-tone field"
+        );
         // Focused editor: egui's TextEdit style frame would outline itself
         // with `selection.stroke` while active (the visible border in the
         // user's screenshot, 28.12.2026). The explicit frameless frame keeps
