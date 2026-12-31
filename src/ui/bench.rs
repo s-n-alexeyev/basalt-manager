@@ -1022,7 +1022,7 @@ impl BenchApp {
         let mut submitter_buf = self.submitter.clone();
         let tab_clicked = std::cell::Cell::new(None::<BenchTab>);
         let preset_clicked = std::cell::Cell::new(None::<usize>);
-        let body = |ui: &mut Ui| {
+        let mut body = |ui: &mut Ui| {
             if !embedded {
                 ui.label(RichText::new(head_text.as_str()).strong());
             }
@@ -1140,8 +1140,10 @@ impl BenchApp {
                 egui::Color32::from_rgb(0xE9, 0xEB, 0xEF)
             };
             ui.painter().rect_filled(area, 0, bench_bg);
-            let frame = egui::Frame::new().inner_margin(egui::Margin::same(12));
-            frame.show(ui, body);
+            // No wrapper margin: the tab row and the tab_pane card span the
+            // full width like the Overview tab panes (user request
+            // 31.12.2026: «сделай стандартные» отступы нижнего блока).
+            body(ui);
         } else {
             egui::CentralPanel::no_frame().show(ui, body);
         }
@@ -1628,6 +1630,41 @@ mod tests {
                 egui::epaint::Shape::Rect(r) if r.fill == legacy_chip_dark
             )),
             "legacy chips (Overview style) missing"
+        );
+        // The bottom block spans the full width (standard Overview-like
+        // margins, no wrapper padding): the tab_pane card edges coincide
+        // with the backdrop edges.
+        let pane_tone = egui::Color32::from_rgb(0x22, 0x26, 0x2A);
+        let bg_rect = out
+            .shapes
+            .iter()
+            .filter_map(|sh| match &sh.shape {
+                egui::epaint::Shape::Rect(r) if r.fill == page_dark && r.stroke.width == 0.0 => {
+                    Some(r.rect)
+                }
+                _ => None,
+            })
+            .next()
+            .expect("backdrop rect");
+        let pane_card = out
+            .shapes
+            .iter()
+            .filter_map(|sh| match &sh.shape {
+                egui::epaint::Shape::Rect(r)
+                    if r.fill == pane_tone
+                        && r.corner_radius == widgets::tab_pane_corner_radius()
+                        && r.rect.width() > 400.0 =>
+                {
+                    Some(r.rect)
+                }
+                _ => None,
+            })
+            .next()
+            .expect("tab_pane card rect");
+        assert!(
+            (pane_card.left() - bg_rect.left()).abs() < 1.0
+                && (pane_card.right() - bg_rect.right()).abs() < 1.0,
+            "bottom block must keep standard full-width margins: {pane_card:?} vs {bg_rect:?}"
         );
         let joined = texts.join(" | ");
         assert!(
