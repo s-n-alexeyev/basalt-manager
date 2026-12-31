@@ -4,12 +4,12 @@
 //! for the qBittorrent-style transfer window.
 
 use std::collections::HashSet;
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-use serde_json::{json, Map, Value};
+use serde_json::{Map, Value, json};
 
 use crate::config::Config;
 use crate::torrent::client::{DownloadEnd, DownloadParams, TorrentSource};
@@ -175,10 +175,18 @@ pub enum StartOutcome {
 }
 
 /// Start a download job (magnet/URL/.torrent/hash) or focus/ignore duplicates.
-/// In tray-daemon dialog children the work is delegated to the daemon via IPC.
-pub fn start_download(shared: Shared, source: TorrentSource) -> StartOutcome {
+/// `dest` is the folder the user picked for this download (native folder
+/// picker, user request 31.12.2026): the files are installed there; `None`
+/// falls back to the configured models dir (resumes of already-recorded
+/// downloads pass their registry `save_path`). In tray-daemon dialog children
+/// the work is delegated to the daemon via IPC (the folder travels with it).
+pub fn start_download(
+    shared: Shared,
+    source: TorrentSource,
+    dest: Option<PathBuf>,
+) -> StartOutcome {
     if crate::ipc::is_child() {
-        return if ipc_lost_notice(&crate::ipc::Msg::TorrentStart(source)) {
+        return if ipc_lost_notice(&crate::ipc::Msg::TorrentStart { source, dest }) {
             StartOutcome::Forwarded
         } else {
             StartOutcome::Unreachable
@@ -227,6 +235,10 @@ pub fn start_download(shared: Shared, source: TorrentSource) -> StartOutcome {
         );
     }
     let models_dir = models_dir_from_cfg(&cfg);
+    // The user-picked folder is the install destination; without one the
+    // configured models dir is used (resume paths keep their recorded
+    // `save_path`). Staging always lives under the configured models dir.
+    let dest_dir = dest.unwrap_or_else(|| models_dir.clone());
     let torrents_dir = crate::paths::torrents_dir();
     let default_trackers = crate::torrent::torrent_trackers(&cfg);
     let seeding_port = cfg.seeding_port;
@@ -244,21 +256,24 @@ pub fn start_download(shared: Shared, source: TorrentSource) -> StartOutcome {
         let mon_shared = shared2.clone();
         let mon_telemetry = telemetry.clone();
         let mon_source = source.clone();
+        let mon_dest = dest_dir.clone();
         let mon_done = monitor_done.clone();
         let monitor = tokio::spawn(async move {
             let mut last = Instant::now() - Duration::from_secs(5);
             while !mon_done.load(Ordering::Relaxed) {
                 if Instant::now().duration_since(last) >= Duration::from_millis(300) {
                     last = Instant::now();
-                    upsert_download_registry(&mon_shared, &mon_telemetry, &mon_source);
+                    upsert_download_registry(&mon_shared, &mon_telemetry, &mon_source, &mon_dest);
                 }
                 tokio::time::sleep(Duration::from_millis(150)).await;
             }
         });
 
+        let finalize_dest = dest_dir.clone();
         let params = DownloadParams {
             source: source.clone(),
             models_dir,
+            dest_dir,
             torrents_dir,
             default_trackers,
             seeding_port,
@@ -288,7 +303,9 @@ pub fn start_download(shared: Shared, source: TorrentSource) -> StartOutcome {
                 if was_removed {
                     cleanup_registry_for_hash(&hash);
                     let _ = std::fs::remove_dir_all(
-                        models_dir_of_shared(&shared2).join(".torrent-download").join(&outcome.meta.info_hash_hex),
+                        models_dir_of_shared(&shared2)
+                            .join(".torrent-download")
+                            .join(&outcome.meta.info_hash_hex),
                     );
                     if delete_files {
                         for (_, path) in &outcome.entries {
@@ -298,8 +315,7 @@ pub fn start_download(shared: Shared, source: TorrentSource) -> StartOutcome {
                     return;
                 }
                 cleanup_registry_for_hash(&hash);
-                let _ =
-                    crate::torrent::client::mark_registry_for_reuse(&outcome);
+                let _ = crate::torrent::client::mark_registry_for_reuse(&outcome);
                 let spec = crate::torrent::seeder::SeederSpec {
                     name: outcome.meta.name.clone(),
                     entries: outcome.entries.clone(),
@@ -325,7 +341,9 @@ pub fn start_download(shared: Shared, source: TorrentSource) -> StartOutcome {
                 if was_removed {
                     cleanup_registry_for_hash(&hash);
                     let _ = std::fs::remove_dir_all(
-                        models_dir_of_shared(&shared2).join(".torrent-download").join(&hash),
+                        models_dir_of_shared(&shared2)
+                            .join(".torrent-download")
+                            .join(&hash),
                     );
                     if delete_files {
                         cleanup_installed_files_for_hash(&shared2, &hash);
@@ -339,13 +357,16 @@ pub fn start_download(shared: Shared, source: TorrentSource) -> StartOutcome {
                     false,
                     "",
                     snap_down,
+                    &finalize_dest,
                 );
             }
             DownloadEnd::Failed(err) => {
                 if was_removed {
                     cleanup_registry_for_hash(&hash);
                     let _ = std::fs::remove_dir_all(
-                        models_dir_of_shared(&shared2).join(".torrent-download").join(&hash),
+                        models_dir_of_shared(&shared2)
+                            .join(".torrent-download")
+                            .join(&hash),
                     );
                     if delete_files {
                         cleanup_installed_files_for_hash(&shared2, &hash);
@@ -359,6 +380,7 @@ pub fn start_download(shared: Shared, source: TorrentSource) -> StartOutcome {
                     true,
                     &err,
                     snap_down,
+                    &finalize_dest,
                 );
                 if !service.trim().is_empty() && !hash.is_empty() {
                     crate::notify::notify(&service, &err);
@@ -369,8 +391,21 @@ pub fn start_download(shared: Shared, source: TorrentSource) -> StartOutcome {
     StartOutcome::Started
 }
 
-fn models_dir_of_shared(shared: &Shared) -> PathBuf {
+/// Configured models directory of a live context (the download fallback).
+pub(crate) fn models_dir_of_shared(shared: &Shared) -> PathBuf {
     models_dir_from_cfg(&shared.config())
+}
+
+/// Folder a registry entry's files live in: its recorded `save_path` (the
+/// folder the user picked when the download started, user request
+/// 31.12.2026), else the fallback (the configured models dir).
+pub(crate) fn registry_save_path(obj: &serde_json::Map<String, Value>, fallback: &Path) -> PathBuf {
+    obj.get("save_path")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| fallback.to_path_buf())
 }
 
 /// Child→daemon torrent command with delivery feedback: a stale/dead daemon
@@ -395,18 +430,50 @@ fn ipc_lost_notice(msg: &crate::ipc::Msg) -> bool {
 }
 
 /// Upsert a registry entry for an active download keyed by info hash, storing
-/// the source so startup can resume it.
+/// the source and the install destination so startup can resume it.
 fn upsert_download_registry(
     _shared: &Shared,
     telemetry: &Arc<TorrentTelemetry>,
     source: &TorrentSource,
+    dest_dir: &Path,
 ) {
-    let hash = telemetry.info_hash.lock().map(|g| g.clone()).unwrap_or_default();
+    let hash = telemetry
+        .info_hash
+        .lock()
+        .map(|g| g.clone())
+        .unwrap_or_default();
     if hash.len() != 40 {
         return;
     }
     let snap = telemetry.snapshot();
-    let mut reg = load_torrent_registry();
+    // Telemetry carries the destination once the client resolved it; until
+    // then (metadata phase) the job's own destination is authoritative.
+    let save_path = if !snap.save_path.trim().is_empty() {
+        snap.save_path.clone()
+    } else {
+        dest_dir.to_string_lossy().into_owned()
+    };
+    let reg = load_torrent_registry();
+    let Some((key, entry)) = download_registry_entry(&reg, &hash, &snap, source, &save_path) else {
+        return;
+    };
+    let mut reg = reg;
+    reg.insert(key, entry);
+    save_torrent_registry(&reg);
+}
+
+/// Build the registry row for an active download (pure — the monitor loop and
+/// its tests share it). Finds an existing same-hash entry (a paused or
+/// in-progress download) and reuses its key, refusing to overwrite a finished
+/// installed entry (`seeding` and not paused → `None`). `save_path` is the
+/// folder this download installs into (the user-picked destination).
+fn download_registry_entry(
+    reg: &serde_json::Map<String, Value>,
+    hash: &str,
+    snap: &TorrentSnapshot,
+    source: &TorrentSource,
+    save_path: &str,
+) -> Option<(String, Value)> {
     // Find an existing same-hash entry (a paused or in-progress download);
     // refuse to overwrite a finished installed entry.
     let mut key = hash.to_lowercase();
@@ -433,7 +500,7 @@ fn upsert_download_registry(
             .unwrap_or(false);
         if seeding && !paused {
             // Already installed/seeding: do not clobber.
-            return;
+            return None;
         }
         key = k;
     }
@@ -451,17 +518,19 @@ fn upsert_download_registry(
     entry.insert("paused".to_string(), json!(false));
     entry.insert("files".to_string(), json!(files));
     entry.insert("file_sizes".to_string(), json!(file_sizes));
+    entry.insert("save_path".to_string(), json!(save_path));
     entry.insert(
         "source".to_string(),
         serde_json::to_value(source).unwrap_or(Value::Null),
     );
     entry.insert("source_name".to_string(), json!(source.caption()));
-    reg.insert(key, Value::Object(entry));
-    save_torrent_registry(&reg);
+    Some((key, Value::Object(entry)))
 }
 
 /// Mark a stopped/failed download in the registry (paused=true, optionally
-/// recording the error string for the UI Error state).
+/// recording the error string for the UI Error state). `dest_dir` is the
+/// job's install destination: the stopped row keeps the folder its files
+/// were going to land in (its own recorded `save_path` wins when present).
 fn finalize_download_registry(
     _shared: &Shared,
     telemetry: &Arc<TorrentTelemetry>,
@@ -469,8 +538,13 @@ fn finalize_download_registry(
     failed: bool,
     err: &str,
     downloaded: u64,
+    dest_dir: &Path,
 ) {
-    let hash = telemetry.info_hash.lock().map(|g| g.clone()).unwrap_or_default();
+    let hash = telemetry
+        .info_hash
+        .lock()
+        .map(|g| g.clone())
+        .unwrap_or_default();
     if hash.len() != 40 {
         return;
     }
@@ -506,18 +580,17 @@ fn finalize_download_registry(
     entry.insert("name".to_string(), json!(name));
     entry.insert(
         "size".to_string(),
-        json!(existing
-            .get("size")
-            .and_then(|v| v.as_i64())
-            .unwrap_or(snap.size as i64)),
+        json!(
+            existing
+                .get("size")
+                .and_then(|v| v.as_i64())
+                .unwrap_or(snap.size as i64)
+        ),
     );
     entry.insert("downloaded".to_string(), json!(downloaded as i64));
     let trackers: Vec<String> = snap.trackers.iter().map(|t| t.url.clone()).collect();
     let trackers = if trackers.is_empty() {
-        existing
-            .get("trackers")
-            .cloned()
-            .unwrap_or(json!([]))
+        existing.get("trackers").cloned().unwrap_or(json!([]))
     } else {
         json!(trackers)
     };
@@ -544,6 +617,10 @@ fn finalize_download_registry(
         serde_json::to_value(source).unwrap_or(Value::Null),
     );
     entry.insert("source_name".to_string(), json!(source.caption()));
+    // Keep the folder this download was going to install into: the row's own
+    // recorded save_path (set while downloading) wins, else the job dest.
+    let save_path = registry_save_path(&existing, dest_dir);
+    entry.insert("save_path".to_string(), json!(save_path.to_string_lossy()));
     reg.insert(key, Value::Object(entry));
     save_torrent_registry(&reg);
 }
@@ -599,10 +676,12 @@ fn cleanup_installed_files_for_hash(shared: &Shared, hash: &str) {
         if !same {
             continue;
         }
+        // The row's files live in its save_path (user-picked destination).
+        let base_dir = registry_save_path(obj, &models_dir);
         if let Some(arr) = obj.get("files").and_then(|v| v.as_array()) {
             for f in arr {
                 if let Some(rel) = f.as_str() {
-                    let _ = std::fs::remove_file(models_dir.join(rel));
+                    let _ = std::fs::remove_file(base_dir.join(rel));
                 }
             }
         }
@@ -742,6 +821,9 @@ pub fn resume_torrent(shared: Shared, selector: &str) {
         })
         .unwrap_or_default();
     let models_dir = models_dir_from_cfg(&shared.config());
+    // The row's files live in its recorded save_path (the folder the user
+    // picked for the download), else the configured models dir.
+    let base_dir = registry_save_path(&obj, &models_dir);
     // The seeder name IS the registry key (torrent title); a 40-hex key
     // belongs to a download row whose final name is still unknown.
     let looks_like_hash = key.len() == 40 && key.chars().all(|c| c.is_ascii_hexdigit());
@@ -761,7 +843,7 @@ pub fn resume_torrent(shared: Shared, selector: &str) {
     } else {
         files
     };
-    let all_files_exist = !rels.is_empty() && rels.iter().all(|f| models_dir.join(f).is_file());
+    let all_files_exist = !rels.is_empty() && rels.iter().all(|f| base_dir.join(f).is_file());
     if all_files_exist && !name.trim().is_empty() {
         // Re-seed installed files from the registry entry.
         let trackers: Vec<String> = obj
@@ -777,7 +859,7 @@ pub fn resume_torrent(shared: Shared, selector: &str) {
         let cfg = shared.config();
         let entries: Vec<(String, PathBuf)> = rels
             .iter()
-            .map(|rel| (rel.clone(), models_dir.join(rel)))
+            .map(|rel| (rel.clone(), base_dir.join(rel)))
             .collect();
         let spec = crate::torrent::seeder::SeederSpec {
             name,
@@ -796,10 +878,11 @@ pub fn resume_torrent(shared: Shared, selector: &str) {
         crate::ui::start_seeding(shared.clone(), spec);
     } else if has_source {
         // Persisted download source (magnet/URL/file/hash): resume the
-        // download (staging state is reused by the client).
+        // download (staging state is reused by the client) into the folder
+        // it recorded (the user-picked destination).
         if let Some(src_val) = obj.get("source") {
             if let Ok(src) = serde_json::from_value::<TorrentSource>(src_val.clone()) {
-                start_download(shared.clone(), src);
+                start_download(shared.clone(), src, Some(base_dir));
                 return;
             }
         }
@@ -946,10 +1029,13 @@ pub fn remove_torrent(shared: Shared, selector: &str, info_hash: &str, delete_fi
     for k in &keys {
         if let Some(obj) = reg.get(k).and_then(|v| v.as_object()) {
             if delete_files {
+                // Installed files live in the row's save_path (the folder the
+                // user picked for the download), else the models dir.
+                let base_dir = registry_save_path(obj, &models_dir);
                 if let Some(arr) = obj.get("files").and_then(|v| v.as_array()) {
                     for f in arr {
                         if let Some(rel) = f.as_str() {
-                            let _ = std::fs::remove_file(models_dir.join(rel));
+                            let _ = std::fs::remove_file(base_dir.join(rel));
                         }
                     }
                 }
@@ -971,7 +1057,9 @@ pub fn remove_torrent(shared: Shared, selector: &str, info_hash: &str, delete_fi
     // deletion: incomplete data has no registry value).
     if !hash_to_delete.is_empty() {
         let _ = std::fs::remove_dir_all(
-            models_dir.join(".torrent-download").join(hash_to_delete.to_lowercase()),
+            models_dir
+                .join(".torrent-download")
+                .join(hash_to_delete.to_lowercase()),
         );
     }
 }
@@ -992,10 +1080,11 @@ fn registry_file_details(
         .iter()
         .enumerate()
         .map(|(i, f)| {
-            let fsize = file_sizes
-                .get(i)
-                .copied()
-                .unwrap_or(if single_fallback { size } else { 0 });
+            let fsize =
+                file_sizes
+                    .get(i)
+                    .copied()
+                    .unwrap_or(if single_fallback { size } else { 0 });
             // Registry entries only carry pack-level progress; per-file
             // distribution is unknown until a live download/seed snapshot.
             let fprog = if seeding { 1.0 } else { progress };
@@ -1027,10 +1116,20 @@ fn registry_entry_snapshot(key: &str, obj: &Map<String, Value>) -> TorrentSnapsh
         .and_then(|v| v.as_i64())
         .unwrap_or(0)
         .clamp(0, size as i64) as u64;
-    let seeding = obj.get("seeding").and_then(|v| v.as_bool()).unwrap_or(false);
-    let downloading = obj.get("downloading").and_then(|v| v.as_bool()).unwrap_or(false);
+    let seeding = obj
+        .get("seeding")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let downloading = obj
+        .get("downloading")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
     let paused = obj.get("paused").and_then(|v| v.as_bool()).unwrap_or(false);
-    let error = obj.get("error").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let error = obj
+        .get("error")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
     let phase = if !error.is_empty() {
         TorrentPhase::Error
     } else if downloading && !paused {
@@ -1092,11 +1191,7 @@ fn registry_entry_snapshot(key: &str, obj: &Map<String, Value>) -> TorrentSnapsh
     };
     let magnet = if info_hash.len() == 40 {
         crate::torrent::create::magnet_link_with_hints(
-            &info_hash,
-            &name,
-            &trackers,
-            &hints,
-            &ws_hints,
+            &info_hash, &name, &trackers, &hints, &ws_hints,
         )
     } else {
         String::new()
@@ -1153,7 +1248,9 @@ fn registry_entry_snapshot(key: &str, obj: &Map<String, Value>) -> TorrentSnapsh
         webseed_port,
         magnet,
         torrent_path,
-        save_path: models_dir.to_string_lossy().to_string(),
+        save_path: registry_save_path(obj, &models_dir)
+            .to_string_lossy()
+            .to_string(),
         source: source_name,
         pieces_total: 0,
         piece_length: 0,
@@ -1181,13 +1278,17 @@ pub fn torrent_snapshots(shared: &Shared) -> Vec<TorrentSnapshot> {
                 s.name = job.source.caption();
             }
             s.registry_key = format!("dl:{job_key}");
-            job_keys.push((job_key.clone(), DownloadJob {
-                telemetry: job.telemetry.clone(),
-                running: job.running.clone(),
-                source: job.source.clone(),
-                removed: job.removed.clone(),
-                delete_on_remove: job.delete_on_remove.clone(),
-            }, s));
+            job_keys.push((
+                job_key.clone(),
+                DownloadJob {
+                    telemetry: job.telemetry.clone(),
+                    running: job.running.clone(),
+                    source: job.source.clone(),
+                    removed: job.removed.clone(),
+                    delete_on_remove: job.delete_on_remove.clone(),
+                },
+                s,
+            ));
         }
     }
     for (_, _, s) in job_keys {
@@ -1304,18 +1405,14 @@ mod tests {
         let telemetry = Arc::new(TorrentTelemetry::new(name, info_hash));
         telemetry.set_phase(TorrentPhase::Checking);
         telemetry.set_validate_progress(3, 10);
-        shared
-            .seeding_pending
-            .lock()
-            .unwrap()
-            .insert(
-                name.to_string(),
-                crate::ui::PendingSeed {
-                    telemetry: telemetry.clone(),
-                    cancel: Arc::new(AtomicBool::new(false)),
-                    info_hash: info_hash.to_string(),
-                },
-            );
+        shared.seeding_pending.lock().unwrap().insert(
+            name.to_string(),
+            crate::ui::PendingSeed {
+                telemetry: telemetry.clone(),
+                cancel: Arc::new(AtomicBool::new(false)),
+                info_hash: info_hash.to_string(),
+            },
+        );
         telemetry
     }
 
@@ -1353,10 +1450,7 @@ mod tests {
         assert_eq!(row.validate_done, 3);
         assert_eq!(row.validate_total, 10);
         // Exactly one row for the pending name (registry dedup via live_names).
-        assert_eq!(
-            snaps.iter().filter(|s| s.registry_key == name).count(),
-            1
-        );
+        assert_eq!(snaps.iter().filter(|s| s.registry_key == name).count(), 1);
     }
 
     #[test]
@@ -1530,5 +1624,65 @@ mod tests {
         assert!(j2.running.load(Ordering::Relaxed), "the other job runs on");
         drop(map);
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    /// The registry `save_path` (the folder the user picked for the download,
+    /// user request 31.12.2026) wins over the configured models dir; legacy
+    /// entries without it fall back.
+    #[test]
+    fn registry_save_path_prefers_recorded_folder() {
+        let fallback = Path::new("/home/user/.basalt/models");
+        let mut obj = Map::new();
+        obj.insert("info_hash".to_string(), json!("aaa"));
+        assert_eq!(registry_save_path(&obj, fallback), fallback);
+        obj.insert("save_path".to_string(), json!("/picked models dir"));
+        assert_eq!(
+            registry_save_path(&obj, fallback),
+            PathBuf::from("/picked models dir")
+        );
+        // Empty/whitespace save_path: fallback (never an empty dir).
+        obj.insert("save_path".to_string(), json!("  "));
+        assert_eq!(registry_save_path(&obj, fallback), fallback);
+    }
+
+    /// The download registry row carries the picked destination as
+    /// `save_path`, reuses the key of a paused same-hash row and never
+    /// clobbers a finished installed entry (duplicate protection).
+    #[test]
+    fn download_registry_entry_records_save_path_and_never_clobbers() {
+        let hash = "0123456789abcdef0123456789abcdef01234567";
+        let source = TorrentSource::Hash(hash.to_string());
+        let mut snap = TorrentSnapshot::default();
+        snap.name = "model.basalt".to_string();
+        snap.info_hash = hash.to_string();
+        snap.save_path = "/picked/models".to_string();
+        // No existing row: key = hash, save_path recorded.
+        let empty = Map::new();
+        let (key, entry) = download_registry_entry(&empty, hash, &snap, &source, "/picked/models")
+            .expect("row built");
+        assert_eq!(key, hash);
+        assert_eq!(entry["info_hash"], json!(hash));
+        assert_eq!(entry["save_path"], json!("/picked/models"));
+        assert_eq!(entry["downloading"], json!(true));
+        // Paused same-hash row: its key is reused, the row stays a download.
+        let mut reg = Map::new();
+        reg.insert(
+            "paused-key".to_string(),
+            json!({"info_hash": hash, "paused": true, "seeding": false}),
+        );
+        let (key, entry) = download_registry_entry(&reg, hash, &snap, &source, "/picked/models")
+            .expect("row built");
+        assert_eq!(key, "paused-key");
+        assert_eq!(entry["save_path"], json!("/picked/models"));
+        // Finished installed entry (seeding, not paused): refuse to clobber.
+        let mut reg2 = Map::new();
+        reg2.insert(
+            "model.basalt".to_string(),
+            json!({"info_hash": hash, "paused": false, "seeding": true}),
+        );
+        assert!(
+            download_registry_entry(&reg2, hash, &snap, &source, "/picked/models").is_none(),
+            "an installed/seeding row must not be overwritten by a download"
+        );
     }
 }

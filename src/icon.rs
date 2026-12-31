@@ -487,37 +487,15 @@ pub fn make_logo_icon(size: u32, active: bool, theme: &str) -> Vec<u8> {
     render_logo(size, active, theme, false, 0)
 }
 
-/// Fixed standard COLORED app logo PNG used by native KDE dialogs and other
-/// places that must show our brand rather than a system placeholder. Unlike
-/// `ensure_app_icon_entry`, this file never follows the mono `icon_theme`
-/// setting (user request 31.12.2026: Windows/native dialog icons use the
-/// standard coloured logo).
-pub fn app_icon_color_png() -> Option<std::path::PathBuf> {
-    let base = std::env::var_os("XDG_DATA_HOME")
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(|| crate::paths::home_dir().join(".local/share"));
-    let png = base.join("basalt-manager").join("app-icon-color.png");
-    if png.is_file() {
-        return Some(png);
-    }
-    let rgba = make_logo_icon(128, false, "color");
-    std::fs::create_dir_all(png.parent()?).ok()?;
-    let file = std::fs::File::create(&png).ok()?;
-    let mut encoder = png::Encoder::new(std::io::BufWriter::new(file), 128, 128);
-    encoder.set_color(png::ColorType::Rgba);
-    encoder.set_depth(png::BitDepth::Eight);
-    let mut writer = encoder.write_header().ok()?;
-    writer.write_image_data(&rgba).ok()?;
-    Some(png)
-}
-
 /// Hidden desktop entry + canonical app logo PNG (`NoDisplay=true`, never
 /// visible in the application menu). KDE associates every manager window by
 /// `app_id = basalt-manager` with this entry, so the taskbar shows one and the
 /// same application icon for every window (modal dialog windows carry a
 /// transparent custom toplevel icon to hide the title-bar glyph, yet the
 /// panel icon still comes from this entry). Rewritten when the icon theme
-/// changes or either file goes missing.
+/// changes or either file goes missing. The same canonical PNG feeds the
+/// native KDE file/folder dialogs (`kdialog --icon`, user request
+/// 31.12.2026: the dialog icon follows the configured `icon_theme`).
 pub fn ensure_app_icon_entry(theme: &str) -> Option<std::path::PathBuf> {
     let base = std::env::var_os("XDG_DATA_HOME")
         .map(std::path::PathBuf::from)
@@ -525,7 +503,10 @@ pub fn ensure_app_icon_entry(theme: &str) -> Option<std::path::PathBuf> {
     ensure_app_icon_entry_at(theme, &base)
 }
 
-fn ensure_app_icon_entry_at(theme: &str, base: &std::path::Path) -> Option<std::path::PathBuf> {
+pub(crate) fn ensure_app_icon_entry_at(
+    theme: &str,
+    base: &std::path::Path,
+) -> Option<std::path::PathBuf> {
     let desktop = base.join("applications").join("basalt-manager.desktop");
     let png = base.join("basalt-manager").join("app-icon.png");
     let marker = format!("# theme={theme}");

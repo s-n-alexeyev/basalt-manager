@@ -947,6 +947,7 @@
     "Basalt is running": "Basalt läuft",
     "Basalt is stopped": "Basalt gestoppt",
     "Support the project": "Projekt unterstützen",
-    "Select a model to see its parameters.": "Wählen Sie ein Modell aus, um seine Parameter zu sehen."
+    "Select a model to see its parameters.": "Wählen Sie ein Modell aus, um seine Parameter zu sehen.",
+    "Choose download folder": "Download-Ordner wählen"
   }
 }

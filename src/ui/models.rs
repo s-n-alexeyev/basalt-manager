@@ -2095,10 +2095,6 @@ impl ModelsApp {
             .map(|c| !c.load(Ordering::Relaxed))
             .unwrap_or(true);
         let searching = self.searching;
-        // Clear symbol shows only when something is typed (user request
-        // 26.12.2026: «наоборот! символ очистки появляется если что-то
-        // набрано»).
-        let clear_visible = searching || !self.search_query.trim().is_empty();
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
             if widgets::tool_button(ui, VectorIcon::Refresh, &i18n::tr("Refresh / Check"), true)
@@ -2114,15 +2110,31 @@ impl ModelsApp {
                 {
                     f.stop = true;
                 }
-            } else if widgets::tool_button(
-                ui,
-                VectorIcon::TriangleDown,
-                &download_label,
-                download_enabled,
-            )
-            .clicked()
-            {
-                f.update = true;
+            } else {
+                let mut download_resp = widgets::tool_button(
+                    ui,
+                    VectorIcon::TriangleDown,
+                    &download_label,
+                    download_enabled,
+                );
+                // Keep the previous disable rule («no update» → unavailable)
+                // but explain it in the tooltip instead of leaving a silent
+                // grey button (user question 31.12.2026).
+                if !download_enabled {
+                    let tip = if sel_installed_search {
+                        i18n::tr("Installed")
+                    } else if sel.map(|r| r.local).unwrap_or(false) {
+                        i18n::tr("Up to date")
+                    } else {
+                        String::new()
+                    };
+                    if !tip.is_empty() {
+                        download_resp = download_resp.on_hover_text(tip);
+                    }
+                }
+                if download_resp.clicked() {
+                    f.update = true;
+                }
             }
             if widgets::tool_button(
                 ui,
@@ -2134,6 +2146,10 @@ impl ModelsApp {
             {
                 f.delete = true;
             }
+            // Logical group separator: repository/file actions, search,
+            // engine actions, torrent discovery (user request 31.12.2026:
+            // «разбей меню на логические группы»).
+            widgets::tool_separator(ui);
             // Stacked compact search control (user request 26.12.2026):
             // magnifier above a narrow short field with the short hint.
             // No group separators at its edges (user request 26.12.2026).
@@ -2151,6 +2167,12 @@ impl ModelsApp {
             if field.icon_clicked {
                 f.search = true;
             }
+            if field.clear_clicked {
+                // `tool_field` already cleared the query; this flag also
+                // returns the table from the search view (previous Models
+                // search-clear behavior).
+                f.clear_search = true;
+            }
             if searching {
                 // Busy ring rotating on the search icon itself (user
                 // request 26.12.2026: the search progress is visible on
@@ -2167,17 +2189,7 @@ impl ModelsApp {
                     .icon_resp
                     .on_hover_text(i18n::tr("Searching Hugging Face…"));
             }
-            // Clear-search button inside the field's right corner (user
-            // request 26.12.2026: «очистку поиска и фильтра … в поле с
-            // набором в правом углу»).
-            if widgets::field_clear_button(
-                ui,
-                field.field_rect,
-                clear_visible,
-                &i18n::tr("Clear search"),
-            ) {
-                f.clear_search = true;
-            }
+            widgets::tool_separator(ui);
             // No inline spinner next to the search field (user request
             // 26.12.2026: «это что за значок появляется при обновлении, его
             // там не должно быть»); the busy cursor marks the data refresh
@@ -2217,6 +2229,7 @@ impl ModelsApp {
             }
             // Benchmark lives in the model data pane as a tab now; the toolbar
             // only keeps the torrent search action.
+            widgets::tool_separator(ui);
             if widgets::tool_button(
                 ui,
                 VectorIcon::Torrents,
@@ -2882,7 +2895,11 @@ impl ModelsApp {
                     .sort(sort)
                     .sortable(true)
                     .stretch(Some(4))
-                    .stretch_min_content(true)
+                    .stretch_min_content(false)
+                    // User request 31.12.2026: the Models window must never
+                    // offer horizontal scrolling; columns fit the viewport and
+                    // long names stay ellipsised.
+                    .fit_width(true)
                     .selectable(true)
                     .row_height(24.0)
                     .header_height(26.0)
@@ -3977,6 +3994,7 @@ impl ModelsApp {
                 // Original: col 0 Stretch, cols 1-2 ResizeToContents (manual
                 // resize + double-click auto-fit still work on those).
                 .stretch(Some(0))
+                .fit_width(true)
                 .row_height(24.0)
                 .header_height(26.0),
         );
@@ -4001,11 +4019,19 @@ impl ModelsApp {
         // rows with direct-key counts, indented children, shortened values and
         // tooltips, and a filter that hides empty groups while expanding all
         // matches. Rendered as a QTreeWidget-style tree/list, not a grid table.
-        ui.add(
+        let meta_resp = ui.add(
             widgets::text_field(&mut self.meta_filter)
                 .hint_text(i18n::tr("Filter parameters…"))
                 .font(egui::TextStyle::Monospace),
         );
+        if widgets::field_clear_button(
+            ui,
+            meta_resp.rect,
+            !self.meta_filter.trim().is_empty(),
+            &i18n::tr("Clear filter"),
+        ) {
+            self.meta_filter.clear();
+        }
         ui.add_space(4.0);
 
         let Some(cache) = cache else {
@@ -8157,6 +8183,24 @@ mod tests {
         assert!(
             !texts.iter().any(|s| *s == i18n::tr("Run")),
             "Benchmark menu must not stay on Overview: {joined}"
+        );
+        // Three logical groups in the Models toolbar: repository actions |
+        // search | engine/torrent actions.
+        let separators = out
+            .shapes
+            .iter()
+            .filter(|sh| {
+                matches!(
+                    &sh.shape,
+                    egui::Shape::LineSegment { points, .. }
+                        if (points[0].x - points[1].x).abs() < 0.1
+                            && (points[0].y - points[1].y).abs() <= 18.5
+                )
+            })
+            .count();
+        assert_eq!(
+            separators, 3,
+            "Models toolbar group separators: {separators}"
         );
         drop(app);
         drop(rt);

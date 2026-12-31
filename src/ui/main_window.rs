@@ -1379,16 +1379,34 @@ fn engine_action_label(
     loaded_model.map(|_| i18n::tr("Idle"))
 }
 
+/// Separate engine-action caption to the right of the model strip. Font size
+/// intentionally matches [`widgets::labeled_toggle_switch`] (12 px), as asked
+/// for the «Basalt is running» caption (user request 31.12.2026).
+fn engine_action_caption(ui: &mut Ui, text: &str) -> Rect {
+    let font = FontId::proportional(12.0);
+    let max_w = ui.available_width().max(20.0);
+    let visible = fit_text_to_width(ui, text.trim(), font.clone(), max_w);
+    let galley = ui
+        .ctx()
+        .fonts_mut(|f| f.layout_no_wrap(visible, font, Color32::WHITE));
+    let (rect, _) = ui.allocate_exact_size(vec2(galley.size().x, MODEL_STRIP_H), Sense::hover());
+    let color = ui.visuals().weak_text_color();
+    ui.painter().galley(
+        pos2(rect.left(), rect.center().y - galley.size().y * 0.5),
+        galley,
+        color,
+    );
+    rect
+}
+
 /// Compact Overview model selector strip: status dot + ellipsised model name
-/// (or the «Choose a model» hint when none is loaded), the current engine
-/// action after it, and a plain downward triangle. The caller passes the same
-/// width as the popup list.
+/// (or the «Choose a model» hint when none is loaded) and a plain downward
+/// triangle. The engine action is a separate label outside this control.
 fn model_strip(
     ui: &mut Ui,
     model: Option<&str>,
     loaded: bool,
     enabled: bool,
-    action: Option<&str>,
     width: f32,
 ) -> egui::Response {
     let visuals = ui.visuals().clone();
@@ -1451,23 +1469,7 @@ fn model_strip(
         placeholder = i18n::tr("Choose a model");
         placeholder.as_str()
     };
-    let action_text = action.map(str::trim).filter(|s| !s.is_empty());
-    let action_font = FontId::proportional(12.0);
-    let separator_w = {
-        let g = ui.ctx().fonts_mut(|f| {
-            f.layout_no_wrap(" · ".to_string(), action_font.clone(), Color32::WHITE)
-        });
-        g.size().x
-    };
-    let action_g = action_text.map(|text| {
-        ui.ctx()
-            .fonts_mut(|f| f.layout_no_wrap(text.to_string(), action_font.clone(), Color32::WHITE))
-    });
-    let model_max_w = match action_g.as_ref() {
-        Some(ag) => (max_w - ag.size().x - separator_w - 8.0).max(20.0),
-        None => max_w,
-    };
-    let label = fit_text_to_width(ui, raw, FontId::proportional(14.0), model_max_w);
+    let label = fit_text_to_width(ui, raw, FontId::proportional(14.0), max_w);
     let g = ui
         .ctx()
         .fonts_mut(|f| f.layout_no_wrap(label, FontId::proportional(14.0), Color32::WHITE));
@@ -1476,31 +1478,11 @@ fn model_strip(
     } else {
         visuals.weak_text_color()
     };
-    let mut x = text_left;
-    let g_size = g.size();
-    ui.painter()
-        .galley(pos2(x, rect.center().y - g_size.y * 0.5), g, color);
-    x += g_size.x + 8.0;
-    if let (Some(action_text), Some(ag)) = (action_text, action_g) {
-        let sep_color = visuals.weak_text_color();
-        ui.painter().galley(
-            pos2(x, rect.center().y - ag.size().y * 0.5),
-            ui.ctx().fonts_mut(|f| {
-                f.layout_no_wrap(" · ".to_string(), action_font.clone(), Color32::WHITE)
-            }),
-            sep_color,
-        );
-        x += separator_w + 8.0;
-        // The model name got the first claim on the row; a very long live
-        // status is ellipsised only when it no longer fits after the model.
-        let action_max_w = (text_right - x).max(20.0);
-        let action_label = fit_text_to_width(ui, action_text, action_font.clone(), action_max_w);
-        let ag = ui
-            .ctx()
-            .fonts_mut(|f| f.layout_no_wrap(action_label, action_font.clone(), Color32::WHITE));
-        ui.painter()
-            .galley(pos2(x, rect.center().y - ag.size().y * 0.5), ag, sep_color);
-    }
+    ui.painter().galley(
+        pos2(text_left, rect.center().y - g.size().y * 0.5),
+        g,
+        color,
+    );
     if hovered {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
@@ -1806,7 +1788,6 @@ impl HomePage {
                 loaded_model.as_deref(),
                 loaded_model.is_some(),
                 strip_enabled,
-                engine_action.as_deref(),
                 menu_w,
             );
             if strip_resp.clicked() {
@@ -1820,6 +1801,11 @@ impl HomePage {
                 .show(|ui| {
                     model_menu_rows(ui, &rows, &mut model_pick, action_idle);
                 });
+            if let Some(action) = engine_action.as_deref() {
+                ui.add_space(10.0);
+                let action_rect = engine_action_caption(ui, action);
+                let _ = action_rect;
+            }
             ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                 let label = if active {
                     i18n::tr("Basalt is running")
@@ -4197,6 +4183,31 @@ mod tests {
             .join(" | ");
         assert!(joined.contains(model), "model name remains: {joined}");
         assert!(joined.contains(&generating), "live engine action: {joined}");
+        let strip: Rect = out
+            .shapes
+            .iter()
+            .filter_map(|sh| match &sh.shape {
+                egui::Shape::Rect(r)
+                    if (r.rect.height() - MODEL_STRIP_H).abs() < 0.5 && r.rect.width() > 200.0 =>
+                {
+                    Some(r.rect)
+                }
+                _ => None,
+            })
+            .max_by(|a, b| a.width().partial_cmp(&b.width()).unwrap())
+            .expect("model strip rect");
+        let action_pos = out
+            .shapes
+            .iter()
+            .find_map(|sh| match &sh.shape {
+                egui::Shape::Text(t) if t.galley.text() == generating => Some(t.pos),
+                _ => None,
+            })
+            .expect("engine action caption");
+        assert!(
+            action_pos.x > strip.right(),
+            "engine action must be outside/right of the selector: strip {strip:?}, caption {action_pos:?}"
+        );
     }
 
     #[test]

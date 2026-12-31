@@ -2637,8 +2637,10 @@ pub fn run_tray_daemon(shared: Shared, tray: TrayIcon, wizard_needed: bool) -> !
                     std::thread::spawn(move || super::start_seeding(sh, *spec));
                 }
                 crate::ipc::Msg::SeedStop(name) => super::stop_seeding(&shared, &name),
-                crate::ipc::Msg::TorrentStart(source) => {
-                    super::torrent_runtime::start_download(shared.clone(), source);
+                crate::ipc::Msg::TorrentStart { source, dest } => {
+                    // `dest` is the folder the child's folder picker chose
+                    // (user request 31.12.2026); None = the models dir.
+                    super::torrent_runtime::start_download(shared.clone(), source, dest);
                 }
                 crate::ipc::Msg::TorrentStop(selector) => {
                     super::torrent_runtime::stop_torrent(&shared, &selector);

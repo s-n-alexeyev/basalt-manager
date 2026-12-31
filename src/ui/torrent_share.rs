@@ -55,10 +55,14 @@ pub(crate) fn seeder_spec_for(
     } else {
         files
     };
-    let entries: Vec<(String, PathBuf)> = rels
-        .iter()
-        .map(|rel| (rel.clone(), models_dir.join(rel)))
-        .collect();
+    let entries: Vec<(String, PathBuf)> = {
+        // The row's files live in its save_path (the folder the user picked
+        // when the download started), else the configured models dir.
+        let base_dir = super::torrent_runtime::registry_save_path(obj, &models_dir);
+        rels.iter()
+            .map(|rel| (rel.clone(), base_dir.join(rel)))
+            .collect()
+    };
     if entries.is_empty() || !entries.iter().all(|(_, p)| p.is_file()) {
         return None;
     }
@@ -105,6 +109,22 @@ enum PickerAction {
     CreateTorrent,
 }
 
+#[cfg(test)]
+/// Headless-test hook for the destination folder picker (user request
+/// 31.12.2026: every new download asks where to save it first): replaces the
+/// native dialog with a queue so tests can drive the ask → answer → start
+/// chain without a display.
+#[derive(Default)]
+pub struct TestPickerHook {
+    /// Sources passed to [`TorrentShareApp::ask_destination`], in order.
+    pub asked: Vec<crate::torrent::client::TorrentSource>,
+    /// Queued folder-picker answers consumed by `ask_destination`:
+    /// `Some(path)` = the chosen folder, `None` = cancelled.
+    pub answers: std::collections::VecDeque<Option<PathBuf>>,
+    /// (source, dest) pairs that reached the runtime instead of a real job.
+    pub started: Vec<(crate::torrent::client::TorrentSource, Option<PathBuf>)>,
+}
+
 pub struct TorrentShareApp {
     shared: Shared,
     snapshots: Vec<TorrentSnapshot>,
@@ -136,6 +156,14 @@ pub struct TorrentShareApp {
     picker_action: PickerAction,
     address_rx: Option<Receiver<Option<String>>>,
     remove_rx: Option<Receiver<(String, String, String, bool)>>,
+    /// Source waiting for the native folder-picker answer: every NEW download
+    /// asks where to save it first (user request 31.12.2026).
+    pending_source: Option<crate::torrent::client::TorrentSource>,
+    /// Folder-picker answer channel (a disconnected sender = cancelled).
+    dest_rx: Option<Receiver<String>>,
+    #[cfg(test)]
+    /// Headless-test hook for the destination picker (see [`TestPickerHook`]).
+    pub test_picker: Option<TestPickerHook>,
 }
 
 /// Default widths for the eight qBittorrent columns (Name/Size/Progress/
@@ -500,6 +528,10 @@ impl TorrentShareApp {
             picker_action: PickerAction::OpenTorrent,
             address_rx: None,
             remove_rx: None,
+            pending_source: None,
+            dest_rx: None,
+            #[cfg(test)]
+            test_picker: None,
         }
     }
 
@@ -602,9 +634,41 @@ impl TorrentShareApp {
         true
     }
 
-    fn start_source(&mut self, source: crate::torrent::client::TorrentSource) {
-        super::torrent_runtime::start_download(self.shared.clone(), source);
+    /// Start a download in a given folder (the picker answer or a resume).
+    fn start_source_with_dest(
+        &mut self,
+        source: crate::torrent::client::TorrentSource,
+        dest: Option<PathBuf>,
+    ) {
+        #[cfg(test)]
+        if let Some(hook) = self.test_picker.as_mut() {
+            hook.started.push((source, dest));
+            return;
+        }
+        super::torrent_runtime::start_download(self.shared.clone(), source, dest);
         self.pending_status.clear();
+    }
+
+    /// Every NEW download first asks the native folder picker where to save
+    /// it (user request 31.12.2026). The chosen folder is passed to the
+    /// runtime as the install destination; cancelling drops the job quietly
+    /// (no error). The initial folder is the configured models dir.
+    fn ask_destination(&mut self, source: crate::torrent::client::TorrentSource) {
+        #[cfg(test)]
+        if let Some(hook) = self.test_picker.as_mut() {
+            hook.asked.push(source.clone());
+            if let Some(Some(path)) = hook.answers.pop_front() {
+                hook.started.push((source, Some(path)));
+            }
+            return;
+        }
+        let (tx, rx) = channel();
+        self.pending_source = Some(source);
+        self.dest_rx = Some(rx);
+        let initial = super::torrent_runtime::models_dir_of_shared(&self.shared)
+            .to_string_lossy()
+            .into_owned();
+        super::native_file_dialog::open(true, &i18n::tr("Choose download folder"), &initial, tx);
     }
 
     fn poll_channels(&mut self) {
@@ -613,7 +677,9 @@ impl TorrentShareApp {
             match rx.try_recv() {
                 Ok(path) => match self.picker_action {
                     PickerAction::OpenTorrent => {
-                        self.start_source(crate::torrent::client::TorrentSource::TorrentFile(
+                        // The chosen .torrent starts as a download once the
+                        // user picked its save folder (next step).
+                        self.ask_destination(crate::torrent::client::TorrentSource::TorrentFile(
                             PathBuf::from(path),
                         ));
                     }
@@ -694,13 +760,14 @@ impl TorrentShareApp {
                 Err(std::sync::mpsc::TryRecvError::Disconnected) => {}
             }
         }
-        // Address prompt answer → parse and add torrent.
+        // Address prompt answer → parse and add torrent (the folder picker
+        // asks for the save location before the job starts).
         if let Some(rx) = self.address_rx.take() {
             match rx.try_recv() {
                 Ok(res) => {
                     if let Some(text) = res {
                         match source_from_text(&text) {
-                            Ok(src) => self.start_source(src),
+                            Ok(src) => self.ask_destination(src),
                             Err(e) => {
                                 crate::notify::notify(&self.service_title(), &e);
                             }
@@ -711,6 +778,24 @@ impl TorrentShareApp {
                     self.address_rx = Some(rx);
                 }
                 Err(std::sync::mpsc::TryRecvError::Disconnected) => {}
+            }
+        }
+        // Folder-picker answer → start the pending download in the chosen
+        // folder. A cancelled picker (the worker disconnected without a
+        // path) drops the job quietly — no error, no job.
+        if let Some(rx) = self.dest_rx.take() {
+            match rx.try_recv() {
+                Ok(path) => {
+                    if let Some(src) = self.pending_source.take() {
+                        self.start_source_with_dest(src, Some(PathBuf::from(path)));
+                    }
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {
+                    self.dest_rx = Some(rx);
+                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    self.pending_source = None;
+                }
             }
         }
         // Remove confirmation → issue removal command.
@@ -3435,6 +3520,116 @@ mod tests {
         assert_eq!(
             segs, 2,
             "exactly the two downloaded pieces painted as segments: {segs}"
+        );
+    }
+
+    /// Every new download asks the native folder picker where to save it
+    /// (user request 31.12.2026): the «Open .torrent…» file pick becomes a
+    /// pending download whose folder is asked next — no job starts before
+    /// the answer.
+    #[test]
+    fn open_torrent_picks_folder_before_starting() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let shared = crate::ui::new_context(
+            crate::config::Config::default(),
+            crate::sudo::Sudo::new(""),
+            rt.handle().clone(),
+        );
+        let mut app = TorrentShareApp::new(shared.clone());
+        app.test_picker = Some(TestPickerHook::default());
+        let (tx, rx) = channel();
+        let _ = tx.send("/tmp/bm/model.torrent".to_string());
+        app.picker_rx = Some(rx);
+        app.picker_action = PickerAction::OpenTorrent;
+        app.poll_channels();
+        {
+            let hook = app.test_picker.as_ref().unwrap();
+            assert_eq!(
+                hook.asked,
+                vec![crate::torrent::client::TorrentSource::TorrentFile(
+                    PathBuf::from("/tmp/bm/model.torrent")
+                )],
+                "the picked .torrent is what the folder is asked for"
+            );
+            assert!(
+                hook.started.is_empty(),
+                "no folder answer yet: nothing may start"
+            );
+        }
+        assert!(
+            shared.downloads.lock().unwrap().is_empty(),
+            "the runtime must not have a job before the folder answer"
+        );
+    }
+
+    /// The folder the user picks reaches the runtime as the install
+    /// destination; cancelling the picker drops the job quietly (no start,
+    /// no pending state, no error).
+    #[test]
+    fn destination_folder_propagates_and_cancel_is_quiet() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let shared = crate::ui::new_context(
+            crate::config::Config::default(),
+            crate::sudo::Sudo::new(""),
+            rt.handle().clone(),
+        );
+        let mut app = TorrentShareApp::new(shared.clone());
+        let mut hook = TestPickerHook::default();
+        hook.answers
+            .push_back(Some(PathBuf::from("/picked/models")));
+        app.test_picker = Some(hook);
+        let (tx, rx) = channel();
+        let _ = tx.send("/tmp/bm/model.torrent".to_string());
+        app.picker_rx = Some(rx);
+        app.picker_action = PickerAction::OpenTorrent;
+        app.poll_channels();
+        {
+            let hook = app.test_picker.as_ref().unwrap();
+            assert_eq!(hook.started.len(), 1, "the answer started exactly one job");
+            assert_eq!(
+                hook.started[0].1,
+                Some(PathBuf::from("/picked/models")),
+                "the picked folder is the install destination"
+            );
+            assert!(matches!(
+                hook.started[0].0,
+                crate::torrent::client::TorrentSource::TorrentFile(_)
+            ));
+        }
+        // Cancelled picker (queued `None`): the job must NOT start.
+        let mut app2 = TorrentShareApp::new(shared.clone());
+        let mut hook2 = TestPickerHook::default();
+        hook2.answers.push_back(None);
+        app2.test_picker = Some(hook2);
+        let (tx2, rx2) = channel();
+        let _ = tx2.send("/tmp/bm/other.torrent".to_string());
+        app2.picker_rx = Some(rx2);
+        app2.picker_action = PickerAction::OpenTorrent;
+        app2.poll_channels();
+        {
+            let hook2 = app2.test_picker.as_ref().unwrap();
+            assert_eq!(hook2.asked.len(), 1);
+            assert!(
+                hook2.started.is_empty(),
+                "a cancelled folder picker must not start the download"
+            );
+        }
+        // A disconnected picker channel (the real cancel signal) clears the
+        // pending source without touching the runtime.
+        app2.pending_source = Some(crate::torrent::client::TorrentSource::Hash(
+            "0123456789abcdef0123456789abcdef01234567".to_string(),
+        ));
+        let (tx3, rx3) = channel::<String>();
+        drop(tx3);
+        app2.dest_rx = Some(rx3);
+        app2.poll_channels();
+        assert!(
+            app2.pending_source.is_none(),
+            "cancel clears the pending source"
+        );
+        assert!(
+            shared.downloads.lock().unwrap().is_empty(),
+            "no job reached the runtime on cancel"
         );
     }
 }

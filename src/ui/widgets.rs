@@ -361,16 +361,20 @@ impl egui::theme::StyleProvider<egui::widget_style::TextEditStyle> for AccentTex
     }
 }
 
-/// Button-style fields that should use the accent on hover/focus: numeric
-/// drag values and combo boxes. Ordinary action buttons keep the stock
-/// button style (user request 31.12.2026: «такие элементы при hover
-/// подсвечивай везде акцентным цветом»).
+/// Button-style controls that should use the accent on hover/focus: numeric
+/// drag values, combo boxes and ordinary framed action buttons (Settings
+/// «Set…» / «Forget» / «…», wizard buttons, etc.). User request 31.12.2026:
+/// «такие элементы при hover подсвечивай везде акцентным цветом» followed by
+/// the Settings button screenshot («я имел в виду этого типа элементов»).
+/// Frameless buttons keep their stock style.
 pub struct AccentControlButtonTheme;
 
 impl egui::theme::StyleProvider<egui::widget_style::ButtonStyle> for AccentControlButtonTheme {
     fn style(&mut self, m: &egui::widget_style::StyleArgs<'_>) -> egui::widget_style::ButtonStyle {
         let mut style = egui::theme::DefaultStyle.style(m);
-        let is_field = m.has_class(&egui::DragValue::CLASS) || m.has_class(&egui::ComboBox::CLASS);
+        let is_field = m.has_class(&egui::DragValue::CLASS)
+            || m.has_class(&egui::ComboBox::CLASS)
+            || !m.has_class(&egui::Button::CLASS_NO_FRAME);
         if !is_field {
             return style;
         }
@@ -869,6 +873,9 @@ pub struct ToolFieldOutcome {
     /// Click on the icon above the field (search action; `false` when the
     /// icon is decorative).
     pub icon_clicked: bool,
+    /// Click on the built-in clear control. The text itself is already cleared
+    /// by [`tool_field`]; callers use this flag for view-state transitions.
+    pub clear_clicked: bool,
     /// The icon's interaction response (callers attach tooltips etc.).
     pub icon_resp: Response,
     /// The `TextEdit` response (caller handles Enter / lost focus).
@@ -957,8 +964,22 @@ pub fn tool_field(
             )),
     );
     let field = field_ui.add(text_field_sized(text, hint));
+    // Search/filter fields always carry a clear control while they contain
+    // text (user request 31.12.2026). The X belongs to every stacked toolbar
+    // field; ordinary text/path/command inputs are untouched.
+    let clear_tip = if icon == VectorIcon::Filter {
+        i18n::tr("Clear filter")
+    } else {
+        i18n::tr("Clear search")
+    };
+    let clear_clicked =
+        field_clear_button(&field_ui, field_rect, !text.trim().is_empty(), &clear_tip);
+    if clear_clicked {
+        text.clear();
+    }
     ToolFieldOutcome {
         icon_clicked,
+        clear_clicked,
         icon_resp,
         field,
         icon_rect,
@@ -1720,6 +1741,11 @@ pub struct TableConfig<'a> {
     /// search tab's empty state, user request 29.12.2026: a blank body read
     /// as «the table is broken»). `None` keeps the plain empty body.
     pub empty_text: Option<String>,
+    /// Clamp the columns to the viewport and use a vertical-only ScrollArea:
+    /// this table never offers horizontal scrolling (user request 31.12.2026
+    /// for the Models window). Long cells are clipped / ellipsised by the
+    /// existing cell painters.
+    pub fit_width: bool,
     /// Optional glyph painted instead of the textual caption of one header
     /// column (Models status column: user request 27.12.2026 — «вместо слова
     /// статус в шапке, сделаем глиф вместо надписи»). The sort arrow still
@@ -1756,6 +1782,7 @@ impl<'a> TableConfig<'a> {
             table_bg: None,
             flush_top: false,
             empty_text: None,
+            fit_width: false,
             header_icons: Vec::new(),
             header_tips: Vec::new(),
         }
@@ -1778,6 +1805,12 @@ impl<'a> TableConfig<'a> {
     /// Centred hint painted in the body when the table has no rows.
     pub fn empty_text(mut self, v: Option<String>) -> Self {
         self.empty_text = v;
+        self
+    }
+    /// Never create horizontal scrolling for this table: fit all columns into
+    /// the available width before painting.
+    pub fn fit_width(mut self, v: bool) -> Self {
+        self.fit_width = v;
         self
     }
     pub fn corner_bg(mut self, v: Color32) -> Self {
@@ -1857,6 +1890,9 @@ impl<'a> TableConfig<'a> {
 
 #[derive(Default)]
 pub struct TableOutcome {
+    /// Total painted body width (row-number header + effective columns).
+    /// A `fit_width` table always reports the viewport width.
+    pub content_width: f32,
     pub sort_click: Option<usize>,
     pub clicked_row: Option<usize>,
     /// Row under a double click (user request 29.12.2026: the torrent
@@ -2076,6 +2112,19 @@ pub fn table(ui: &mut Ui, state: &mut TableState, cfg: TableConfig<'_>) -> Table
         }
     };
     recompute_stretch(&mut effective);
+    if cfg.fit_width && !effective.is_empty() {
+        let target = (view_w - row_hw).max(1.0);
+        let sum: f32 = effective.iter().sum();
+        if sum > target {
+            let k = target / sum;
+            for w in &mut effective {
+                *w *= k;
+            }
+        } else if fitted_col.is_none() {
+            let last = effective.len() - 1;
+            effective[last] += target - sum;
+        }
+    }
 
     let mut out = TableOutcome::default();
     let row_h = cfg.row_h * zoom;
@@ -2106,12 +2155,23 @@ pub fn table(ui: &mut Ui, state: &mut TableState, cfg: TableConfig<'_>) -> Table
     wheel_zoom(ui, view_rect);
     let pointer_pos = ui.ctx().input(|i| i.pointer.hover_pos());
     let content_w = row_hw + effective.iter().sum::<f32>();
+    out.content_width = content_w;
 
     let mut out_origin_x = top_left.x;
     let mut menu_rect = state.menu_rect;
-    let mut scroll = egui::ScrollArea::both()
-        .id_salt(format!("tbl_scroll_{}", cfg.id))
-        .auto_shrink([false, false]);
+    let mut scroll = (if cfg.fit_width {
+        // No horizontal mode at all: the columns above are already clamped to
+        // the viewport (Models window user request 31.12.2026).
+        egui::ScrollArea::vertical()
+    } else {
+        egui::ScrollArea::both()
+    })
+    .id_salt(format!("tbl_scroll_{}", cfg.id))
+    .auto_shrink(if cfg.fit_width {
+        [false, true]
+    } else {
+        [false, false]
+    });
     if let Some(mh) = cfg.max_height {
         scroll = scroll.max_height(mh);
     }
@@ -4483,6 +4543,83 @@ mod tests {
             }
         }
         assert!(check_hover, "hovered checkbox must use the accent frame");
+
+        input.events = vec![egui::Event::PointerMoved(egui::pos2(50.0, 12.0))];
+        let mut button_hover = false;
+        for _ in 0..2 {
+            let mut out = ctx.run_ui(input.clone(), |ui| {
+                ui.add(egui::Button::new("Set…"));
+            });
+            out.textures_delta.clear();
+            button_hover = out.shapes.iter().any(|sh| match &sh.shape {
+                egui::epaint::Shape::Rect(r) => r.stroke.width > 0.0 && r.stroke.color == accent,
+                _ => false,
+            });
+            if button_hover {
+                break;
+            }
+        }
+        assert!(
+            button_hover,
+            "ordinary Settings-style buttons must use the accent frame too"
+        );
+    }
+
+    #[test]
+    fn tool_field_clears_text_when_x_clicked() {
+        let _guard = crate::ui::measure_guard();
+        let ctx = crate::ui::measure_context();
+        let size = egui::vec2(500.0, 160.0);
+        let input = |at: Option<egui::Pos2>| {
+            let mut i = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                ..Default::default()
+            };
+            if let Some(p) = at {
+                i.events.push(egui::Event::PointerMoved(p));
+            }
+            i
+        };
+        let mut text = "sdf".to_string();
+        let mut geo = None;
+        let mut clicked = false;
+        let mut frame = |ctx: &egui::Context, at: Option<egui::Pos2>| {
+            let mut out = ctx.run_ui(input(at), |ui| {
+                let o = tool_field(ui, VectorIcon::Search, &mut text, "Search", FIELD_W, false);
+                clicked = o.clear_clicked;
+                geo = Some(o.field_rect);
+            });
+            out.textures_delta.clear();
+        };
+        frame(&ctx, None);
+        let field = geo.expect("field geometry");
+        let at = egui::pos2(field.right() - 11.0, field.center().y);
+        let mut pressed = input(Some(at));
+        pressed.events.push(egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::default(),
+        });
+        let mut out = ctx.run_ui(pressed, |ui| {
+            let o = tool_field(ui, VectorIcon::Search, &mut text, "Search", FIELD_W, false);
+            geo = Some(o.field_rect);
+        });
+        out.textures_delta.clear();
+        let mut released = input(Some(at));
+        released.events.push(egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::default(),
+        });
+        let mut out = ctx.run_ui(released, |ui| {
+            let o = tool_field(ui, VectorIcon::Search, &mut text, "Search", FIELD_W, false);
+            clicked = o.clear_clicked;
+        });
+        out.textures_delta.clear();
+        assert!(clicked, "X click must be reported");
+        assert!(text.is_empty(), "X click must clear the search/filter text");
     }
 
     #[test]
@@ -4573,6 +4710,62 @@ mod tests {
         assert!((table_zoom() - 1.0).abs() < 1e-6);
         assert!(take_table_zoom().is_some());
         set_table_zoom(old);
+    }
+
+    #[test]
+    fn fit_width_table_clamps_content_to_viewport() {
+        let _guard = crate::ui::measure_guard();
+        let ctx = crate::ui::measure_context();
+        let headers = vec![
+            "Model".to_string(),
+            "Size".to_string(),
+            "Downloads".to_string(),
+            "Likes".to_string(),
+            "Status".to_string(),
+        ];
+        let long = "DeepSeek-V4.1-Flash-1214-UD-IQ1_M.basalt".repeat(5);
+        let rows = vec![UiRow::new(vec![
+            UiCell::new(long.clone()),
+            UiCell::new("475.67"),
+            UiCell::new("1,682,891"),
+            UiCell::new("186"),
+            UiCell::new("✓"),
+        ])];
+        let size = egui::vec2(706.0, 500.0);
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+            ..Default::default()
+        };
+        let mut plain_state = TableState::default();
+        let mut plain_outcome = TableOutcome::default();
+        let mut plain_render = ctx.run_ui(input.clone(), |ui| {
+            plain_outcome = table(
+                ui,
+                &mut plain_state,
+                TableConfig::new("fit_width_plain", &headers, &rows),
+            );
+        });
+        plain_render.textures_delta.clear();
+        let mut fit_state = TableState::default();
+        let mut fit_outcome = TableOutcome::default();
+        let mut fit_render = ctx.run_ui(input, |ui| {
+            fit_outcome = table(
+                ui,
+                &mut fit_state,
+                TableConfig::new("fit_width_fit", &headers, &rows).fit_width(true),
+            );
+        });
+        fit_render.textures_delta.clear();
+        assert!(
+            plain_outcome.content_width > size.x,
+            "the long test table must overflow without fit_width: {}",
+            plain_outcome.content_width
+        );
+        assert!(
+            (fit_outcome.content_width - size.x).abs() < 1.0,
+            "fit_width must clamp all columns to the viewport: {}",
+            fit_outcome.content_width
+        );
     }
 
     #[test]

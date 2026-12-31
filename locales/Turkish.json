@@ -923,6 +923,7 @@
     "Basalt is running": "Basalt çalışıyor",
     "Basalt is stopped": "Basalt durduruldu",
     "Support the project": "Projeyi destekle",
-    "Select a model to see its parameters.": "Parametrelerini görmek için bir model seçin."
+    "Select a model to see its parameters.": "Parametrelerini görmek için bir model seçin.",
+    "Choose download folder": "İndirme klasörü seç"
   }
 }

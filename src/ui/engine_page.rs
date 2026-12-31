@@ -911,63 +911,84 @@ impl EnginePage {
                     }
                 }
                 ui.add_space(22.0);
-                // System section.
-                ui.label(RichText::new(i18n::tr("System")).size(15.0).strong());
-                ui.add_space(8.0);
-                let cpu_usage = dash.as_ref().and_then(|d| d.hardware.cpu);
-                let cores = dash.as_ref().map(|d| d.hardware_static.cores).unwrap_or(0);
-                if let Some(d) = &dash {
-                    let cuda = if d.hardware_static.cuda.trim().is_empty() {
-                        i18n::tr("unavailable")
-                    } else {
-                        d.hardware_static.cuda.clone()
-                    };
-                    let driver = if d.hardware_static.driver.trim().is_empty() {
-                        "—".to_string()
-                    } else {
-                        d.hardware_static.driver.clone()
-                    };
-                    system_line(
-                        ui,
-                        &i18n::tr("Graphics driver"),
-                        &format!("CUDA {} · {}", cuda, driver),
+                // System section: keep it directly below the centred GPU card
+                // in the same 560 px column (user request 31.12.2026: «надписи
+                // перенеси под саму плашку, зачем раскидал данные?!?!»). The
+                // label/value pair spans this column, never the whole page.
+                let sys_avail = ui.available_width().max(1.0);
+                let sys_w = sys_avail.min(GPU_CARD_MAX_W);
+                let sys_offset = ((sys_avail - sys_w) * 0.5).max(0.0);
+                let sys_h = 160.0;
+                ui.horizontal(|ui| {
+                    ui.add_space(sys_offset);
+                    ui.allocate_ui_with_layout(
+                        vec2(sys_w, sys_h),
+                        egui::Layout::top_down(Align::Min),
+                        |ui| {
+                            ui.set_width(sys_w);
+                            ui.label(RichText::new(i18n::tr("System")).size(15.0).strong());
+                            ui.add_space(8.0);
+                            let cpu_usage = dash.as_ref().and_then(|d| d.hardware.cpu);
+                            let cores = dash.as_ref().map(|d| d.hardware_static.cores).unwrap_or(0);
+                            if let Some(d) = &dash {
+                                let cuda = if d.hardware_static.cuda.trim().is_empty() {
+                                    i18n::tr("unavailable")
+                                } else {
+                                    d.hardware_static.cuda.clone()
+                                };
+                                let driver = if d.hardware_static.driver.trim().is_empty() {
+                                    "—".to_string()
+                                } else {
+                                    d.hardware_static.driver.clone()
+                                };
+                                system_line(
+                                    ui,
+                                    &i18n::tr("Graphics driver"),
+                                    &format!("CUDA {} · {}", cuda, driver),
+                                    sys_w,
+                                );
+                                let cpu = if d.hardware_static.cpu_name.trim().is_empty() {
+                                    i18n::tr("CPU")
+                                } else {
+                                    d.hardware_static.cpu_name.clone()
+                                };
+                                let cpu_val = match cpu_usage {
+                                    Some(v) => {
+                                        format!("{:.0}% · {} {}", v, cores, i18n::tr("cores"))
+                                    }
+                                    None => format!("{} {}", cores, i18n::tr("cores")),
+                                };
+                                system_line(ui, &cpu, &cpu_val, sys_w);
+                            } else {
+                                system_line(ui, &i18n::tr("Graphics driver"), "—", sys_w);
+                            }
+                            let (ram_used, ram_total) = match (&dash, &res_val) {
+                                (Some(d), _) if d.hardware.ram_total.unwrap_or(0.0) > 0.0 => (
+                                    d.hardware.ram_used.unwrap_or(0.0) / 1024.0 / 1024.0 / 1024.0,
+                                    d.hardware.ram_total.unwrap_or(0.0) / 1024.0 / 1024.0 / 1024.0,
+                                ),
+                                (_, r) if r.ram_total_bytes > 0 => (
+                                    r.ram_used_bytes as f64 / 1024.0 / 1024.0 / 1024.0,
+                                    r.ram_total_bytes as f64 / 1024.0 / 1024.0 / 1024.0,
+                                ),
+                                _ => (0.0, 0.0),
+                            };
+                            let ram_txt = if ram_total > 0.0 {
+                                format!("{:.1} / {:.0} GB", ram_used, ram_total)
+                            } else {
+                                "—".to_string()
+                            };
+                            system_line(ui, &i18n::tr("System memory"), &ram_txt, sys_w);
+                            system_line(ui, &i18n::tr("Uptime"), &system_uptime(), sys_w);
+                            system_line(
+                                ui,
+                                &i18n::tr("Engine endpoint"),
+                                &self.base.trim_end_matches('/').to_string(),
+                                sys_w,
+                            );
+                        },
                     );
-                    let cpu = if d.hardware_static.cpu_name.trim().is_empty() {
-                        i18n::tr("CPU")
-                    } else {
-                        d.hardware_static.cpu_name.clone()
-                    };
-                    let cpu_val = match cpu_usage {
-                        Some(v) => format!("{:.0}% · {} {}", v, cores, i18n::tr("cores")),
-                        None => format!("{} {}", cores, i18n::tr("cores")),
-                    };
-                    system_line(ui, &cpu, &cpu_val);
-                } else {
-                    system_line(ui, &i18n::tr("Graphics driver"), "—");
-                }
-                let (ram_used, ram_total) = match (&dash, &res_val) {
-                    (Some(d), _) if d.hardware.ram_total.unwrap_or(0.0) > 0.0 => (
-                        d.hardware.ram_used.unwrap_or(0.0) / 1024.0 / 1024.0 / 1024.0,
-                        d.hardware.ram_total.unwrap_or(0.0) / 1024.0 / 1024.0 / 1024.0,
-                    ),
-                    (_, r) if r.ram_total_bytes > 0 => (
-                        r.ram_used_bytes as f64 / 1024.0 / 1024.0 / 1024.0,
-                        r.ram_total_bytes as f64 / 1024.0 / 1024.0 / 1024.0,
-                    ),
-                    _ => (0.0, 0.0),
-                };
-                let ram_txt = if ram_total > 0.0 {
-                    format!("{:.1} / {:.0} GB", ram_used, ram_total)
-                } else {
-                    "—".to_string()
-                };
-                system_line(ui, &i18n::tr("System memory"), &ram_txt);
-                system_line(ui, &i18n::tr("Uptime"), &system_uptime());
-                system_line(
-                    ui,
-                    &i18n::tr("Engine endpoint"),
-                    &self.base.trim_end_matches('/').to_string(),
-                );
+                });
             });
         ui.ctx().request_repaint_after(Duration::from_millis(900));
     }
@@ -1338,14 +1359,30 @@ fn stat_col(ui: &mut Ui, width: f32, label: &str, value: &str, color: Color32) {
     );
 }
 
-fn system_line(ui: &mut Ui, label: &str, value: &str) {
+fn system_line(ui: &mut Ui, label: &str, value: &str, width: f32) {
     let weak = ui.visuals().weak_text_color();
-    ui.horizontal(|ui| {
-        ui.label(RichText::new(label).size(13.0).color(weak));
-        widgets::right_in_row(ui, |ui| {
-            ui.label(RichText::new(value).size(13.0).weak());
-        });
-    });
+    let font = FontId::proportional(13.0);
+    let left_g = ui
+        .ctx()
+        .fonts_mut(|f| f.layout_no_wrap(label.to_string(), font.clone(), Color32::WHITE));
+    let right_g = ui
+        .ctx()
+        .fonts_mut(|f| f.layout_no_wrap(value.to_string(), font, Color32::WHITE));
+    let row_h = left_g.size().y.max(right_g.size().y);
+    let (rect, _) = ui.allocate_exact_size(vec2(width, row_h), Sense::hover());
+    ui.painter().galley(
+        pos2(rect.left(), rect.center().y - left_g.size().y * 0.5),
+        left_g,
+        weak,
+    );
+    ui.painter().galley(
+        pos2(
+            rect.right() - right_g.size().x,
+            rect.center().y - right_g.size().y * 0.5,
+        ),
+        right_g,
+        weak,
+    );
     ui.add_space(4.0);
 }
 
@@ -1798,6 +1835,18 @@ mod tests {
             power_rect.left() - util_rect.left() > card.width() * 0.25
                 && temp_rect.left() - power_rect.left() > card.width() * 0.25,
             "three metrics must spread in equal columns across the card: util {util_rect:?}, power {power_rect:?}, temp {temp_rect:?}, card {card:?}"
+        );
+        // The System block belongs under the centred card in the same 560 px
+        // column; labels and values must not scatter across the page.
+        let system_label = find_rect(&i18n::tr("System memory"));
+        let driver_value = find_rect("CUDA 13.5 · 620.85.02");
+        assert!(
+            (system_label.left() - card.left()).abs() < 2.0,
+            "System label must align with the GPU card: {system_label:?}, card {card:?}"
+        );
+        assert!(
+            (driver_value.right() - card.right()).abs() < 2.0,
+            "System values must stay inside the GPU card column: {driver_value:?}, card {card:?}"
         );
 
         // Two cards keep the same neat width and form one centred pair.

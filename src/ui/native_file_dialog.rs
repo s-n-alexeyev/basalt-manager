@@ -2,11 +2,13 @@
 //!
 //! The old in-app picker was a stand-in, not an OS dialog. All call sites now
 //! use a native dialog: KDE uses `kdialog` so its titlebar can carry our
-//! coloured application icon, other Linux desktops use `rfd` (XDG Desktop
-//! Portal), Windows uses the native Windows dialog, and other platforms use
-//! the platform dialog. Blocking APIs must not run on the egui thread, so each
-//! request owns a tiny worker thread and reports only successful selections
-//! through the caller's channel.
+//! application icon rendered for the configured icon theme (`icon_theme`:
+//! color/dark/light — user request 31.12.2026), other Linux desktops use
+//! `rfd` (XDG Desktop Portal), Windows uses the native Windows dialog (its
+//! titlebar shows the standard coloured PE resource icon), and other
+//! platforms use the platform dialog. Blocking APIs must not run on the egui
+//! thread, so each request owns a tiny worker thread and reports only
+//! successful selections through the caller's channel.
 
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Sender;
@@ -52,8 +54,11 @@ fn kdialog_args(dir: bool, title: &str, initial: &str, icon: &Path) -> Vec<std::
 }
 
 #[cfg(target_os = "linux")]
-fn open_kdialog(dir: bool, title: &str, initial: &str) -> Option<Option<PathBuf>> {
-    let icon = crate::icon::app_icon_color_png()?;
+fn open_kdialog(dir: bool, title: &str, initial: &str, theme: &str) -> Option<Option<PathBuf>> {
+    // The dialog icon follows the configured icon theme (color/dark/light)
+    // through the canonical app-logo entry — never a fixed-colour PNG
+    // (user request 31.12.2026).
+    let icon = crate::icon::ensure_app_icon_entry(theme)?;
     let mut cmd = std::process::Command::new("kdialog");
     cmd.args(kdialog_args(dir, title, initial, &icon));
     let out = cmd.output().ok()?;
@@ -82,15 +87,18 @@ pub(crate) fn open(dir: bool, title: &str, initial: &str, tx: Sender<String>) {
     std::thread::spawn(move || {
         #[cfg(target_os = "linux")]
         if kde_session() {
-            match open_kdialog(dir, &title, &initial) {
+            // The KDE dialog icon follows the configured icon theme.
+            let theme = crate::config::Config::load().icon_theme;
+            match open_kdialog(dir, &title, &initial, &theme) {
                 Some(selected) => {
                     if let Some(path) = selected {
                         let _ = tx.send(path.to_string_lossy().into_owned());
                     }
                     return;
                 }
-                // Missing `kdialog`, missing icon or a spawn failure: keep the
-                // requested native XDG dialog rather than showing nothing.
+                // Missing `kdialog`, missing icon entry or a spawn failure:
+                // keep the requested native XDG dialog rather than showing
+                // nothing.
                 None => {}
             }
         }
@@ -143,7 +151,10 @@ mod tests {
 
     #[test]
     fn kdialog_uses_our_icon_title_and_native_file_mode() {
-        let icon = Path::new("/tmp/basalt-manager-color.png");
+        // The icon argument is the themed canonical app-logo entry (see
+        // `kdialog_icon_follows_configured_theme`); the args test pins the
+        // exact kdialog wiring.
+        let icon = Path::new("/tmp/xdg/basalt-manager/app-icon.png");
         let dir = std::env::temp_dir();
         let initial = dir.join("model.torrent");
         assert_eq!(
@@ -158,17 +169,43 @@ mod tests {
             ]
         );
         assert!(
-            kdialog_args(true, "Choose folder", "", icon)
+            kdialog_args(true, "Choose download folder", "", icon)
                 .contains(&std::ffi::OsString::from("--getexistingdirectory"))
         );
     }
 
+    /// The KDE dialog icon must follow the configured icon theme
+    /// (user request 31.12.2026): it resolves through `ensure_app_icon_entry`
+    /// — the canonical app-logo PNG rewritten per theme — and never through
+    /// a fixed-colour file; the resolved path is what `kdialog --icon` gets.
     #[test]
-    fn colored_dialog_icon_is_standard_colored_logo() {
-        let path = crate::icon::app_icon_color_png().expect("colored icon path");
-        assert!(path.ends_with("basalt-manager/app-icon-color.png"));
-        let rgba = std::fs::read(&path).unwrap();
-        // PNG signature only; the actual pixels come from make_logo_icon.
-        assert_eq!(&rgba[..8], b"\x89PNG\r\n\x1a\n");
+    fn kdialog_icon_follows_configured_theme() {
+        let base = std::env::temp_dir().join(format!(
+            "bm-dialog-icon-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&base).unwrap();
+        let dark = crate::icon::ensure_app_icon_entry_at("dark", &base).expect("themed icon");
+        assert!(dark.ends_with("basalt-manager/app-icon.png"));
+        assert!(
+            !dark.to_string_lossy().contains("app-icon-color"),
+            "the fixed-colour PNG must not feed the dialog"
+        );
+        // The picker passes exactly this themed path to kdialog --icon.
+        let args = kdialog_args(true, "Choose download folder", "", &dark);
+        assert_eq!(args[0], std::ffi::OsString::from("--icon"));
+        assert_eq!(args[1], dark.as_os_str());
+        // A theme change rewrites the same canonical entry (the desktop
+        // marker follows the theme), so the next dialog shows the new theme.
+        crate::icon::ensure_app_icon_entry_at("light", &base).expect("light icon");
+        let desktop =
+            std::fs::read_to_string(base.join("applications/basalt-manager.desktop")).unwrap();
+        assert!(desktop.contains("# theme=light"));
+        assert!(desktop.contains(&format!("Icon={}", dark.display())));
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

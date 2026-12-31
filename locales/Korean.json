@@ -926,6 +926,7 @@
     "Basalt is running": "Basalt 실행 중",
     "Basalt is stopped": "Basalt 중지됨",
     "Support the project": "프로젝트 후원",
-    "Select a model to see its parameters.": "모델을 선택하면 매개변수가 표시됩니다."
+    "Select a model to see its parameters.": "모델을 선택하면 매개변수가 표시됩니다.",
+    "Choose download folder": "다운로드 폴더 선택"
   }
 }

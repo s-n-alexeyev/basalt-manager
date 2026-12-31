@@ -581,6 +581,23 @@ mod tests {
     }
 
     #[test]
+    fn download_folder_picker_key_present_in_every_locale() {
+        // Every new download asks the native folder picker where to save it
+        // (user request 31.12.2026): the dialog title needs its catalog.
+        for (_stem, json) in BUILTIN_LOCALES {
+            let v: serde_json::Value = serde_json::from_str(json).unwrap();
+            let strings = v
+                .get("strings")
+                .and_then(|s| s.as_object())
+                .unwrap_or_else(|| panic!("{_stem}: no strings object"));
+            assert!(
+                strings.contains_key("Choose download folder"),
+                "{_stem} missing Choose download folder"
+            );
+        }
+    }
+
+    #[test]
     fn auth_dialog_keys_present_in_every_locale() {
         // The polkit-style password dialog (user request 22.12.2026) needs its
         // title / user line / placeholder translated in every catalog.

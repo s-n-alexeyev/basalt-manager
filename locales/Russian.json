@@ -967,6 +967,7 @@
     "Basalt is running": "Basalt запущен",
     "Basalt is stopped": "Basalt остановлен",
     "Support the project": "Поддержать проект",
-    "Select a model to see its parameters.": "Выберите модель, чтобы увидеть её параметры."
+    "Select a model to see its parameters.": "Выберите модель, чтобы увидеть её параметры.",
+    "Choose download folder": "Выбрать папку загрузки"
   }
 }

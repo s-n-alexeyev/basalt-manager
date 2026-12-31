@@ -99,8 +99,13 @@ pub enum Msg {
     /// Answer to [`Msg::SeederQuery`].
     SeederStats(SeederStats),
     /// Child asks the daemon to start a torrent download (magnet/URL/file/
-    /// hash). The source is resolved and persisted in the daemon.
-    TorrentStart(TorrentSource),
+    /// hash). The source is resolved and persisted in the daemon; `dest` is
+    /// the folder the user picked for it (native folder picker, user request
+    /// 31.12.2026), `None` = the daemon's configured models dir.
+    TorrentStart {
+        source: TorrentSource,
+        dest: Option<PathBuf>,
+    },
     /// Child asks the daemon to stop a torrent (selector from
     /// `TorrentSnapshot::registry_key` or an info hash).
     TorrentStop(String),
@@ -577,9 +582,16 @@ mod tests {
                 id: 7,
                 answer: crate::ui::PromptAnswer::Bool(true),
             },
-            Msg::TorrentStart(TorrentSource::Magnet(
-                "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567".into(),
-            )),
+            Msg::TorrentStart {
+                source: TorrentSource::Magnet(
+                    "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567".into(),
+                ),
+                dest: Some(PathBuf::from("/home/user/Downloads")),
+            },
+            Msg::TorrentStart {
+                source: TorrentSource::Hash("0123456789abcdef0123456789abcdef01234567".into()),
+                dest: None,
+            },
             Msg::TorrentStop("hash".into()),
             Msg::TorrentResume("hash".into()),
             Msg::TorrentRemove {
@@ -595,46 +607,59 @@ mod tests {
             let back: Msg = serde_json::from_str(&s).unwrap();
             assert!(format!("{back:?}").starts_with(&format!("{:?}", m)[..3]));
         }
+        // The download destination survives the child→daemon round trip
+        // (user request 31.12.2026: the picked folder is used in daemon mode).
+        let start = Msg::TorrentStart {
+            source: TorrentSource::Hash("0123456789abcdef0123456789abcdef01234567".into()),
+            dest: Some(PathBuf::from("/tmp/picked models")),
+        };
+        let back: Msg = serde_json::from_str(&serde_json::to_string(&start).unwrap()).unwrap();
+        match back {
+            Msg::TorrentStart { dest, .. } => {
+                assert_eq!(dest, Some(PathBuf::from("/tmp/picked models")));
+            }
+            _ => panic!("wrong variant: {back:?}"),
+        }
         // Listener flow: one connection, one message (Unix-domain sockets).
         #[cfg(unix)]
         {
-        let (tx, rx) = mpsc::channel();
-        let path = std::env::temp_dir().join(format!(
-            "bm-ipc-test-{}.sock",
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
-        let handle = std::thread::spawn(move || {
-            for stream in listener.incoming().take(1) {
-                let stream = stream.unwrap();
-                use std::io::BufRead;
-                let mut reader = std::io::BufReader::new(stream);
-                let mut line = String::new();
-                reader.read_line(&mut line).unwrap();
-                let msg: Msg = serde_json::from_str(line.trim()).unwrap();
-                tx.send(msg).unwrap();
+            let (tx, rx) = mpsc::channel();
+            let path = std::env::temp_dir().join(format!(
+                "bm-ipc-test-{}.sock",
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos()
+            ));
+            let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
+            let handle = std::thread::spawn(move || {
+                for stream in listener.incoming().take(1) {
+                    let stream = stream.unwrap();
+                    use std::io::BufRead;
+                    let mut reader = std::io::BufReader::new(stream);
+                    let mut line = String::new();
+                    reader.read_line(&mut line).unwrap();
+                    let msg: Msg = serde_json::from_str(line.trim()).unwrap();
+                    tx.send(msg).unwrap();
+                }
+            });
+            let seed_stop = msgs
+                .iter()
+                .find(|m| matches!(m, Msg::SeedStop(_)))
+                .expect("SeedStop variant in msgs");
+            let mut stream = std::os::unix::net::UnixStream::connect(&path).unwrap();
+            use std::io::Write;
+            stream
+                .write_all(serde_json::to_string(seed_stop).unwrap().as_bytes())
+                .unwrap();
+            stream.write_all(b"\n").unwrap();
+            let got = rx.recv_timeout(std::time::Duration::from_secs(2)).unwrap();
+            match got {
+                Msg::SeedStop(name) => assert_eq!(name, "model"),
+                other => panic!("wrong msg: {other:?}"),
             }
-        });
-        let seed_stop = msgs
-            .iter()
-            .find(|m| matches!(m, Msg::SeedStop(_)))
-            .expect("SeedStop variant in msgs");
-        let mut stream = std::os::unix::net::UnixStream::connect(&path).unwrap();
-        use std::io::Write;
-        stream
-            .write_all(serde_json::to_string(seed_stop).unwrap().as_bytes())
-            .unwrap();
-        stream.write_all(b"\n").unwrap();
-        let got = rx.recv_timeout(std::time::Duration::from_secs(2)).unwrap();
-        match got {
-            Msg::SeedStop(name) => assert_eq!(name, "model"),
-            other => panic!("wrong msg: {other:?}"),
-        }
-        handle.join().unwrap();
-        let _ = std::fs::remove_file(&path);
+            handle.join().unwrap();
+            let _ = std::fs::remove_file(&path);
         }
     }
 }

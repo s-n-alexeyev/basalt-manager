@@ -24,6 +24,8 @@ pub enum VectorIcon {
     Monitoring,
     /// Logs: document with text lines.
     Logs,
+    /// Benchmark history: clock with a rewind arrow.
+    History,
     /// Torrents: upload/download arrows.
     Torrents,
     /// Settings: cog wheel.
@@ -141,11 +143,12 @@ pub enum VectorIcon {
 
 impl VectorIcon {
     /// Every icon variant — used by tests and the asset rasteriser.
-    pub const ALL: [VectorIcon; 56] = [
+    pub const ALL: [VectorIcon; 57] = [
         VectorIcon::Home,
         VectorIcon::Models,
         VectorIcon::Monitoring,
         VectorIcon::Logs,
+        VectorIcon::History,
         VectorIcon::Torrents,
         VectorIcon::Settings,
         VectorIcon::About,
@@ -163,7 +166,6 @@ impl VectorIcon {
         VectorIcon::Gpu,
         VectorIcon::Ram,
         VectorIcon::Disk,
-
         VectorIcon::Speed,
         VectorIcon::Info,
         VectorIcon::SidebarCollapse,
@@ -221,6 +223,7 @@ impl VectorIcon {
             VectorIcon::Models => include_str!("../../assets/icons/models.svg"),
             VectorIcon::Monitoring => include_str!("../../assets/icons/monitoring.svg"),
             VectorIcon::Logs => include_str!("../../assets/icons/logs.svg"),
+            VectorIcon::History => include_str!("../../assets/icons/history.svg"),
             VectorIcon::Torrents => include_str!("../../assets/icons/torrents.svg"),
             VectorIcon::Settings => include_str!("../../assets/icons/settings.svg"),
             VectorIcon::About => include_str!("../../assets/icons/about.svg"),
@@ -534,4 +537,3 @@ mod tests {
         ctx.set_pixels_per_point(1.0);
     }
 }
-

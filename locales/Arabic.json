@@ -972,6 +972,7 @@
     "Basalt is running": "Basalt قيد التشغيل",
     "Basalt is stopped": "Basalt متوقف",
     "Support the project": "ادعم المشروع",
-    "Select a model to see its parameters.": "اختر نموذجًا لرؤية معلماته."
+    "Select a model to see its parameters.": "اختر نموذجًا لرؤية معلماته.",
+    "Choose download folder": "اختر مجلد التنزيل"
   }
 }

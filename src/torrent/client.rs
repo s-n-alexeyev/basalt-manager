@@ -17,17 +17,16 @@ use sha1::{Digest, Sha1};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
-use super::bencode::{decode, encode, Bencode};
-use super::dht::{compact_peers, Addr};
+use super::bencode::{Bencode, decode, encode};
+use super::dht::{Addr, compact_peers};
 use super::ldp::spawn_ldp;
 use super::meta::{
-    flat_basename, parse_info_hash, parse_info_raw, parse_magnet, parse_torrent_bytes,
-    safe_relative_path, torrent_bytes_from_info_raw, MagnetInfo, TorrentMeta,
+    MagnetInfo, TorrentMeta, flat_basename, parse_info_hash, parse_info_raw, parse_magnet,
+    parse_torrent_bytes, safe_relative_path, torrent_bytes_from_info_raw,
 };
 use super::peer::{frame, handshake};
 use super::telemetry::{
-    client_name_from_peer_id, FileDetail, PeerRecord, TorrentPhase, TorrentTelemetry,
-    TrackerDetail,
+    FileDetail, PeerRecord, TorrentPhase, TorrentTelemetry, TrackerDetail, client_name_from_peer_id,
 };
 use super::tracker::announce_tracker;
 
@@ -55,8 +54,14 @@ impl TorrentSource {
 /// Parameters of one download job.
 pub struct DownloadParams {
     pub source: TorrentSource,
-    /// Directory where installed model files live (flat).
+    /// Configured models directory: holds the resume staging under
+    /// `.torrent-download/<hash>` (never the install target).
     pub models_dir: PathBuf,
+    /// Install destination: the folder the user picked for this download
+    /// (native folder picker, user request 31.12.2026), defaults to
+    /// `models_dir`. Files are installed here flat; duplicate detection
+    /// refuses existing files in it.
+    pub dest_dir: PathBuf,
     /// Directory for canonical `.torrent` files.
     pub torrents_dir: PathBuf,
     /// Built-in tracker list appended when the source has none.
@@ -81,7 +86,8 @@ pub enum DownloadEnd {
 pub struct DownloadOutcome {
     pub meta: TorrentMeta,
     pub torrent_path: PathBuf,
-    /// (flat relative name in models_dir, absolute file path) in torrent order.
+    /// (flat relative name, absolute file path in the download destination)
+    /// in torrent order.
     pub entries: Vec<(String, PathBuf)>,
 }
 
@@ -139,7 +145,10 @@ fn make_peer_id() -> [u8; 20] {
 /// the info dict yet).
 fn leecher_ext_handshake() -> Vec<u8> {
     let mut m = BTreeMap::new();
-    m.insert("ut_metadata".to_string(), Bencode::int(OUR_UT_METADATA_ID as i64));
+    m.insert(
+        "ut_metadata".to_string(),
+        Bencode::int(OUR_UT_METADATA_ID as i64),
+    );
     m.insert("ut_pex".to_string(), Bencode::int(OUR_UT_PEX_ID as i64));
     let mut hi = BTreeMap::new();
     hi.insert("m".to_string(), Bencode::Dict(m));
@@ -235,10 +244,13 @@ async fn handshake_exchange(
     let mut pid = [0u8; 20];
     pid.copy_from_slice(&peer_hs[48..68]);
     // Advertise extension support right after our handshake.
-    tokio::time::timeout(Duration::from_secs(10), wr.write_all(&leecher_ext_handshake()))
-        .await
-        .map_err(|_| "ext handshake timeout".to_string())?
-        .map_err(|e| e.to_string())?;
+    tokio::time::timeout(
+        Duration::from_secs(10),
+        wr.write_all(&leecher_ext_handshake()),
+    )
+    .await
+    .map_err(|_| "ext handshake timeout".to_string())?
+    .map_err(|e| e.to_string())?;
     Ok(pid)
 }
 
@@ -505,7 +517,9 @@ async fn attempt_metadata(
             .await
             .ok()?
             .ok()?;
-        fetch_metadata_stream(stream, &info_hash, &peer_id).await.ok()
+        fetch_metadata_stream(stream, &info_hash, &peer_id)
+            .await
+            .ok()
     })
     .await
     .ok()
@@ -693,7 +707,13 @@ fn prepare_staging(
 }
 
 /// Per-file progress (0..1) derived from completed pieces.
-fn file_progress_from_have(meta: &TorrentMeta, offsets: &[u64], sizes: &[u64], have: &[bool], piece_length: u64) -> Vec<FileDetail> {
+fn file_progress_from_have(
+    meta: &TorrentMeta,
+    offsets: &[u64],
+    sizes: &[u64],
+    have: &[bool],
+    piece_length: u64,
+) -> Vec<FileDetail> {
     let mut out = Vec::with_capacity(meta.files.len());
     for (i, entry) in meta.files.iter().enumerate() {
         let fstart = offsets[i];
@@ -774,11 +794,7 @@ fn release_piece(shared: &Arc<Mutex<SharedDl>>, index: usize) {
 }
 
 /// Mark a piece verified+written and update telemetry/state.
-fn finish_piece(
-    shared: &Arc<Mutex<SharedDl>>,
-    telemetry: &Arc<TorrentTelemetry>,
-    index: usize,
-) {
+fn finish_piece(shared: &Arc<Mutex<SharedDl>>, telemetry: &Arc<TorrentTelemetry>, index: usize) {
     let (file_progs, piece_len, done_bytes, all_done) = {
         let Ok(mut g) = shared.lock() else {
             return;
@@ -792,13 +808,8 @@ fn finish_piece(
         g.claimed[index] = false;
         g.downloaded += plen;
         let done_bytes = g.downloaded;
-        let fp = file_progress_from_have(
-            &g.meta,
-            &g.offsets,
-            &g.sizes,
-            &g.have,
-            g.meta.piece_length,
-        );
+        let fp =
+            file_progress_from_have(&g.meta, &g.offsets, &g.sizes, &g.have, g.meta.piece_length);
         let all = g.all_have();
         (fp, plen, done_bytes, all)
     };
@@ -867,9 +878,7 @@ fn handle_pex(
         }
     }
     if added > 0 {
-        telemetry
-            .peers_known
-            .fetch_max(added, Ordering::Relaxed);
+        telemetry.peers_known.fetch_max(added, Ordering::Relaxed);
     }
 }
 
@@ -1015,23 +1024,11 @@ async fn download_piece(
             }
             MSG_BITFIELD => {
                 parse_bitfield_into(&msg[1..], total_pieces, peer_have);
-                update_peer_availability(
-                    telemetry,
-                    peer_key,
-                    peer_have,
-                    *have_all,
-                    total_pieces,
-                );
+                update_peer_availability(telemetry, peer_key, peer_have, *have_all, total_pieces);
             }
             MSG_HAVE_ALL => {
                 *have_all = true;
-                update_peer_availability(
-                    telemetry,
-                    peer_key,
-                    peer_have,
-                    *have_all,
-                    total_pieces,
-                );
+                update_peer_availability(telemetry, peer_key, peer_have, *have_all, total_pieces);
             }
             MSG_REJECT => {
                 if msg.len() >= 13 {
@@ -1127,10 +1124,13 @@ async fn run_download_session_body(
     _remote_pid: &[u8; 20],
 ) -> Result<(), String> {
     // Express interest immediately (BEP 3: a peer unchokes interested peers).
-    tokio::time::timeout(Duration::from_secs(15), wr.write_all(&frame(&[MSG_INTERESTED])))
-        .await
-        .map_err(|_| "interested write timeout".to_string())?
-        .map_err(|e| e.to_string())?;
+    tokio::time::timeout(
+        Duration::from_secs(15),
+        wr.write_all(&frame(&[MSG_INTERESTED])),
+    )
+    .await
+    .map_err(|_| "interested write timeout".to_string())?
+    .map_err(|e| e.to_string())?;
     let total_pieces = {
         let Ok(g) = shared.lock() else {
             return Err("download state poisoned".to_string());
@@ -1183,13 +1183,7 @@ async fn run_download_session_body(
             _ => {}
         }
     }
-    update_peer_availability(
-        telemetry,
-        peer_key,
-        &peer_have,
-        have_all,
-        total_pieces,
-    );
+    update_peer_availability(telemetry, peer_key, &peer_have, have_all, total_pieces);
     if !have_all && peer_have.is_empty() {
         return Err("peer has no pieces".to_string());
     }
@@ -1291,7 +1285,10 @@ async fn range_get(
     }
     let bytes = resp.bytes().await.map_err(|e| e.to_string())?;
     if bytes.len() as u64 != len {
-        return Err(format!("web seed length mismatch: {} != {len}", bytes.len()));
+        return Err(format!(
+            "web seed length mismatch: {} != {len}",
+            bytes.len()
+        ));
     }
     Ok(bytes.to_vec())
 }
@@ -1368,7 +1365,12 @@ async fn run_webseed_worker(
                 let Ok(g) = shared.lock() else {
                     return Err("download state poisoned".to_string());
                 };
-                (g.files.clone(), g.offsets.clone(), g.sizes.clone(), g.meta.clone())
+                (
+                    g.files.clone(),
+                    g.offsets.clone(),
+                    g.sizes.clone(),
+                    g.meta.clone(),
+                )
             };
             write_piece_to_files(&meta_clone, &files, &offsets, &sizes, pstart, &buf)?;
             Ok(())
@@ -1383,7 +1385,10 @@ async fn run_webseed_worker(
                 release_piece(&shared, piece_idx);
                 failures += 1;
                 if failures >= 3 {
-                    telemetry.set_webseed_status(urls.first().map(|(u, _)| u.as_str()).unwrap_or(""), "Error");
+                    telemetry.set_webseed_status(
+                        urls.first().map(|(u, _)| u.as_str()).unwrap_or(""),
+                        "Error",
+                    );
                     return Err(e);
                 }
                 tokio::time::sleep(Duration::from_millis(300)).await;
@@ -1585,10 +1590,9 @@ async fn announce_loop_leecher(
                             states[i].fast_until,
                         );
                         states[i].next = now_after + delay;
-                        telemetry.peers_known.fetch_max(
-                            (resp.seeds + resp.leechers) as usize,
-                            Ordering::Relaxed,
-                        );
+                        telemetry
+                            .peers_known
+                            .fetch_max((resp.seeds + resp.leechers) as usize, Ordering::Relaxed);
                         telemetry.tracker_set(
                             &url,
                             TrackerDetail {
@@ -1710,10 +1714,7 @@ fn safe_registry_name(name: &str, hash: &str) -> String {
 
 /// Compute the install plan (flat basenames in `models_dir`), refusing
 /// duplicate basenames and existing destination files (never overwrite).
-fn install_plan(
-    meta: &TorrentMeta,
-    models_dir: &Path,
-) -> Result<Vec<(String, PathBuf)>, String> {
+fn install_plan(meta: &TorrentMeta, models_dir: &Path) -> Result<Vec<(String, PathBuf)>, String> {
     let mut names = HashSet::new();
     let mut out = Vec::new();
     for entry in &meta.files {
@@ -1743,7 +1744,7 @@ fn install_plan(
 /// the magnet's info hash) instead of rebuilding it with a different piece
 /// length.
 pub fn mark_registry_for_reuse(outcome: &DownloadOutcome) -> Result<(), String> {
-    use serde_json::{json, Map, Value};
+    use serde_json::{Map, Value, json};
     let mut sig = Vec::new();
     for (_, path) in &outcome.entries {
         let md = std::fs::metadata(path).map_err(|e| e.to_string())?;
@@ -1775,12 +1776,21 @@ pub fn mark_registry_for_reuse(outcome: &DownloadOutcome) -> Result<(), String> 
     entry.insert("validated".to_string(), json!(sig));
     entry.insert(
         "files".to_string(),
-        json!(outcome
-            .entries
-            .iter()
-            .map(|(rel, _)| rel.clone())
-            .collect::<Vec<String>>()),
+        json!(
+            outcome
+                .entries
+                .iter()
+                .map(|(rel, _)| rel.clone())
+                .collect::<Vec<String>>()
+        ),
     );
+    // The folder the download installed into (the user-picked destination,
+    // user request 31.12.2026): resume/seeding must look for the files here.
+    if let Some((_, first)) = outcome.entries.first() {
+        if let Some(parent) = first.parent() {
+            entry.insert("save_path".to_string(), json!(parent.to_string_lossy()));
+        }
+    }
     reg.insert(name.clone(), Value::Object(entry));
     super::save_torrent_registry(&reg);
     Ok(())
@@ -1800,7 +1810,9 @@ fn apply_meta_telemetry(
         .pieces_total
         .store(meta.piece_count() as u64, Ordering::Relaxed);
     telemetry.set_pieces_have_len(meta.piece_count() as u64);
-    telemetry.piece_length.store(meta.piece_length, Ordering::Relaxed);
+    telemetry
+        .piece_length
+        .store(meta.piece_length, Ordering::Relaxed);
     telemetry.set_trackers(trackers);
     telemetry.set_files(
         meta.files
@@ -1906,11 +1918,7 @@ pub async fn run_download(p: DownloadParams) -> DownloadEnd {
         let magnet = if !resolved.magnet_raw.is_empty() {
             resolved.magnet_raw.clone()
         } else {
-            super::create::magnet_link(
-                &resolved.info_hash_hex,
-                &resolved.name_hint,
-                &trackers,
-            )
+            super::create::magnet_link(&resolved.info_hash_hex, &resolved.name_hint, &trackers)
         };
         telemetry.set_magnet(&magnet);
         telemetry.set_webseeds(&resolved.webseeds);
@@ -2112,8 +2120,9 @@ pub async fn run_download(p: DownloadParams) -> DownloadEnd {
     telemetry.set_phase(TorrentPhase::Downloading);
 
     // Validate/plan install early (never overwrite existing files, refuse
-    // duplicate basenames) before spending time on a huge download.
-    let entries = match install_plan(&meta, &p.models_dir) {
+    // duplicate basenames) before spending time on a huge download. The plan
+    // targets `dest_dir` — the folder the user picked for this download.
+    let entries = match install_plan(&meta, &p.dest_dir) {
         Ok(e) => e,
         Err(e) => {
             telemetry.set_error(e.clone());
@@ -2145,7 +2154,7 @@ pub async fn run_download(p: DownloadParams) -> DownloadEnd {
         &have,
         meta.piece_length,
     ));
-    telemetry.set_save_path(&p.models_dir.to_string_lossy());
+    telemetry.set_save_path(&p.dest_dir.to_string_lossy());
 
     // Sync the piece-map have vector with the (possibly resumed) bitfield
     // before `have` is moved into the shared state.
@@ -2259,8 +2268,8 @@ pub async fn run_download(p: DownloadParams) -> DownloadEnd {
     }
     tokio::time::sleep(Duration::from_millis(60)).await;
 
-    // Final safety: re-check collisions, verify sizes, move into models_dir.
-    if let Err(e) = std::fs::create_dir_all(&p.models_dir) {
+    // Final safety: re-check collisions, verify sizes, move into dest_dir.
+    if let Err(e) = std::fs::create_dir_all(&p.dest_dir) {
         telemetry.set_error(e.to_string());
         return DownloadEnd::Failed(e.to_string());
     }
@@ -2337,7 +2346,7 @@ pub async fn run_download(p: DownloadParams) -> DownloadEnd {
 mod tests {
     use super::*;
     use crate::torrent::create::magnet_link_with_hints;
-    use crate::torrent::seeder::{start_seeder, SeederSpec};
+    use crate::torrent::seeder::{SeederSpec, start_seeder};
 
     /// End-to-end magnet download against our own seeder through peer wire
     /// (x.pe hint, no tracker/DHT): ut_metadata fetch → piece download with
@@ -2379,16 +2388,21 @@ mod tests {
         );
         let telemetry = Arc::new(TorrentTelemetry::new("", ""));
         let running = Arc::new(AtomicBool::new(true));
+        // The user-picked install destination differs from the configured
+        // models dir (staging): the download must install into `dest`.
+        let dest = root.join("picked");
+        std::fs::create_dir_all(&dest).unwrap();
         let params = DownloadParams {
             source: TorrentSource::Magnet(magnet),
             models_dir: models.clone(),
+            dest_dir: dest.clone(),
             torrents_dir: root.join("torrents"),
             default_trackers: vec![],
             seeding_port: 0,
             dht_enabled: false,
             dht_nodes: vec![],
             running,
-            telemetry,
+            telemetry: telemetry.clone(),
         };
         let end = tokio::time::timeout(Duration::from_secs(120), run_download(params))
             .await
@@ -2400,18 +2414,26 @@ mod tests {
         };
         assert_eq!(outcome.meta.info_hash_hex, seeder.info_hash);
         assert!(outcome.torrent_path.is_file());
-        let dest = models.join("test_model.basalt");
-        assert!(dest.is_file(), "installed file missing");
-        assert_eq!(std::fs::read(&dest).unwrap(), data, "downloaded bytes differ");
+        let dest_file = dest.join("test_model.basalt");
+        assert!(dest_file.is_file(), "installed file missing in dest");
+        assert_eq!(
+            std::fs::read(&dest_file).unwrap(),
+            data,
+            "downloaded bytes differ"
+        );
+        // The configured models dir stays empty: staging never installs there.
+        assert!(!models.join("test_model.basalt").exists());
+        // Telemetry reports the picked folder as the save path.
+        let snap = telemetry.snapshot();
+        assert_eq!(snap.save_path, dest.to_string_lossy());
         // Resume state/staging is removed after install.
-        assert!(!models.join(".torrent-download").join(&seeder.info_hash).exists());
+        assert!(
+            !models
+                .join(".torrent-download")
+                .join(&seeder.info_hash)
+                .exists()
+        );
         seeder.stop();
         let _ = std::fs::remove_dir_all(&root);
     }
 }
-
-
-
-
-
-

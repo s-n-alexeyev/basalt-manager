@@ -4,13 +4,16 @@
 //! the log). Data comes from the full SSE snapshot in
 //! [`crate::engine_dashboard::EngineDashboard`].
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
-use egui::text::LayoutJob;
-use egui::{Align, Align2, Color32, CornerRadius, FontId, Painter, Pos2, Rect, RichText, Sense, Stroke, Ui, pos2, vec2};
 use egui::epaint::PathShape;
+use egui::text::LayoutJob;
+use egui::{
+    Align, Align2, Color32, CornerRadius, FontId, Painter, Pos2, Rect, RichText, Sense, Stroke, Ui,
+    pos2, vec2,
+};
 
-use crate::engine_dashboard::{centered_hex_count, centered_hex_radius, DashSlot, EngineDashboard};
+use crate::engine_dashboard::{DashSlot, EngineDashboard, centered_hex_count, centered_hex_radius};
 use crate::i18n;
 use crate::ui::widgets;
 
@@ -175,17 +178,29 @@ pub fn board_busy(d: &EngineDashboard) -> bool {
 
 /// True while the engine is actively serving a request that touches experts
 /// (decoding, or a busy non-prefill slot). Prefill and idle are NOT serving:
-/// there the matrix has no live lookups, so the hourglass placeholder may run
+/// there the matrix has no live lookups, so a placeholder animation runs
 /// (user complaint 29.12.2026: «опять нет анимации при простое» — the engine
 /// keeps the previous request's rates in the map after it finishes, so the
 /// placeholder must key off current serving + decayed heat, not the raw
-/// stale rates).
+/// stale rates). Which placeholder runs: the rotating spiral during prefill
+/// (see [`board_prefill`]), the hourglass when idle.
 fn board_serving(d: &EngineDashboard) -> bool {
     d.live.state.eq_ignore_ascii_case("generating")
-        || d
-            .slots
+        || d.slots
             .iter()
             .any(|s| s.is_processing && !s.state.eq_ignore_ascii_case("prefill"))
+}
+
+/// True while the engine is reading the prompt (the prefill phase): the live
+/// state is `reading`, or a busy slot reports `prefill`. During prefill the
+/// expert map has no lookups yet, so instead of the hourglass (which stays
+/// reserved for the idle matrix) the rotating spiral placeholder runs across
+/// the cells (user task 31.12.2026: «при префиле — спиральная анимация»).
+fn board_prefill(d: &EngineDashboard) -> bool {
+    d.live.state.eq_ignore_ascii_case("reading")
+        || d.slots
+            .iter()
+            .any(|s| s.is_processing && s.state.eq_ignore_ascii_case("prefill"))
 }
 
 /// Speed (tok/s) → hero figure size: continuous log scale, 1 → min, 1k →
@@ -245,8 +260,7 @@ fn hero_share_font_px(share: Option<f64>) -> f32 {
     let Some(s) = share.filter(|v| v.is_finite()) else {
         return HERO_VALUE_MIN_PX;
     };
-    HERO_VALUE_MIN_PX
-        + (HERO_VALUE_MAX_PX - HERO_VALUE_MIN_PX) * s.clamp(0.0, 1.0) as f32
+    HERO_VALUE_MIN_PX + (HERO_VALUE_MAX_PX - HERO_VALUE_MIN_PX) * s.clamp(0.0, 1.0) as f32
 }
 
 /// Hero value font for the value-driven size, shrunk only when the figure
@@ -254,13 +268,8 @@ fn hero_share_font_px(share: Option<f64>) -> f32 {
 /// must never be clipped).
 fn hero_value_font(ui: &Ui, text: &str, want: f32, trail_w: f32, col_w: f32) -> FontId {
     let avail = (col_w - trail_w - 10.0).max(24.0);
-    let g = ui.fonts_mut(|f| {
-        f.layout_no_wrap(
-            text.to_owned(),
-            FontId::monospace(want),
-            Color32::WHITE,
-        )
-    });
+    let g = ui
+        .fonts_mut(|f| f.layout_no_wrap(text.to_owned(), FontId::monospace(want), Color32::WHITE));
     let w = g.size().x;
     let px = if w <= avail {
         want
@@ -323,9 +332,9 @@ fn compact_tick(v: f64) -> String {
 /// Web Console `nice`: the next step of its fixed ladder above `v * 1.15`
 /// (40 → 50, 142 → 200, 210 → 250 — exactly the axes of the reference).
 const WEB_NICE_STEPS: [f64; 27] = [
-    10.0, 20.0, 50.0, 100.0, 120.0, 150.0, 160.0, 200.0, 250.0, 300.0, 400.0, 500.0, 600.0,
-    800.0, 1000.0, 1200.0, 1500.0, 2000.0, 3000.0, 4000.0, 5000.0, 8000.0, 10000.0, 16000.0,
-    20000.0, 32000.0, 50000.0,
+    10.0, 20.0, 50.0, 100.0, 120.0, 150.0, 160.0, 200.0, 250.0, 300.0, 400.0, 500.0, 600.0, 800.0,
+    1000.0, 1200.0, 1500.0, 2000.0, 3000.0, 4000.0, 5000.0, 8000.0, 10000.0, 16000.0, 20000.0,
+    32000.0, 50000.0,
 ];
 
 fn web_nice(v: f64) -> f64 {
@@ -408,9 +417,16 @@ fn fmt_uptime(seconds: f64) -> String {
 fn fmt_clock(secs: f64) -> String {
     let whole = secs.max(0.0) as i64;
     let frac = secs - whole as f64;
-    let dt = chrono::DateTime::from_timestamp(whole, (frac * 1e9).round().clamp(0.0, 999_999_999.0) as u32);
-    dt.map(|d| d.with_timezone(&chrono::Local).format("%H:%M:%S").to_string())
-        .unwrap_or_default()
+    let dt = chrono::DateTime::from_timestamp(
+        whole,
+        (frac * 1e9).round().clamp(0.0, 999_999_999.0) as u32,
+    );
+    dt.map(|d| {
+        d.with_timezone(&chrono::Local)
+            .format("%H:%M:%S")
+            .to_string()
+    })
+    .unwrap_or_default()
 }
 
 fn fmt_datetime(secs: f64) -> String {
@@ -457,7 +473,9 @@ fn paint_area_chart(
     fixed_max: Option<f64>,
 ) -> f64 {
     let raw_max = values.iter().copied().fold(0.0_f64, f64::max);
-    let max = fixed_max.unwrap_or_else(|| nice_max(raw_max.max(40.0))).max(1.0);
+    let max = fixed_max
+        .unwrap_or_else(|| nice_max(raw_max.max(40.0)))
+        .max(1.0);
     let base = rect.bottom() - 1.0;
     let plot_h = (rect.height() - 12.0).max(1.0);
     let x_of = |i: usize| -> f32 {
@@ -467,9 +485,7 @@ fn paint_area_chart(
             rect.left() + i as f32 / (values.len() - 1) as f32 * rect.width()
         }
     };
-    let y_of = |v: f64| -> f32 {
-        base - (v / max).clamp(0.0, 1.0) as f32 * plot_h
-    };
+    let y_of = |v: f64| -> f32 { base - (v / max).clamp(0.0, 1.0) as f32 * plot_h };
     if values.is_empty() {
         p.line_segment(
             [pos2(rect.left(), base), pos2(rect.right(), base)],
@@ -477,7 +493,9 @@ fn paint_area_chart(
         );
         return max;
     }
-    let pts: Vec<Pos2> = (0..values.len()).map(|i| pos2(x_of(i), y_of(values[i]))).collect();
+    let pts: Vec<Pos2> = (0..values.len())
+        .map(|i| pos2(x_of(i), y_of(values[i])))
+        .collect();
     if pts.len() == 1 {
         p.line_segment(
             [pos2(rect.left(), pts[0].y), pos2(rect.right(), pts[0].y)],
@@ -540,14 +558,8 @@ fn hero_column_rects(hero_rect: Rect) -> [Rect; 3] {
     let top = hero_rect.top();
     let h = hero_rect.height();
     let r0 = Rect::from_min_size(hero_rect.left_top(), vec2(col_w, h));
-    let r1 = Rect::from_min_size(
-        pos2(r0.right() + HERO_GAP, top),
-        vec2(col_w, h),
-    );
-    let r2 = Rect::from_min_size(
-        pos2(r1.right() + HERO_GAP, top),
-        vec2(col_w, h),
-    );
+    let r1 = Rect::from_min_size(pos2(r0.right() + HERO_GAP, top), vec2(col_w, h));
+    let r2 = Rect::from_min_size(pos2(r1.right() + HERO_GAP, top), vec2(col_w, h));
     [r0, r1, r2]
 }
 
@@ -616,6 +628,12 @@ pub struct BoardView {
     hg_last: Option<Instant>,
     /// True while the hourglass placeholder is being drawn (drives repaint).
     hg_active: bool,
+    /// Pre-fill spiral phase (seconds) while the engine reads the prompt.
+    spiral_clock: f32,
+    /// Wall-clock of the last spiral tick (for dt clamping).
+    spiral_last: Option<Instant>,
+    /// True while the pre-fill spiral is being drawn (drives repaint).
+    spiral_active: bool,
 }
 
 impl Default for BoardView {
@@ -635,6 +653,9 @@ impl Default for BoardView {
             hg_clock: 0.0,
             hg_last: None,
             hg_active: false,
+            spiral_clock: 0.0,
+            spiral_last: None,
+            spiral_active: false,
         }
     }
 }
@@ -664,6 +685,35 @@ impl BoardView {
         self.hg_active = false;
         self.hg_clock = 0.0;
         self.hg_last = None;
+    }
+
+    /// True while the pre-fill spiral placeholder is animating (the hourglass
+    /// and the spiral are mutually exclusive: prefill runs the spiral, idle
+    /// runs the hourglass).
+    pub fn spiral_active(&self) -> bool {
+        self.spiral_active
+    }
+
+    /// Advance the spiral phase by the real elapsed time (clamped like the
+    /// hourglass tick so a hidden window does not make the pattern jump on
+    /// return) and mark the spiral active so the page keeps repainting.
+    fn spiral_tick(&mut self) {
+        let now = Instant::now();
+        let dt = self
+            .spiral_last
+            .map(|l| now.duration_since(l).as_secs_f32().clamp(0.0, 0.1))
+            .unwrap_or(0.0);
+        self.spiral_last = Some(now);
+        self.spiral_clock += dt;
+        self.spiral_active = true;
+    }
+
+    /// Stop the spiral and reset its phase (called when the matrix leaves the
+    /// pre-fill placeholder: idle hourglass, live map or weights sweep).
+    fn spiral_reset(&mut self) {
+        self.spiral_active = false;
+        self.spiral_clock = 0.0;
+        self.spiral_last = None;
     }
 
     /// Restore the persisted splitter ratio (`split_sizes["home_main"]`).
@@ -777,12 +827,7 @@ fn paint_web_chart(
             for pair in run.windows(2) {
                 let (_, a) = pair[0];
                 let (_, b) = pair[1];
-                let quad = vec![
-                    pos2(a.x, base),
-                    a,
-                    b,
-                    pos2(b.x, base),
-                ];
+                let quad = vec![pos2(a.x, base), a, b, pos2(b.x, base)];
                 p.add(egui::Shape::Path(PathShape::convex_polygon(
                     quad,
                     fill,
@@ -844,8 +889,7 @@ fn paint_web_chart(
                     }
                 }
             };
-            let g = p
-                .fonts_mut(|f| f.layout_no_wrap(label, FontId::monospace(11.0), text_color));
+            let g = p.fonts_mut(|f| f.layout_no_wrap(label, FontId::monospace(11.0), text_color));
             let flip = frac > 0.60;
             // One row below the axis-tick digits, inside the reserved top
             // band (see HOVER_READOUT_H): never on the hero's static rows.
@@ -864,9 +908,7 @@ fn paint_caption(p: &Painter, pos: Pos2, title: &str, quals: &[String], weak: Co
     let mut right = pos.x + tg.size().x;
     p.galley(pos, tg, weak);
     for q in quals {
-        let qg = p.fonts_mut(|f| {
-            f.layout_no_wrap(q.clone(), FontId::proportional(11.0), weak)
-        });
+        let qg = p.fonts_mut(|f| f.layout_no_wrap(q.clone(), FontId::proportional(11.0), weak));
         let qx = right + 10.0;
         p.galley(pos2(qx, pos.y), qg.clone(), weak);
         right = qx + qg.size().x;
@@ -947,8 +989,7 @@ impl BoardView {
         self.animating = false;
         self.update_heat(d);
         let area = ui.available_rect_before_wrap();
-        let (hero_area, handle_rect, _tabs_rect) =
-            home_split_rects(area, self.hero_frac);
+        let (hero_area, handle_rect, _tabs_rect) = home_split_rects(area, self.hero_frac);
         let (hero_rect, _) =
             ui.allocate_exact_size(vec2(area.width(), hero_area.height()), Sense::hover());
         let [dec_rect, pre_rect, exp_rect] = hero_column_rects(hero_rect);
@@ -973,10 +1014,7 @@ impl BoardView {
                     .clamp(total * min_frac, total * (1.0 - min_frac));
                 self.hero_frac = wanted / total;
                 let hero_h = (total * self.hero_frac).round();
-                self.last_split_px = [
-                    hero_h.max(1.0) as u32,
-                    (total - hero_h).max(1.0) as u32,
-                ];
+                self.last_split_px = [hero_h.max(1.0) as u32, (total - hero_h).max(1.0) as u32];
                 self.split_dirty = true;
                 ui.ctx().request_repaint();
             }
@@ -1085,10 +1123,7 @@ impl BoardView {
                     let rnd = next_rand(&mut self.rng);
                     if rnd < rates[i] * k * dt {
                         s = 1.0;
-                        if t > 0.6
-                            && self.ripples.len() < 10
-                            && next_rand(&mut self.rng) < 0.12
-                        {
+                        if t > 0.6 && self.ripples.len() < 10 && next_rand(&mut self.rng) < 0.12 {
                             self.ripples.push((i, 0.0));
                         }
                     }
@@ -1117,10 +1152,10 @@ impl BoardView {
         let p = ui.painter().with_clip_rect(rect);
         let state_lc = d.live.state.to_ascii_lowercase();
         let live = state_lc == "generating" && d.live.tok_s.is_finite() && d.live.tok_s > 0.0;
-        let last_dec = d.requests.iter().find_map(|r| {
-            r.decode_tok_s
-                .filter(|v| v.is_finite() && *v > 0.0)
-        });
+        let last_dec = d
+            .requests
+            .iter()
+            .find_map(|r| r.decode_tok_s.filter(|v| v.is_finite() && *v > 0.0));
         let val = if live { Some(d.live.tok_s) } else { last_dec };
         let best_dec = d
             .best
@@ -1132,11 +1167,7 @@ impl BoardView {
         } else {
             pal.text
         };
-        let total = d
-            .live
-            .slots_total
-            .max(d.slots.len() as i64)
-            .max(1);
+        let total = d.live.slots_total.max(d.slots.len() as i64).max(1);
         let active = d.slots.iter().filter(|s| s.is_processing).count() as i64;
         let mut quals: Vec<String> = Vec::new();
         if live {
@@ -1158,9 +1189,8 @@ impl BoardView {
             .map(|v| format!("{:.1}", v))
             .unwrap_or_else(|| "—".into());
         let unit_font = FontId::monospace(12.0);
-        let unit_g = ui.fonts_mut(|f| {
-            f.layout_no_wrap("tok/s".to_string(), unit_font.clone(), pal.weak)
-        });
+        let unit_g =
+            ui.fonts_mut(|f| f.layout_no_wrap("tok/s".to_string(), unit_font.clone(), pal.weak));
         let font = hero_value_font(
             ui,
             &val_str,
@@ -1170,21 +1200,12 @@ impl BoardView {
         );
         let baseline_y = rect.top() + HERO_VALUE_BASE;
         let num = paint_hero_figure(&p, rect.left(), baseline_y, &val_str, font, val_color);
-        let unit = paint_galley_on_baseline(
-            &p,
-            num.right() + 8.0,
-            baseline_y,
-            &unit_g,
-            pal.weak,
-        );
+        let unit = paint_galley_on_baseline(&p, num.right() + 8.0, baseline_y, &unit_g, pal.weak);
         let sub = if total > 1 {
             if active > 0 {
                 tr_args(
                     "{total} slots · {active} busy",
-                    &[
-                        ("total", total.to_string()),
-                        ("active", active.to_string()),
-                    ],
+                    &[("total", total.to_string()), ("active", active.to_string())],
                 )
             } else {
                 tr_args("{total} slots · idle", &[("total", total.to_string())])
@@ -1219,16 +1240,11 @@ impl BoardView {
             }
         }
         let conv = &d.conversation;
-        if !matches!(state_lc.as_str(), "unloaded" | "asleep" | "loading")
-            && conv.parked > 0
-        {
+        if !matches!(state_lc.as_str(), "unloaded" | "asleep" | "loading") && conv.parked > 0 {
             if let Some(bytes) = conv.bytes.filter(|b| b.is_finite()) {
                 tip_lines.push(tr_args(
                     "{n} chat cached · {gib} GiB",
-                    &[
-                        ("n", conv.parked.to_string()),
-                        ("gib", fmt_gib(bytes)),
-                    ],
+                    &[("n", conv.parked.to_string()), ("gib", fmt_gib(bytes))],
                 ));
             }
         }
@@ -1258,16 +1274,7 @@ impl BoardView {
             (pal.weak, with_alpha(pal.weak, 20))
         };
         paint_web_chart(
-            ui,
-            &p,
-            chart_rect,
-            &series,
-            val,
-            line,
-            fill,
-            pal.weak,
-            pal.text,
-            pal.accent,
+            ui, &p, chart_rect, &series, val, line, fill, pal.weak, pal.text, pal.accent,
         );
     }
 
@@ -1302,10 +1309,7 @@ impl BoardView {
         );
         let val_color = if live {
             let best_pre = best_prefill_entry(d).map(|x| x.0);
-            heat_color(
-                rate_heat_t(d.live.prefill_tok_s_mean, best_pre),
-                &pal,
-            )
+            heat_color(rate_heat_t(d.live.prefill_tok_s_mean, best_pre), &pal)
         } else {
             pal.text
         };
@@ -1313,9 +1317,8 @@ impl BoardView {
             .map(|v| fmt_i(v.round() as i64))
             .unwrap_or_else(|| "—".into());
         let unit_font = FontId::monospace(12.0);
-        let unit_g = ui.fonts_mut(|f| {
-            f.layout_no_wrap("tok/s".to_string(), unit_font.clone(), pal.weak)
-        });
+        let unit_g =
+            ui.fonts_mut(|f| f.layout_no_wrap("tok/s".to_string(), unit_font.clone(), pal.weak));
         let font = hero_value_font(
             ui,
             &val_str,
@@ -1325,13 +1328,7 @@ impl BoardView {
         );
         let baseline_y = rect.top() + HERO_VALUE_BASE;
         let num = paint_hero_figure(&p, rect.left(), baseline_y, &val_str, font, val_color);
-        let unit = paint_galley_on_baseline(
-            &p,
-            num.right() + 8.0,
-            baseline_y,
-            &unit_g,
-            pal.weak,
-        );
+        let unit = paint_galley_on_baseline(&p, num.right() + 8.0, baseline_y, &unit_g, pal.weak);
         // Sub line: the newest request's prompt (plain / timed, cached hitch).
         let req0 = d.requests.first();
         let sub_line = req0.and_then(|r| {
@@ -1360,9 +1357,7 @@ impl BoardView {
                     "last prompt {tokens} tok · {pct}% cached",
                     &[("tokens", fmt_i(tokens)), ("pct", p.to_string())],
                 ),
-                (None, None) => {
-                    tr_args("last prompt {tokens} tok", &[("tokens", fmt_i(tokens))])
-                }
+                (None, None) => tr_args("last prompt {tokens} tok", &[("tokens", fmt_i(tokens))]),
             })
         });
         if let Some(line) = sub_line {
@@ -1387,9 +1382,7 @@ impl BoardView {
                             ("seconds", format!("{:.2}", ms / 1000.0)),
                         ],
                     ),
-                    None => {
-                        tr_args("Last prompt {tokens} tok", &[("tokens", fmt_i(tokens))])
-                    }
+                    None => tr_args("Last prompt {tokens} tok", &[("tokens", fmt_i(tokens))]),
                 };
                 tip_lines.push(title);
                 if tokens > 0 {
@@ -1475,9 +1468,7 @@ impl BoardView {
             .map(|cells| {
                 let cnt = cells
                     .iter()
-                    .filter(|&&i| {
-                        d.experts_map.tier.get(i).copied().unwrap_or(2) >= 2
-                    })
+                    .filter(|&&i| d.experts_map.tier.get(i).copied().unwrap_or(2) >= 2)
                     .count();
                 cnt * 2 > cells.len().max(1)
             })
@@ -1559,17 +1550,11 @@ impl BoardView {
         // Suffix metrics first: the figure must leave room for the unit, the
         // hex swatch and the tier label sitting next to it.
         let label_g = p.fonts_mut(|f| {
-            f.layout_no_wrap(
-                first.label.clone(),
-                FontId::proportional(11.0),
-                pal.weak,
-            )
+            f.layout_no_wrap(first.label.clone(), FontId::proportional(11.0), pal.weak)
         });
         let unit_g = if dense {
             let unit_s = i18n::tr("GiB");
-            Some(p.fonts_mut(|f| {
-                f.layout_no_wrap(unit_s, FontId::monospace(11.5), pal.weak)
-            }))
+            Some(p.fonts_mut(|f| f.layout_no_wrap(unit_s, FontId::monospace(11.5), pal.weak)))
         } else {
             None
         };
@@ -1586,21 +1571,20 @@ impl BoardView {
         // Value-driven size: the VRAM share (or dense weights' share of the
         // whole weights) sets the figure height; busy only tints the colour.
         let share = if dense {
-            let total: f64 = tiers.iter().filter_map(|t| t.value).filter(|v| *v > 0.0).sum();
-            first.value.map(|v| if total > 0.0 { v / total } else { 0.0 })
+            let total: f64 = tiers
+                .iter()
+                .filter_map(|t| t.value)
+                .filter(|v| *v > 0.0)
+                .sum();
+            first
+                .value
+                .map(|v| if total > 0.0 { v / total } else { 0.0 })
         } else {
             first.value
         };
         let font = hero_value_font(ui, &val_str, hero_share_font_px(share), trail, rect.width());
         let baseline_y = rect.top() + HERO_VALUE_BASE;
-        let num = paint_hero_figure(
-            &p,
-            rect.left(),
-            baseline_y,
-            &val_str,
-            font,
-            val_color,
-        );
+        let num = paint_hero_figure(&p, rect.left(), baseline_y, &val_str, font, val_color);
         // Small suffix next to the hero number: [unit] + hex swatch + label,
         // every piece sharing the figure's typographic baseline.
         let mut sx = num.right() + 10.0;
@@ -1608,7 +1592,13 @@ impl BoardView {
             let ur = paint_galley_on_baseline(&p, sx, baseline_y, ug, pal.weak);
             sx = ur.right() + 6.0;
         }
-        paint_tier_swatch(&p, pos2(sx, baseline_y - 10.0), first.tier, first.color, &pal);
+        paint_tier_swatch(
+            &p,
+            pos2(sx, baseline_y - 10.0),
+            first.tier,
+            first.color,
+            &pal,
+        );
         sx += 9.0 + 5.0;
         paint_galley_on_baseline(&p, sx, baseline_y, &label_g, pal.weak);
 
@@ -1628,12 +1618,9 @@ impl BoardView {
             };
             let name_font = FontId::proportional(11.0);
             let val_font = FontId::monospace(11.0);
-            let ng = p.fonts_mut(|f| {
-                f.layout_no_wrap(spec.label.clone(), name_font.clone(), pal.weak)
-            });
-            let vg = p.fonts_mut(|f| {
-                f.layout_no_wrap(val_txt.clone(), val_font.clone(), pal.text)
-            });
+            let ng =
+                p.fonts_mut(|f| f.layout_no_wrap(spec.label.clone(), name_font.clone(), pal.weak));
+            let vg = p.fonts_mut(|f| f.layout_no_wrap(val_txt.clone(), val_font.clone(), pal.text));
             let need = 9.0 + 5.0 + ng.size().x + 4.0 + vg.size().x;
             if x + need > rect.right() {
                 break;
@@ -1645,10 +1632,8 @@ impl BoardView {
             p.galley(pos2(vx, ly), vg.clone(), pal.text);
             x += need + 18.0;
         }
-        let legend_rect = Rect::from_min_max(
-            pos2(rect.left(), ly),
-            pos2(x.min(rect.right()), ly + 16.0),
-        );
+        let legend_rect =
+            Rect::from_min_max(pos2(rect.left(), ly), pos2(x.min(rect.right()), ly + 16.0));
         let legend_tip = if dense {
             weights_legend_tip(d)
         } else {
@@ -1669,7 +1654,8 @@ impl BoardView {
         let warning = map_warning_line(d, dense);
         let map_top = rect.top() + CHART_TOP;
         let map_bottom = (rect.bottom() - 2.0).max(map_top + 24.0);
-        let map_rect = Rect::from_min_max(pos2(rect.left(), map_top), pos2(rect.right(), map_bottom));
+        let map_rect =
+            Rect::from_min_max(pos2(rect.left(), map_top), pos2(rect.right(), map_bottom));
 
         let map_open = if is_wmap && !map.tier.is_empty() {
             Some((map.tier.clone(), map.total, map.tier.len()))
@@ -1681,32 +1667,47 @@ impl BoardView {
 
         // «Plain» matrix (user decisions 29.12.2026: «простая/неактивная
         // матрица» + «когда делается префил, тоже должна быть анимации» +
-        // «опять нет анимации при простое»): the hourglass runs while the
+        // «опять нет анимации при простое»): a placeholder runs while the
         // engine is NOT serving a request and the lookup glow has faded —
         // i.e. idle and prefill. Keying off the raw `recent`/`routed` arrays
         // is wrong: the engine keeps the previous request's rates in the map
         // after it finishes, which would block the placeholder at idle. The
         // moment a request is served (or a decaying glow is still present),
-        // the live map/sweep takes over again.
+        // the live map/sweep takes over again. Which placeholder: while the
+        // engine reads the prompt (prefill) the rotating spiral runs across
+        // the cells (user task 31.12.2026); the hourglass stays reserved for
+        // the idle matrix.
         let plain_matrix = !self.animating && !board_serving(d);
+        let prefill_phase = plain_matrix && board_prefill(d);
 
         if let Some((_mt, _mtotal, cells)) = map_open {
             let layout = map_layout(cells, map_rect);
             if plain_matrix {
-                self.hg_tick();
                 let blank: Vec<Option<usize>> = vec![None; cells];
                 paint_flat_cells(&p, &layout, &blank, 0.85, &pal);
-                paint_hourglass(&p, &layout, self.hg_clock, &pal);
+                if prefill_phase {
+                    // Prefill: the spiral replaces the hourglass entirely —
+                    // the hourglass flag must stay clear, the spiral animates
+                    // with dt and keeps the page repainting.
+                    self.hg_reset();
+                    self.spiral_tick();
+                    paint_spiral(&p, &layout, self.spiral_clock, &pal);
+                    ui.ctx()
+                        .request_repaint_after(Duration::from_millis(SPIRAL_REPAINT_MS));
+                } else {
+                    self.spiral_reset();
+                    self.hg_tick();
+                    paint_hourglass(&p, &layout, self.hg_clock, &pal);
+                }
                 let title = with_warning_line(
-                    i18n::tr(
-                        "Waiting for data — the matrix fills in with the first request.",
-                    ),
+                    i18n::tr("Waiting for data — the matrix fills in with the first request."),
                     warning.as_deref(),
                 );
                 add_hover_tip(ui, map_rect, ("exp_map", rect.left() as i32), &title, 50);
             } else if is_wmap {
                 // Real per-cell data (or live activity): the hourglass stops.
                 self.hg_reset();
+                self.spiral_reset();
                 let slots_on = d.slots.iter().any(|s| s.is_processing);
                 let prefill = d
                     .slots
@@ -1731,24 +1732,12 @@ impl BoardView {
                     ),
                     warning.as_deref(),
                 );
-                add_hover_tip(
-                    ui,
-                    map_rect,
-                    ("exp_map", rect.left() as i32),
-                    &title,
-                    50,
-                );
+                add_hover_tip(ui, map_rect, ("exp_map", rect.left() as i32), &title, 50);
             } else {
                 self.hg_reset();
+                self.spiral_reset();
                 paint_experts_stone(&p, &layout, &map.tier, &map.recent, &pal);
-                paint_experts_glow(
-                    &p,
-                    &layout,
-                    &self.heat,
-                    &self.spark,
-                    &self.ripples,
-                    &pal,
-                );
+                paint_experts_glow(&p, &layout, &self.heat, &self.spark, &self.ripples, &pal);
                 let total = if map.total > 0 {
                     map.total
                 } else {
@@ -1764,31 +1753,36 @@ impl BoardView {
                     ],
                 );
                 let title = with_warning_line(title, warning.as_deref());
-                add_hover_tip(
-                    ui,
-                    map_rect,
-                    ("exp_map", rect.left() as i32),
-                    &title,
-                    50,
-                );
+                add_hover_tip(ui, map_rect, ("exp_map", rect.left() as i32), &title, 50);
             }
         } else {
             // No per-cell map (e.g. right after a model switch): split the
             // last request's lookups / weights' bytes into the centred-hex
             // fallback count by tier (largest remainder) so the silhouette
             // stays a hexagon. When there is nothing to split (no request and
-            // no weights bytes) the matrix is empty — draw the hourglass
-            // placeholder over the outline grid instead of blank cells.
+            // no weights bytes) the matrix is empty — draw the placeholder
+            // (spiral while prefilling, hourglass when idle) over the outline
+            // grid instead of blank cells.
             let classes = split_classes(&tiers, SPLIT_CELLS);
             let layout = map_layout(SPLIT_CELLS, map_rect);
             paint_flat_cells(&p, &layout, &classes, 0.85, &pal);
             let empty = classes.iter().all(|c| c.is_none());
             let title = if empty {
-                self.hg_tick();
-                paint_hourglass(&p, &layout, self.hg_clock, &pal);
+                if prefill_phase {
+                    self.hg_reset();
+                    self.spiral_tick();
+                    paint_spiral(&p, &layout, self.spiral_clock, &pal);
+                    ui.ctx()
+                        .request_repaint_after(Duration::from_millis(SPIRAL_REPAINT_MS));
+                } else {
+                    self.spiral_reset();
+                    self.hg_tick();
+                    paint_hourglass(&p, &layout, self.hg_clock, &pal);
+                }
                 i18n::tr("Waiting for data — the matrix fills in with the first request.")
             } else {
                 self.hg_reset();
+                self.spiral_reset();
                 if dense {
                     tr_args(
                         "Each cell is 1/{cells} of the weights' bytes, coloured by where they sit.",
@@ -1817,11 +1811,7 @@ impl BoardView {
     }
 
     fn render_tabs(&mut self, ui: &mut Ui, d: &EngineDashboard) {
-        let total_slots = d
-            .live
-            .slots_total
-            .max(d.slots.len() as i64)
-            .max(1);
+        let total_slots = d.live.slots_total.max(d.slots.len() as i64).max(1);
         let active_slots = d
             .live
             .slots_active
@@ -1831,10 +1821,7 @@ impl BoardView {
             format!("{} {}/{}", i18n::tr("Slots"), active_slots, total_slots),
             format!("{} {} GPU", i18n::tr("Hardware"), d.hardware.gpus.len()),
         ];
-        let tabs: Vec<widgets::TabSpec> = labels
-            .into_iter()
-            .map(widgets::TabSpec::new)
-            .collect();
+        let tabs: Vec<widgets::TabSpec> = labels.into_iter().map(widgets::TabSpec::new).collect();
         let bar = widgets::tab_bar(ui, "home_board_tabs", &tabs, self.tab.min(2));
         let tab = bar.clicked.unwrap_or(self.tab).min(2);
         self.tab = tab;
@@ -1858,9 +1845,8 @@ struct TierSpec {
 
 fn expert_tiers(d: &EngineDashboard, pal: &BoardPalette) -> Vec<TierSpec> {
     let spill_on = spill_present(d);
-    let resident = !spill_on
-        && d.engine.expert_total > 0
-        && d.engine.expert_slots >= d.engine.expert_total;
+    let resident =
+        !spill_on && d.engine.expert_total > 0 && d.engine.expert_slots >= d.engine.expert_total;
     let r = d.requests.first();
     let peer = r.and_then(|x| x.pcie_share);
     let hit = if resident {
@@ -1869,8 +1855,7 @@ fn expert_tiers(d: &EngineDashboard, pal: &BoardPalette) -> Vec<TierSpec> {
         r.and_then(|x| x.hit_rate)
     };
     let ssd = if spill_on {
-        r.and_then(|x| x.ssd_share)
-            .or_else(|| hit.map(|_| 0.0))
+        r.and_then(|x| x.ssd_share).or_else(|| hit.map(|_| 0.0))
     } else {
         Some(0.0)
     };
@@ -1902,9 +1887,7 @@ fn expert_tiers(d: &EngineDashboard, pal: &BoardPalette) -> Vec<TierSpec> {
     tiers.push(TierSpec {
         label: "CPU".into(),
         color: pal.tiers[2],
-        value: hit.map(|h| {
-            ((1.0 - h) * (1.0 - peer.unwrap_or(0.0)) - ssd.unwrap_or(0.0)).max(0.0)
-        }),
+        value: hit.map(|h| ((1.0 - h) * (1.0 - peer.unwrap_or(0.0)) - ssd.unwrap_or(0.0)).max(0.0)),
         tier: 2,
         missing: hit.is_none(),
     });
@@ -1940,10 +1923,7 @@ fn map_warning_line(d: &EngineDashboard, dense: bool) -> Option<String> {
         let (spill_ram, ssd) = weights_spill_amounts(d);
         if spill_ram > 0.0 || ssd > 0.0 {
             let warn = if ssd > 0.0 {
-                tr_args(
-                    "{gib} GiB of weights on SSD",
-                    &[("gib", fmt_gib(ssd))],
-                )
+                tr_args("{gib} GiB of weights on SSD", &[("gib", fmt_gib(ssd))])
             } else {
                 tr_args(
                     "{gib} GiB of weights in RAM",
@@ -2029,9 +2009,8 @@ fn weights_legend_tip(d: &EngineDashboard) -> String {
 
 fn experts_legend_tip(d: &EngineDashboard, _tiers: &[TierSpec]) -> String {
     let spill_on = spill_present(d);
-    let resident = !spill_on
-        && d.engine.expert_total > 0
-        && d.engine.expert_slots >= d.engine.expert_total;
+    let resident =
+        !spill_on && d.engine.expert_total > 0 && d.engine.expert_slots >= d.engine.expert_total;
     let mut lines = Vec::new();
     if spill_on {
         lines.push(i18n::tr("SSD in use"));
@@ -2049,10 +2028,7 @@ fn experts_legend_tip(d: &EngineDashboard, _tiers: &[TierSpec]) -> String {
 }
 
 fn split_classes(tiers: &[TierSpec], n: usize) -> Vec<Option<usize>> {
-    let tot: f64 = tiers
-        .iter()
-        .map(|t| t.value.unwrap_or(0.0).max(0.0))
-        .sum();
+    let tot: f64 = tiers.iter().map(|t| t.value.unwrap_or(0.0).max(0.0)).sum();
     if tot <= 0.0 || n == 0 {
         return vec![None; n];
     }
@@ -2068,10 +2044,7 @@ fn split_classes(tiers: &[TierSpec], n: usize) -> Vec<Option<usize>> {
         .enumerate()
         .map(|(i, s)| (s - s.floor(), i))
         .collect();
-    rem.sort_by(|a, b| {
-        b.0.partial_cmp(&a.0)
-            .unwrap_or(std::cmp::Ordering::Equal)
-    });
+    rem.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
     for (_, i) in rem {
         if left == 0 {
             break;
@@ -2338,6 +2311,10 @@ fn paint_experts_glow(
     ripples: &[(usize, f32)],
     pal: &BoardPalette,
 ) {
+    // Audit (user requirement 31.12.2026): NO flash/glow/bloom/ripple may
+    // extend outside the animated hex cell. Every overlay below is painted
+    // with a radius ≤ the cell radius — the former r*2.0 bloom and the
+    // r*(1.1..2.4) ripples spilled into the neighbour cells and are gone.
     let n = layout.centers.len();
     for i in 0..n {
         let h = heat.get(i).copied().unwrap_or(0.0).clamp(0.0, 1.0);
@@ -2363,21 +2340,17 @@ fn paint_experts_glow(
                 Stroke::NONE,
             )));
         }
-        if v > 0.50 {
-            let a = ((v - 0.5) * 0.3 * 255.0) as u8;
-            p.add(egui::Shape::Path(PathShape::convex_polygon(
-                hex_points(c.x, c.y, r * 2.0),
-                with_alpha(col, a),
-                Stroke::NONE,
-            )));
-        }
     }
     for &(i, a) in ripples {
-        let Some(c) = layout.centers.get(i) else { continue };
+        let Some(c) = layout.centers.get(i) else {
+            continue;
+        };
         let a = a.clamp(0.0, 1.0);
         let alpha = (0.28 * (1.0 - a) * (1.0 - a) * 255.0) as u8;
         let col = heat_color((0.7 + 0.16 * (1.0 - a)) as f64, pal);
-        let r = layout.radius * (1.1 + a * 2.4);
+        // The ring grows inside the cell only (0.45·r → 0.9·r), so the whole
+        // hexagon stays within the cell hexagon.
+        let r = layout.radius * (0.45 + a * 0.45);
         let pts = hex_points(c.x, c.y, r);
         p.add(egui::Shape::Path(PathShape::closed_line(
             pts,
@@ -2386,12 +2359,7 @@ fn paint_experts_glow(
     }
 }
 
-fn paint_weights_sweep(
-    p: &Painter,
-    layout: &MapLayout,
-    heat: &[f32],
-    pal: &BoardPalette,
-) {
+fn paint_weights_sweep(p: &Painter, layout: &MapLayout, heat: &[f32], pal: &BoardPalette) {
     for (i, center) in layout.centers.iter().enumerate() {
         let h = heat.get(i).copied().unwrap_or(0.0).clamp(0.0, 1.0);
         if h < 0.04 {
@@ -2550,11 +2518,7 @@ fn hg_glass_tone(ax: f32, ay: f32) -> f32 {
             (1.0 - (d_row - 0.45) / 0.55).max(0.0)
         };
         let end = HG_CAP_HALF + 0.4 - ax;
-        let ht = if end > 0.8 {
-            1.0
-        } else {
-            (end / 0.8).max(0.0)
-        };
+        let ht = if end > 0.8 { 1.0 } else { (end / 0.8).max(0.0) };
         t = t.max(vt * ht);
     }
     // Walls: the curved band from cap edge to neck — a crisp ~1-cell hot core
@@ -2794,6 +2758,74 @@ fn paint_hourglass(p: &Painter, layout: &MapLayout, clock: f32, pal: &BoardPalet
     }
 }
 
+// ---------------------------------------------------------------------------
+// Pre-fill spiral (rotating placeholder over the expert map)
+// ---------------------------------------------------------------------------
+// While the engine reads the prompt (prefill) the expert map has no lookup
+// data yet. Instead of the hourglass — which stays reserved for the idle
+// matrix — a rotating spiral runs across the very same hex cells: an
+// Archimedean spiral coordinate `theta + twist·r` whose crests rotate with
+// the clock, quantised into the shared halftone ramp. Colours come only
+// from the system accent palette (the [`hg_tone_paint`] steps: accent mixed
+// with the pane background / white), never a fixed cyan/blue palette.
+// Every lit cell is painted with its own hexagon at the cell radius — no
+// overlay ever leaves the animated cell.
+
+/// Number of spiral arms (an integer, so the atan2 seam at ±π is invisible:
+/// the phase jumps by a multiple of 2π across it).
+const SPIRAL_ARMS: f32 = 2.0;
+/// Radians the arms wind per unit of isotropic radius (Archimedean twist):
+/// ≈1.2 turns from the centre to the hexagon edge.
+const SPIRAL_TWIST: f32 = 0.55;
+/// Rotation speed: the crest angle advances this many radians per second
+/// (one full revolution ≈ 3.9 s, a calm pace like the hourglass flow).
+const SPIRAL_SPEED: f32 = 1.6;
+/// Arm sharpness: the cosine wave is raised to this power so the arms read
+/// as discrete bands of cells with a halftone skirt, not a soft gradient.
+const SPIRAL_SHARP: f32 = 3.0;
+/// Dark core radius (isotropic units): the spiral emanates from a dark
+/// centre instead of a single pulsing cell.
+const SPIRAL_CORE: f32 = 1.6;
+/// Repaint cadence while the spiral runs — the same rate as the hourglass.
+const SPIRAL_REPAINT_MS: u64 = 33;
+
+/// Spiral intensity (0..1) at isotropic grid coordinates for a wall-clock
+/// `clock` (seconds). The crests of `cos(arms·(theta + twist·r) − speed·arms·clock)`
+/// form the rotating arms; the wave is sharpened and the core faded, so the
+/// centre cell stays dark and the arms wind outward.
+fn spiral_tone(ux: f32, uy: f32, clock: f32) -> f32 {
+    let r = (ux * ux + uy * uy).sqrt();
+    let theta = uy.atan2(ux);
+    let phase = SPIRAL_ARMS * (theta + SPIRAL_TWIST * r) - clock * SPIRAL_SPEED * SPIRAL_ARMS;
+    let wave = 0.5 + 0.5 * phase.cos();
+    let core = (r / SPIRAL_CORE).clamp(0.0, 1.0);
+    wave.powf(SPIRAL_SHARP) * core
+}
+
+/// Light the spiral cells of the matrix in halftone tones built from the
+/// system accent (the shared [`hg_tone_paint`] ramp — accent/background/white
+/// only). `clock` is the BoardView's spiral phase in seconds. Each lit cell
+/// is painted with its own hexagon at the cell radius, so nothing spills into
+/// the neighbours (user requirement 31.12.2026: no glow may leave the cell).
+fn paint_spiral(p: &Painter, layout: &MapLayout, clock: f32, pal: &BoardPalette) {
+    if layout.sx <= 0.0 || layout.centers.is_empty() {
+        return;
+    }
+    let center = layout.center;
+    let sx = layout.sx;
+    for &c in layout.centers.iter() {
+        let ux = (c.x - center.x) / sx;
+        let uy = (c.y - center.y) / sx;
+        let tone = spiral_tone(ux, uy, clock);
+        if let Some((col, a)) = hg_tone_paint(tone, pal, 1.0) {
+            p.add(egui::Shape::Path(PathShape::convex_polygon(
+                hex_points(c.x, c.y, layout.radius),
+                with_alpha(col, a),
+                Stroke::NONE,
+            )));
+        }
+    }
+}
 
 // Shared tab UI helpers
 // ---------------------------------------------------------------------------
@@ -2832,7 +2864,11 @@ fn fitted_text(
 }
 
 fn kv_heading_width(ui: &Ui, key: &str) -> f32 {
-    text_width(ui, &i18n::tr(key).to_uppercase(), FontId::proportional(10.0))
+    text_width(
+        ui,
+        &i18n::tr(key).to_uppercase(),
+        FontId::proportional(10.0),
+    )
 }
 
 /// Label/value row painted inside the exact column width: the label is clipped
@@ -2880,7 +2916,10 @@ fn totals_rows(d: &EngineDashboard) -> Vec<(String, String)> {
         (i18n::tr("Tokens written"), fmt_opt_i(t.written)),
         (i18n::tr("Prompt tokens"), fmt_opt_i(t.prompt)),
         (i18n::tr("Reused from cache"), fmt_opt_i(t.reused)),
-        (i18n::tr("Time reading"), fmt_dur_ms(t.prompt_ms.unwrap_or(0.0))),
+        (
+            i18n::tr("Time reading"),
+            fmt_dur_ms(t.prompt_ms.unwrap_or(0.0)),
+        ),
         (
             i18n::tr("Time generating"),
             fmt_dur_ms(t.decode_ms.unwrap_or(0.0)),
@@ -3079,18 +3118,11 @@ fn requests_left(ui: &mut Ui, d: &EngineDashboard, bounded: bool) {
     section_heading(ui, &i18n::tr("Queue"));
     ui.add_space(1.0);
     let qtxt = if d.live.queued > 0 {
-        tr_args(
-            "Queue: {n} waiting",
-            &[("n", d.live.queued.to_string())],
-        )
+        tr_args("Queue: {n} waiting", &[("n", d.live.queued.to_string())])
     } else {
         i18n::tr("Queue empty — no request waiting")
     };
-    ui.label(
-        RichText::new(qtxt)
-            .size(11.5)
-            .color(pal.weak),
-    );
+    ui.label(RichText::new(qtxt).size(11.5).color(pal.weak));
     ui.add_space(12.0);
     section_heading(ui, &i18n::tr("Recent requests"));
     ui.add_space(2.0);
@@ -3136,10 +3168,7 @@ fn requests_left(ui: &mut Ui, d: &EngineDashboard, bounded: bool) {
     if fits {
         let (rect, _) = ui.allocate_exact_size(vec2(w, header_h + rows_h), Sense::hover());
         paint_request_header(ui, &rect, &cols, &xs, header_h);
-        let body = Rect::from_min_size(
-            pos2(rect.left(), rect.top() + header_h),
-            vec2(w, rows_h),
-        );
+        let body = Rect::from_min_size(pos2(rect.left(), rect.top() + header_h), vec2(w, rows_h));
         paint_request_rows(ui, &body, &xs, &rows_vals, row_h);
     } else {
         let (hrect, _) = ui.allocate_exact_size(vec2(w, header_h), Sense::hover());
@@ -3169,8 +3198,13 @@ fn paint_request_header(
         let (x0, wc) = xs[i];
         let cell = Rect::from_min_size(pos2(rect.left() + x0, rect.top()), vec2(wc, header_h));
         let cp = p.with_clip_rect(cell);
-        let galley =
-            fitted_text(ui, label, header_font.clone(), pal.weak, wc - 2.0 * REQ_CELL_INSET);
+        let galley = fitted_text(
+            ui,
+            label,
+            header_font.clone(),
+            pal.weak,
+            wc - 2.0 * REQ_CELL_INSET,
+        );
         let gx = if i >= REQ_RIGHT_FROM {
             cell.right() - REQ_CELL_INSET - galley.size().x
         } else {
@@ -3206,8 +3240,13 @@ fn paint_request_rows(
             let (x0, wc) = xs[i];
             let cell = Rect::from_min_size(pos2(rect.left() + x0, y), vec2(wc, row_h));
             let cp = p.with_clip_rect(cell);
-            let galley =
-                fitted_text(ui, v, cell_font.clone(), pal.text, wc - 2.0 * REQ_CELL_INSET);
+            let galley = fitted_text(
+                ui,
+                v,
+                cell_font.clone(),
+                pal.text,
+                wc - 2.0 * REQ_CELL_INSET,
+            );
             let gx = if i >= REQ_RIGHT_FROM {
                 cell.right() - REQ_CELL_INSET - galley.size().x
             } else {
@@ -3255,9 +3294,8 @@ fn tokens_chart(ui: &mut Ui, d: &EngineDashboard) {
             CornerRadius::same(2),
             *color,
         );
-        let g = lp.fonts_mut(|f| {
-            f.layout_no_wrap(label.clone(), FontId::proportional(10.5), pal.weak)
-        });
+        let g =
+            lp.fonts_mut(|f| f.layout_no_wrap(label.clone(), FontId::proportional(10.5), pal.weak));
         let tx = x + 13.0;
         x = tx + g.size().x;
         lp.galley(pos2(tx, lrect.top()), g, pal.weak);
@@ -3430,18 +3468,15 @@ fn render_slots_tab(ui: &mut Ui, d: &EngineDashboard) {
                 let (state_lbl, processing) = slot_state(s);
                 ui.horizontal(|ui| {
                     ui.label(
-                        RichText::new(tr_args(
-                            "Slot {n}",
-                            &[("n", s.id.to_string())],
-                        ))
-                        .size(15.0)
-                        .color(pal.strong),
+                        RichText::new(tr_args("Slot {n}", &[("n", s.id.to_string())]))
+                            .size(15.0)
+                            .color(pal.strong),
                     );
-                    ui.label(
-                        RichText::new(state_lbl)
-                            .size(11.0)
-                            .color(if processing { pal.accent } else { pal.weak }),
-                    );
+                    ui.label(RichText::new(state_lbl).size(11.0).color(if processing {
+                        pal.accent
+                    } else {
+                        pal.weak
+                    }));
                     if !s.model.trim().is_empty() {
                         ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                             ui.label(
@@ -3456,11 +3491,13 @@ fn render_slots_tab(ui: &mut Ui, d: &EngineDashboard) {
                     }
                 });
                 let tok = s.tok_s.unwrap_or(0.0);
-                ui.label(
-                    RichText::new(format!("{:.1} tok/s", tok))
-                        .size(26.0)
-                        .color(if processing && tok > 0.0 { pal.accent } else { pal.text }),
-                );
+                ui.label(RichText::new(format!("{:.1} tok/s", tok)).size(26.0).color(
+                    if processing && tok > 0.0 {
+                        pal.accent
+                    } else {
+                        pal.text
+                    },
+                ));
                 let used = s.ctx_used.unwrap_or(0);
                 let max_ctx = s.n_ctx.unwrap_or(0);
                 ui.label(
@@ -3484,11 +3521,7 @@ fn render_slots_tab(ui: &mut Ui, d: &EngineDashboard) {
                 };
                 fraction_bar(ui, frac, pal.accent);
                 ui.add_space(6.0);
-                kv_row(
-                    ui,
-                    &i18n::tr("Prompt tokens"),
-                    &fmt_opt_i(s.prompt_tokens),
-                );
+                kv_row(ui, &i18n::tr("Prompt tokens"), &fmt_opt_i(s.prompt_tokens));
                 kv_row(ui, &i18n::tr("Generated"), &fmt_opt_i(s.generated));
                 kv_row(ui, &i18n::tr("Reused from cache"), &fmt_opt_i(s.reused));
                 kv_row(
@@ -3656,11 +3689,7 @@ fn system_column(ui: &mut Ui, d: &EngineDashboard, pal: &BoardPalette) {
     ui.horizontal(|ui| {
         ui.label(RichText::new(cpu_name).size(14.0).color(pal.strong));
         ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-            ui.label(
-                RichText::new(cpu_txt)
-                    .size(11.0)
-                    .color(pal.weak),
-            );
+            ui.label(RichText::new(cpu_txt).size(11.0).color(pal.weak));
         });
     });
     if let Some(cpu) = d.hardware.cpu {
@@ -3691,11 +3720,7 @@ fn system_column(ui: &mut Ui, d: &EngineDashboard, pal: &BoardPalette) {
     };
     fraction_bar(ui, ram_frac, pal.accent);
     if let Some(pc) = d.hardware.ram_page_cache {
-        kv_row(
-            ui,
-            &i18n::tr("Page cache"),
-            &format!("{} GiB", fmt_gib(pc)),
-        );
+        kv_row(ui, &i18n::tr("Page cache"), &format!("{} GiB", fmt_gib(pc)));
     }
     ui.add_space(10.0);
 
@@ -3866,7 +3891,9 @@ mod tests {
         let mut out = ctx.run_ui(input.clone(), |ui| board.render(ui, &d));
         out.textures_delta.clear();
         // Frame 2: press on the handle.
-        input.events.push(egui::Event::PointerMoved(egui::pos2(hx, hy)));
+        input
+            .events
+            .push(egui::Event::PointerMoved(egui::pos2(hx, hy)));
         input.events.push(egui::Event::PointerButton {
             pos: egui::pos2(hx, hy),
             button: egui::PointerButton::Primary,
@@ -3876,7 +3903,9 @@ mod tests {
         let mut out = ctx.run_ui(input.clone(), |ui| board.render(ui, &d));
         out.textures_delta.clear();
         // Frame 3: drag, then release.
-        input.events.push(egui::Event::PointerMoved(egui::pos2(hx, hy + dy)));
+        input
+            .events
+            .push(egui::Event::PointerMoved(egui::pos2(hx, hy + dy)));
         let mut out = ctx.run_ui(input.clone(), |ui| board.render(ui, &d));
         out.textures_delta.clear();
         input.events.push(egui::Event::PointerButton {
@@ -3977,7 +4006,9 @@ mod tests {
             frac0,
             board.hero_frac
         );
-        let px = board.take_split().expect("drag marks the split for persisting");
+        let px = board
+            .take_split()
+            .expect("drag marks the split for persisting");
         assert!(board.take_split().is_none(), "the split is taken once");
         let total = (size.y - HOME_SPLIT_HANDLE_H) as i64;
         assert_eq!(px[0] as i64 + px[1] as i64, total);
@@ -4015,9 +4046,7 @@ mod tests {
         assert!((handle.height() - HOME_SPLIT_HANDLE_H).abs() < 1e-3);
         assert!((hero.bottom() - handle.top()).abs() < 1e-3);
         assert!((handle.bottom() - tabs.top()).abs() < 1e-3);
-        assert!(
-            (hero.height() + handle.height() + tabs.height() - area.height()).abs() < 1e-3
-        );
+        assert!((hero.height() + handle.height() + tabs.height() - area.height()).abs() < 1e-3);
         let tiny = Rect::from_min_size(pos2(0.0, 0.0), vec2(800.0, 300.0));
         let (h2, _, _) = home_split_rects(tiny, 0.99);
         let total = tiny.height() - HOME_SPLIT_HANDLE_H;
@@ -4112,9 +4141,7 @@ mod tests {
         out.shapes
             .iter()
             .filter_map(|sh| match &sh.shape {
-                egui::Shape::Text(t)
-                    if t.galley.text() == text && t.galley.size().y >= min_h =>
-                {
+                egui::Shape::Text(t) if t.galley.text() == text && t.galley.size().y >= min_h => {
                     let r = t.galley.rows.first()?;
                     let gl = r.glyphs.first()?;
                     Some(t.pos.y + r.pos.y + gl.pos.y)
@@ -4179,7 +4206,8 @@ mod tests {
         let out_idle = frame(&idle);
 
         let (live_pos, live_c, live_h) = text_galley(&out_live, "10.0").expect("live decode value");
-        let (_idle_pos, idle_c, idle_h) = text_galley(&out_idle, "10.0").expect("idle decode value");
+        let (_idle_pos, idle_c, idle_h) =
+            text_galley(&out_idle, "10.0").expect("idle decode value");
         // Same value → identical size regardless of active/idle: no jump.
         assert!(
             (live_h - idle_h).abs() < 0.5,
@@ -4217,7 +4245,11 @@ mod tests {
         // Decode and Prefill units («tok/s») sit on their figures' baseline,
         // not below it.
         let unit_bases = text_baselines(&out_live, "tok/s");
-        assert_eq!(unit_bases.len(), 2, "decode + prefill units: {unit_bases:?}");
+        assert_eq!(
+            unit_bases.len(),
+            2,
+            "decode + prefill units: {unit_bases:?}"
+        );
         for ub in &unit_bases {
             assert!(
                 (*ub - live_base).abs() < 0.5 || (*ub - pre_base).abs() < 0.5,
@@ -4255,8 +4287,12 @@ mod tests {
         });
         let out_low = frame(&low);
         let out_high = frame(&high);
-        let (_, _, low_h) = text_galley(&out_low, "19.9%").or_else(|| text_galley(&out_low, "20.0%")).expect("low VRAM value");
-        let (_, _, high_h) = text_galley(&out_high, "79.9%").or_else(|| text_galley(&out_high, "80.0%")).expect("high VRAM value");
+        let (_, _, low_h) = text_galley(&out_low, "19.9%")
+            .or_else(|| text_galley(&out_low, "20.0%"))
+            .expect("low VRAM value");
+        let (_, _, high_h) = text_galley(&out_high, "79.9%")
+            .or_else(|| text_galley(&out_high, "80.0%"))
+            .expect("high VRAM value");
         assert!(
             high_h > low_h * 1.15,
             "higher VRAM share must enlarge Experts: {high_h} vs {low_h}"
@@ -4314,16 +4350,14 @@ mod tests {
         let chart2 = text_galley(&out2, "TOKENS PER REQUEST").expect("chart after one notch");
         let chart3 = text_galley(&out3, "TOKENS PER REQUEST").expect("chart after scroll");
         assert!(
-            (header2.0.y - header.0.y).abs() < 0.5
-                && (header3.0.y - header.0.y).abs() < 0.5,
+            (header2.0.y - header.0.y).abs() < 0.5 && (header3.0.y - header.0.y).abs() < 0.5,
             "the pinned header moved: {} -> {} -> {}",
             header.0.y,
             header2.0.y,
             header3.0.y
         );
         assert!(
-            (chart2.0.y - chart.0.y).abs() < 0.5
-                && (chart3.0.y - chart.0.y).abs() < 0.5,
+            (chart2.0.y - chart.0.y).abs() < 0.5 && (chart3.0.y - chart.0.y).abs() < 0.5,
             "the other columns moved: {} -> {} -> {}",
             chart.0.y,
             chart2.0.y,
@@ -4350,12 +4384,18 @@ mod tests {
         let series = tail_series(&[1.0, 2.0, 3.0], false);
         assert_eq!(series.len(), HIST_SAMPLES);
         assert!(series[..HIST_SAMPLES - 3].iter().all(|v| v.is_none()));
-        assert_eq!(&series[HIST_SAMPLES - 3..], &[Some(1.0), Some(2.0), Some(3.0)]);
+        assert_eq!(
+            &series[HIST_SAMPLES - 3..],
+            &[Some(1.0), Some(2.0), Some(3.0)]
+        );
         let max = chart_max_of(&series, Some(1050.4));
         assert_eq!(max, 1500.0, "axis ladder includes the shown figure");
         // Prefill zero samples stay on the line; negative/missing are gaps.
         let pre = tail_series(&[1200.0, 0.0, -1.0, f64::NAN], true);
-        assert_eq!(&pre[HIST_SAMPLES - 4..], &[Some(1200.0), Some(0.0), None, None]);
+        assert_eq!(
+            &pre[HIST_SAMPLES - 4..],
+            &[Some(1200.0), Some(0.0), None, None]
+        );
         assert_eq!(web_tick(2000.0), "2k");
         assert_eq!(web_tick(142.0), "142");
     }
@@ -4409,7 +4449,10 @@ mod tests {
         let (bc, bw) = row_center(26);
         assert!(mw > tw && mw > bw, "centre row must be the widest");
         assert!((tc - mc).abs() < 1.0, "top row not centred on the middle");
-        assert!((bc - mc).abs() < 1.0, "bottom row not centred on the middle");
+        assert!(
+            (bc - mc).abs() < 1.0,
+            "bottom row not centred on the middle"
+        );
     }
 
     #[test]
@@ -4433,7 +4476,10 @@ mod tests {
         // was a rectangle. Here every row grows by one from the edge to the
         // centre (15..29), which is the hexagonal profile.
         assert!(layout.row_cells[14].len() > layout.row_cells[0].len());
-        assert_eq!(layout.row_cells[14].len(), layout.row_cells[14 - 1].len() + 1);
+        assert_eq!(
+            layout.row_cells[14].len(),
+            layout.row_cells[14 - 1].len() + 1
+        );
     }
 
     #[test]
@@ -4458,14 +4504,12 @@ mod tests {
             .requests;
         let mut board = BoardView::default();
         let ctx = egui::Context::default();
-        let mut out = ctx.run_ui(
-            headless_board_input(vec2(1280.0, 900.0), None),
-            |ui| board.render(ui, &d),
-        );
+        let mut out = ctx.run_ui(headless_board_input(vec2(1280.0, 900.0), None), |ui| {
+            board.render(ui, &d)
+        });
         out.textures_delta.clear();
         // Collect the hex cell centres by average vertex position.
-        let mut rows: std::collections::BTreeMap<i32, Vec<f32>> =
-            std::collections::BTreeMap::new();
+        let mut rows: std::collections::BTreeMap<i32, Vec<f32>> = std::collections::BTreeMap::new();
         let mut hexes = 0usize;
         for sh in &out.shapes {
             if let egui::epaint::Shape::Path(p) = &sh.shape {
@@ -4478,9 +4522,7 @@ mod tests {
                         continue;
                     }
                     hexes += 1;
-                    rows.entry((cy * 4.0).round() as i32)
-                        .or_default()
-                        .push(cx);
+                    rows.entry((cy * 4.0).round() as i32).or_default().push(cx);
                 }
             }
         }
@@ -4499,7 +4541,10 @@ mod tests {
 
     /// A representative experts-column map layout for the pure geometry tests.
     fn hg_test_layout() -> MapLayout {
-        map_layout(SPLIT_CELLS, Rect::from_min_size(pos2(0.0, 0.0), vec2(372.0, 220.0)))
+        map_layout(
+            SPLIT_CELLS,
+            Rect::from_min_size(pos2(0.0, 0.0), vec2(372.0, 220.0)),
+        )
     }
 
     /// Count hourglass cells by category for a clock, mirroring
@@ -4565,7 +4610,10 @@ mod tests {
         assert!(!flip_mid.flowing);
         assert!(flip_mid.theta > 1.0 && flip_mid.theta < std::f32::consts::PI);
         let flip_end = hourglass_frame(HG_CYCLE - 1e-3);
-        assert!(flip_end.theta > std::f32::consts::PI - 0.05, "flip reaches π");
+        assert!(
+            flip_end.theta > std::f32::consts::PI - 0.05,
+            "flip reaches π"
+        );
         // The cycle wraps: just past a full cycle we are back at flow start.
         let wrapped = hourglass_frame(HG_CYCLE + 0.0);
         assert_eq!(wrapped.theta, 0.0);
@@ -4593,7 +4641,10 @@ mod tests {
                 glass.insert((row, col));
             }
         }
-        assert!(glass.len() > 40, "hourglass glass has a substantial cell count");
+        assert!(
+            glass.len() > 40,
+            "hourglass glass has a substantial cell count"
+        );
         for &(row, col) in &glass {
             assert!(
                 glass.contains(&(-row, -col)),
@@ -4665,7 +4716,10 @@ mod tests {
             board.render(ui, &d);
         });
         out.textures_delta.clear();
-        assert!(board.hourglass_active(), "empty matrix animates the hourglass");
+        assert!(
+            board.hourglass_active(),
+            "empty matrix animates the hourglass"
+        );
         // Count the painted halftone cells (6-point hexagon paths with a
         // non-transparent fill) in the map band; the empty outline grid below
         // is stroke-only (transparent fill), so it is not counted.
@@ -4680,7 +4734,10 @@ mod tests {
                 }
             }
         }
-        assert!(cells > 100, "hourglass cells are actually painted, got {cells}");
+        assert!(
+            cells > 100,
+            "hourglass cells are actually painted, got {cells}"
+        );
     }
 
     /// The hourglass halftone hexagons are tinted with the SYSTEM ACCENT
@@ -4731,7 +4788,10 @@ mod tests {
             }
         }
         assert!(has_accent, "hourglass cells must be tinted with the accent");
-        assert!(!has_amber, "hard-coded amber must be gone from the hourglass");
+        assert!(
+            !has_amber,
+            "hard-coded amber must be gone from the hourglass"
+        );
     }
 
     #[test]
@@ -4774,9 +4834,15 @@ mod tests {
             board.render(ui, &d);
         });
         out.textures_delta.clear();
-        assert!(board.hourglass_active(), "idle plain matrix runs the hourglass");
+        assert!(
+            board.hourglass_active(),
+            "idle plain matrix runs the hourglass"
+        );
         let cores = hg_core_count(&out);
-        assert!(cores > 60, "hourglass painted over the idle map, got {cores}");
+        assert!(
+            cores > 60,
+            "hourglass painted over the idle map, got {cores}"
+        );
     }
 
     /// User complaint 29.12.2026 («опять нет анимации при простое»): after a
@@ -4806,12 +4872,11 @@ mod tests {
         assert!(hg_core_count(&out) > 60, "hourglass painted over stale map");
     }
 
-    /// User decision 29.12.2026 («когда делается префил, тоже должна быть
-    /// анимации»): during prefill the prompt is read but expert lookups have
-    /// not reported yet, so the map would be a dead grid — the hourglass
-    /// animation must run there too.
-    #[test]
-    fn prefill_without_lookup_activity_runs_the_hourglass() {
+    /// User task 31.12.2026 («при префиле — спиральная анимация»): during
+    /// prefill the prompt is read but expert lookups have not reported yet,
+    /// so the map would be a dead grid — the rotating spiral runs there
+    /// INSTEAD of the hourglass (the hourglass stays reserved for idle).
+    fn prefill_dashboard() -> EngineDashboard {
         let mut d = EngineDashboard::default();
         d.engine.model = "M".into();
         d.live.state = "reading".into();
@@ -4826,6 +4891,12 @@ mod tests {
         d.experts_map.tier = vec![0; 547];
         d.experts_map.routed = vec![0.0; 547];
         d.experts_map.recent = vec![0.0; 547];
+        d
+    }
+
+    #[test]
+    fn prefill_runs_the_spiral_and_not_the_hourglass() {
+        let d = prefill_dashboard();
         let mut board = BoardView::default();
         let ctx = egui::Context::default();
         let mut out = ctx.run_ui(headless_board_input(vec2(1280.0, 900.0), None), |ui| {
@@ -4833,10 +4904,237 @@ mod tests {
         });
         out.textures_delta.clear();
         assert!(
-            board.hourglass_active(),
-            "prefill without lookup data runs the hourglass"
+            !board.hourglass_active(),
+            "prefill must not leave the hourglass active"
         );
-        assert!(hg_core_count(&out) > 60, "hourglass painted during prefill");
+        assert!(
+            board.spiral_active(),
+            "prefill without lookup data runs the spiral"
+        );
+        assert!(
+            hg_core_count(&out) > 60,
+            "spiral cells are actually painted during prefill"
+        );
+    }
+
+    /// The spiral must not freeze: the lit pattern changes with the clock
+    /// (the arms rotate), and a single cell reads a different tone at a
+    /// different time. The tone itself stays inside 0..1 and the centre cell
+    /// stays dark at every clock (the spiral emanates from a dark core).
+    #[test]
+    fn spiral_rotates_and_changes_with_time() {
+        let layout = hg_test_layout();
+        let tone_at = |idx: usize, clock: f32| -> f32 {
+            let c = layout.centers[idx];
+            let ux = (c.x - layout.center.x) / layout.sx;
+            let uy = (c.y - layout.center.y) / layout.sx;
+            spiral_tone(ux, uy, clock)
+        };
+        let lit_set = |clock: f32| -> Vec<usize> {
+            (0..layout.centers.len())
+                .filter(|&i| tone_at(i, clock) >= 0.07)
+                .collect()
+        };
+        // A cell away from the dark core rotates through the arm.
+        let far = layout
+            .centers
+            .iter()
+            .position(|&c| {
+                let ux = (c.x - layout.center.x) / layout.sx;
+                let uy = (c.y - layout.center.y) / layout.sx;
+                ux * ux + uy * uy > 9.0
+            })
+            .expect("layout has cells away from the centre");
+        let t0 = tone_at(far, 0.0);
+        let t1 = tone_at(far, 1.7);
+        assert!(
+            (t0 - t1).abs() > 1e-3,
+            "the pattern must change with time: {t0} vs {t1}"
+        );
+        // The lit set as a whole moves (rotation by ≈0.43 of a revolution).
+        let a = lit_set(0.0);
+        let b = lit_set(1.7);
+        assert!(!a.is_empty() && !b.is_empty());
+        assert_ne!(a, b, "the spiral pattern must change with time");
+        // Tone stays in range and the centre cell never lights up.
+        for clock in [0.0, 0.9, 2.3, 5.1] {
+            for i in 0..layout.centers.len() {
+                let t = tone_at(i, clock);
+                assert!((0.0..=1.0).contains(&t), "tone out of range: {t}");
+            }
+            let centre = layout.centers.len() / 2;
+            let c = layout.centers[centre];
+            let ux = (c.x - layout.center.x) / layout.sx;
+            let uy = (c.y - layout.center.y) / layout.sx;
+            assert!(
+                ux.abs() < 1e-3 && uy.abs() < 1e-3,
+                "the test layout must have a centre cell"
+            );
+            assert!(
+                spiral_tone(0.0, 0.0, clock) < 0.07,
+                "the dark core stays dark at clock {clock}"
+            );
+        }
+    }
+
+    /// The spiral lights a meaningful, partial subset of the cells (a band of
+    /// arms, not the whole matrix and not a handful of dots).
+    #[test]
+    fn spiral_lights_a_meaningful_subset_of_cells() {
+        let layout = hg_test_layout();
+        let count = |clock: f32| -> usize {
+            layout
+                .centers
+                .iter()
+                .filter(|&&c| {
+                    let ux = (c.x - layout.center.x) / layout.sx;
+                    let uy = (c.y - layout.center.y) / layout.sx;
+                    spiral_tone(ux, uy, clock) >= 0.07
+                })
+                .count()
+        };
+        for clock in [0.0, 1.3, 2.9] {
+            let n = count(clock);
+            assert!(
+                n > 60,
+                "spiral lights a visible band at clock {clock}, got {n}"
+            );
+            assert!(
+                n < layout.centers.len(),
+                "spiral is not the whole matrix at clock {clock}"
+            );
+        }
+    }
+
+    /// The spiral state machine: ticking advances the phase with dt and marks
+    /// the board animating; resetting clears both (so prefill never leaves a
+    /// stale spiral flag behind when the matrix goes live).
+    #[test]
+    fn spiral_tick_advances_the_clock_and_reset_clears_it() {
+        let mut b = BoardView::default();
+        assert!(!b.spiral_active());
+        b.spiral_tick();
+        assert!(b.spiral_active(), "ticking marks the spiral active");
+        let c0 = b.spiral_clock;
+        std::thread::sleep(std::time::Duration::from_millis(15));
+        b.spiral_tick();
+        assert!(
+            b.spiral_clock > c0,
+            "the phase advances with the real dt: {c0} -> {}",
+            b.spiral_clock
+        );
+        b.spiral_reset();
+        assert!(!b.spiral_active());
+        assert_eq!(b.spiral_clock, 0.0);
+        assert!(b.spiral_last.is_none());
+    }
+
+    /// Audit (user requirement 31.12.2026): no flash/glow/bloom/ripple may
+    /// extend outside the animated hex cell. Paint every expert-map overlay
+    /// at maximum intensity and check that each painted hexagon is concentric
+    /// with a cell and no farther from its centre than the cell radius (the
+    /// old r*2.0 bloom and the r*(1.1..2.4) ripples fail this check).
+    #[test]
+    fn animation_overlays_stay_inside_their_cells() {
+        let layout = hg_test_layout();
+        let n = layout.centers.len();
+        let heat = vec![1.0f32; n];
+        let spark = vec![1.0f32; n];
+        let ripples: Vec<(usize, f32)> = (0..10).map(|k| ((k * 37) % n, 0.5)).collect();
+        let pal = hg_test_palette();
+        let ctx = egui::Context::default();
+        let mut out = ctx.run_ui(headless_board_input(vec2(420.0, 260.0), None), |ui| {
+            let p = ui.painter();
+            paint_experts_glow(&p, &layout, &heat, &spark, &ripples, &pal);
+            paint_weights_sweep(&p, &layout, &heat, &pal);
+            paint_spiral(&p, &layout, 1.37, &pal);
+        });
+        out.textures_delta.clear();
+        let mut checked = 0usize;
+        for sh in &out.shapes {
+            if let egui::epaint::Shape::Path(p) = &sh.shape {
+                if p.points.len() != 6 {
+                    continue;
+                }
+                let cx = p.points.iter().map(|q| q.x).sum::<f32>() / 6.0;
+                let cy = p.points.iter().map(|q| q.y).sum::<f32>() / 6.0;
+                assert!(
+                    layout
+                        .centers
+                        .iter()
+                        .any(|&c| (c.x - cx).abs() < 0.01 && (c.y - cy).abs() < 0.01),
+                    "overlay hexagon ({cx}, {cy}) is not concentric with a cell"
+                );
+                let max_d = p
+                    .points
+                    .iter()
+                    .map(|q| ((q.x - cx).powi(2) + (q.y - cy).powi(2)).sqrt())
+                    .fold(0.0f32, f32::max);
+                assert!(
+                    max_d <= layout.radius + 0.01,
+                    "overlay escapes its cell: reach {max_d} > radius {}",
+                    layout.radius
+                );
+                checked += 1;
+            }
+        }
+        assert!(
+            checked > 100,
+            "glow, sparks, ripples, sweep and spiral were actually painted"
+        );
+    }
+
+    /// The spiral hexagons are tinted with the SYSTEM ACCENT palette only
+    /// (the shared halftone ramp: accent mixed with the pane background or
+    /// white) — never a fixed cyan/blue palette.
+    #[test]
+    fn spiral_hexagons_use_system_accent_only() {
+        let d = prefill_dashboard();
+        let mut board = BoardView::default();
+        let ctx = egui::Context::default();
+        let mut out = ctx.run_ui(headless_board_input(vec2(1280.0, 900.0), None), |ui| {
+            board.render(ui, &d);
+        });
+        out.textures_delta.clear();
+        let accent = ctx.global_style().visuals.selection.bg_fill;
+        // The bright ramp steps (alpha ≥ 148) are pure accent / accent+white
+        // mixes; the dim steps additionally mix with the pane background.
+        let accent_steps: Vec<Color32> = vec![
+            with_alpha(accent, 148),
+            with_alpha(mix(accent, Color32::WHITE, 0.14), 188),
+            with_alpha(mix(accent, Color32::WHITE, 0.26), 214),
+            with_alpha(mix(accent, Color32::WHITE, 0.42), 236),
+            with_alpha(mix(accent, Color32::WHITE, 0.66), 253),
+        ];
+        // Fixed cyan/blue palette that must never show up (the old hard-coded
+        // ideas): tailwind cyan/blue and pure cyan.
+        let forbidden: [Color32; 4] = [
+            Color32::from_rgb(0x22, 0xD3, 0xEE),
+            Color32::from_rgb(0x06, 0xB6, 0xD4),
+            Color32::from_rgb(0x3B, 0x82, 0xF6),
+            Color32::from_rgb(0x00, 0xFF, 0xFF),
+        ];
+        let mut painted = 0usize;
+        for sh in &out.shapes {
+            if let egui::epaint::Shape::Path(p) = &sh.shape {
+                if p.points.len() == 6
+                    && p.fill.a() >= 148
+                    && p.points.iter().map(|q| q.y).sum::<f32>() / 6.0 >= CHART_TOP
+                {
+                    painted += 1;
+                    assert!(
+                        accent_steps.contains(&p.fill),
+                        "spiral fill must be a system-accent shade: {:?}",
+                        p.fill
+                    );
+                    assert!(
+                        !forbidden.contains(&p.fill),
+                        "fixed cyan/blue palette leaked into the spiral"
+                    );
+                }
+            }
+        }
+        assert!(painted > 60, "spiral cells painted, got {painted}");
     }
 
     /// A test palette for the pure tone-ramp checks (amber tier = YELLOW here,
@@ -4895,10 +5193,7 @@ mod tests {
             "funnel centre {centre} must sit below the wall edge {edge}"
         );
         // Full: no dip (flat surface at the top of the span).
-        let full = HourglassFrame {
-            top_fill: 1.0,
-            ..f
-        };
+        let full = HourglassFrame { top_fill: 1.0, ..f };
         assert!(
             (hg_top_surface(0.0, &full) - hg_top_surface(HG_CAP_HALF, &full)).abs() < 1e-3,
             "full bulb surface is flat"
@@ -4922,10 +5217,7 @@ mod tests {
             "cone tip {tip} must be above (smaller ay) the sloped edge {edge}"
         );
         // Full: the cone flattens into the whole bulb (seamless 180° flip).
-        let full = HourglassFrame {
-            bot_fill: 1.0,
-            ..f
-        };
+        let full = HourglassFrame { bot_fill: 1.0, ..f };
         assert!(
             (hg_pile_surface(0.0, &full) - HG_SAND_INNER).abs() < 1e-3,
             "full pile surface meets the inner span"
@@ -4942,9 +5234,14 @@ mod tests {
         // the stream is a column of discrete dots.
         let flow = hourglass_frame(HG_FLOW_DUR * 0.3);
         let grains = hg_grains(&flow);
-        assert!(grains.len() >= 2, "grains fall during the flow, got {grains:?}");
         assert!(
-            grains.windows(2).all(|w| (w[0] - w[1]).abs() >= 2.0 * HG_ROW - 0.1),
+            grains.len() >= 2,
+            "grains fall during the flow, got {grains:?}"
+        );
+        assert!(
+            grains
+                .windows(2)
+                .all(|w| (w[0] - w[1]).abs() >= 2.0 * HG_ROW - 0.1),
             "grains snap to distinct centre-column rows, got {grains:?}"
         );
         assert!(
@@ -4953,10 +5250,12 @@ mod tests {
         );
         // Paused and flipping: no stream.
         assert!(hg_grains(&hourglass_frame(HG_FLOW_DUR + HG_PAUSE_DUR * 0.5)).is_empty());
-        assert!(hg_grains(&hourglass_frame(
-            HG_FLOW_DUR + HG_PAUSE_DUR + HG_FLIP_DUR * 0.5
-        ))
-        .is_empty());
+        assert!(
+            hg_grains(&hourglass_frame(
+                HG_FLOW_DUR + HG_PAUSE_DUR + HG_FLIP_DUR * 0.5
+            ))
+            .is_empty()
+        );
     }
 
     #[test]
@@ -5037,7 +5336,11 @@ mod tests {
         b.update_heat(&d);
         assert_eq!(b.heat.len(), 547);
         // Heat is the 30th..97th percentile routing scale of the routed rates.
-        assert!((b.heat[5] - 1.0).abs() < 0.01, "busiest cell heat {}", b.heat[5]);
+        assert!(
+            (b.heat[5] - 1.0).abs() < 0.01,
+            "busiest cell heat {}",
+            b.heat[5]
+        );
         assert!(b.heat[40] < 0.2, "quiet cell heat {}", b.heat[40]);
         // An experts map never sweeps rows: only the dense weights pass does.
         let before = b.sweep_pos;
@@ -5077,12 +5380,7 @@ mod tests {
             bg: Color32::BLACK,
             page_bg: Color32::from_rgb(10, 10, 12),
             outline: Color32::from_rgb(90, 95, 105),
-            tiers: [
-                Color32::RED,
-                Color32::GREEN,
-                Color32::BLUE,
-                Color32::YELLOW,
-            ],
+            tiers: [Color32::RED, Color32::GREEN, Color32::BLUE, Color32::YELLOW],
         };
         // Without a request every tier is a dash: no placement fallback.
         let items = expert_tiers(&d, &pal);
@@ -5094,7 +5392,9 @@ mod tests {
             "live": {"state": "idle"},
             "requests": [{"id":"r","time":1.0,"hit_rate":0.569,"pcie_share":0.0,"ssd_share":0.214}]
         });
-        d.requests = crate::engine_dashboard::parse_dashboard_value(&v).unwrap().requests;
+        d.requests = crate::engine_dashboard::parse_dashboard_value(&v)
+            .unwrap()
+            .requests;
         let items = expert_tiers(&d, &pal);
         let labels: Vec<&str> = items.iter().map(|i| i.label.as_str()).collect();
         assert_eq!(labels, vec!["VRAM", "PCIe", "CPU", "SSD"]);
@@ -5169,10 +5469,9 @@ mod tests {
             .requests;
         let mut board = BoardView::default();
         let ctx = egui::Context::default();
-        let mut out = ctx.run_ui(
-            headless_board_input(vec2(1280.0, 900.0), None),
-            |ui| board.render(ui, &d),
-        );
+        let mut out = ctx.run_ui(headless_board_input(vec2(1280.0, 900.0), None), |ui| {
+            board.render(ui, &d)
+        });
         out.textures_delta.clear();
         use egui::epaint::{ColorMode, PathStroke};
         let stroke_color = |s: &PathStroke| -> Color32 {
@@ -5196,11 +5495,13 @@ mod tests {
                 }
             }
         }
-        assert_eq!(legend.len(), 4, "VRAM suffix + PCIe/CPU/SSD legend swatches");
+        assert_eq!(
+            legend.len(),
+            4,
+            "VRAM suffix + PCIe/CPU/SSD legend swatches"
+        );
         assert!(
-            legend[0].1.width == 0.0
-                && legend[1].1.width == 0.0
-                && legend[2].1.width == 0.0,
+            legend[0].1.width == 0.0 && legend[1].1.width == 0.0 && legend[2].1.width == 0.0,
             "VRAM/PCIe/CPU swatches stay solid fills: {:?}",
             legend
         );

@@ -1084,9 +1084,12 @@ impl BenchApp {
             // Framed QTabBar-style tabs connected to a bordered pane.
             ui.add_space(2.0);
             let specs = [
-                widgets::TabSpec::new(i18n::tr("Results")),
-                widgets::TabSpec::new(i18n::tr("History")),
-                widgets::TabSpec::new(i18n::tr("Log")),
+                widgets::TabSpec::new(i18n::tr("Results"))
+                    .icon(crate::ui::vector_icons::VectorIcon::Check),
+                widgets::TabSpec::new(i18n::tr("History"))
+                    .icon(crate::ui::vector_icons::VectorIcon::History),
+                widgets::TabSpec::new(i18n::tr("Log"))
+                    .icon(crate::ui::vector_icons::VectorIcon::Logs),
             ];
             let selected_idx = match self.tab {
                 BenchTab::Results => 0,

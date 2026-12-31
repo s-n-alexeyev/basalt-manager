@@ -923,6 +923,7 @@
     "Basalt is running": "Basalt іске қосылған",
     "Basalt is stopped": "Basalt тоқтатылған",
     "Support the project": "Жобаны қолдау",
-    "Select a model to see its parameters.": "Параметрлерін көру үшін модельді таңдаңыз."
+    "Select a model to see its parameters.": "Параметрлерін көру үшін модельді таңдаңыз.",
+    "Choose download folder": "Жүктеу папкасын таңдау"
   }
 }

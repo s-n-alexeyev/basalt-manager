@@ -12,11 +12,11 @@ use egui::Ui;
 
 use crate::i18n;
 use crate::torrent::client::TorrentSource;
-use crate::torrent::fetch::{self, SearchResult, LOCAL_SOURCE, TORRENT_SOURCES};
-use crate::torrent::search::{self, TorrentRow};
+use crate::torrent::fetch::{self, LOCAL_SOURCE, SearchResult, TORRENT_SOURCES};
 use crate::torrent::load_torrent_registry;
-use crate::ui::widgets::{TableConfig, TableState, UiCell, UiRow};
+use crate::torrent::search::{self, TorrentRow};
 use crate::ui::Shared;
+use crate::ui::widgets::{TableConfig, TableState, UiCell, UiRow};
 
 /// What the user asked a search result to do. The primary action is an
 /// internal download (user request 29.12.2026: «по двойному клику надо
@@ -35,6 +35,9 @@ pub enum RowAction {
 pub struct RecordedAction {
     pub name: String,
     pub action: RowAction,
+    /// The folder the destination picker chose for the download (user
+    /// request 31.12.2026); `None` = the configured models dir / not asked.
+    pub dest: Option<std::path::PathBuf>,
 }
 
 /// How a search result can be fed to the internal torrent client.
@@ -54,9 +57,7 @@ pub fn row_download_plan(row: &TorrentRow) -> RowPlan {
             return RowPlan::Direct(src);
         }
     }
-    if !row.infohash.is_empty()
-        && crate::torrent::meta::parse_info_hash(&row.infohash).is_some()
-    {
+    if !row.infohash.is_empty() && crate::torrent::meta::parse_info_hash(&row.infohash).is_some() {
         return RowPlan::Direct(TorrentSource::Hash(row.infohash.clone()));
     }
     if !row.detail.is_empty() {
@@ -119,6 +120,12 @@ pub struct TorrentSearchApp {
     /// Magnet resolution in flight for a detail-only row (TorLock): the fetch
     /// channel is polled by the toolbar each frame.
     detail_fetch_rx: Option<mpsc::Receiver<Result<String, String>>>,
+    /// Source + display name waiting for the native folder-picker answer:
+    /// every NEW download asks where to save it first (user request
+    /// 31.12.2026).
+    pending_start: Option<(TorrentSource, String)>,
+    /// Folder-picker answer channel (a disconnected sender = cancelled).
+    dest_rx: Option<mpsc::Receiver<String>>,
     /// Set when a download was accepted; the main window consumes it to switch
     /// the Torrents page to the transfer list (user request 29.12.2026).
     pub switch_to_share: bool,
@@ -161,7 +168,11 @@ pub fn search_status_text(
         if let Some((_, err)) = failed.iter().find(|(s, _)| s == source) {
             parts.push(format!("{source}: {err}"));
         } else {
-            parts.push(format!("{}: {}", source, counts.get(source).copied().unwrap_or(0)));
+            parts.push(format!(
+                "{}: {}",
+                source,
+                counts.get(source).copied().unwrap_or(0)
+            ));
         }
     }
     if count == 0 && raw_total > 0 && !show_all {
@@ -169,7 +180,10 @@ pub fn search_status_text(
     }
     i18n::tr_f(
         "Torrents found: {count} — {sources}",
-        &[("count", &count.to_string()), ("sources", &parts.join(" · "))],
+        &[
+            ("count", &count.to_string()),
+            ("sources", &parts.join(" · ")),
+        ],
     )
 }
 
@@ -202,6 +216,8 @@ impl TorrentSearchApp {
             selected: None,
             selected_key: None,
             detail_fetch_rx: None,
+            pending_start: None,
+            dest_rx: None,
             switch_to_share: false,
             pending_copy: None,
             should_close: false,
@@ -232,13 +248,14 @@ impl TorrentSearchApp {
         }
         // Magnet / info hash pasted into the search field is added to OUR
         // torrent downloads (user request 29.12.2026), not handed to an
-        // external client.
+        // external client. The folder picker asks where to save it first
+        // (user request 31.12.2026).
         let normalized = search::normalize_magnet(&query);
         if !normalized.is_empty() {
             match super::torrent_share::source_from_text(&normalized) {
                 Ok(src) => {
                     let name = super::torrent_runtime::preview_source(&src).1;
-                    self.start_internal(src, &name);
+                    self.ask_destination(src, &name);
                 }
                 Err(e) => self.set_could_not_add(&e),
             }
@@ -286,6 +303,7 @@ impl TorrentSearchApp {
             log.push(RecordedAction {
                 name: row.name.clone(),
                 action,
+                dest: None,
             });
             return;
         }
@@ -304,10 +322,12 @@ impl TorrentSearchApp {
         }
     }
 
-    /// Feed a search result to the internal torrent runtime.
+    /// Feed a search result to the internal torrent runtime. Every new
+    /// download first asks the native folder picker where to save it (user
+    /// request 31.12.2026).
     fn request_download(&mut self, row: &TorrentRow) {
         match row_download_plan(row) {
-            RowPlan::Direct(src) => self.start_internal(src, &row.name),
+            RowPlan::Direct(src) => self.ask_destination(src, &row.name),
             RowPlan::FetchDetail(url) => {
                 // TorLock-style rows: the magnet lives on the detail page.
                 self.message = Some(i18n::tr("Fetching magnet link…"));
@@ -324,17 +344,68 @@ impl TorrentSearchApp {
         }
     }
 
-    /// Start an internal download and report the outcome in the status strip.
-    fn start_internal(&mut self, source: TorrentSource, name: &str) {
+    /// Ask the native folder picker where to save a new download. The chosen
+    /// folder is passed to the runtime as the install destination; a
+    /// cancelled picker drops the job quietly (no job, no error — user
+    /// request 31.12.2026). The initial folder is the configured models dir.
+    fn ask_destination(&mut self, source: TorrentSource, name: &str) {
+        #[cfg(test)]
+        if self.test_actions.is_some() {
+            // Headless test: skip the native picker; the start is recorded
+            // without a destination.
+            self.start_internal(source, name, None);
+            return;
+        }
+        let (tx, rx) = mpsc::channel();
+        self.pending_start = Some((source, name.to_string()));
+        self.dest_rx = Some(rx);
+        let initial = super::torrent_runtime::models_dir_of_shared(&self.shared)
+            .to_string_lossy()
+            .into_owned();
+        super::native_file_dialog::open(true, &i18n::tr("Choose download folder"), &initial, tx);
+    }
+
+    /// Poll the folder-picker answer: `Some(path)` starts the pending
+    /// download in the chosen folder; a disconnected sender (cancelled
+    /// picker) drops it silently.
+    fn poll_destination(&mut self) {
+        let Some(rx) = self.dest_rx.take() else {
+            return;
+        };
+        match rx.try_recv() {
+            Ok(path) => {
+                if let Some((source, name)) = self.pending_start.take() {
+                    self.start_internal(source, &name, Some(std::path::PathBuf::from(path)));
+                }
+            }
+            Err(mpsc::TryRecvError::Empty) => {
+                self.dest_rx = Some(rx);
+            }
+            Err(mpsc::TryRecvError::Disconnected) => {
+                // Cancelled: do NOT start the job; stay quiet (no error).
+                self.pending_start = None;
+            }
+        }
+    }
+
+    /// Start an internal download in `dest` and report the outcome in the
+    /// status strip.
+    fn start_internal(
+        &mut self,
+        source: TorrentSource,
+        name: &str,
+        dest: Option<std::path::PathBuf>,
+    ) {
         #[cfg(test)]
         if let Some(log) = &mut self.test_actions {
             log.push(RecordedAction {
                 name: name.to_string(),
                 action: RowAction::Download,
+                dest: dest.clone(),
             });
             return;
         }
-        match super::torrent_runtime::start_download(self.shared.clone(), source) {
+        match super::torrent_runtime::start_download(self.shared.clone(), source, dest) {
             super::torrent_runtime::StartOutcome::Started
             | super::torrent_runtime::StartOutcome::Forwarded => {
                 self.message = Some(i18n::tr_f(
@@ -367,11 +438,7 @@ impl TorrentSearchApp {
                     2 => a.seeds.cmp(&b.seeds),
                     _ => a.source.to_lowercase().cmp(&b.source.to_lowercase()),
                 };
-                if self.sort_desc {
-                    ord.reverse()
-                } else {
-                    ord
-                }
+                if self.sort_desc { ord.reverse() } else { ord }
             });
         }
         rows
@@ -398,6 +465,9 @@ impl TorrentSearchApp {
     /// ее тулбар должен заменяться на тулбар поиска»); dialog mode calls it
     /// right before [`Self::render_search_body`].
     pub fn render_search_toolbar(&mut self, ui: &mut Ui) {
+        // Folder-picker answer for a pending new download (user request
+        // 31.12.2026): start it in the chosen folder, or drop it on cancel.
+        self.poll_destination();
         // Poll search results.
         if let Some(rx) = self.search_rx.as_ref() {
             if let Ok(result) = rx.try_recv() {
@@ -419,7 +489,7 @@ impl TorrentSearchApp {
                     match super::torrent_share::source_from_text(&magnet) {
                         Ok(src) => {
                             let name = super::torrent_runtime::preview_source(&src).1;
-                            self.start_internal(src, &name);
+                            self.ask_destination(src, &name);
                         }
                         Err(e) => self.set_could_not_add(&e),
                     }
@@ -448,6 +518,11 @@ impl TorrentSearchApp {
         // cells are gone: adding a torrent by magnet address lives in the
         // page toolbar («Открыть адрес…» on the Torrents page), and the
         // window closes via X / Esc.
+        // Third toolbar group: the same selected-row actions as the table's
+        // context menu (user request 31.12.2026: «продублируй в контекстное
+        // меню и в тулбаре, сам тулбар разбей по категориям»).
+        let selected_row = self.selected.and_then(|i| self.displayed().get(i).cloned());
+        let mut row_action: Option<RowAction> = None;
         let bar = egui::Panel::top("search_toolbar")
             .show_separator_line(false)
             .frame(crate::ui::widgets::toolbar_frame(ui));
@@ -583,8 +658,54 @@ impl TorrentSearchApp {
                     ui.ctx()
                         .request_repaint_after(std::time::Duration::from_millis(60));
                 }
+                crate::ui::widgets::tool_separator(ui);
+                let can_download = selected_row
+                    .as_ref()
+                    .map(row_can_download)
+                    .unwrap_or(false);
+                let can_copy_magnet = selected_row
+                    .as_ref()
+                    .map(|r| !r.magnet.is_empty())
+                    .unwrap_or(false);
+                let can_copy_hash = selected_row
+                    .as_ref()
+                    .map(|r| !r.infohash.is_empty())
+                    .unwrap_or(false);
+                if crate::ui::widgets::tool_button(
+                    ui,
+                    VectorIcon::TriangleDown,
+                    &i18n::tr("Download torrent"),
+                    can_download,
+                )
+                .clicked()
+                {
+                    row_action = Some(RowAction::Download);
+                }
+                if crate::ui::widgets::tool_button(
+                    ui,
+                    VectorIcon::Copy,
+                    &i18n::tr("Copy magnet"),
+                    can_copy_magnet,
+                )
+                .clicked()
+                {
+                    row_action = Some(RowAction::CopyMagnet);
+                }
+                if crate::ui::widgets::tool_button(
+                    ui,
+                    VectorIcon::Info,
+                    &i18n::tr("Copy info hash"),
+                    can_copy_hash,
+                )
+                .clicked()
+                {
+                    row_action = Some(RowAction::CopyInfoHash);
+                }
             });
         });
+        if let (Some(row), Some(action)) = (selected_row, row_action) {
+            self.execute_row_action(&row, action);
+        }
     }
 
     /// Search body: the bottom status strip and the results table.
@@ -607,16 +728,18 @@ impl TorrentSearchApp {
                 egui::Panel::bottom("ts_search_details")
                     .resizable(false)
                     .show_separator_line(false)
-                    .frame(egui::Frame::new()
-                        .fill(crate::ui::widgets::pane_fill(ui))
-                        .inner_margin(egui::Margin::same(8))
-                        .corner_radius(egui::CornerRadius::same(
-                            crate::ui::widgets::CORNER_R as u8,
-                        ))
-                        .outer_margin(egui::Margin {
-                            top: 8,
-                            ..Default::default()
-                        }))
+                    .frame(
+                        egui::Frame::new()
+                            .fill(crate::ui::widgets::pane_fill(ui))
+                            .inner_margin(egui::Margin::same(8))
+                            .corner_radius(egui::CornerRadius::same(
+                                crate::ui::widgets::CORNER_R as u8,
+                            ))
+                            .outer_margin(egui::Margin {
+                                top: 8,
+                                ..Default::default()
+                            }),
+                    )
                     .show(ui, |ui| {
                         ui.horizontal_wrapped(|ui| {
                             ui.spacing_mut().item_spacing.x = 10.0;
@@ -943,12 +1066,9 @@ mod tests {
     /// Centre-ish point of the text galley equal to `needle` (for clicks).
     fn text_point(out: &egui::FullOutput, needle: &str) -> Option<egui::Pos2> {
         out.shapes.iter().find_map(|sh| match &sh.shape {
-            egui::epaint::Shape::Text(t) if t.galley.text().to_string() == needle => {
-                Some(egui::pos2(
-                    t.pos.x + 20.0,
-                    t.pos.y + t.galley.size().y * 0.5,
-                ))
-            }
+            egui::epaint::Shape::Text(t) if t.galley.text().to_string() == needle => Some(
+                egui::pos2(t.pos.x + 20.0, t.pos.y + t.galley.size().y * 0.5),
+            ),
             _ => None,
         })
     }
@@ -1069,7 +1189,11 @@ mod tests {
         });
         out.textures_delta.clear();
         let actions = app.test_actions.take().unwrap();
-        assert_eq!(actions.len(), 1, "Enter downloads the selection: {actions:?}");
+        assert_eq!(
+            actions.len(),
+            1,
+            "Enter downloads the selection: {actions:?}"
+        );
         assert_eq!(actions[0].action, RowAction::Download);
         assert_eq!(actions[0].name, "alpha");
     }
@@ -1220,6 +1344,111 @@ mod tests {
         assert!(bottom >= 1, "status strip missing at the bottom: {texts:?}");
     }
 
+    /// The search toolbar is split into categories and repeats the selected
+    /// row's context-menu actions (user request 31.12.2026).
+    #[test]
+    fn toolbar_repeats_row_actions_and_groups_categories() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let shared = crate::ui::new_context(
+            crate::config::Config::default(),
+            crate::sudo::Sudo::new(""),
+            rt.handle().clone(),
+        );
+        let mut app = TorrentSearchApp::new(shared, None);
+        app.query = "ubuntu".to_string();
+        let mut r = row("ubuntu 24.04 iso", 100, 5);
+        r.magnet = "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567&dn=ubuntu".into();
+        r.infohash = "0123456789abcdef0123456789abcdef01234567".into();
+        app.all_rows = vec![r];
+        app.selected = Some(0);
+        app.test_actions = Some(Vec::new());
+        let ctx = egui::Context::default();
+        let size = egui::vec2(1100.0, 500.0);
+        let frame = |app: &mut TorrentSearchApp, ev: Vec<egui::Event>| {
+            let mut out = ctx.run_ui(ts_input(size, ev), |ui| app.render(ui));
+            out.textures_delta.clear();
+            out
+        };
+        let out = frame(&mut app, vec![]);
+        let texts: Vec<(String, egui::Rect)> = out
+            .shapes
+            .iter()
+            .filter_map(|sh| match &sh.shape {
+                egui::epaint::Shape::Text(t) => Some((
+                    t.galley.text().to_string(),
+                    egui::Rect::from_min_size(t.pos, t.galley.size()),
+                )),
+                _ => None,
+            })
+            .collect();
+        let has = |key: &str| texts.iter().any(|(t, _)| t == &i18n::tr(key));
+        assert!(has("Sources"), "sources group");
+        assert!(has("Show all"), "sources group");
+        let caption_lines = widgets::wrap_caption_lines(
+            &ctx,
+            &i18n::tr("Download torrent"),
+            widgets::TOOL_CAP_MAX_W,
+            widgets::TOOL_CAP_MAX_ROWS,
+        );
+        // `Download torrent` wraps into two ribbon-caption lines.
+        for line in &caption_lines {
+            assert!(
+                texts.iter().any(|(t, y)| y.top() < 60.0 && t == line),
+                "download action caption {line:?}: {texts:?}"
+            );
+        }
+        assert!(has("Copy magnet"), "magnet action group");
+        assert!(has("Copy info hash"), "hash action group");
+        let separators = out
+            .shapes
+            .iter()
+            .filter(|sh| {
+                matches!(
+                    &sh.shape,
+                    egui::Shape::LineSegment { points, .. }
+                        if (points[0].x - points[1].x).abs() < 0.1
+                            && (points[0].y - points[1].y).abs() <= 18.5
+                )
+            })
+            .count();
+        assert_eq!(separators, 2, "toolbar has three logical groups");
+
+        let download_rect = texts
+            .iter()
+            .find(|(t, y)| t == &caption_lines[0] && y.top() < 60.0)
+            .map(|(_, r)| *r)
+            .expect("download caption");
+        let at = download_rect.center();
+        frame(
+            &mut app,
+            vec![
+                egui::Event::PointerMoved(at),
+                egui::Event::PointerButton {
+                    pos: at,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::default(),
+                },
+            ],
+        );
+        let mut at_release = ts_input(size, vec![egui::Event::PointerMoved(at)]);
+        at_release.events.push(egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::default(),
+        });
+        let mut out = ctx.run_ui(at_release, |ui| app.render(ui));
+        out.textures_delta.clear();
+        let actions = app.test_actions.clone().unwrap_or_default();
+        assert_eq!(
+            actions.len(),
+            1,
+            "toolbar Download must trigger the row action"
+        );
+        assert_eq!(actions[0].action, RowAction::Download);
+    }
+
     /// Search table columns behave like the Models table (user report
     /// 30.12.2026: «нормально не изменяется размер столбцов, очень странно
     /// изменяется, сделай поведение как в таблице с моделями»): Name/Size/
@@ -1270,7 +1499,9 @@ mod tests {
         // column absorbs the loss (view 900 = 120 + 90 + 70 + 620).
         let divider_x = 120.0;
         let head_y = 13.0;
-        frame(vec![egui::Event::PointerMoved(egui::pos2(divider_x, head_y))]);
+        frame(vec![egui::Event::PointerMoved(egui::pos2(
+            divider_x, head_y,
+        ))]);
         frame(vec![
             egui::Event::PointerMoved(egui::pos2(divider_x, head_y)),
             egui::Event::PointerButton {
@@ -1280,7 +1511,10 @@ mod tests {
                 modifiers: egui::Modifiers::default(),
             },
         ]);
-        frame(vec![egui::Event::PointerMoved(egui::pos2(divider_x + 40.0, head_y))]);
+        frame(vec![egui::Event::PointerMoved(egui::pos2(
+            divider_x + 40.0,
+            head_y,
+        ))]);
         frame(vec![
             egui::Event::PointerMoved(egui::pos2(divider_x + 40.0, head_y)),
             egui::Event::PointerButton {
@@ -1437,7 +1671,10 @@ mod tests {
             })
             .collect();
         let joined = texts.join("|");
-        assert!(joined.contains("beta"), "details panel shows the name: {joined}");
+        assert!(
+            joined.contains("beta"),
+            "details panel shows the name: {joined}"
+        );
         assert!(
             joined.contains("cc33dd44"),
             "details panel shows the info hash: {joined}"
@@ -1482,8 +1719,14 @@ mod tests {
             })
             .collect();
         let joined = texts.join("|");
-        assert!(joined.contains(&i18n::tr("Sources")), "sources cell: {joined}");
-        assert!(joined.contains("5/5"), "enabled-count sub-caption: {joined}");
+        assert!(
+            joined.contains(&i18n::tr("Sources")),
+            "sources cell: {joined}"
+        );
+        assert!(
+            joined.contains("5/5"),
+            "enabled-count sub-caption: {joined}"
+        );
         assert!(
             !joined.contains("Sources: 5 of 5"),
             "old pill label must be gone: {joined}"
@@ -1606,7 +1849,10 @@ mod tests {
         // Asserts default-language strings: serialized against the
         // language-switch test via the shared i18n lock.
         let _lang = crate::ui::lang_test_guard();
-        let rows = vec![row("ubuntu 24.04 iso", 100, 5), row("something else", 200, 1)];
+        let rows = vec![
+            row("ubuntu 24.04 iso", 100, 5),
+            row("something else", 200, 1),
+        ];
         let shown = displayed_rows("ubuntu", &rows, false);
         assert_eq!(shown.len(), 1);
         assert_eq!(displayed_rows("ubuntu", &rows, true).len(), 2);
@@ -1616,6 +1862,122 @@ mod tests {
         assert!(text.contains("Torrents found: 1"));
         assert!(text.contains("apibay: 2"));
         let none = search_status_text("ubuntu", 0, 2, &counts, &[], false, &["apibay".into()]);
-        assert!(none.contains(&i18n::tr_f("No relevant matches for {query}.", &[("query", "ubuntu")])));
+        assert!(none.contains(&i18n::tr_f(
+            "No relevant matches for {query}.",
+            &[("query", "ubuntu")]
+        )));
+    }
+
+    /// A magnet / 40-hex info-hash pasted into the search field still starts
+    /// as a source (user request 29.12.2026) — now through the destination
+    /// folder picker (user request 31.12.2026); under the headless hook the
+    /// picker is skipped and the start recorded.
+    #[test]
+    fn pasted_magnet_or_hash_still_starts_as_source() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let shared = crate::ui::new_context(
+            crate::config::Config::default(),
+            crate::sudo::Sudo::new(""),
+            rt.handle().clone(),
+        );
+        let mut app = TorrentSearchApp::new(shared, None);
+        app.test_actions = Some(Vec::new());
+        let magnet = "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567&dn=alpha";
+        app.query = magnet.to_string();
+        app.start_search();
+        let actions = app.test_actions.take().unwrap();
+        assert_eq!(
+            actions.len(),
+            1,
+            "the pasted magnet starts one download: {actions:?}"
+        );
+        assert_eq!(actions[0].action, RowAction::Download);
+        // The 40-hex info-hash form goes through the same path.
+        let rt2 = tokio::runtime::Runtime::new().unwrap();
+        let mut app2 = TorrentSearchApp::new(
+            crate::ui::new_context(
+                crate::config::Config::default(),
+                crate::sudo::Sudo::new(""),
+                rt2.handle().clone(),
+            ),
+            None,
+        );
+        app2.test_actions = Some(Vec::new());
+        app2.query = "0123456789abcdef0123456789abcdef01234567".to_string();
+        app2.start_search();
+        let actions2 = app2.test_actions.take().unwrap();
+        assert_eq!(
+            actions2.len(),
+            1,
+            "the pasted info-hash starts one download: {actions2:?}"
+        );
+        assert!(matches!(actions2[0].action, RowAction::Download));
+    }
+
+    /// The folder the picker chose reaches the runtime as the download
+    /// destination (user request 31.12.2026).
+    #[test]
+    fn destination_picker_answer_propagates_folder() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let shared = crate::ui::new_context(
+            crate::config::Config::default(),
+            crate::sudo::Sudo::new(""),
+            rt.handle().clone(),
+        );
+        let mut app = TorrentSearchApp::new(shared, None);
+        app.test_actions = Some(Vec::new());
+        let source = TorrentSource::Hash("0123456789abcdef0123456789abcdef01234567".to_string());
+        app.pending_start = Some((source, "alpha".to_string()));
+        let (tx, rx) = mpsc::channel();
+        let _ = tx.send("/picked/models".to_string());
+        app.dest_rx = Some(rx);
+        app.poll_destination();
+        let actions = app.test_actions.take().unwrap();
+        assert_eq!(
+            actions.len(),
+            1,
+            "the picker answer starts the download: {actions:?}"
+        );
+        assert_eq!(actions[0].action, RowAction::Download);
+        assert_eq!(actions[0].name, "alpha");
+        assert_eq!(
+            actions[0].dest,
+            Some(std::path::PathBuf::from("/picked/models")),
+            "the chosen folder is the install destination"
+        );
+        assert!(app.pending_start.is_none());
+        assert!(app.dest_rx.is_none());
+    }
+
+    /// Cancelling the folder picker must NOT start the job and stays quiet
+    /// (no error status — user request 31.12.2026).
+    #[test]
+    fn destination_picker_cancel_is_quiet_and_starts_nothing() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let shared = crate::ui::new_context(
+            crate::config::Config::default(),
+            crate::sudo::Sudo::new(""),
+            rt.handle().clone(),
+        );
+        let mut app = TorrentSearchApp::new(shared, None);
+        app.test_actions = Some(Vec::new());
+        let source = TorrentSource::Hash("0123456789abcdef0123456789abcdef01234567".to_string());
+        app.pending_start = Some((source, "alpha".to_string()));
+        let (tx, rx) = mpsc::channel::<String>();
+        drop(tx); // the picker worker ended without a selection: cancelled
+        app.dest_rx = Some(rx);
+        app.poll_destination();
+        let actions = app.test_actions.take().unwrap();
+        assert!(
+            actions.is_empty(),
+            "a cancelled picker must not start a job: {actions:?}"
+        );
+        assert!(app.message.is_none(), "cancellation stays quiet (no error)");
+        assert!(app.pending_start.is_none());
+        assert!(app.dest_rx.is_none());
+        assert!(
+            !app.switch_to_share,
+            "the cancelled download must not flip the tab"
+        );
     }
 }

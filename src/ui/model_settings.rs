@@ -7,10 +7,13 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use std::sync::mpsc::{channel, Receiver, TryRecvError};
+use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::time::{Duration, Instant};
 
-use egui::{Align, Align2, Color32, CornerRadius, FontId, Margin, Rect, RichText, Sense, Stroke, Ui, pos2, vec2};
+use egui::{
+    Align, Align2, Color32, CornerRadius, FontId, Margin, Rect, RichText, Sense, Stroke, Ui, pos2,
+    vec2,
+};
 use serde_json::{Map, Value};
 
 use crate::i18n;
@@ -120,9 +123,7 @@ pub(crate) fn kv_items(plan: Option<&ModelPlan>, current: &str) -> Vec<SelectIte
         names.push(current.to_string());
     }
     for name in names {
-        let hint = if plan
-            .is_some_and(|p| p.kv.experimental.iter().any(|x| x == &name))
-        {
+        let hint = if plan.is_some_and(|p| p.kv.experimental.iter().any(|x| x == &name)) {
             i18n::tr("Experimental")
         } else {
             kv_hint(&name)
@@ -164,12 +165,7 @@ pub(crate) fn mode_items(plan: Option<&ModelPlan>, picked: usize) -> Vec<SelectI
     vec![
         SelectItem::new("", i18n::tr("Default"), "", true),
         SelectItem::new("peer", i18n::tr("Peer"), peer_hint, peer_ok),
-        SelectItem::new(
-            "split",
-            i18n::tr("Split"),
-            i18n::tr("Layers divided"),
-            true,
-        ),
+        SelectItem::new("split", i18n::tr("Split"), i18n::tr("Layers divided"), true),
     ]
 }
 
@@ -215,8 +211,7 @@ pub fn find_model_entry_index(cfg: &Map<String, Value>, model_name: &str) -> Opt
                 .map(|s| s.to_string_lossy().into_owned())
                 .unwrap_or_default();
             let w = want.trim().to_lowercase();
-            !w.is_empty()
-                && (fname.to_lowercase() == w || stem.to_lowercase() == w)
+            !w.is_empty() && (fname.to_lowercase() == w || stem.to_lowercase() == w)
         })
         .map(|(i, _)| i)
         .collect();
@@ -243,7 +238,11 @@ pub fn find_model_entry_index(cfg: &Map<String, Value>, model_name: &str) -> Opt
         .filter(|(_, v)| {
             v.get("model")
                 .and_then(|x| x.as_str())
-                .and_then(|p| PathBuf::from(p).file_stem().map(|s| s.to_string_lossy().into_owned()))
+                .and_then(|p| {
+                    PathBuf::from(p)
+                        .file_stem()
+                        .map(|s| s.to_string_lossy().into_owned())
+                })
                 .map(|stem| stem.to_lowercase().starts_with(&want.to_lowercase()))
                 .unwrap_or(false)
         })
@@ -301,12 +300,10 @@ fn colors(ui: &Ui) -> BoardColors {
     let v = ui.visuals();
     let dark = v.dark_mode;
     let accent = v.selection.bg_fill;
-    let warn = crate::ui::models::theme_row_color("update_available", dark)
-        .unwrap_or(v.warn_fg_color);
-    let green = crate::ui::models::theme_row_color("loaded", dark)
-        .unwrap_or(v.text_color());
-    let red = crate::ui::models::theme_row_color("dup_hash", dark)
-        .unwrap_or(v.error_fg_color);
+    let warn =
+        crate::ui::models::theme_row_color("update_available", dark).unwrap_or(v.warn_fg_color);
+    let green = crate::ui::models::theme_row_color("loaded", dark).unwrap_or(v.text_color());
+    let red = crate::ui::models::theme_row_color("dup_hash", dark).unwrap_or(v.error_fg_color);
     BoardColors {
         text: v.strong_text_color(),
         weak: v.weak_text_color(),
@@ -325,7 +322,11 @@ fn contrast_on(bg: Color32) -> Color32 {
     let lum = |c: Color32| -> f32 {
         let f = |v: u8| -> f32 {
             let x = v as f32 / 255.0;
-            if x <= 0.03928 { x / 12.92 } else { ((x + 0.055) / 1.055).powf(2.4) }
+            if x <= 0.03928 {
+                x / 12.92
+            } else {
+                ((x + 0.055) / 1.055).powf(2.4)
+            }
         };
         0.2126 * f(c.r()) + 0.7152 * f(c.g()) + 0.0722 * f(c.b())
     };
@@ -486,27 +487,18 @@ impl ModelSettingsTab {
             .file_stem()
             .map(|s| s.to_string_lossy().into_owned())
             .unwrap_or_default();
-        let reg_entry = crate::gguf::engine_registry_entry(
-            &registry,
-            "",
-            &tab.model_title,
-            &stem,
-        );
+        let reg_entry = crate::gguf::engine_registry_entry(&registry, "", &tab.model_title, &stem);
         tab.model_max_context = reg_entry
             .get("maxContext")
             .and_then(|v| v.as_u64())
             .unwrap_or(0);
-        tab.catalog_dense = reg_entry
-            .get("type")
-            .and_then(|v| v.as_str())
-            == Some("dense");
+        tab.catalog_dense = reg_entry.get("type").and_then(|v| v.as_str()) == Some("dense");
         let registry_vision = reg_entry
             .get("input")
             .and_then(|v| v.as_array())
             .map(|a| {
-                a.iter().any(|x| {
-                    matches!(x.as_str(), Some("image") | Some("video"))
-                })
+                a.iter()
+                    .any(|x| matches!(x.as_str(), Some("image") | Some("video")))
             })
             .unwrap_or(false);
         tab.vision_supported |= registry_vision;
@@ -625,9 +617,7 @@ impl ModelSettingsTab {
                         }
                     }
                 }
-                Err(TryRecvError::Empty) => {
-                    ctx.request_repaint_after(Duration::from_millis(250))
-                }
+                Err(TryRecvError::Empty) => ctx.request_repaint_after(Duration::from_millis(250)),
                 Err(TryRecvError::Disconnected) => {
                     self.preview_rx = None;
                 }
@@ -713,7 +703,9 @@ impl ModelSettingsTab {
                 return false;
             }
         };
-        let werr = shared.sudo.write_text_file_if_changed(&self.config_path, &updated);
+        let werr = shared
+            .sudo
+            .write_text_file_if_changed(&self.config_path, &updated);
         if !werr.is_empty() {
             self.save_error = werr;
             return false;
@@ -893,11 +885,7 @@ impl ModelSettingsTab {
         }
 
         // Preallocate (KV pool switch)
-        let pool_avail = self
-            .preview
-            .as_ref()
-            .map(|p| p.pool)
-            .unwrap_or(false)
+        let pool_avail = self.preview.as_ref().map(|p| p.pool).unwrap_or(false)
             || draft_str(&self.draft, "kv-pool") == "full";
         if pool_avail {
             let on = draft_str(&self.draft, "kv-pool") == "full";
@@ -1114,7 +1102,10 @@ impl ModelSettingsTab {
                 }
                 // System RAM meter
                 if plan.host.total > 0.0 || plan.host.expert_bytes > 0.0 || plan.host.experts > 0 {
-                    let need = plan.host.total.max(plan.host.expert_bytes + plan.host.pinned);
+                    let need = plan
+                        .host
+                        .total
+                        .max(plan.host.expert_bytes + plan.host.pinned);
                     let need_s = format_mem(need);
                     let free_s = format_mem(plan.host.available);
                     ui.horizontal(|ui| {
@@ -1123,10 +1114,7 @@ impl ModelSettingsTab {
                             ui.label(
                                 RichText::new(i18n::tr_f(
                                     "needs {need} · {free} free",
-                                    &[
-                                        ("need", need_s.as_str()),
-                                        ("free", free_s.as_str()),
-                                    ],
+                                    &[("need", need_s.as_str()), ("free", free_s.as_str())],
                                 ))
                                 .size(11.5)
                                 .weak(),
@@ -1257,7 +1245,11 @@ impl ModelSettingsTab {
         let p = ui.painter().with_clip_rect(toggle_rect);
         let label_color = if toggle_enabled { col.text } else { col.weak };
         let tg = ui.ctx().fonts_mut(|f| {
-            f.layout_no_wrap(reload_label.clone(), FontId::proportional(13.0), label_color)
+            f.layout_no_wrap(
+                reload_label.clone(),
+                FontId::proportional(13.0),
+                label_color,
+            )
         });
         p.galley(
             pos2(
@@ -1268,7 +1260,10 @@ impl ModelSettingsTab {
             label_color,
         );
         let track_rect = Rect::from_min_size(
-            pos2(toggle_rect.right() - sw_w, toggle_rect.center().y - sw_h * 0.5),
+            pos2(
+                toggle_rect.right() - sw_w,
+                toggle_rect.center().y - sw_h * 0.5,
+            ),
             vec2(sw_w, sw_h),
         );
         let track_color = if !toggle_enabled {
@@ -1312,7 +1307,6 @@ impl ModelSettingsTab {
             ui.ctx().request_repaint();
         }
     }
-
 }
 
 struct PlanVerdict {
@@ -1520,7 +1514,8 @@ fn caption(ui: &mut Ui, text: &str, color: Color32) {
 /// the max caption's right edge sits 26 px from the field's right edge so it
 /// lines up with the select hints before their chevrons.
 fn context_field(ui: &mut Ui, text: &mut String, max_ctx: u64, col: &BoardColors) -> bool {
-    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), FIELD_H + 4.0), Sense::hover());
+    let (rect, hover_resp) =
+        ui.allocate_exact_size(vec2(ui.available_width(), FIELD_H + 4.0), Sense::hover());
     let fill = ui.visuals().extreme_bg_color;
     ui.painter().rect_filled(rect, CornerRadius::same(6), fill);
     let max_txt = if max_ctx > 0 {
@@ -1532,13 +1527,9 @@ fn context_field(ui: &mut Ui, text: &mut String, max_ctx: u64, col: &BoardColors
         0.0
     } else {
         ui.ctx().fonts_mut(|f| {
-            f.layout_no_wrap(
-                max_txt.clone(),
-                FontId::proportional(11.0),
-                col.weak,
-            )
-            .size()
-            .x
+            f.layout_no_wrap(max_txt.clone(), FontId::proportional(11.0), col.weak)
+                .size()
+                .x
         })
     };
     let right_pad = if max_txt.is_empty() { 10.0 } else { 26.0 };
@@ -1546,7 +1537,10 @@ fn context_field(ui: &mut Ui, text: &mut String, max_ctx: u64, col: &BoardColors
     let field_w = (rect.width() - 10.0 - right_pad - max_w - gap).max(60.0);
     let inner_rect = Rect::from_min_size(
         pos2(rect.left() + 10.0, rect.top() + 2.0),
-        vec2((rect.width() - 10.0 - right_pad).max(40.0), rect.height() - 4.0),
+        vec2(
+            (rect.width() - 10.0 - right_pad).max(40.0),
+            rect.height() - 4.0,
+        ),
     );
     let mut child = ui.new_child(
         egui::UiBuilder::new()
@@ -1560,6 +1554,19 @@ fn context_field(ui: &mut Ui, text: &mut String, max_ctx: u64, col: &BoardColors
         vec2(field_w, FIELD_H - 4.0),
         widgets::text_field(text).frame(frameless),
     );
+    // Accent hover/focus belongs to the WHOLE composite field, not only to
+    // the frameless inner edit (user request 31.12.2026).
+    let active = resp.has_focus() || hover_resp.is_pointer_button_down_on();
+    let outer_hovered = hover_resp.hovered() || ui.rect_contains_pointer(rect);
+    if outer_hovered || active {
+        ui.painter().rect(
+            rect,
+            CornerRadius::same(6),
+            Color32::TRANSPARENT,
+            Stroke::new(if active { 1.5 } else { 1.0 }, col.accent),
+            egui::StrokeKind::Inside,
+        );
+    }
     if !max_txt.is_empty() {
         // Same right inset (26 px) as the select fields' hints, so the
         // right column lines up across Context / KV / N-gram / Card mode.
@@ -1604,7 +1611,11 @@ fn quick_chip(
             Stroke::NONE,
         ));
     } else {
-        ui.painter().add(egui::Shape::closed_line(pts, Stroke::new(1.0, weak)));
+        let hover = resp.hovered();
+        ui.painter().add(egui::Shape::closed_line(
+            pts,
+            Stroke::new(1.0, if hover { accent } else { weak }),
+        ));
     }
     ui.painter().galley(
         pos2(rect.left() + 12.0, cy - galley.size().y * 0.5),
@@ -1638,6 +1649,15 @@ fn select_field(
     };
     let painter = ui.painter();
     painter.rect_filled(rect, CornerRadius::same(6), fill);
+    if resp.hovered() || *open {
+        painter.rect(
+            rect,
+            CornerRadius::same(6),
+            Color32::TRANSPARENT,
+            Stroke::new(if *open { 1.5 } else { 1.0 }, col.accent),
+            egui::StrokeKind::Inside,
+        );
+    }
     let sel = items
         .iter()
         .find(|i| i.value == selected)
@@ -1759,11 +1779,14 @@ fn toggle_row(ui: &mut Ui, title: &str, hint: &str, on: bool, col: &BoardColors)
             Color32::from_white_alpha(if ui.visuals().dark_mode { 8 } else { 5 }),
         );
     }
-    let tg = ui.ctx().fonts_mut(|f| {
-        f.layout_no_wrap(title.to_string(), FontId::proportional(14.0), col.text)
-    });
-    ui.painter()
-        .galley(pos2(rect.left(), rect.center().y - tg.size().y * 0.5), tg.clone(), col.text);
+    let tg = ui
+        .ctx()
+        .fonts_mut(|f| f.layout_no_wrap(title.to_string(), FontId::proportional(14.0), col.text));
+    ui.painter().galley(
+        pos2(rect.left(), rect.center().y - tg.size().y * 0.5),
+        tg.clone(),
+        col.text,
+    );
     let hx = rect.left() + tg.size().x + 10.0;
     if !hint.is_empty() {
         let hg = ui.ctx().fonts_mut(|f| {
@@ -1796,6 +1819,13 @@ fn toggle_row(ui: &mut Ui, title: &str, hint: &str, on: bool, col: &BoardColors)
     ui.painter()
         .circle_filled(pos2(kx, tr.center().y), kr, col.strong);
     if resp.hovered() {
+        ui.painter().rect(
+            tr.expand(2.0),
+            CornerRadius::same(11),
+            Color32::TRANSPARENT,
+            Stroke::new(1.0, col.accent),
+            egui::StrokeKind::Inside,
+        );
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
     resp.clicked()
@@ -1821,16 +1851,11 @@ fn settings_button(
     } else {
         col.text
     };
-    let btn = egui::Button::new(
-        RichText::new(label)
-            .size(13.0)
-            .color(text_color)
-            .strong(),
-    )
-    .fill(fill)
-    .stroke(Stroke::from((0.0, Color32::TRANSPARENT)))
-    .corner_radius(CornerRadius::same(8))
-    .min_size(vec2(width, 30.0));
+    let btn = egui::Button::new(RichText::new(label).size(13.0).color(text_color).strong())
+        .fill(fill)
+        .stroke(Stroke::from((0.0, Color32::TRANSPARENT)))
+        .corner_radius(CornerRadius::same(8))
+        .min_size(vec2(width, 30.0));
     ui.add_enabled(enabled, btn).clicked()
 }
 
@@ -1898,7 +1923,10 @@ mod tests {
     #[test]
     fn context_validation_accepts_empty_and_rejects_short_or_too_long() {
         assert_eq!(validate_context_text("", 1048576, "M"), Ok(None));
-        assert_eq!(validate_context_text(" 1048576 ", 1048576, "M"), Ok(Some(1048576)));
+        assert_eq!(
+            validate_context_text(" 1048576 ", 1048576, "M"),
+            Ok(Some(1048576))
+        );
         assert!(validate_context_text("1023", 1048576, "M").is_err());
         assert!(validate_context_text("abc", 1048576, "M").is_err());
         let e = validate_context_text("2000000", 1048576, "Qwen4").unwrap_err();
@@ -1957,7 +1985,11 @@ mod tests {
         assert_eq!(tab.context_limit(), 524288);
         tab.context_text = "1048576".into();
         tab.validate_context();
-        assert!(tab.validation_error.contains("512K"), "{}", tab.validation_error);
+        assert!(
+            tab.validation_error.contains("512K"),
+            "{}",
+            tab.validation_error
+        );
     }
 
     #[test]
@@ -2083,7 +2115,11 @@ mod tests {
         assert_eq!(toggle_gpu_selection("0,1", &ids, 2), "all");
         assert_eq!(toggle_gpu_selection("all", &ids, 1), "0,2");
         assert_eq!(toggle_gpu_selection("0,1", &ids, 0), "1");
-        assert_eq!(toggle_gpu_selection("0", &ids, 0), "0", "at least one card stays");
+        assert_eq!(
+            toggle_gpu_selection("0", &ids, 0),
+            "0",
+            "at least one card stays"
+        );
     }
 
     fn sample_plan_value() -> Value {
@@ -2124,16 +2160,19 @@ mod tests {
         v["cards"].as_array_mut().unwrap().push(serde_json::json!({
             "visible": 1, "name": "NVIDIA GeForce RTX 5090"
         }));
-        v["memory"]["cards"].as_array_mut().unwrap().push(serde_json::json!({
-            "device": 1, "visible": 1, "role": "peer",
-            "free": 9_000_000_000u64, "total": 31_000_000_000u64,
-            "reclaimed": 0, "reserve": 800_000_000u64,
-            "weights": 2_600_000_000u64,
-            "kv": {"bytes": 1_600_000_000u64, "per_token": 160, "full": 2_400_000_000u64},
-            "workspace": 100_000_000u64, "runtime": 50_000_000u64, "vision": 0,
-            "experts": {"count": 5120, "full": 5120, "bytes": 5_700_000_000u64, "share": 0.5},
-            "used": 10_000_000_000u64
-        }));
+        v["memory"]["cards"]
+            .as_array_mut()
+            .unwrap()
+            .push(serde_json::json!({
+                "device": 1, "visible": 1, "role": "peer",
+                "free": 9_000_000_000u64, "total": 31_000_000_000u64,
+                "reclaimed": 0, "reserve": 800_000_000u64,
+                "weights": 2_600_000_000u64,
+                "kv": {"bytes": 1_600_000_000u64, "per_token": 160, "full": 2_400_000_000u64},
+                "workspace": 100_000_000u64, "runtime": 50_000_000u64, "vision": 0,
+                "experts": {"count": 5120, "full": 5120, "bytes": 5_700_000_000u64, "share": 0.5},
+                "used": 10_000_000_000u64
+            }));
         v["memory"]["cards"][0]["experts"]["count"] = serde_json::json!(5120);
         v["memory"]["cards"][0]["experts"]["full"] = serde_json::json!(5120);
         v["memory"]["cards"][0]["experts"]["bytes"] = serde_json::json!(5_819_557_120u64);
@@ -2185,7 +2224,11 @@ mod tests {
                 {"alias": "Other", "model": "/models/other.basalt", "kv": "fp16"}
             ]
         });
-        std::fs::write(&config_path, serde_json::to_string_pretty(&cfg_json).unwrap()).unwrap();
+        std::fs::write(
+            &config_path,
+            serde_json::to_string_pretty(&cfg_json).unwrap(),
+        )
+        .unwrap();
         let mut cfg = crate::config::Config::default();
         cfg.basalt_config = config_path.to_string_lossy().into_owned();
         cfg.launch_command = script.to_string_lossy().into_owned();
@@ -2316,7 +2359,10 @@ mod tests {
         tab.set_reload_after_save(false);
         assert!(!tab.will_restart_on_save());
         assert!(tab.save(&shared), "save error: {}", tab.save_error);
-        assert!(!tab.take_restart_request(), "Reload toggle off => plain save");
+        assert!(
+            !tab.take_restart_request(),
+            "Reload toggle off => plain save"
+        );
         tab.set_reload_after_save(true);
         let after: Value =
             serde_json::from_str(&std::fs::read_to_string(&config_path).unwrap()).unwrap();
@@ -2327,7 +2373,10 @@ mod tests {
         assert_eq!(a.get("route-prior"), Some(&Value::from(true)));
         assert_eq!(a.get("route-tail-skip"), Some(&Value::from(2)));
         assert_eq!(a.get("alias"), Some(&Value::from("TestModel")));
-        assert_eq!(a.get("model"), Some(&Value::from("/models/TestModel.basalt")));
+        assert_eq!(
+            a.get("model"),
+            Some(&Value::from("/models/TestModel.basalt"))
+        );
         assert_eq!(after["engine"]["prompt-cache"], 5);
         assert_eq!(after["models"][1]["alias"], "Other");
 
@@ -2433,10 +2482,7 @@ mod tests {
                     // pane edge (transparent when dormant) plus a handle.
                     let near_right = (r.rect.right() - pane.right()).abs() <= 3.0
                         || (r.rect.left() - pane.right()).abs() <= 3.0;
-                    if r.rect.width() <= 3.0
-                        && r.rect.height() >= 20.0
-                        && near_right
-                    {
+                    if r.rect.width() <= 3.0 && r.rect.height() >= 20.0 && near_right {
                         *count += 1;
                     }
                 }
@@ -2566,6 +2612,94 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// The custom Model-settings controls use the same accent hover as the
+    /// standard egui fields (user request 31.12.2026).
+    #[test]
+    fn custom_settings_fields_use_accent_hover() {
+        let ctx = egui::Context::default();
+        let accent = ctx.global_style().visuals.selection.bg_fill;
+        let size = egui::vec2(500.0, 100.0);
+        let input = |x: f32, y: f32| {
+            let mut i = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                ..Default::default()
+            };
+            i.events.push(egui::Event::PointerMoved(egui::pos2(x, y)));
+            i
+        };
+        let accent_rect = |out: &egui::FullOutput| -> bool {
+            out.shapes.iter().any(|sh| match &sh.shape {
+                egui::epaint::Shape::Rect(r) => r.stroke.width > 0.0 && r.stroke.color == accent,
+                _ => false,
+            })
+        };
+
+        let mut text = "131072".to_string();
+        let mut out = egui::FullOutput::default();
+        for _ in 0..2 {
+            out = ctx.run_ui(input(220.0, 15.0), |ui| {
+                let col = colors(ui);
+                context_field(ui, &mut text, 1_048_576, &col);
+            });
+            out.textures_delta.clear();
+            if accent_rect(&out) {
+                break;
+            }
+        }
+        assert!(accent_rect(&out), "context field must accent on hover");
+
+        let items = vec![SelectItem::new("fp8", "fp8", "Compact", true)];
+        let mut open = false;
+        let mut out = egui::FullOutput::default();
+        for _ in 0..2 {
+            out = ctx.run_ui(input(220.0, 15.0), |ui| {
+                let col = colors(ui);
+                let _ = select_field(ui, &items, "fp8", &mut open, &col);
+            });
+            out.textures_delta.clear();
+            if accent_rect(&out) {
+                break;
+            }
+        }
+        assert!(accent_rect(&out), "select field must accent on hover");
+
+        let mut out;
+        let mut chip_hover = false;
+        for _ in 0..2 {
+            out = ctx.run_ui(input(10.0, 10.0), |ui| {
+                let col = colors(ui);
+                let _ = quick_chip(ui, "128K", false, col.accent, col.text, col.weak);
+            });
+            out.textures_delta.clear();
+            chip_hover = out.shapes.iter().any(|sh| match &sh.shape {
+                egui::epaint::Shape::Path(p) => matches!(
+                    p.stroke.color,
+                    egui::epaint::ColorMode::Solid(c) if c == accent
+                ),
+                _ => false,
+            });
+            if chip_hover {
+                break;
+            }
+        }
+        assert!(chip_hover, "unselected context chip must accent on hover");
+
+        let mut toggled = false;
+        let mut out = egui::FullOutput::default();
+        for _ in 0..2 {
+            out = ctx.run_ui(input(220.0, 13.0), |ui| {
+                let col = colors(ui);
+                toggled |= toggle_row(ui, "Vision", "On", true, &col);
+            });
+            out.textures_delta.clear();
+            if accent_rect(&out) {
+                break;
+            }
+        }
+        assert!(accent_rect(&out), "toggle row must accent on hover");
+        let _ = toggled;
+    }
+
     #[cfg(unix)]
     #[test]
     fn model_settings_renders_fields_plan_verdict_and_footer() {
@@ -2618,7 +2752,9 @@ mod tests {
             "single selected card hides Card mode: {joined}"
         );
         assert!(
-            texts.iter().any(|x| x.starts_with(&i18n::tr("Max context"))),
+            texts
+                .iter()
+                .any(|x| x.starts_with(&i18n::tr("Max context"))),
             "max-context note must use the plan's largest context: {joined}"
         );
 
@@ -2632,8 +2768,9 @@ mod tests {
             "multi-card shows Card mode: {joined2}"
         );
         assert!(
-            texts2.iter().any(|x| x == &"NVIDIA GeForce RTX 5090"
-                || x.contains("RTX 5090")),
+            texts2
+                .iter()
+                .any(|x| x == &"NVIDIA GeForce RTX 5090" || x.contains("RTX 5090")),
             "card toggle rows show both GPUs: {joined2}"
         );
 
@@ -2690,5 +2827,4 @@ mod tests {
         drop(rt);
         let _ = std::fs::remove_dir_all(&dir);
     }
-
 }

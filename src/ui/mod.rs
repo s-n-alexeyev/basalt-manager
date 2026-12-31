@@ -13,10 +13,10 @@ pub mod host;
 pub mod install;
 pub mod logs;
 pub mod main_window;
-pub mod native_file_dialog;
 pub mod model_params;
 pub mod model_settings;
 pub mod models;
+pub mod native_file_dialog;
 pub mod password;
 pub mod prompt;
 pub mod settings;
@@ -146,10 +146,11 @@ pub struct PendingSeed {
 pub struct Context {
     /// Current application config (save on mutation).
     pub cfg: Mutex<Config>,
-    /// Config as loaded by THIS process: the merge baseline for
-    /// [`Context::save_config`] (a dialog child must not clobber fields
-    /// another process changed since this process started).
-    pub cfg_at_load: Config,
+    /// Last configuration written by THIS process: the merge baseline for
+    /// [`Context::save_config`]. Updating it after every save is what lets a
+    /// later change (including a change BACK to the load-time value) win over
+    /// the file instead of being mistaken for an untouched field.
+    pub cfg_save_baseline: Mutex<Config>,
     /// Privileged-command runner with the cached sudo password.
     pub sudo: Sudo,
     /// Tokio handle for background tasks (downloads, HF search, …).
@@ -225,7 +226,7 @@ pub fn new_context(cfg: Config, sudo: Sudo, rt: Handle) -> Shared {
     let cfg_at_load = cfg.clone();
     Arc::new(Context {
         cfg: Mutex::new(cfg),
-        cfg_at_load,
+        cfg_save_baseline: Mutex::new(cfg_at_load),
         sudo,
         rt,
         cmd_group: Mutex::new(None),
@@ -469,7 +470,11 @@ pub fn reload_config(shared: &Shared) {
     let new = Config::load();
     let lang = new.lang.clone();
     let icon_theme = new.icon_theme.clone();
-    *shared.cfg.lock().unwrap() = new;
+    *shared.cfg.lock().unwrap() = new.clone();
+    // The reloaded disk state is now this process's baseline; otherwise every
+    // key would look locally changed and overwrite the fresh file on the next
+    // unrelated save.
+    *shared.cfg_save_baseline.lock().unwrap() = new;
     let cfg = shared.config();
     crate::i18n::set_language(&lang, Some(&cfg));
     // Apply a changed icon theme to the shared desktop-entry icon source
@@ -553,7 +558,10 @@ pub fn resume_seeders(shared: Shared) {
                 if let Ok(src) =
                     serde_json::from_value::<crate::torrent::client::TorrentSource>(src_val.clone())
                 {
-                    torrent_runtime::start_download(shared.clone(), src);
+                    // Resume into the folder the download recorded (the
+                    // user-picked destination), else the models dir.
+                    let dest = torrent_runtime::registry_save_path(obj, &models_dir);
+                    torrent_runtime::start_download(shared.clone(), src, Some(dest));
                     continue;
                 }
             }
@@ -578,9 +586,12 @@ pub fn resume_seeders(shared: Shared) {
             Some(r) if !r.is_empty() => r,
             _ => vec![name.clone()],
         };
+        // Installed files live in the row's save_path (the folder the user
+        // picked when the download started), else the models dir.
+        let base_dir = torrent_runtime::registry_save_path(obj, &models_dir);
         let entries: Vec<(String, PathBuf)> = rels
             .iter()
-            .map(|rel| (rel.clone(), models_dir.join(rel)))
+            .map(|rel| (rel.clone(), base_dir.join(rel)))
             .collect();
         if entries.is_empty() || !entries.iter().all(|(_, p)| p.is_file()) {
             continue; // files missing; cannot resume
@@ -625,18 +636,23 @@ impl Context {
         if cfg!(test) {
             return;
         }
-        let mem = self.cfg.lock().unwrap().clone();
-        // Lost-update-safe write: per top-level key, fields this process
-        // changed since load win; unchanged fields take the file's (fresher)
-        // value — a dialog child must not clobber e.g. `icon_theme` another
-        // process set while this one was open (user report: light icon theme
-        // resetting to dark on its own).
+        // Hold the config lock while merging + writing so parallel automatic
+        // saves (geometry, split ratios, live icon theme, ...) serialize. The
+        // baseline is the LAST SAVED local state, not the process-start state:
+        // changing A -> B -> A must write A back instead of treating A as
+        // «unchanged since load» and keeping B from the file.
+        let cfg_guard = self.cfg.lock().unwrap();
+        let mem = cfg_guard.clone();
+        let mut baseline_guard = self.cfg_save_baseline.lock().unwrap();
         let merged = crate::config::merge_config_values(
             &serde_json::to_value(&mem).unwrap_or_default(),
-            &serde_json::to_value(&self.cfg_at_load).unwrap_or_default(),
+            &serde_json::to_value(&*baseline_guard).unwrap_or_default(),
             &crate::config::read_config_value(),
         );
-        let _ = crate::config::write_config_value(&merged);
+        let written = crate::config::write_config_value(&merged).is_ok();
+        if written {
+            *baseline_guard = mem;
+        }
         // Own write: refresh the mtime tracker (the dialog watcher must not
         // reload it as an external change), bump the generation so windows
         // with cached config-derived state refresh, and notify the tray
@@ -2024,9 +2040,18 @@ mod tests {
         let b = rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
         server.join().unwrap();
         let reqs = [a, b];
-        assert!(reqs.iter().any(|r| r.starts_with("POST /v1/load ")), "{reqs:?}");
-        assert!(reqs.iter().any(|r| r.starts_with("POST /v1/unload ")), "{reqs:?}");
-        assert!(reqs.iter().all(|r| r.contains(r#"{"model":"Qwen"}"#)), "{reqs:?}");
+        assert!(
+            reqs.iter().any(|r| r.starts_with("POST /v1/load ")),
+            "{reqs:?}"
+        );
+        assert!(
+            reqs.iter().any(|r| r.starts_with("POST /v1/unload ")),
+            "{reqs:?}"
+        );
+        assert!(
+            reqs.iter().all(|r| r.contains(r#"{"model":"Qwen"}"#)),
+            "{reqs:?}"
+        );
     }
 
     #[test]

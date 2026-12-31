@@ -729,6 +729,30 @@ mod tests {
     }
 
     #[test]
+    fn merge_config_values_tracks_second_change_after_saved_baseline() {
+        let a = serde_json::json!({"icon_theme": "color", "poll_ms": 10});
+        // First save: color -> dark.
+        let mem1 = serde_json::json!({"icon_theme": "dark", "poll_ms": 10});
+        let file1 = merge_config_values(&mem1, &a, &a);
+        assert_eq!(file1["icon_theme"], serde_json::json!("dark"));
+        // Second save in the same process: dark -> light. The process baseline
+        // is now the last saved value (dark), so the new value wins.
+        let mem2 = serde_json::json!({"icon_theme": "light", "poll_ms": 10});
+        let file2 = merge_config_values(&mem2, &mem1, &file1);
+        assert_eq!(file2["icon_theme"], serde_json::json!("light"));
+        // Third save changes BACK to the original load-time value. Comparing
+        // with the original at_load would call this unchanged and keep light;
+        // comparing with the last saved value correctly writes color.
+        let file3 = merge_config_values(&a, &mem2, &file2);
+        assert_eq!(file3["icon_theme"], serde_json::json!("color"));
+        // Unchanged local keys still take a fresher file value.
+        let foreign = serde_json::json!({"icon_theme": "color", "poll_ms": 99});
+        let mem3 = serde_json::json!({"icon_theme": "color", "poll_ms": 10});
+        let file4 = merge_config_values(&mem3, &mem2, &foreign);
+        assert_eq!(file4["poll_ms"], serde_json::json!(99));
+    }
+
+    #[test]
     fn merge_config_values_stale_writer_keeps_foreign_changes() {
         // Process A loaded the file, then set icon_theme=light and saved.
         let at_load = serde_json::json!({"icon_theme": "dark", "lang": "ru"});
