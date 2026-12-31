@@ -1493,7 +1493,9 @@ impl TorrentShareApp {
                 // content below both sit directly on the one `pane_fill`
                 // backing — no lighter card edge anywhere («убрать светлую
                 // кромку карточки»).
-                let bar = widgets::tab_bar(ui, "ts_detail_tabs", &specs, detail_tab);
+                // Legacy chip row (user request 31.12.2026: the Torrents details tabs
+                // keep the pre-strip look, no full-width band).
+                let bar = widgets::tab_bar_legacy(ui, "ts_detail_tabs", &specs, detail_tab);
                 if let Some(i) = bar.clicked {
                     detail_tab = i;
                 }
@@ -3019,9 +3021,11 @@ mod tests {
         .collect();
         let mut card_fill = egui::Color32::TRANSPARENT;
         let mut pane_tone = egui::Color32::TRANSPARENT;
+        let mut strip_tone = egui::Color32::TRANSPARENT;
         let mut out = ctx.run_ui(input, |ui| {
             card_fill = widgets::pane_fill(ui);
             pane_tone = widgets::tab_pane_fill(ui);
+            strip_tone = widgets::tab_strip_fill(ui);
             app.render_body(ui);
         });
         out.textures_delta.clear();
@@ -3119,15 +3123,16 @@ mod tests {
             "details card height: {:?}",
             details.height()
         );
-        // The selected detail chip: the pane-tone rect of chip height
-        // (TAB_H, rounded at the TOP corners only — the strip-band tab style
-        // of user request 31.12.2026) — standard tab style
+        // The selected detail chip: the pane-tone rounded rect of chip
+        // height (TAB_H + CORNER_R fill overflow) — the pre-strip row
+        // restored on user request 31.12.2026 («верни как было»), standard
+        // tab style
         // (user request: «повтори табы в других местах»), so only the
         // selected chip carries pane_tone in the details area. There is no
         // details CARD anymore (user request 30.12.2026: «убрать светлую
         // кромку карточки» — the content sits directly on the backing), so
         // no card rect is asserted.
-        let chip_h = widgets::TAB_H as f32;
+        let chip_h = widgets::TAB_H + widgets::CORNER_R as f32;
         let chip_idx = out
             .shapes
             .iter()
@@ -3136,10 +3141,7 @@ mod tests {
                     &sh.shape,
                     egui::epaint::Shape::Rect(r)
                         if r.fill == pane_tone
-                            && r.corner_radius.nw == widgets::CORNER_R as u8
-                            && r.corner_radius.ne == widgets::CORNER_R as u8
-                            && r.corner_radius.sw == 0
-                            && r.corner_radius.se == 0
+                            && r.corner_radius == radius
                             && r.rect.top() > 100.0
                             && (r.rect.height() - chip_h).abs() < 1.5
                 )
@@ -3150,6 +3152,22 @@ mod tests {
             _ => unreachable!(),
         };
         assert!(chip.width() > 0.0, "detail chip has width");
+        // The pre-strip row draws NO full-width strip band behind the chips.
+        let strip_bands = out
+            .shapes
+            .iter()
+            .filter(|sh| {
+                matches!(
+                    &sh.shape,
+                    egui::epaint::Shape::Rect(r)
+                        if r.fill == strip_tone
+                            && r.stroke.width == 0.0
+                            && r.rect.width() > 600.0
+                            && r.rect.height() <= widgets::TAB_H + 0.5
+                )
+            })
+            .count();
+        assert_eq!(strip_bands, 0, "no strip band on the Torrents details row");
         // Uniform 8 px gaps between the regions (backing shows); the
         // table↔details gap spans the grip band + the 8 px space above the
         // chip row (the chip top IS the row top — there is no details card

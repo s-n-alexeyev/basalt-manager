@@ -107,6 +107,11 @@ pub struct AboutApp {
     /// parse) re-runs only when the interface language changes, not every
     /// frame (user request 22.12.2026: memory/CPU efficiency).
     measured_lang: String,
+    /// Headless measure pass flag: capture the REAL rendered body height
+    /// (header + paragraphs) instead of the analytic ICON_SIZE guess — in
+    /// some languages/fonts the header column is taller (user report
+    /// 31.12.2026: the About plaque didn't scale on all languages).
+    measure_capture: bool,
     /// Donation tile whose address was copied, with the feedback deadline.
     donation_copied: Option<(usize, std::time::Instant)>,
 }
@@ -353,6 +358,7 @@ impl AboutApp {
             last_h: 0.0,
             body_w: 0.0,
             measured_lang: String::new(),
+            measure_capture: false,
             donation_copied: None,
         };
         // Headless measure pass: derive content-fit fixed window size like the
@@ -374,7 +380,9 @@ impl AboutApp {
             },
         ))
         .collect();
+        app.measure_capture = true;
         let mut out = ctx.run_ui(input, |ui| app.render(ui));
+        app.measure_capture = false;
         out.textures_delta.clear();
         app
     }
@@ -537,6 +545,7 @@ impl AboutApp {
             bottom: MARGIN_BOTTOM as i8,
         });
         let mut link_clicked: Option<String> = None;
+        let mut content_bottom = 0.0f32;
         egui::CentralPanel::default().frame(frame).show(ui, |ui| {
             ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
             let header_h = ICON_SIZE;
@@ -602,11 +611,16 @@ impl AboutApp {
                 },
             );
             ui.add_space(ROOT_SPACING);
+            // Text wrap width never exceeds the card's real inner width, so a
+            // narrower page card scales the plaque's text instead of letting
+            // it spill past the card edge (user request 31.12.2026: «масшта-
+            // бировать плашку по ширине, чтобы текст помещался»).
+            let wrap_w = body_w.min(ui.available_width().max(120.0));
             for segs in paras.iter() {
                 let (mut galley, links) = layout_para(
                     ui.ctx(),
                     segs,
-                    body_w,
+                    wrap_w,
                     body_text,
                     strong_color,
                     lcolor,
@@ -626,7 +640,7 @@ impl AboutApp {
                     let (underlined, _) = layout_para(
                         ui.ctx(),
                         segs,
-                        body_w,
+                        wrap_w,
                         body_text,
                         strong_color,
                         lcolor,
@@ -642,6 +656,9 @@ impl AboutApp {
                 ui.painter().galley(rect.min, galley, body_text);
                 ui.add_space(PARA_MARGIN_BOTTOM);
             }
+            // Real bottom of header + paragraphs (before the donation strip)
+            // for the content-fit measurement pass.
+            content_bottom = ui.cursor().min.y;
             if donations {
                 ui.add_space(DONATION_GAP);
                 let card_w = ui.available_width().max(120.0);
@@ -650,6 +667,13 @@ impl AboutApp {
                 self.render_donations(ui, card_rect);
             }
         });
+        if self.measure_capture {
+            // Use the real rendered body height: the analytic header guess
+            // (ICON_SIZE) under-measured languages/fonts whose title column
+            // is taller (user report 31.12.2026).
+            self.info_h = content_bottom + MARGIN_BOTTOM;
+            self.desired_h = self.info_h + DONATION_GAP + DONATION_CARD_H;
+        }
         if let Some(url) = link_clicked {
             ui.ctx().open_url(egui::OpenUrl::new_tab(url));
         }
@@ -972,6 +996,60 @@ mod tests {
             hovered_link(&galley, &links, pos.to_vec2()).as_deref(),
             Some("https://a")
         );
+    }
+
+    #[test]
+    /// The About plaque must scale per language (user report 31.12.2026:
+    /// the card was mis-measured on some languages — Korean was clipped):
+    /// every bundled language renders inside its measured window, nothing
+    /// past the right/bottom edge.
+    #[test]
+    fn about_plaque_fits_every_language() {
+        let _lang = crate::ui::lang_test_guard();
+        let prev_lang = i18n::current_lang();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let shared = crate::ui::new_context(
+            crate::config::Config::default(),
+            crate::sudo::Sudo::new(""),
+            rt.handle().clone(),
+        );
+        for code in [
+            "en", "ru", "de", "fr", "es", "it", "pl", "pt", "tr", "be", "uk", "kk", "ar", "zh",
+            "ja", "ko",
+        ] {
+            i18n::set_language(code, None);
+            let mut app = AboutApp::new(shared.clone());
+            let [w, h] = app.auto_size();
+            let ctx = egui::Context::default();
+            let size = egui::vec2(w, h);
+            let mut input = egui::RawInput::default();
+            input.screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size));
+            input.viewports = std::iter::once((
+                egui::ViewportId::ROOT,
+                egui::ViewportInfo {
+                    inner_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                    ..Default::default()
+                },
+            ))
+            .collect();
+            let mut out = ctx.run_ui(input, |ui| app.render(ui));
+            out.textures_delta.clear();
+            let mut over = Vec::new();
+            for sh in &out.shapes {
+                if let egui::epaint::Shape::Text(t) = &sh.shape {
+                    let r = egui::Rect::from_min_size(t.pos, t.galley.size());
+                    if r.right() > w + 0.5 || r.bottom() > h + 0.5 || r.left() < -0.5 {
+                        over.push((t.galley.text().to_string(), r));
+                    }
+                }
+            }
+            assert!(
+                over.is_empty(),
+                "{code}: text outside the {w}x{h} plaque: {over:?}"
+            );
+        }
+        // Never leak the last audited language into later tests.
+        i18n::set_language(&prev_lang, None);
     }
 
     #[test]

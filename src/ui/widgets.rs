@@ -1300,26 +1300,75 @@ pub fn card_frame(ui: &Ui, inner: egui::Margin, outer: egui::Margin) -> egui::Fr
         .outer_margin(outer)
 }
 
-/// Framed, rounded tab bar (Qt Fusion QTabBar look). Replaces the old flat
-/// underlined text buttons in Models and Benchmark.
+/// Framed, rounded tab bar (strip-band design, user request 31.12.2026).
 pub fn tab_bar(ui: &mut Ui, id_salt: &str, tabs: &[TabSpec], selected: usize) -> TabBarOutcome {
+    tab_bar_impl(ui, id_salt, tabs, selected, false)
+}
+
+/// Legacy chip row (pre-strip look, restored for the Torrents details tabs
+/// on user request 31.12.2026: «верни как было… я это трогать не просил»):
+/// all corners rounded, inactive chips lighter than the pane, no strip band;
+/// the selected chip is still the pane tone + bottom accent line.
+pub fn tab_bar_legacy(
+    ui: &mut Ui,
+    id_salt: &str,
+    tabs: &[TabSpec],
+    selected: usize,
+) -> TabBarOutcome {
+    tab_bar_impl(ui, id_salt, tabs, selected, true)
+}
+
+fn tab_bar_impl(
+    ui: &mut Ui,
+    id_salt: &str,
+    tabs: &[TabSpec],
+    selected: usize,
+    legacy: bool,
+) -> TabBarOutcome {
     let visuals = ui.visuals().clone();
     let style = ui.style().clone();
     let font_id = TextStyle::Button.resolve(&style);
     let base_fill = tab_pane_fill(ui);
     let strip_fill = tab_strip_fill(ui);
-    // Inactive chips stay RECESSED below the pane tone in both themes (the
-    // old dark palette had them lighter than the pane, so the inactive tabs
-    // read «raised» over the selected one): strip < inactive < pane.
-    let inactive_fill = if visuals.dark_mode {
-        Color32::from_rgb(30, 33, 37)
+    // Strip design: inactive chips stay RECESSED below the pane tone in both
+    // themes (strip < inactive < pane). Legacy chips (Torrents details row):
+    // the pre-strip palette with lighter inactive chips.
+    let (inactive_fill, hover_fill, disabled_fill) = if legacy {
+        (
+            if visuals.dark_mode {
+                Color32::from_rgb(47, 50, 57)
+            } else {
+                Color32::from_rgb(230, 233, 239)
+            },
+            if visuals.dark_mode {
+                Color32::from_rgb(61, 66, 77)
+            } else {
+                Color32::from_rgb(217, 222, 233)
+            },
+            if visuals.dark_mode {
+                Color32::from_rgb(38, 40, 45)
+            } else {
+                Color32::from_rgb(240, 242, 246)
+            },
+        )
     } else {
-        Color32::from_rgb(230, 233, 239)
-    };
-    let hover_fill = if visuals.dark_mode {
-        Color32::from_rgb(46, 50, 58)
-    } else {
-        Color32::from_rgb(237, 240, 245)
+        (
+            if visuals.dark_mode {
+                Color32::from_rgb(30, 33, 37)
+            } else {
+                Color32::from_rgb(230, 233, 239)
+            },
+            if visuals.dark_mode {
+                Color32::from_rgb(46, 50, 58)
+            } else {
+                Color32::from_rgb(237, 240, 245)
+            },
+            if visuals.dark_mode {
+                Color32::from_rgb(25, 27, 31)
+            } else {
+                Color32::from_rgb(222, 224, 230)
+            },
+        )
     };
     // Inactive labels use the regular text color: the weak gray made the tab
     // bar look washed out next to the (bright) Qt table content.
@@ -1374,14 +1423,16 @@ pub fn tab_bar(ui: &mut Ui, id_salt: &str, tabs: &[TabSpec], selected: usize) ->
     // `tab_pane_fill` pane included), so the selected tab never dissolves
     // into the backing and the band's bottom edge is the pane seam the tabs
     // sit on (user request 31.12.2026: «вкладки висят в воздухе»).
-    ui.painter().rect_filled(
-        Rect::from_min_size(
-            pos2(ui.cursor().min.x, bar_top),
-            vec2(ui.available_width(), TAB_H),
-        ),
-        0,
-        strip_fill,
-    );
+    if !legacy {
+        ui.painter().rect_filled(
+            Rect::from_min_size(
+                pos2(ui.cursor().min.x, bar_top),
+                vec2(ui.available_width(), TAB_H),
+            ),
+            0,
+            strip_fill,
+        );
+    }
     ui.push_id(id_salt, |ui| {
         ui.horizontal(|ui| {
             // Visible gap between tabs: flush tabs merged into one block.
@@ -1402,11 +1453,7 @@ pub fn tab_bar(ui: &mut Ui, id_salt: &str, tabs: &[TabSpec], selected: usize) ->
                 let is_sel = idx == selected;
                 let hovered = enabled && resp.hovered();
                 let fill = if !enabled {
-                    if visuals.dark_mode {
-                        Color32::from_rgb(25, 27, 31)
-                    } else {
-                        Color32::from_rgb(222, 224, 230)
-                    }
+                    disabled_fill
                 } else if is_sel {
                     base_fill
                 } else if hovered {
@@ -1428,13 +1475,22 @@ pub fn tab_bar(ui: &mut Ui, id_salt: &str, tabs: &[TabSpec], selected: usize) ->
                 // seam begins: the selected card (pane tone) merges into the
                 // pane below without a cut, the inactive ones sit ON the
                 // seam like real tabs instead of floating chips.
-                let cr = CornerRadius {
-                    nw: CORNER_R as u8,
-                    ne: CORNER_R as u8,
-                    sw: 0,
-                    se: 0,
+                let (cr, fill_h) = if legacy {
+                    // Pre-strip chips: all corners rounded, fill runs one
+                    // radius below the row and the pane covers that strip.
+                    (CornerRadius::same(CORNER_R as u8), rect.height() + CORNER_R)
+                } else {
+                    (
+                        CornerRadius {
+                            nw: CORNER_R as u8,
+                            ne: CORNER_R as u8,
+                            sw: 0,
+                            se: 0,
+                        },
+                        TAB_H,
+                    )
                 };
-                let fill_rect = Rect::from_min_size(rect.min, vec2(rect.width(), TAB_H));
+                let fill_rect = Rect::from_min_size(rect.min, vec2(rect.width(), fill_h));
                 let painter = ui.painter().with_clip_rect(fill_rect);
                 // Borderless tab cards (user decision 27.12.2026): the fill
                 // on the strip band is the only separator; the selected tab
