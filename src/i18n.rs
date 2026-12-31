@@ -581,6 +581,29 @@ mod tests {
     }
 
     #[test]
+    fn engine_dependency_keys_present_in_every_locale() {
+        // The Windows dependency-repair action and its notifications
+        // (user request 31.12.2026) need their catalogs.
+        let keys = [
+            "Install missing",
+            "Engine dependencies",
+            "Installing missing engine dependencies…",
+            "Engine dependencies installed.",
+            "Engine dependencies install failed: {err}",
+        ];
+        for (_stem, json) in BUILTIN_LOCALES {
+            let v: serde_json::Value = serde_json::from_str(json).unwrap();
+            let strings = v
+                .get("strings")
+                .and_then(|s| s.as_object())
+                .unwrap_or_else(|| panic!("{_stem}: no strings object"));
+            for key in keys {
+                assert!(strings.contains_key(key), "{_stem} missing {key}");
+            }
+        }
+    }
+
+    #[test]
     fn download_folder_picker_key_present_in_every_locale() {
         // Every new download asks the native folder picker where to save it
         // (user request 31.12.2026): the dialog title needs its catalog.

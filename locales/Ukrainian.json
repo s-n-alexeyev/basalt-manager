@@ -953,6 +953,11 @@
     "Basalt is stopped": "Basalt зупинено",
     "Support the project": "Підтримати проєкт",
     "Select a model to see its parameters.": "Виберіть модель, щоб переглянути її параметри.",
-    "Choose download folder": "Вибрати папку завантаження"
+    "Choose download folder": "Вибрати папку завантаження",
+    "Install missing": "Встановити відсутнє",
+    "Engine dependencies": "Залежності рушія",
+    "Installing missing engine dependencies…": "Встановлюю відсутні залежності рушія…",
+    "Engine dependencies installed.": "Залежності рушія встановлено.",
+    "Engine dependencies install failed: {err}": "Не вдалося встановити залежності рушія: {err}"
   }
 }

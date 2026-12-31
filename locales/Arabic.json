@@ -969,6 +969,11 @@
     "Basalt is stopped": "Basalt متوقف",
     "Support the project": "ادعم المشروع",
     "Select a model to see its parameters.": "اختر نموذجًا لرؤية معلماته.",
-    "Choose download folder": "اختر مجلد التنزيل"
+    "Choose download folder": "اختر مجلد التنزيل",
+    "Install missing": "تثبيت الناقص",
+    "Engine dependencies": "اعتماديات المحرك",
+    "Installing missing engine dependencies…": "جارٍ تثبيت اعتماديات المحرك الناقصة…",
+    "Engine dependencies installed.": "تم تثبيت اعتماديات المحرك.",
+    "Engine dependencies install failed: {err}": "تعذّر تثبيت اعتماديات المحرك: {err}"
   }
 }

@@ -953,6 +953,11 @@
     "Basalt is stopped": "Basalt спынены",
     "Support the project": "Падтрымайце праект",
     "Select a model to see its parameters.": "Выберыце мадэль, каб убачыць яе параметры.",
-    "Choose download folder": "Выбраць папку спампоўкі"
+    "Choose download folder": "Выбраць папку спампоўкі",
+    "Install missing": "Усталяваць адсутнае",
+    "Engine dependencies": "Залежнасці рухавіка",
+    "Installing missing engine dependencies…": "Устаўляю адсутныя залежнасці рухавіка…",
+    "Engine dependencies installed.": "Залежнасці рухавіка ўсталяваны.",
+    "Engine dependencies install failed: {err}": "Не ўдалося ўсталяваць залежнасці рухавіка: {err}"
   }
 }

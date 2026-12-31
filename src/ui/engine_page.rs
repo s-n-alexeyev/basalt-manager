@@ -48,6 +48,7 @@ impl EngineTab {
 enum CheckDialogAction {
     OpenLog,
     CheckAgain,
+    InstallMissing,
 }
 
 pub struct EnginePage {
@@ -84,6 +85,12 @@ pub struct EnginePage {
     /// Checks dialog awaiting the user's choice.
     checks_dialog_rx: Option<Receiver<Option<CheckDialogAction>>>,
     checks_dialog_busy: bool,
+    /// Dependency-repair worker state (user request 31.12.2026): the modal
+    /// overlay shows the live action/progress lines while it runs.
+    dep_repair_busy: bool,
+    dep_repair_show: bool,
+    dep_repair_lines: Vec<String>,
+    dep_repair_rx: Option<Receiver<crate::engine_deps::DepEvent>>,
     /// Tab contents (lazily created; Config/Log reset on leave so they load
     /// the latest config / kill old log followers).
     versions: Option<EngineVersionApp>,
@@ -130,6 +137,10 @@ impl EnginePage {
             open_checks_dialog: false,
             checks_dialog_rx: None,
             checks_dialog_busy: false,
+            dep_repair_busy: false,
+            dep_repair_show: false,
+            dep_repair_lines: Vec::new(),
+            dep_repair_rx: None,
             versions: None,
             config: None,
             logs: None,
@@ -269,6 +280,7 @@ impl EnginePage {
                             self.start_checks();
                             self.open_checks_dialog = true;
                         }
+                        Some(CheckDialogAction::InstallMissing) => self.spawn_dep_repair(),
                         None => {}
                     }
                     ctx.request_repaint();
@@ -277,6 +289,32 @@ impl EnginePage {
                 Err(TryRecvError::Disconnected) => {
                     self.checks_dialog_rx = None;
                     self.checks_dialog_busy = false;
+                }
+            }
+        }
+        // Dependency-repair worker finished: re-run the checks and show the
+        // fresh result dialog.
+        if let Some(rx) = &self.dep_repair_rx {
+            let mut events: Vec<crate::engine_deps::DepEvent> = Vec::new();
+            while let Ok(ev) = rx.try_recv() {
+                events.push(ev);
+            }
+            for ev in events {
+                match ev {
+                    crate::engine_deps::DepEvent::Line(line) => {
+                        if self.dep_repair_lines.len() >= 500 {
+                            self.dep_repair_lines.remove(0);
+                        }
+                        self.dep_repair_lines.push(line);
+                    }
+                    crate::engine_deps::DepEvent::Done(_) => {
+                        self.dep_repair_rx = None;
+                        self.dep_repair_busy = false;
+                        self.dep_repair_show = false;
+                        // The fresh checks dialog shows the result.
+                        self.start_checks();
+                        self.open_checks_dialog = true;
+                    }
                 }
             }
         }
@@ -367,10 +405,50 @@ impl EnginePage {
         if active {
             ctx.request_repaint_after(Duration::from_millis(900));
         }
-        if self.action.is_some() || self.checks_rx.is_some() || self.checks_dialog_rx.is_some() {
+        if self.action.is_some()
+            || self.checks_rx.is_some()
+            || self.checks_dialog_rx.is_some()
+            || self.dep_repair_busy
+        {
             ctx.request_repaint_after(Duration::from_millis(80));
         }
         self.ensure_tab_state();
+    }
+
+    /// Download + install the missing engine dependencies the checks found
+    /// (user request 31.12.2026): progress goes to notifications and the
+    /// stderr log; the fresh checks dialog reopens when the worker is done.
+    fn spawn_dep_repair(&mut self) {
+        if self.dep_repair_busy {
+            return;
+        }
+        let Some(report) = self.checks.clone() else {
+            return;
+        };
+        let issues = crate::engine_deps::issues_from_report(&report);
+        if issues.is_empty() {
+            return;
+        }
+        self.dep_repair_busy = true;
+        self.dep_repair_show = true;
+        self.dep_repair_lines.clear();
+        let (tx, rx) = channel();
+        self.dep_repair_rx = Some(rx);
+        let shared = self.shared.clone();
+        std::thread::spawn(move || {
+            let engine_dir = crate::engine_deps::resolve_engine_dir(
+                &shared.with_config(|c| c.engine_dir.clone()),
+            );
+            let tx2 = tx.clone();
+            let res = crate::engine_deps::install_missing(&issues, &engine_dir, &|msg| {
+                crate::util::warn(&format!("[deps] {msg}"));
+                let _ = tx2.send(crate::engine_deps::DepEvent::Line(msg));
+            });
+            if let Err(err) = &res {
+                crate::util::warn(&format!("[deps] {err}"));
+            }
+            let _ = tx.send(crate::engine_deps::DepEvent::Done(res));
+        });
     }
 
     fn spawn_checks_dialog(&mut self) {
@@ -385,6 +463,14 @@ impl EnginePage {
         self.checks_dialog_busy = true;
         let shared = self.shared.clone();
         let lines = check_items(&report);
+        // The repair action appears only where it can run (Windows DLLs /
+        // venv) and only when the checks actually found a problem.
+        let issues = crate::engine_deps::issues_from_report(&report);
+        let tertiary = if cfg!(windows) && !issues.is_empty() {
+            Some(i18n::tr("Install missing"))
+        } else {
+            None
+        };
         std::thread::spawn(move || {
             let ans = crate::ui::install::ask_checks(
                 &shared,
@@ -392,10 +478,12 @@ impl EnginePage {
                 lines,
                 &i18n::tr("Open log"),
                 &i18n::tr("Check again"),
+                tertiary.as_deref(),
             );
             let action = match ans {
                 Some(0) => Some(CheckDialogAction::OpenLog),
                 Some(1) => Some(CheckDialogAction::CheckAgain),
+                Some(2) => Some(CheckDialogAction::InstallMissing),
                 _ => None,
             };
             let _ = tx.send(action);
@@ -520,6 +608,9 @@ impl EnginePage {
             }
         }
         widgets::tab_pane(ui, &out, |ui| self.render_tab_body(ui));
+        if self.dep_repair_show {
+            self.render_dep_repair_modal(ui);
+        }
         // Repaint while something is animating/loading.
         if self.action.is_some() || self.engine_probe.active {
             ui.ctx().request_repaint_after(Duration::from_millis(100));
@@ -795,6 +886,46 @@ impl EnginePage {
         } else {
             (i18n::tr("Checks"), VectorIcon::Check)
         }
+    }
+
+    /// Live modal over the engine page while the dependency worker runs
+    /// (user request 31.12.2026: «открой модальное окно в котором будут
+    /// видны действия и прогресс»): dimmed backdrop plus a centred card with
+    /// the action lines streaming in.
+    fn render_dep_repair_modal(&mut self, ui: &mut Ui) {
+        let area = ui.max_rect();
+        ui.painter()
+            .rect_filled(area, 0, Color32::from_black_alpha(140));
+        let w = (area.width() * 0.62).clamp(380.0, 640.0);
+        let h = (area.height() * 0.55).clamp(220.0, 420.0);
+        let rect = Rect::from_center_size(area.center(), vec2(w, h));
+        ui.painter().rect(
+            rect,
+            CornerRadius::same(widgets::CORNER_R as u8),
+            widgets::tab_pane_fill(ui),
+            Stroke::NONE,
+            egui::epaint::StrokeKind::Inside,
+        );
+        let mut child = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(rect.shrink(12.0))
+                .layout(egui::Layout::top_down(Align::Min)),
+        );
+        child.heading(RichText::new(i18n::tr("Engine dependencies")).strong());
+        child.horizontal(|ui| {
+            if self.dep_repair_busy {
+                ui.spinner();
+            }
+            ui.label(RichText::new(i18n::tr("Installing missing engine dependencies…")).weak());
+        });
+        egui::ScrollArea::vertical()
+            .id_salt("dep_repair_log")
+            .auto_shrink([false, false])
+            .show(&mut child, |ui| {
+                for line in &self.dep_repair_lines {
+                    ui.label(RichText::new(line).monospace().weak());
+                }
+            });
     }
 
     fn render_tab_body(&mut self, ui: &mut Ui) {
@@ -1582,6 +1713,64 @@ mod tests {
         assert!(filter_log_lines(raw, "", 3).contains("error broke"));
         assert_eq!(filter_log_lines(raw, "", 1), "Manager info");
         assert!(!filter_log_lines(raw, "", 2).contains("Manager info"));
+    }
+
+    /// The dependency-repair modal shows the live action lines over a
+    /// dimmed page while the worker runs (user request 31.12.2026).
+    #[test]
+    fn dep_repair_modal_shows_live_lines() {
+        let _lang = crate::ui::lang_test_guard();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let dir = std::env::temp_dir().join(format!("bm-engine-deps-{}", std::process::id()));
+        let mut cfg = crate::config::Config::default();
+        cfg.basalt_config = dir.join("no.json").to_string_lossy().into_owned();
+        cfg.launch_mode = crate::config::LAUNCH_MODE_COMMAND.to_string();
+        cfg.launch_command = String::new();
+        cfg.service = "bm-no-such-service".into();
+        cfg.monitor_url = "http://127.0.0.1:9".into();
+        cfg.models_dir = dir.to_string_lossy().into_owned();
+        let shared = crate::ui::new_context(cfg, crate::sudo::Sudo::new(""), rt.handle().clone());
+        let mut page = EnginePage::new(shared, EngineTab::Hardware);
+        page.dep_repair_show = true;
+        page.dep_repair_busy = true;
+        page.dep_repair_lines = vec!["cuBLAS: downloading libcublas".to_string()];
+        let ctx = egui::Context::default();
+        let size = egui::vec2(900.0, 600.0);
+        let mut input = egui::RawInput::default();
+        input.screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size));
+        input.viewports = std::iter::once((
+            egui::ViewportId::ROOT,
+            egui::ViewportInfo {
+                inner_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                ..Default::default()
+            },
+        ))
+        .collect();
+        let mut out = ctx.run_ui(input, |ui| page.render(ui));
+        out.textures_delta.clear();
+        let dim = Color32::from_black_alpha(140);
+        assert!(
+            out.shapes
+                .iter()
+                .any(|sh| matches!(&sh.shape, egui::epaint::Shape::Rect(r) if r.fill == dim)),
+            "dimmed backdrop missing"
+        );
+        let texts: Vec<String> = out
+            .shapes
+            .iter()
+            .filter_map(|sh| match &sh.shape {
+                egui::epaint::Shape::Text(t) => Some(t.galley.text().to_string()),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            texts.iter().any(|t| t == &i18n::tr("Engine dependencies")),
+            "modal title missing: {texts:?}"
+        );
+        assert!(
+            texts.iter().any(|t| t.contains("cuBLAS: downloading")),
+            "progress line missing: {texts:?}"
+        );
     }
 
     #[test]

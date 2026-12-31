@@ -12,6 +12,7 @@ pub mod config_translate;
 pub mod engine;
 pub mod engine_activity;
 pub mod engine_dashboard;
+pub mod engine_deps;
 pub mod engine_diag;
 pub mod engine_update;
 pub mod gguf;
@@ -35,9 +36,9 @@ pub mod transfer;
 pub mod transfer_worker;
 pub mod ui;
 pub mod util;
-pub mod webui_proxy;
 #[cfg(target_os = "linux")]
 pub mod wayland_icon;
+pub mod webui_proxy;
 
 // Windows-only helpers (UAC elevation + Service Control Manager control).
 #[cfg(windows)]

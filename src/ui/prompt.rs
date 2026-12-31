@@ -21,7 +21,7 @@ use egui::{Color32, FontId, Stroke, Ui};
 use serde::{Deserialize, Serialize};
 
 use crate::i18n;
-use crate::ui::{password, Shared};
+use crate::ui::{Shared, password};
 
 /// Answer produced by a prompt dialog.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -93,6 +93,9 @@ pub enum PromptSpec {
         secondary: String,
         /// Right action (index 1), e.g. check again.
         primary: String,
+        /// Optional leftmost action (index 2), e.g. install the missing
+        /// engine dependencies (user request 31.12.2026).
+        tertiary: Option<String>,
     },
     InputInt {
         title: String,
@@ -122,9 +125,7 @@ pub enum PromptSpec {
     /// the answer is `Bool(true)` on success. Rendered by
     /// [`crate::ui::password::PasswordState`]; the window keeps the fixed
     /// polkit-style geometry.
-    Password {
-        title: String,
-    },
+    Password { title: String },
 }
 
 impl PromptSpec {
@@ -236,7 +237,8 @@ fn measure_prompt_size(spec: &PromptSpec) -> [f32; 2] {
 pub(crate) fn modal_frame(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
     egui::CentralPanel::default()
         .frame(
-            egui::Frame::central_panel(ui.style()).inner_margin(egui::Margin::same(MODAL_MARGIN as i8)),
+            egui::Frame::central_panel(ui.style())
+                .inner_margin(egui::Margin::same(MODAL_MARGIN as i8)),
         )
         .show(ui, add);
 }
@@ -442,7 +444,9 @@ impl PromptApp {
         let got = ui.max_rect().size();
         if (got.x - want[0]).abs() > 1.0 || (got.y - want[1]).abs() > 1.0 {
             ui.ctx()
-                .send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(want[0], want[1])));
+                .send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(
+                    want[0], want[1],
+                )));
         }
         if super::esc_pressed(ui) {
             self.abort();
@@ -522,7 +526,9 @@ fn prompt_body(
                 }
             });
         }
-        PromptSpec::Question { text, default_yes, .. } => {
+        PromptSpec::Question {
+            text, default_yes, ..
+        } => {
             content(ui, None, true, text);
             ui.add_space(8.0);
             let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
@@ -571,7 +577,12 @@ fn prompt_body(
                 }
             });
         }
-        PromptSpec::Choice { text, options, cancel_label, .. } => {
+        PromptSpec::Choice {
+            text,
+            options,
+            cancel_label,
+            ..
+        } => {
             content(ui, None, true, text);
             ui.add_space(8.0);
             let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
@@ -608,6 +619,7 @@ fn prompt_body(
             lines,
             secondary,
             primary,
+            tertiary,
             ..
         } => {
             // Standard modal icon on the left; every check is a separate
@@ -627,11 +639,18 @@ fn prompt_body(
             // still produce the cancel answer.
             super::widgets::right_in_row(ui, |ui| {
                 // `right_to_left`: the first added button lands on the right.
-                // Keep the primary action there and the log action on the left.
+                // Keep the primary action there, the log action in the middle
+                // and the dependency repair on the left.
                 let check_again = dialog_button(ui, "refresh", primary.clone(), true).clicked();
                 let open_log = dialog_button(ui, "logs", secondary.clone(), false).clicked();
+                let install = match tertiary {
+                    Some(label) => dialog_button(ui, "download", label.clone(), true).clicked(),
+                    None => false,
+                };
                 if check_again || enter {
                     *finish = Some(PromptAnswer::Choice(Some(1)));
+                } else if install {
+                    *finish = Some(PromptAnswer::Choice(Some(2)));
                 } else if open_log {
                     *finish = Some(PromptAnswer::Choice(Some(0)));
                 }
@@ -703,8 +722,18 @@ fn paint_dialog_icon(ui: &mut Ui, show_icon: Option<MessageLevel>, question: boo
         (color, glyph, 20.0)
     };
     painter.circle_filled(center, 20.0, fill);
-    painter.circle_stroke(center, 20.0, Stroke::new(1.0, Color32::from_black_alpha(40)));
-    painter.text(center, egui::Align2::CENTER_CENTER, glyph, FontId::proportional(size), Color32::WHITE);
+    painter.circle_stroke(
+        center,
+        20.0,
+        Stroke::new(1.0, Color32::from_black_alpha(40)),
+    );
+    painter.text(
+        center,
+        egui::Align2::CENTER_CENTER,
+        glyph,
+        FontId::proportional(size),
+        Color32::WHITE,
+    );
 }
 
 /// Body text laid out through an explicit `LayoutJob`: no justification,
@@ -768,10 +797,7 @@ fn paint_check_line(ui: &mut Ui, state: PromptCheckState, text: &str) {
         let icon_rect = egui::Rect::from_center_size(box_rect.center(), egui::vec2(11.0, 11.0));
         crate::ui::vector_icons::paint_icon_on(ui.painter(), icon_rect, icon, color);
         ui.add_space(6.0);
-        ui.add(
-            egui::Label::new(egui::RichText::new(text))
-                .wrap_mode(egui::TextWrapMode::Wrap),
-        );
+        ui.add(egui::Label::new(egui::RichText::new(text)).wrap_mode(egui::TextWrapMode::Wrap));
         ui.add_space(2.0);
     });
 }
@@ -779,7 +805,12 @@ fn paint_check_line(ui: &mut Ui, state: PromptCheckState, text: &str) {
 /// Right-aligned dialog button with a Breeze-style glyph; `focused` paints
 /// the accent focus ring of the default button. Shared by the prompt family
 /// and the password dialog (reference standard, user request 22.12.2026).
-pub(crate) fn dialog_button(ui: &mut Ui, glyph: &str, text: impl Into<String>, focused: bool) -> egui::Response {
+pub(crate) fn dialog_button(
+    ui: &mut Ui,
+    glyph: &str,
+    text: impl Into<String>,
+    focused: bool,
+) -> egui::Response {
     let dark = ui.visuals().dark_mode;
     // Cached rasterisation + cached GPU texture (see `glyph_button`): the
     // glyph image depends only on (glyph, theme lightness).
@@ -890,6 +921,7 @@ mod tests {
             ],
             secondary: "Open log".into(),
             primary: "Check again".into(),
+            tertiary: Some("Install missing".into()),
         };
         let ctx = measure_context();
         let _guard = measure_guard();
@@ -961,6 +993,67 @@ mod tests {
             })
             .count();
         assert_eq!(checkboxes, 2, "one checkbox per check line");
+        // The dependency-repair action (user request 31.12.2026) sits on the
+        // same row, left of the log action.
+        let install = find("Install missing");
+        assert!(
+            install.right() < open_log.left(),
+            "repair action left of the log action: {install:?} {open_log:?}"
+        );
+        assert!(
+            (install.center().y - check_again.center().y).abs() < 1.0,
+            "repair action shares the row: {install:?}"
+        );
+        // Clicking it answers Choice(Some(2)).
+        let mut finish2: Option<PromptAnswer> = None;
+        let mut iv2 = 0i32;
+        let mut it2 = String::new();
+        let click_input = |ev: Vec<egui::Event>| {
+            let mut i = egui::RawInput::default();
+            i.screen_rect = Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(560.0, 400.0),
+            ));
+            i.viewports = std::iter::once((
+                egui::ViewportId::ROOT,
+                egui::ViewportInfo {
+                    inner_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(560.0, 400.0),
+                    )),
+                    ..Default::default()
+                },
+            ))
+            .collect();
+            i.events = ev;
+            i
+        };
+        for ev in [
+            vec![egui::Event::PointerMoved(install.center())],
+            vec![egui::Event::PointerButton {
+                pos: install.center(),
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::default(),
+            }],
+            vec![egui::Event::PointerButton {
+                pos: install.center(),
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::default(),
+            }],
+        ] {
+            let _out = ctx.run_ui(click_input(ev), |ui| {
+                modal_frame(ui, |ui| {
+                    prompt_body(ui, &spec, &mut iv2, &mut it2, &mut finish2);
+                });
+            });
+        }
+        assert_eq!(
+            finish2,
+            Some(PromptAnswer::Choice(Some(2))),
+            "the repair action answers index 2"
+        );
     }
 
     #[test]
@@ -1033,7 +1126,11 @@ mod tests {
         let qs = q.desired_size();
         assert_eq!(qs[0], MODAL_W);
         assert!(qs[1] > 0.0);
-        assert_eq!(qs, measure_prompt_size(&q), "size must match the measured body");
+        assert_eq!(
+            qs,
+            measure_prompt_size(&q),
+            "size must match the measured body"
+        );
 
         let msg = PromptSpec::Message {
             title: "Error".into(),
@@ -1046,7 +1143,10 @@ mod tests {
         let ch = PromptSpec::Choice {
             title: "Install Engine".into(),
             text: "The engine is not installed.".into(),
-            options: vec!["System service (systemd)".into(), "Launch command (run by the app)".into()],
+            options: vec![
+                "System service (systemd)".into(),
+                "Launch command (run by the app)".into(),
+            ],
             cancel_label: Some("Cancel".into()),
         };
         assert!(ch.desired_size()[1] > 150.0);
@@ -1138,7 +1238,8 @@ mod tests {
         let old = i18n::current_lang();
         i18n::load_languages(None);
         let short = "Done.".to_string();
-        let long = "First sentence here. Second sentence is much longer. Third sentence follows.".to_string();
+        let long = "First sentence here. Second sentence is much longer. Third sentence follows."
+            .to_string();
         for lang in ["en", "ru", "de", "tr", "zh", "ar", "ja", "ko"] {
             i18n::set_language(lang, None);
             let mk = |text: String| PromptSpec::Question {
@@ -1155,7 +1256,11 @@ mod tests {
                 s_long[1] >= s_short[1],
                 "longer text must not shrink the window in {lang}: {s_short:?} vs {s_long:?}"
             );
-            assert_eq!(s_long, mk(long.clone()).desired_size(), "measurement must be stable");
+            assert_eq!(
+                s_long,
+                mk(long.clone()).desired_size(),
+                "measurement must be stable"
+            );
         }
         i18n::set_language(&old, None);
     }

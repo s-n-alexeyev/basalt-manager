@@ -920,6 +920,11 @@
     "Basalt is stopped": "Basalt тоқтатылған",
     "Support the project": "Жобаны қолдау",
     "Select a model to see its parameters.": "Параметрлерін көру үшін модельді таңдаңыз.",
-    "Choose download folder": "Жүктеу папкасын таңдау"
+    "Choose download folder": "Жүктеу папкасын таңдау",
+    "Install missing": "Кемін орнату",
+    "Engine dependencies": "Қозғалтқыш тәуелділіктері",
+    "Installing missing engine dependencies…": "Қозғалтқыштың кем тәуелділіктері орнатылуда…",
+    "Engine dependencies installed.": "Қозғалтқыш тәуелділіктері орнатылды.",
+    "Engine dependencies install failed: {err}": "Қозғалтқыш тәуелділіктерін орнату сәтсіз: {err}"
   }
 }

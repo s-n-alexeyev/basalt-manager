@@ -920,6 +920,11 @@
     "Basalt is stopped": "Basalt durduruldu",
     "Support the project": "Projeyi destekle",
     "Select a model to see its parameters.": "Parametrelerini görmek için bir model seçin.",
-    "Choose download folder": "İndirme klasörü seç"
+    "Choose download folder": "İndirme klasörü seç",
+    "Install missing": "Eksikleri kur",
+    "Engine dependencies": "Motor bağımlılıkları",
+    "Installing missing engine dependencies…": "Eksik motor bağımlılıkları kuruluyor…",
+    "Engine dependencies installed.": "Motor bağımlılıkları kuruldu.",
+    "Engine dependencies install failed: {err}": "Motor bağımlılıkları kurulamadı: {err}"
   }
 }

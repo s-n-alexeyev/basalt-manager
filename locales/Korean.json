@@ -923,6 +923,11 @@
     "Basalt is stopped": "Basalt 중지됨",
     "Support the project": "프로젝트 후원",
     "Select a model to see its parameters.": "모델을 선택하면 매개변수가 표시됩니다.",
-    "Choose download folder": "다운로드 폴더 선택"
+    "Choose download folder": "다운로드 폴더 선택",
+    "Install missing": "누락분 설치",
+    "Engine dependencies": "엔진 종속성",
+    "Installing missing engine dependencies…": "누락된 엔진 종속성을 설치하는 중…",
+    "Engine dependencies installed.": "엔진 종속성이 설치되었습니다.",
+    "Engine dependencies install failed: {err}": "엔진 종속성을 설치하지 못했습니다: {err}"
   }
 }

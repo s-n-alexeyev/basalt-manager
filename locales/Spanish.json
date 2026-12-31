@@ -944,6 +944,11 @@
     "Basalt is stopped": "Basalt detenido",
     "Support the project": "Apoya el proyecto",
     "Select a model to see its parameters.": "Selecciona un modelo para ver sus parámetros.",
-    "Choose download folder": "Elegir carpeta de descarga"
+    "Choose download folder": "Elegir carpeta de descarga",
+    "Install missing": "Instalar lo faltante",
+    "Engine dependencies": "Dependencias del motor",
+    "Installing missing engine dependencies…": "Instalando las dependencias faltantes del motor…",
+    "Engine dependencies installed.": "Dependencias del motor instaladas.",
+    "Engine dependencies install failed: {err}": "No se pudieron instalar las dependencias del motor: {err}"
   }
 }

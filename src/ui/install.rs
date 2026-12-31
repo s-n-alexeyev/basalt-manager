@@ -161,15 +161,17 @@ pub fn ask_choice(
     }
 }
 
-/// Engine-checks dialog: structured checkbox rows plus two side-by-side
-/// actions. Returns `Some(0)` for the left (log) action, `Some(1)` for the
-/// right (check again) action and `None` on X / Escape.
+/// Engine-checks dialog: structured checkbox rows plus side-by-side actions.
+/// Returns `Some(0)` for the left (log) action, `Some(1)` for the right
+/// (check again), `Some(2)` for the optional leftmost repair action and
+/// `None` on X / Escape.
 pub fn ask_checks(
     shared: &Shared,
     title: &str,
     lines: Vec<crate::ui::prompt::PromptCheckLine>,
     secondary: &str,
     primary: &str,
+    tertiary: Option<&str>,
 ) -> Option<usize> {
     match ask_prompt(
         shared,
@@ -178,6 +180,7 @@ pub fn ask_checks(
             lines,
             secondary: secondary.to_string(),
             primary: primary.to_string(),
+            tertiary: tertiary.map(str::to_string),
         },
     ) {
         PromptAnswer::Choice(idx) => idx,
@@ -529,10 +532,7 @@ fn run_install_work(
         } else {
             i18n::tr("System service (systemd)")
         };
-        let options = vec![
-            service_label,
-            i18n::tr("Launch command (run by the app)"),
-        ];
+        let options = vec![service_label, i18n::tr("Launch command (run by the app)")];
         let text = i18n::tr_f(
             "The engine is not installed. Install version {version}?",
             &[("version", tag.as_str())],
@@ -671,7 +671,8 @@ fn run_install_work(
             install_error(shared, &tag, &err);
         }
         InstallResult::Ok { warning } => {
-            if mode == InstallMode::FreshCommand || (cfg!(windows) && mode == InstallMode::FreshUnit)
+            if mode == InstallMode::FreshCommand
+                || (cfg!(windows) && mode == InstallMode::FreshUnit)
             {
                 let config_path = base.config_path.clone();
                 let launch =

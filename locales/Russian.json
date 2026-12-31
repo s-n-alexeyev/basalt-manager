@@ -964,6 +964,11 @@
     "Basalt is stopped": "Basalt остановлен",
     "Support the project": "Поддержать проект",
     "Select a model to see its parameters.": "Выберите модель, чтобы увидеть её параметры.",
-    "Choose download folder": "Выбрать папку загрузки"
+    "Choose download folder": "Выбрать папку загрузки",
+    "Install missing": "Установить недостающее",
+    "Engine dependencies": "Зависимости движка",
+    "Installing missing engine dependencies…": "Устанавливаю недостающие зависимости движка…",
+    "Engine dependencies installed.": "Зависимости движка установлены.",
+    "Engine dependencies install failed: {err}": "Не удалось установить зависимости движка: {err}"
   }
 }

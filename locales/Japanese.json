@@ -920,6 +920,11 @@
     "Basalt is stopped": "Basalt は停止中",
     "Support the project": "プロジェクトを支援",
     "Select a model to see its parameters.": "モデルを選択するとパラメータが表示されます。",
-    "Choose download folder": "ダウンロードフォルダを選択"
+    "Choose download folder": "ダウンロードフォルダを選択",
+    "Install missing": "不足분을インストール",
+    "Engine dependencies": "エンジンの依存関係",
+    "Installing missing engine dependencies…": "不足しているエンジンの依存関係をインストール中…",
+    "Engine dependencies installed.": "エンジンの依存関係をインストールしました。",
+    "Engine dependencies install failed: {err}": "エンジンの依存関係をインストールできませんでした: {err}"
   }
 }
