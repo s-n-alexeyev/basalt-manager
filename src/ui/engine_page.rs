@@ -9,7 +9,7 @@
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::time::{Duration, Instant};
 
-use egui::{Align, Align2, Color32, CornerRadius, FontId, Rect, RichText, Sense, Stroke, Ui, pos2, vec2};
+use egui::{Align, Color32, CornerRadius, FontId, Rect, RichText, Sense, Stroke, Ui, pos2, vec2};
 
 use crate::engine::{self, normalize_server_state, is_loaded_server_state};
 use crate::engine_dashboard::EngineDashboard;
@@ -19,6 +19,7 @@ use crate::ui::engine_config::EngineConfigApp;
 use crate::ui::engine_version::EngineVersionApp;
 use crate::ui::logs::LogsApp;
 use crate::ui::main_window::{EngineAction, EngineProbe, ResourceProbe, run_engine_action};
+use crate::ui::prompt::{PromptCheckLine, PromptCheckState};
 use crate::ui::vector_icons::VectorIcon;
 use crate::ui::{Shared, widgets};
 
@@ -61,10 +62,11 @@ pub struct EnginePage {
     model_menu_open: bool,
     /// `/v1/models` snapshot (model id → raw status string).
     model_states: std::collections::HashMap<String, String>,
-    models_rx: Option<Receiver<(bool, std::collections::HashMap<String, String>)>>,
+    /// Full `/v1/models` rows (facts: context, GPU count, modality), shared
+    /// with the Overview model popup.
+    server_models: Vec<crate::engine::ServerModelRow>,
+    models_rx: Option<Receiver<(bool, std::collections::HashMap<String, String>, Vec<crate::engine::ServerModelRow>)>>,
     last_models_poll: Instant,
-    /// Copied model-name feedback `(name, at)`.
-    copied_model: Option<(String, Instant)>,
     /// Engine power action in flight.
     action: Option<EngineAction>,
     action_rx: Option<Receiver<Result<(), String>>>,
@@ -112,9 +114,9 @@ impl EnginePage {
             service,
             model_menu_open: false,
             model_states: std::collections::HashMap::new(),
+            server_models: Vec::new(),
             models_rx: None,
             last_models_poll: Instant::now() - Duration::from_secs(2),
-            copied_model: None,
             action: None,
             action_rx: None,
             checks: None,
@@ -293,13 +295,15 @@ impl EnginePage {
         // `/v1/models` poll (header count + menu + loaded state).
         if let Some(rx) = &self.models_rx {
             match rx.try_recv() {
-                Ok((active, states)) => {
+                Ok((active, states, rows)) => {
                     self.models_rx = None;
                     if active {
                         self.model_states = states;
+                        self.server_models = rows;
                         super::apply_server_model_states(&self.shared, &self.model_states);
                     } else {
                         self.model_states.clear();
+                        self.server_models.clear();
                     }
                 }
                 Err(TryRecvError::Empty) => {}
@@ -335,6 +339,7 @@ impl EnginePage {
                     .build()
                     .ok();
                 let mut states = std::collections::HashMap::new();
+                let mut rows = Vec::new();
                 if let Some(client) = client {
                     let mut req = client.get(&url);
                     if !key.is_empty() {
@@ -343,10 +348,11 @@ impl EnginePage {
                     if let Ok(resp) = req.send().await {
                         if let Ok(payload) = resp.json::<serde_json::Value>().await {
                             states = engine::parse_server_model_states(&payload);
+                            rows = engine::parse_server_models(&payload);
                         }
                     }
                 }
-                let _ = tx.send((true, states));
+                let _ = tx.send((true, states, rows));
             });
         }
         if active {
@@ -369,15 +375,14 @@ impl EnginePage {
         self.checks_dialog_rx = Some(rx);
         self.checks_dialog_busy = true;
         let shared = self.shared.clone();
-        let lines = checks_lines(&report);
+        let lines = check_items(&report);
         std::thread::spawn(move || {
-            let options = vec![i18n::tr("Open log"), i18n::tr("Check again")];
-            let ans = crate::ui::install::ask_choice(
+            let ans = crate::ui::install::ask_checks(
                 &shared,
                 &i18n::tr("Engine checks"),
-                &lines,
-                options,
-                Some(i18n::tr("Close")),
+                lines,
+                &i18n::tr("Open log"),
+                &i18n::tr("Check again"),
             );
             let action = match ans {
                 Some(0) => Some(CheckDialogAction::OpenLog),
@@ -534,20 +539,14 @@ impl EnginePage {
     fn render_toolbar(&mut self, ui: &mut Ui) {
         let active = self.active();
         let action_label = self.action.map(|a| a.label());
-        let status_color = crate::ui::main_window::success_color(ui);
-        let weak = ui.visuals().weak_text_color();
         let mut power_action: Option<EngineAction> = None;
         let mut menu_open = self.model_menu_open;
         let mut model_pick: Option<(String, &'static str)> = None;
-        let mut copied: Option<String> = None;
-        // Pre-copy the model list so the popup closure does not borrow self.
-        let mut model_ids: Vec<(String, String)> = self
-            .model_states
-            .iter()
-            .map(|(k, v)| (k.clone(), v.clone()))
-            .collect();
-        model_ids.sort();
-        let model_count = model_ids.len();
+        // Pre-copy the full model rows so the shared popup closure does not
+        // borrow self; facts and the power button come from the same data as
+        // the Overview selector.
+        let mut model_rows: Vec<crate::engine::ServerModelRow> = self.server_models.clone();
+        model_rows.sort_by(|a, b| a.id.cmp(&b.id));
 
         match self.tab {
             EngineTab::Hardware => {
@@ -570,17 +569,10 @@ impl EnginePage {
                             EngineAction::Start
                         });
                     }
-                    let cap = models_caption(
-                        if model_count == 0 && !self.current_engine_model().is_empty() {
-                            1
-                        } else {
-                            model_count as i64
-                        },
-                    );
                     let models_resp = widgets::tool_button(
                         ui,
                         VectorIcon::Models,
-                        &cap,
+                        &i18n::tr("Models"),
                         active && self.action.is_none(),
                     );
                     if models_resp.clicked() {
@@ -592,93 +584,12 @@ impl EnginePage {
                         .layout(egui::Layout::top_down_justified(Align::Min))
                         .width(320.0)
                         .show(|ui| {
-                            ui.spacing_mut().item_spacing.y = 2.0;
-                            if model_ids.is_empty() {
-                                ui.label(RichText::new(i18n::tr("No model loaded")).weak());
-                            }
-                            for (id, raw) in model_ids.iter() {
-                                let state = normalize_server_state(raw);
-                                let loaded = is_loaded_server_state(&state);
-                                let (st_word, st_col) = if loaded {
-                                    (i18n::tr("Loaded"), status_color)
-                                } else if matches!(state.as_str(), "loading" | "unloading") {
-                                    (i18n::tr("Loading"), ui.visuals().selection.bg_fill)
-                                } else {
-                                    (i18n::tr("Unloaded"), weak)
-                                };
-                                let row_resp = ui.allocate_exact_size(
-                                    vec2(ui.available_width(), 28.0),
-                                    Sense::click(),
-                                );
-                                let r = row_resp.0;
-                                if row_resp.1.hovered() {
-                                    ui.painter().rect_filled(
-                                        r,
-                                        CornerRadius::same(4),
-                                        ui.visuals().widgets.hovered.bg_fill,
-                                    );
-                                }
-                                let (hex, _) = ui.allocate_exact_size(vec2(8.0, 8.0), Sense::hover());
-                                ui.painter().circle_filled(hex.center(), 4.0, st_col);
-                                ui.painter().text(
-                                    pos2(r.left() + 18.0, r.center().y),
-                                    Align2::LEFT_CENTER,
-                                    id,
-                                    FontId::proportional(13.0),
-                                    ui.visuals().text_color(),
-                                );
-                                ui.painter().text(
-                                    pos2(r.right() - 8.0, r.center().y),
-                                    Align2::RIGHT_CENTER,
-                                    st_word,
-                                    FontId::proportional(11.0),
-                                    st_col,
-                                );
-                                if row_resp.1.clicked() {
-                                    copied = Some(id.clone());
-                                }
-                                if !loaded && !matches!(state.as_str(), "loading" | "unloading") {
-                                    let act = ui.allocate_exact_size(vec2(60.0, 22.0), Sense::click());
-                                    let ar = act.0;
-                                    if act.1.hovered() {
-                                        ui.painter().rect_filled(
-                                            ar,
-                                            CornerRadius::same(4),
-                                            ui.visuals().widgets.hovered.bg_fill,
-                                        );
-                                    }
-                                    ui.painter().text(
-                                        ar.center(),
-                                        Align2::CENTER_CENTER,
-                                        i18n::tr("Load"),
-                                        FontId::proportional(11.0),
-                                        ui.visuals().text_color(),
-                                    );
-                                    if act.1.clicked() {
-                                        model_pick = Some((id.clone(), "load"));
-                                    }
-                                } else if loaded {
-                                    let act = ui.allocate_exact_size(vec2(60.0, 22.0), Sense::click());
-                                    let ar = act.0;
-                                    if act.1.hovered() {
-                                        ui.painter().rect_filled(
-                                            ar,
-                                            CornerRadius::same(4),
-                                            ui.visuals().widgets.hovered.bg_fill,
-                                        );
-                                    }
-                                    ui.painter().text(
-                                        ar.center(),
-                                        Align2::CENTER_CENTER,
-                                        i18n::tr("Unload"),
-                                        FontId::proportional(11.0),
-                                        ui.visuals().text_color(),
-                                    );
-                                    if act.1.clicked() {
-                                        model_pick = Some((id.clone(), "unload"));
-                                    }
-                                }
-                            }
+                            crate::ui::main_window::model_menu_rows(
+                                ui,
+                                &model_rows,
+                                &mut model_pick,
+                                active && self.action.is_none(),
+                            );
                         });
                     self.render_hardware_bar(ui);
                     self.render_checks_link(ui);
@@ -717,51 +628,18 @@ impl EnginePage {
         if let Some(a) = power_action {
             self.request_action(a);
         }
-        if let Some(name) = copied {
-            ui.ctx().copy_text(name.clone());
-            self.copied_model = Some((name, Instant::now()));
-        }
         if let Some((id, verb)) = model_pick {
             self.post_model_action(&id, verb);
             self.model_menu_open = false;
         }
     }
 
-    /// Preflight-checks link (state-coloured), shown on the Hardware tab bar
-    /// (diagnostics belong there); opens the checks dialog on click.
+    /// Preflight-checks control in the Hardware toolbar. It uses the same
+    /// standard tool-button family as every other page; the caption carries
+    /// the check result and the glyph changes between success and failure.
     fn render_checks_link(&mut self, ui: &mut Ui) {
-        let (title, color) = self.checks_link_state(ui);
-        let weak = ui.visuals().weak_text_color();
-        let g = ui.ctx().fonts_mut(|f| {
-            f.layout_no_wrap(title.clone(), FontId::proportional(13.0), Color32::WHITE)
-        });
-        let w = 10.0 + 6.0 + g.size().x + 6.0 + 13.0;
-        let (r, resp) = ui.allocate_exact_size(vec2(w, 20.0), Sense::click());
-        if resp.hovered() {
-            ui.painter().rect_filled(
-                r,
-                CornerRadius::same(4),
-                ui.visuals().widgets.hovered.bg_fill,
-            );
-        }
-        ui.painter().circle_filled(pos2(r.left() + 5.0, r.center().y), 4.5, color);
-        ui.painter().text(
-            pos2(r.left() + 14.0, r.center().y),
-            Align2::LEFT_CENTER,
-            title,
-            FontId::proportional(13.0),
-            color,
-        );
-        crate::ui::vector_icons::paint_icon(
-            ui,
-            Rect::from_center_size(pos2(r.right() - 8.0, r.center().y), vec2(12.0, 12.0)),
-            VectorIcon::TriangleRight,
-            weak,
-        );
-        if resp
-            .on_hover_cursor(egui::CursorIcon::PointingHand)
-            .clicked()
-        {
+        let (title, icon) = self.checks_button_state();
+        if widgets::tool_button(ui, icon, &title, true).clicked() {
             self.click_check_link();
         }
     }
@@ -779,7 +657,7 @@ impl EnginePage {
         {
             crate::ui::host::open_monitor(&self.shared);
         }
-        if widgets::tool_button(ui, VectorIcon::Copy, &i18n::tr("Open in browser"), true).clicked()
+        if widgets::tool_button(ui, VectorIcon::Globe, &i18n::tr("Open in browser"), true).clicked()
         {
             let _ = open::that(self.base.clone());
         }
@@ -887,26 +765,26 @@ impl EnginePage {
         self.last_models_poll = Instant::now() - Duration::from_secs(2);
     }
 
-    fn checks_link_state(&self, ui: &Ui) -> (String, Color32) {
-        let accent = ui.visuals().selection.bg_fill;
-        let weak = ui.visuals().weak_text_color();
-        let green = crate::ui::main_window::success_color(ui);
+    fn checks_button_state(&self) -> (String, VectorIcon) {
         if self.checks_rx.is_some() {
-            return (i18n::tr("Checks"), weak);
+            return (i18n::tr("Checks"), VectorIcon::Refresh);
         }
         let Some(rep) = &self.checks else {
-            return (i18n::tr("Checks"), weak);
+            return (i18n::tr("Checks"), VectorIcon::Check);
         };
         if let Some(doc) = &rep.doctor {
-            let bad = doc.checks.iter().any(|c| !c.status.eq_ignore_ascii_case("ok"));
+            let bad = doc
+                .checks
+                .iter()
+                .any(|c| !c.status.eq_ignore_ascii_case("ok"));
             if bad || rep.has_problems() {
-                return (i18n::tr("Check engine"), accent);
+                return (i18n::tr("Check failed"), VectorIcon::Warning);
             }
         }
         if rep.available {
-            (i18n::tr("All checks passed"), green)
+            (i18n::tr("All checks passed"), VectorIcon::Check)
         } else {
-            (i18n::tr("Checks"), weak)
+            (i18n::tr("Checks"), VectorIcon::Check)
         }
     }
 
@@ -982,19 +860,17 @@ impl EnginePage {
                     };
                     ui.label(RichText::new(text).weak().size(13.0));
                 } else {
-                    // Compact card (user request 30.12.2026: «я просил
-                    // компактную карточку, а не портянку»): at most 560 px,
-                    // left aligned; several GPUs keep the two-column grid
-                    // when the row is wide enough.
+                    // The reference layout uses the full content width for a
+                    // single GPU card. Several GPUs still form a two-column
+                    // grid when there is room, with each card filling its
+                    // column rather than being capped at a narrow width.
                     let avail = ui.available_width().max(260.0);
                     let card_w = if gpus.len() == 1 {
-                        avail.min(GPU_CARD_MAX_W)
-                    } else if avail >= GPU_CARD_MAX_W * 2.0 + 20.0 {
-                        GPU_CARD_MAX_W
+                        avail
                     } else if avail >= 700.0 {
-                        ((avail - 20.0) * 0.5).max(260.0).min(GPU_CARD_MAX_W)
+                        ((avail - 20.0) * 0.5).max(260.0)
                     } else {
-                        avail.min(GPU_CARD_MAX_W)
+                        avail
                     };
                     ui.horizontal_wrapped(|ui| {
                         ui.spacing_mut().item_spacing = vec2(20.0, 16.0);
@@ -1253,8 +1129,6 @@ fn build_gpu_views(
     out
 }
 
-const GPU_CARD_MAX_W: f32 = 560.0;
-
 fn fit_gpu_name(ui: &Ui, text: &str, max_w: f32) -> String {
     let font = FontId::proportional(14.0);
     let width = |t: &str| -> f32 {
@@ -1292,7 +1166,7 @@ fn render_gpu_card(ui: &mut Ui, g: &DashGpuView) {
         let width = ui.available_width().max(60.0);
         ui.set_width(width);
         // Header: GPU name left, status dot + GPU index right (reference
-        // card layout, compact at <=560 px).
+        // full-width card layout).
         let (hrect, _) = ui.allocate_exact_size(vec2(width, 20.0), Sense::hover());
         let badge = format!("GPU {}", g.index);
         let bg = ui.ctx().fonts_mut(|f| {
@@ -1423,10 +1297,6 @@ fn system_line(ui: &mut Ui, label: &str, value: &str) {
     ui.add_space(4.0);
 }
 
-fn models_caption(count: i64) -> String {
-    i18n::tr_n("{count} models", count, &[]).to_uppercase()
-}
-
 fn system_uptime() -> String {
     let Ok(text) = std::fs::read_to_string("/proc/uptime") else {
         return "—".to_string();
@@ -1480,34 +1350,57 @@ fn compute_checks(shared: &Shared) -> PreflightReport {
     ))
 }
 
-fn checks_lines(rep: &PreflightReport) -> String {
-    let mut lines: Vec<String> = Vec::new();
+fn check_items(rep: &PreflightReport) -> Vec<PromptCheckLine> {
+    let mut lines: Vec<PromptCheckLine> = Vec::new();
     if let Some(doc) = &rep.doctor {
         for c in &doc.checks {
-            let ok = c.status.eq_ignore_ascii_case("ok");
-            let mark = if ok { "✓" } else if c.status.eq_ignore_ascii_case("warn") { "!" } else { "✗" };
+            let state = if c.status.eq_ignore_ascii_case("ok") {
+                PromptCheckState::Ok
+            } else if c.status.eq_ignore_ascii_case("warn") {
+                PromptCheckState::Warn
+            } else {
+                PromptCheckState::Fail
+            };
             let msg = if c.message.trim().is_empty() {
                 c.id.clone()
             } else {
                 c.message.clone()
             };
-            lines.push(format!("{mark} {msg}"));
+            lines.push(PromptCheckLine { state, text: msg });
         }
     }
     if let Some(cc) = &rep.config {
         if !cc.ok || !cc.errors.is_empty() {
             for e in &cc.errors {
-                lines.push(format!("✗ {}", e.message));
+                lines.push(PromptCheckLine {
+                    state: PromptCheckState::Fail,
+                    text: e.message.clone(),
+                });
             }
         }
     }
     if lines.is_empty() {
-        lines.extend(rep.summary_lines());
+        for line in rep.summary_lines() {
+            let state = if line.starts_with('✓') {
+                PromptCheckState::Ok
+            } else if line.starts_with('✗') {
+                PromptCheckState::Fail
+            } else {
+                PromptCheckState::Warn
+            };
+            lines.push(PromptCheckLine {
+                state,
+                text: line.trim_start_matches(|c| "✓✗· ".contains(c)).to_string(),
+            });
+        }
     }
     if lines.is_empty() {
-        lines.push(i18n::tr("No check results yet"));
+        lines.push(PromptCheckLine {
+            state: PromptCheckState::Warn,
+            text: i18n::tr("No check results yet"),
+        });
     }
-    lines.join("\n")
+    lines
 }
 
 fn paint_status_hex(p: &egui::Painter, center: egui::Pos2, r: f32, color: Color32) {
@@ -1591,32 +1484,35 @@ mod tests {
     }
 
     #[test]
-    fn checks_lines_fall_back_when_empty() {
+    fn check_items_use_one_structured_line_per_result() {
         let rep = PreflightReport::default();
-        let lines = checks_lines(&rep);
-        assert!(lines.contains("Config check") || !lines.is_empty());
+        let lines = check_items(&rep);
+        assert!(!lines.is_empty());
         let doc = PreflightReport {
             doctor: Some(crate::engine_diag::DoctorReport {
                 schema: 1,
                 ok: false,
-                checks: vec![crate::engine_diag::DoctorCheck {
-                    id: "gpu".into(),
-                    status: "fail".into(),
-                    message: "No GPU".into(),
-                }],
+                checks: vec![
+                    crate::engine_diag::DoctorCheck {
+                        id: "gpu".into(),
+                        status: "fail".into(),
+                        message: "No GPU".into(),
+                    },
+                    crate::engine_diag::DoctorCheck {
+                        id: "ram".into(),
+                        status: "warn".into(),
+                        message: "Low RAM".into(),
+                    },
+                ],
             }),
             ..Default::default()
         };
-        assert_eq!(checks_lines(&doc), "✗ No GPU");
-    }
-
-    #[test]
-    fn models_caption_is_plural_and_uppercase() {
-        let s8 = models_caption(8);
-        assert!(s8.contains('8'));
-        assert_eq!(s8, s8.to_uppercase());
-        let s1 = models_caption(1);
-        assert!(s1.contains('1'));
+        let lines = check_items(&doc);
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines[0].state, PromptCheckState::Fail);
+        assert_eq!(lines[0].text, "No GPU");
+        assert_eq!(lines[1].state, PromptCheckState::Warn);
+        assert_eq!(lines[1].text, "Low RAM");
     }
 
     /// Headless Hardware tab renders desktop cards with correct GiB units,
@@ -1734,9 +1630,12 @@ mod tests {
         assert!(joined.contains("AMD Ryzen 7 7700"), "{joined}");
         assert!(texts.contains(&i18n::tr("Versions")), "tabs: {joined}");
         assert!(texts.contains(&i18n::tr("Log")), "tabs: {joined}");
+        assert!(
+            texts.contains(&i18n::tr("Models")),
+            "models toolbar cell uses the plain caption: {joined}"
+        );
 
-        // User report 30.12.2026: «сделай нормальную карточку устройства, а
-        // то все данные раскиданы по углам». A single GPU fills the row, and
+        // User report 31.12.2026: the GPU card spans the full content width;
         // its blocks stay grouped instead of hugging opposite corners.
         fn collect_placed(shape: &egui::Shape, out: &mut Vec<(String, Rect)>) {
             match shape {
@@ -1785,25 +1684,26 @@ mod tests {
             .max_by(|a, b| a.width().partial_cmp(&b.width()).unwrap())
             .expect("GPU card frame rendered");
         assert!(
-            card.width() <= 560.5 && card.width() > 400.0,
-            "single GPU card must be compact (max 560 px): got {} wide: {card:?}",
-            card.width()
+            card.width() > size.x - 80.0,
+            "single GPU card must span the full content width: got {} wide in {}: {card:?}",
+            card.width(),
+            size.x
         );
         assert!(
             card.height() < 190.0,
-            "compact GPU card should stay low, got {}: {card:?}",
+            "GPU card should stay low, got {}: {card:?}",
             card.height()
         );
         let heading_rect = find_rect(&i18n::tr("Graphics cards"));
         assert!(
             (card.left() - heading_rect.left()).abs() < 4.0,
-            "compact GPU card must sit left-aligned: card {card:?}, heading {heading_rect:?}"
+            "GPU card must sit left-aligned: card {card:?}, heading {heading_rect:?}"
         );
         let name_rect = find_rect("RTX 5070 Ti");
         let badge_rect = find_rect("GPU 0");
         assert!(
             (card.right() - 12.0 - badge_rect.right()).abs() < 3.0,
-            "GPU badge must sit at the right edge of the compact card: card {card:?}, badge {badge_rect:?}"
+            "GPU badge must sit at the right edge of the card: card {card:?}, badge {badge_rect:?}"
         );
         assert!(
             badge_rect.left() > name_rect.right() + 8.0,

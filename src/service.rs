@@ -1257,6 +1257,7 @@ mod tests {
         parts.iter().map(|s| s.to_string()).collect()
     }
 
+    #[cfg(unix)]
     #[test]
     fn command_argument_tokens_split_flags_and_values() {
         let a = argv(&["basalt", "--config", "/opt/x/cfg.json", "--port=8080", "-v", "/opt/bin/basalt"]);
@@ -1269,6 +1270,7 @@ mod tests {
         assert!(values.contains("basalt"));
     }
 
+    #[cfg(unix)]
     #[test]
     fn command_args_compatible_requires_target_subset() {
         let target = argv(&["basalt", "--config", "/x/cfg.json"]);
@@ -1280,6 +1282,7 @@ mod tests {
         assert!(command_args_compatible(&argv(&["basalt"]), &proc_bad));
     }
 
+    #[cfg(unix)]
     #[test]
     fn is_server_command_detects_serve_variants() {
         assert!(is_server_command(&argv(&["basalt", "serve", "--config", "/x"])));
@@ -1289,6 +1292,7 @@ mod tests {
         assert!(!is_server_command(&argv(&["sleep", "30"])));
     }
 
+    #[cfg(unix)]
     #[test]
     fn command_identity_resolves_paths_and_flags() {
         let id = command_identity("/bin/sleep 30 --config /etc/hostname").unwrap();

@@ -595,7 +595,9 @@ mod tests {
             let back: Msg = serde_json::from_str(&s).unwrap();
             assert!(format!("{back:?}").starts_with(&format!("{:?}", m)[..3]));
         }
-        // Listener flow: one connection, one message.
+        // Listener flow: one connection, one message (Unix-domain sockets).
+        #[cfg(unix)]
+        {
         let (tx, rx) = mpsc::channel();
         let path = std::env::temp_dir().join(format!(
             "bm-ipc-test-{}.sock",
@@ -633,5 +635,6 @@ mod tests {
         }
         handle.join().unwrap();
         let _ = std::fs::remove_file(&path);
+        }
     }
 }

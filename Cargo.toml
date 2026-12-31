@@ -50,7 +50,10 @@ eframe = { version = "0.38", default-features = false, features = [
     "web_screen_reader",
     "wgpu",
 ] }
-egui = "0.38"
+egui = { version = "0.38", features = ["experimental"] }
+# Native OS file/folder dialogs. The blocking rfd API runs from a small worker
+# thread so the egui thread never blocks while a desktop dialog is open.
+rfd = "0.18"
 tray-icon = { version = "0.28", default-features = false }
 
 # serialization / config

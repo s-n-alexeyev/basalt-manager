@@ -7,12 +7,15 @@
 //! close behavior: X, Escape, Ctrl+Q, or losing focus. No Close button.
 
 use egui::text::{LayoutJob, TextFormat};
-use egui::{Color32, FontId, RichText, Ui};
+use egui::{
+    Color32, CornerRadius, FontId, Rect, RichText, Sense, Stroke, Ui, pos2, vec2,
+};
 
 use crate::i18n;
 use crate::icon;
 use crate::paths;
-use crate::ui::Shared;
+use crate::ui::{Shared, widgets, vector_icons};
+use vector_icons::VectorIcon;
 
 /// Original `root_layout.setContentsMargins(24, 22, 24, 20)`.
 const MARGIN_LEFT: f32 = 24.0;
@@ -32,6 +35,9 @@ const PARA_MARGIN_BOTTOM: f32 = 12.0;
 const MAX_BODY_WIDTH: f32 = 960.0;
 const MIN_BODY_WIDTH: f32 = 240.0;
 const ICON_SIZE: f32 = 48.0;
+/// Donation card moved from Overview to About (user request 31.12.2026).
+const DONATION_CARD_H: f32 = 72.0;
+const DONATION_GAP: f32 = 14.0;
 
 /// Focus-loss debounce transition (see `AboutApp::focus_lost_at`): returns
 /// true when the window HELD focus for at least `hold_min` (a map flicker or
@@ -100,6 +106,8 @@ pub struct AboutApp {
     /// parse) re-runs only when the interface language changes, not every
     /// frame (user request 22.12.2026: memory/CPU efficiency).
     measured_lang: String,
+    /// Donation tile whose address was copied, with the feedback deadline.
+    donation_copied: Option<(usize, std::time::Instant)>,
 }
 
 /// One rendered chunk of the original's rich-text body.
@@ -343,6 +351,7 @@ impl AboutApp {
             last_h: 0.0,
             body_w: 0.0,
             measured_lang: String::new(),
+            donation_copied: None,
         };
         // Headless measure pass: derive content-fit fixed window size like the
         // original `adjustSize` + `setFixedSize`. The width is the unwrapped
@@ -448,7 +457,13 @@ impl AboutApp {
                 body_h += g.size().y + PARA_MARGIN_BOTTOM;
             }
             self.desired_w = body_w + MARGIN_LEFT + MARGIN_RIGHT;
-            self.desired_h = MARGIN_TOP + ICON_SIZE + ROOT_SPACING + body_h + MARGIN_BOTTOM;
+            self.desired_h = MARGIN_TOP
+                + ICON_SIZE
+                + ROOT_SPACING
+                + body_h
+                + DONATION_GAP
+                + DONATION_CARD_H
+                + MARGIN_BOTTOM;
             self.body_w = body_w;
             self.measured_lang = lang;
         }
@@ -611,6 +626,13 @@ impl AboutApp {
                 ui.painter().galley(rect.min, galley, body_text);
                 ui.add_space(PARA_MARGIN_BOTTOM);
             }
+            ui.add_space(DONATION_GAP);
+            let card_w = ui.available_width().max(120.0);
+            let (card_rect, _) = ui.allocate_exact_size(
+                vec2(card_w, DONATION_CARD_H),
+                egui::Sense::hover(),
+            );
+            self.render_donations(ui, card_rect);
         });
         if let Some(url) = link_clicked {
             ui.ctx().open_url(egui::OpenUrl::new_tab(url));
@@ -637,6 +659,169 @@ impl AboutApp {
                     )));
                 self.last_h = self.desired_h;
             }
+        }
+    }
+
+    /// Donation card inside About: PayPal link, Bitcoin and Ethereum
+    /// (ETH/USDT ERC-20) addresses. Click PayPal to open the page; click any
+    /// crypto address (or any copy icon) to copy.
+    fn render_donations(&mut self, ui: &mut Ui, card: Rect) {
+        if let Some((_, at)) = self.donation_copied {
+            if at.elapsed() >= std::time::Duration::from_millis(1500) {
+                self.donation_copied = None;
+            }
+        }
+        let visuals = ui.visuals().clone();
+        let p = ui.painter().with_clip_rect(card);
+        p.rect_filled(
+            card,
+            CornerRadius::same(widgets::CORNER_R as u8),
+            widgets::tab_pane_fill(ui),
+        );
+        let heart = Rect::from_min_size(
+            pos2(card.left() + 14.0, card.center().y - 7.0),
+            vec2(14.0, 14.0),
+        );
+        vector_icons::paint_icon_on(&p, heart, VectorIcon::Heart, visuals.selection.bg_fill);
+        let title = i18n::tr("Support the project");
+        let tg = ui.ctx().fonts_mut(|f| {
+            f.layout_no_wrap(title, FontId::proportional(13.0), Color32::WHITE)
+        });
+        let title_x = heart.right() + 7.0;
+        let title_y = card.center().y - tg.size().y * 0.5;
+        p.galley(pos2(title_x, title_y), tg.clone(), visuals.strong_text_color());
+        let tiles_x = title_x + tg.size().x + 16.0;
+        let tiles_w = (card.right() - 14.0 - tiles_x).max(120.0);
+        let gap = 8.0_f32;
+        let tile_w = ((tiles_w - gap * 2.0) / 3.0).max(70.0);
+        let tile_top = card.top() + 12.0;
+        let tile_h = (card.height() - 24.0).max(24.0);
+        let items: [(&str, &str, &str, bool); 3] = [
+            (
+                "PayPal",
+                paths::DONATE_PAYPAL_TEXT,
+                paths::DONATE_PAYPAL_URL,
+                true,
+            ),
+            ("Bitcoin", paths::DONATE_BTC, paths::DONATE_BTC, false),
+            (
+                "Ethereum · ETH/USDT (ERC-20)",
+                paths::DONATE_ETH,
+                paths::DONATE_ETH,
+                false,
+            ),
+        ];
+        for (idx, (label, display, full, is_link)) in items.iter().enumerate() {
+            let x = tiles_x + idx as f32 * (tile_w + gap);
+            let t = Rect::from_min_size(pos2(x, tile_top), vec2(tile_w, tile_h));
+            let tile_resp =
+                ui.interact(t, ui.scope_id().with(("donation_tile", idx)), Sense::click());
+            let copy_rect = Rect::from_center_size(
+                pos2(t.right() - 17.0, t.center().y),
+                vec2(24.0, 24.0),
+            );
+            let copy_resp = ui.interact(
+                copy_rect,
+                ui.scope_id().with(("donation_copy", idx)),
+                Sense::click(),
+            );
+            let hovered = tile_resp.hovered() || copy_resp.hovered();
+            let base = widgets::pane_fill(ui);
+            let fill = if hovered {
+                widgets::mix_color(base, visuals.selection.bg_fill, 0.20)
+            } else {
+                base
+            };
+            p.rect(
+                t,
+                CornerRadius::same(8),
+                fill,
+                Stroke::NONE,
+                egui::StrokeKind::Inside,
+            );
+            if copy_resp.hovered() {
+                p.rect_filled(
+                    copy_rect,
+                    CornerRadius::same(6),
+                    visuals.widgets.hovered.bg_fill,
+                );
+            }
+            let copied_here = self.donation_copied.is_some_and(|(i, at)| {
+                i == idx && at.elapsed() < std::time::Duration::from_millis(1500)
+            });
+            let text_max = (tile_w - 8.0 - 30.0).max(20.0);
+            let label_txt = if copied_here {
+                i18n::tr("Copied")
+            } else {
+                (*label).to_string()
+            };
+            let label_fit = super::main_window::fit_text_to_width(
+                ui,
+                &label_txt,
+                FontId::proportional(10.5),
+                text_max,
+            );
+            let lg = ui.ctx().fonts_mut(|f| {
+                f.layout_no_wrap(label_fit, FontId::proportional(10.5), Color32::WHITE)
+            });
+            let label_col = if copied_here {
+                super::main_window::success_color(ui)
+            } else {
+                visuals.selection.bg_fill
+            };
+            p.galley(pos2(t.left() + 8.0, t.top() + 6.0), lg, label_col);
+            let addr_fit = super::main_window::fit_text_to_width(
+                ui,
+                display,
+                FontId::monospace(10.5),
+                text_max,
+            );
+            let ag = ui.ctx().fonts_mut(|f| {
+                f.layout_no_wrap(addr_fit, FontId::monospace(10.5), Color32::WHITE)
+            });
+            p.galley(
+                pos2(t.left() + 8.0, t.top() + 24.0),
+                ag,
+                visuals.text_color(),
+            );
+            let copy_icon = if copied_here {
+                VectorIcon::Check
+            } else {
+                VectorIcon::Copy
+            };
+            let icon_col = if copied_here {
+                super::main_window::success_color(ui)
+            } else {
+                visuals.weak_text_color()
+            };
+            vector_icons::paint_icon_on(
+                &p,
+                Rect::from_center_size(copy_rect.center(), vec2(14.0, 14.0)),
+                copy_icon,
+                icon_col,
+            );
+            let tile_clicked = tile_resp.clicked();
+            let copy_clicked = copy_resp.clicked();
+            let _ = tile_resp.on_hover_text(format!("{} — {}", label, full));
+            let _ = copy_resp.on_hover_text(i18n::tr("Copy"));
+            if hovered {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            }
+            if copy_clicked {
+                ui.ctx().copy_text(full.to_string());
+                self.donation_copied = Some((idx, std::time::Instant::now()));
+            } else if tile_clicked {
+                if *is_link {
+                    ui.ctx()
+                        .open_url(egui::OpenUrl::new_tab(full.to_string()));
+                } else {
+                    ui.ctx().copy_text(full.to_string());
+                    self.donation_copied = Some((idx, std::time::Instant::now()));
+                }
+            }
+        }
+        if self.donation_copied.is_some() {
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(150));
         }
     }
 }
@@ -766,6 +951,117 @@ mod tests {
             hovered_link(&galley, &links, pos.to_vec2()).as_deref(),
             Some("https://a")
         );
+    }
+
+    #[test]
+    fn about_donation_card_renders_and_copies_btc() {
+        let _lang = crate::ui::lang_test_guard();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let shared = crate::ui::new_context(
+            crate::config::Config::default(),
+            crate::sudo::Sudo::new(""),
+            rt.handle().clone(),
+        );
+        let mut app = AboutApp::new(shared);
+        app.page_mode = true;
+        // The headless measure pass leaves `body_w` at 0 when the test
+        // process uses the empty default language sentinel. Give the page a
+        // realistic body width instead of testing the degenerate 240 px case.
+        app.body_w = 700.0;
+        app.desired_w = 700.0 + MARGIN_LEFT + MARGIN_RIGHT;
+        app.desired_h = 360.0;
+        let ctx = egui::Context::default();
+        let size = egui::vec2(1280.0, 900.0);
+        let raw = |events: Vec<egui::Event>| {
+            let mut input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                ..Default::default()
+            };
+            input.viewports = std::iter::once((
+                egui::ViewportId::ROOT,
+                egui::ViewportInfo {
+                    inner_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                    ..Default::default()
+                },
+            ))
+            .collect();
+            input.events = events;
+            input
+        };
+        let mut out = ctx.run_ui(raw(vec![]), |ui| app.render(ui));
+        out.textures_delta.clear();
+        let texts: Vec<String> = out
+            .shapes
+            .iter()
+            .filter_map(|sh| match &sh.shape {
+                egui::epaint::Shape::Text(t) => Some(t.galley.text().to_string()),
+                _ => None,
+            })
+            .collect();
+        let joined = texts.join(" | ");
+        assert!(joined.contains(&i18n::tr("Support the project")), "{joined}");
+        // The narrow About card ellipsises long addresses visually; the full
+        // value remains in the tooltip and is what the copy control copies.
+        assert!(joined.contains("bc1q"), "{joined}");
+        assert!(joined.contains("0x73"), "{joined}");
+        let mut tiles: Vec<Rect> = out
+            .shapes
+            .iter()
+            .filter_map(|sh| match &sh.shape {
+                egui::epaint::Shape::Rect(r)
+                    if r.corner_radius == CornerRadius::same(8)
+                        && (r.rect.height() - (DONATION_CARD_H - 24.0)).abs() < 1.5
+                        && r.rect.width() > 80.0 =>
+                {
+                    Some(r.rect)
+                }
+                _ => None,
+            })
+            .collect();
+        tiles.sort_by(|a, b| a.left().partial_cmp(&b.left()).unwrap());
+        assert_eq!(tiles.len(), 3, "PayPal/BTC/ETH tiles: {tiles:?}");
+        let at = pos2(tiles[1].right() - 17.0, tiles[1].center().y);
+        let mut out = ctx.run_ui(
+            raw(vec![
+                egui::Event::PointerMoved(at),
+                egui::Event::PointerButton {
+                    pos: at,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::default(),
+                },
+            ]),
+            |ui| app.render(ui),
+        );
+        out.textures_delta.clear();
+        let mut out = ctx.run_ui(
+            raw(vec![
+                egui::Event::PointerMoved(at),
+                egui::Event::PointerButton {
+                    pos: at,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::default(),
+                },
+            ]),
+            |ui| app.render(ui),
+        );
+        out.textures_delta.clear();
+        assert!(
+            app.donation_copied.is_some_and(|(i, _)| i == 1),
+            "BTC copy click: {:?}",
+            app.donation_copied
+        );
+        let mut out = ctx.run_ui(raw(vec![]), |ui| app.render(ui));
+        out.textures_delta.clear();
+        let copied = out
+            .shapes
+            .iter()
+            .any(|sh| match &sh.shape {
+                egui::epaint::Shape::Text(t) => t.galley.text() == i18n::tr("Copied"),
+                _ => false,
+            });
+        assert!(copied, "copy feedback must be visible");
     }
 
     #[test]

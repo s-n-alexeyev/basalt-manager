@@ -102,7 +102,6 @@ impl MainPage {
 /// A subpage shown inside the main window instead of a separate dialog.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Subpage {
-    Bench(String, PathBuf),
     ModelParams(PathBuf),
     About,
     SetupWizard,
@@ -146,13 +145,10 @@ pub fn target_from_dialog(kind: &DialogKind) -> Option<MainTarget> {
             crate::ui::engine_page::EngineTab::Config,
         ),
         DialogKind::TorrentSearch(p) => MainTarget::TorrentsSearch(p.clone()),
-        DialogKind::Bench(n, p) => MainTarget::Subpage(Subpage::Bench(n.clone(), p.clone())),
         DialogKind::ModelParams(p) => MainTarget::Subpage(Subpage::ModelParams(p.clone())),
         DialogKind::About => MainTarget::Subpage(Subpage::About),
         DialogKind::SetupWizard => MainTarget::Subpage(Subpage::SetupWizard),
-        DialogKind::Prompt { .. }
-        | DialogKind::FilePicker { .. }
-        | DialogKind::TorrentCreate { .. } => return None,
+        DialogKind::Prompt { .. } | DialogKind::TorrentCreate { .. } => return None,
     })
 }
 
@@ -1276,9 +1272,6 @@ const MODEL_STRIP_H: f32 = 32.0;
 /// Width reserved for the right-aligned engine toggle block.
 const MODEL_STRIP_RIGHT_RESERVE: f32 = 240.0;
 const MODEL_ROW_H: f32 = 46.0;
-/// Overview donations card at the bottom edge of the page.
-const DONATION_CARD_H: f32 = 72.0;
-const DONATION_CARD_GAP: f32 = 8.0;
 
 /// True when a model is really loaded according to `/v1/models`.
 fn is_loaded_model_row(row: &crate::engine::ServerModelRow) -> bool {
@@ -1312,7 +1305,7 @@ fn loaded_model_id(
 }
 
 /// Fit text to `max_w`, truncating with an ellipsis when needed.
-fn fit_text_to_width(ui: &Ui, text: &str, font: FontId, max_w: f32) -> String {
+pub(crate) fn fit_text_to_width(ui: &Ui, text: &str, font: FontId, max_w: f32) -> String {
     let width = |t: &str| -> f32 {
         ui.ctx()
             .fonts_mut(|f| f.layout_no_wrap(t.to_string(), font.clone(), Color32::WHITE).size().x)
@@ -1444,7 +1437,7 @@ fn model_power_verb(row: &crate::engine::ServerModelRow) -> Option<&'static str>
 
 /// Popup list of models: name + facts line (context, cards, modality icons)
 /// and a power button on the right for Load / Unload.
-fn model_menu_rows(
+pub(crate) fn model_menu_rows(
     ui: &mut Ui,
     rows: &[crate::engine::ServerModelRow],
     model_pick: &mut Option<(String, &'static str)>,
@@ -1574,8 +1567,6 @@ pub struct HomePage {
     server_models: Vec<crate::engine::ServerModelRow>,
     models_rx: Option<Receiver<(bool, Vec<crate::engine::ServerModelRow>)>>,
     last_models_poll: Instant,
-    /// Donation cell copied feedback (0 PayPal, 1 BTC, 2 ETH).
-    donation_copied: Option<(usize, Instant)>,
 }
 
 /// True while the live snapshot is hot: generating / reading or a slot works.
@@ -1599,7 +1590,6 @@ impl HomePage {
             server_models: Vec::new(),
             models_rx: None,
             last_models_poll: Instant::now() - Duration::from_secs(2),
-            donation_copied: None,
         }
     }
 
@@ -1785,169 +1775,6 @@ impl HomePage {
         }
     }
 
-    /// Donation card pinned to the bottom edge of Overview: PayPal link,
-    /// Bitcoin and Ethereum (ETH/USDT ERC-20) addresses. Click PayPal to open
-    /// the page; click any crypto address (or any copy icon) to copy.
-    fn render_donations(&mut self, ui: &mut Ui, card: Rect) {
-        if let Some((_, at)) = self.donation_copied {
-            if at.elapsed() >= Duration::from_millis(1500) {
-                self.donation_copied = None;
-            }
-        }
-        let visuals = ui.visuals().clone();
-        let p = ui.painter().with_clip_rect(card);
-        p.rect_filled(
-            card,
-            CornerRadius::same(widgets::CORNER_R as u8),
-            widgets::tab_pane_fill(ui),
-        );
-        let heart = Rect::from_min_size(
-            pos2(card.left() + 14.0, card.center().y - 7.0),
-            vec2(14.0, 14.0),
-        );
-        vector_icons::paint_icon_on(&p, heart, VectorIcon::Heart, visuals.selection.bg_fill);
-        let title = i18n::tr("Support the project");
-        let tg = ui.ctx().fonts_mut(|f| {
-            f.layout_no_wrap(title, FontId::proportional(13.0), Color32::WHITE)
-        });
-        let title_x = heart.right() + 7.0;
-        let title_y = card.center().y - tg.size().y * 0.5;
-        p.galley(pos2(title_x, title_y), tg.clone(), visuals.strong_text_color());
-        let tiles_x = title_x + tg.size().x + 16.0;
-        let tiles_w = (card.right() - 14.0 - tiles_x).max(120.0);
-        let gap = 8.0_f32;
-        let tile_w = ((tiles_w - gap * 2.0) / 3.0).max(70.0);
-        let tile_top = card.top() + 12.0;
-        let tile_h = (card.height() - 24.0).max(24.0);
-        let items: [(&str, &str, &str, bool); 3] = [
-            (
-                "PayPal",
-                paths::DONATE_PAYPAL_TEXT,
-                paths::DONATE_PAYPAL_URL,
-                true,
-            ),
-            ("Bitcoin", paths::DONATE_BTC, paths::DONATE_BTC, false),
-            (
-                "Ethereum · ETH/USDT (ERC-20)",
-                paths::DONATE_ETH,
-                paths::DONATE_ETH,
-                false,
-            ),
-        ];
-        for (idx, (label, display, full, is_link)) in items.iter().enumerate() {
-            let x = tiles_x + idx as f32 * (tile_w + gap);
-            let t = Rect::from_min_size(pos2(x, tile_top), vec2(tile_w, tile_h));
-            let tile_resp =
-                ui.interact(t, ui.scope_id().with(("donation_tile", idx)), Sense::click());
-            let copy_rect = Rect::from_center_size(
-                pos2(t.right() - 17.0, t.center().y),
-                vec2(24.0, 24.0),
-            );
-            let copy_resp = ui.interact(
-                copy_rect,
-                ui.scope_id().with(("donation_copy", idx)),
-                Sense::click(),
-            );
-            let hovered = tile_resp.hovered() || copy_resp.hovered();
-            let base = widgets::pane_fill(ui);
-            let fill = if hovered {
-                mix(base, visuals.selection.bg_fill, 0.20)
-            } else {
-                base
-            };
-            p.rect(
-                t,
-                CornerRadius::same(8),
-                fill,
-                Stroke::NONE,
-                egui::StrokeKind::Inside,
-            );
-            if copy_resp.hovered() {
-                p.rect_filled(
-                    copy_rect,
-                    CornerRadius::same(6),
-                    visuals.widgets.hovered.bg_fill,
-                );
-            }
-            let copied_here = self.donation_copied.is_some_and(|(i, at)| {
-                i == idx && at.elapsed() < Duration::from_millis(1500)
-            });
-            let text_max = (tile_w - 8.0 - 30.0).max(20.0);
-            let label_txt = if copied_here {
-                i18n::tr("Copied")
-            } else {
-                (*label).to_string()
-            };
-            let label_fit = fit_text_to_width(
-                ui,
-                &label_txt,
-                FontId::proportional(10.5),
-                text_max,
-            );
-            let lg = ui.ctx().fonts_mut(|f| {
-                f.layout_no_wrap(label_fit, FontId::proportional(10.5), Color32::WHITE)
-            });
-            let label_col = if copied_here {
-                success_color(ui)
-            } else {
-                visuals.selection.bg_fill
-            };
-            p.galley(pos2(t.left() + 8.0, t.top() + 6.0), lg, label_col);
-            let addr_fit = fit_text_to_width(
-                ui,
-                display,
-                FontId::monospace(10.5),
-                text_max,
-            );
-            let ag = ui.ctx().fonts_mut(|f| {
-                f.layout_no_wrap(addr_fit, FontId::monospace(10.5), Color32::WHITE)
-            });
-            p.galley(
-                pos2(t.left() + 8.0, t.top() + 24.0),
-                ag,
-                visuals.text_color(),
-            );
-            let copy_icon = if copied_here {
-                VectorIcon::Check
-            } else {
-                VectorIcon::Copy
-            };
-            let icon_col = if copied_here {
-                success_color(ui)
-            } else {
-                visuals.weak_text_color()
-            };
-            vector_icons::paint_icon_on(
-                &p,
-                Rect::from_center_size(copy_rect.center(), vec2(14.0, 14.0)),
-                copy_icon,
-                icon_col,
-            );
-            let tile_clicked = tile_resp.clicked();
-            let copy_clicked = copy_resp.clicked();
-            let _ = tile_resp.on_hover_text(format!("{} — {}", label, full));
-            let _ = copy_resp.on_hover_text(i18n::tr("Copy"));
-            if hovered {
-                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-            }
-            if copy_clicked {
-                ui.ctx().copy_text(full.to_string());
-                self.donation_copied = Some((idx, Instant::now()));
-            } else if tile_clicked {
-                if *is_link {
-                    ui.ctx()
-                        .open_url(egui::OpenUrl::new_tab(full.to_string()));
-                } else {
-                    ui.ctx().copy_text(full.to_string());
-                    self.donation_copied = Some((idx, Instant::now()));
-                }
-            }
-        }
-        if self.donation_copied.is_some() {
-            ui.ctx().request_repaint_after(Duration::from_millis(150));
-        }
-    }
-
     pub fn render(&mut self, ui: &mut Ui) {
         let page = ui.available_rect_before_wrap();
         // Page backdrop in the card tone (user request 26.12.2026: the
@@ -1977,10 +1804,9 @@ impl HomePage {
             .is_some_and(|d| !d.engine.model.trim().is_empty());
         let hot_live = dashboard.as_ref().is_some_and(home_live_hot);
         let inner = page.shrink(12.0);
-        // Reserve the bottom donations card outside the hero/tabs area.
-        let body_bottom = (inner.bottom() - DONATION_CARD_H - DONATION_CARD_GAP)
-            .max(inner.top() + 100.0);
-        let content_rect = Rect::from_min_max(inner.min, pos2(inner.right(), body_bottom));
+        // The donation card belongs to About now; Overview uses the full
+        // inner height for the header and hero/tabs.
+        let content_rect = inner;
 
         ui.scope_builder(
             egui::UiBuilder::new()
@@ -2032,19 +1858,6 @@ impl HomePage {
             },
         );
 
-        // Donations card pinned to the bottom edge of the Overview page.
-        let card_rect = Rect::from_min_size(
-            pos2(inner.left(), inner.bottom() - DONATION_CARD_H),
-            vec2(inner.width(), DONATION_CARD_H),
-        );
-        let mut don_ui = ui.new_child(
-            egui::UiBuilder::new()
-                .id_salt("overview_donations")
-                .max_rect(card_rect)
-                .layout(egui::Layout::top_down(Align::Min)),
-        );
-        self.render_donations(&mut don_ui, card_rect);
-
         // Persist the hero/tab splitter ratio once the drag stopped
         // (`split_sizes["home_main"]`, same pattern as the Models splitter).
         if let Some(px) = self.board.take_split() {
@@ -2055,9 +1868,7 @@ impl HomePage {
             self.shared.save_config();
         }
 
-        let delay = if self.donation_copied.is_some() {
-            150
-        } else if self.engine_card.action.is_some() {
+        let delay = if self.engine_card.action.is_some() {
             250
         } else if self.board.hourglass_active() {
             // Empty-matrix hourglass: falling sand + flip need a smooth rate.
@@ -2080,7 +1891,6 @@ impl HomePage {
 // ---------------------------------------------------------------------------
 
 enum SubpageState {
-    Bench(crate::ui::bench::BenchApp),
     ModelParams(crate::ui::model_params::ModelParamsApp),
     About(crate::ui::about::AboutApp),
     SetupWizard(crate::ui::setup_wizard::SetupWizardApp),
@@ -2089,7 +1899,6 @@ enum SubpageState {
 impl SubpageState {
     fn render(&mut self, ui: &mut Ui) {
         match self {
-            SubpageState::Bench(a) => a.render(ui),
             SubpageState::ModelParams(a) => a.render(ui),
             SubpageState::About(a) => a.render(ui),
             SubpageState::SetupWizard(a) => a.render(ui),
@@ -2098,7 +1907,6 @@ impl SubpageState {
 
     fn should_close(&self) -> bool {
         match self {
-            SubpageState::Bench(a) => a.should_close,
             SubpageState::ModelParams(a) => a.should_close,
             SubpageState::About(a) => a.should_close,
             SubpageState::SetupWizard(a) => a.should_close,
@@ -2109,7 +1917,6 @@ impl SubpageState {
 fn subpage_title(shared: &Shared, sub: &Subpage) -> String {
     let cfg = shared.config();
     match sub {
-        Subpage::Bench(n, p) => DialogKind::Bench(n.clone(), p.clone()).title(&cfg),
         Subpage::ModelParams(p) => DialogKind::ModelParams(p.clone()).title(&cfg),
         Subpage::About => i18n::tr_f("About {app}", &[("app", paths::APP_NAME)]),
         Subpage::SetupWizard => i18n::tr("Basalt Manager Setup"),
@@ -2118,11 +1925,6 @@ fn subpage_title(shared: &Shared, sub: &Subpage) -> String {
 
 fn make_subpage(shared: &Shared, sub: &Subpage) -> SubpageState {
     match sub {
-        Subpage::Bench(n, p) => SubpageState::Bench(crate::ui::bench::BenchApp::new(
-            shared.clone(),
-            n.clone(),
-            p.clone(),
-        )),
         Subpage::ModelParams(p) => SubpageState::ModelParams(
             crate::ui::model_params::ModelParamsApp::new(shared.clone(), p.clone()),
         ),
@@ -2180,6 +1982,15 @@ pub struct MainWindowApp {
     /// move/resize: the host's `raw_input_hook` injects a synthetic release on
     /// the next frame (the compositor swallows the real one — see the hook).
     drag_release_pos: Option<egui::Pos2>,
+}
+
+impl Drop for MainWindowApp {
+    fn drop(&mut self) {
+        // Benchmark lives in the Models data pane now. When the whole main
+        // window goes away, stop an in-flight run and wait for its history
+        // record exactly like the old Benchmark dialog close did.
+        let _ = crate::ui::bench::cancel_active_bench_and_wait(Duration::from_secs(5));
+    }
 }
 
 impl MainWindowApp {
@@ -2278,9 +2089,6 @@ impl MainWindowApp {
         match &self.current {
             MainTarget::Subpage(Subpage::SetupWizard) => self.notify_wizard(false),
             _ => {}
-        }
-        if matches!(self.current, MainTarget::Subpage(Subpage::Bench(..))) {
-            let _ = crate::ui::bench::cancel_active_bench_and_wait(Duration::from_secs(5));
         }
         if matches!(self.current, MainTarget::Page(MainPage::Logs)) {
             self.logs = None;
@@ -4187,135 +3995,41 @@ mod tests {
         );
     }
 
-    /// Overview donations card: pinned to the bottom edge, shows PayPal /
-    /// BTC / ETH entries with full addresses, and clicking the BTC copy
-    /// control copies it and flashes "Copied".
     #[test]
-    fn overview_donation_card_pins_bottom_and_copies_btc() {
+    fn overview_has_no_donation_card() {
         let _lang = crate::ui::lang_test_guard();
         let _guard = crate::ui::measure_guard();
         let (_rt, shared) = shared();
-        let mut home = HomePage::new(shared.clone());
+        let mut home = HomePage::new(shared);
         home.last_models_poll = Instant::now();
-        fn collect_texts(shape: &egui::Shape, out: &mut Vec<String>) {
-            match shape {
-                egui::Shape::Text(t) => out.push(t.galley.text().to_string()),
-                egui::Shape::Vec(v) => {
-                    for s in v {
-                        collect_texts(s, out);
-                    }
-                }
-                _ => {}
-            }
-        }
-        let texts = |out: &egui::FullOutput| -> Vec<String> {
-            let mut v = Vec::new();
-            for sh in &out.shapes {
-                collect_texts(&sh.shape, &mut v);
-            }
-            v
-        };
         let ctx = egui::Context::default();
         let size = egui::vec2(1280.0, 820.0);
-        let raw = |events: Vec<egui::Event>| {
-            let mut i = egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
-                ..Default::default()
-            };
-            i.events = events;
-            i
+        let mut input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+            ..Default::default()
         };
-        let mut out = ctx.run_ui(raw(vec![]), |ui| home.render(ui));
+        input.viewports = std::iter::once((
+            egui::ViewportId::ROOT,
+            egui::ViewportInfo {
+                inner_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                ..Default::default()
+            },
+        ))
+        .collect();
+        let mut out = ctx.run_ui(input, |ui| home.render(ui));
         out.textures_delta.clear();
-        let t = texts(&out);
-        let joined = t.join(" | ");
-        assert!(t.iter().any(|x| x == &i18n::tr("Support the project")), "{joined}");
-        assert!(t.iter().any(|x| x == "PayPal"), "{joined}");
-        assert!(joined.contains("paypal.me/acenotass"), "{joined}");
-        assert!(t.iter().any(|x| x == "Bitcoin"), "{joined}");
-        assert!(joined.contains(crate::paths::DONATE_BTC), "BTC address: {joined}");
-        assert!(
-            t.iter().any(|x| x == "Ethereum · ETH/USDT (ERC-20)"),
-            "{joined}"
-        );
-        assert!(joined.contains(crate::paths::DONATE_ETH), "ETH address: {joined}");
-        let card = out
-            .shapes
-            .iter()
-            .find_map(|sh| match &sh.shape {
-                egui::Shape::Rect(r)
-                    if (r.rect.height() - DONATION_CARD_H).abs() < 1.5
-                        && r.rect.width() > 1000.0 =>
-                {
-                    Some(r.rect)
-                }
-                _ => None,
-            })
-            .expect("donation card rect");
-        assert!(
-            (card.bottom() - (size.y - 12.0)).abs() < 1.5,
-            "donation card must sit at the bottom inner edge: {card:?}"
-        );
-        assert!(
-            (card.left() - 12.0).abs() < 1.5 && (card.right() - (size.x - 12.0)).abs() < 1.5,
-            "donation card spans the Overview inner width: {card:?}"
-        );
-        // Tile rects (rounded 8, 48 high), ordered left to right.
-        let mut tiles: Vec<Rect> = out
+        let joined = out
             .shapes
             .iter()
             .filter_map(|sh| match &sh.shape {
-                egui::Shape::Rect(r)
-                    if r.corner_radius == CornerRadius::same(8)
-                        && (r.rect.height() - (DONATION_CARD_H - 24.0)).abs() < 1.5
-                        && r.rect.width() > 100.0 =>
-                {
-                    Some(r.rect)
-                }
+                egui::Shape::Text(t) => Some(t.galley.text().to_string()),
                 _ => None,
             })
-            .collect();
-        tiles.sort_by(|a, b| a.left().partial_cmp(&b.left()).unwrap());
-        assert_eq!(tiles.len(), 3, "PayPal/BTC/ETH donation tiles: {tiles:?}");
-        // Click the copy icon of the BTC tile across frames.
-        let at = pos2(tiles[1].right() - 17.0, tiles[1].center().y);
-        let mut out = ctx.run_ui(
-            raw(vec![
-                egui::Event::PointerMoved(at),
-                egui::Event::PointerButton {
-                    pos: at,
-                    button: egui::PointerButton::Primary,
-                    pressed: true,
-                    modifiers: egui::Modifiers::default(),
-                },
-            ]),
-            |ui| home.render(ui),
-        );
-        out.textures_delta.clear();
-        let mut out = ctx.run_ui(
-            raw(vec![
-                egui::Event::PointerMoved(at),
-                egui::Event::PointerButton {
-                    pos: at,
-                    button: egui::PointerButton::Primary,
-                    pressed: false,
-                    modifiers: egui::Modifiers::default(),
-                },
-            ]),
-            |ui| home.render(ui),
-        );
-        out.textures_delta.clear();
+            .collect::<Vec<_>>()
+            .join(" | ");
         assert!(
-            home.donation_copied.is_some_and(|(i, _)| i == 1),
-            "copy control click must copy the BTC address: {:?}",
-            home.donation_copied
-        );
-        let mut out = ctx.run_ui(raw(vec![]), |ui| home.render(ui));
-        out.textures_delta.clear();
-        let t = texts(&out);
-        assert!(
-            t.iter().any(|x| x == &i18n::tr("Copied")),
-            "copy feedback must show Copied"
+            !joined.contains(&i18n::tr("Support the project")),
+            "donations moved to About: {joined}"
         );
     }
 
@@ -4332,7 +4046,6 @@ mod tests {
             MainTarget::Engine(crate::ui::engine_page::EngineTab::Versions),
             MainTarget::Engine(crate::ui::engine_page::EngineTab::Config),
             MainTarget::Engine(crate::ui::engine_page::EngineTab::Log),
-            MainTarget::Subpage(Subpage::Bench("m".into(), PathBuf::from("/tmp/m"))),
             MainTarget::Subpage(Subpage::ModelParams(PathBuf::from("/tmp/m"))),
             MainTarget::TorrentsSearch(Some("q".into())),
             MainTarget::Subpage(Subpage::About),

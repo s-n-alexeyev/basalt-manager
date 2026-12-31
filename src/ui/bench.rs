@@ -857,6 +857,18 @@ impl BenchApp {
 
     /// Render the dialog into `ui` (host viewport or legacy window).
     pub fn render(&mut self, ui: &mut Ui) {
+        self.render_impl(ui, false);
+    }
+
+    /// Render Benchmark inside the Models data pane. Unlike the dialog mode
+    /// this has no window-level toolbar panel, no model title line and no
+    /// Escape-to-close behaviour: the enclosing tab owns navigation, while the
+    /// benchmark run itself keeps living in this app instance.
+    pub fn render_embedded(&mut self, ui: &mut Ui) {
+        self.render_impl(ui, true);
+    }
+
+    fn render_impl(&mut self, ui: &mut Ui, embedded: bool) {
         // Config generation hook (user request 22.12.2026): bench tools and
         // presets depend on the engine config — re-resolve them when the
         // config changed elsewhere.
@@ -871,9 +883,9 @@ impl BenchApp {
             ui.ctx().request_repaint_after(Duration::from_millis(250));
         }
 
-        // Escape closes the dialog (Qt QDialog reject); prompt dialogs are
-        // separate windows and close themselves.
-        if super::esc_pressed(ui) {
+        // Escape closes a real dialog window (Qt QDialog reject); an embedded
+        // tab must leave Escape to the enclosing window and never close itself.
+        if !embedded && super::esc_pressed(ui) {
             self.should_close = true;
             return;
         }
@@ -915,111 +927,118 @@ impl BenchApp {
 
         // Unified top toolbar (user request 26.12.2026): Run/Stop + elapsed
         // and the history actions (Export / Delete) in one top panel — the
-        // old bottom action and history rows are gone.
+        // old bottom action and history rows are gone. Embedded mode uses the
+        // same toolbar visual inside the Models tab instead of a window panel.
         let selected_exists = self.selected_history_record().is_some();
         let history_tab_active = self.tab == BenchTab::History;
-        egui::Panel::top("bench_toolbar")
-            .show_separator_line(false)
-            .frame(widgets::toolbar_frame(ui))
-            .show(ui, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing.x = 4.0;
-                    let run_label = if running {
-                        i18n::tr("Stop")
+        let toolbar_content = |ui: &mut Ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                let run_label = if running {
+                    i18n::tr("Stop")
+                } else {
+                    i18n::tr("Run")
+                };
+                let run_icon = if running {
+                    crate::ui::vector_icons::VectorIcon::Stop
+                } else {
+                    crate::ui::vector_icons::VectorIcon::Play
+                };
+                let enabled = running || any_available;
+                let resp = widgets::tool_button(ui, run_icon, &run_label, enabled);
+                let resp = if !running && !any_available {
+                    resp.on_hover_text(i18n::wrap_tip(
+                        &i18n::tr(
+                            "basalt-bench / basalt-probe not found next to the engine binary.",
+                        ),
+                        50,
+                    ))
+                } else {
+                    resp
+                };
+                if resp.clicked() {
+                    actions.run_stop = true;
+                }
+                if !elapsed_text.is_empty() {
+                    ui.label(&elapsed_text);
+                }
+                // Export routes to the selected history record on the
+                // History tab, otherwise to the last result.
+                widgets::tool_separator(ui);
+                let export_enabled = can_export || (history_tab_active && selected_exists);
+                if widgets::tool_button(
+                    ui,
+                    crate::ui::vector_icons::VectorIcon::Save,
+                    &i18n::tr("Export"),
+                    export_enabled,
+                )
+                .clicked()
+                {
+                    if history_tab_active && selected_exists {
+                        actions.history_exp_clicked = true;
                     } else {
-                        i18n::tr("Run")
-                    };
-                    let run_icon = if running {
-                        crate::ui::vector_icons::VectorIcon::Stop
-                    } else {
-                        crate::ui::vector_icons::VectorIcon::Play
-                    };
-                    let enabled = running || any_available;
-                    let resp = widgets::tool_button(ui, run_icon, &run_label, enabled);
-                    let resp = if !running && !any_available {
-                        resp.on_hover_text(i18n::wrap_tip(
-                            &i18n::tr(
-                                "basalt-bench / basalt-probe not found next to the engine binary.",
-                            ),
-                            50,
-                        ))
-                    } else {
-                        resp
-                    };
-                    if resp.clicked() {
-                        actions.run_stop = true;
+                        actions.export_last = true;
                     }
-                    if !elapsed_text.is_empty() {
-                        ui.label(&elapsed_text);
-                    }
-                    // Export routes to the selected history record on the
-                    // History tab, otherwise to the last result.
-                    widgets::tool_separator(ui);
-                    let export_enabled = can_export || (history_tab_active && selected_exists);
-                    if widgets::tool_button(
-                        ui,
-                        crate::ui::vector_icons::VectorIcon::Save,
-                        &i18n::tr("Export"),
-                        export_enabled,
-                    )
-                    .clicked()
-                    {
-                        if history_tab_active && selected_exists {
-                            actions.history_exp_clicked = true;
-                        } else {
-                            actions.export_last = true;
-                        }
-                    }
-                    if widgets::tool_button(
-                        ui,
-                        crate::ui::vector_icons::VectorIcon::Trash,
-                        &i18n::tr("Delete"),
-                        selected_exists,
-                    )
-                    .clicked()
-                    {
-                        actions.history_del_clicked = true;
-                    }
-                });
+                }
+                if widgets::tool_button(
+                    ui,
+                    crate::ui::vector_icons::VectorIcon::Trash,
+                    &i18n::tr("Delete"),
+                    selected_exists,
+                )
+                .clicked()
+                {
+                    actions.history_del_clicked = true;
+                }
             });
+        };
+        if embedded {
+            widgets::toolbar_frame(ui).show(ui, toolbar_content);
+        } else {
+            egui::Panel::top("bench_toolbar")
+                .show_separator_line(false)
+                .frame(widgets::toolbar_frame(ui))
+                .show(ui, toolbar_content);
+        }
 
         let tab_clicked = std::cell::Cell::new(None::<BenchTab>);
         let preset_clicked = std::cell::Cell::new(None::<usize>);
-        egui::CentralPanel::no_frame().show(ui, |ui| {
-            ui.label(RichText::new(head_text).strong());
+        let body = |ui: &mut Ui| {
+            if !embedded {
+                ui.label(RichText::new(head_text).strong());
+            }
 
-            // Run mode group (QGroupBox "Run mode").
-            egui::Frame::group(ui.style()).show(ui, |ui| {
-                ui.label(RichText::new(i18n::tr("Run mode")).strong());
-                for (i, preset) in presets.iter().enumerate() {
-                    let label = format!(
-                        "{}  ·  {}",
-                        preset.label,
-                        preset_mins_text(preset.mins)
-                    );
-                    let enabled = preset.available && !running;
-                    let resp = ui.add_enabled(
-                        enabled,
-                        egui::RadioButton::new(selected == Some(i), label),
-                    );
-                    let mut tip = preset.desc.clone();
-                    if !preset.available {
-                        tip.push('\n');
-                        tip.push_str(&i18n::tr(
-                            "basalt-bench / basalt-probe not found next to the engine binary.",
-                        ));
-                    }
-                    let resp = resp.on_hover_text(i18n::wrap_tip(&tip, 50));
-                    if resp.clicked() {
-                        preset_clicked.set(Some(i));
-                    }
-                }
-                if !desc_text.is_empty() {
-                    ui.add(egui::Label::new(
-                        RichText::new(&desc_text).italics(),
+            // Run mode choices use the application's plain controls; the old
+            // thin QGroupBox outline was explicitly rejected by the user.
+            ui.label(RichText::new(i18n::tr("Run mode")).strong());
+            for (i, preset) in presets.iter().enumerate() {
+                let label = format!(
+                    "{}  ·  {}",
+                    preset.label,
+                    preset_mins_text(preset.mins)
+                );
+                let enabled = preset.available && !running;
+                let resp = ui.add_enabled(
+                    enabled,
+                    egui::RadioButton::new(selected == Some(i), label),
+                );
+                let mut tip = preset.desc.clone();
+                if !preset.available {
+                    tip.push('\n');
+                    tip.push_str(&i18n::tr(
+                        "basalt-bench / basalt-probe not found next to the engine binary.",
                     ));
                 }
-            });
+                let resp = resp.on_hover_text(i18n::wrap_tip(&tip, 50));
+                if resp.clicked() {
+                    preset_clicked.set(Some(i));
+                }
+            }
+            if !desc_text.is_empty() {
+                ui.add(egui::Label::new(
+                    RichText::new(&desc_text).italics(),
+                ));
+            }
 
             if is_community {
                 ui.horizontal(|ui| {
@@ -1072,9 +1091,14 @@ impl BenchApp {
                 }));
             }
             widgets::tab_pane(ui, &bar, |ui| {
-                self.render_tab_content(ui, &mut actions);
+                self.render_tab_content(ui, &mut actions, embedded);
             });
-        });
+        };
+        if embedded {
+            body(ui);
+        } else {
+            egui::CentralPanel::no_frame().show(ui, body);
+        }
 
         if args_buf != self.args_text {
             self.args_text = args_buf;
@@ -1156,7 +1180,12 @@ impl BenchApp {
         }
     }
 
-    fn render_tab_content(&mut self, ui: &mut Ui, actions: &mut UiActions) {
+    fn render_tab_content(
+        &mut self,
+        ui: &mut Ui,
+        actions: &mut UiActions,
+        embedded: bool,
+    ) {
         let avail_h = ui.available_height().max(80.0);
         match self.tab {
             BenchTab::Results => {
@@ -1178,7 +1207,7 @@ impl BenchApp {
                     });
             }
             BenchTab::History => {
-                self.render_history_tab(ui, actions, avail_h);
+                self.render_history_tab(ui, actions, avail_h, embedded);
             }
             BenchTab::Log => {
                 let lines = self.log_lines.clone();
@@ -1212,6 +1241,7 @@ impl BenchApp {
         ui: &mut Ui,
         actions: &mut UiActions,
         avail_h: f32,
+        embedded: bool,
     ) {
         let _ = avail_h;
         let labels: [String; 5] = [
@@ -1284,43 +1314,49 @@ impl BenchApp {
 
         let mut picked_idx: Option<usize> = None;
         let mut ctx_hit: Option<(usize, String)> = None;
-        egui::CentralPanel::default()
-            .frame(egui::Frame::new().inner_margin(egui::Margin::same(6)))
-            .show(ui, |ui| {
-                if history.is_empty() {
-                    ui.label(RichText::new(i18n::tr("No history yet.")).weak());
-                    return;
-                }
-                let outcome = widgets::table(
-                    ui,
-                    &mut self.history_table,
-                    TableConfig::new("bench_history", &labels, &ui_rows)
-                        .selected(selected_idx)
-                        .sort(sort_col.map(|c| (c, sort_desc)))
-                        .sortable(true)
-                        // Original: ResizeToContents for cols 0-3, Folder
-                        // (col 4) stretches; others are manually resizable and
-                        // double-click auto-fits.
-                        .stretch(Some(4))
-                        .selectable(true)
-                        .row_height(24.0)
-                        .header_height(26.0)
-                        .min_col(60.0)
-                        .max_height(Some(ui.available_height().max(70.0)))
-                        // The history table sits inside the tab pane: mask
-                        // the rounded corners with the pane fill, not the
-                        // page background.
-                        .corner_bg(widgets::pane_fill(ui))
-                        .context(&ctx_actions),
-                );
-                if let Some(col) = outcome.sort_click {
-                    actions.sort_click = Some(col);
-                }
-                if let Some(ri) = outcome.clicked_row {
-                    picked_idx = Some(ri);
-                }
-                ctx_hit = outcome.context_action;
-            });
+        let history_frame = egui::Frame::new().inner_margin(egui::Margin::same(6));
+        let history_body = |ui: &mut Ui| {
+            if history.is_empty() {
+                ui.label(RichText::new(i18n::tr("No history yet.")).weak());
+                return;
+            }
+            let outcome = widgets::table(
+                ui,
+                &mut self.history_table,
+                TableConfig::new("bench_history", &labels, &ui_rows)
+                    .selected(selected_idx)
+                    .sort(sort_col.map(|c| (c, sort_desc)))
+                    .sortable(true)
+                    // Original: ResizeToContents for cols 0-3, Folder
+                    // (col 4) stretches; others are manually resizable and
+                    // double-click auto-fits.
+                    .stretch(Some(4))
+                    .selectable(true)
+                    .row_height(24.0)
+                    .header_height(26.0)
+                    .min_col(60.0)
+                    .max_height(Some(ui.available_height().max(70.0)))
+                    // The history table sits inside the tab pane: mask
+                    // the rounded corners with the pane fill, not the
+                    // page background.
+                    .corner_bg(widgets::pane_fill(ui))
+                    .context(&ctx_actions),
+            );
+            if let Some(col) = outcome.sort_click {
+                actions.sort_click = Some(col);
+            }
+            if let Some(ri) = outcome.clicked_row {
+                picked_idx = Some(ri);
+            }
+            ctx_hit = outcome.context_action;
+        };
+        if embedded {
+            history_frame.show(ui, history_body);
+        } else {
+            egui::CentralPanel::default()
+                .frame(history_frame)
+                .show(ui, history_body);
+        }
         if let Some(ri) = picked_idx {
             if let Some(rec) = history.get(ri).cloned() {
                 actions.history_pick = Some(rec);
@@ -1448,6 +1484,90 @@ mod tests {
         assert!(bench_error_text("bench_no_tool").contains("basalt-bench"));
         assert_eq!(bench_error_text("unknown-key"), "unknown-key");
         assert!(bench_error_text("bench_no_fixtures").contains("conv.ids"));
+    }
+
+    #[test]
+    fn embedded_render_has_no_model_heading_and_ignores_escape() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let shared = crate::ui::new_context(
+            crate::config::Config::default(),
+            crate::sudo::Sudo::new(""),
+            rt.handle().clone(),
+        );
+        let mut app = BenchApp {
+            shared,
+            model_name: "HiddenModel".to_string(),
+            model_path: PathBuf::from("/tmp/HiddenModel.basalt"),
+            tools: BenchTools::default(),
+            presets: Vec::new(),
+            preset_lang: i18n::current_lang(),
+            selected: None,
+            args_text: String::new(),
+            submitter: String::new(),
+            tab: BenchTab::Results,
+            running: false,
+            job: None,
+            log_prefix: None,
+            log_lines: Vec::new(),
+            elapsed_secs: None,
+            last_run: None,
+            view_result: None,
+            history: Vec::new(),
+            history_table: TableState::default(),
+            hist_sort_col: None,
+            hist_sort_desc: false,
+            selected_history_key: None,
+            modal_rx: None,
+            pending_modal_action: None,
+            export_rx: None,
+            export_text: None,
+            cfg_gen: 0,
+            should_close: false,
+        };
+        let ctx = egui::Context::default();
+        let size = egui::vec2(900.0, 600.0);
+        let mut input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+            events: vec![egui::Event::Key {
+                key: egui::Key::Escape,
+                physical_key: Some(egui::Key::Escape),
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::default(),
+            }],
+            ..Default::default()
+        };
+        input.viewports = std::iter::once((
+            egui::ViewportId::ROOT,
+            egui::ViewportInfo {
+                inner_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                ..Default::default()
+            },
+        ))
+        .collect();
+        let mut out = ctx.run_ui(input, |ui| app.render_embedded(ui));
+        out.textures_delta.clear();
+        let texts: Vec<String> = out
+            .shapes
+            .iter()
+            .filter_map(|sh| match &sh.shape {
+                egui::epaint::Shape::Text(t) => Some(t.galley.text().to_string()),
+                _ => None,
+            })
+            .collect();
+        let joined = texts.join(" | ");
+        assert!(
+            !joined.contains("HiddenModel"),
+            "embedded Benchmark must not repeat the model heading: {joined}"
+        );
+        assert!(joined.contains(&i18n::tr("Run mode")), "{joined}");
+        assert!(joined.contains(&i18n::tr("Results")), "{joined}");
+        assert!(joined.contains(&i18n::tr("History")), "{joined}");
+        assert!(joined.contains(&i18n::tr("Log")), "{joined}");
+        assert!(
+            !app.should_close,
+            "Escape belongs to the enclosing window in embedded mode"
+        );
     }
 
     /// End-to-end dialog lifecycle against a fake `basalt-bench`: spawn, live

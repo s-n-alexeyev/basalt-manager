@@ -49,6 +49,21 @@ pub enum MessageLevel {
     Critical,
 }
 
+/// State of one engine-check line in a [`PromptSpec::Checks`] dialog.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PromptCheckState {
+    Ok,
+    Warn,
+    Fail,
+}
+
+/// One non-interactive check result row: a status checkbox plus its text.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PromptCheckLine {
+    pub state: PromptCheckState,
+    pub text: String,
+}
+
 /// Prompt specification shared by the in-process viewport and the child
 /// process (`SpawnKind::Prompt`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -68,6 +83,16 @@ pub enum PromptSpec {
         text: String,
         options: Vec<String>,
         cancel_label: Option<String>,
+    },
+    /// Engine checks: one checkbox line per result and two action buttons
+    /// side by side (no Close button; X / Escape still cancel).
+    Checks {
+        title: String,
+        lines: Vec<PromptCheckLine>,
+        /// Left action (index 0), e.g. open the log.
+        secondary: String,
+        /// Right action (index 1), e.g. check again.
+        primary: String,
     },
     InputInt {
         title: String,
@@ -108,6 +133,7 @@ impl PromptSpec {
             PromptSpec::Question { title, .. }
             | PromptSpec::Message { title, .. }
             | PromptSpec::Choice { title, .. }
+            | PromptSpec::Checks { title, .. }
             | PromptSpec::InputInt { title, .. }
             | PromptSpec::Text { title, .. }
             | PromptSpec::Confirm { title, .. }
@@ -123,8 +149,8 @@ impl PromptSpec {
             | PromptSpec::InputInt { text, .. }
             | PromptSpec::Text { text, .. }
             | PromptSpec::Confirm { text, .. } => text,
-            // The password dialog renders its own heading/field layout.
-            PromptSpec::Password { .. } => "",
+            // These variants render their own structured body.
+            PromptSpec::Checks { .. } | PromptSpec::Password { .. } => "",
         }
     }
 
@@ -134,7 +160,7 @@ impl PromptSpec {
             | PromptSpec::Message { .. }
             | PromptSpec::Password { .. } => PromptAnswer::Bool(false),
             PromptSpec::Confirm { .. } => PromptAnswer::Confirm(None),
-            PromptSpec::Choice { .. } => PromptAnswer::Choice(None),
+            PromptSpec::Choice { .. } | PromptSpec::Checks { .. } => PromptAnswer::Choice(None),
             PromptSpec::InputInt { .. } => PromptAnswer::Int(None),
             PromptSpec::Text { .. } => PromptAnswer::Text(None),
         }
@@ -578,6 +604,39 @@ fn prompt_body(
                 }
             });
         }
+        PromptSpec::Checks {
+            lines,
+            secondary,
+            primary,
+            ..
+        } => {
+            // Standard modal icon on the left; every check is a separate
+            // checkbox-led row on the right (user request 31.12.2026).
+            ui.horizontal_top(|ui| {
+                paint_dialog_icon(ui, None, true);
+                ui.vertical(|ui| {
+                    for line in lines {
+                        paint_check_line(ui, line.state, &line.text);
+                    }
+                });
+            });
+            ui.add_space(8.0);
+            let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
+            // Two actions, not options-plus-cancel: side by side like the
+            // Yes/No family. There is deliberately no Close button; X/Escape
+            // still produce the cancel answer.
+            super::widgets::right_in_row(ui, |ui| {
+                // `right_to_left`: the first added button lands on the right.
+                // Keep the primary action there and the log action on the left.
+                let check_again = dialog_button(ui, "refresh", primary.clone(), true).clicked();
+                let open_log = dialog_button(ui, "logs", secondary.clone(), false).clicked();
+                if check_again || enter {
+                    *finish = Some(PromptAnswer::Choice(Some(1)));
+                } else if open_log {
+                    *finish = Some(PromptAnswer::Choice(Some(0)));
+                }
+            });
+        }
         PromptSpec::InputInt { text, min, max, .. } => {
             content(ui, None, false, text);
             ui.add_space(6.0);
@@ -678,6 +737,45 @@ fn paint_body_text(ui: &mut Ui, body: &str) {
         .galley(rect.min, galley, ui.visuals().text_color());
 }
 
+/// One non-interactive engine-check row: a square status checkbox and text
+/// that wraps inside the remaining modal width. Each call is laid out as its
+/// own horizontal block, so every check starts on a new line.
+fn paint_check_line(ui: &mut Ui, state: PromptCheckState, text: &str) {
+    let visuals = ui.visuals().clone();
+    let (color, icon) = match state {
+        PromptCheckState::Ok => (
+            crate::ui::main_window::success_color(ui),
+            crate::ui::vector_icons::VectorIcon::Check,
+        ),
+        PromptCheckState::Warn => (
+            visuals.warn_fg_color,
+            crate::ui::vector_icons::VectorIcon::Warning,
+        ),
+        PromptCheckState::Fail => (
+            visuals.error_fg_color,
+            crate::ui::vector_icons::VectorIcon::Close,
+        ),
+    };
+    ui.horizontal_top(|ui| {
+        let (box_rect, _) = ui.allocate_exact_size(egui::vec2(16.0, 16.0), egui::Sense::hover());
+        ui.painter().rect(
+            box_rect,
+            egui::CornerRadius::same(3),
+            Color32::TRANSPARENT,
+            Stroke::new(1.0, visuals.weak_text_color()),
+            egui::StrokeKind::Inside,
+        );
+        let icon_rect = egui::Rect::from_center_size(box_rect.center(), egui::vec2(11.0, 11.0));
+        crate::ui::vector_icons::paint_icon_on(ui.painter(), icon_rect, icon, color);
+        ui.add_space(6.0);
+        ui.add(
+            egui::Label::new(egui::RichText::new(text))
+                .wrap_mode(egui::TextWrapMode::Wrap),
+        );
+        ui.add_space(2.0);
+    });
+}
+
 /// Right-aligned dialog button with a Breeze-style glyph; `focused` paints
 /// the accent focus ring of the default button. Shared by the prompt family
 /// and the password dialog (reference standard, user request 22.12.2026).
@@ -774,6 +872,95 @@ mod tests {
         );
         assert!(joined.contains("Remove torrent"), "affirmative: {joined}");
         assert!(joined.contains("Cancel"), "negative: {joined}");
+    }
+
+    #[test]
+    fn checks_dialog_renders_lines_and_side_by_side_actions() {
+        let spec = PromptSpec::Checks {
+            title: "Engine checks".into(),
+            lines: vec![
+                PromptCheckLine {
+                    state: PromptCheckState::Ok,
+                    text: "Config check passed".into(),
+                },
+                PromptCheckLine {
+                    state: PromptCheckState::Fail,
+                    text: "No GPU".into(),
+                },
+            ],
+            secondary: "Open log".into(),
+            primary: "Check again".into(),
+        };
+        let ctx = measure_context();
+        let _guard = measure_guard();
+        let mut input = egui::RawInput::default();
+        input.screen_rect = Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(560.0, 400.0),
+        ));
+        input.viewports = std::iter::once((
+            egui::ViewportId::ROOT,
+            egui::ViewportInfo {
+                inner_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(560.0, 400.0),
+                )),
+                ..Default::default()
+            },
+        ))
+        .collect();
+        let mut finish: Option<PromptAnswer> = None;
+        let mut iv = 0i32;
+        let mut it = String::new();
+        let mut out = ctx.run_ui(input, |ui| {
+            modal_frame(ui, |ui| {
+                prompt_body(ui, &spec, &mut iv, &mut it, &mut finish);
+            });
+        });
+        out.textures_delta.clear();
+        let mut placed: Vec<(String, egui::Rect)> = Vec::new();
+        for sh in &out.shapes {
+            if let egui::epaint::Shape::Text(t) = &sh.shape {
+                placed.push((
+                    t.galley.text().to_string(),
+                    egui::Rect::from_min_size(t.pos, t.galley.size()),
+                ));
+            }
+        }
+        let find = |needle: &str| {
+            placed
+                .iter()
+                .find(|(text, _)| text == needle)
+                .map(|(_, r)| *r)
+                .unwrap_or_else(|| panic!("{needle:?} missing: {placed:?}"))
+        };
+        assert!(find("Config check passed").top() < find("No GPU").top());
+        let open_log = find("Open log");
+        let check_again = find("Check again");
+        assert!(
+            (open_log.center().y - check_again.center().y).abs() < 1.0,
+            "actions must be on one row: {open_log:?} {check_again:?}"
+        );
+        assert!(open_log.right() < check_again.left());
+        assert!(
+            !placed.iter().any(|(text, _)| text == "Close"),
+            "the checks dialog has no Close button: {placed:?}"
+        );
+        let checkboxes = out
+            .shapes
+            .iter()
+            .filter(|sh| match &sh.shape {
+                egui::epaint::Shape::Rect(r) => {
+                    r.stroke.width > 0.0
+                        && r.rect.width() >= 15.0
+                        && r.rect.width() <= 17.0
+                        && r.rect.height() >= 15.0
+                        && r.rect.height() <= 17.0
+                }
+                _ => false,
+            })
+            .count();
+        assert_eq!(checkboxes, 2, "one checkbox per check line");
     }
 
     #[test]

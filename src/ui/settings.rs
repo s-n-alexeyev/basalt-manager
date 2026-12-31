@@ -516,7 +516,6 @@ impl SettingsApp {
                                 field_w,
                                 &mut draft.locales_dir,
                                 i18n::tr("Built into the executable").as_str(),
-                                shared,
                                 PickerTarget::Locales,
                                 true,
                                 i18n::tr("Translations folder:").as_str(),
@@ -798,7 +797,6 @@ impl SettingsApp {
                                 ui,
                                 field_w,
                                 &mut draft.models_dir,
-                                shared,
                                 PickerTarget::ModelsDir,
                                 true,
                                 i18n::tr("Models directory:").as_str(),
@@ -821,7 +819,6 @@ impl SettingsApp {
                                 ui,
                                 field_w,
                                 &mut draft.basalt_config,
-                                shared,
                                 PickerTarget::Config,
                                 false,
                                 i18n::tr("Engine config file:").as_str(),
@@ -1187,7 +1184,6 @@ fn path_row(
     ui: &mut Ui,
     w: f32,
     value: &mut String,
-    shared: &Shared,
     target: PickerTarget,
     dir: bool,
     title: &str,
@@ -1208,12 +1204,7 @@ fn path_row(
         {
             let (tx, rx) = std::sync::mpsc::channel();
             *slot = Some((target, rx));
-            shared.open_dialog(DialogKind::FilePicker {
-                dir,
-                title: title.to_string(),
-                initial,
-                tx,
-            });
+            super::native_file_dialog::open(dir, title, &initial, tx);
         }
     });
 }
@@ -1226,7 +1217,6 @@ fn path_row_hint(
     w: f32,
     value: &mut String,
     hint: &str,
-    shared: &Shared,
     target: PickerTarget,
     dir: bool,
     title: &str,
@@ -1252,12 +1242,7 @@ fn path_row_hint(
         {
             let (tx, rx) = std::sync::mpsc::channel();
             *slot = Some((target, rx));
-            shared.open_dialog(DialogKind::FilePicker {
-                dir,
-                title: title.to_string(),
-                initial,
-                tx,
-            });
+            super::native_file_dialog::open(dir, title, &initial, tx);
         }
     });
 }

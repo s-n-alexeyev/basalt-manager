@@ -16,6 +16,7 @@ use crate::i18n;
 use crate::models::{self, LocalModel, RemoteModel, ScanResult};
 use crate::transfer::{self, TransferPhase, TransferSpec, TransferState};
 use crate::ui::Shared;
+use crate::ui::bench::BenchApp;
 use crate::ui::model_settings::ModelSettingsTab;
 use crate::ui::vector_icons::VectorIcon;
 use crate::ui::widgets::{self, AutoTableConfig, TableConfig, TableState, UiCell, UiRow, UiSpan};
@@ -118,6 +119,12 @@ pub struct ModelsApp {
     /// in the Models section, not Overview): lazily opened for the selected
     /// installed row and reset when another row is selected.
     model_settings: Option<ModelSettingsTab>,
+    /// Benchmark tab instance for the selected installed row. Kept while the
+    /// user browses other tabs so a running benchmark is not interrupted by
+    /// tab navigation; replaced when another model is selected.
+    bench: Option<BenchApp>,
+    /// Config name the embedded benchmark instance belongs to.
+    bench_for: Option<String>,
     /// In-flight engine restart after «Save and restart» in that tab.
     restart_rx: Option<mpsc::Receiver<Result<(), String>>>,
     /// Path the parameters cache was computed for.
@@ -191,10 +198,11 @@ pub struct ModelsApp {
 #[derive(PartialEq, Clone, Copy)]
 enum PTab {
     Overview,
+    ModelSettings,
+    Bench,
     Sections,
     Meta,
     Hf,
-    ModelSettings,
 }
 
 /// GGUF-derived parameters for one pack (computed once per selection).
@@ -796,6 +804,8 @@ impl ModelsApp {
             view_search: false,
             params_tab: PTab::Overview,
             model_settings: None,
+            bench: None,
+            bench_for: None,
             restart_rx: None,
             params_for: None,
             params_cache: None,
@@ -870,6 +880,8 @@ impl ModelsApp {
             view_search: false,
             params_tab: PTab::Overview,
             model_settings: None,
+            bench: None,
+            bench_for: None,
             restart_rx: None,
             params_for: None,
             params_cache: None,
@@ -1973,7 +1985,6 @@ struct ToolFlags {
     load: bool,
     sha: bool,
     sha_cancel: bool,
-    bench: bool,
     torrents: bool,
 }
 
@@ -2175,19 +2186,13 @@ impl ModelsApp {
             {
                 f.sha = true;
             }
-            // Benchmark keeps the calculator glyph like the context menu
-            // (user request 29.12.2026: «значок бенчмарк должен быть
-            // калькулятором, как в меню так и на тулбаре»).
-            if widgets::tool_button(ui, VectorIcon::Calculator, &i18n::tr("Benchmark"), local_sel)
-                .clicked()
-            {
-                f.bench = true;
-            }
+            // Benchmark lives in the model data pane as a tab now; the toolbar
+            // only keeps the torrent search action.
             if widgets::tool_button(
                 ui,
                 VectorIcon::Torrents,
                 &i18n::tr("Find in torrents…"),
-                local_sel,
+                sel.is_some(),
             )
             .clicked()
             {
@@ -2261,12 +2266,6 @@ impl ModelsApp {
                 if let Some(c) = &self.sha_cancel {
                     c.store(true, Ordering::Relaxed);
                 }
-            }
-            if f.bench {
-                let path = self.models_dir.join(&r.name);
-                let name = r.name.clone();
-                self.shared
-                    .open_dialog(crate::ui::DialogKind::Bench(name, path));
             }
             if f.torrents {
                 self.shared
@@ -2891,11 +2890,6 @@ impl ModelsApp {
                                 c.store(true, Ordering::Relaxed);
                             }
                         }
-                        "bench" => {
-                            let path = self.models_dir.join(&r.name);
-                            self.shared
-                                .open_dialog(crate::ui::DialogKind::Bench(r.name.clone(), path));
-                        }
                         "torrents" => {
                             self.shared
                                 .open_dialog(crate::ui::DialogKind::TorrentSearch(Some(
@@ -3003,7 +2997,7 @@ impl ModelsApp {
     }
 
     /// Right pane: scrollable model parameters (Overview/Sections/Meta/HF);
-    /// the Load into Engine / SHA-256 / Benchmark / Find in torrents row
+    /// the Load into Engine / SHA-256 / Find in torrents row
     /// moved to the unified top toolbar (user request 26.12.2026). The
     /// «Edit Config» action left the toolbar — the config is a dedicated
     /// sidebar item now (26.12.2026).
@@ -3364,8 +3358,10 @@ impl ModelsApp {
         // to Overview.
         let installed = row.local;
         let has_repo = !row.repo.is_empty();
-        if matches!(self.params_tab, PTab::Sections | PTab::Meta | PTab::ModelSettings)
-            && !installed
+        if matches!(
+            self.params_tab,
+            PTab::Sections | PTab::Meta | PTab::ModelSettings | PTab::Bench
+        ) && !installed
         {
             self.params_tab = PTab::Overview;
         }
@@ -3387,6 +3383,9 @@ impl ModelsApp {
                 PTab::ModelSettings,
                 widgets::TabSpec::new(i18n::tr("Model settings")),
             ));
+            // Benchmark is a data-pane tab directly after model settings;
+            // the toolbar and context-menu entries were removed deliberately.
+            spec_ptabs.push((PTab::Bench, widgets::TabSpec::new(i18n::tr("Benchmark"))));
             spec_ptabs.push((PTab::Sections, widgets::TabSpec::new(i18n::tr("Sections"))));
             spec_ptabs.push((PTab::Meta, widgets::TabSpec::new(i18n::tr("Pack Metadata"))));
         }
@@ -3422,6 +3421,10 @@ impl ModelsApp {
                 self.ui_params_model_settings(ui, row);
                 return;
             }
+            if self.params_tab == PTab::Bench {
+                self.ui_params_bench(ui, row);
+                return;
+            }
             egui::ScrollArea::vertical()
                 .id_salt("models_params_scroll")
                 .auto_shrink([false, false])
@@ -3429,7 +3432,7 @@ impl ModelsApp {
                 .show(ui, |ui| match self.params_tab {
                     PTab::Overview => self.ui_params_overview(ui, row, cache.as_ref()),
                     PTab::Sections => self.ui_params_sections(ui, row, cache.as_ref()),
-                    PTab::Meta | PTab::ModelSettings => {}
+                    PTab::Meta | PTab::ModelSettings | PTab::Bench => {}
                     PTab::Hf => self.ui_params_hf(ui, row),
                 });
         });
@@ -3471,6 +3474,31 @@ impl ModelsApp {
         if let Some(fallback) = restart_fallback {
             let target = self.reload_target(&fallback);
             self.spawn_engine_restart(&target);
+        }
+    }
+
+    /// «Benchmark» tab for one installed model. The instance is keyed by the
+    /// engine-config name and survives tab switches, so an in-flight run is
+    /// neither adopted by another model nor interrupted by navigation inside
+    /// the data pane.
+    fn ui_params_bench(&mut self, ui: &mut Ui, row: &ViewRow) {
+        let key = row.config_name();
+        let stale = self
+            .bench_for
+            .as_ref()
+            .map(|k| k != &key)
+            .unwrap_or(true);
+        if stale || self.bench.is_none() {
+            let path = if row.path.as_os_str().is_empty() {
+                self.models_dir.join(&row.name)
+            } else {
+                row.path.clone()
+            };
+            self.bench = Some(BenchApp::new(self.shared.clone(), key.clone(), path));
+            self.bench_for = Some(key);
+        }
+        if let Some(bench) = self.bench.as_mut() {
+            bench.render_embedded(ui);
         }
     }
 
@@ -4691,17 +4719,14 @@ fn models_row_menu_items(
             }),
         ));
     }
-    items.push((
-        i18n::tr("Benchmark").to_string(),
-        "bench".to_string(),
-        info.installed,
-        Some(VectorIcon::Calculator),
-    ));
+    // Benchmark is a Models data-pane tab now and must not duplicate itself
+    // in the context menu. Find in torrents is available for every selected
+    // row and uses the same torrent glyph as the toolbar.
     items.push((
         i18n::tr("Find in torrents…").to_string(),
         "torrents".to_string(),
         true,
-        Some(VectorIcon::Search),
+        Some(VectorIcon::Torrents),
     ));
     if info.installed {
         items.push((
@@ -4737,6 +4762,8 @@ fn models_row_menu_items(
             }),
         ));
     }
+    // The menu must not advertise actions that cannot work for this row.
+    items.retain(|(_, _, enabled, _)| *enabled);
     items
 }
 
@@ -6831,10 +6858,9 @@ mod tests {
         }
         // Installed, up to date (no update available): there is NO
         // download/update entry at all — same logic as the toolbar button
-        // (user request 28.12.2026: «обновить выбранную не должно появляться,
-        // если не нуждается в обновлении»). No separator strips and no
-        // «Править конфиг» (user request 29.12.2026); every row carries a
-        // glyph.
+        // (user request 28.12.2026). Benchmark is a data-pane tab and no
+        // longer belongs to this menu (user request 31.12.2026); every row
+        // carries a glyph.
         let items = models_row_menu_items(&base(true, true), false, false);
         assert_eq!(
             ids(&items),
@@ -6842,7 +6868,6 @@ mod tests {
                 "toggle_load",
                 "delete",
                 "sha",
-                "bench",
                 "torrents",
                 "magnet",
                 "seed",
@@ -6867,7 +6892,6 @@ mod tests {
                 "download",
                 "delete",
                 "sha",
-                "bench",
                 "torrents",
                 "magnet",
                 "seed",
@@ -6881,11 +6905,12 @@ mod tests {
         search.installed_in_search = true;
         let items = models_row_menu_items(&search, false, false);
         assert!(!items.iter().any(|i| i.1 == "download"));
-        // Downloading row: Stop Download replaces the download item and
-        // delete is disabled while transferring.
+        // Downloading row: Stop Download replaces the download item and the
+        // unavailable delete action is hidden rather than shown disabled.
         let items = models_row_menu_items(&base(true, false), true, false);
         assert_eq!(items[1].1, "stop_dl");
-        assert!(!items[2].2);
+        assert!(!items.iter().any(|i| i.1 == "delete"));
+        assert!(items.iter().all(|i| i.2));
         // Uninstalled row: Download Model, no load/sha/seeding/magnet items.
         let items = models_row_menu_items(&base(false, true), false, false);
         assert_eq!(items[0].1, "download");
@@ -6903,10 +6928,18 @@ mod tests {
         let items = models_row_menu_items(&info, false, true);
         assert_eq!(items[0].0, i18n::tr("Unload from Engine"));
         assert_eq!(items[3].1, "sha_cancel");
-        // No separator / edit-config rows any more, so the seeding toggle
-        // sits at index 7 (toggle_load, download, delete, sha_cancel,
-        // bench, torrents, magnet, stop_seed).
-        assert_eq!(items[7].0, i18n::tr("Stop seeding"));
+        // No separator / edit-config / benchmark rows: the seeding toggle is
+        // the last item (toggle_load, download, delete, sha_cancel, torrents,
+        // magnet, stop_seed).
+        assert_eq!(items[6].0, i18n::tr("Stop seeding"));
+        let torrent = items.iter().find(|i| i.1 == "torrents").unwrap();
+        assert_eq!(torrent.3, Some(VectorIcon::Torrents));
+        // Unavailable actions never reach the menu: an empty URL removes
+        // Download/Update instead of rendering a disabled row.
+        let mut no_url = base(false, false);
+        no_url.url.clear();
+        let items = models_row_menu_items(&no_url, false, false);
+        assert!(!items.iter().any(|i| i.1 == "download"));
     }
 
     #[test]
@@ -7737,10 +7770,11 @@ mod tests {
     }
 
     /// The Model-settings editor belongs to the Models section: its tab is
-    /// the fifth parameter-pane tab for installed rows (user report
+    /// the second parameter-pane tab for installed rows (user report
     /// 28.12.2026: it had been wrongly placed into Overview), it opens for the
-    /// selected file-name entry and renders the form + fit plan; with the
-    /// engine active the footer offers Save and restart.
+    /// selected file-name entry and renders the form + fit plan; the Benchmark
+    /// tab follows it, and with the engine active the footer offers Save and
+    /// restart.
     #[cfg(unix)]
     #[test]
     fn model_settings_tab_belongs_to_models_and_renders_editor() {
@@ -7879,7 +7913,8 @@ mod tests {
             t.iter().any(|x| x == &i18n::tr("Model settings")),
             "Model-settings tab missing from Models pane: {t:?}"
         );
-        // Tab order: Overview → Model settings («Настройка») → Sections.
+        // Tab order: Overview → Model settings («Настройка») → Benchmark →
+        // Sections → Pack Metadata → HF.
         let pos = |label: &str| {
             t.iter()
                 .position(|x| x == &i18n::tr(label))
@@ -7887,7 +7922,8 @@ mod tests {
         };
         assert!(
             pos("Overview") < pos("Model settings")
-                && pos("Model settings") < pos("Sections")
+                && pos("Model settings") < pos("Benchmark")
+                && pos("Benchmark") < pos("Sections")
                 && pos("Sections") < pos("Pack Metadata")
                 && pos("Pack Metadata") < pos("HF"),
             "wrong Models tab order: {t:?}"

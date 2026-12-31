@@ -531,14 +531,6 @@ fn run_dialog_child(kind: ui::DialogKind) -> ! {
             }
         }
     }
-    // Closing the Benchmark window mid-run must not orphan the benchmark
-    // process nor skip the history record: cancel it and wait for the task
-    // to finish its bookkeeping before the child process exits.
-    if matches!(kind, ui::DialogKind::Bench(..)) {
-        let _ = basalt_manager::ui::bench::cancel_active_bench_and_wait(
-            std::time::Duration::from_secs(5),
-        );
-    }
     // Remember the window geometry (a manual resize must survive restarts).
     // Only for daemon-spawned children (BASALT_MANAGER_CHILD): manual
     // `--dialog` test launches must never overwrite the saved geometry of

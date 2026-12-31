@@ -1056,6 +1056,21 @@ mod tests {
     }
 
     #[test]
+    fn bench_history_and_sources_keys_present_in_every_locale() {
+        let keys = ["No history yet.", "Sources"];
+        for (_stem, json) in BUILTIN_LOCALES {
+            let v: serde_json::Value = serde_json::from_str(json).unwrap();
+            let strings = v
+                .get("strings")
+                .and_then(|s| s.as_object())
+                .unwrap_or_else(|| panic!("{_stem}: no strings object"));
+            for key in keys {
+                assert!(strings.contains_key(key), "{_stem} missing {key}");
+            }
+        }
+    }
+
+    #[test]
     fn slavic_plurals() {
         assert_eq!(plural_slavic(1), "one");
         assert_eq!(plural_slavic(21), "one");

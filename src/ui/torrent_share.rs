@@ -436,6 +436,29 @@ fn persist_share_widths(overrides: &[Option<f32>; 8]) {
     widgets::remember_column_widths(Some("torrent_share.main"), &base);
 }
 
+/// Effective widths of the eight distribution-table columns at the current
+/// zoom. The last column stretches to consume spare viewport width unless its
+/// width was explicitly resized. `needs_h_scroll` is true only when the real
+/// column total exceeds the viewport by more than a sub-pixel rounding tail;
+/// an exactly fitting table must not paint a horizontal scrollbar.
+fn share_table_widths(
+    overrides: &[Option<f32>; 8],
+    panel_w: f32,
+    zoom: f32,
+) -> (Vec<f32>, bool) {
+    let mut widths: Vec<f32> = (0..8)
+        .map(|c| overrides[c].unwrap_or(DEFAULT_COL_W[c]) * zoom)
+        .collect();
+    if overrides[7].is_none() {
+        let sum: f32 = widths.iter().sum();
+        if sum < panel_w {
+            widths[7] += panel_w - sum;
+        }
+    }
+    let sum: f32 = widths.iter().sum();
+    (widths, sum > panel_w + 0.5)
+}
+
 impl TorrentShareApp {
     pub(crate) fn new(shared: Shared) -> Self {
         let details_h = shared
@@ -721,12 +744,7 @@ impl TorrentShareApp {
         let (tx, rx) = channel();
         self.picker_action = PickerAction::OpenTorrent;
         self.picker_rx = Some(rx);
-        self.shared.open_dialog(super::DialogKind::FilePicker {
-            dir: false,
-            title: i18n::tr("Open .torrent…"),
-            initial,
-            tx,
-        });
+        super::native_file_dialog::open(false, &i18n::tr("Open .torrent…"), &initial, tx);
     }
 
     fn request_create_torrent(&mut self) {
@@ -742,12 +760,12 @@ impl TorrentShareApp {
         let (tx, rx) = channel();
         self.picker_action = PickerAction::CreateTorrent;
         self.picker_rx = Some(rx);
-        self.shared.open_dialog(super::DialogKind::FilePicker {
-            dir: false,
-            title: i18n::tr("Create torrent…"),
-            initial: initial.to_string_lossy().to_string(),
+        super::native_file_dialog::open(
+            false,
+            &i18n::tr("Create torrent…"),
+            &initial.to_string_lossy(),
             tx,
-        });
+        );
     }
 
     /// qBittorrent-style delete dialog: one question + «also delete the
@@ -942,7 +960,6 @@ impl TorrentShareApp {
             UiAction::OpenTorrent => self.request_open_torrent(),
             UiAction::OpenAddress => self.request_open_address(),
             UiAction::CreateTorrent => self.request_create_torrent(),
-            UiAction::Settings => self.shared.open_dialog(super::DialogKind::Settings),
             UiAction::Start(s) => self.resume_row(&s),
             UiAction::Stop(s) => self.stop_row(&s),
             UiAction::OpenFolder(s) => self.open_folder(&s),
@@ -995,6 +1012,11 @@ impl TorrentShareApp {
                     .clicked()
                 {
                     action = Some(UiAction::OpenAddress);
+                }
+                if widgets::tool_button(ui, VectorIcon::Plus, &i18n::tr("Create torrent…"), true)
+                    .clicked()
+                {
+                    action = Some(UiAction::CreateTorrent);
                 }
                 widgets::tool_separator(ui);
                 let has_sel = pre_sel.is_some();
@@ -1049,11 +1071,6 @@ impl TorrentShareApp {
                         action = Some(UiAction::OpenFolder(s));
                     }
                 }
-                if widgets::tool_button(ui, VectorIcon::Plus, &i18n::tr("Create torrent…"), true)
-                    .clicked()
-                {
-                    action = Some(UiAction::CreateTorrent);
-                }
                 widgets::tool_separator(ui);
                 let can_magnet = pre_sel
                     .as_ref()
@@ -1086,12 +1103,6 @@ impl TorrentShareApp {
                     if let Some(s) = pre_sel.clone() {
                         action = Some(UiAction::SaveWebseed(s));
                     }
-                }
-                widgets::tool_separator(ui);
-                if widgets::tool_button(ui, VectorIcon::Settings, &i18n::tr("Settings"), true)
-                    .clicked()
-                {
-                    action = Some(UiAction::Settings);
                 }
                 widgets::tool_separator(ui);
                 // Stacked compact filter control in the SAME row (single-
@@ -1536,16 +1547,8 @@ impl TorrentShareApp {
             // Size the trailing column to the ACTUAL central viewport (after
             // the sidebar took its width); measuring from the root UI made the
             // table wider than the panel and clipped the last columns.
-            let base_widths: Vec<f32> = (0..8)
-                .map(|c| self.col_w_override[c].unwrap_or(DEFAULT_COL_W[c]))
-                .collect();
-            let mut widths: Vec<f32> = base_widths.iter().map(|w| w * zoom).collect();
-            if self.col_w_override[7].is_none() {
-                let sum: f32 = widths.iter().sum();
-                if sum < panel_w {
-                    widths[7] += panel_w - sum;
-                }
-            }
+            let (widths, needs_h_scroll) =
+                share_table_widths(&self.col_w_override, panel_w, zoom);
             let total_w: f32 = widths.iter().sum::<f32>().max(panel_w);
             let border = widgets::border_color(ui);
             let stroke = egui::Stroke::new(1.0, border);
@@ -1571,8 +1574,15 @@ impl TorrentShareApp {
             egui::ScrollArea::horizontal()
                 .id_salt("ts_hscroll")
                 .auto_shrink([false, false])
+                // An exactly fitting table has nothing to scroll horizontally;
+                // never let rounding reserve/paint its bar in that case.
+                .scroll_bar_visibility(if needs_h_scroll {
+                    egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded
+                } else {
+                    egui::scroll_area::ScrollBarVisibility::AlwaysHidden
+                })
                 .show(ui, |ui| {
-                    ui.set_min_width(total_w);
+                    ui.set_min_width(if needs_h_scroll { total_w } else { panel_w });
                     // Stationary header band.
                     let head_pos = ui.cursor().min;
                     let head_rect = ui
@@ -1915,7 +1925,6 @@ enum UiAction {
     OpenTorrent,
     OpenAddress,
     CreateTorrent,
-    Settings,
     Start(TorrentSnapshot),
     Stop(TorrentSnapshot),
     OpenFolder(TorrentSnapshot),
@@ -2311,7 +2320,11 @@ fn draw_table_grid(ui: &mut Ui, id: &str, headers: &[&str], rows: &[Vec<String>]
     widgets::wheel_zoom(ui, ui.available_rect_before_wrap());
     egui::ScrollArea::horizontal()
         .id_salt(format!("{id}_hscroll"))
-        .auto_shrink([false, false])
+        // Horizontal scrolling is the enabled axis; height must follow the
+        // grid, not the whole details pane. Filling the pane here made the
+        // outer vertical ScrollArea think a short table overflowed by the
+        // wrapper's margins and painted an unnecessary scrollbar.
+        .auto_shrink([false, true])
         .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)
         .show(ui, |ui| {
             egui::Grid::new(id)
@@ -2780,6 +2793,37 @@ mod tests {
             joined.contains(&i18n::tr("Open .torrent…")),
             "ribbon cells stay in the toolbar: {joined}"
         );
+        assert!(
+            !joined.contains(&i18n::tr("Settings")),
+            "the settings gear must not be part of the Torrents toolbar: {joined}"
+        );
+        let pos = |label: &str| joined.find(label).unwrap_or_else(|| panic!("{label} missing from toolbar: {joined}"));
+        assert!(pos(&i18n::tr("Open .torrent…")) < pos(&i18n::tr("Open address…")));
+        assert!(pos(&i18n::tr("Open address…")) < pos(&i18n::tr("Create torrent…")));
+        assert!(pos(&i18n::tr("Create torrent…")) < pos(&i18n::tr("Delete")));
+        assert!(pos(&i18n::tr("Delete")) < pos(&i18n::tr("Start")));
+        assert!(pos(&i18n::tr("Start")) < pos(&i18n::tr("Stop")));
+        assert!(pos(&i18n::tr("Stop")) < pos(&i18n::tr("Open folder")));
+        assert!(pos(&i18n::tr("Open folder")) < pos(&i18n::tr("Copy magnet")));
+        assert!(pos(&i18n::tr("Copy magnet")) < pos(&i18n::tr("Save .torrent")));
+        assert!(pos(&i18n::tr("Save .torrent")) < pos(&i18n::tr("Filter")));
+    }
+
+    #[test]
+    fn share_table_widths_request_horizontal_scroll_only_on_real_overflow() {
+        let exact: [Option<f32>; 8] = Default::default();
+        let (widths, needs) = share_table_widths(&exact, 955.0, 1.0);
+        assert!(!needs);
+        assert_eq!(widths.iter().sum::<f32>(), 955.0);
+
+        let (widths, needs) = share_table_widths(&exact, 1200.0, 1.0);
+        assert!(!needs);
+        assert_eq!(widths.iter().sum::<f32>(), 1200.0);
+
+        let mut wide = exact;
+        wide[0] = Some(1000.0);
+        let (_, needs) = share_table_widths(&wide, 955.0, 1.0);
+        assert!(needs);
     }
 
     /// Collapsed sidebar groups fold down to the header with the total
@@ -3159,9 +3203,9 @@ mod tests {
         );
     }
 
-    /// A short details tab (one tracker, tall panel) must not show hover
-    /// scrollbars when the content fits: no nested vertical scroll and
-    /// `VisibleWhenNeeded` bars stay hidden.
+    /// Short detail tabs must not paint a scrollbar when their content fits.
+    /// Covers Trackers / Peers / Web seeds / Files: the nested table wrapper
+    /// must follow the grid height instead of stretching to the whole pane.
     #[test]
     fn short_details_tab_hides_scrollbars() {
         let _guard = crate::ui::measure_guard();
@@ -3177,15 +3221,34 @@ mod tests {
         app.details_h = DETAILS_MAX_H;
         let mut s = snap("short", 1000, 0.5, TorrentPhase::Downloading);
         s.registry_key = "k".into();
-        s.trackers = vec![TrackerDetail {
-            url: "http://t/a".into(),
-            ..Default::default()
-        }];
+        s.trackers = (0..7)
+            .map(|i| TrackerDetail {
+                url: format!("http://t/{i}"),
+                ..Default::default()
+            })
+            .collect();
+        s.peer_details = (0..2)
+            .map(|i| PeerDetail {
+                ip: format!("127.0.0.{i}"),
+                ..Default::default()
+            })
+            .collect();
+        s.webseeds = (0..2)
+            .map(|i| WebSeedDetail {
+                url: format!("http://127.0.0.1:8081/file-{i}.basalt"),
+                ..Default::default()
+            })
+            .collect();
+        s.files = (0..2)
+            .map(|i| FileDetail {
+                path: format!("file-{i}.basalt"),
+                ..Default::default()
+            })
+            .collect();
         app.snapshots = vec![s];
         app.selected_key = Some("k".into());
-        app.detail_tab = 1; // Trackers
         let ctx = egui::Context::default();
-        let size = egui::vec2(1200.0, 800.0);
+        let size = egui::vec2(1200.0, 500.0);
         let mut input = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
             ..Default::default()
@@ -3198,28 +3261,31 @@ mod tests {
             },
         ))
         .collect();
-        let mut out = ctx.run_ui(input, |ui| app.render_body(ui));
-        out.textures_delta.clear();
-        // Vertical scrollbars paint as narrow tall rects; none should exist for
-        // this one-row Trackers body (the content fits in a tall panel).
-        let bars: Vec<Rect> = out
-            .shapes
-            .iter()
-            .filter_map(|sh| match &sh.shape {
-                egui::epaint::Shape::Rect(r)
-                    if r.rect.left() > 200.0
-                        && r.rect.width() <= 12.0
-                        && r.rect.height() > 20.0 =>
-                {
-                    Some(r.rect)
-                }
-                _ => None,
-            })
-            .collect();
-        assert!(
-            bars.is_empty(),
-            "a details tab whose content fits must not paint scrollbars: {bars:?}"
-        );
+        for tab in 1..=4 {
+            app.detail_tab = tab;
+            let mut out = ctx.run_ui(input.clone(), |ui| app.render_body(ui));
+            out.textures_delta.clear();
+            // Vertical scrollbars paint as narrow tall rects. None should
+            // exist while these short tables fit in the panel.
+            let bars: Vec<Rect> = out
+                .shapes
+                .iter()
+                .filter_map(|sh| match &sh.shape {
+                    egui::epaint::Shape::Rect(r)
+                        if r.rect.left() > 200.0
+                            && r.rect.width() <= 12.0
+                            && r.rect.height() > 20.0 =>
+                    {
+                        Some(r.rect)
+                    }
+                    _ => None,
+                })
+                .collect();
+            assert!(
+                bars.is_empty(),
+                "details tab {tab} fits and must not paint scrollbars: {bars:?}"
+            );
+        }
     }
 
     /// The «General» tab follows the qBittorrent layout (user request
@@ -3285,8 +3351,6 @@ mod tests {
         );
         assert!(joined.contains("50.0%"), "progress percent: {joined}");
     }
-
-    #[test]
 
     /// The General-tab progress bar is a qBittorrent-style piece map: one
     /// segment per piece, downloaded pieces painted (user request

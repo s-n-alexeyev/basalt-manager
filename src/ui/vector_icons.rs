@@ -41,6 +41,8 @@ pub enum VectorIcon {
     Search,
     /// Copy: two overlapping sheets.
     Copy,
+    /// Open in the system browser: globe.
+    Globe,
     /// Paste: clipboard with the sheet inside (context-menu glyph, user
     /// request 29.12.2026: icons in every context menu).
     Paste,
@@ -139,7 +141,7 @@ pub enum VectorIcon {
 
 impl VectorIcon {
     /// Every icon variant — used by tests and the asset rasteriser.
-    pub const ALL: [VectorIcon; 55] = [
+    pub const ALL: [VectorIcon; 56] = [
         VectorIcon::Home,
         VectorIcon::Models,
         VectorIcon::Monitoring,
@@ -152,6 +154,7 @@ impl VectorIcon {
         VectorIcon::Restart,
         VectorIcon::Search,
         VectorIcon::Copy,
+        VectorIcon::Globe,
         VectorIcon::Paste,
         VectorIcon::Check,
         VectorIcon::TriangleLeft,
@@ -226,6 +229,7 @@ impl VectorIcon {
             VectorIcon::Restart => include_str!("../../assets/icons/restart.svg"),
             VectorIcon::Search => include_str!("../../assets/icons/search.svg"),
             VectorIcon::Copy => include_str!("../../assets/icons/copy.svg"),
+            VectorIcon::Globe => include_str!("../../assets/icons/globe.svg"),
             VectorIcon::Paste => include_str!("../../assets/icons/paste.svg"),
             VectorIcon::Check => include_str!("../../assets/icons/check.svg"),
             VectorIcon::TriangleLeft => include_str!("../../assets/icons/triangle_left.svg"),

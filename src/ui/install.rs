@@ -161,6 +161,30 @@ pub fn ask_choice(
     }
 }
 
+/// Engine-checks dialog: structured checkbox rows plus two side-by-side
+/// actions. Returns `Some(0)` for the left (log) action, `Some(1)` for the
+/// right (check again) action and `None` on X / Escape.
+pub fn ask_checks(
+    shared: &Shared,
+    title: &str,
+    lines: Vec<crate::ui::prompt::PromptCheckLine>,
+    secondary: &str,
+    primary: &str,
+) -> Option<usize> {
+    match ask_prompt(
+        shared,
+        crate::ui::prompt::PromptSpec::Checks {
+            title: title.to_string(),
+            lines,
+            secondary: secondary.to_string(),
+            primary: primary.to_string(),
+        },
+    ) {
+        PromptAnswer::Choice(idx) => idx,
+        _ => None,
+    }
+}
+
 pub fn ask_int(
     shared: &Shared,
     title: &str,

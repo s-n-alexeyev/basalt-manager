@@ -1547,12 +1547,7 @@ impl SetupWizardApp {
         if let Some((target, dir_pick, title, initial)) = picker_req {
             let (tx, rx) = std::sync::mpsc::channel();
             self.picker = Some((target, rx));
-            self.shared.open_dialog(crate::ui::DialogKind::FilePicker {
-                dir: dir_pick,
-                title,
-                initial,
-                tx,
-            });
+            crate::ui::native_file_dialog::open(dir_pick, &title, &initial, tx);
         }
 
         // Content-fit height refit (original `_refit` after `_sync`): height =

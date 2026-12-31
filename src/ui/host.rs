@@ -38,10 +38,10 @@ use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, 
 
 use super::main_window::{MainPage, MainTarget, MainWindowApp, Subpage};
 use super::{
-    DialogKind, MIN_GEO_H, MIN_GEO_W, Shared, about, bench, engine_config, engine_is_active,
-    engine_version, file_picker, install, logs, main_window, model_params, models, prompt,
-    settings, setup_wizard, start_backend, stop_backend, torrent_create, torrent_search,
-    torrent_share, update_check,
+    DialogKind, MIN_GEO_H, MIN_GEO_W, Shared, about, engine_config, engine_is_active,
+    engine_version, install, logs, main_window, model_params, models, prompt, settings,
+    setup_wizard, start_backend, stop_backend, torrent_create, torrent_search, torrent_share,
+    update_check,
 };
 use crate::config::Config;
 use crate::i18n;
@@ -127,10 +127,8 @@ enum DialogState {
     EngineConfig(engine_config::EngineConfigApp),
     TorrentSearch(torrent_search::TorrentSearchApp),
     TorrentShare(torrent_share::TorrentShareApp),
-    Bench(bench::BenchApp),
     ModelParams(model_params::ModelParamsApp),
     Prompt(prompt::PromptApp),
-    FilePicker(file_picker::FilePickerApp),
     TorrentCreate(torrent_create::TorrentCreateApp),
     SetupWizard(setup_wizard::SetupWizardApp),
 }
@@ -146,10 +144,8 @@ impl DialogState {
             DialogState::EngineConfig(a) => a.render(ui),
             DialogState::TorrentSearch(a) => a.render(ui),
             DialogState::TorrentShare(a) => a.render(ui),
-            DialogState::Bench(a) => a.render(ui),
             DialogState::ModelParams(a) => a.render(ui),
             DialogState::Prompt(a) => a.render(ui),
-            DialogState::FilePicker(a) => a.render(ui),
             DialogState::TorrentCreate(a) => a.render(ui),
             DialogState::SetupWizard(a) => a.render(ui),
         }
@@ -174,10 +170,8 @@ impl DialogState {
             DialogState::EngineConfig(a) => a.should_close,
             DialogState::TorrentSearch(a) => a.should_close,
             DialogState::TorrentShare(a) => a.should_close,
-            DialogState::Bench(a) => a.should_close,
             DialogState::ModelParams(a) => a.should_close,
             DialogState::Prompt(a) => a.should_close,
-            DialogState::FilePicker(a) => a.should_close,
             DialogState::TorrentCreate(a) => a.should_close,
             DialogState::SetupWizard(a) => a.should_close,
         }
@@ -291,9 +285,6 @@ fn build_state(shared: Shared, kind: DialogKind) -> DialogState {
         DialogKind::TorrentShare => {
             DialogState::TorrentShare(torrent_share::TorrentShareApp::new(shared.clone()))
         }
-        DialogKind::Bench(name, path) => {
-            DialogState::Bench(bench::BenchApp::new(shared.clone(), name, path))
-        }
         DialogKind::ModelParams(path) => {
             DialogState::ModelParams(model_params::ModelParamsApp::new(shared.clone(), path))
         }
@@ -308,18 +299,6 @@ fn build_state(shared: Shared, kind: DialogKind) -> DialogState {
             Some(tx),
             Some(id),
             reply.clone(),
-        )),
-        DialogKind::FilePicker {
-            dir,
-            title,
-            initial,
-            tx,
-        } => DialogState::FilePicker(file_picker::FilePickerApp::new(
-            shared.clone(),
-            dir,
-            title,
-            initial,
-            tx,
         )),
         DialogKind::TorrentCreate { queue, cancel } => DialogState::TorrentCreate(
             torrent_create::TorrentCreateApp::new(torrent_create::CreateHandle {
@@ -982,10 +961,10 @@ impl HostApp {
     }
 
     /// Main window child process host (tray-daemon mode, v2.0): the root
-    /// window IS the unified main window; nested FilePicker dialogs open as
-    /// viewports of this process, while modal prompts/password spawn as
+    /// window IS the unified main window; modal prompts/password spawn as
     /// separate processes with reply files. Non-modal dialog requests route
-    /// in-window to pages/subpages.
+    /// in-window to pages/subpages. File pickers are native OS dialogs and
+    /// do not need a dialog viewport here.
     pub fn new_main_child(
         shared: Shared,
         initial: MainTarget,
@@ -999,12 +978,6 @@ impl HostApp {
         shared.install_dialog_opener(Arc::new(move |kind| {
             if kind.is_modal_dialog() {
                 let _ = super::spawn_modal_child(&sh, kind);
-                return;
-            }
-            // File picker (channel-backed) stays a nested viewport so its
-            // answer channel works in this process.
-            if matches!(kind, DialogKind::FilePicker { .. }) {
-                open_dialog(sh.clone(), reg.clone(), kind);
                 return;
             }
             if let Some(target) = main_window::target_from_dialog(&kind) {
@@ -1730,6 +1703,9 @@ impl eframe::App for HostApp {
         // System theme follow-up FIRST: dialog children early-return below,
         // so the Breeze palette must be applied before that branch or every
         // tray dialog would keep egui's default (dim) visuals.
+        // Text fields use the same system accent for hover/focus as the rest
+        // of the application chrome. Registration is idempotent per context.
+        super::widgets::install_accent_text_field_theme(ctx);
         // System theme follow-up (cached; gsettings/file reads are cheap but
         // not per-frame).
         if self.last_theme_check.elapsed() >= Duration::from_secs(30) {
@@ -1876,8 +1852,8 @@ impl eframe::App for HostApp {
         }
         // Unified main-window child (v2.0 tray-daemon mode): the root window
         // IS the main window; daemon commands arrive over the command socket
-        // and SIGUSR1 asks us to focus/activate it. Nested FilePicker viewports
-        // are maintained like in the dialog host.
+        // and SIGUSR1 asks us to focus/activate it. File pickers use native OS
+        // dialogs rather than nested viewports.
         if self.mode == HostMode::MainChild {
             if let Some(mw) = self.main_window.as_mut() {
                 mw.logic(ctx);
@@ -3065,15 +3041,14 @@ mod tests {
     }
 
     #[test]
-    fn channel_backed_dialogs_cover_prompt_and_picker() {
-        // These kinds carry their answer through the opener's in-process
-        // channel, so a dialog child must open them as nested viewports: an
-        // IPC route to the daemon would drop the sender and the waiting
-        // controller thread would never see the answer (the delete worker's
-        // confirmation silently cancelled). The unified modal family covers
-        // the sudo password prompt too (a `Password` spec inside `Prompt`).
+    fn channel_backed_dialogs_cover_prompt_family() {
+        // Prompt answers travel through the opener's in-process channel, so a
+        // dialog child must open them as nested viewports: an IPC route to the
+        // daemon would drop the sender and the waiting controller thread would
+        // never see the answer. The unified modal family covers the sudo
+        // password prompt too. Native file dialogs have no dialog viewport and
+        // are intentionally not part of this route.
         let (ptx, _prx) = std::sync::mpsc::channel::<prompt::PromptAnswer>();
-        let (ftx, _frx) = std::sync::mpsc::channel::<String>();
         let prompt = DialogKind::Prompt {
             id: 1,
             spec: prompt::PromptSpec::Question {
@@ -3094,15 +3069,6 @@ mod tests {
             reply: None,
         };
         assert!(pwd.is_channel_backed_dialog());
-        assert!(
-            DialogKind::FilePicker {
-                dir: false,
-                title: String::new(),
-                initial: String::new(),
-                tx: ftx,
-            }
-            .is_channel_backed_dialog()
-        );
         // Plain dialogs go through the normal routes.
         assert!(!DialogKind::Models.is_channel_backed_dialog());
         assert!(!DialogKind::Settings.is_channel_backed_dialog());

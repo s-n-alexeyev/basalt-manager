@@ -8,12 +8,12 @@ pub mod bench;
 pub mod engine_config;
 pub mod engine_page;
 pub mod engine_version;
-pub mod file_picker;
 pub mod home_board;
 pub mod host;
 pub mod install;
 pub mod logs;
 pub mod main_window;
+pub mod native_file_dialog;
 pub mod model_params;
 pub mod model_settings;
 pub mod models;
@@ -1429,7 +1429,6 @@ pub enum DialogKind {
     EngineConfig,
     TorrentSearch(Option<String>),
     TorrentShare,
-    Bench(String, PathBuf),
     ModelParams(PathBuf),
     /// Unified modal dialog family (user request 22.12.2026): questions,
     /// message boxes, choices, integer/text input and the sudo password
@@ -1441,14 +1440,6 @@ pub enum DialogKind {
         spec: PromptSpec,
         tx: std::sync::mpsc::Sender<PromptAnswer>,
         reply: Option<PathBuf>,
-    },
-    /// File/folder picker (the original's QFileDialog rows): `dir` selects a
-    /// folder, otherwise a file; the chosen path goes through the channel.
-    FilePicker {
-        dir: bool,
-        title: String,
-        initial: String,
-        tx: std::sync::mpsc::Sender<String>,
     },
     /// Modal progress dialog for model torrent creation (original
     /// `QProgressDialog`); progress travels through a file queue so the
@@ -1474,10 +1465,8 @@ impl DialogKind {
             DialogKind::EngineConfig => "engine_config",
             DialogKind::TorrentSearch(_) => "torrent_search",
             DialogKind::TorrentShare => "Torrent distribution",
-            DialogKind::Bench(..) => "Benchmark",
             DialogKind::ModelParams(_) => "Launch parameters",
             DialogKind::Prompt { .. } => "Prompt",
-            DialogKind::FilePicker { .. } => "File Picker",
             DialogKind::TorrentCreate { .. } => "torrent_create",
             DialogKind::SetupWizard => "Basalt Manager Setup",
         }
@@ -1494,12 +1483,10 @@ impl DialogKind {
             DialogKind::EngineConfig => [860.0, 620.0],
             DialogKind::TorrentSearch(_) => [900.0, 540.0],
             DialogKind::TorrentShare => [1200.0, 720.0],
-            DialogKind::Bench(..) => [760.0, 620.0],
             DialogKind::ModelParams(_) => [480.0, 580.0],
             // Password prompts are a `PromptSpec::Password` variant with the
             // fixed polkit-style geometry (576×160).
             DialogKind::Prompt { spec, .. } => spec.desired_size(),
-            DialogKind::FilePicker { .. } => [560.0, 480.0],
             // Modal progress dialog: content-fit height measured headlessly
             // through the shared uniform modal frame (user request
             // 29.12.2026).
@@ -1530,11 +1517,9 @@ impl DialogKind {
         }
     }
 
-    /// Minimum viewport size for dialogs with an original `setMinimumSize`
-    /// (Benchmark: 760×560).
+    /// Minimum viewport size for dialogs with an original `setMinimumSize`.
     pub fn min_size(&self) -> Option<[f32; 2]> {
         match self {
-            DialogKind::Bench(..) => Some([760.0, 560.0]),
             DialogKind::TorrentShare => Some([980.0, 600.0]),
             _ => None,
         }
@@ -1602,17 +1587,6 @@ impl DialogKind {
             DialogKind::TorrentSearch(_) => crate::i18n::tr("Torrent Search"),
             DialogKind::TorrentShare => crate::i18n::tr("Torrent distribution"),
             DialogKind::TorrentCreate { .. } => crate::i18n::tr("Create torrent…"),
-            DialogKind::Bench(name, _) => crate::i18n::tr_f(
-                "Benchmark · {model}",
-                &[(
-                    "model",
-                    if name.is_empty() {
-                        "—"
-                    } else {
-                        name.as_str()
-                    },
-                )],
-            ),
             DialogKind::ModelParams(path) => crate::i18n::tr_f(
                 "Launch parameters — {name}",
                 &[(
@@ -1625,7 +1599,6 @@ impl DialogKind {
                 )],
             ),
             DialogKind::Prompt { spec, .. } => spec.title().to_string(),
-            DialogKind::FilePicker { .. } => "File Picker".to_string(),
             DialogKind::SetupWizard => self.geo_key().to_string(),
         }
     }
@@ -1634,17 +1607,11 @@ impl DialogKind {
     /// for different models coexist.
     pub fn viewport_id(&self) -> egui::ViewportId {
         let key = match self {
-            DialogKind::Bench(name, path) => {
-                format!("Benchmark|{name}|{}", path.to_string_lossy())
-            }
             DialogKind::ModelParams(path) => {
                 format!("Launch parameters|{}", path.to_string_lossy())
             }
             DialogKind::TorrentSearch(prefill) => {
                 format!("Torrent Search|{}", prefill.as_deref().unwrap_or(""))
-            }
-            DialogKind::FilePicker { dir, initial, .. } => {
-                format!("File Picker|{dir}|{initial}")
             }
             DialogKind::Prompt { id, .. } => format!("Prompt|{id}"),
             other => other.geo_key().to_string(),
@@ -1668,14 +1635,10 @@ impl DialogKind {
     /// channel (the answer arrives over IPC, which the daemon has no waiter
     /// for — the waiting thread would never be woken).
     pub fn is_channel_backed_dialog(&self) -> bool {
-        matches!(
-            self,
-            DialogKind::FilePicker { .. } | DialogKind::Prompt { .. }
-        )
+        matches!(self, DialogKind::Prompt { .. })
     }
 
-    /// Serializable kind for a dialog child process (`None` for the picker,
-    /// which returns through an in-process channel only).
+    /// Serializable kind for a dialog child process.
     pub fn to_spawn_kind(&self) -> Option<SpawnKind> {
         Some(match self {
             DialogKind::About => SpawnKind::About,
@@ -1686,7 +1649,6 @@ impl DialogKind {
             DialogKind::EngineConfig => SpawnKind::EngineConfig,
             DialogKind::TorrentSearch(p) => SpawnKind::TorrentSearch(p.clone()),
             DialogKind::TorrentShare => SpawnKind::TorrentShare,
-            DialogKind::Bench(n, p) => SpawnKind::Bench(n.clone(), p.clone()),
             DialogKind::ModelParams(p) => SpawnKind::ModelParams(p.clone()),
             DialogKind::SetupWizard => SpawnKind::SetupWizard,
             DialogKind::Prompt {
@@ -1696,7 +1658,6 @@ impl DialogKind {
                 spec: spec.clone(),
                 reply: reply.clone(),
             },
-            DialogKind::FilePicker { .. } => return None,
             DialogKind::TorrentCreate { queue, cancel } => SpawnKind::TorrentCreate {
                 queue: queue.clone(),
                 cancel: cancel.clone(),
@@ -1722,7 +1683,6 @@ pub enum SpawnKind {
     EngineConfig,
     TorrentSearch(Option<String>),
     TorrentShare,
-    Bench(String, PathBuf),
     ModelParams(PathBuf),
     SetupWizard,
     Prompt {
@@ -1752,7 +1712,6 @@ impl SpawnKind {
                 queue: queue.clone(),
                 cancel: cancel.clone(),
             },
-            SpawnKind::Bench(n, p) => DialogKind::Bench(n.clone(), p.clone()),
             SpawnKind::ModelParams(p) => DialogKind::ModelParams(p.clone()),
             SpawnKind::SetupWizard => DialogKind::SetupWizard,
             SpawnKind::Prompt { id, spec, reply } => DialogKind::Prompt {
@@ -2388,13 +2347,6 @@ mod tests {
 
     #[test]
     fn singleton_instance_keys_ignore_arguments() {
-        let (tx, _rx) = std::sync::mpsc::channel();
-        let bench_a = DialogKind::Bench("m1".into(), PathBuf::from("/m1.basalt"));
-        let bench_b = DialogKind::Bench("m2".into(), PathBuf::from("/m2.basalt"));
-        assert_eq!(bench_a.instance_key(), "Benchmark");
-        assert_eq!(bench_a.instance_key(), bench_b.instance_key());
-        assert_ne!(bench_a.viewport_id(), bench_b.viewport_id());
-
         let ts_a = DialogKind::TorrentSearch(None);
         let ts_b = DialogKind::TorrentSearch(Some("qwen".into()));
         assert_eq!(ts_a.instance_key(), "torrent_search");
@@ -2404,20 +2356,6 @@ mod tests {
         let mp_b = DialogKind::ModelParams(PathBuf::from("/b"));
         assert_eq!(mp_a.instance_key(), mp_b.instance_key());
 
-        let fp_a = DialogKind::FilePicker {
-            dir: true,
-            title: "Dir".into(),
-            initial: "/a".into(),
-            tx: tx.clone(),
-        };
-        let fp_b = DialogKind::FilePicker {
-            dir: false,
-            title: "File".into(),
-            initial: "/b".into(),
-            tx,
-        };
-        assert_eq!(fp_a.instance_key(), fp_b.instance_key());
-        assert!(fp_a.to_spawn_kind().is_none());
         // The unified modal family (incl. the password spec) spawns as a
         // Prompt child.
         assert!(matches!(
@@ -2431,10 +2369,6 @@ mod tests {
             }
             .to_spawn_kind(),
             Some(SpawnKind::Prompt { .. })
-        ));
-        assert!(matches!(
-            bench_a.to_spawn_kind(),
-            Some(SpawnKind::Bench(_, _))
         ));
     }
 

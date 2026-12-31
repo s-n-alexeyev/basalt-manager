@@ -1602,6 +1602,11 @@ impl EngineConfigApp {
                     crate::ui::widgets::CORNER_R as u8,
                 ))
                 .inner_margin(egui::Margin::same(8));
+            // Ctrl+wheel over the editor scales the same global table zoom as
+            // every other table/window. The rect is captured before the field
+            // allocation so hover hit-testing covers the whole editor surface.
+            let editor_zoom_rect = ui.available_rect_before_wrap();
+            crate::ui::widgets::wheel_zoom(ui, editor_zoom_rect);
             let editor_scroll_out = editor_field
                 .show(ui, |ui| {
                     egui::ScrollArea::vertical()
@@ -1611,7 +1616,9 @@ impl EngineConfigApp {
                             ui.horizontal_top(|ui| {
                         ui.spacing_mut().item_spacing.x = 0.0;
                         let style = ui.style().clone();
-                        let mono_font = egui::TextStyle::Monospace.resolve(&style);
+                        let mono_font = crate::ui::widgets::scale_font(
+                            &egui::TextStyle::Monospace.resolve(&style),
+                        );
                         let text_color = ui.visuals().text_color();
                         let row_h = ui.fonts_mut(|f| f.row_height(&mono_font));
                         let line_h = row_h + ui.spacing().extra_text_line_spacing;
@@ -1639,7 +1646,9 @@ impl EngineConfigApp {
                                 let mut layouter =
                                     |ui: &Ui, buf: &dyn egui::TextBuffer, _wrap_width: f32| {
                                         let style = ui.style();
-                                        let font_id = egui::TextStyle::Monospace.resolve(style);
+                                        let font_id = crate::ui::widgets::scale_font(
+                                            &egui::TextStyle::Monospace.resolve(style),
+                                        );
                                         let row_h = ui.fonts_mut(|f| f.row_height(&font_id));
                                         let line_h = row_h + ui.spacing().extra_text_line_spacing;
                                         let dark = ui.visuals().dark_mode;
@@ -2955,6 +2964,45 @@ mod tests {
         );
         // Unused shapes kept for the border-color regression check above.
         let _ = out_focus;
+    }
+
+    #[test]
+    fn editor_ctrl_wheel_uses_the_global_table_zoom() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let shared = crate::ui::new_context(
+            crate::config::Config::default(),
+            crate::sudo::Sudo::new(""),
+            rt.handle().clone(),
+        );
+        let mut app = EngineConfigApp::new(shared);
+        app.text = "{\n  \"key\": 1\n}".to_string();
+        let size = egui::vec2(900.0, 700.0);
+        let ctx = egui::Context::default();
+        let old = crate::ui::widgets::table_zoom();
+        crate::ui::widgets::set_table_zoom(1.0);
+        let mut input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), size)),
+            ..Default::default()
+        };
+        input.events.push(egui::Event::PointerMoved(egui::pos2(
+            size.x / 2.0,
+            size.y / 2.0,
+        )));
+        input.events.push(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Line,
+            delta: egui::vec2(0.0, 3.0),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Wheel,
+            modifiers: egui::Modifiers::CTRL,
+        });
+        let mut out = ctx.run_ui(input, |ui| app.render(ui));
+        out.textures_delta.clear();
+        assert!(
+            crate::ui::widgets::table_zoom() > 1.0,
+            "Ctrl+wheel over the config editor must scale the global table zoom"
+        );
+        assert!(crate::ui::widgets::take_table_zoom().is_some());
+        crate::ui::widgets::set_table_zoom(old);
     }
 
     /// With a valid (error-free) config the frameless editor fills the pane

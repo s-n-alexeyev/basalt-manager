@@ -335,6 +335,43 @@ pub fn text_field<'t>(text: &'t mut String) -> egui::TextEdit<'t> {
         .align(egui::Align2::new(egui::Align::Min, egui::Align::Center))
 }
 
+/// Text-edit theme with the application's system accent on hover/focus.
+///
+/// The default egui focus outline reuses `visuals.selection.stroke`, which is
+/// also the selected-text colour; changing that visual globally would paint
+/// selected text in the accent color. A dedicated `TextEditStyle` provider
+/// changes only the field frame. Read-only fields keep their neutral outline.
+pub struct AccentTextEditTheme;
+
+impl egui::theme::StyleProvider<egui::widget_style::TextEditStyle> for AccentTextEditTheme {
+    fn style(
+        &mut self,
+        m: &egui::widget_style::StyleArgs<'_>,
+    ) -> egui::widget_style::TextEditStyle {
+        let mut style = egui::theme::DefaultStyle.style(m);
+        if m.has_class(&egui::TextEdit::CLASS_READ_ONLY) {
+            return style;
+        }
+        let accent = m.style.visuals.selection.bg_fill;
+        match m.state {
+            egui::widget_style::WidgetState::Hovered => {
+                style.atom_layout.frame.stroke = Stroke::new(1.0, accent);
+            }
+            egui::widget_style::WidgetState::Active => {
+                style.atom_layout.frame.stroke = Stroke::new(1.5, accent);
+            }
+            _ => {}
+        }
+        style
+    }
+}
+
+/// Install the accent text-field theme. Safe to call more than once: egui
+/// keeps the existing provider when its type id matches.
+pub fn install_accent_text_field_theme(ctx: &egui::Context) {
+    ctx.add_widget_theme(AccentTextEditTheme);
+}
+
 // ---------------------------------------------------------------------------
 // Unified top toolbar (user request 26.12.2026: bottom action bars moved to
 // one top panel per window, big SVG icon + caption)
@@ -4199,6 +4236,69 @@ mod tests {
         assert!(
             (rest_top - band_bottom - TOOLBAR_GAP).abs() < 0.5,
             "gap below the toolbar band must be {TOOLBAR_GAP}: rest={rest_top} band={band_bottom}"
+        );
+    }
+
+    #[test]
+    fn accent_text_field_theme_covers_hover_and_focus() {
+        let accent = Color32::from_rgb(30, 160, 90);
+        let ctx = egui::Context::default();
+        ctx.set_visuals(crate::ui::themed_visuals_with_accent(false, accent));
+        install_accent_text_field_theme(&ctx);
+        let size = egui::vec2(400.0, 100.0);
+        let mut input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+            ..Default::default()
+        };
+        input.events.push(egui::Event::PointerMoved(egui::pos2(
+            size.x / 2.0,
+            14.0,
+        )));
+        let mut text = String::new();
+        let mut has_accent_frame = false;
+        // The first frame warms the widget id; the second one is already in
+        // the hovered state.
+        for _ in 0..2 {
+            let mut out = ctx.run_ui(input.clone(), |ui| {
+                egui::TextEdit::singleline(&mut text).show(ui);
+            });
+            out.textures_delta.clear();
+            has_accent_frame = out.shapes.iter().any(|sh| match &sh.shape {
+                egui::epaint::Shape::Rect(r) => {
+                    r.stroke.width > 0.0 && r.stroke.color == accent
+                }
+                _ => false,
+            });
+            if has_accent_frame {
+                break;
+            }
+        }
+        assert!(has_accent_frame, "hovered text field must use the accent");
+
+        let id = egui::Id::unique("accent_text_field_focus_test");
+        ctx.memory_mut(|m| m.request_focus(id));
+        let mut focused_frame = false;
+        for _ in 0..2 {
+            let mut out = ctx.run_ui(egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                ..Default::default()
+            }, |ui| {
+                egui::TextEdit::singleline(&mut text).id(id).show(ui);
+            });
+            out.textures_delta.clear();
+            focused_frame = out.shapes.iter().any(|sh| match &sh.shape {
+                egui::epaint::Shape::Rect(r) => {
+                    r.stroke.width > 1.2 && r.stroke.color == accent
+                }
+                _ => false,
+            });
+            if focused_frame {
+                break;
+            }
+        }
+        assert!(
+            focused_frame,
+            "focused text field must use a stronger accent frame"
         );
     }
 
