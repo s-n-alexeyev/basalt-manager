@@ -1122,7 +1122,15 @@ impl BenchApp {
             // and the single tab_pane card read exactly like the Overview
             // page (selected chip and pane card stay visible against it).
             let area = ui.available_rect_before_wrap();
-            ui.painter().rect_filled(area, 0, widgets::page_fill(ui));
+            // Flat area tone specified by the user (31.12.2026: «не на
+            // чёрном фоне а #17191a»): between the page and pane tones so
+            // the tab row and the single tab_pane card read like Overview.
+            let bench_bg = if ui.visuals().dark_mode {
+                egui::Color32::from_rgb(0x17, 0x19, 0x1A)
+            } else {
+                egui::Color32::from_rgb(0xE9, 0xEB, 0xEF)
+            };
+            ui.painter().rect_filled(area, 0, bench_bg);
             let frame = egui::Frame::new().inner_margin(egui::Margin::same(12));
             frame.show(ui, body);
         } else {
@@ -1578,7 +1586,7 @@ mod tests {
         // the tab pane (no outline, no light band — user request
         // 31.12.2026: «у нас в стиле такого нет»); the inner tab row uses
         // the Overview execution: legacy chips, no strip band.
-        let page_dark = egui::Color32::from_rgb(0x0F, 0x10, 0x12);
+        let page_dark = egui::Color32::from_rgb(0x17, 0x19, 0x1A);
         let strip_dark = egui::Color32::from_rgb(0x14, 0x16, 0x1A);
         let legacy_chip_dark = egui::Color32::from_rgb(47, 50, 57);
         assert!(
@@ -1586,7 +1594,7 @@ mod tests {
                 &sh.shape,
                 egui::epaint::Shape::Rect(r) if r.fill == page_dark && r.stroke.width == 0.0
             )),
-            "flat page backdrop missing"
+            "flat bench backdrop missing"
         );
         assert!(
             !out.shapes.iter().any(|sh| matches!(
