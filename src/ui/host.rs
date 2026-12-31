@@ -438,7 +438,7 @@ pub fn open_monitor(shared: &Shared) {
             return;
         }
         if let Ok(exe) = std::env::current_exe() {
-            let mut cmd = std::process::Command::new(exe);
+            let mut cmd = crate::platform::hidden_command(exe);
             cmd.arg("--monitor-window").arg(&url);
             if let Ok(mut child) = cmd.spawn() {
                 let pid = child.id();
@@ -2942,6 +2942,7 @@ mod tests {
         assert_eq!(tray_action_for_button(MouseButton::Right, &cfg), None);
     }
 
+    #[test]
     fn channel_backed_dialogs_cover_prompt_family() {
         // Prompt answers travel through the opener's in-process channel, so a
         // dialog child must open them as nested viewports: an IPC route to the

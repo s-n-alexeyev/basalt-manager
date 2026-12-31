@@ -177,17 +177,46 @@ fn expand_dir(raw: &str) -> std::path::PathBuf {
     expanded
 }
 
-/// System language code from `LANG`/`LC_ALL`, lowercased to the language part.
+/// Language part of a locale string: `ru-RU` / `ru_RU.UTF-8` / `pt-BR` →
+/// `ru` / `ru` / `pt` (lowercase).
+pub fn lang_code_from_locale(locale: &str) -> String {
+    locale
+        .split(['-', '_', '.', ' ', '@'])
+        .next()
+        .unwrap_or("")
+        .to_lowercase()
+}
+
+/// Windows user UI locale (`GetUserDefaultLocaleName`, e.g. `ru-RU`); empty
+/// when the API fails.
+#[cfg(windows)]
+fn windows_user_locale() -> String {
+    let mut buf = [0u16; 85];
+    let n = unsafe { windows::Win32::Globalization::GetUserDefaultLocaleName(&mut buf) };
+    if n > 1 {
+        let len = (n as usize - 1).min(buf.len());
+        return String::from_utf16_lossy(&buf[..len]);
+    }
+    String::new()
+}
+
+/// System language code: on Windows the user's UI locale from the OS (user
+/// report 31.12.2026: «на windows автоматически неправильно определяет
+/// язык» — LANG is unset there, so «auto» always fell back to English);
+/// elsewhere `LANG`/`LC_ALL`.
 pub fn detect_system_lang() -> String {
+    #[cfg(windows)]
+    {
+        let locale = windows_user_locale();
+        let code = lang_code_from_locale(&locale);
+        if !code.is_empty() {
+            return code;
+        }
+    }
     let locale = std::env::var("LANG")
         .or_else(|_| std::env::var("LC_ALL"))
         .unwrap_or_default();
-    let code = locale
-        .split(['_', '.', ' '])
-        .next()
-        .unwrap_or("")
-        .to_lowercase();
-    code
+    lang_code_from_locale(&locale)
 }
 
 pub fn resolve_lang(lang_pref: &str) -> String {
@@ -578,6 +607,19 @@ mod tests {
                 assert!(strings.contains_key(key), "{_stem} missing {key}");
             }
         }
+    }
+
+    /// The OS locale name maps to its language part (Windows auto-detect,
+    /// user report 31.12.2026).
+    #[test]
+    fn locale_names_map_to_language_codes() {
+        assert_eq!(lang_code_from_locale("ru-RU"), "ru");
+        assert_eq!(lang_code_from_locale("ru_RU.UTF-8"), "ru");
+        assert_eq!(lang_code_from_locale("pt-BR"), "pt");
+        assert_eq!(lang_code_from_locale("zh-Hans-CN"), "zh");
+        assert_eq!(lang_code_from_locale("DE_de"), "de");
+        assert_eq!(lang_code_from_locale("C.UTF-8"), "c");
+        assert_eq!(lang_code_from_locale(""), "");
     }
 
     #[test]

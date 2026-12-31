@@ -365,7 +365,7 @@ fn detect_system_icon_theme() -> String {
         }
     }
     // GNOME: gsettings color-scheme
-    if let Ok(out) = std::process::Command::new("gsettings")
+    if let Ok(out) = crate::platform::hidden_command("gsettings")
         .args(["get", "org.gnome.desktop.interface", "color-scheme"])
         .output()
     {
@@ -380,7 +380,7 @@ fn detect_system_icon_theme() -> String {
     #[cfg(windows)]
     {
         for value in ["AppsUseLightTheme", "SystemUsesLightTheme"] {
-            let Ok(out) = std::process::Command::new("reg")
+            let Ok(out) = crate::platform::hidden_command("reg")
                 .args([
                     "query",
                     r"HKCU\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize",
@@ -477,7 +477,7 @@ fn detect_accent_windows() -> Option<[u8; 3]> {
         r"HKCU\Software\Microsoft\Windows\DWM",
         r"HKCU\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize",
     ] {
-        let Ok(out) = std::process::Command::new("reg")
+        let Ok(out) = crate::platform::hidden_command("reg")
             .args(["query", key, "/v", "ColorizationColor"])
             .output()
         else {

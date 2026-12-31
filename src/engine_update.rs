@@ -46,7 +46,9 @@ pub fn extract_version_string(text: &str) -> String {
 /// Numeric components of a version string, for tuple comparison.
 pub fn parse_version_tuple(ver: &str) -> Vec<u32> {
     let re = Regex::new(r"\d+").unwrap();
-    re.find_iter(ver).filter_map(|m| m.as_str().parse().ok()).collect()
+    re.find_iter(ver)
+        .filter_map(|m| m.as_str().parse().ok())
+        .collect()
 }
 
 /// True when `remote` is strictly newer than `local`.
@@ -83,10 +85,18 @@ pub fn host_arch_aliases() -> (&'static str, Vec<&'static str>, &'static str) {
             vec!["x86_64", "amd64", "x64", "linux_amd64", "linux-x86_64"],
             "x86-64",
         ),
-        "aarch64" => ("aarch64", vec!["aarch64", "arm64", "linux_arm64", "linux-aarch64"], "ARM aarch64"),
+        "aarch64" => (
+            "aarch64",
+            vec!["aarch64", "arm64", "linux_arm64", "linux-aarch64"],
+            "ARM aarch64",
+        ),
         other => {
             // Best effort for unusual arches.
-            (Box::leak(other.to_string().into_boxed_str()), vec![Box::leak(other.to_string().into_boxed_str())], other)
+            (
+                Box::leak(other.to_string().into_boxed_str()),
+                vec![Box::leak(other.to_string().into_boxed_str())],
+                other,
+            )
         }
     }
 }
@@ -103,7 +113,11 @@ pub fn select_arch_asset(assets: &[Value]) -> Option<String> {
     };
     let mut candidates: Vec<(i32, String)> = Vec::new();
     for asset in assets {
-        let name = asset.get("name").and_then(|v| v.as_str()).unwrap_or("").to_lowercase();
+        let name = asset
+            .get("name")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_lowercase();
         let dl = asset
             .get("browser_download_url")
             .and_then(|v| v.as_str())
@@ -131,7 +145,11 @@ pub fn select_arch_asset(assets: &[Value]) -> Option<String> {
         #[cfg(windows)]
         {
             // Prefer Windows-named assets; deprioritize Linux ones.
-            if name.contains("windows") || name.contains("win64") || name.contains("win_x64") || name.contains("win-x64") {
+            if name.contains("windows")
+                || name.contains("win64")
+                || name.contains("win_x64")
+                || name.contains("win-x64")
+            {
                 score += 3;
             }
             if name.contains("linux") {
@@ -154,7 +172,11 @@ pub fn select_arch_asset(assets: &[Value]) -> Option<String> {
         return Some(candidates.remove(0).1);
     }
     for asset in assets {
-        let name = asset.get("name").and_then(|v| v.as_str()).unwrap_or("").to_lowercase();
+        let name = asset
+            .get("name")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_lowercase();
         let dl = asset
             .get("browser_download_url")
             .and_then(|v| v.as_str())
@@ -221,8 +243,7 @@ pub fn verify_pe_matches_host(bin_path: &Path) -> Result<(), String> {
     if n < 0x40 || &head[0..2] != b"MZ" {
         return Ok(());
     }
-    let e_lfanew =
-        u32::from_le_bytes([head[0x3C], head[0x3D], head[0x3E], head[0x3F]]) as usize;
+    let e_lfanew = u32::from_le_bytes([head[0x3C], head[0x3D], head[0x3E], head[0x3F]]) as usize;
     if file.seek(SeekFrom::Start(e_lfanew as u64)).is_err() {
         return Ok(());
     }
@@ -279,7 +300,11 @@ pub async fn fetch_remote_engine_info(repo_url: &str) -> Result<(String, Option<
                     .unwrap_or("")
                     .trim()
                     .to_string();
-                let assets = data.get("assets").and_then(|v| v.as_array()).cloned().unwrap_or_default();
+                let assets = data
+                    .get("assets")
+                    .and_then(|v| v.as_array())
+                    .cloned()
+                    .unwrap_or_default();
                 let dl = select_arch_asset(&assets).or_else(|| {
                     data.get("tarball_url")
                         .or_else(|| data.get("zipball_url"))
@@ -300,14 +325,18 @@ pub async fn fetch_remote_engine_info(repo_url: &str) -> Result<(String, Option<
                 if let Ok(text) = resp.text().await {
                     let first = text.lines().next().unwrap_or("").trim().to_string();
                     if !first.is_empty() {
-                        let archive = format!("https://github.com/{owner}/{repo}/archive/refs/heads/{branch}.tar.gz");
+                        let archive = format!(
+                            "https://github.com/{owner}/{repo}/archive/refs/heads/{branch}.tar.gz"
+                        );
                         return Ok((first, Some(archive)));
                     }
                 }
             }
         }
     }
-    Err(format!("Could not resolve release or VERSION for {owner}/{repo}"))
+    Err(format!(
+        "Could not resolve release or VERSION for {owner}/{repo}"
+    ))
 }
 
 /// A normalized engine release entry.
@@ -386,7 +415,11 @@ pub fn parse_engine_releases(data: &[Value]) -> Vec<EngineRelease> {
         if tag.is_empty() || !seen.insert(tag.to_lowercase()) {
             continue;
         }
-        let assets = rel.get("assets").and_then(|v| v.as_array()).cloned().unwrap_or_default();
+        let assets = rel
+            .get("assets")
+            .and_then(|v| v.as_array())
+            .cloned()
+            .unwrap_or_default();
         let date = rel
             .get("published_at")
             .or_else(|| rel.get("created_at"))
@@ -395,9 +428,7 @@ pub fn parse_engine_releases(data: &[Value]) -> Vec<EngineRelease> {
         let url = select_arch_asset(&assets).unwrap_or_default();
         let size = assets
             .iter()
-            .find(|a| {
-                a.get("browser_download_url").and_then(|v| v.as_str()) == Some(url.as_str())
-            })
+            .find(|a| a.get("browser_download_url").and_then(|v| v.as_str()) == Some(url.as_str()))
             .and_then(|a| a.get("size").and_then(|v| v.as_u64()));
         let notes_body = rel.get("body").and_then(|v| v.as_str()).unwrap_or("");
         let notes: String = plain_release_notes(notes_body).chars().take(240).collect();
@@ -405,7 +436,10 @@ pub fn parse_engine_releases(data: &[Value]) -> Vec<EngineRelease> {
             tag,
             url,
             date: date.chars().take(10).collect(),
-            prerelease: rel.get("prerelease").and_then(|v| v.as_bool()).unwrap_or(false),
+            prerelease: rel
+                .get("prerelease")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false),
             notes,
             size,
         });
@@ -426,7 +460,11 @@ pub async fn fetch_all_engine_releases(repo_url: &str) -> Result<Vec<EngineRelea
         .build()
         .unwrap_or_default();
     let api_url = format!("https://api.github.com/repos/{owner}/{repo}/releases?per_page=100");
-    let resp = client.get(&api_url).send().await.map_err(|e| e.to_string())?;
+    let resp = client
+        .get(&api_url)
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
     let data: Value = resp.json().await.map_err(|e| e.to_string())?;
     let arr = data.as_array().cloned().unwrap_or_default();
     Ok(parse_engine_releases(&arr))
@@ -464,7 +502,11 @@ pub fn detect_local_engine_version(service: &str, sudo: &Sudo) -> String {
                     .into_owned(),
             );
         }
-        candidates.push(crate::platform::engine_default_dir().to_string_lossy().into_owned());
+        candidates.push(
+            crate::platform::engine_default_dir()
+                .to_string_lossy()
+                .into_owned(),
+        );
     }
 
     for d in candidates {
@@ -482,7 +524,7 @@ pub fn detect_local_engine_version(service: &str, sudo: &Sudo) -> String {
             }
         }
         if p.join(".git").exists() {
-            if let Ok(out) = std::process::Command::new("git")
+            if let Ok(out) = crate::platform::hidden_command("git")
                 .args(["-C", &d, "describe", "--tags", "--always"])
                 .output()
             {
@@ -499,7 +541,7 @@ pub fn detect_local_engine_version(service: &str, sudo: &Sudo) -> String {
     if let Some(ep) = exec_path {
         if ep.is_file() {
             for flag in ["--version", "-version", "-v", "-V"] {
-                if let Ok(out) = std::process::Command::new(&ep).arg(flag).output() {
+                if let Ok(out) = crate::platform::hidden_command(&ep).arg(flag).output() {
                     let combined = format!(
                         "{}\n{}",
                         String::from_utf8_lossy(&out.stdout),
@@ -539,9 +581,13 @@ fn shlex_quote(s: &str) -> String {
     if s.is_empty() {
         return "''".to_string();
     }
-    if s.chars()
-        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '%' | '+' | '=' | '/' | '.' | '-' | ':' | ',' | '@' | '~'))
-    {
+    if s.chars().all(|c| {
+        c.is_ascii_alphanumeric()
+            || matches!(
+                c,
+                '_' | '%' | '+' | '=' | '/' | '.' | '-' | ':' | ',' | '@' | '~'
+            )
+    }) {
         s.to_string()
     } else {
         format!("'{}'", s.replace('\'', r#"'\''"#))
@@ -558,22 +604,14 @@ fn launch_command_text(windows: bool, exe: &str, cfg_path: &str, lazy: bool) -> 
             crate::util::windows_quote_arg(exe),
             crate::util::windows_quote_arg(cfg_path)
         );
-        if lazy {
-            format!("{cmd} --lazy")
-        } else {
-            cmd
-        }
+        if lazy { format!("{cmd} --lazy") } else { cmd }
     } else {
         let cmd = format!(
             "{} serve --config {}",
             shlex_quote(exe),
             shlex_quote(cfg_path)
         );
-        if lazy {
-            format!("{cmd} --lazy")
-        } else {
-            cmd
-        }
+        if lazy { format!("{cmd} --lazy") } else { cmd }
     }
 }
 
@@ -588,7 +626,12 @@ pub fn engine_launch_command(target_dir: &Path, config_path: Option<&Path>, lazy
     )
 }
 
-pub fn engine_unit_text(service: &str, target_dir: &Path, config_path: Option<&Path>, lazy: bool) -> String {
+pub fn engine_unit_text(
+    service: &str,
+    target_dir: &Path,
+    config_path: Option<&Path>,
+    lazy: bool,
+) -> String {
     format!(
         "[Unit]\nDescription=Basalt System Service\nAfter=network.target\n\n[Service]\nType=simple\nExecStart={}\nRestart=on-failure\nRestartSec=5\n\n[Install]\nWantedBy=multi-user.target\n",
         engine_launch_command(target_dir, config_path, lazy)
@@ -682,17 +725,32 @@ pub fn install_confirm_text(tag: &str, local: &str, latest: &str) -> String {
             &[
                 ("version", tag),
                 ("current", local.trim()),
-                ("latest", if latest.trim().is_empty() { tag } else { latest.trim() }),
+                (
+                    "latest",
+                    if latest.trim().is_empty() {
+                        tag
+                    } else {
+                        latest.trim()
+                    },
+                ),
             ],
         ),
-        InstallConfirmKind::Reinstall => {
-            i18n::tr_f("Version {version} is already installed. Reinstall anyway?", &[("version", tag)])
-        }
+        InstallConfirmKind::Reinstall => i18n::tr_f(
+            "Version {version} is already installed. Reinstall anyway?",
+            &[("version", tag)],
+        ),
         InstallConfirmKind::Install => i18n::tr_f(
             "Install engine version {version}? The currently installed version is {current}.",
             &[
                 ("version", tag),
-                ("current", if local.trim().is_empty() { "unknown" } else { local.trim() }),
+                (
+                    "current",
+                    if local.trim().is_empty() {
+                        "unknown"
+                    } else {
+                        local.trim()
+                    },
+                ),
             ],
         ),
     }
@@ -766,7 +824,11 @@ pub struct InstallBase {
     pub needs_mode_prompt: bool,
 }
 
-pub fn plan_engine_install(cfg: &Config, sudo: &Sudo, setup: Option<EngineSetupPlan>) -> InstallBase {
+pub fn plan_engine_install(
+    cfg: &Config,
+    sudo: &Sudo,
+    setup: Option<EngineSetupPlan>,
+) -> InstallBase {
     if let Some(plan) = setup {
         let mut mode = plan.mode;
         let mut exec_path = None;
@@ -796,7 +858,11 @@ pub fn plan_engine_install(cfg: &Config, sudo: &Sudo, setup: Option<EngineSetupP
     let target = work_dir.or_else(|| {
         exec_path.as_ref().and_then(|ep| {
             let parent = ep.parent();
-            if parent.and_then(|p| p.file_name()).map(|n| n == "bin").unwrap_or(false) {
+            if parent
+                .and_then(|p| p.file_name())
+                .map(|n| n == "bin")
+                .unwrap_or(false)
+            {
                 parent.and_then(|p| p.parent()).map(|p| p.to_path_buf())
             } else {
                 parent.map(|p| p.to_path_buf())
@@ -859,9 +925,8 @@ pub enum InstallResult {
 /// установку»).
 #[cfg_attr(not(windows), allow(dead_code))]
 fn uv_install_from_zip(zip: &[u8], dest: &Path) -> Result<(), String> {
-    let mut archive =
-        zip::ZipArchive::new(std::io::Cursor::new(zip.to_vec()))
-            .map_err(|e| format!("uv zip parse failed: {e}"))?;
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(zip.to_vec()))
+        .map_err(|e| format!("uv zip parse failed: {e}"))?;
     std::fs::create_dir_all(dest).map_err(|e| e.to_string())?;
     let mut copied = 0;
     for i in 0..archive.len() {
@@ -892,7 +957,10 @@ async fn download_bytes(url: &str) -> Result<Vec<u8>, String> {
     if !resp.status().is_success() {
         return Err(format!("download failed: HTTP {}", resp.status()));
     }
-    resp.bytes().await.map(|b| b.to_vec()).map_err(|e| e.to_string())
+    resp.bytes()
+        .await
+        .map(|b| b.to_vec())
+        .map_err(|e| e.to_string())
 }
 
 #[cfg(windows)]
@@ -1001,11 +1069,7 @@ fn run_required_uv_sync(sudo: &Sudo, target_dir: &Path) -> Result<(), String> {
 
 /// Download + install the engine. Runs blocking subprocess/network work; call
 /// from a tokio task via `spawn_blocking` or directly (it awaits the download).
-pub async fn install_engine(
-    spec: InstallSpec,
-    sudo: &Sudo,
-    state: InstallState,
-) -> InstallResult {
+pub async fn install_engine(spec: InstallSpec, sudo: &Sudo, state: InstallState) -> InstallResult {
     let token = crate::platform::user_token();
     let tmp = crate::platform::temp_dir();
     let tmp_archive = tmp.join(format!("basalt-engine-{token}.pkg"));
@@ -1027,26 +1091,45 @@ pub async fn install_engine(
             if let Some(md) = &spec.models_dir {
                 warning = ensure_models_dir(sudo, md);
             }
-            if matches!(spec.mode, InstallMode::FreshUnit | InstallMode::FreshCommand) {
+            if matches!(
+                spec.mode,
+                InstallMode::FreshUnit | InstallMode::FreshCommand
+            ) {
                 ensure_seed_config(&spec, sudo)?;
             }
             match spec.mode {
                 InstallMode::FreshUnit => {
                     let unit_warn = write_unit_and_enable(&spec, sudo)?;
-                    warning = if warning.is_empty() { unit_warn } else { format!("{warning}\n{unit_warn}") };
+                    warning = if warning.is_empty() {
+                        unit_warn
+                    } else {
+                        format!("{warning}\n{unit_warn}")
+                    };
                 }
                 InstallMode::Replace if spec.restart_backend => {
                     let res = sudo.run_sudo(
-                        &["systemctl".to_string(), "restart".to_string(), spec.service.clone()],
+                        &[
+                            "systemctl".to_string(),
+                            "restart".to_string(),
+                            spec.service.clone(),
+                        ],
                         None,
                     );
                     if res.code != 0 {
                         let err = res.stderr.trim();
                         let msg = format!(
                             "Engine files are installed, but the service failed to restart: {}",
-                            if err.is_empty() { "systemctl restart" } else { err }
+                            if err.is_empty() {
+                                "systemctl restart"
+                            } else {
+                                err
+                            }
                         );
-                        warning = if warning.is_empty() { msg } else { format!("{warning}\n{msg}") };
+                        warning = if warning.is_empty() {
+                            msg
+                        } else {
+                            format!("{warning}\n{msg}")
+                        };
                     }
                 }
                 _ => {}
@@ -1079,7 +1162,11 @@ pub async fn install_engine(
     }
 }
 
-async fn download_archive(url: &str, tmp_archive: &Path, state: &InstallState) -> Result<(), String> {
+async fn download_archive(
+    url: &str,
+    tmp_archive: &Path,
+    state: &InstallState,
+) -> Result<(), String> {
     use tokio::io::AsyncWriteExt;
     let client = reqwest::Client::builder()
         .user_agent("basalt-manager")
@@ -1093,7 +1180,9 @@ async fn download_archive(url: &str, tmp_archive: &Path, state: &InstallState) -
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.parse().ok())
         .unwrap_or(0);
-    let mut file = tokio::fs::File::create(tmp_archive).await.map_err(|e| e.to_string())?;
+    let mut file = tokio::fs::File::create(tmp_archive)
+        .await
+        .map_err(|e| e.to_string())?;
     let mut written: i64 = 0;
     let mut stream = resp.bytes_stream();
     use futures::StreamExt;
@@ -1129,17 +1218,40 @@ fn apply_archive(
     let target_dir = &spec.target_dir;
     let cfg_target = target_dir.join("config");
 
-    if !sudo_run(sudo, &["rm", "-rf", &tmp_config.to_string_lossy(), &tmp_config_file.to_string_lossy()]).success() {
+    if !sudo_run(
+        sudo,
+        &[
+            "rm",
+            "-rf",
+            &tmp_config.to_string_lossy(),
+            &tmp_config_file.to_string_lossy(),
+        ],
+    )
+    .success()
+    {
         return Err("rm config backup failed".to_string());
     }
     let mut has_saved_config = false;
     if cfg_target.exists() {
-        if !sudo_run(sudo, &["cp", "-a", &cfg_target.to_string_lossy(), &tmp_config.to_string_lossy()]).success() {
+        if !sudo_run(
+            sudo,
+            &[
+                "cp",
+                "-a",
+                &cfg_target.to_string_lossy(),
+                &tmp_config.to_string_lossy(),
+            ],
+        )
+        .success()
+        {
             return Err("backup config failed".to_string());
         }
         has_saved_config = true;
     }
-    let config_path = spec.config_path.clone().unwrap_or_else(|| engine_config_path(target_dir));
+    let config_path = spec
+        .config_path
+        .clone()
+        .unwrap_or_else(|| engine_config_path(target_dir));
     let mut has_saved_config_file = false;
     if config_path.is_file() {
         if !copy_preserve(sudo, &config_path, tmp_config_file) {
@@ -1163,25 +1275,50 @@ fn apply_archive(
     let tar_ok = sudo_run(
         sudo,
         &[
-            "tar", "-xf", &tmp_archive.to_string_lossy(), "-C", &target_dir.to_string_lossy(), "--strip-components=1",
+            "tar",
+            "-xf",
+            &tmp_archive.to_string_lossy(),
+            "-C",
+            &target_dir.to_string_lossy(),
+            "--strip-components=1",
         ],
     )
     .success();
     if !tar_ok {
         let res = sudo_run(
             sudo,
-            &["tar", "-xf", &tmp_archive.to_string_lossy(), "-C", &target_dir.to_string_lossy()],
+            &[
+                "tar",
+                "-xf",
+                &tmp_archive.to_string_lossy(),
+                "-C",
+                &target_dir.to_string_lossy(),
+            ],
         );
         if !res.success() {
             let err = res.stderr.trim();
-            return Err(if err.is_empty() { "tar extract failed".to_string() } else { err.to_string() });
+            return Err(if err.is_empty() {
+                "tar extract failed".to_string()
+            } else {
+                err.to_string()
+            });
         }
     }
     if has_saved_config && tmp_config.exists() {
         if !sudo_run(sudo, &["rm", "-rf", &cfg_target.to_string_lossy()]).success() {
             return Err("remove unpacked config failed".to_string());
         }
-        if !sudo_run(sudo, &["cp", "-a", &tmp_config.to_string_lossy(), &cfg_target.to_string_lossy()]).success() {
+        if !sudo_run(
+            sudo,
+            &[
+                "cp",
+                "-a",
+                &tmp_config.to_string_lossy(),
+                &cfg_target.to_string_lossy(),
+            ],
+        )
+        .success()
+        {
             return Err("restore config failed".to_string());
         }
     }
@@ -1191,7 +1328,10 @@ fn apply_archive(
         }
     }
     keep_prev_engine_binary(target_dir, keep_prev, false);
-    let exec_candidate = spec.exec_path.clone().unwrap_or_else(|| engine_bin_path(target_dir));
+    let exec_candidate = spec
+        .exec_path
+        .clone()
+        .unwrap_or_else(|| engine_bin_path(target_dir));
     if exec_candidate.is_file() {
         verify_elf_matches_host(&exec_candidate)?;
         sudo_run(sudo, &["chmod", "+x", &exec_candidate.to_string_lossy()]);
@@ -1207,11 +1347,23 @@ fn copy_preserve(sudo: &Sudo, src: &Path, dst: &Path) -> bool {
     if std::fs::copy(src, dst).is_ok() {
         return true;
     }
-    let parent_ok = sudo_run(sudo, &["mkdir", "-p", &dst.parent().unwrap_or(Path::new(".")).to_string_lossy()]).success();
+    let parent_ok = sudo_run(
+        sudo,
+        &[
+            "mkdir",
+            "-p",
+            &dst.parent().unwrap_or(Path::new(".")).to_string_lossy(),
+        ],
+    )
+    .success();
     if !parent_ok {
         return false;
     }
-    sudo_run(sudo, &["cp", "-a", &src.to_string_lossy(), &dst.to_string_lossy()]).success()
+    sudo_run(
+        sudo,
+        &["cp", "-a", &src.to_string_lossy(), &dst.to_string_lossy()],
+    )
+    .success()
 }
 
 #[cfg(unix)]
@@ -1233,7 +1385,10 @@ fn ensure_models_dir(sudo: &Sudo, models_dir: &Path) -> String {
 
 #[cfg(unix)]
 fn ensure_seed_config(spec: &InstallSpec, sudo: &Sudo) -> Result<(), String> {
-    let cfg_path = spec.config_path.clone().unwrap_or_else(|| engine_config_path(&spec.target_dir));
+    let cfg_path = spec
+        .config_path
+        .clone()
+        .unwrap_or_else(|| engine_config_path(&spec.target_dir));
     if cfg_path.exists() {
         return Ok(());
     }
@@ -1244,7 +1399,19 @@ fn ensure_seed_config(spec: &InstallSpec, sudo: &Sudo) -> Result<(), String> {
     if std::fs::write(&cfg_path, text.as_bytes()).is_ok() {
         return Ok(());
     }
-    if !sudo_run(sudo, &["mkdir", "-p", &cfg_path.parent().unwrap_or(Path::new(".")).to_string_lossy()]).success() {
+    if !sudo_run(
+        sudo,
+        &[
+            "mkdir",
+            "-p",
+            &cfg_path
+                .parent()
+                .unwrap_or(Path::new("."))
+                .to_string_lossy(),
+        ],
+    )
+    .success()
+    {
         return Err("config dir mkdir failed".to_string());
     }
     let res = sudo.run_sudo(
@@ -1264,11 +1431,31 @@ fn write_unit_and_enable(spec: &InstallSpec, sudo: &Sudo) -> Result<String, Stri
         .unit_path
         .clone()
         .unwrap_or_else(|| PathBuf::from(format!("/etc/systemd/system/{}.service", spec.service)));
-    let unit = engine_unit_text(&spec.service, &spec.target_dir, spec.config_path.as_deref(), spec.lazy);
-    if !sudo_run(sudo, &["mkdir", "-p", &unit_path.parent().unwrap_or(Path::new(".")).to_string_lossy()]).success() {
+    let unit = engine_unit_text(
+        &spec.service,
+        &spec.target_dir,
+        spec.config_path.as_deref(),
+        spec.lazy,
+    );
+    if !sudo_run(
+        sudo,
+        &[
+            "mkdir",
+            "-p",
+            &unit_path
+                .parent()
+                .unwrap_or(Path::new("."))
+                .to_string_lossy(),
+        ],
+    )
+    .success()
+    {
         return Err("unit dir mkdir failed".to_string());
     }
-    let res = sudo.run_sudo(&["tee".to_string(), unit_path.to_string_lossy().into_owned()], Some(&unit));
+    let res = sudo.run_sudo(
+        &["tee".to_string(), unit_path.to_string_lossy().into_owned()],
+        Some(&unit),
+    );
     if !res.success() {
         return Err("unit write failed".to_string());
     }
@@ -1280,7 +1467,14 @@ fn write_unit_and_enable(spec: &InstallSpec, sudo: &Sudo) -> Result<String, Stri
         let err = res.stderr.trim();
         return Ok(crate::i18n::tr_f(
             "Engine files are installed, but enabling the service failed: {err}",
-            &[("err", if err.is_empty() { "systemctl enable" } else { err })],
+            &[(
+                "err",
+                if err.is_empty() {
+                    "systemctl enable"
+                } else {
+                    err
+                },
+            )],
         ));
     }
     Ok(String::new())
@@ -1315,7 +1509,11 @@ pub fn rewrite_unit_config(
             let err = res.stderr.trim();
             return Err(format!(
                 "The systemd unit could not be updated: {}",
-                if err.is_empty() { "unit write failed" } else { err }
+                if err.is_empty() {
+                    "unit write failed"
+                } else {
+                    err
+                }
             ));
         }
     }
@@ -1324,7 +1522,11 @@ pub fn rewrite_unit_config(
         let err = res.stderr.trim();
         return Err(format!(
             "The systemd unit was updated, but daemon-reload failed: {}",
-            if err.is_empty() { "systemctl daemon-reload" } else { err }
+            if err.is_empty() {
+                "systemctl daemon-reload"
+            } else {
+                err
+            }
         ));
     }
     Ok(())
@@ -1413,10 +1615,14 @@ fn remove_entry_force(path: &Path) -> std::io::Result<()> {
 /// `Отказано в доступе` on `.venv` and `bin` during engine install).
 #[cfg(windows)]
 fn purge_dir_except(target: &Path, keep: &str) -> Result<(), String> {
-    const RETRY_DELAYS_MS: [u64; 4] = [0, 500, 1000, 2000];
+    // Longer backoff + a fresh kill sweep before every retry (user report
+    // 31.12.2026: changing the engine version failed with `os error 32` on
+    // `Engine\bin` — a restarted engine or a scanner held the files).
+    const RETRY_DELAYS_MS: [u64; 5] = [0, 500, 1000, 2000, 4000];
     let mut last_errs: Vec<String> = Vec::new();
     for (attempt, delay) in RETRY_DELAYS_MS.iter().enumerate() {
         if *delay > 0 {
+            let _ = crate::win_process::stop_processes_in_dir(target);
             std::thread::sleep(std::time::Duration::from_millis(*delay));
         }
         let entries = match std::fs::read_dir(target) {
@@ -1466,7 +1672,7 @@ fn purge_dir_except(target: &Path, keep: &str) -> Result<(), String> {
 /// to a plain extract.
 #[cfg(windows)]
 fn extract_tar(archive: &Path, target: &Path) -> Result<(), String> {
-    let strip = std::process::Command::new("tar")
+    let strip = crate::platform::hidden_command("tar")
         .args([
             "-xf",
             &archive.to_string_lossy(),
@@ -1480,8 +1686,13 @@ fn extract_tar(archive: &Path, target: &Path) -> Result<(), String> {
             return Ok(());
         }
     }
-    let res = std::process::Command::new("tar")
-        .args(["-xf", &archive.to_string_lossy(), "-C", &target.to_string_lossy()])
+    let res = crate::platform::hidden_command("tar")
+        .args([
+            "-xf",
+            &archive.to_string_lossy(),
+            "-C",
+            &target.to_string_lossy(),
+        ])
         .output()
         .map_err(|e| format!("tar extract failed (is tar.exe available?): {e}"))?;
     if res.status.success() {
@@ -1532,7 +1743,14 @@ fn apply_archive_native(
         .map_err(|e| format!("mkdir {}: {e}", target_dir.display()))?;
     let keep_prev = crate::config::Config::load().keep_prev_versions;
     keep_prev_engine_binary(target_dir, keep_prev, true);
-    purge_dir_except(target_dir, "config")?;
+    // A directory pinned as another process's cwd (e.g. a console sitting in
+    // Engine\bin — user report 31.12.2026) cannot be removed (`os error 32`)
+    // even though its files can be overwritten: log the purge failure and
+    // still extract over the existing tree; extract_tar reports the real
+    // error if the archive cannot be applied.
+    if let Err(err) = purge_dir_except(target_dir, "config") {
+        crate::util::warn(&format!("engine update: purge incomplete ({err})"));
+    }
     extract_tar(tmp_archive, target_dir)?;
     keep_prev_engine_binary(target_dir, keep_prev, false);
     if has_saved_config {
@@ -1551,7 +1769,6 @@ fn apply_archive_native(
     }
     Ok(())
 }
-
 
 /// Move the previous engine binary aside as `<name>.prev-<stamp>` before an
 /// install purges the target dir (original updater parity: `keep_prev`),
@@ -1576,7 +1793,11 @@ fn keep_prev_engine_binary(target_dir: &Path, keep: i64, before: bool) {
         .flatten()
         .filter_map(|e| {
             let p = e.path();
-            let fname = p.file_name().unwrap_or_default().to_string_lossy().to_string();
+            let fname = p
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .to_string();
             if fname.starts_with(&name) && fname.contains(".prev-") {
                 Some(p)
             } else {
@@ -1642,8 +1863,16 @@ async fn run_elevated_install_worker(manifest: &Path) -> Result<String, String> 
         if let Ok(text) = std::fs::read_to_string(&result_path) {
             if let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) {
                 let ok = v.get("ok").and_then(|x| x.as_bool()).unwrap_or(false);
-                let warning = v.get("warning").and_then(|x| x.as_str()).unwrap_or("").to_string();
-                let error = v.get("error").and_then(|x| x.as_str()).unwrap_or("").to_string();
+                let warning = v
+                    .get("warning")
+                    .and_then(|x| x.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                let error = v
+                    .get("error")
+                    .and_then(|x| x.as_str())
+                    .unwrap_or("")
+                    .to_string();
                 let _ = std::fs::remove_file(&result_path);
                 if ok {
                     return Ok(warning);
@@ -1672,7 +1901,10 @@ async fn windows_install_phase(
     token: &str,
 ) -> Result<String, String> {
     let mut warning = String::new();
-    let seed_text = if matches!(spec.mode, InstallMode::FreshUnit | InstallMode::FreshCommand) {
+    let seed_text = if matches!(
+        spec.mode,
+        InstallMode::FreshUnit | InstallMode::FreshCommand
+    ) {
         Some(engine_seed_config_text(spec.port, spec.tuning.as_ref()))
     } else {
         None
@@ -1704,8 +1936,8 @@ async fn windows_install_phase(
         None
     };
 
-    let elevated_route =
-        !crate::uac::is_elevated() && (service_mode || crate::uac::needs_elevation(&spec.target_dir));
+    let elevated_route = !crate::uac::is_elevated()
+        && (service_mode || crate::uac::needs_elevation(&spec.target_dir));
     if elevated_route {
         // Service registration (even for a user-writable engine dir) or a
         // protected target needs admin rights: one elevated helper does the
@@ -1767,7 +1999,9 @@ async fn windows_install_phase(
                 if let Err(e) = win_services::restart(&service_name) {
                     warning = append_warning(
                         warning,
-                        &format!("Engine files are installed, but the service failed to restart: {e}"),
+                        &format!(
+                            "Engine files are installed, but the service failed to restart: {e}"
+                        ),
                     );
                 }
             }
@@ -1802,11 +2036,7 @@ pub fn uac_install_worker(manifest_path: &str) -> i32 {
         };
         let seed_config = {
             let s = field("seed_config");
-            if s.is_empty() {
-                None
-            } else {
-                Some(s)
-            }
+            if s.is_empty() { None } else { Some(s) }
         };
         let models_dir = {
             let s = field("models_dir");
@@ -1891,12 +2121,11 @@ pub fn uac_install_worker(manifest_path: &str) -> i32 {
         Err(e) => (false, String::new(), e),
     };
     let out = serde_json::json!({ "ok": ok, "warning": warning, "error": error });
-    let _ = std::fs::write(&result_path, serde_json::to_vec_pretty(&out).unwrap_or_default());
-    if ok {
-        0
-    } else {
-        1
-    }
+    let _ = std::fs::write(
+        &result_path,
+        serde_json::to_vec_pretty(&out).unwrap_or_default(),
+    );
+    if ok { 0 } else { 1 }
 }
 
 #[allow(dead_code)]
@@ -1966,10 +2195,16 @@ mod tests {
 
     #[test]
     fn extract_version_strings() {
-        assert_eq!(extract_version_string("basalt version 1.4.0-beta"), "1.4.0-beta");
+        assert_eq!(
+            extract_version_string("basalt version 1.4.0-beta"),
+            "1.4.0-beta"
+        );
         assert_eq!(extract_version_string("v0.8.0"), "v0.8.0");
         assert_eq!(extract_version_string("no version here"), "");
-        assert_eq!(extract_version_string("line1\nrelease 2.10.1 done"), "2.10.1");
+        assert_eq!(
+            extract_version_string("line1\nrelease 2.10.1 done"),
+            "2.10.1"
+        );
     }
 
     #[test]
@@ -2103,10 +2338,24 @@ mod tests {
         assert!(!cmd.contains('\''), "no single-quote quoting: {cmd}");
         assert_eq!(
             crate::util::windows_split_command_line(&cmd),
-            vec![exe.to_string(), "serve".to_string(), "--config".to_string(), cfg.to_string(), "--lazy".to_string()]
+            vec![
+                exe.to_string(),
+                "serve".to_string(),
+                "--config".to_string(),
+                cfg.to_string(),
+                "--lazy".to_string()
+            ]
         );
         // Unix keeps the POSIX single-quote form only when needed.
-        let unix = launch_command_text(false, "/opt/basalt/bin/basalt", "/opt/basalt/c f.json", false);
-        assert_eq!(unix, "/opt/basalt/bin/basalt serve --config '/opt/basalt/c f.json'");
+        let unix = launch_command_text(
+            false,
+            "/opt/basalt/bin/basalt",
+            "/opt/basalt/c f.json",
+            false,
+        );
+        assert_eq!(
+            unix,
+            "/opt/basalt/bin/basalt serve --config '/opt/basalt/c f.json'"
+        );
     }
 }

@@ -9,11 +9,11 @@
 
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
-use serde_json::{json, Map, Value};
+use serde_json::{Map, Value, json};
 use sha1::{Digest, Sha1};
 
 use super::bencode;
@@ -21,12 +21,12 @@ use super::create::{
     build_torrent, magnet_link_with_hints, peer_hints_for_port, torrent_piece_length,
     web_seed_hints_for_port,
 };
-use super::dht::{spawn_dht, Addr};
+use super::dht::{Addr, spawn_dht};
 use super::ldp::spawn_ldp;
-use super::peer::{spawn_peer_connector, spawn_peer_listener, SeedData};
+use super::peer::{SeedData, spawn_peer_connector, spawn_peer_listener};
 use super::telemetry::{TorrentPhase, TorrentTelemetry, TrackerDetail};
 use super::tracker::announce_tracker;
-use super::webseed::{spawn_webseed, WebSeed, WebSeedEntry};
+use super::webseed::{WebSeed, WebSeedEntry, spawn_webseed};
 use super::{load_torrent_registry, save_torrent_registry};
 use crate::paths;
 
@@ -205,7 +205,10 @@ pub async fn start_seeder_with(
     // resume, while old multi-file torrents (invalid `path` strings) are
     // regenerated once.
     let prev_reg = load_torrent_registry();
-    let cached_sig = prev_reg.get(&spec.name).and_then(|v| v.get("validated")).cloned();
+    let cached_sig = prev_reg
+        .get(&spec.name)
+        .and_then(|v| v.get("validated"))
+        .cloned();
     let cached_format = prev_reg
         .get(&spec.name)
         .and_then(|v| v.get("torrent_format"))
@@ -217,14 +220,17 @@ pub async fn start_seeder_with(
     // The Checking row shows the real size/piece layout while the build runs.
     let total_pieces = ((total_size as u64 + piece_length as u64 - 1) / piece_length as u64).max(1);
     telemetry.total.store(total_size as u64, Ordering::Relaxed);
-    telemetry.piece_length.store(piece_length as u64, Ordering::Relaxed);
-    telemetry.pieces_total.store(total_pieces, Ordering::Relaxed);
+    telemetry
+        .piece_length
+        .store(piece_length as u64, Ordering::Relaxed);
+    telemetry
+        .pieces_total
+        .store(total_pieces, Ordering::Relaxed);
     // Seeding: every piece is already on disk → full piece-map bar.
     telemetry.set_pieces_have_len(total_pieces);
     telemetry.set_pieces_have_all(true);
     telemetry.set_files(
-        spec
-            .entries
+        spec.entries
             .iter()
             .zip(sig.iter())
             .map(|((rel, _), p)| super::telemetry::FileDetail {
@@ -306,13 +312,21 @@ pub async fn start_seeder_with(
     entry.insert("size".to_string(), json!(total_size));
     entry.insert("trackers".to_string(), json!(spec.trackers));
     apply_seeding_flags(&mut entry, true, false, false, None);
-    entry.insert("torrent_path".to_string(), json!(torrent_path.to_string_lossy()));
+    entry.insert(
+        "torrent_path".to_string(),
+        json!(torrent_path.to_string_lossy()),
+    );
     entry.insert("webseed_port".to_string(), json!(actual_port));
     entry.insert("torrent_format".to_string(), json!(TORRENT_FORMAT));
     entry.insert("validated".to_string(), sig_json(&sig));
     entry.insert(
         "files".to_string(),
-        json!(spec.entries.iter().map(|(rel, _)| rel.clone()).collect::<Vec<String>>()),
+        json!(
+            spec.entries
+                .iter()
+                .map(|(rel, _)| rel.clone())
+                .collect::<Vec<String>>()
+        ),
     );
     entry.insert(
         "file_sizes".to_string(),
@@ -347,14 +361,22 @@ pub async fn start_seeder_with(
     telemetry.total.store(acc, Ordering::Relaxed);
     telemetry.downloaded.store(acc, Ordering::Relaxed);
     telemetry.pieces_total.store(
-        if acc == 0 { 0 } else { (acc + piece_length as u64 - 1) / piece_length as u64 },
+        if acc == 0 {
+            0
+        } else {
+            (acc + piece_length as u64 - 1) / piece_length as u64
+        },
         Ordering::Relaxed,
     );
-    telemetry.piece_length.store(piece_length as u64, Ordering::Relaxed);
+    telemetry
+        .piece_length
+        .store(piece_length as u64, Ordering::Relaxed);
     // Seeding: all pieces on disk → full piece-map bar.
-    telemetry.set_pieces_have_len(
-        if acc == 0 { 0 } else { (acc + piece_length as u64 - 1) / piece_length as u64 },
-    );
+    telemetry.set_pieces_have_len(if acc == 0 {
+        0
+    } else {
+        (acc + piece_length as u64 - 1) / piece_length as u64
+    });
     telemetry.set_pieces_have_all(true);
     telemetry.set_files(
         spec.entries
@@ -411,8 +433,10 @@ pub async fn start_seeder_with(
     // Outbound connector (dials peers discovered via DHT / tracker). Never dial
     // our own listen endpoints (trackers can echo them back) — that would burn
     // connection slots on self-connections.
-    let mut skip_addrs: Vec<SocketAddr> =
-        vec![SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::LOCALHOST, actual_seeding_port))];
+    let mut skip_addrs: Vec<SocketAddr> = vec![SocketAddr::V4(SocketAddrV4::new(
+        Ipv4Addr::LOCALHOST,
+        actual_seeding_port,
+    ))];
     for ip in crate::platform::local_ipv4_set() {
         skip_addrs.push(SocketAddr::V4(SocketAddrV4::new(ip, actual_seeding_port)));
     }
@@ -485,7 +509,12 @@ pub async fn start_seeder_with(
     }
 
     // Local Peer Discovery (LAN peers via multicast BT-SEARCH); best effort.
-    let ldp = spawn_ldp(running.clone(), info_hash_bytes, actual_seeding_port, peer_tx.clone());
+    let ldp = spawn_ldp(
+        running.clone(),
+        info_hash_bytes,
+        actual_seeding_port,
+        peer_tx.clone(),
+    );
     peer_handles.push(ldp);
 
     // Periodic tracker announce loop (feeds discovered peers to the connector).
@@ -678,7 +707,11 @@ async fn announce_loop(
             .map(|(i, _)| i)
             .collect();
         if !due.is_empty() {
-            let event = if first { TrkEvent::Started } else { TrkEvent::Regular };
+            let event = if first {
+                TrkEvent::Started
+            } else {
+                TrkEvent::Regular
+            };
             first = false;
             let ev = event.code();
             if let Some(t) = telemetry.as_ref() {
@@ -725,11 +758,8 @@ async fn announce_loop(
                             states[i].interval = Duration::from_secs(resp.interval as u64);
                         }
                         let now_after = Instant::now();
-                        let delay = announce_delay(
-                            now_after,
-                            states[i].interval,
-                            states[i].fast_until,
-                        );
+                        let delay =
+                            announce_delay(now_after, states[i].interval, states[i].fast_until);
                         states[i].next = now_after + delay;
                         if let Some(t) = telemetry.as_ref() {
                             t.peers_known.fetch_max(
@@ -753,11 +783,8 @@ async fn announce_loop(
                     }
                     Err(e) => {
                         let now_after = Instant::now();
-                        let delay = announce_delay(
-                            now_after,
-                            states[i].interval,
-                            states[i].fast_until,
-                        );
+                        let delay =
+                            announce_delay(now_after, states[i].interval, states[i].fast_until);
                         states[i].next = now_after + delay;
                         if let Some(t) = telemetry.as_ref() {
                             t.tracker_set(
@@ -865,7 +892,10 @@ mod tests {
         let info = bencode::encode(&bencode::Bencode::Dict({
             let mut m = std::collections::BTreeMap::new();
             m.insert("piece length".to_string(), bencode::Bencode::int(16));
-            m.insert("pieces".to_string(), bencode::Bencode::bytes(pieces.clone()));
+            m.insert(
+                "pieces".to_string(),
+                bencode::Bencode::bytes(pieces.clone()),
+            );
             m.insert("name".to_string(), bencode::Bencode::str("x"));
             m.insert("length".to_string(), bencode::Bencode::int(3));
             m
@@ -914,7 +944,9 @@ mod tests {
             // must be answered with the SEED's address, not its own.
             let mut seeds: Vec<[u8; 6]> = Vec::new();
             loop {
-                let Ok((mut stream, _)) = listener.accept().await else { break };
+                let Ok((mut stream, _)) = listener.accept().await else {
+                    break;
+                };
                 buf.clear();
                 // Read the request head (bounded).
                 while buf.len() < 8192 {
@@ -929,7 +961,11 @@ mod tests {
                 let head = String::from_utf8_lossy(&buf).into_owned();
                 let line = head.lines().next().unwrap_or("").to_string();
                 let query = line.split('?').nth(1).unwrap_or("");
-                let param = |name: &str| query.split('&').find_map(|kv| kv.strip_prefix(name)?.split('=').nth(1));
+                let param = |name: &str| {
+                    query
+                        .split('&')
+                        .find_map(|kv| kv.strip_prefix(name)?.split('=').nth(1))
+                };
                 let port: u16 = param("port").and_then(|v| v.parse().ok()).unwrap_or(6881);
                 let left: u64 = param("left").and_then(|v| v.parse().ok()).unwrap_or(0);
                 if left == 0 {
@@ -974,7 +1010,7 @@ mod tests {
 
         let out = home.join("out");
         std::fs::create_dir_all(&out).unwrap();
-        let mut child = tokio::process::Command::new("aria2c")
+        let mut child = crate::platform::hidden_tokio_command("aria2c")
             .arg(format!("--dir={}", out.display()))
             .arg("--enable-dht=false")
             .arg("--file-allocation=none")
@@ -990,7 +1026,9 @@ mod tests {
         for _ in 0..200 {
             tokio::time::sleep(Duration::from_millis(200)).await;
             if downloaded.is_file()
-                && std::fs::metadata(&downloaded).map(|m| m.len() as usize == payload.len()).unwrap_or(false)
+                && std::fs::metadata(&downloaded)
+                    .map(|m| m.len() as usize == payload.len())
+                    .unwrap_or(false)
             {
                 complete = true;
                 break;
@@ -999,11 +1037,16 @@ mod tests {
         let _ = child.kill().await;
         let _ = child.wait().await;
         let same = complete
-            && std::fs::read(&downloaded).map(|d| d == payload).unwrap_or(false);
+            && std::fs::read(&downloaded)
+                .map(|d| d == payload)
+                .unwrap_or(false);
         seeder.stop();
         tracker.abort();
         let _ = std::fs::remove_dir_all(&home);
-        assert!(same, "aria2c download failed or differs (complete={complete})");
+        assert!(
+            same,
+            "aria2c download failed or differs (complete={complete})"
+        );
     }
 
     /// Magnet-only end-to-end with a real external client (aria2c): metadata
@@ -1035,7 +1078,9 @@ mod tests {
             let mut byte = [0u8; 1];
             let mut seeds: Vec<[u8; 6]> = Vec::new();
             loop {
-                let Ok((mut stream, _)) = listener.accept().await else { break };
+                let Ok((mut stream, _)) = listener.accept().await else {
+                    break;
+                };
                 buf.clear();
                 while buf.len() < 8192 {
                     if stream.read(&mut byte).await.unwrap_or(0) == 0 {
@@ -1103,7 +1148,7 @@ mod tests {
         );
         let out = home.join("out");
         std::fs::create_dir_all(&out).unwrap();
-        let mut child = tokio::process::Command::new("aria2c")
+        let mut child = crate::platform::hidden_tokio_command("aria2c")
             .arg(format!("--dir={}", out.display()))
             .arg("--enable-dht=false")
             .arg("--bt-enable-lpd=false")
@@ -1136,7 +1181,10 @@ mod tests {
         seeder.stop();
         tracker.abort();
         let _ = std::fs::remove_dir_all(&home);
-        assert!(same, "aria2c magnet-only download failed (complete={complete})");
+        assert!(
+            same,
+            "aria2c magnet-only download failed (complete={complete})"
+        );
     }
 
     /// Real libtorrent (qBittorrent's engine, system libtorrent-rasterbar
@@ -1220,7 +1268,7 @@ int main(int argc, char** argv){
         )
         .unwrap();
         let harness_bin = home.join("lt_harness");
-        let build = std::process::Command::new("sh")
+        let build = crate::platform::hidden_command("sh")
             .arg("-c")
             .arg(format!(
                 "g++ -std=c++17 -O0 {} -o {} $(pkg-config --cflags libtorrent-rasterbar) -ltorrent-rasterbar -lssl -lcrypto -lpthread",
@@ -1232,7 +1280,7 @@ int main(int argc, char** argv){
         assert!(build.success(), "libtorrent harness failed to compile");
         let out = home.join("out");
         std::fs::create_dir_all(&out).unwrap();
-        let mut child = tokio::process::Command::new(&harness_bin)
+        let mut child = crate::platform::hidden_tokio_command(&harness_bin)
             .arg(&magnet)
             .arg(&out)
             .stdout(std::process::Stdio::null())
@@ -1253,7 +1301,10 @@ int main(int argc, char** argv){
                 .unwrap_or(false);
         seeder.stop();
         let _ = std::fs::remove_dir_all(&home);
-        assert!(same, "libtorrent x.pe magnet download failed (status={status:?})");
+        assert!(
+            same,
+            "libtorrent x.pe magnet download failed (status={status:?})"
+        );
     }
 
     #[tokio::test]

@@ -1830,7 +1830,7 @@ pub fn spawn_dialog(kind: &DialogKind) -> Option<std::process::Child> {
     };
     let arg = hex::encode(json.as_bytes());
     let parent_pid = std::process::id();
-    let mut cmd = std::process::Command::new(exe);
+    let mut cmd = crate::platform::hidden_command(exe);
     cmd.arg("--dialog")
         .arg(arg)
         .env("BASALT_MANAGER_CHILD", "1")
@@ -2406,7 +2406,7 @@ mod tests {
         cfg.launch_mode = crate::config::LAUNCH_MODE_COMMAND.to_string();
         cfg.launch_command = "sleep 31.83".to_string();
         let shared = new_context(cfg, Sudo::new(""), rt.handle().clone());
-        let mut child = std::process::Command::new("sleep")
+        let mut child = crate::platform::hidden_command("sleep")
             .arg("31.83")
             .spawn()
             .unwrap();

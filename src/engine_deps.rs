@@ -74,6 +74,11 @@ pub const CUBLAS_REDIST_DIR: &str =
     "https://developer.download.nvidia.com/compute/cuda/redist/libcublas/windows-x86_64/";
 /// BtbN FFmpeg shared build (`bin/*.dll`), latest master release.
 pub const FFMPEG_ZIP_URL: &str = "https://github.com/BtbN/FFmpeg-Builds/releases/latest/download/ffmpeg-master-latest-win64-gpl-shared.zip";
+/// astral-sh `uv` release zip for Windows x86_64 (installed into the engine
+/// home `bin` dir when no uv.exe is found; user request 31.12.2026: «так
+/// надо делать когда нет uv»).
+pub const UV_ZIP_URL: &str =
+    "https://github.com/astral-sh/uv/releases/latest/download/uv-x86_64-pc-windows-msvc.zip";
 
 const CUBLAS_PREFIX: &str = "libcublas-windows-x86_64-";
 
@@ -123,18 +128,49 @@ pub fn ffmpeg_dll_entry(name: &str) -> bool {
     n.contains("/bin/") && n.ends_with(".dll")
 }
 
-/// The bundled `uv.exe` next to the manager executable, else one from PATH.
+/// Where the manager stores tools it installs itself (`%USERPROFILE%\.basalt\bin`
+/// on Windows) — outside the engine dir so an engine update purge cannot
+/// remove them.
+pub fn tools_dir() -> PathBuf {
+    crate::paths::engine_home_dir().join("bin")
+}
+
+/// The `uv.exe`: next to the manager executable (bundled dist), in the
+/// manager tools dir, else one from PATH.
 pub fn uv_exe() -> Option<PathBuf> {
-    let exe = std::env::current_exe().ok()?;
-    let near = exe.with_file_name("uv.exe");
-    if near.is_file() {
-        return Some(near);
+    if let Ok(exe) = std::env::current_exe() {
+        let near = exe.with_file_name("uv.exe");
+        if near.is_file() {
+            return Some(near);
+        }
+    }
+    let tools = tools_dir().join("uv.exe");
+    if tools.is_file() {
+        return Some(tools);
     }
     let path = std::env::var_os("PATH")?;
     std::env::split_paths(&path).find_map(|d| {
         let c = d.join("uv.exe");
         c.is_file().then_some(c)
     })
+}
+
+/// `uv.exe` / `uvx.exe` entries inside the astral-sh release zip.
+pub fn uv_zip_entry(name: &str) -> bool {
+    let n = name.replace('\\', "/").to_lowercase();
+    n == "uv.exe" || n == "uvx.exe" || n.ends_with("/uv.exe") || n.ends_with("/uvx.exe")
+}
+
+/// Where the engine's binaries (and the DLLs they load) live: the `bin` dir
+/// of the engine root (user report 31.12.2026: the DLLs were put into the
+/// root instead of `Engine\bin` next to `basalt.exe`).
+pub fn engine_bin_dir(engine_dir: &Path) -> PathBuf {
+    let bin = engine_dir.join("bin");
+    if bin.is_dir() {
+        bin
+    } else {
+        engine_dir.to_path_buf()
+    }
 }
 
 /// The engine root for the dependency repair: the configured `engine_dir`
@@ -182,7 +218,7 @@ pub fn install_missing(
 
 #[cfg(windows)]
 fn curl(args: &[&str]) -> Result<String, String> {
-    let out = std::process::Command::new("curl.exe")
+    let out = crate::platform::hidden_command("curl.exe")
         .args(args)
         .output()
         .map_err(|e| format!("curl.exe: {e}"))?;
@@ -201,7 +237,9 @@ fn install_cublas(engine_dir: &Path, progress: &dyn Fn(String)) -> Result<(), St
     let zip = std::env::temp_dir().join(format!("basalt-cublas-{}.zip", std::process::id()));
     progress(format!("cuBLAS: downloading {url}"));
     curl(&["-sL", "-o", zip.to_str().ok_or("temp zip path")?, &url])?;
-    extract(&zip, engine_dir, &cublas_dll_entry, progress)?;
+    let dest = engine_bin_dir(engine_dir);
+    progress(format!("cuBLAS: copying DLLs into {}", dest.display()));
+    extract(&zip, &dest, &cublas_dll_entry, progress)?;
     let _ = std::fs::remove_file(&zip);
     Ok(())
 }
@@ -216,9 +254,41 @@ fn install_ffmpeg(engine_dir: &Path, progress: &dyn Fn(String)) -> Result<(), St
         zip.to_str().ok_or("temp zip path")?,
         FFMPEG_ZIP_URL,
     ])?;
-    extract(&zip, engine_dir, &ffmpeg_dll_entry, progress)?;
+    let dest = engine_bin_dir(engine_dir);
+    progress(format!("FFmpeg: copying DLLs into {}", dest.display()));
+    extract(&zip, &dest, &ffmpeg_dll_entry, progress)?;
     let _ = std::fs::remove_file(&zip);
     Ok(())
+}
+
+/// Find `uv.exe`, else download + unpack the astral-sh release zip into the
+/// manager tools dir.
+#[cfg(windows)]
+fn ensure_uv(progress: &dyn Fn(String)) -> Result<PathBuf, String> {
+    if let Some(uv) = uv_exe() {
+        return Ok(uv);
+    }
+    let dest = tools_dir();
+    std::fs::create_dir_all(&dest).map_err(|e| format!("mkdir {}: {e}", dest.display()))?;
+    let zip = std::env::temp_dir().join(format!("basalt-uv-{}.zip", std::process::id()));
+    progress(format!("uv: downloading {UV_ZIP_URL}"));
+    curl(&[
+        "-sL",
+        "-o",
+        zip.to_str().ok_or("temp zip path")?,
+        UV_ZIP_URL,
+    ])?;
+    extract(&zip, &dest, &uv_zip_entry, progress)?;
+    let _ = std::fs::remove_file(&zip);
+    let uv = dest.join("uv.exe");
+    if uv.is_file() {
+        Ok(uv)
+    } else {
+        Err(format!(
+            "uv.exe missing after unpacking into {}",
+            dest.display()
+        ))
+    }
 }
 
 #[cfg(windows)]
@@ -228,10 +298,9 @@ fn install_venv(engine_dir: &Path, progress: &dyn Fn(String)) -> Result<(), Stri
         progress("venv: removing the broken .venv".into());
         std::fs::remove_dir_all(&venv).map_err(|e| format!("remove .venv: {e}"))?;
     }
-    let uv =
-        uv_exe().ok_or_else(|| "uv.exe not found next to the manager or in PATH".to_string())?;
-    progress("venv: uv sync".into());
-    let out = std::process::Command::new(uv)
+    let uv = ensure_uv(progress)?;
+    progress(format!("venv: uv sync ({})", uv.display()));
+    let out = crate::platform::hidden_command(&uv)
         .arg("sync")
         .current_dir(engine_dir)
         .output()
@@ -356,6 +425,36 @@ mod tests {
         assert!(!ffmpeg_dll_entry(
             "ffmpeg-master-latest-win64-gpl-shared/doc/manual.html"
         ));
+    }
+
+    /// DLLs go into the engine's `bin` dir next to `basalt.exe` (user report
+    /// 31.12.2026: `Engine\bin`), not the engine root.
+    #[test]
+    fn engine_bin_dir_prefers_bin_subdir() {
+        let dir = std::env::temp_dir().join(format!("bm-deps-bindir-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        assert_eq!(engine_bin_dir(&dir), dir, "no bin subdir → engine root");
+        std::fs::create_dir_all(dir.join("bin")).unwrap();
+        assert_eq!(engine_bin_dir(&dir), dir.join("bin"), "bin subdir wins");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn uv_zip_entries_select_uv_and_uvx() {
+        assert!(uv_zip_entry("uv.exe"));
+        assert!(uv_zip_entry("uvx.exe"));
+        assert!(uv_zip_entry("uv-x86_64-pc-windows-msvc/uv.exe"));
+        assert!(uv_zip_entry(r"uv-x86_64-pc-windows-msvc\uvx.exe"));
+        assert!(!uv_zip_entry("uv-x86_64-pc-windows-msvc/uvw.exe"));
+        assert!(!uv_zip_entry("uv-x86_64-pc-windows-msvc/LICENSE"));
+    }
+
+    #[test]
+    fn tools_dir_lives_under_engine_home_bin() {
+        let d = tools_dir();
+        assert!(d.ends_with("bin"));
+        assert!(d.to_string_lossy().contains(".basalt"));
     }
 
     /// The configured engine dir wins; without one the Windows engine root

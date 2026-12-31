@@ -8,7 +8,7 @@
 
 use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Stdio};
 use std::sync::atomic::Ordering;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::time::{Duration, Instant};
@@ -18,8 +18,8 @@ use serde_json::Value;
 
 use crate::i18n;
 use crate::service;
-use crate::ui::vector_icons::VectorIcon;
 use crate::ui::Shared;
+use crate::ui::vector_icons::VectorIcon;
 
 const DEFAULT_API_URL: &str = "http://127.0.0.1:8080/api/logs";
 
@@ -271,7 +271,7 @@ impl LogsApp {
             return;
         }
         let lines = self.lines.max(1).to_string();
-        let mut cmd = Command::new("tail");
+        let mut cmd = crate::platform::hidden_command("tail");
         cmd.args(["-n", &lines, "-F"]).arg(&path);
         cmd.stdout(Stdio::piped()).stderr(Stdio::null());
         match cmd.spawn() {
@@ -297,7 +297,7 @@ impl LogsApp {
         let password = self.shared.sudo.password();
         let lines = self.lines.max(1).to_string();
         let mut cmd = if password.is_empty() {
-            let mut c = Command::new("journalctl");
+            let mut c = crate::platform::hidden_command("journalctl");
             c.arg("-u")
                 .arg(&self.service)
                 .arg("-n")
@@ -305,7 +305,7 @@ impl LogsApp {
                 .arg("-f");
             c
         } else {
-            let mut c = Command::new("sudo");
+            let mut c = crate::platform::hidden_command("sudo");
             c.args(["-S", "journalctl", "-u"])
                 .arg(&self.service)
                 .arg("-n")
@@ -510,215 +510,197 @@ impl LogsApp {
             // editor tone.
             let frame = egui::Frame::new()
                 .fill(crate::ui::widgets::tab_pane_fill(ui))
-                .corner_radius(egui::CornerRadius::same(
-                    crate::ui::widgets::CORNER_R as u8,
-                ))
+                .corner_radius(egui::CornerRadius::same(crate::ui::widgets::CORNER_R as u8))
                 .inner_margin(egui::Margin::same(8));
             frame.show(ui, |ui| {
-            egui::ScrollArea::both()
-                .id_salt("logs_scroll")
-                .stick_to_bottom(true)
-                .auto_shrink([false, false])
-                .show(ui, |ui| {
-                    if self.text.is_empty() {
-                        let msg = if self.placeholder.is_empty() {
-                            i18n::tr("No log output yet.")
+                egui::ScrollArea::both()
+                    .id_salt("logs_scroll")
+                    .stick_to_bottom(true)
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        if self.text.is_empty() {
+                            let msg = if self.placeholder.is_empty() {
+                                i18n::tr("No log output yet.")
+                            } else {
+                                self.placeholder.clone()
+                            };
+                            ui.add(egui::Label::new(
+                                egui::RichText::new(msg).monospace().weak(),
+                            ));
                         } else {
-                            self.placeholder.clone()
-                        };
-                        ui.add(egui::Label::new(
-                            egui::RichText::new(msg).monospace().weak(),
-                        ));
-                    } else {
-                        // The log is a read-only multiline TextEdit (user
-                        // request 26.12.2026: «в журнале добавь контекстное
-                        // меню выделить все и копировать»): selection, drag
-                        // and the context menu work, edits are blocked by
-                        // `ReadOnlyLogBuf`. Same selection-protection and
-                        // flat-menu machinery as the config editor.
-                        let log_id = egui::Id::unique("logs_editor_text");
-                        // A right press over the log starts the restore
-                        // window immediately (egui collapses the selection
-                        // on the press frame); the rect is from the
-                        // previous frame (the widget is not shown yet).
-                        let press_origin = ui.ctx().input(|i| {
-                            if i.pointer.secondary_pressed() {
+                            // The log is a read-only multiline TextEdit (user
+                            // request 26.12.2026: «в журнале добавь контекстное
+                            // меню выделить все и копировать»): selection, drag
+                            // and the context menu work, edits are blocked by
+                            // `ReadOnlyLogBuf`. Same selection-protection and
+                            // flat-menu machinery as the config editor.
+                            let log_id = egui::Id::unique("logs_editor_text");
+                            // A right press over the log starts the restore
+                            // window immediately (egui collapses the selection
+                            // on the press frame); the rect is from the
+                            // previous frame (the widget is not shown yet).
+                            let press_origin = ui.ctx().input(|i| {
+                                if i.pointer.secondary_pressed() {
+                                    i.pointer
+                                        .press_origin()
+                                        .or_else(|| i.pointer.interact_pos())
+                                } else {
+                                    None
+                                }
+                            });
+                            if let (Some(p), Some(r)) = (press_origin, self.log_rect) {
+                                if r.contains(p) {
+                                    self.right_click_at = Some(Instant::now());
+                                }
+                            }
+                            let protect_before = self
+                                .right_click_at
+                                .map(|t| {
+                                    t.elapsed() < Duration::from_millis(600) || self.ctx_menu_open
+                                })
+                                .unwrap_or(false);
+                            if protect_before {
+                                if let Some(mut state) =
+                                    egui::widgets::text_edit::TextEditState::load(ui.ctx(), log_id)
+                                {
+                                    if let Some(range) = self.sel_snapshot {
+                                        state.cursor.set_char_range(Some(range));
+                                        state.store(ui.ctx(), log_id);
+                                    }
+                                }
+                                ui.ctx().memory_mut(|mem| mem.request_focus(log_id));
+                            }
+                            let old_bg_stroke = ui.visuals().widgets.inactive.bg_stroke;
+                            ui.visuals_mut().widgets.inactive.bg_stroke = egui::Stroke::NONE;
+                            let output = {
+                                let mut buf = ReadOnlyLogBuf(&mut self.text);
+                                let out = egui::TextEdit::multiline(&mut buf)
+                                    .id(log_id)
+                                    .font(egui::TextStyle::Monospace)
+                                    .desired_width(f32::INFINITY)
+                                    .show(ui);
+                                out
+                            };
+                            ui.visuals_mut().widgets.inactive.bg_stroke = old_bg_stroke;
+                            let resp = &output.response.response;
+                            let secondary = resp.secondary_clicked();
+                            let secondary_pressed =
+                                ui.ctx().input(|i| i.pointer.secondary_pressed());
+                            let secondary_down = ui.ctx().input(|i| i.pointer.secondary_down());
+                            let primary_down = ui.ctx().input(|i| i.pointer.primary_down());
+                            // A primary press INSIDE the open menu (a menu item
+                            // click) must not end the restore window: the item's
+                            // click fires on the RELEASE frame, where no press
+                            // event exists anymore — ending the window on the
+                            // press frame lost the selection exactly when Copy
+                            // read it (same fix as the config editor, user hit
+                            // 29.12.2026).
+                            let primary_press_pos = ui.ctx().input(|i| {
                                 i.pointer
                                     .press_origin()
                                     .or_else(|| i.pointer.interact_pos())
-                            } else {
-                                None
+                            });
+                            let press_on_menu = primary_down
+                                && self.ctx_menu_open
+                                && primary_press_pos
+                                    .map(|p| self.menu_rect.map(|r| r.contains(p)).unwrap_or(false))
+                                    .unwrap_or(false);
+                            if primary_down && !press_on_menu {
+                                // New primary interaction: never fight it with
+                                // the old snapshot.
+                                self.right_click_at = None;
                             }
-                        });
-                        if let (Some(p), Some(r)) = (press_origin, self.log_rect) {
-                            if r.contains(p) {
+                            let keyboard_input = ui.ctx().input(|i| {
+                                i.events.iter().any(|e| {
+                                    matches!(
+                                        e,
+                                        egui::Event::Key { pressed: true, .. }
+                                            | egui::Event::Text(_)
+                                            | egui::Event::Paste(_)
+                                    )
+                                })
+                            });
+                            if keyboard_input {
+                                self.right_click_at = None;
+                            }
+                            if secondary
+                                || (secondary_pressed
+                                    && press_origin.map(|p| resp.rect.contains(p)).unwrap_or(false))
+                            {
                                 self.right_click_at = Some(Instant::now());
                             }
-                        }
-                        let protect_before = self
-                            .right_click_at
-                            .map(|t| {
-                                t.elapsed() < Duration::from_millis(600)
-                                    || self.ctx_menu_open
-                            })
-                            .unwrap_or(false);
-                        if protect_before {
-                            if let Some(mut state) =
-                                egui::widgets::text_edit::TextEditState::load(
-                                    ui.ctx(),
-                                    log_id,
-                                )
-                            {
-                                if let Some(range) = self.sel_snapshot {
-                                    state.cursor.set_char_range(Some(range));
-                                    state.store(ui.ctx(), log_id);
-                                }
-                            }
-                            ui.ctx().memory_mut(|mem| mem.request_focus(log_id));
-                        }
-                        let old_bg_stroke = ui.visuals().widgets.inactive.bg_stroke;
-                        ui.visuals_mut().widgets.inactive.bg_stroke = egui::Stroke::NONE;
-                        let output = {
-                            let mut buf = ReadOnlyLogBuf(&mut self.text);
-                            let out = egui::TextEdit::multiline(&mut buf)
-                                .id(log_id)
-                                .font(egui::TextStyle::Monospace)
-                                .desired_width(f32::INFINITY)
-                                .show(ui);
-                            out
-                        };
-                        ui.visuals_mut().widgets.inactive.bg_stroke = old_bg_stroke;
-                        let resp = &output.response.response;
-                        let secondary = resp.secondary_clicked();
-                        let secondary_pressed =
-                            ui.ctx().input(|i| i.pointer.secondary_pressed());
-                        let secondary_down = ui.ctx().input(|i| i.pointer.secondary_down());
-                        let primary_down = ui.ctx().input(|i| i.pointer.primary_down());
-                        // A primary press INSIDE the open menu (a menu item
-                        // click) must not end the restore window: the item's
-                        // click fires on the RELEASE frame, where no press
-                        // event exists anymore — ending the window on the
-                        // press frame lost the selection exactly when Copy
-                        // read it (same fix as the config editor, user hit
-                        // 29.12.2026).
-                        let primary_press_pos = ui.ctx().input(|i| {
-                            i.pointer
-                                .press_origin()
-                                .or_else(|| i.pointer.interact_pos())
-                        });
-                        let press_on_menu = primary_down
-                            && self.ctx_menu_open
-                            && primary_press_pos
-                                .map(|p| {
-                                    self.menu_rect
-                                        .map(|r| r.contains(p))
-                                        .unwrap_or(false)
+                            // Same flat context menu as the models table and
+                            // the config editor (user: «меню сделай такое же,
+                            // как в выборе модели, не делай разнобой»): Copy +
+                            // Select all (no Paste — the log is read-only).
+                            // Drawn BEFORE the selection restore: an item click
+                            // sets `menu_action` on the very frame the restore
+                            // decision is made (the release frame of a slow
+                            // click carries no press event, so the action flag
+                            // is the only signal left that an item was clicked).
+                            let mut menu_action: Option<&'static str> = None;
+                            super::widgets::context_menu_close_away(
+                                resp,
+                                &mut self.menu_rect,
+                                |ui| {
+                                    if super::widgets::menu_item_icon(
+                                        ui,
+                                        &i18n::tr("Copy"),
+                                        true,
+                                        Some(VectorIcon::Copy),
+                                    ) {
+                                        menu_action = Some("copy");
+                                        ui.close();
+                                    }
+                                    if super::widgets::menu_item_icon(
+                                        ui,
+                                        &i18n::tr("Select all"),
+                                        true,
+                                        Some(VectorIcon::Check),
+                                    ) {
+                                        menu_action = Some("select_all");
+                                        ui.close();
+                                    }
+                                },
+                            );
+                            // egui collapses the selection on the press AND on
+                            // the release frame of a right click; restore the
+                            // snapshot on both and while the button stays held.
+                            let secondary_active = secondary || secondary_pressed || secondary_down;
+                            let force_window = self
+                                .right_click_at
+                                .map(|t| {
+                                    t.elapsed() < Duration::from_millis(600) || self.ctx_menu_open
                                 })
                                 .unwrap_or(false);
-                        if primary_down && !press_on_menu {
-                            // New primary interaction: never fight it with
-                            // the old snapshot.
-                            self.right_click_at = None;
-                        }
-                        let keyboard_input = ui.ctx().input(|i| {
-                            i.events.iter().any(|e| {
-                                matches!(
-                                    e,
-                                    egui::Event::Key { pressed: true, .. }
-                                        | egui::Event::Text(_)
-                                        | egui::Event::Paste(_)
-                                )
-                            })
-                        });
-                        if keyboard_input {
-                            self.right_click_at = None;
-                        }
-                        if secondary
-                            || (secondary_pressed
-                                && press_origin
-                                    .map(|p| resp.rect.contains(p))
-                                    .unwrap_or(false))
-                        {
-                            self.right_click_at = Some(Instant::now());
-                        }
-                        // Same flat context menu as the models table and
-                        // the config editor (user: «меню сделай такое же,
-                        // как в выборе модели, не делай разнобой»): Copy +
-                        // Select all (no Paste — the log is read-only).
-                        // Drawn BEFORE the selection restore: an item click
-                        // sets `menu_action` on the very frame the restore
-                        // decision is made (the release frame of a slow
-                        // click carries no press event, so the action flag
-                        // is the only signal left that an item was clicked).
-                        let mut menu_action: Option<&'static str> = None;
-                        super::widgets::context_menu_close_away(
-                            resp,
-                            &mut self.menu_rect,
-                            |ui| {
-                                if super::widgets::menu_item_icon(
-                                    ui,
-                                    &i18n::tr("Copy"),
-                                    true,
-                                    Some(VectorIcon::Copy),
-                                ) {
-                                    menu_action = Some("copy");
-                                    ui.close();
-                                }
-                                if super::widgets::menu_item_icon(
-                                    ui,
-                                    &i18n::tr("Select all"),
-                                    true,
-                                    Some(VectorIcon::Check),
-                                ) {
-                                    menu_action = Some("select_all");
-                                    ui.close();
-                                }
-                            },
-                        );
-                        // egui collapses the selection on the press AND on
-                        // the release frame of a right click; restore the
-                        // snapshot on both and while the button stays held.
-                        let secondary_active =
-                            secondary || secondary_pressed || secondary_down;
-                        let force_window = self
-                            .right_click_at
-                            .map(|t| {
-                                t.elapsed() < Duration::from_millis(600)
-                                    || self.ctx_menu_open
-                            })
-                            .unwrap_or(false);
-                        let cur_range =
-                            egui::widgets::text_edit::TextEditState::load(
-                                ui.ctx(),
-                                log_id,
-                            )
-                            .and_then(|s| s.cursor.char_range());
-                        // A primary press while the menu is open = a click on
-                        // a menu item (or away to close it): keep the
-                        // selection through egui's press-frame collapse. A
-                        // fast click delivers press and release in ONE frame
-                        // (`primary_down` already false by the end of it), so
-                        // the press EVENT must drive the restore too. A SLOW
-                        // click fires the item on the release frame, where
-                        // neither flag exists — there the action the menu
-                        // just recorded is the signal.
-                        let primary_press = ui.ctx().input(|i| {
-                            i.events.iter().any(|e| {
-                                matches!(
-                                    e,
-                                    egui::Event::PointerButton {
-                                        button: egui::PointerButton::Primary,
-                                        pressed: true,
-                                        ..
-                                    }
-                                )
-                            })
-                        });
-                        let menu_click = ((primary_down || primary_press)
-                            && self.ctx_menu_open)
-                            || menu_action.is_some();
-                        let restore =
-                            crate::ui::engine_config::ctx_menu_selection_transition(
+                            let cur_range =
+                                egui::widgets::text_edit::TextEditState::load(ui.ctx(), log_id)
+                                    .and_then(|s| s.cursor.char_range());
+                            // A primary press while the menu is open = a click on
+                            // a menu item (or away to close it): keep the
+                            // selection through egui's press-frame collapse. A
+                            // fast click delivers press and release in ONE frame
+                            // (`primary_down` already false by the end of it), so
+                            // the press EVENT must drive the restore too. A SLOW
+                            // click fires the item on the release frame, where
+                            // neither flag exists — there the action the menu
+                            // just recorded is the signal.
+                            let primary_press = ui.ctx().input(|i| {
+                                i.events.iter().any(|e| {
+                                    matches!(
+                                        e,
+                                        egui::Event::PointerButton {
+                                            button: egui::PointerButton::Primary,
+                                            pressed: true,
+                                            ..
+                                        }
+                                    )
+                                })
+                            });
+                            let menu_click = ((primary_down || primary_press)
+                                && self.ctx_menu_open)
+                                || menu_action.is_some();
+                            let restore = crate::ui::engine_config::ctx_menu_selection_transition(
                                 &mut self.sel_snapshot,
                                 cur_range,
                                 secondary_active,
@@ -726,31 +708,28 @@ impl LogsApp {
                                 ui.ctx().input(|i| !i.pointer.any_down()),
                                 menu_click,
                             );
-                        if secondary_active || force_window {
-                            ui.memory_mut(|mem| mem.request_focus(log_id));
-                        }
-                        if let Some(range) = restore {
-                            if let Some(mut state) =
-                                egui::widgets::text_edit::TextEditState::load(
-                                    ui.ctx(),
-                                    log_id,
-                                )
-                            {
-                                state.cursor.set_char_range(Some(range));
-                                state.store(ui.ctx(), log_id);
-                                ui.ctx().request_repaint();
+                            if secondary_active || force_window {
+                                ui.memory_mut(|mem| mem.request_focus(log_id));
+                            }
+                            if let Some(range) = restore {
+                                if let Some(mut state) =
+                                    egui::widgets::text_edit::TextEditState::load(ui.ctx(), log_id)
+                                {
+                                    state.cursor.set_char_range(Some(range));
+                                    state.store(ui.ctx(), log_id);
+                                    ui.ctx().request_repaint();
+                                }
+                            }
+                            self.ctx_menu_open = resp.context_menu_opened();
+                            self.log_rect = Some(resp.rect);
+                            if !self.ctx_menu_open && !secondary_down && !secondary_active {
+                                self.right_click_at = None;
+                            }
+                            if let Some(action) = menu_action {
+                                self.apply_log_menu_action(ui.ctx(), action, log_id);
                             }
                         }
-                        self.ctx_menu_open = resp.context_menu_opened();
-                        self.log_rect = Some(resp.rect);
-                        if !self.ctx_menu_open && !secondary_down && !secondary_active {
-                            self.right_click_at = None;
-                        }
-                        if let Some(action) = menu_action {
-                            self.apply_log_menu_action(ui.ctx(), action, log_id);
-                        }
-                    }
-                });
+                    });
             });
         });
     }
@@ -781,10 +760,9 @@ impl LogsApp {
             "select_all" => {
                 let n = self.text.chars().count();
                 if let Some(mut state) = TextEditState::load(ctx, log_id) {
-                    state.cursor.set_char_range(Some(CCursorRange::two(
-                        CCursor::new(0),
-                        CCursor::new(n),
-                    )));
+                    state
+                        .cursor
+                        .set_char_range(Some(CCursorRange::two(CCursor::new(0), CCursor::new(n))));
                     state.store(ctx, log_id);
                 }
                 ctx.request_repaint();
@@ -1143,7 +1121,10 @@ mod tests {
             held.map(|r| !r.is_empty()).unwrap_or(false),
             "selection must survive the right-click press"
         );
-        frame(&mut app, vec![pb(p2, egui::PointerButton::Secondary, false)]);
+        frame(
+            &mut app,
+            vec![pb(p2, egui::PointerButton::Secondary, false)],
+        );
         frame(&mut app, Vec::new());
         let post = egui::widgets::text_edit::TextEditState::load(&ctx, log_id)
             .and_then(|s| s.cursor.char_range());
@@ -1157,7 +1138,10 @@ mod tests {
         // выбора контестного пункта меню в редакторе или логе, выделение
         // слетает»).
         frame(&mut app, vec![pb(p2, egui::PointerButton::Secondary, true)]);
-        frame(&mut app, vec![pb(p2, egui::PointerButton::Secondary, false)]);
+        frame(
+            &mut app,
+            vec![pb(p2, egui::PointerButton::Secondary, false)],
+        );
         frame(&mut app, Vec::new()); // sizing pass: the popup opens
         frame(&mut app, vec![pb(p2, egui::PointerButton::Primary, true)]);
         // NB: headless cannot reproduce the popup geometry faithfully (the
@@ -1174,12 +1158,18 @@ mod tests {
         // event loop) — `primary_down` is false by the end of that frame,
         // so the press EVENT must drive the restore too.
         frame(&mut app, vec![pb(p2, egui::PointerButton::Secondary, true)]);
-        frame(&mut app, vec![pb(p2, egui::PointerButton::Secondary, false)]);
+        frame(
+            &mut app,
+            vec![pb(p2, egui::PointerButton::Secondary, false)],
+        );
         frame(&mut app, Vec::new()); // sizing pass: the popup opens
-        frame(&mut app, vec![
-            pb(p2, egui::PointerButton::Primary, true),
-            pb(p2, egui::PointerButton::Primary, false),
-        ]);
+        frame(
+            &mut app,
+            vec![
+                pb(p2, egui::PointerButton::Primary, true),
+                pb(p2, egui::PointerButton::Primary, false),
+            ],
+        );
         let after_fast_click = egui::widgets::text_edit::TextEditState::load(&ctx, log_id)
             .and_then(|s| s.cursor.char_range());
         assert!(
@@ -1215,28 +1205,31 @@ mod tests {
         );
         let mut app = LogsApp::new(shared);
         app.text = "alpha beta
-gamma delta".to_string();
+gamma delta"
+            .to_string();
         let ctx = egui::Context::default();
         let raw = || egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(600.0, 200.0))),
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(600.0, 200.0),
+            )),
             ..Default::default()
         };
         let copied_text = |out: egui::FullOutput| -> Option<String> {
-            out.platform_output
-                .commands
-                .iter()
-                .find_map(|c| match c {
-                    egui::OutputCommand::CopyText(t) => Some(t.clone()),
-                    _ => None,
-                })
+            out.platform_output.commands.iter().find_map(|c| match c {
+                egui::OutputCommand::CopyText(t) => Some(t.clone()),
+                _ => None,
+            })
         };
         let log_id = egui::Id::unique("logs_menu_copy_test");
         // Selection over "beta" (chars 6..10).
         let mut state = egui::widgets::text_edit::TextEditState::default();
-        state.cursor.set_char_range(Some(egui::text::CCursorRange::two(
-            egui::text::CCursor::new(6),
-            egui::text::CCursor::new(10),
-        )));
+        state
+            .cursor
+            .set_char_range(Some(egui::text::CCursorRange::two(
+                egui::text::CCursor::new(6),
+                egui::text::CCursor::new(10),
+            )));
         state.store(&ctx, log_id);
         let out = ctx.run_ui(raw(), |ui| {
             app.apply_log_menu_action(ui.ctx(), "copy", log_id);

@@ -458,7 +458,7 @@ impl EngineConfigApp {
             // loading keeps the first open instant).
             let (tx, rx) = mpsc::channel();
             std::thread::spawn(move || {
-                let out = std::process::Command::new(&bin)
+                let out = crate::platform::hidden_command(&bin)
                     .arg("--help")
                     .output()
                     .ok()

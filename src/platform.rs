@@ -76,9 +76,7 @@ pub fn local_ipv4_set() -> Vec<std::net::Ipv4Addr> {
         while !cur.is_null() {
             let ifa = &*cur;
             let addr = ifa.ifa_addr;
-            if !addr.is_null()
-                && (*addr).sa_family as libc::c_int == libc::AF_INET
-            {
+            if !addr.is_null() && (*addr).sa_family as libc::c_int == libc::AF_INET {
                 let sin = addr as *const libc::sockaddr_in;
                 let ip = ipv4_from_in_addr((*sin).sin_addr.s_addr);
                 if !ip.is_loopback() && !ip.is_unspecified() {
@@ -104,7 +102,10 @@ pub fn local_ipv4_set() -> Vec<std::net::Ipv4Addr> {
 /// prefer `192.168.*` (except the libvirt bridge), then `10.*`, then any
 /// non-link-local address; falls back to `127.0.0.1`.
 pub fn primary_lan_ip() -> String {
-    let mut cands: Vec<String> = local_ipv4_set().into_iter().map(|ip| ip.to_string()).collect();
+    let mut cands: Vec<String> = local_ipv4_set()
+        .into_iter()
+        .map(|ip| ip.to_string())
+        .collect();
     cands.sort();
     for ip in &cands {
         if ip.starts_with("192.168.") && ip != "192.168.122.1" {
@@ -168,6 +169,32 @@ pub fn engine_default_dir() -> PathBuf {
             std::env::var("ProgramFiles").unwrap_or_else(|_| r"C:\Program Files".to_string());
         PathBuf::from(program_files).join("basalt")
     }
+}
+
+/// Spawn helper: on Windows the child must NEVER open a console window
+/// (user request 31.12.2026: «на windows появляются окна с консоли, часто
+/// моргают, появляются и исчезают — подавить появление консольных окон»):
+/// every console child (curl, uv, basalt, tar, reg, nvidia-smi, …) starts
+/// with CREATE_NO_WINDOW; on Unix this is plain `Command::new`.
+pub fn hidden_command(program: impl AsRef<std::ffi::OsStr>) -> std::process::Command {
+    #[allow(unused_mut)]
+    let mut cmd = std::process::Command::new(program);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    cmd
+}
+
+/// Tokio variant of [`hidden_command`] (async probes: `basalt doctor`,
+/// `--gpu-plan`, bench and seeding workers).
+pub fn hidden_tokio_command(program: impl AsRef<std::ffi::OsStr>) -> tokio::process::Command {
+    #[allow(unused_mut)]
+    let mut cmd = tokio::process::Command::new(program);
+    #[cfg(windows)]
+    cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    cmd
 }
 
 /// Send a signal to a process group / pid.

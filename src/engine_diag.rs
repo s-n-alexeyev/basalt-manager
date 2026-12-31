@@ -282,7 +282,7 @@ async fn run_cmd(
     work_dir: Option<&Path>,
     timeout_secs: u64,
 ) -> Option<std::process::Output> {
-    let mut cmd = tokio::process::Command::new(program);
+    let mut cmd = crate::platform::hidden_tokio_command(program);
     cmd.args(args)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
@@ -725,26 +725,21 @@ esac
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
         let rt = tokio::runtime::Runtime::new().unwrap();
         let text = r#"{"models":[{"model":"/tmp/Q.basalt","alias":"Q","max-context":131072}],"server":{"port":8080}}"#;
-        let report = rt.block_on(run_preflight(
-            Some(&script),
-            Some(&dir),
-            text,
-            Some(&dir),
-        ));
+        let report = rt.block_on(run_preflight(Some(&script), Some(&dir), text, Some(&dir)));
         assert!(report.available);
         assert_eq!(report.config.as_ref().map(|c| c.ok), Some(true));
         assert_eq!(report.doctor.as_ref().map(|d| d.checks.len()), Some(1));
         assert_eq!(report.gpu.as_ref().map(|g| g.verdict.as_str()), Some("ok"));
         assert_eq!(report.gpu_model, "Q");
         assert!(!report.has_problems());
-        assert!(report.summary_lines().iter().any(|l| l.contains("No problems")));
+        assert!(
+            report
+                .summary_lines()
+                .iter()
+                .any(|l| l.contains("No problems"))
+        );
         // Missing binary → unavailable report, no commands attempted.
-        let missing = rt.block_on(run_preflight(
-            Some(&dir.join("missing")),
-            None,
-            text,
-            None,
-        ));
+        let missing = rt.block_on(run_preflight(Some(&dir.join("missing")), None, text, None));
         assert!(!missing.available);
         let _ = std::fs::remove_dir_all(&dir);
     }

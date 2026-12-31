@@ -310,7 +310,7 @@ struct LeftoverService {
 /// sudo — the queries need no root.
 #[cfg(unix)]
 fn systemctl_quiet(unit: &str, verb: &str) -> bool {
-    std::process::Command::new("systemctl")
+    crate::platform::hidden_command("systemctl")
         .args([verb, "--quiet", unit])
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())

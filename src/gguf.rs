@@ -98,7 +98,11 @@ pub fn inspect_basalt_header(path: &Path) -> BasaltHeader {
         let offset = read_u64(&raw_head, base + 64);
         let size = read_u64(&raw_head, base + 72);
         let sha = hex_bytes(&raw_head[base + 80..base + 112]);
-        let sec_part = if version >= 3 { raw_head[base + 112] } else { 0 };
+        let sec_part = if version >= 3 {
+            raw_head[base + 112]
+        } else {
+            0
+        };
         info.sections.push(BasaltSection {
             name,
             offset,
@@ -227,14 +231,21 @@ pub fn read_basalt_pack_meta(path: &Path) -> PackMeta {
     let Some(gguf_kv) = obj.get("gguf_kv").and_then(|v| v.as_object()) else {
         return PackMeta::default();
     };
-    let pack_name = obj.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let pack_name = obj
+        .get("name")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
     let license_name = obj
         .get("license")
         .and_then(|v| v.get("name"))
         .and_then(|v| v.as_str())
         .unwrap_or("")
         .to_string();
-    let has_vision = header.sections.iter().any(|s| s.name.starts_with("vision/"));
+    let has_vision = header
+        .sections
+        .iter()
+        .any(|s| s.name.starts_with("vision/"));
     let has_mtp = header.sections.iter().any(|s| s.name.starts_with("mtp/"));
     let ple_tensor_type = ple_tensor_type_from_meta(obj);
     PackMeta {
@@ -285,13 +296,29 @@ fn gguf_int(kv: &Map<String, Value>, arch: &str, keys: &[&str]) -> u32 {
 /// Derive architecture/layers/heads/context/experts/sampling from gguf_kv.
 pub fn gguf_summary(pack_meta: &PackMeta) -> GgufSummary {
     let kv = &pack_meta.gguf_kv;
-    let arch = kv.get("general.architecture").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let arch = kv
+        .get("general.architecture")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
     let block_count = gguf_int(kv, &arch, &["block_count"]);
     let context = gguf_int(kv, &arch, &["context_length"]);
     let n_head = gguf_int(kv, &arch, &["attention.head_count", "head_count"]);
-    let mut n_kv = gguf_int(kv, &arch, &["attention.head_count_kv", "head_count_kv", "attention.head_count"]);
+    let mut n_kv = gguf_int(
+        kv,
+        &arch,
+        &[
+            "attention.head_count_kv",
+            "head_count_kv",
+            "attention.head_count",
+        ],
+    );
     let emb = gguf_int(kv, &arch, &["embedding_length"]);
-    let mut head_dim = gguf_int(kv, &arch, &["attention.key_length", "attention.value_length", "head_dim"]);
+    let mut head_dim = gguf_int(
+        kv,
+        &arch,
+        &["attention.key_length", "attention.value_length", "head_dim"],
+    );
     if head_dim == 0 && n_head > 0 && emb > 0 {
         head_dim = emb / n_head;
     }
@@ -329,7 +356,11 @@ pub fn gguf_summary(pack_meta: &PackMeta) -> GgufSummary {
 
 /// Upper-bound KV cache per token at `--kv int8` (1 byte/value, K and V).
 pub fn estimate_kv_per_token(summary: &GgufSummary) -> i64 {
-    let layers = if summary.kv_layers > 0 { summary.kv_layers } else { summary.block_count };
+    let layers = if summary.kv_layers > 0 {
+        summary.kv_layers
+    } else {
+        summary.block_count
+    };
     if layers == 0 || summary.n_kv == 0 || summary.head_dim == 0 {
         return 0;
     }
@@ -368,11 +399,16 @@ pub struct HardwareProfile {
 /// Detect GPU (nvidia-smi), RAM (/proc/meminfo) and core count.
 pub fn detect_hardware() -> Hardware {
     let mut hw = Hardware {
-        cpus: std::thread::available_parallelism().map(|n| n.get() as u32).unwrap_or(0),
+        cpus: std::thread::available_parallelism()
+            .map(|n| n.get() as u32)
+            .unwrap_or(0),
         ..Default::default()
     };
-    if let Ok(out) = std::process::Command::new("nvidia-smi")
-        .args(["--query-gpu=name,memory.total,compute_cap", "--format=csv,noheader,nounits"])
+    if let Ok(out) = crate::platform::hidden_command("nvidia-smi")
+        .args([
+            "--query-gpu=name,memory.total,compute_cap",
+            "--format=csv,noheader,nounits",
+        ])
         .output()
     {
         let text = String::from_utf8_lossy(&out.stdout);
@@ -380,7 +416,10 @@ pub fn detect_hardware() -> Hardware {
         for line in text.lines() {
             let parts: Vec<&str> = line.split(',').map(|p| p.trim()).collect();
             if parts.len() >= 2 {
-                let vram = parts[1].parse::<f64>().map(|m| (m * 1024.0 * 1024.0) as i64).unwrap_or(0);
+                let vram = parts[1]
+                    .parse::<f64>()
+                    .map(|m| (m * 1024.0 * 1024.0) as i64)
+                    .unwrap_or(0);
                 let mut cc = String::new();
                 if parts.len() >= 3 && cc_re.is_match(parts[2]) {
                     cc = parts[2].to_string();
@@ -525,7 +564,14 @@ pub fn arch_vision_supported(arch: &str) -> bool {
 fn arch_peer(arch: &str) -> bool {
     matches!(
         arch,
-        "qwen4exp" | "qwen35" | "qwen35moe" | "deepseek41" | "hy4flash" | "inkling2" | "ernie55" | "glm5next"
+        "qwen4exp"
+            | "qwen35"
+            | "qwen35moe"
+            | "deepseek41"
+            | "hy4flash"
+            | "inkling2"
+            | "ernie55"
+            | "glm5next"
     )
 }
 
@@ -539,20 +585,37 @@ fn is_route_flag_arch(arch: &str) -> bool {
 }
 
 /// Initial model-entry fields for this machine + the pack's architecture.
-pub fn suggest_model_entry(arch: &str, summary: &GgufSummary, hw: &Hardware, pack_size: i64) -> Map<String, Value> {
+pub fn suggest_model_entry(
+    arch: &str,
+    summary: &GgufSummary,
+    hw: &Hardware,
+    pack_size: i64,
+) -> Map<String, Value> {
     let profile = hardware_profile(hw);
     let mut entry = Map::new();
     let arch = arch.to_string();
     if let Some(spec) = arch_kv(&arch) {
-        let kv = if profile.low_vram { spec.small } else { spec.rec };
-        let kv = if spec.allowed.contains(&kv) { kv } else { spec.allowed[0] };
+        let kv = if profile.low_vram {
+            spec.small
+        } else {
+            spec.rec
+        };
+        let kv = if spec.allowed.contains(&kv) {
+            kv
+        } else {
+            spec.allowed[0]
+        };
         entry.insert("kv".to_string(), Value::from(kv));
         entry.insert(
             "max-context".to_string(),
             Value::from(if profile.low_vram { 65536 } else { 262144 }),
         );
     } else {
-        let ctx = if summary.context > 0 { summary.context } else { 8192 };
+        let ctx = if summary.context > 0 {
+            summary.context
+        } else {
+            8192
+        };
         entry.insert("max-context".to_string(), Value::from(ctx as i64));
     }
     if profile.low_vram {
@@ -670,14 +733,27 @@ pub fn engine_entry_notes(entry: &Map<String, Value>) -> Vec<String> {
     if entry.is_empty() {
         return Vec::new();
     }
-    let mtype = entry.get("type").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+    let mtype = entry
+        .get("type")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
     let inputs: Vec<String> = entry
         .get("input")
         .and_then(|v| v.as_array())
-        .map(|a| a.iter().filter_map(|v| v.as_str()).map(|s| s.to_string()).collect())
+        .map(|a| {
+            a.iter()
+                .filter_map(|v| v.as_str())
+                .map(|s| s.to_string())
+                .collect()
+        })
         .unwrap_or_default();
     let inputs = inputs.join(", ");
-    let max_context = entry.get("maxContext").and_then(|v| v.as_i64()).unwrap_or(0);
+    let max_context = entry
+        .get("maxContext")
+        .and_then(|v| v.as_i64())
+        .unwrap_or(0);
     let max_gpus = entry.get("maxGpus").and_then(|v| v.as_i64()).unwrap_or(0);
     if mtype.is_empty() && inputs.is_empty() && max_context == 0 && max_gpus == 0 {
         return Vec::new();
@@ -691,8 +767,16 @@ pub fn engine_entry_notes(entry: &Map<String, Value>) -> Vec<String> {
     };
     let ctx_str = num(max_context);
     let gpus_str = num(max_gpus);
-    let type_str = if mtype.is_empty() { "?" } else { mtype.as_str() };
-    let inputs_str = if inputs.is_empty() { "?" } else { inputs.as_str() };
+    let type_str = if mtype.is_empty() {
+        "?"
+    } else {
+        mtype.as_str()
+    };
+    let inputs_str = if inputs.is_empty() {
+        "?"
+    } else {
+        inputs.as_str()
+    };
     vec![i18n::tr_f(
         "Engine limits: {type} model, context up to {ctx} tokens, up to {gpus} GPU(s), inputs: {inputs}.",
         &[
@@ -705,20 +789,29 @@ pub fn engine_entry_notes(entry: &Map<String, Value>) -> Vec<String> {
 }
 
 /// Load the engine's docs/models/models.json registry (best effort).
-pub fn load_engine_model_registry(service: &str, sudo: &crate::sudo::Sudo) -> Vec<Map<String, Value>> {
+pub fn load_engine_model_registry(
+    service: &str,
+    sudo: &crate::sudo::Sudo,
+) -> Vec<Map<String, Value>> {
     let (exec_path, work_dir) = crate::service::resolve_engine_target(service, sudo);
     let mut candidates: Vec<PathBuf> = Vec::new();
     if let Some(wd) = &work_dir {
         candidates.push(wd.join("docs").join("models").join("models.json"));
     }
     if let Some(ep) = &exec_path {
-        if ep.parent().map(|p| p.file_name().map(|n| n == "bin").unwrap_or(false)).unwrap_or(false) {
+        if ep
+            .parent()
+            .map(|p| p.file_name().map(|n| n == "bin").unwrap_or(false))
+            .unwrap_or(false)
+        {
             if let Some(gp) = ep.parent().and_then(|p| p.parent()) {
                 candidates.push(gp.join("docs").join("models").join("models.json"));
             }
         }
     }
-    candidates.push(PathBuf::from(format!("/opt/{service}/docs/models/models.json")));
+    candidates.push(PathBuf::from(format!(
+        "/opt/{service}/docs/models/models.json"
+    )));
     for cand in candidates {
         if !cand.is_file() {
             continue;
@@ -726,7 +819,10 @@ pub fn load_engine_model_registry(service: &str, sudo: &crate::sudo::Sudo) -> Ve
         if let Ok(text) = std::fs::read_to_string(&cand) {
             if let Ok(Value::Object(obj)) = serde_json::from_str::<Value>(&text) {
                 if let Some(Value::Array(models)) = obj.get("models") {
-                    return models.iter().filter_map(|m| m.as_object().cloned()).collect();
+                    return models
+                        .iter()
+                        .filter_map(|m| m.as_object().cloned())
+                        .collect();
                 }
             }
         }
@@ -735,11 +831,23 @@ pub fn load_engine_model_registry(service: &str, sudo: &crate::sudo::Sudo) -> Ve
 }
 
 /// Match a registry entry for a model row (by repo pack URL, then by name).
-pub fn engine_registry_entry(registry: &[Map<String, Value>], repo: &str, name: &str, pack_name: &str) -> Map<String, Value> {
+pub fn engine_registry_entry(
+    registry: &[Map<String, Value>],
+    repo: &str,
+    name: &str,
+    pack_name: &str,
+) -> Map<String, Value> {
     let repo = repo.trim().to_lowercase().trim_end_matches('/').to_string();
     if !repo.is_empty() {
         for entry in registry {
-            let pack = entry.get("pack").and_then(|v| v.as_str()).unwrap_or("").trim().to_lowercase().trim_end_matches('/').to_string();
+            let pack = entry
+                .get("pack")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_lowercase()
+                .trim_end_matches('/')
+                .to_string();
             if pack.is_empty() {
                 continue;
             }
@@ -748,7 +856,9 @@ pub fn engine_registry_entry(registry: &[Map<String, Value>], repo: &str, name: 
             } else {
                 pack.clone()
             };
-            if !pack_path.is_empty() && (pack_path == repo || pack_path.ends_with(&format!("/{repo}"))) {
+            if !pack_path.is_empty()
+                && (pack_path == repo || pack_path.ends_with(&format!("/{repo}")))
+            {
                 return entry.clone();
             }
         }
@@ -766,7 +876,11 @@ pub fn engine_registry_entry(registry: &[Map<String, Value>], repo: &str, name: 
             }
             for fname in &names {
                 if fname.to_lowercase().contains(&token_l) {
-                    if best.as_ref().map(|(l, _)| token_l.len() > *l).unwrap_or(true) {
+                    if best
+                        .as_ref()
+                        .map(|(l, _)| token_l.len() > *l)
+                        .unwrap_or(true)
+                    {
                         best = Some((token_l.len(), entry.clone()));
                     }
                 }
@@ -790,7 +904,11 @@ pub fn warm_hardware() -> Hardware {
 
 /// Cached hardware (empty until warmed).
 pub fn get_hardware() -> Hardware {
-    HW_CACHE.read().ok().and_then(|c| c.clone()).unwrap_or_default()
+    HW_CACHE
+        .read()
+        .ok()
+        .and_then(|c| c.clone())
+        .unwrap_or_default()
 }
 
 /// Whether the hardware cache has been warmed.

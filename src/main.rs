@@ -174,7 +174,7 @@ fn main() {
     #[cfg(unix)]
     {
         if let Ok(user) = std::env::var("USER") {
-            let _ = std::process::Command::new("faillock")
+            let _ = basalt_manager::platform::hidden_command("faillock")
                 .args(["--user", &user, "--reset"])
                 .stdout(std::process::Stdio::null())
                 .stderr(std::process::Stdio::null())

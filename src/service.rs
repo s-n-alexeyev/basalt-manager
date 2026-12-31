@@ -5,7 +5,7 @@
 //! `_stop_command_backend`, `command_log_path`.
 
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 use crate::config::Config;
 use crate::paths;
@@ -38,8 +38,11 @@ pub fn query_systemd(sudo: &Sudo, args: &[&str]) -> CmdResult {
     // queries work without root; privileged actions go through the explicit
     // start/stop/restart paths instead.
     let _ = sudo;
-    let mut plain = Command::new("systemctl");
-    plain.args(args).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut plain = crate::platform::hidden_command("systemctl");
+    plain
+        .args(args)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
     match plain.output() {
         Ok(out) => CmdResult {
             code: out.status.code().unwrap_or(-1),
@@ -90,10 +93,17 @@ fn parse_execstart_argv(text: &str) -> Vec<String> {
 /// `_systemd_service_argv`.
 pub fn systemd_service_argv(service: &str, sudo: &Sudo) -> (Vec<String>, Option<PathBuf>) {
     let res = query_systemd(sudo, &["cat", service]);
-    let argv = if res.code == 0 { parse_execstart_argv(&res.stdout) } else { Vec::new() };
+    let argv = if res.code == 0 {
+        parse_execstart_argv(&res.stdout)
+    } else {
+        Vec::new()
+    };
 
     let mut work_dir: Option<PathBuf> = None;
-    let shown = query_systemd(sudo, &["show", service, "-p", "WorkingDirectory", "--value"]);
+    let shown = query_systemd(
+        sudo,
+        &["show", service, "-p", "WorkingDirectory", "--value"],
+    );
     if shown.code == 0 {
         let raw = shown.stdout.trim();
         if !raw.is_empty() && raw != "[not set]" {
@@ -114,7 +124,9 @@ pub fn service_argv_and_dir(cfg: &Config, sudo: &Sudo) -> (Vec<String>, Option<P
             let exe = expanduser(first);
             if exe.is_absolute() {
                 if let Some(p) = exe.parent() {
-                    if p.file_name().map(|n| n == "bin").unwrap_or(false) && p.parent().map(|g| g.is_dir()).unwrap_or(false) {
+                    if p.file_name().map(|n| n == "bin").unwrap_or(false)
+                        && p.parent().map(|g| g.is_dir()).unwrap_or(false)
+                    {
                         if let Some(gp) = p.parent() {
                             work_dir = gp.to_path_buf();
                         }
@@ -191,10 +203,23 @@ fn resolve_engine_target_unix(service: &str, sudo: &Sudo) -> (Option<PathBuf>, O
 
     let res_show = query_systemd(
         sudo,
-        &["show", service, "-p", "ExecStart", "-p", "WorkingDirectory", "--value"],
+        &[
+            "show",
+            service,
+            "-p",
+            "ExecStart",
+            "-p",
+            "WorkingDirectory",
+            "--value",
+        ],
     );
     if res_show.code == 0 {
-        let lines: Vec<&str> = res_show.stdout.lines().map(|l| l.trim()).filter(|l| !l.is_empty()).collect();
+        let lines: Vec<&str> = res_show
+            .stdout
+            .lines()
+            .map(|l| l.trim())
+            .filter(|l| !l.is_empty())
+            .collect();
         if let Some(first) = lines.first() {
             // Prefer an explicit "path=..." token, else the first shlex word.
             let re = regex::Regex::new(r"path=([^\s;]+)").unwrap();
@@ -224,7 +249,10 @@ fn resolve_engine_target_unix(service: &str, sudo: &Sudo) -> (Option<PathBuf>, O
                     if let Some(gp) = parent.parent() {
                         work_dir = Some(gp.to_path_buf());
                     }
-                } else if !matches!(pstr.as_str(), "" | "/" | "/usr/bin" | "/bin" | "/usr/local/bin") {
+                } else if !matches!(
+                    pstr.as_str(),
+                    "" | "/" | "/usr/bin" | "/bin" | "/usr/local/bin"
+                ) {
                     work_dir = Some(parent.to_path_buf());
                 }
             }
@@ -278,7 +306,10 @@ pub fn command_log_path_for(service: &str, launch_command: &str) -> PathBuf {
 /// `_rotate_command_log`.
 pub fn rotate_command_log(path: &Path, max_bytes: u64, keep_bytes: u64) {
     let Ok(meta) = std::fs::metadata(path) else {
-        let _ = std::fs::OpenOptions::new().create(true).append(true).open(path);
+        let _ = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path);
         return;
     };
     if !meta.is_file() {
@@ -319,7 +350,7 @@ pub fn service_is_active(sudo: &Sudo, service: &str) -> bool {
         // to sudo (stale-password retries burn faillock and block sudo,
         // user complaint 29.12.2026). `is-active` is readable without root.
         let _ = sudo;
-        let mut plain = Command::new("systemctl");
+        let mut plain = crate::platform::hidden_command("systemctl");
         plain.args(["is-active", "--quiet", service]);
         match plain.output() {
             Ok(out) => out.status.code().unwrap_or(-1) == 0,
@@ -344,7 +375,11 @@ pub fn start_daemon(sudo: &Sudo, service: &str) -> Result<(), String> {
     #[cfg(unix)]
     {
         let res = sudo.run_sudo(
-            &["systemctl".to_string(), "start".to_string(), service.to_string()],
+            &[
+                "systemctl".to_string(),
+                "start".to_string(),
+                service.to_string(),
+            ],
             None,
         );
         if res.code == 0 {
@@ -465,7 +500,9 @@ pub fn process_group_pids(pgid: i32) -> Vec<i32> {
         if !name.chars().all(|c| c.is_ascii_digit()) {
             continue;
         }
-        let Ok(pid) = name.parse::<i32>() else { continue };
+        let Ok(pid) = name.parse::<i32>() else {
+            continue;
+        };
         if pid == my_pid {
             continue;
         }
@@ -499,7 +536,9 @@ pub fn process_tree_pids(root_pids: &std::collections::HashSet<i32>) -> Vec<i32>
             if !name.chars().all(|c| c.is_ascii_digit()) {
                 continue;
             }
-            let Ok(pid) = name.parse::<i32>() else { continue };
+            let Ok(pid) = name.parse::<i32>() else {
+                continue;
+            };
             let Ok(stat) = std::fs::read_to_string(entry.path().join("stat")) else {
                 continue;
             };
@@ -540,7 +579,12 @@ pub fn process_tree_pids(_root_pids: &std::collections::HashSet<i32>) -> Vec<i32
 /// flags are `--name` (also `--name=value` split into `--name`) and `-x`;
 /// values are basenames of non-flag tokens and of `--name=value` values.
 #[cfg(unix)]
-fn command_argument_tokens(argv: &[String]) -> (std::collections::HashSet<String>, std::collections::HashSet<String>) {
+fn command_argument_tokens(
+    argv: &[String],
+) -> (
+    std::collections::HashSet<String>,
+    std::collections::HashSet<String>,
+) {
     let mut flags = std::collections::HashSet::new();
     let mut values = std::collections::HashSet::new();
     for arg in argv.iter().skip(1) {
@@ -582,8 +626,8 @@ fn command_args_compatible(target_argv: &[String], proc_argv: &[String]) -> bool
 
 #[cfg(unix)]
 const GENERIC_EXE_NAMES: &[&str] = &[
-    "bash", "dash", "env", "fish", "nohup", "pkexec", "python", "python3", "setsid", "sh",
-    "sudo", "zsh",
+    "bash", "dash", "env", "fish", "nohup", "pkexec", "python", "python3", "setsid", "sh", "sudo",
+    "zsh",
 ];
 
 /// Path-like argument values of an argv (original `_command_path_values`):
@@ -621,7 +665,8 @@ fn command_path_values(argv: &[String], embedded: bool) -> std::collections::Has
                         }
                         i += 1;
                     }
-                    let found = raw[start..i].trim_end_matches(|c| c == ',' || c == ';' || c == ':');
+                    let found =
+                        raw[start..i].trim_end_matches(|c| c == ',' || c == ';' || c == ':');
                     if !found.is_empty() {
                         values.insert(found.to_string());
                     }
@@ -637,7 +682,9 @@ fn command_path_values(argv: &[String], embedded: bool) -> std::collections::Has
 
 #[cfg(unix)]
 fn identity_path(value: &str, base: &str) -> String {
-    let value = value.trim().trim_end_matches(|c| c == ',' || c == ';' || c == ':');
+    let value = value
+        .trim()
+        .trim_end_matches(|c| c == ',' || c == ';' || c == ':');
     if value.is_empty() {
         return String::new();
     }
@@ -661,20 +708,21 @@ fn is_server_command(argv: &[String]) -> bool {
     if joined.contains("serve.server") || joined.contains("--serve") {
         return true;
     }
-    if joined
-        .match_indices("serve")
-        .any(|(idx, _)| {
-            let before_ok = idx == 0
-                || joined[..idx]
-                    .chars()
-                    .next_back()
-                    .map(|c| c.is_whitespace() || c == '/')
-                    .unwrap_or(true);
-            let after = &joined[idx + "serve".len()..];
-            let after_ok = after.chars().next().map(|c| c.is_whitespace()).unwrap_or(true);
-            before_ok && after_ok
-        })
-    {
+    if joined.match_indices("serve").any(|(idx, _)| {
+        let before_ok = idx == 0
+            || joined[..idx]
+                .chars()
+                .next_back()
+                .map(|c| c.is_whitespace() || c == '/')
+                .unwrap_or(true);
+        let after = &joined[idx + "serve".len()..];
+        let after_ok = after
+            .chars()
+            .next()
+            .map(|c| c.is_whitespace())
+            .unwrap_or(true);
+        before_ok && after_ok
+    }) {
         return true;
     }
     (joined.contains("--config") || joined.contains("--model")) && joined.contains("basalt")
@@ -855,7 +903,9 @@ pub fn command_process_pids(command: &str) -> Vec<i32> {
         if !name.chars().all(|c| c.is_ascii_digit()) {
             continue;
         }
-        let Ok(pid) = name.parse::<i32>() else { continue };
+        let Ok(pid) = name.parse::<i32>() else {
+            continue;
+        };
         if pid == my_pid {
             continue;
         }
@@ -892,7 +942,11 @@ pub fn command_process_pids(command: &str) -> Vec<i32> {
             .filter(|n| !n.is_empty() && !GENERIC_EXE_NAMES.contains(&n.as_str()))
             .collect();
         let path_match = identity.paths.intersection(&proc_paths).next().is_some();
-        let name_match = identity.relative_names.intersection(&proc_names).next().is_some();
+        let name_match = identity
+            .relative_names
+            .intersection(&proc_names)
+            .next()
+            .is_some();
         let root_match = !identity.install_root.is_empty()
             && !cwd.is_empty()
             && std::fs::canonicalize(&cwd)
@@ -947,7 +1001,12 @@ pub fn command_process_pids_cached(command: &str, ttl: std::time::Duration) -> V
         std::sync::Mutex::new((None, String::new(), Vec::new()));
     let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
     let now = std::time::Instant::now();
-    if cache.1 == command && cache.0.map(|t| now.duration_since(t) < ttl).unwrap_or(false) {
+    if cache.1 == command
+        && cache
+            .0
+            .map(|t| now.duration_since(t) < ttl)
+            .unwrap_or(false)
+    {
         return cache.2.clone();
     }
     let pids = command_process_pids(command);
@@ -1029,10 +1088,7 @@ pub fn stop_command(cfg: &Config, tracked_group: Option<i32>) -> Result<(), Stri
         }
         let u32s: Vec<u32> = pids.iter().map(|p| *p as u32).collect();
         crate::win_process::terminate_pids(&u32s)?;
-        let remaining: Vec<i32> = pids
-            .into_iter()
-            .filter(|p| pid_alive(*p))
-            .collect();
+        let remaining: Vec<i32> = pids.into_iter().filter(|p| pid_alive(*p)).collect();
         if remaining.is_empty() {
             Ok(())
         } else {
@@ -1063,11 +1119,9 @@ pub fn start_command(cfg: &Config) -> Result<CmdProcess, String> {
         .create(true)
         .open(&log)
         .map_err(|e| e.to_string())?;
-    let log_err = log_file
-        .try_clone()
-        .map_err(|e| e.to_string())?;
+    let log_err = log_file.try_clone().map_err(|e| e.to_string())?;
 
-    let mut cmd = Command::new(&argv[0]);
+    let mut cmd = crate::platform::hidden_command(&argv[0]);
     cmd.args(&argv[1..])
         .stdin(Stdio::null())
         .stdout(Stdio::from(log_file))
@@ -1096,11 +1150,7 @@ pub fn start_command(cfg: &Config) -> Result<CmdProcess, String> {
         #[cfg(unix)]
         group_id: {
             let gid = unsafe { libc::getpgid(pid as libc::pid_t) };
-            if gid > 0 {
-                gid
-            } else {
-                pid as i32
-            }
+            if gid > 0 { gid } else { pid as i32 }
         },
     })
 }
@@ -1149,7 +1199,11 @@ pub fn stop_daemon(sudo: &Sudo, service: &str) -> Result<(), String> {
     #[cfg(unix)]
     {
         let res = sudo.run_sudo(
-            &["systemctl".to_string(), "stop".to_string(), service.to_string()],
+            &[
+                "systemctl".to_string(),
+                "stop".to_string(),
+                service.to_string(),
+            ],
             None,
         );
         if res.code == 0 {
@@ -1177,7 +1231,11 @@ pub fn restart_daemon(sudo: &Sudo, service: &str) -> Result<(), String> {
     #[cfg(unix)]
     {
         let res = sudo.run_sudo(
-            &["systemctl".to_string(), "restart".to_string(), service.to_string()],
+            &[
+                "systemctl".to_string(),
+                "restart".to_string(),
+                service.to_string(),
+            ],
             None,
         );
         if res.code == 0 {
@@ -1260,7 +1318,14 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn command_argument_tokens_split_flags_and_values() {
-        let a = argv(&["basalt", "--config", "/opt/x/cfg.json", "--port=8080", "-v", "/opt/bin/basalt"]);
+        let a = argv(&[
+            "basalt",
+            "--config",
+            "/opt/x/cfg.json",
+            "--port=8080",
+            "-v",
+            "/opt/bin/basalt",
+        ]);
         let (flags, values) = command_argument_tokens(&a);
         assert!(flags.contains("--config"));
         assert!(flags.contains("--port"));
@@ -1285,7 +1350,9 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn is_server_command_detects_serve_variants() {
-        assert!(is_server_command(&argv(&["basalt", "serve", "--config", "/x"])));
+        assert!(is_server_command(&argv(&[
+            "basalt", "serve", "--config", "/x"
+        ])));
         assert!(is_server_command(&argv(&["serve.server"])));
         assert!(is_server_command(&argv(&["basalt", "--model", "m"])));
         assert!(!is_server_command(&argv(&["basalt", "--lazy"])));
@@ -1308,7 +1375,10 @@ mod tests {
 
     #[test]
     fn command_process_pids_finds_spawned_command() {
-        let mut child = Command::new("sleep").arg("31.41").spawn().unwrap();
+        let mut child = crate::platform::hidden_command("sleep")
+            .arg("31.41")
+            .spawn()
+            .unwrap();
         std::thread::sleep(std::time::Duration::from_millis(150));
         let pids = command_process_pids("sleep 31.41");
         assert!(
@@ -1321,7 +1391,7 @@ mod tests {
 
     #[test]
     fn process_tree_pids_includes_descendants() {
-        let mut sh = Command::new("sh")
+        let mut sh = crate::platform::hidden_command("sh")
             .args(["-c", "sleep 31.53 & wait"])
             .spawn()
             .unwrap();
@@ -1352,8 +1422,10 @@ mod tests {
         let roots: std::collections::HashSet<i32> = [sh.id() as i32].into_iter().collect();
         let tree = process_tree_pids(&roots);
         assert!(tree.contains(&sleep_pid), "tree missing child: {tree:?}");
-        let _ = Command::new("kill").args(["-TERM", &sh.id().to_string()]).status();
-        let _ = Command::new("kill")
+        let _ = crate::platform::hidden_command("kill")
+            .args(["-TERM", &sh.id().to_string()])
+            .status();
+        let _ = crate::platform::hidden_command("kill")
             .args(["-TERM", &sleep_pid.to_string()])
             .status();
         let _ = sh.wait();
@@ -1361,7 +1433,10 @@ mod tests {
 
     #[test]
     fn stop_command_terminates_matching_processes() {
-        let mut child = Command::new("sleep").arg("31.61").spawn().unwrap();
+        let mut child = crate::platform::hidden_command("sleep")
+            .arg("31.61")
+            .spawn()
+            .unwrap();
         std::thread::sleep(std::time::Duration::from_millis(150));
         let mut cfg = Config::default();
         cfg.launch_command = "sleep 31.61".to_string();

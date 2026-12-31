@@ -595,7 +595,7 @@ pub async fn run_bench_tracked(
     // Merged output (original: QProcess MergedChannels): both streams feed
     // the live log and the parsed result text.
     let merged = Arc::new(Mutex::new(String::new()));
-    let mut cmd = tokio::process::Command::new(&argv[0]);
+    let mut cmd = crate::platform::hidden_tokio_command(&argv[0]);
     cmd.args(&argv[1..])
         .current_dir(&run_dir)
         .stdout(std::process::Stdio::piped())

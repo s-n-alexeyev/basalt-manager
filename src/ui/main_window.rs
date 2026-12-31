@@ -195,7 +195,7 @@ pub fn spawn_main_window(target: &MainTarget) -> Option<std::process::Child> {
     let exe = std::env::current_exe().ok()?;
     let arg = encode_target(target);
     let parent_pid = std::process::id();
-    let mut cmd = std::process::Command::new(exe);
+    let mut cmd = crate::platform::hidden_command(exe);
     cmd.arg("--main-window")
         .arg(arg)
         .env("BASALT_MANAGER_CHILD", "1")
@@ -718,7 +718,7 @@ fn sample_resources(shared: &Shared) -> LiveResources {
     let mut res = LiveResources::default();
     // Try the live nvidia-smi query once; fallback to the cached hardware
     // total when nvidia-smi is unavailable/unsupported.
-    let out = std::process::Command::new("nvidia-smi")
+    let out = crate::platform::hidden_command("nvidia-smi")
         .args([
             "--query-gpu=name,memory.total,memory.used,utilization.gpu,power.draw,temperature.gpu",
             "--format=csv,noheader,nounits",

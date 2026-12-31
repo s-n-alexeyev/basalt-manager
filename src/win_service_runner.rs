@@ -13,27 +13,27 @@ use std::ffi::OsStr;
 use std::os::windows::ffi::OsStrExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-use windows::core::{PCWSTR, PWSTR};
 use windows::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT};
 use windows::Win32::System::JobObjects::{
-    AssignProcessToJobObject, CreateJobObjectW, SetInformationJobObject, TerminateJobObject,
-    JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
-    JobObjectExtendedLimitInformation,
+    AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
+    SetInformationJobObject, TerminateJobObject,
 };
 use windows::Win32::System::Services::{
-    RegisterServiceCtrlHandlerExW, SetServiceStatus, StartServiceCtrlDispatcherW,
-    SERVICE_ACCEPT_SHUTDOWN, SERVICE_ACCEPT_STOP, SERVICE_CONTROL_INTERROGATE,
-    SERVICE_CONTROL_SHUTDOWN, SERVICE_CONTROL_STOP, SERVICE_RUNNING, SERVICE_START_PENDING,
-    SERVICE_STATUS, SERVICE_STATUS_CURRENT_STATE, SERVICE_STATUS_HANDLE, SERVICE_STOPPED,
-    SERVICE_STOP_PENDING, SERVICE_TABLE_ENTRYW, SERVICE_WIN32_OWN_PROCESS,
+    RegisterServiceCtrlHandlerExW, SERVICE_ACCEPT_SHUTDOWN, SERVICE_ACCEPT_STOP,
+    SERVICE_CONTROL_INTERROGATE, SERVICE_CONTROL_SHUTDOWN, SERVICE_CONTROL_STOP, SERVICE_RUNNING,
+    SERVICE_START_PENDING, SERVICE_STATUS, SERVICE_STATUS_CURRENT_STATE, SERVICE_STATUS_HANDLE,
+    SERVICE_STOP_PENDING, SERVICE_STOPPED, SERVICE_TABLE_ENTRYW, SERVICE_WIN32_OWN_PROCESS,
+    SetServiceStatus, StartServiceCtrlDispatcherW,
 };
 use windows::Win32::System::Threading::{
     OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SET_QUOTA, PROCESS_TERMINATE,
 };
+use windows::core::{PCWSTR, PWSTR};
 
 const CREATE_NO_WINDOW_FLAG: u32 = 0x0800_0000;
 
@@ -90,7 +90,10 @@ pub fn parse_runner_args(args: &[String]) -> Option<RunnerSpec> {
 }
 
 fn wide(s: &str) -> Vec<u16> {
-    OsStr::new(s).encode_wide().chain(std::iter::once(0)).collect()
+    OsStr::new(s)
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect()
 }
 
 fn write_log(log: &str, msg: &str) {
@@ -127,10 +130,7 @@ fn set_state(state: SERVICE_STATUS_CURRENT_STATE, exit_code: u32, checkpoint: u3
     st.dwCheckPoint = checkpoint;
     st.dwWaitHint = wait_hint;
     unsafe {
-        let _ = SetServiceStatus(
-            SERVICE_STATUS_HANDLE(raw as *mut core::ffi::c_void),
-            &st,
-        );
+        let _ = SetServiceStatus(SERVICE_STATUS_HANDLE(raw as *mut core::ffi::c_void), &st);
     }
 }
 
@@ -150,14 +150,13 @@ unsafe extern "system" fn service_handler(
             if raw != 0 {
                 let mut st = SERVICE_STATUS::default();
                 st.dwServiceType = SERVICE_WIN32_OWN_PROCESS;
-                st.dwCurrentState = SERVICE_STATUS_CURRENT_STATE(CURRENT_STATE.load(Ordering::SeqCst));
+                st.dwCurrentState =
+                    SERVICE_STATUS_CURRENT_STATE(CURRENT_STATE.load(Ordering::SeqCst));
                 st.dwControlsAccepted = SERVICE_ACCEPT_STOP | SERVICE_ACCEPT_SHUTDOWN;
                 st.dwWin32ExitCode = 0;
                 unsafe {
-                    let _ = SetServiceStatus(
-                        SERVICE_STATUS_HANDLE(raw as *mut core::ffi::c_void),
-                        &st,
-                    );
+                    let _ =
+                        SetServiceStatus(SERVICE_STATUS_HANDLE(raw as *mut core::ffi::c_void), &st);
                 }
             }
             0
@@ -177,9 +176,8 @@ fn spawn_engine(spec: &RunnerSpec) -> Result<EngineRun, String> {
         .engine_argv
         .first()
         .ok_or_else(|| "service runner has no engine executable".to_string())?;
-    let mut cmd = Command::new(exe);
-    cmd.args(&spec.engine_argv[1..])
-        .stdin(Stdio::null());
+    let mut cmd = crate::platform::hidden_command(exe);
+    cmd.args(&spec.engine_argv[1..]).stdin(Stdio::null());
     if let Some(parent) = Path::new(&spec.log).parent() {
         let _ = std::fs::create_dir_all(parent);
     }
@@ -202,7 +200,9 @@ fn spawn_engine(spec: &RunnerSpec) -> Result<EngineRun, String> {
         cmd.creation_flags(CREATE_NO_WINDOW_FLAG);
     }
 
-    let child = cmd.spawn().map_err(|e| format!("engine spawn failed: {e}"))?;
+    let child = cmd
+        .spawn()
+        .map_err(|e| format!("engine spawn failed: {e}"))?;
     let pid = child.id();
     // The process handle is owned by us below; leak the std Child wrapper so
     // it does not close/terminate the engine behind our back.
@@ -294,7 +294,10 @@ fn run_engine_forever(spec: &RunnerSpec) {
                 }
                 release_engine_run(&run);
             }
-            Err(e) => write_log(&spec.log, &format!("engine start failed: {e}; retrying in 5 s")),
+            Err(e) => write_log(
+                &spec.log,
+                &format!("engine start failed: {e}; retrying in 5 s"),
+            ),
         }
         // Restart after a crash with a short pause that still honours stop.
         let deadline = Instant::now() + Duration::from_secs(5);
@@ -327,7 +330,10 @@ unsafe extern "system" fn service_main(_argc: u32, _argv: *mut PWSTR) {
     } {
         Ok(h) => h,
         Err(e) => {
-            write_log(&spec.log, &format!("RegisterServiceCtrlHandlerEx failed: {e}"));
+            write_log(
+                &spec.log,
+                &format!("RegisterServiceCtrlHandlerEx failed: {e}"),
+            );
             return;
         }
     };

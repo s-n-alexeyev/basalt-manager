@@ -59,7 +59,7 @@ fn open_kdialog(dir: bool, title: &str, initial: &str, theme: &str) -> Option<Op
     // through the canonical app-logo entry — never a fixed-colour PNG
     // (user request 31.12.2026).
     let icon = crate::icon::ensure_app_icon_entry(theme)?;
-    let mut cmd = std::process::Command::new("kdialog");
+    let mut cmd = crate::platform::hidden_command("kdialog");
     cmd.args(kdialog_args(dir, title, initial, &icon));
     let out = cmd.output().ok()?;
     if !out.status.success() {

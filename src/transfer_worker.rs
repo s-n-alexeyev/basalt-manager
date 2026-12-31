@@ -158,7 +158,9 @@ fn pid_alive(pid: u32) -> bool {
     #[cfg(windows)]
     {
         use windows::Win32::Foundation::{CloseHandle, STILL_ACTIVE};
-        use windows::Win32::System::Threading::{GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+        use windows::Win32::System::Threading::{
+            GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+        };
         if pid == 0 {
             return false;
         }
@@ -168,8 +170,8 @@ fn pid_alive(pid: u32) -> bool {
                 Err(_) => return false,
             };
             let mut code = 0u32;
-            let alive = GetExitCodeProcess(handle, &mut code).is_ok()
-                && code == STILL_ACTIVE.0 as u32;
+            let alive =
+                GetExitCodeProcess(handle, &mut code).is_ok() && code == STILL_ACTIVE.0 as u32;
             let _ = CloseHandle(handle);
             alive
         }
@@ -197,7 +199,7 @@ fn terminate_pid(pid: u32) -> bool {
     #[cfg(windows)]
     {
         use windows::Win32::Foundation::CloseHandle;
-        use windows::Win32::System::Threading::{OpenProcess, TerminateProcess, PROCESS_TERMINATE};
+        use windows::Win32::System::Threading::{OpenProcess, PROCESS_TERMINATE, TerminateProcess};
         unsafe {
             let handle = match OpenProcess(PROCESS_TERMINATE, false, pid) {
                 Ok(h) => h,
@@ -230,7 +232,7 @@ fn ensure_worker() -> bool {
     let Ok(exe) = std::env::current_exe() else {
         return false;
     };
-    let mut cmd = std::process::Command::new(exe);
+    let mut cmd = crate::platform::hidden_command(exe);
     cmd.arg("--transfer-worker")
         .env_remove("BASALT_MANAGER_CHILD")
         .env_remove("BASALT_MANAGER_PARENT_PID")
@@ -350,7 +352,9 @@ impl Drop for WorkerLock {
         {
             let WorkerLock::Mutex(h) = self;
             use windows::Win32::Foundation::CloseHandle;
-            unsafe { let _ = CloseHandle(*h); };
+            unsafe {
+                let _ = CloseHandle(*h);
+            };
         }
     }
 }
@@ -388,9 +392,9 @@ fn acquire_worker_lock(dir: &Path) -> Option<WorkerLock> {
     }
     #[cfg(windows)]
     {
-        use windows::core::HSTRING;
         use windows::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS};
         use windows::Win32::System::Threading::CreateMutexW;
+        use windows::core::HSTRING;
         let name = HSTRING::from(format!(
             "basalt-manager-transfer-{}",
             crate::platform::user_token()
@@ -401,7 +405,9 @@ fn acquire_worker_lock(dir: &Path) -> Option<WorkerLock> {
                 Ok(h) => {
                     let err = unsafe { windows::Win32::Foundation::GetLastError() };
                     if err == ERROR_ALREADY_EXISTS {
-                        unsafe { let _ = CloseHandle(h); };
+                        unsafe {
+                            let _ = CloseHandle(h);
+                        };
                         std::thread::sleep(Duration::from_millis(50));
                         continue;
                     }
@@ -545,11 +551,7 @@ pub fn run_worker() -> ! {
             if !jobs.is_empty() {
                 let mut sjobs = Vec::with_capacity(jobs.len());
                 for j in &jobs {
-                    let state = j
-                        .state
-                        .lock()
-                        .map(|s| s.clone())
-                        .unwrap_or_default();
+                    let state = j.state.lock().map(|s| s.clone()).unwrap_or_default();
                     sjobs.push(WorkerJob {
                         name: j.name.clone(),
                         state,
@@ -674,7 +676,9 @@ mod tests {
 
     #[test]
     fn cancel_request_serializes_name_only() {
-        let req = WorkerRequest::Cancel { name: "part-1".into() };
+        let req = WorkerRequest::Cancel {
+            name: "part-1".into(),
+        };
         let txt = serde_json::to_string(&req).unwrap();
         assert!(txt.contains("part-1"));
         let back: WorkerRequest = serde_json::from_str(&txt).unwrap();

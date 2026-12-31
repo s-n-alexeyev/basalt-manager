@@ -454,6 +454,7 @@ impl PromptApp {
         }
         let mut finish: Option<PromptAnswer> = None;
         let mut pwd_success: Option<String> = None;
+        let mut content_bottom = 0.0f32;
         // The password body owns its framed panel (14 px margins); every
         // other spec renders inside the prompt panel.
         if let Some(st) = self.pwd.as_mut() {
@@ -476,7 +477,20 @@ impl PromptApp {
             let input_text = &mut self.input_text;
             modal_frame(ui, |ui| {
                 prompt_body(ui, spec, input_value, input_text, &mut finish);
+                content_bottom = ui.cursor().min.y;
             });
+        }
+        // Windows miscalculated the modal height (user report 31.12.2026:
+        // the checks dialog's last lines sat under the buttons): once the
+        // width matches, grow the refit height to the REAL content height.
+        if content_bottom > 0.0 {
+            let need = content_bottom + MODAL_MARGIN;
+            let width_ok = (got.x - want[0]).abs() <= 1.0;
+            if width_ok && need > got.y + 0.5 {
+                self.want[1] = need;
+                ui.ctx()
+                    .send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(want[0], need)));
+            }
         }
         if let Some(pw) = pwd_success {
             // Dialog child (no in-process channel): hand the password to the
@@ -903,6 +917,58 @@ mod tests {
         );
         assert!(joined.contains("Remove torrent"), "affirmative: {joined}");
         assert!(joined.contains("Cancel"), "negative: {joined}");
+    }
+
+    /// When the window is shorter than the real content (Windows
+    /// miscalculates the modal height, user report 31.12.2026), the render
+    /// grows the refit height to the actual content.
+    #[test]
+    fn modal_grows_when_content_overflows_window() {
+        // No outer measure_guard here: PromptApp::new runs the headless
+        // measurement itself (which takes the guard) — holding it again
+        // deadlocks the shared non-reentrant lock.
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let shared = crate::ui::new_context(
+            crate::config::Config::default(),
+            crate::sudo::Sudo::new(""),
+            rt.handle().clone(),
+        );
+        let long = "cuBLAS 13 did not load (cublasLt64_13.dll is not beside the executable): download a CUDA 13 libcublas zip from the NVIDIA redist and copy the DLLs beside basalt.exe";
+        let spec = PromptSpec::Checks {
+            title: "Engine checks".into(),
+            lines: (0..5)
+                .map(|i| PromptCheckLine {
+                    state: PromptCheckState::Fail,
+                    text: format!("{long} #{i}"),
+                })
+                .collect(),
+            secondary: "Open log".into(),
+            primary: "Check again".into(),
+            tertiary: None,
+        };
+        let want_before = spec.desired_size()[1];
+        let mut app = PromptApp::new(shared, spec, None, None, None);
+        // Simulate the too-short Windows window.
+        app.want[1] = want_before - 90.0;
+        let ctx = egui::Context::default();
+        let size = egui::vec2(MODAL_W, app.want[1]);
+        let mut input = egui::RawInput::default();
+        input.screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size));
+        input.viewports = std::iter::once((
+            egui::ViewportId::ROOT,
+            egui::ViewportInfo {
+                inner_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                ..Default::default()
+            },
+        ))
+        .collect();
+        let mut out = ctx.run_ui(input, |ui| app.render(ui));
+        out.textures_delta.clear();
+        assert!(
+            app.want[1] >= want_before - 2.0,
+            "render must grow to the content height: want {} vs measured {want_before}",
+            app.want[1]
+        );
     }
 
     #[test]

@@ -123,7 +123,9 @@ fn obj(v: Option<&Value>) -> Option<&Map<String, Value>> {
 }
 
 fn arr(v: Option<&Value>) -> &[Value] {
-    v.and_then(|x| x.as_array()).map(|v| v.as_slice()).unwrap_or(&[])
+    v.and_then(|x| x.as_array())
+        .map(|v| v.as_slice())
+        .unwrap_or(&[])
 }
 
 /// Parse the engine's `--gpu-plan` JSON into [`ModelPlan`]. `None` when the
@@ -293,7 +295,7 @@ async fn run_cmd(
     work_dir: Option<&Path>,
     timeout_secs: u64,
 ) -> Option<std::process::Output> {
-    let mut cmd = tokio::process::Command::new(program);
+    let mut cmd = crate::platform::hidden_tokio_command(program);
     cmd.args(args)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
@@ -328,7 +330,10 @@ pub async fn run_model_plan_with_bin(
         let err = stderr_last(&out);
         if err.is_empty() {
             let code = out.status.code().unwrap_or(-1).to_string();
-            i18n::tr_f("Plan preview failed (exit {code})", &[("code", code.as_str())])
+            i18n::tr_f(
+                "Plan preview failed (exit {code})",
+                &[("code", code.as_str())],
+            )
         } else {
             err
         }
@@ -412,7 +417,9 @@ pub fn reclaim_flag_from_usage(
 #[cfg(unix)]
 fn engine_process_pids(engine_dir: &Path, engine_bin: Option<&Path>) -> Vec<u32> {
     let mut roots = Vec::new();
-    let dir = engine_dir.canonicalize().unwrap_or_else(|_| engine_dir.to_path_buf());
+    let dir = engine_dir
+        .canonicalize()
+        .unwrap_or_else(|_| engine_dir.to_path_buf());
     let self_pid = std::process::id();
     if let Ok(rd) = std::fs::read_dir("/proc") {
         for ent in rd.flatten() {
@@ -444,7 +451,9 @@ fn engine_process_pids(engine_dir: &Path, engine_bin: Option<&Path>) -> Vec<u32>
     while changed {
         changed = false;
         let parents: Vec<u32> = all.clone();
-        let Ok(rd) = std::fs::read_dir("/proc") else { break };
+        let Ok(rd) = std::fs::read_dir("/proc") else {
+            break;
+        };
         for ent in rd.flatten() {
             let Some(pid) = ent.file_name().to_str().and_then(|s| s.parse::<u32>().ok()) else {
                 continue;
@@ -454,8 +463,12 @@ fn engine_process_pids(engine_dir: &Path, engine_bin: Option<&Path>) -> Vec<u32>
             }
             let stat = std::fs::read_to_string(ent.path().join("stat")).unwrap_or_default();
             // /proc/<pid>/stat: pid (comm) state ppid ...
-            let Some(close) = stat.rfind(')') else { continue };
-            let after = stat[close + 1..].trim().trim_start_matches(|c: char| !c.is_ascii_digit());
+            let Some(close) = stat.rfind(')') else {
+                continue;
+            };
+            let after = stat[close + 1..]
+                .trim()
+                .trim_start_matches(|c: char| !c.is_ascii_digit());
             let mut it = after.split_whitespace();
             let _state = it.next();
             let ppid = it.next().and_then(|s| s.parse::<u32>().ok());
@@ -474,7 +487,7 @@ fn engine_process_pids(_engine_dir: &Path, _engine_bin: Option<&Path>) -> Vec<u3
 }
 
 fn nvidia_smi(args: &[&str]) -> Option<String> {
-    let out = std::process::Command::new("nvidia-smi")
+    let out = crate::platform::hidden_command("nvidia-smi")
         .args(args)
         .output()
         .ok()?;
@@ -569,7 +582,10 @@ mod tests {
         assert!(flags.contains(&"--gpu".into()));
         assert!(flags.contains(&"--ple-io".into()));
         assert!(flags.contains(&"ram".into()));
-        assert!(!flags.contains(&"--vision".into()), "vision is not a plan flag");
+        assert!(
+            !flags.contains(&"--vision".into()),
+            "vision is not a plan flag"
+        );
         assert!(!flags.contains(&"--kv-pool".into()), "null skipped");
         assert!(!flags.contains(&"--route-prior".into()), "bool skipped");
     }

@@ -85,7 +85,7 @@ fn machine_id_string() -> String {
     }
     #[cfg(windows)]
     {
-        let Ok(out) = std::process::Command::new("reg")
+        let Ok(out) = crate::platform::hidden_command("reg")
             .args([
                 "query",
                 r"HKLM\SOFTWARE\Microsoft\Cryptography",
@@ -134,11 +134,7 @@ pub fn encrypt_sudo_password(password: &str) -> Result<String, String> {
         ring::aead::Nonce::try_assume_unique_for_key(&nonce_bytes).map_err(|e| e.to_string())?;
     let mut buf = password.as_bytes().to_vec();
     let tag = key
-        .seal_in_place_separate_tag(
-            nonce,
-            ring::aead::Aad::from(SUDO_ENC_AAD),
-            &mut buf,
-        )
+        .seal_in_place_separate_tag(nonce, ring::aead::Aad::from(SUDO_ENC_AAD), &mut buf)
         .map_err(|e| e.to_string())?;
     let mut blob = nonce_bytes.to_vec();
     blob.extend_from_slice(&buf);
@@ -207,7 +203,7 @@ fn run_sudo_raw_in_dir(args: &[&str], stdin_body: Option<&str>, cwd: Option<&Pat
     }
     #[cfg(unix)]
     {
-        let mut cmd = Command::new("sudo");
+        let mut cmd = crate::platform::hidden_command("sudo");
         cmd.arg("-S").args(args);
         if let Some(dir) = cwd {
             cmd.current_dir(dir);
@@ -218,7 +214,7 @@ fn run_sudo_raw_in_dir(args: &[&str], stdin_body: Option<&str>, cwd: Option<&Pat
     {
         // No sudo on Windows: run the command directly (best effort; operations
         // genuinely requiring elevation would need UAC, which is not implemented).
-        let mut cmd = Command::new(&args[0]);
+        let mut cmd = crate::platform::hidden_command(&args[0]);
         cmd.args(&args[1..]);
         if let Some(dir) = cwd {
             cmd.current_dir(dir);
@@ -242,7 +238,7 @@ fn capture(mut cmd: Command, stdin_body: Option<&str>) -> CmdResult {
                 code: 127,
                 stdout: String::new(),
                 stderr: e.to_string(),
-            }
+            };
         }
     };
     if let Some(body) = stdin_body {
@@ -317,12 +313,7 @@ impl Sudo {
 
     /// Faillock-safe `sudo -S` runner shared by every privileged path.
     #[cfg(unix)]
-    fn run_sudo_guarded(
-        &self,
-        args: &[&str],
-        body: Option<&str>,
-        cwd: Option<&Path>,
-    ) -> CmdResult {
+    fn run_sudo_guarded(&self, args: &[&str], body: Option<&str>, cwd: Option<&Path>) -> CmdResult {
         let pw = self.password();
         if pw.is_empty() {
             // Spawning `sudo -S` with an empty password feeds sudo a wrong
@@ -375,7 +366,7 @@ impl Sudo {
                 stderr: "empty command".into(),
             };
         }
-        let mut cmd = Command::new(&args[0]);
+        let mut cmd = crate::platform::hidden_command(&args[0]);
         cmd.args(&args[1..]);
         capture(cmd, None)
     }
@@ -389,7 +380,7 @@ impl Sudo {
                 stderr: "empty command".into(),
             };
         }
-        let mut cmd = Command::new(&args[0]);
+        let mut cmd = crate::platform::hidden_command(&args[0]);
         cmd.args(&args[1..]);
         cmd.current_dir(dir);
         capture(cmd, None)
@@ -503,7 +494,10 @@ impl Sudo {
                 {
                     // No sudo on Windows; files are user-writable, so a read
                     // failure is reported directly.
-                    (String::new(), format!("cannot read {}", path.to_string_lossy()))
+                    (
+                        String::new(),
+                        format!("cannot read {}", path.to_string_lossy()),
+                    )
                 }
             }
         }
@@ -589,7 +583,16 @@ impl Sudo {
                 {
                     let src = path.to_string_lossy().to_string();
                     let dst = bak.to_string_lossy().to_string();
-                    let res = self.run_sudo(&["cp".to_string(), "-p".to_string(), "--".to_string(), src, dst], None);
+                    let res = self.run_sudo(
+                        &[
+                            "cp".to_string(),
+                            "-p".to_string(),
+                            "--".to_string(),
+                            src,
+                            dst,
+                        ],
+                        None,
+                    );
                     if res.success() {
                         String::new()
                     } else {
@@ -630,20 +633,23 @@ fn json_equal_unordered(a: &serde_json::Value, b: &serde_json::Value) -> bool {
     match (a, b) {
         (Value::Null, Value::Null) => true,
         (Value::Bool(x), Value::Bool(y)) => x == y,
-        (Value::Number(x), Value::Number(y)) => {
-            match (x.as_f64(), y.as_f64()) {
-                (Some(nx), Some(ny)) => nx == ny,
-                _ => x == y,
-            }
-        }
+        (Value::Number(x), Value::Number(y)) => match (x.as_f64(), y.as_f64()) {
+            (Some(nx), Some(ny)) => nx == ny,
+            _ => x == y,
+        },
         (Value::String(x), Value::String(y)) => x == y,
         (Value::Array(x), Value::Array(y)) => {
-            x.len() == y.len() && x.iter().zip(y.iter()).all(|(p, q)| json_equal_unordered(p, q))
+            x.len() == y.len()
+                && x.iter()
+                    .zip(y.iter())
+                    .all(|(p, q)| json_equal_unordered(p, q))
         }
         (Value::Object(x), Value::Object(y)) => {
             x.len() == y.len()
                 && x.iter().all(|(k, v)| {
-                    y.get(k).map(|w| json_equal_unordered(v, w)).unwrap_or(false)
+                    y.get(k)
+                        .map(|w| json_equal_unordered(v, w))
+                        .unwrap_or(false)
                 })
         }
         _ => false,
@@ -667,7 +673,10 @@ mod tests {
             1,
             "sudo: [sudo] password for user:\nsorry, try again.\n"
         )));
-        assert!(sudo_auth_failure(&mk(1, "sudo: 3 incorrect password attempts")));
+        assert!(sudo_auth_failure(&mk(
+            1,
+            "sudo: 3 incorrect password attempts"
+        )));
         assert!(sudo_auth_failure(&mk(1, "sudo: too many attempts")));
         assert!(sudo_auth_failure(&mk(1, "faillock: user is blocked")));
         // A plain command failure is NOT an auth rejection (must not clear
@@ -693,14 +702,19 @@ mod tests {
     #[test]
     fn unordered_json_equality_ignores_key_order() {
         let a: serde_json::Value =
-            serde_json::from_str(r#"{"engine": {"kv": "fp8", "port": 8080}, "models": [1, 2]}"#).unwrap();
+            serde_json::from_str(r#"{"engine": {"kv": "fp8", "port": 8080}, "models": [1, 2]}"#)
+                .unwrap();
         let b: serde_json::Value =
-            serde_json::from_str(r#"{"models": [1, 2], "engine": {"port": 8080, "kv": "fp8"}}"#).unwrap();
+            serde_json::from_str(r#"{"models": [1, 2], "engine": {"port": 8080, "kv": "fp8"}}"#)
+                .unwrap();
         assert!(json_equal_unordered(&a, &b));
         let c: serde_json::Value =
-            serde_json::from_str(r#"{"engine": {"kv": "int8", "port": 8080}, "models": [1, 2]}"#).unwrap();
+            serde_json::from_str(r#"{"engine": {"kv": "int8", "port": 8080}, "models": [1, 2]}"#)
+                .unwrap();
         assert!(!json_equal_unordered(&a, &c));
-        let d: serde_json::Value = serde_json::from_str(r#"{"engine": {"kv": "fp8", "port": 8080.0}, "models": [1, 2]}"#).unwrap();
+        let d: serde_json::Value =
+            serde_json::from_str(r#"{"engine": {"kv": "fp8", "port": 8080.0}, "models": [1, 2]}"#)
+                .unwrap();
         assert!(json_equal_unordered(&a, &d));
     }
 
