@@ -19,7 +19,6 @@ use egui::{Align, Align2, Color32, CornerRadius, FontId, Frame, Margin, RichText
 
 use crate::engine_activity::EngineActivity;
 use crate::engine_dashboard::EngineDashboard;
-use crate::engine_update::{EngineRelease, InstallRequest};
 use crate::i18n;
 use crate::paths;
 #[cfg(unix)]
@@ -1032,146 +1031,6 @@ pub fn version_status(current: &str, latest: &str) -> VersionStatus {
     }
 }
 
-struct VersionLoad {
-    local: String,
-    releases: Vec<EngineRelease>,
-    err: String,
-}
-
-#[derive(Default)]
-struct VersionState {
-    rx: Option<Receiver<VersionLoad>>,
-    loading: bool,
-    current: String,
-    releases: Vec<EngineRelease>,
-    err: String,
-    checked_at: String,
-    install_sent_until: Option<Instant>,
-}
-
-impl VersionState {
-    fn new(shared: &Shared) -> Self {
-        Self {
-            current: shared
-                .engine_version
-                .lock()
-                .map(|v| v.clone())
-                .unwrap_or_default(),
-            loading: true,
-            ..Default::default()
-        }
-    }
-
-    fn start_load(&mut self, shared: &Shared) {
-        let (tx, rx) = channel();
-        self.rx = Some(rx);
-        self.loading = true;
-        self.err.clear();
-        let service = shared.with_config(|c| {
-            let s = c.service.trim().to_string();
-            if s.is_empty() {
-                paths::DEFAULT_SERVICE.to_string()
-            } else {
-                s
-            }
-        });
-        let sh = shared.clone();
-        let rt = shared.rt.clone();
-        rt.spawn(async move {
-            let local = tokio::task::spawn_blocking(move || {
-                crate::engine_update::detect_local_engine_version(&service, &sh.sudo)
-            })
-            .await
-            .ok()
-            .unwrap_or_default();
-            let (releases, err) =
-                match crate::engine_update::fetch_all_engine_releases(paths::ENGINE_REPO_URL).await
-                {
-                    Ok(r) => (r, String::new()),
-                    Err(e) => (Vec::new(), e),
-                };
-            let _ = tx.send(VersionLoad {
-                local,
-                releases,
-                err,
-            });
-        });
-    }
-
-    fn poll(&mut self, shared: &Shared) {
-        if let Some(until) = self.install_sent_until {
-            if Instant::now() >= until {
-                self.install_sent_until = None;
-            }
-        }
-        let Some(rx) = self.rx.as_ref() else { return };
-        let load = match rx.try_recv() {
-            Ok(l) => Some(l),
-            Err(std::sync::mpsc::TryRecvError::Empty) => None,
-            Err(std::sync::mpsc::TryRecvError::Disconnected) => Some(VersionLoad {
-                local: String::new(),
-                releases: Vec::new(),
-                err: "error".into(),
-            }),
-        };
-        let Some(load) = load else { return };
-        self.rx = None;
-        self.loading = false;
-        if !load.local.trim().is_empty() {
-            self.current = load.local.trim().to_string();
-            if let Ok(mut cur) = shared.engine_version.lock() {
-                *cur = self.current.clone();
-            }
-        } else if self.current.is_empty() {
-            self.current = shared
-                .engine_version
-                .lock()
-                .map(|v| v.clone())
-                .unwrap_or_default();
-        }
-        if !load.err.trim().is_empty() {
-            self.err = i18n::tr_f(
-                "Failed to load engine releases: {err}",
-                &[("err", load.err.trim())],
-            );
-            self.releases.clear();
-        } else if load.releases.is_empty() {
-            self.err = i18n::tr("No engine releases found in the repository.");
-            self.releases.clear();
-        } else {
-            self.err.clear();
-            self.releases = load.releases;
-        }
-        self.checked_at = chrono::Local::now().format("%H:%M").to_string();
-    }
-
-    fn latest(&self) -> Option<&EngineRelease> {
-        self.releases.first()
-    }
-
-    fn latest_tag(&self) -> &str {
-        self.latest().map(|r| r.tag.as_str()).unwrap_or("")
-    }
-
-    fn installable(&self) -> Option<&EngineRelease> {
-        self.releases.iter().find(|r| !r.url.trim().is_empty())
-    }
-}
-
-fn submit_update(shared: &Shared, release: &EngineRelease, current: &str, latest: &str) {
-    let req = InstallRequest {
-        tag: release.tag.clone(),
-        url: release.url.clone(),
-        local: current.to_string(),
-        latest: latest.to_string(),
-    };
-    if crate::ipc::is_child() {
-        crate::ipc::send(&crate::ipc::Msg::EngineVersionInstall(req));
-    } else {
-        shared.push_install_request(req);
-    }
-}
-
 // ---------------------------------------------------------------------------
 // Engine card (shared drawing used by Overview and Monitoring)
 // ---------------------------------------------------------------------------
@@ -1411,16 +1270,46 @@ fn at_is_recent(copied: &Option<(String, Instant)>, key: &str) -> bool {
 // Overview page (engine + version + resources)
 // ---------------------------------------------------------------------------
 
-pub enum HomeAction {
-    OpenVersions,
+const MODEL_MENU_MAX_W: f32 = 460.0;
+const MODEL_MENU_MIN_W: f32 = 200.0;
+const MODEL_STRIP_H: f32 = 32.0;
+/// Width reserved for the right-aligned engine toggle block.
+const MODEL_STRIP_RIGHT_RESERVE: f32 = 240.0;
+const MODEL_ROW_H: f32 = 46.0;
+/// Overview donations card at the bottom edge of the page.
+const DONATION_CARD_H: f32 = 72.0;
+const DONATION_CARD_GAP: f32 = 8.0;
+
+/// True when a model is really loaded according to `/v1/models`.
+fn is_loaded_model_row(row: &crate::engine::ServerModelRow) -> bool {
+    crate::engine::is_loaded_server_state(&crate::engine::normalize_server_state(&row.status))
 }
 
-const MODEL_STRIP_MAX_W: f32 = 460.0;
-const MODEL_STRIP_H: f32 = 32.0;
-/// Width reserved for the engine toggle + restart button + status line.
-const MODEL_STRIP_RIGHT_RESERVE: f32 = 420.0;
-const MODEL_POPUP_W: f32 = 420.0;
-const MODEL_ROW_H: f32 = 46.0;
+/// Model shown in the Overview strip: only a genuinely loaded model may be
+/// named; prefer the one currently serving, else the first loaded; none →
+/// `None` (the strip shows the «Choose a model» hint).
+fn loaded_model_id(
+    rows: &[crate::engine::ServerModelRow],
+    dashboard: &Option<EngineDashboard>,
+) -> Option<String> {
+    let loaded: Vec<&crate::engine::ServerModelRow> = rows
+        .iter()
+        .filter(|r| is_loaded_model_row(r))
+        .collect();
+    if loaded.is_empty() {
+        return None;
+    }
+    let serving = dashboard
+        .as_ref()
+        .map(|d| d.engine.model.trim())
+        .filter(|m| !m.is_empty());
+    if let Some(cur) = serving {
+        if loaded.iter().any(|r| r.id == cur) {
+            return Some(cur.to_string());
+        }
+    }
+    Some(loaded[0].id.clone())
+}
 
 /// Fit text to `max_w`, truncating with an ellipsis when needed.
 fn fit_text_to_width(ui: &Ui, text: &str, font: FontId, max_w: f32) -> String {
@@ -1444,11 +1333,12 @@ fn fit_text_to_width(ui: &Ui, text: &str, font: FontId, max_w: f32) -> String {
 }
 
 /// Compact Overview model selector strip: status dot + ellipsised model name
-/// + chevron, styled like the app's interactive fields.
+/// (or the «Choose a model» hint when none is loaded) + a plain downward
+/// triangle. The caller passes the same width as the popup list.
 fn model_strip(
     ui: &mut Ui,
     model: Option<&str>,
-    active: bool,
+    loaded: bool,
     enabled: bool,
     width: f32,
 ) -> egui::Response {
@@ -1482,31 +1372,34 @@ fn model_strip(
         egui::StrokeKind::Inside,
     );
     let dot = pos2(rect.left() + 13.0, rect.center().y);
-    let dot_col = if active {
+    let dot_col = if loaded {
         success_color(ui)
     } else {
         visuals.weak_text_color()
     };
     ui.painter().circle_filled(dot, 4.0, dot_col);
-    let chev = Rect::from_center_size(
-        pos2(rect.right() - 15.0, rect.center().y),
-        vec2(12.0, 12.0),
-    );
-    vector_icons::paint_icon_on(
-        ui.painter(),
-        chev,
-        VectorIcon::TriangleDown,
+    // Plain downward triangle (no eject bar like the old TriangleDown icon).
+    let tri_cx = rect.right() - 16.0;
+    let tri_cy = rect.center().y;
+    let tri = vec![
+        pos2(tri_cx - 5.0, tri_cy - 2.5),
+        pos2(tri_cx + 5.0, tri_cy - 2.5),
+        pos2(tri_cx, tri_cy + 3.5),
+    ];
+    ui.painter().add(egui::Shape::convex_polygon(
+        tri,
         visuals.weak_text_color(),
-    );
+        Stroke::NONE,
+    ));
     let text_left = rect.left() + 25.0;
-    let text_right = chev.left() - 6.0;
+    let text_right = rect.right() - 28.0;
     let max_w = (text_right - text_left).max(20.0);
-    let has_model = model.is_some_and(|m| !m.is_empty());
+    let has_model = loaded && model.is_some_and(|m| !m.is_empty());
     let placeholder;
     let raw = if has_model {
         model.unwrap_or_default()
     } else {
-        placeholder = i18n::tr("No model loaded");
+        placeholder = i18n::tr("Choose a model");
         placeholder.as_str()
     };
     let label = fit_text_to_width(ui, raw, FontId::proportional(14.0), max_w);
@@ -1590,10 +1483,11 @@ fn model_menu_rows(
         );
         let btn_hovered = can_act && btn_resp.hovered();
         let row_hovered = row_resp.hovered();
+        // Loaded state is carried by the accent power icon; rows stay
+        // uniform like the LM Studio reference, so an unloaded model can
+        // never read as highlighted.
         let bg = if row_hovered || btn_hovered {
             visuals.widgets.hovered.bg_fill
-        } else if loaded {
-            mix(widgets::tab_pane_fill(ui), accent, 0.14)
         } else {
             Color32::TRANSPARENT
         };
@@ -1674,13 +1568,14 @@ pub struct HomePage {
     shared: Shared,
     engine_probe: EngineProbe,
     engine_card: EngineCardView,
-    version: VersionState,
     board: crate::ui::home_board::BoardView,
     /// Overview model strip menu state + `/v1/models` snapshot.
     model_menu_open: bool,
     server_models: Vec<crate::engine::ServerModelRow>,
     models_rx: Option<Receiver<(bool, Vec<crate::engine::ServerModelRow>)>>,
     last_models_poll: Instant,
+    /// Donation cell copied feedback (0 PayPal, 1 BTC, 2 ETH).
+    donation_copied: Option<(usize, Instant)>,
 }
 
 /// True while the live snapshot is hot: generating / reading or a slot works.
@@ -1690,8 +1585,6 @@ fn home_live_hot(d: &EngineDashboard) -> bool {
 
 impl HomePage {
     pub fn new(shared: Shared) -> Self {
-        let mut version = VersionState::new(&shared);
-        version.start_load(&shared);
         let mut board = crate::ui::home_board::BoardView::default();
         // Restore the persisted hero/tab splitter ratio (`split_sizes["home_main"]`).
         if let Some(saved) = shared.config().split_sizes.get("home_main") {
@@ -1701,26 +1594,16 @@ impl HomePage {
             shared,
             engine_probe: EngineProbe::default(),
             engine_card: EngineCardView::default(),
-            version,
             board,
             model_menu_open: false,
             server_models: Vec::new(),
             models_rx: None,
             last_models_poll: Instant::now() - Duration::from_secs(2),
+            donation_copied: None,
         }
     }
 
     fn poll_async(&mut self, ctx: &egui::Context) {
-        self.version.poll(&self.shared);
-        if let Some(rx) = self.version.rx.as_ref() {
-            match rx.try_recv() {
-                Ok(_) => {}
-                Err(std::sync::mpsc::TryRecvError::Empty) => {
-                    ctx.request_repaint_after(Duration::from_millis(300));
-                }
-                Err(std::sync::mpsc::TryRecvError::Disconnected) => {}
-            }
-        }
         self.engine_probe.poll(ctx, &self.shared);
         self.engine_card
             .poll(ctx, &self.shared, self.engine_probe.active);
@@ -1814,85 +1697,35 @@ impl HomePage {
             .and_then(|v| v.clone())
     }
 
-    /// Compact header above the hero: model + live status + engine controls on
-    /// the first row, engine version + update actions on the second.
+    /// One-row header above the hero: compact model strip on the left (or
+    /// «Choose a model» when none is loaded) and the engine toggle on the
+    /// right. Version info lives on the Engine → Versions tab toolbar now.
     fn render_home_header(
         &mut self,
         ui: &mut Ui,
         shared: &Shared,
         dashboard: &Option<EngineDashboard>,
-        service: &str,
         active: bool,
-    ) -> Option<HomeAction> {
-        let model = dashboard
-            .as_ref()
-            .map(|d| d.engine.model.trim().to_string())
-            .filter(|m| !m.is_empty())
-            .or_else(|| {
-                shared
-                    .engine_activity
-                    .lock()
-                    .ok()
-                    .and_then(|v| v.as_ref().map(|a| a.model.trim().to_string()))
-                    .filter(|m| !m.is_empty())
-            })
-            .or_else(|| {
-                shared
-                    .loaded_models
-                    .lock()
-                    .ok()
-                    .and_then(|v| v.first().cloned())
-                    .filter(|m| !m.trim().is_empty())
-            });
+    ) {
         let pending = self.engine_card.pending_label();
         let action_idle = self.engine_card.action.is_none();
-        let state_txt = if let Some(p) = pending {
-            Some(p)
-        } else if active {
-            Some(match dashboard.as_ref() {
-                Some(d) => crate::ui::home_board::status_word(&d.live.state),
-                None => i18n::tr("Ready"),
-            })
-        } else {
-            None
-        };
-
-        let cur = if self.version.current.trim().is_empty() {
-            i18n::tr("unknown")
-        } else {
-            self.version.current.clone()
-        };
-        let latest = self.version.latest_tag().to_string();
-        let st = version_status(&self.version.current, &latest);
-        let loading = self.version.loading;
-        let err = self.version.err.clone();
-        let checked_at = self.version.checked_at.clone();
-        let sent = self
-            .version
-            .install_sent_until
-            .is_some_and(|u| Instant::now() < u);
-        let installable = self.version.installable().cloned();
-        let mut requested: Option<EngineAction> = None;
-        let mut open_versions = false;
-        let mut check_clicked = false;
-        let mut install_req: Option<EngineRelease> = None;
         let rows = self.server_models.clone();
+        let loaded_model = loaded_model_id(&rows, dashboard);
         let mut menu_open = self.model_menu_open;
         let mut model_pick: Option<(String, &'static str)> = None;
+        let mut requested: Option<EngineAction> = None;
 
-        // Row 1: compact model strip + live state on the left, engine toggle
-        // and restart on the right.
         ui.horizontal(|ui| {
             let avail = ui.available_width();
-            let strip_w = (avail - MODEL_STRIP_RIGHT_RESERVE)
-                .clamp(150.0, MODEL_STRIP_MAX_W);
+            let menu_w = (avail - MODEL_STRIP_RIGHT_RESERVE)
+                .clamp(MODEL_MENU_MIN_W, MODEL_MENU_MAX_W);
             let strip_enabled = active && !rows.is_empty();
             let strip_resp = model_strip(
                 ui,
-                model.as_deref(),
-                active,
+                loaded_model.as_deref(),
+                loaded_model.is_some(),
                 strip_enabled,
-                strip_w,
+                menu_w,
             );
             if strip_resp.clicked() {
                 menu_open = !menu_open;
@@ -1901,39 +1734,25 @@ impl HomePage {
                 .open_bool(&mut menu_open)
                 .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
                 .layout(egui::Layout::top_down_justified(Align::Min))
-                .width(MODEL_POPUP_W)
+                .width(menu_w)
                 .show(|ui| {
                     model_menu_rows(ui, &rows, &mut model_pick, action_idle);
                 });
-            let line2 = match (&state_txt, active) {
-                (Some(s), true) => format!("{} · {}", service, s),
-                _ => i18n::tr_f("{service} stopped", &[("service", service)]),
-            };
-            ui.label(RichText::new(line2).size(11.0).weak());
             ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                if vbutton(
-                    ui,
-                    Some(VectorIcon::Restart),
-                    &i18n::tr("Restart engine"),
-                    BtnKind::Secondary,
-                    action_idle,
-                )
-                .clicked()
-                {
-                    requested = Some(EngineAction::Restart);
-                }
-                let sw = widgets::labeled_toggle_switch(
-                    ui,
-                    &i18n::tr("Engine"),
-                    active,
-                    action_idle,
-                );
-                let sw_clicked = sw.clicked();
-                let sw_tip = if active {
-                    i18n::tr("Stop engine")
+                let label = if active {
+                    i18n::tr("Basalt is running")
                 } else {
-                    i18n::tr("Start engine")
+                    i18n::tr("Basalt is stopped")
                 };
+                let sw = widgets::labeled_toggle_switch(ui, &label, active, action_idle);
+                let sw_clicked = sw.clicked();
+                let sw_tip = pending.clone().unwrap_or_else(|| {
+                    if active {
+                        i18n::tr("Stop engine")
+                    } else {
+                        i18n::tr("Start engine")
+                    }
+                });
                 let _ = sw.on_hover_text(sw_tip);
                 if sw_clicked {
                     requested = Some(if active {
@@ -1953,134 +1772,183 @@ impl HomePage {
             super::post_model_action(shared, &id, verb);
             self.last_models_poll = Instant::now() - Duration::from_secs(2);
         }
-
-        // Row 2: compact version line + version actions on the right.
-        ui.add_space(4.0);
-        let cur_txt = i18n::tr_f("Current version: {version}", &[("version", cur.as_str())]);
-        ui.horizontal(|ui| {
-            let mut tip = String::new();
-            if !latest.is_empty() {
-                tip.push_str(&i18n::tr_f(
-                    "Latest version: {version}",
-                    &[("version", latest.as_str())],
-                ));
-                tip.push('\n');
-            }
-            if !checked_at.is_empty() {
-                tip.push_str(&format!("{}: {}", i18n::tr("Last checked"), checked_at));
-            }
-            let ver_resp = ui.label(RichText::new(cur_txt).size(11.0).weak());
-            if !tip.is_empty() {
-                ver_resp.on_hover_text(tip);
-            }
-            match st {
-                VersionStatus::UpdateAvailable => {
-                    ui.label(
-                        RichText::new(i18n::tr("Update available"))
-                            .size(11.0)
-                            .color(ui.visuals().selection.bg_fill)
-                            .strong(),
-                    );
-                }
-                VersionStatus::UpToDate => {
-                    ui.label(
-                        RichText::new(i18n::tr("Up to date"))
-                            .size(11.0)
-                            .color(success_color(ui))
-                            .strong(),
-                    );
-                }
-                VersionStatus::NotInstalled => {
-                    ui.label(
-                        RichText::new(i18n::tr("Engine is not installed"))
-                            .size(11.0)
-                            .weak(),
-                    );
-                }
-                VersionStatus::Unknown => {}
-            }
-            if loading {
-                ui.spinner();
-            }
-            ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                let sent_now = sent;
-                if st == VersionStatus::UpdateAvailable && !latest.is_empty() {
-                    let can_install =
-                        !sent_now && installable.is_some() && !loading;
-                    let label = if sent_now {
-                        i18n::tr("Updating…").to_string()
-                    } else {
-                        i18n::tr_f("Update to {version}", &[("version", latest.as_str())])
-                    };
-                    if vbutton(
-                        ui,
-                        Some(VectorIcon::TriangleDown),
-                        &label,
-                        BtnKind::Primary,
-                        can_install,
-                    )
-                    .clicked()
-                    {
-                        install_req = installable.clone();
-                    }
-                }
-                if vbutton(
-                    ui,
-                    None,
-                    &i18n::tr("All versions"),
-                    BtnKind::Secondary,
-                    true,
-                )
-                .clicked()
-                {
-                    open_versions = true;
-                }
-                if vbutton(
-                    ui,
-                    Some(VectorIcon::Restart),
-                    &i18n::tr("Check for updates"),
-                    BtnKind::Secondary,
-                    !loading,
-                )
-                .clicked()
-                {
-                    check_clicked = true;
-                }
-            });
-        });
-        if !err.is_empty() {
-            ui.label(
-                RichText::new(err.as_str())
-                    .color(ui.visuals().error_fg_color)
-                    .size(11.0),
-            );
-        }
         if let Some((e, _)) = &self.engine_card.last_error {
+            ui.add_space(2.0);
             ui.label(
                 RichText::new(e.as_str())
                     .color(ui.visuals().error_fg_color)
                     .size(11.0),
             );
         }
-
         if let Some(a) = requested {
             self.engine_card.launch(shared, a);
         }
-        if check_clicked {
-            self.version.start_load(shared);
+    }
+
+    /// Donation card pinned to the bottom edge of Overview: PayPal link,
+    /// Bitcoin and Ethereum (ETH/USDT ERC-20) addresses. Click PayPal to open
+    /// the page; click any crypto address (or any copy icon) to copy.
+    fn render_donations(&mut self, ui: &mut Ui, card: Rect) {
+        if let Some((_, at)) = self.donation_copied {
+            if at.elapsed() >= Duration::from_millis(1500) {
+                self.donation_copied = None;
+            }
         }
-        if let Some(rel) = install_req {
-            submit_update(shared, &rel, &self.version.current, latest.as_str());
-            self.version.install_sent_until = Some(Instant::now() + Duration::from_secs(5));
+        let visuals = ui.visuals().clone();
+        let p = ui.painter().with_clip_rect(card);
+        p.rect_filled(
+            card,
+            CornerRadius::same(widgets::CORNER_R as u8),
+            widgets::tab_pane_fill(ui),
+        );
+        let heart = Rect::from_min_size(
+            pos2(card.left() + 14.0, card.center().y - 7.0),
+            vec2(14.0, 14.0),
+        );
+        vector_icons::paint_icon_on(&p, heart, VectorIcon::Heart, visuals.selection.bg_fill);
+        let title = i18n::tr("Support the project");
+        let tg = ui.ctx().fonts_mut(|f| {
+            f.layout_no_wrap(title, FontId::proportional(13.0), Color32::WHITE)
+        });
+        let title_x = heart.right() + 7.0;
+        let title_y = card.center().y - tg.size().y * 0.5;
+        p.galley(pos2(title_x, title_y), tg.clone(), visuals.strong_text_color());
+        let tiles_x = title_x + tg.size().x + 16.0;
+        let tiles_w = (card.right() - 14.0 - tiles_x).max(120.0);
+        let gap = 8.0_f32;
+        let tile_w = ((tiles_w - gap * 2.0) / 3.0).max(70.0);
+        let tile_top = card.top() + 12.0;
+        let tile_h = (card.height() - 24.0).max(24.0);
+        let items: [(&str, &str, &str, bool); 3] = [
+            (
+                "PayPal",
+                paths::DONATE_PAYPAL_TEXT,
+                paths::DONATE_PAYPAL_URL,
+                true,
+            ),
+            ("Bitcoin", paths::DONATE_BTC, paths::DONATE_BTC, false),
+            (
+                "Ethereum · ETH/USDT (ERC-20)",
+                paths::DONATE_ETH,
+                paths::DONATE_ETH,
+                false,
+            ),
+        ];
+        for (idx, (label, display, full, is_link)) in items.iter().enumerate() {
+            let x = tiles_x + idx as f32 * (tile_w + gap);
+            let t = Rect::from_min_size(pos2(x, tile_top), vec2(tile_w, tile_h));
+            let tile_resp =
+                ui.interact(t, ui.scope_id().with(("donation_tile", idx)), Sense::click());
+            let copy_rect = Rect::from_center_size(
+                pos2(t.right() - 17.0, t.center().y),
+                vec2(24.0, 24.0),
+            );
+            let copy_resp = ui.interact(
+                copy_rect,
+                ui.scope_id().with(("donation_copy", idx)),
+                Sense::click(),
+            );
+            let hovered = tile_resp.hovered() || copy_resp.hovered();
+            let base = widgets::pane_fill(ui);
+            let fill = if hovered {
+                mix(base, visuals.selection.bg_fill, 0.20)
+            } else {
+                base
+            };
+            p.rect(
+                t,
+                CornerRadius::same(8),
+                fill,
+                Stroke::NONE,
+                egui::StrokeKind::Inside,
+            );
+            if copy_resp.hovered() {
+                p.rect_filled(
+                    copy_rect,
+                    CornerRadius::same(6),
+                    visuals.widgets.hovered.bg_fill,
+                );
+            }
+            let copied_here = self.donation_copied.is_some_and(|(i, at)| {
+                i == idx && at.elapsed() < Duration::from_millis(1500)
+            });
+            let text_max = (tile_w - 8.0 - 30.0).max(20.0);
+            let label_txt = if copied_here {
+                i18n::tr("Copied")
+            } else {
+                (*label).to_string()
+            };
+            let label_fit = fit_text_to_width(
+                ui,
+                &label_txt,
+                FontId::proportional(10.5),
+                text_max,
+            );
+            let lg = ui.ctx().fonts_mut(|f| {
+                f.layout_no_wrap(label_fit, FontId::proportional(10.5), Color32::WHITE)
+            });
+            let label_col = if copied_here {
+                success_color(ui)
+            } else {
+                visuals.selection.bg_fill
+            };
+            p.galley(pos2(t.left() + 8.0, t.top() + 6.0), lg, label_col);
+            let addr_fit = fit_text_to_width(
+                ui,
+                display,
+                FontId::monospace(10.5),
+                text_max,
+            );
+            let ag = ui.ctx().fonts_mut(|f| {
+                f.layout_no_wrap(addr_fit, FontId::monospace(10.5), Color32::WHITE)
+            });
+            p.galley(
+                pos2(t.left() + 8.0, t.top() + 24.0),
+                ag,
+                visuals.text_color(),
+            );
+            let copy_icon = if copied_here {
+                VectorIcon::Check
+            } else {
+                VectorIcon::Copy
+            };
+            let icon_col = if copied_here {
+                success_color(ui)
+            } else {
+                visuals.weak_text_color()
+            };
+            vector_icons::paint_icon_on(
+                &p,
+                Rect::from_center_size(copy_rect.center(), vec2(14.0, 14.0)),
+                copy_icon,
+                icon_col,
+            );
+            let tile_clicked = tile_resp.clicked();
+            let copy_clicked = copy_resp.clicked();
+            let _ = tile_resp.on_hover_text(format!("{} — {}", label, full));
+            let _ = copy_resp.on_hover_text(i18n::tr("Copy"));
+            if hovered {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            }
+            if copy_clicked {
+                ui.ctx().copy_text(full.to_string());
+                self.donation_copied = Some((idx, Instant::now()));
+            } else if tile_clicked {
+                if *is_link {
+                    ui.ctx()
+                        .open_url(egui::OpenUrl::new_tab(full.to_string()));
+                } else {
+                    ui.ctx().copy_text(full.to_string());
+                    self.donation_copied = Some((idx, Instant::now()));
+                }
+            }
         }
-        if open_versions {
-            Some(HomeAction::OpenVersions)
-        } else {
-            None
+        if self.donation_copied.is_some() {
+            ui.ctx().request_repaint_after(Duration::from_millis(150));
         }
     }
 
-    pub fn render(&mut self, ui: &mut Ui) -> Option<HomeAction> {
+    pub fn render(&mut self, ui: &mut Ui) {
         let page = ui.available_rect_before_wrap();
         // Page backdrop in the card tone (user request 26.12.2026: the
         // Overview screen must not show empty black areas).
@@ -2109,15 +1977,18 @@ impl HomePage {
             .is_some_and(|d| !d.engine.model.trim().is_empty());
         let hot_live = dashboard.as_ref().is_some_and(home_live_hot);
         let inner = page.shrink(12.0);
-        let mut action: Option<HomeAction> = None;
+        // Reserve the bottom donations card outside the hero/tabs area.
+        let body_bottom = (inner.bottom() - DONATION_CARD_H - DONATION_CARD_GAP)
+            .max(inner.top() + 100.0);
+        let content_rect = Rect::from_min_max(inner.min, pos2(inner.right(), body_bottom));
 
         ui.scope_builder(
             egui::UiBuilder::new()
-                .max_rect(inner)
+                .max_rect(content_rect)
                 .layout(egui::Layout::top_down(egui::Align::Min)),
             |ui| {
-                ui.set_clip_rect(inner);
-                action = self.render_home_header(ui, &shared, &dashboard, &service, active);
+                ui.set_clip_rect(content_rect);
+                self.render_home_header(ui, &shared, &dashboard, active);
                 ui.add_space(8.0);
                 if board_present {
                     if let Some(d) = &dashboard {
@@ -2161,6 +2032,19 @@ impl HomePage {
             },
         );
 
+        // Donations card pinned to the bottom edge of the Overview page.
+        let card_rect = Rect::from_min_size(
+            pos2(inner.left(), inner.bottom() - DONATION_CARD_H),
+            vec2(inner.width(), DONATION_CARD_H),
+        );
+        let mut don_ui = ui.new_child(
+            egui::UiBuilder::new()
+                .id_salt("overview_donations")
+                .max_rect(card_rect)
+                .layout(egui::Layout::top_down(Align::Min)),
+        );
+        self.render_donations(&mut don_ui, card_rect);
+
         // Persist the hero/tab splitter ratio once the drag stopped
         // (`split_sizes["home_main"]`, same pattern as the Models splitter).
         if let Some(px) = self.board.take_split() {
@@ -2171,10 +2055,9 @@ impl HomePage {
             self.shared.save_config();
         }
 
-        let delay = if self.engine_card.action.is_some()
-            || self.version.loading
-            || self.version.rx.is_some()
-        {
+        let delay = if self.donation_copied.is_some() {
+            150
+        } else if self.engine_card.action.is_some() {
             250
         } else if self.board.hourglass_active() {
             // Empty-matrix hourglass: falling sand + flip need a smooth rate.
@@ -2185,7 +2068,6 @@ impl HomePage {
             1000
         };
         ctx.request_repaint_after(Duration::from_millis(delay));
-        action
     }
 }
 
@@ -2914,14 +2796,8 @@ impl MainWindowApp {
             // only keeps the match exhaustive.
             MainTarget::TorrentsSearch(_) => None,
             MainTarget::Page(MainPage::Home) => {
-                let act = self.home.as_mut().and_then(|p| p.render(ui));
-                if let Some(HomeAction::OpenVersions) = act {
-                    // Overview stays untouched; its «All versions» link now
-                    // opens Engine → Versions.
-                    self.navigate(MainTarget::Engine(
-                        crate::ui::engine_page::EngineTab::Versions,
-                    ));
-                    ui.ctx().request_repaint();
+                if let Some(p) = self.home.as_mut() {
+                    p.render(ui);
                 }
                 None
             }
@@ -3884,6 +3760,10 @@ mod tests {
             "idle card must name the stopped service: {t:?}"
         );
         assert!(
+            t.iter().any(|x| x == &i18n::tr("Basalt is stopped")),
+            "stopped engine toggle label: {t:?}"
+        );
+        assert!(
             t.iter()
                 .any(|x| x.contains("Start the engine to see live decoding")),
             "idle card must carry the start hint: {t:?}"
@@ -3908,8 +3788,13 @@ mod tests {
         out.textures_delta.clear();
         let t = texts(&out);
         assert!(
-            t.iter().filter(|x| *x == "No model loaded").count() >= 2,
-            "active/no-model must show the title and header label: {t:?}"
+            t.iter()
+                .any(|x| x == &i18n::tr("Choose a model")),
+            "active/no-model strip must show the Choose a model hint: {t:?}"
+        );
+        assert!(
+            t.iter().any(|x| *x == "No model loaded"),
+            "active/no-model placeholder must show the title: {t:?}"
         );
         assert!(
             t.iter().any(|x| x.contains("Loading data")),
@@ -4164,8 +4049,8 @@ mod tests {
             "compact strip must show the current model: {joined}"
         );
         assert!(
-            t.iter().any(|x| x == &i18n::tr("Engine")),
-            "Overview header must carry the labeled engine switch: {joined}"
+            t.iter().any(|x| x == &i18n::tr("Basalt is running")),
+            "Overview header must carry the state-labeled toggle: {joined}"
         );
         assert!(
             !t.iter().any(|x| x == &i18n::tr("Stop engine")),
@@ -4175,21 +4060,67 @@ mod tests {
             !t.iter().any(|x| x == &i18n::tr("Start engine")),
             "big Start engine button must be gone from Overview: {joined}"
         );
+        for gone in [
+            "Restart engine",
+            "Check for updates",
+            "All versions",
+            "Current version: {version}",
+        ] {
+            assert!(
+                !joined.contains(&i18n::tr(gone)),
+                "Overview header must not carry {gone:?}: {joined}"
+            );
+        }
         assert!(
-            t.iter().any(|x| x == &i18n::tr("Restart engine")),
-            "Restart engine button stays: {joined}"
+            !t.iter().any(|x| x.starts_with("basalt ·")),
+            "the «basalt · Ready» status line must be gone: {joined}"
         );
-        // Toggle track shape: compact rounded track + knob painted.
-        let track = out.shapes.iter().any(|sh| match &sh.shape {
-            egui::Shape::Rect(r)
-                if (r.rect.width() - widgets::SWITCH_W).abs() < 1.0
-                    && (r.rect.height() - widgets::SWITCH_H).abs() < 1.0 =>
-            {
-                true
-            }
-            _ => false,
-        });
-        assert!(track, "Overview must paint a toggle switch track");
+        // Toggle track: compact 38×20 track flush to the right inner edge.
+        let track_rect = out
+            .shapes
+            .iter()
+            .find_map(|sh| match &sh.shape {
+                egui::Shape::Rect(r)
+                    if (r.rect.width() - widgets::SWITCH_W).abs() < 1.0
+                        && (r.rect.height() - widgets::SWITCH_H).abs() < 1.0 =>
+                {
+                    Some(r.rect)
+                }
+                _ => None,
+            })
+            .expect("Overview must paint a toggle switch track");
+        assert!(
+            (track_rect.right() - (size.x - 12.0)).abs() < 1.5,
+            "toggle block must sit at the right edge with the standard 12 px margin: {track_rect:?}"
+        );
+        // Strip width equals the popup width constant (same menu_w passed to
+        // both); at 1280 px it reaches the shared 460 px maximum.
+        let strip_rect = out
+            .shapes
+            .iter()
+            .find_map(|sh| match &sh.shape {
+                egui::Shape::Rect(r)
+                    if (r.rect.height() - MODEL_STRIP_H).abs() < 1.0
+                        && r.rect.width() > 200.0 =>
+                {
+                    Some(r.rect)
+                }
+                _ => None,
+            })
+            .expect("Overview model strip rect");
+        assert!(
+            (strip_rect.width() - MODEL_MENU_MAX_W).abs() < 1.5,
+            "strip width must match the shared list width: {strip_rect:?}"
+        );
+        // Plain downward triangle indicator (3-point path) instead of the
+        // old eject glyph.
+        assert!(
+            out.shapes.iter().any(|sh| match &sh.shape {
+                egui::Shape::Path(p) => p.points.len() == 3,
+                _ => false,
+            }),
+            "model selector must paint a plain downward triangle"
+        );
 
         // Open the compact model menu (first frame is egui's sizing pass).
         home.model_menu_open = true;
@@ -4208,6 +4139,183 @@ mod tests {
         assert!(
             t.iter().any(|x| x == "Qwen4-35B-A3B"),
             "model menu must list the unloaded model: {joined}"
+        );
+
+        // All rows unloaded: even a dashboard model name and green engine
+        // state must not pretend Qwen is loaded; the strip shows the hint.
+        let chart = crate::engine_dashboard::parse_dashboard_value(&serde_json::json!({
+            "engine": {"model": "Qwen4-35B-A3B"},
+            "live": {"state": "ready"}
+        }))
+        .unwrap();
+        *shared.engine_dashboard.lock().unwrap() = Some(chart.clone());
+        home.server_models = vec![crate::engine::ServerModelRow {
+            id: "Qwen4-35B-A3B".into(),
+            status: "unloaded".into(),
+            context_length: Some(524_288),
+            gpus: Some(1),
+            image: true,
+            video: false,
+        }];
+        assert_eq!(
+            loaded_model_id(&home.server_models, &Some(chart)),
+            None,
+            "an unloaded model must never be selected as loaded"
+        );
+        home.model_menu_open = false;
+        let mut out = ctx.run_ui(raw_input_with_pointer(size, None), |ui| {
+            home.render(ui);
+        });
+        out.textures_delta.clear();
+        let t = texts(&out);
+        let joined = t.join(" | ");
+        assert!(
+            t.iter().any(|x| x == &i18n::tr("Choose a model")),
+            "no loaded model must show the Choose a model hint: {joined}"
+        );
+        let green = if ctx.global_style().visuals.dark_mode {
+            Color32::from_rgb(0x4A, 0xDE, 0x80)
+        } else {
+            Color32::from_rgb(0x15, 0x80, 0x3D)
+        };
+        assert!(
+            !out.shapes.iter().any(|sh| matches!(
+                &sh.shape,
+                egui::Shape::Circle(c) if c.fill == green
+            )),
+            "no green loaded dot when the strip shows Choose a model"
+        );
+    }
+
+    /// Overview donations card: pinned to the bottom edge, shows PayPal /
+    /// BTC / ETH entries with full addresses, and clicking the BTC copy
+    /// control copies it and flashes "Copied".
+    #[test]
+    fn overview_donation_card_pins_bottom_and_copies_btc() {
+        let _lang = crate::ui::lang_test_guard();
+        let _guard = crate::ui::measure_guard();
+        let (_rt, shared) = shared();
+        let mut home = HomePage::new(shared.clone());
+        home.last_models_poll = Instant::now();
+        fn collect_texts(shape: &egui::Shape, out: &mut Vec<String>) {
+            match shape {
+                egui::Shape::Text(t) => out.push(t.galley.text().to_string()),
+                egui::Shape::Vec(v) => {
+                    for s in v {
+                        collect_texts(s, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let texts = |out: &egui::FullOutput| -> Vec<String> {
+            let mut v = Vec::new();
+            for sh in &out.shapes {
+                collect_texts(&sh.shape, &mut v);
+            }
+            v
+        };
+        let ctx = egui::Context::default();
+        let size = egui::vec2(1280.0, 820.0);
+        let raw = |events: Vec<egui::Event>| {
+            let mut i = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                ..Default::default()
+            };
+            i.events = events;
+            i
+        };
+        let mut out = ctx.run_ui(raw(vec![]), |ui| home.render(ui));
+        out.textures_delta.clear();
+        let t = texts(&out);
+        let joined = t.join(" | ");
+        assert!(t.iter().any(|x| x == &i18n::tr("Support the project")), "{joined}");
+        assert!(t.iter().any(|x| x == "PayPal"), "{joined}");
+        assert!(joined.contains("paypal.me/acenotass"), "{joined}");
+        assert!(t.iter().any(|x| x == "Bitcoin"), "{joined}");
+        assert!(joined.contains(crate::paths::DONATE_BTC), "BTC address: {joined}");
+        assert!(
+            t.iter().any(|x| x == "Ethereum · ETH/USDT (ERC-20)"),
+            "{joined}"
+        );
+        assert!(joined.contains(crate::paths::DONATE_ETH), "ETH address: {joined}");
+        let card = out
+            .shapes
+            .iter()
+            .find_map(|sh| match &sh.shape {
+                egui::Shape::Rect(r)
+                    if (r.rect.height() - DONATION_CARD_H).abs() < 1.5
+                        && r.rect.width() > 1000.0 =>
+                {
+                    Some(r.rect)
+                }
+                _ => None,
+            })
+            .expect("donation card rect");
+        assert!(
+            (card.bottom() - (size.y - 12.0)).abs() < 1.5,
+            "donation card must sit at the bottom inner edge: {card:?}"
+        );
+        assert!(
+            (card.left() - 12.0).abs() < 1.5 && (card.right() - (size.x - 12.0)).abs() < 1.5,
+            "donation card spans the Overview inner width: {card:?}"
+        );
+        // Tile rects (rounded 8, 48 high), ordered left to right.
+        let mut tiles: Vec<Rect> = out
+            .shapes
+            .iter()
+            .filter_map(|sh| match &sh.shape {
+                egui::Shape::Rect(r)
+                    if r.corner_radius == CornerRadius::same(8)
+                        && (r.rect.height() - (DONATION_CARD_H - 24.0)).abs() < 1.5
+                        && r.rect.width() > 100.0 =>
+                {
+                    Some(r.rect)
+                }
+                _ => None,
+            })
+            .collect();
+        tiles.sort_by(|a, b| a.left().partial_cmp(&b.left()).unwrap());
+        assert_eq!(tiles.len(), 3, "PayPal/BTC/ETH donation tiles: {tiles:?}");
+        // Click the copy icon of the BTC tile across frames.
+        let at = pos2(tiles[1].right() - 17.0, tiles[1].center().y);
+        let mut out = ctx.run_ui(
+            raw(vec![
+                egui::Event::PointerMoved(at),
+                egui::Event::PointerButton {
+                    pos: at,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::default(),
+                },
+            ]),
+            |ui| home.render(ui),
+        );
+        out.textures_delta.clear();
+        let mut out = ctx.run_ui(
+            raw(vec![
+                egui::Event::PointerMoved(at),
+                egui::Event::PointerButton {
+                    pos: at,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::default(),
+                },
+            ]),
+            |ui| home.render(ui),
+        );
+        out.textures_delta.clear();
+        assert!(
+            home.donation_copied.is_some_and(|(i, _)| i == 1),
+            "copy control click must copy the BTC address: {:?}",
+            home.donation_copied
+        );
+        let mut out = ctx.run_ui(raw(vec![]), |ui| home.render(ui));
+        out.textures_delta.clear();
+        let t = texts(&out);
+        assert!(
+            t.iter().any(|x| x == &i18n::tr("Copied")),
+            "copy feedback must show Copied"
         );
     }
 

@@ -1819,6 +1819,10 @@ mod tests {
             (card.right() - 12.0 - vram_value.right()).abs() < 3.0,
             "VRAM value must sit at the right edge: value {vram_value:?}, card {card:?}"
         );
+        assert!(
+            (badge_rect.right() - vram_value.right()).abs() < 0.6,
+            "right info block and VRAM value must share the same right alignment: badge {badge_rect:?}, VRAM {vram_value:?}"
+        );
         let util_rect = find_rect("18%");
         let power_rect = find_rect("53 W");
         let temp_rect = find_rect("54 °C");

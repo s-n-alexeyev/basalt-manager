@@ -459,6 +459,27 @@ mod tests {
     use super::*;
 
     #[test]
+    fn overview_round_two_keys_present_in_every_locale() {
+        let keys = [
+            "Choose a model",
+            "Basalt is running",
+            "Basalt is stopped",
+            "Support the project",
+            "Select a model to see its parameters.",
+        ];
+        for (_stem, json) in BUILTIN_LOCALES {
+            let v: serde_json::Value = serde_json::from_str(json).unwrap();
+            let strings = v
+                .get("strings")
+                .and_then(|s| s.as_object())
+                .unwrap_or_else(|| panic!("{_stem}: no strings object"));
+            for key in keys {
+                assert!(strings.contains_key(key), "{_stem} missing {key}");
+            }
+        }
+    }
+
+    #[test]
     fn search_tab_key_present_in_every_locale() {
         // The Torrents page tab is called «Поиск», not «Поиск торрентов»
         // (user request 29.12.2026): every catalog carries the label.

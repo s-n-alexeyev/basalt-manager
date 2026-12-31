@@ -918,6 +918,11 @@
     "Comment": "코멘트",
     "Remove torrents": "토렌트 삭제",
     "Are you sure you want to remove «{name}» from the torrent list?": "토렌트 목록에서 «{name}»을(를) 삭제하시겠습니까?",
-    "Also delete the content files": "콘텐츠 파일도 삭제"
+    "Also delete the content files": "콘텐츠 파일도 삭제",
+    "Choose a model": "모델 선택",
+    "Basalt is running": "Basalt 실행 중",
+    "Basalt is stopped": "Basalt 중지됨",
+    "Support the project": "프로젝트 후원",
+    "Select a model to see its parameters.": "모델을 선택하면 매개변수가 표시됩니다."
   }
 }

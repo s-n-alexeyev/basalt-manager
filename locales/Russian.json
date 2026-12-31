@@ -959,6 +959,11 @@
     "Comment": "Комментарий",
     "Remove torrents": "Удаление торрентов",
     "Are you sure you want to remove «{name}» from the torrent list?": "Уверены, что хотите убрать «{name}» из списка торрентов?",
-    "Also delete the content files": "Также удалить файлы содержимого"
+    "Also delete the content files": "Также удалить файлы содержимого",
+    "Choose a model": "Выберите модель",
+    "Basalt is running": "Basalt запущен",
+    "Basalt is stopped": "Basalt остановлен",
+    "Support the project": "Поддержать проект",
+    "Select a model to see its parameters.": "Выберите модель, чтобы увидеть её параметры."
   }
 }

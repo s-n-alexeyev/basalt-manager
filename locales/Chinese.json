@@ -915,6 +915,11 @@
     "Comment": "注释",
     "Remove torrents": "删除 torrent",
     "Are you sure you want to remove «{name}» from the torrent list?": "确定要从 torrent 列表中删除 «{name}» 吗？",
-    "Also delete the content files": "同时删除内容文件"
+    "Also delete the content files": "同时删除内容文件",
+    "Choose a model": "选择模型",
+    "Basalt is running": "Basalt 正在运行",
+    "Basalt is stopped": "Basalt 已停止",
+    "Support the project": "支持项目",
+    "Select a model to see its parameters.": "选择一个模型以查看其参数。"
   }
 }

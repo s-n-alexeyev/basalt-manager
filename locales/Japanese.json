@@ -915,6 +915,11 @@
     "Comment": "コメント",
     "Remove torrents": "トレントを削除",
     "Are you sure you want to remove «{name}» from the torrent list?": "トレントリストから「{name}」を削除してもよろしいですか？",
-    "Also delete the content files": "コンテンツファイルも削除する"
+    "Also delete the content files": "コンテンツファイルも削除する",
+    "Choose a model": "モデルを選択",
+    "Basalt is running": "Basalt は実行中",
+    "Basalt is stopped": "Basalt は停止中",
+    "Support the project": "プロジェクトを支援",
+    "Select a model to see its parameters.": "モデルを選択するとパラメータが表示されます。"
   }
 }

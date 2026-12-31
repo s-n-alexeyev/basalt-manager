@@ -915,6 +915,11 @@
     "Comment": "Пікір",
     "Remove torrents": "Торренттерді өшіру",
     "Are you sure you want to remove «{name}» from the torrent list?": "«{name}» торрент тізімінен өшіргіңіз келе ме?",
-    "Also delete the content files": "Контент файлдарын да өшіру"
+    "Also delete the content files": "Контент файлдарын да өшіру",
+    "Choose a model": "Модельді таңдаңыз",
+    "Basalt is running": "Basalt іске қосылған",
+    "Basalt is stopped": "Basalt тоқтатылған",
+    "Support the project": "Жобаны қолдау",
+    "Select a model to see its parameters.": "Параметрлерін көру үшін модельді таңдаңыз."
   }
 }

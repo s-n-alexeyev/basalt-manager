@@ -149,9 +149,54 @@ impl EngineVersionApp {
         app
     }
 
-    /// Top-bar control for the Versions tab: the refresh cell (spinner while
-    /// loading). Drawn by the Engine page top bar when `bar_in_page`.
+    /// Top-bar for the Versions tab: compact current-version status (moved
+    /// here from Overview) followed by the refresh cell / loading spinner.
+    /// Drawn by the Engine page top bar when `bar_in_page`.
     pub fn render_bar(&mut self, ui: &mut Ui) {
+        let cur_raw = self.current.trim();
+        let cur_txt = if cur_raw.is_empty() {
+            i18n::tr("unknown")
+        } else {
+            cur_raw.to_string()
+        };
+        ui.label(
+            RichText::new(i18n::tr_f(
+                "Current version: {version}",
+                &[("version", cur_txt.as_str())],
+            ))
+            .size(11.0)
+            .weak(),
+        );
+        let latest = self.releases.first().map(|r| r.tag.as_str()).unwrap_or("");
+        let st = crate::ui::main_window::version_status(cur_raw, latest);
+        let accent = ui.visuals().selection.bg_fill;
+        let green = crate::ui::main_window::success_color(ui);
+        match st {
+            crate::ui::main_window::VersionStatus::UpdateAvailable => {
+                ui.label(
+                    RichText::new(i18n::tr("Update available"))
+                        .size(11.0)
+                        .color(accent)
+                        .strong(),
+                );
+            }
+            crate::ui::main_window::VersionStatus::UpToDate => {
+                ui.label(
+                    RichText::new(i18n::tr("Up to date"))
+                        .size(11.0)
+                        .color(green)
+                        .strong(),
+                );
+            }
+            crate::ui::main_window::VersionStatus::NotInstalled => {
+                ui.label(
+                    RichText::new(i18n::tr("Engine is not installed"))
+                        .size(11.0)
+                        .weak(),
+                );
+            }
+            crate::ui::main_window::VersionStatus::Unknown => {}
+        }
         if self.loading {
             ui.add(
                 egui::Spinner::new()
@@ -889,6 +934,73 @@ mod tests {
             notes: String::new(),
             size: None,
         }
+    }
+
+    /// The current-version status moved from Overview to the Versions tab
+    /// top bar: shows «Current version: …» + Актуальна/Доступно обновление
+    /// beside the refresh control.
+    #[test]
+    fn versions_toolbar_shows_current_version_and_status() {
+        let _lang = crate::ui::lang_test_guard();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let shared = crate::ui::new_context(
+            crate::config::Config::default(),
+            crate::sudo::Sudo::new(""),
+            rt.handle().clone(),
+        );
+        let mut app = EngineVersionApp::new(shared.clone());
+        app.rx = None;
+        app.loading = false;
+        app.current = "v1.2.0".into();
+        app.releases = vec![rel("v1.2.0", "2026-01-03", "u2", false)];
+        let ctx = egui::Context::default();
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(900.0, 600.0))),
+                ..Default::default()
+            },
+            |ui| app.render_bar(ui),
+        );
+        out.textures_delta.clear();
+        let texts: Vec<String> = out
+            .shapes
+            .iter()
+            .filter_map(|sh| match &sh.shape {
+                egui::Shape::Text(t) => Some(t.galley.text().to_string()),
+                _ => None,
+            })
+            .collect();
+        let joined = texts.join(" | ");
+        assert!(
+            joined.contains(&i18n::tr_f(
+                "Current version: {version}",
+                &[("version", "v1.2.0")],
+            )),
+            "version line on Versions toolbar: {joined}"
+        );
+        assert!(joined.contains(&i18n::tr("Up to date")), "up-to-date status: {joined}");
+        app.current = "v1.1.0".into();
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(900.0, 600.0))),
+                ..Default::default()
+            },
+            |ui| app.render_bar(ui),
+        );
+        out.textures_delta.clear();
+        let joined = out
+            .shapes
+            .iter()
+            .filter_map(|sh| match &sh.shape {
+                egui::Shape::Text(t) => Some(t.galley.text().to_string()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join(" | ");
+        assert!(
+            joined.contains(&i18n::tr("Update available")),
+            "update-available status: {joined}"
+        );
     }
 
     /// Status hexagons keep their static status colours (green filled for

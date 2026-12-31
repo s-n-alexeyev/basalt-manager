@@ -1419,18 +1419,24 @@ impl TorrentShareApp {
                     pos2(card_top.x, frame_top),
                     egui::vec2(ui.available_width(), frame_h),
                 );
-                ui.painter().rect_filled(
-                    frame_rect,
-                    widgets::tab_pane_corner_radius(),
-                    bar.pane_fill,
-                );
+                // Square top-left corner under the tab chips; the other
+                // three corners stay rounded.
+                let r = widgets::CORNER_R as u8;
+                let card_radius = egui::CornerRadius {
+                    nw: 0,
+                    ne: r,
+                    sw: r,
+                    se: r,
+                };
+                ui.painter()
+                    .rect_filled(frame_rect, card_radius, bar.pane_fill);
                 let _ = ui.scope_builder(
                     egui::UiBuilder::new()
                         .max_rect(frame_rect)
                         .layout(egui::Layout::top_down(egui::Align::Min)),
                     |ui| {
                         egui::ScrollArea::vertical()
-                            .id_salt("ts_details_scroll")
+                            .id_salt("ts_details_tab_scroll")
                             .auto_shrink([false, false])
                             .scroll_bar_visibility(
                                 egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded,
@@ -2306,6 +2312,7 @@ fn draw_table_grid(ui: &mut Ui, id: &str, headers: &[&str], rows: &[Vec<String>]
     egui::ScrollArea::horizontal()
         .id_salt(format!("{id}_hscroll"))
         .auto_shrink([false, false])
+        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)
         .show(ui, |ui| {
             egui::Grid::new(id)
                 .num_columns(headers.len())
@@ -2399,29 +2406,26 @@ fn render_detail_body(ui: &mut Ui, tab: usize, snap: &TorrentSnapshot) {
                 ("Save path", fact_value_or_dash(&snap.save_path)),
                 ("Comment", dash.clone()),
             ];
-            egui::ScrollArea::vertical()
-                .id_salt("ts_general_scroll")
-                .auto_shrink([false, false])
-                .show(ui, |ui| {
-                    progress_row(ui, snap);
-                    ui.add_space(6.0);
-                    group_title(ui, "Torrent");
-                    ui.add_space(2.0);
-                    pair_grid(ui, "ts_gen_torrent_grid", &torrent_rows);
-                    ui.add_space(6.0);
-                    group_title(ui, "Information");
-                    ui.add_space(2.0);
-                    pair_grid(ui, "ts_gen_info_grid", &info_rows[..6]);
-                    for (k, v, mono) in [
-                        ("Private", info_rows[6].1.clone(), false),
-                        ("Info hash v1", info_rows[7].1.clone(), true),
-                        ("Info hash v2", info_rows[8].1.clone(), true),
-                        ("Save path", info_rows[9].1.clone(), true),
-                        ("Comment", info_rows[10].1.clone(), false),
-                    ] {
-                        single_row(ui, k, &v, mono);
-                    }
-                });
+            // No nested vertical scroll here: the outer details tab scroll
+            // owns vertical overflow and shows its bar only when needed.
+            progress_row(ui, snap);
+            ui.add_space(6.0);
+            group_title(ui, "Torrent");
+            ui.add_space(2.0);
+            pair_grid(ui, "ts_gen_torrent_grid", &torrent_rows);
+            ui.add_space(6.0);
+            group_title(ui, "Information");
+            ui.add_space(2.0);
+            pair_grid(ui, "ts_gen_info_grid", &info_rows[..6]);
+            for (k, v, mono) in [
+                ("Private", info_rows[6].1.clone(), false),
+                ("Info hash v1", info_rows[7].1.clone(), true),
+                ("Info hash v2", info_rows[8].1.clone(), true),
+                ("Save path", info_rows[9].1.clone(), true),
+                ("Comment", info_rows[10].1.clone(), false),
+            ] {
+                single_row(ui, k, &v, mono);
+            }
         }
         1 => {
             let headers = [
@@ -2914,15 +2918,21 @@ mod tests {
             .copied()
             .find(|r| r.left() > 100.0 && r.top() < 10.0)
             .expect("central table card");
-        // The details card (content fills it edge-to-edge) is the pane-tone
-        // rounded rect in the details slot.
+        // The details card (content fills it edge-to-edge) has a square
+        // top-left corner under the chips; the other three stay rounded.
+        let details_radius = egui::CornerRadius {
+            nw: 0,
+            ne: widgets::CORNER_R as u8,
+            sw: widgets::CORNER_R as u8,
+            se: widgets::CORNER_R as u8,
+        };
         let details = out
             .shapes
             .iter()
             .filter_map(|sh| match &sh.shape {
                 egui::epaint::Shape::Rect(r)
                     if r.fill == pane_tone
-                        && r.corner_radius == radius
+                        && r.corner_radius == details_radius
                         && r.rect.left() > 100.0
                         && r.rect.top() > 100.0
                         && r.rect.height() > 50.0 =>
@@ -2933,6 +2943,7 @@ mod tests {
             })
             .next()
             .expect("details card");
+        assert_eq!(details_radius.nw, 0, "details top-left corner stays square");
         // Cards keep their designed sizes.
         assert!(
             (sidebar.width() - SIDEBAR_W).abs() < 1.5,
@@ -3145,6 +3156,69 @@ mod tests {
         assert!(
             shared.config().split_sizes.contains_key("torrents_details"),
             "details height persisted under split_sizes"
+        );
+    }
+
+    /// A short details tab (one tracker, tall panel) must not show hover
+    /// scrollbars when the content fits: no nested vertical scroll and
+    /// `VisibleWhenNeeded` bars stay hidden.
+    #[test]
+    fn short_details_tab_hides_scrollbars() {
+        let _guard = crate::ui::measure_guard();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let shared = crate::ui::new_context(
+            crate::config::Config::default(),
+            crate::sudo::Sudo::new(""),
+            rt.handle().clone(),
+        );
+        let mut app = TorrentShareApp::new(shared);
+        app.polled = true;
+        app.last_refresh = std::time::Instant::now();
+        app.details_h = DETAILS_MAX_H;
+        let mut s = snap("short", 1000, 0.5, TorrentPhase::Downloading);
+        s.registry_key = "k".into();
+        s.trackers = vec![TrackerDetail {
+            url: "http://t/a".into(),
+            ..Default::default()
+        }];
+        app.snapshots = vec![s];
+        app.selected_key = Some("k".into());
+        app.detail_tab = 1; // Trackers
+        let ctx = egui::Context::default();
+        let size = egui::vec2(1200.0, 800.0);
+        let mut input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+            ..Default::default()
+        };
+        input.viewports = std::iter::once((
+            egui::ViewportId::ROOT,
+            egui::ViewportInfo {
+                inner_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                ..Default::default()
+            },
+        ))
+        .collect();
+        let mut out = ctx.run_ui(input, |ui| app.render_body(ui));
+        out.textures_delta.clear();
+        // Vertical scrollbars paint as narrow tall rects; none should exist for
+        // this one-row Trackers body (the content fits in a tall panel).
+        let bars: Vec<Rect> = out
+            .shapes
+            .iter()
+            .filter_map(|sh| match &sh.shape {
+                egui::epaint::Shape::Rect(r)
+                    if r.rect.left() > 200.0
+                        && r.rect.width() <= 12.0
+                        && r.rect.height() > 20.0 =>
+                {
+                    Some(r.rect)
+                }
+                _ => None,
+            })
+            .collect();
+        assert!(
+            bars.is_empty(),
+            "a details tab whose content fits must not paint scrollbars: {bars:?}"
         );
     }
 

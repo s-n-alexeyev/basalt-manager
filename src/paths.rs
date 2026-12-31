@@ -29,6 +29,12 @@ pub const DEFAULT_MONITOR_URL: &str = "http://127.0.0.1:8080";
 /// Default systemd unit name.
 pub const DEFAULT_SERVICE: &str = "basalt";
 
+/// Donation links shown in the Overview donations card.
+pub const DONATE_PAYPAL_URL: &str = "https://paypal.me/acenotass";
+pub const DONATE_PAYPAL_TEXT: &str = "paypal.me/acenotass";
+pub const DONATE_BTC: &str = "bc1qgv99594a4yrnsm6lhmej228rf0avygz73zjjy";
+pub const DONATE_ETH: &str = "0x73A79e93900Ca6526783dD70cd435e2644c9C8C5";
+
 pub const ENGINE_LOADED_STATES: &[&str] = &["loaded", "ready", "running"];
 
 /// Base language code (identity translation).
