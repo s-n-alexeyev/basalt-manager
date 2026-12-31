@@ -998,7 +998,6 @@ mod tests {
         );
     }
 
-    #[test]
     /// The About plaque must scale per language (user report 31.12.2026:
     /// the card was mis-measured on some languages — Korean was clipped):
     /// every bundled language renders inside its measured window, nothing

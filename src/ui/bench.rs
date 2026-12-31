@@ -1022,7 +1022,7 @@ impl BenchApp {
         let mut submitter_buf = self.submitter.clone();
         let tab_clicked = std::cell::Cell::new(None::<BenchTab>);
         let preset_clicked = std::cell::Cell::new(None::<usize>);
-        let mut body = |ui: &mut Ui| {
+        let body = |ui: &mut Ui| {
             if !embedded {
                 ui.label(RichText::new(head_text.as_str()).strong());
             }
@@ -1075,7 +1075,16 @@ impl BenchApp {
             let args_enabled = !running && !is_community;
             ui.add_enabled(
                 args_enabled,
-                widgets::text_field(&mut args_buf).desired_width(f32::INFINITY),
+                // Flat field without any outline (user request 31.12.2026:
+                // «убрать рамку поля „Параметры“»): the builder frame
+                // overrides the themed hover/focus accent stroke too.
+                widgets::text_field(&mut args_buf)
+                    .desired_width(f32::INFINITY)
+                    .frame(
+                        egui::Frame::new()
+                            .fill(egui::Color32::TRANSPARENT)
+                            .stroke(egui::Stroke::NONE),
+                    ),
             );
             if !cmd_text.is_empty() {
                 ui.add(egui::Label::new(RichText::new(&cmd_text).monospace()).wrap());

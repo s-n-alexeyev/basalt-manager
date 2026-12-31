@@ -4269,6 +4269,87 @@ mod tests {
     /// в метаданные пака») draw no card fill, no row separators and no
     /// corner masks — the header hairline stays the only line; the framed
     /// mode keeps them.
+    /// A text field with an overridden transparent/zero-stroke frame draws
+    /// no outline at all (user request 31.12.2026: the Benchmark
+    /// «Параметры» field stays flat on the backdrop); the default field
+    /// keeps its outline.
+    #[test]
+    fn text_field_frame_override_removes_outline() {
+        let ctx = egui::Context::default();
+        // The accent hover theme lives outside raw contexts; install it so
+        // the hover assertion reflects the real app.
+        install_accent_text_field_theme(&ctx);
+        let size = egui::vec2(400.0, 80.0);
+        let mut themed = String::new();
+        let mut flat = String::new();
+        let field = |ui: &mut Ui, themed: &mut String, flat: &mut String| {
+            ui.add(text_field(themed));
+            ui.add(
+                text_field(flat).frame(
+                    egui::Frame::new()
+                        .fill(Color32::TRANSPARENT)
+                        .stroke(Stroke::NONE),
+                ),
+            );
+        };
+        let hover = |y: f32| {
+            let mut i = egui::RawInput::default();
+            i.screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size));
+            i.viewports = std::iter::once((
+                egui::ViewportId::ROOT,
+                egui::ViewportInfo {
+                    inner_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                    ..Default::default()
+                },
+            ))
+            .collect();
+            i.events = vec![egui::Event::PointerMoved(egui::pos2(200.0, y))];
+            i
+        };
+        // Hover the default field: the accent theme paints its outline; the
+        // overridden neighbour stays frameless.
+        // egui computes hover on the frame AFTER the pointer move.
+        let mut run_hover = |y: f32| {
+            let mut first = ctx.run_ui(hover(y), |ui| field(ui, &mut themed, &mut flat));
+            first.textures_delta.clear();
+            ctx.run_ui(hover(y), |ui| field(ui, &mut themed, &mut flat))
+        };
+        let mut out = run_hover(12.0);
+        out.textures_delta.clear();
+        let stroked: Vec<_> = out
+            .shapes
+            .iter()
+            .filter_map(|sh| match &sh.shape {
+                egui::epaint::Shape::Rect(r) if r.stroke.width > 0.0 => Some(r.rect),
+                _ => None,
+            })
+            .collect();
+
+        assert!(
+            stroked.iter().any(|r| r.top() < size.y / 2.0),
+            "hovered themed field keeps its accent outline: {stroked:?}"
+        );
+        assert!(
+            !stroked.iter().any(|r| r.top() >= size.y / 2.0),
+            "overridden field must stay frameless: {stroked:?}"
+        );
+        // Hover the overridden field: still no outline anywhere.
+        let mut out2 = run_hover(46.0);
+        out2.textures_delta.clear();
+        let stroked2: Vec<_> = out2
+            .shapes
+            .iter()
+            .filter_map(|sh| match &sh.shape {
+                egui::epaint::Shape::Rect(r) if r.stroke.width > 0.0 => Some(r.rect),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            stroked2.is_empty(),
+            "overridden field stays frameless on hover: {stroked2:?}"
+        );
+    }
+
     #[test]
     fn plain_tables_draw_no_card_or_row_lines() {
         let _guard = crate::ui::measure_guard();
