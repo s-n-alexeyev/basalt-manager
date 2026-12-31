@@ -877,6 +877,7 @@
     "Engine endpoint": "エンジンエンドポイント",
     "{count} models": "{count} モデル",
     "Verified": "検証済み",
+    "Actual": "最新",
     "Unverified": "未検証",
     "Value {value}: the whole n-gram table is locked in RAM at start (mmap); its rows are read from memory.": "値 {value}：n-gram テーブル全体が起動時に RAM に固定されます（mmap）；行はメモリから読み込まれます。",
     "Value {value}: the table's rows are read from the SSD on demand (4 KiB reads); the table stays out of RAM. Default mode.": "値 {value}：テーブルの行はオンデマンドで SSD から読み込まれます（4 KiB 読み取り）；テーブルは RAM を消費しません。デフォルトモード。",

@@ -1256,9 +1256,7 @@ impl HostApp {
             "settings" => self
                 .open_target_or_dialog(MainTarget::Page(MainPage::Settings), DialogKind::Settings),
             // "monitor" and unknown restored defaults open the Monitoring page.
-            _ => {
-                self.open_target_or_dialog(MainTarget::Page(MainPage::Engine), DialogKind::Logs)
-            }
+            _ => self.open_target_or_dialog(MainTarget::Page(MainPage::Engine), DialogKind::Logs),
         }
     }
 
@@ -1705,7 +1703,7 @@ impl eframe::App for HostApp {
         // tray dialog would keep egui's default (dim) visuals.
         // Text fields use the same system accent for hover/focus as the rest
         // of the application chrome. Registration is idempotent per context.
-        super::widgets::install_accent_text_field_theme(ctx);
+        super::widgets::install_accent_control_themes(ctx);
         // System theme follow-up (cached; gsettings/file reads are cheap but
         // not per-frame).
         if self.last_theme_check.elapsed() >= Duration::from_secs(30) {
@@ -1930,14 +1928,8 @@ impl eframe::App for HostApp {
                     .unwrap_or(false)
             });
             if close_req {
-                ctx.send_viewport_cmd_to(
-                    ViewportId::ROOT,
-                    egui::ViewportCommand::CancelClose,
-                );
-                ctx.send_viewport_cmd_to(
-                    ViewportId::ROOT,
-                    egui::ViewportCommand::Visible(false),
-                );
+                ctx.send_viewport_cmd_to(ViewportId::ROOT, egui::ViewportCommand::CancelClose);
+                ctx.send_viewport_cmd_to(ViewportId::ROOT, egui::ViewportCommand::Visible(false));
                 self.root_hidden = true;
             }
         }
@@ -1989,10 +1981,7 @@ impl eframe::App for HostApp {
             self.want_show_root = false;
             if self.root_hidden {
                 self.root_hidden = false;
-                ctx.send_viewport_cmd_to(
-                    ViewportId::ROOT,
-                    egui::ViewportCommand::Visible(true),
-                );
+                ctx.send_viewport_cmd_to(ViewportId::ROOT, egui::ViewportCommand::Visible(true));
             }
             ctx.send_viewport_cmd_to(ViewportId::ROOT, egui::ViewportCommand::Focus);
             if let Some(mw) = self.main_window.as_mut() {
@@ -2482,10 +2471,7 @@ pub fn run_tray_daemon(shared: Shared, tray: TrayIcon, wizard_needed: bool) -> !
                             daemon_focus_or_spawn_main(&mut children);
                         }
                         "monitor" | "engine" => {
-                            daemon_spawn_main(
-                                &mut children,
-                                &MainTarget::Page(MainPage::Engine),
-                            );
+                            daemon_spawn_main(&mut children, &MainTarget::Page(MainPage::Engine));
                         }
                         "log" => {
                             daemon_spawn_main(&mut children, &MainTarget::Page(MainPage::Logs));

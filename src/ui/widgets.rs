@@ -10,8 +10,8 @@ use egui::{
 };
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use crate::i18n;
 use crate::ui::vector_icons::VectorIcon;
@@ -197,12 +197,7 @@ pub fn menu_item(ui: &mut Ui, label: &str, enabled: bool) -> bool {
 /// 29.12.2026: «добавить в контекстное мню значки, во всех контекстных меню»).
 /// The glyph uses the same 16 px stroke family as the toolbar icons and the
 /// label colour; the hover fill still spans the whole row.
-pub fn menu_item_icon(
-    ui: &mut Ui,
-    label: &str,
-    enabled: bool,
-    icon: Option<VectorIcon>,
-) -> bool {
+pub fn menu_item_icon(ui: &mut Ui, label: &str, enabled: bool, icon: Option<VectorIcon>) -> bool {
     let font = egui::TextStyle::Body.resolve(ui.style());
     let galley = ui
         .ctx()
@@ -366,10 +361,69 @@ impl egui::theme::StyleProvider<egui::widget_style::TextEditStyle> for AccentTex
     }
 }
 
+/// Button-style fields that should use the accent on hover/focus: numeric
+/// drag values and combo boxes. Ordinary action buttons keep the stock
+/// button style (user request 31.12.2026: «такие элементы при hover
+/// подсвечивай везде акцентным цветом»).
+pub struct AccentControlButtonTheme;
+
+impl egui::theme::StyleProvider<egui::widget_style::ButtonStyle> for AccentControlButtonTheme {
+    fn style(&mut self, m: &egui::widget_style::StyleArgs<'_>) -> egui::widget_style::ButtonStyle {
+        let mut style = egui::theme::DefaultStyle.style(m);
+        let is_field = m.has_class(&egui::DragValue::CLASS) || m.has_class(&egui::ComboBox::CLASS);
+        if !is_field {
+            return style;
+        }
+        let accent = m.style.visuals.selection.bg_fill;
+        match m.state {
+            egui::widget_style::WidgetState::Hovered => {
+                style.atom_layout.frame.stroke = Stroke::new(1.0, accent);
+            }
+            egui::widget_style::WidgetState::Active => {
+                style.atom_layout.frame.stroke = Stroke::new(1.5, accent);
+            }
+            _ => {}
+        }
+        style
+    }
+}
+
+/// Checkbox frame accent on hover/focus. The whole row is not framed, only
+/// the square itself, so labelled checkboxes stay readable.
+pub struct AccentCheckboxTheme;
+
+impl egui::theme::StyleProvider<egui::widget_style::CheckboxStyle> for AccentCheckboxTheme {
+    fn style(
+        &mut self,
+        m: &egui::widget_style::StyleArgs<'_>,
+    ) -> egui::widget_style::CheckboxStyle {
+        let mut style: egui::widget_style::CheckboxStyle = egui::theme::DefaultStyle.style(m);
+        let accent = m.style.visuals.selection.bg_fill;
+        match m.state {
+            egui::widget_style::WidgetState::Hovered => {
+                style.checkbox_frame.stroke = Stroke::new(1.0, accent);
+            }
+            egui::widget_style::WidgetState::Active => {
+                style.checkbox_frame.stroke = Stroke::new(1.5, accent);
+            }
+            _ => {}
+        }
+        style
+    }
+}
+
 /// Install the accent text-field theme. Safe to call more than once: egui
 /// keeps the existing provider when its type id matches.
 pub fn install_accent_text_field_theme(ctx: &egui::Context) {
     ctx.add_widget_theme(AccentTextEditTheme);
+}
+
+/// Install every accent control theme (text fields, numeric/combo fields and
+/// checkboxes). Safe to call more than once.
+pub fn install_accent_control_themes(ctx: &egui::Context) {
+    ctx.add_widget_theme(AccentTextEditTheme);
+    ctx.add_widget_theme(AccentControlButtonTheme);
+    ctx.add_widget_theme(AccentCheckboxTheme);
 }
 
 // ---------------------------------------------------------------------------
@@ -392,12 +446,7 @@ pub const TOOL_CAP_MAX_ROWS: usize = 2;
 
 /// One toolbar button: big vector icon + caption, theme hover/active fills,
 /// dimmed when disabled. Clicks on disabled buttons never fire.
-pub fn tool_button(
-    ui: &mut Ui,
-    icon: VectorIcon,
-    label: &str,
-    enabled: bool,
-) -> Response {
+pub fn tool_button(ui: &mut Ui, icon: VectorIcon, label: &str, enabled: bool) -> Response {
     tool_button_state(ui, icon, label, None, enabled, false)
 }
 
@@ -481,8 +530,13 @@ fn tool_button_state(
         Color32::TRANSPARENT
     };
     if fill != Color32::TRANSPARENT {
-        ui.painter()
-            .rect(rect, CornerRadius::same(CORNER_R as u8), fill, Stroke::NONE, StrokeKind::Inside);
+        ui.painter().rect(
+            rect,
+            CornerRadius::same(CORNER_R as u8),
+            fill,
+            Stroke::NONE,
+            StrokeKind::Inside,
+        );
     }
     let color = if enabled {
         visuals.text_color()
@@ -572,12 +626,7 @@ pub fn toggle_switch(ui: &mut Ui, on: bool, enabled: bool) -> Response {
 
 /// Toggle switch with a short caption on its left (the Overview engine
 /// start/stop control): `Движок  (o)`. Clicking the caption or track toggles.
-pub fn labeled_toggle_switch(
-    ui: &mut Ui,
-    label: &str,
-    on: bool,
-    enabled: bool,
-) -> Response {
+pub fn labeled_toggle_switch(ui: &mut Ui, label: &str, on: bool, enabled: bool) -> Response {
     let visuals = ui.visuals().clone();
     let font = FontId::proportional(12.0);
     let text_color = if enabled {
@@ -585,9 +634,9 @@ pub fn labeled_toggle_switch(
     } else {
         visuals.weak_text_color()
     };
-    let galley = ui.ctx().fonts_mut(|f| {
-        f.layout_no_wrap(label.to_string(), font.clone(), Color32::WHITE)
-    });
+    let galley = ui
+        .ctx()
+        .fonts_mut(|f| f.layout_no_wrap(label.to_string(), font.clone(), Color32::WHITE));
     let gap = 8.0;
     let w = galley.size().x + gap + SWITCH_W;
     let h = SWITCH_H.max(galley.size().y + 4.0);
@@ -599,11 +648,8 @@ pub fn labeled_toggle_switch(
     let (rect, resp) = ui.allocate_exact_size(vec2(w, h), sense);
     let hovered = enabled && resp.hovered();
     if hovered {
-        ui.painter().rect_filled(
-            rect,
-            CornerRadius::same(6),
-            visuals.widgets.hovered.bg_fill,
-        );
+        ui.painter()
+            .rect_filled(rect, CornerRadius::same(6), visuals.widgets.hovered.bg_fill);
     }
     ui.painter().galley(
         pos2(rect.left(), rect.center().y - galley.size().y * 0.5),
@@ -624,14 +670,19 @@ pub fn labeled_toggle_switch(
 /// Greedy word wrap of a toolbar caption into at most `max_rows` lines of
 /// at most `max_w` px each; over-long single words and the dropped tail are
 /// ellipsised. Pure layout helper (unit-tested).
-pub fn wrap_caption_lines(ctx: &egui::Context, text: &str, max_w: f32, max_rows: usize) -> Vec<String> {
+pub fn wrap_caption_lines(
+    ctx: &egui::Context,
+    text: &str,
+    max_w: f32,
+    max_rows: usize,
+) -> Vec<String> {
     let font = FontId::proportional(TOOL_CAP_FONT_PX);
     let width = |s: &str| -> f32 {
         ctx.fonts_mut(|f| {
-                f.layout_no_wrap(s.to_string(), font.clone(), egui::Color32::WHITE)
-                    .size()
-                    .x
-            })
+            f.layout_no_wrap(s.to_string(), font.clone(), egui::Color32::WHITE)
+                .size()
+                .x
+        })
     };
     let mut all: Vec<String> = Vec::new();
     let mut cur = String::new();
@@ -734,11 +785,7 @@ pub fn field_clear_button(ui: &Ui, field_rect: Rect, visible: bool, tip: &str) -
     }
     let center = egui::pos2(field_rect.right() - 11.0, field_rect.center().y);
     let xr = Rect::from_center_size(center, vec2(18.0, 18.0));
-    let xr_resp = ui.interact(
-        xr,
-        ui.scope_id().with("field_clear"),
-        Sense::click(),
-    );
+    let xr_resp = ui.interact(xr, ui.scope_id().with("field_clear"), Sense::click());
     let vis = ui.visuals().clone();
     let xhov = ui.rect_contains_pointer(xr) || xr_resp.hovered();
     if xhov {
@@ -789,10 +836,7 @@ pub fn busy_arc_points(center: Pos2, radius: f32, phase: f32, segments: usize) -
     (0..=segments)
         .map(|i| {
             let a = start + span * i as f32 / segments as f32;
-            pos2(
-                center.x + radius * a.cos(),
-                center.y + radius * a.sin(),
-            )
+            pos2(center.x + radius * a.cos(), center.y + radius * a.sin())
         })
         .collect()
 }
@@ -851,14 +895,14 @@ pub fn tool_field(
     let line_h = ui
         .ctx()
         .fonts_mut(|f| f.row_height(&FontId::proportional(TOOL_CAP_FONT_PX)));
-    let h = 2.0 * TOOL_CELL_PAD
-        + TOOL_ICON_PX
-        + TOOL_CAP_GAP
-        + TOOL_CAP_MAX_ROWS as f32 * line_h;
+    let h = 2.0 * TOOL_CELL_PAD + TOOL_ICON_PX + TOOL_CAP_GAP + TOOL_CAP_MAX_ROWS as f32 * line_h;
     let (rect, _) = ui.allocate_at_least(vec2(width, h), Sense::hover());
     // Icon on top, centred like the ribbon-cell icons.
     let icon_rect = Rect::from_min_size(
-        pos2(rect.center().x - TOOL_ICON_PX / 2.0, rect.top() + TOOL_CELL_PAD),
+        pos2(
+            rect.center().x - TOOL_ICON_PX / 2.0,
+            rect.top() + TOOL_CELL_PAD,
+        ),
         vec2(TOOL_ICON_PX, TOOL_ICON_PX),
     );
     let icon_sense = if icon_clickable {
@@ -908,7 +952,9 @@ pub fn tool_field(
         egui::UiBuilder::new()
             .id_salt(("tool_field", hint))
             .max_rect(field_rect)
-            .layout(egui::Layout::centered_and_justified(egui::Direction::TopDown)),
+            .layout(egui::Layout::centered_and_justified(
+                egui::Direction::TopDown,
+            )),
     );
     let field = field_ui.add(text_field_sized(text, hint));
     ToolFieldOutcome {
@@ -1052,12 +1098,7 @@ pub fn pane_border_color(ui: &Ui) -> Color32 {
 /// bleed over rounded corners; masking only the wedge keeps everything
 /// inside the curve (text, fills) untouched — masking the whole corner square
 /// would carve a bite out of the card at the large 12 px radius.
-pub fn paint_rounded_corner_mask(
-    painter: &egui::Painter,
-    rect: Rect,
-    radius: f32,
-    bg: Color32,
-) {
+pub fn paint_rounded_corner_mask(painter: &egui::Painter, rect: Rect, radius: f32, bg: Color32) {
     paint_corner_wedges(painter, rect, radius, bg, true, true);
 }
 
@@ -1080,7 +1121,10 @@ fn paint_corner_wedges(
     top: bool,
     bottom: bool,
 ) {
-    let r = radius.max(0.0).min(rect.width() * 0.5).min(rect.height() * 0.5);
+    let r = radius
+        .max(0.0)
+        .min(rect.width() * 0.5)
+        .min(rect.height() * 0.5);
     if r < 1.0 || rect.width() <= 0.0 || rect.height() <= 0.0 {
         return;
     }
@@ -1091,10 +1135,7 @@ fn paint_corner_wedges(
         mesh.colored_vertex(corner, bg);
         for k in 0..=segs {
             let a = start + std::f32::consts::FRAC_PI_2 * k as f32 / segs as f32;
-            mesh.colored_vertex(
-                pos2(center.x + a.cos() * r, center.y + a.sin() * r),
-                bg,
-            );
+            mesh.colored_vertex(pos2(center.x + a.cos() * r, center.y + a.sin() * r), bg);
         }
         for k in 0..segs as u32 {
             mesh.add_triangle(base, base + 1 + k, base + 2 + k);
@@ -1102,19 +1143,33 @@ fn paint_corner_wedges(
     };
     let half_pi = std::f32::consts::FRAC_PI_2;
     if top {
-        add_wedge(rect.left_top(), pos2(rect.left() + r, rect.top() + r), std::f32::consts::PI);
-        add_wedge(rect.right_top(), pos2(rect.right() - r, rect.top() + r), 1.5 * std::f32::consts::PI);
+        add_wedge(
+            rect.left_top(),
+            pos2(rect.left() + r, rect.top() + r),
+            std::f32::consts::PI,
+        );
+        add_wedge(
+            rect.right_top(),
+            pos2(rect.right() - r, rect.top() + r),
+            1.5 * std::f32::consts::PI,
+        );
     }
     if bottom {
-        add_wedge(rect.right_bottom(), pos2(rect.right() - r, rect.bottom() - r), 0.0);
-        add_wedge(rect.left_bottom(), pos2(rect.left() + r, rect.bottom() - r), half_pi);
+        add_wedge(
+            rect.right_bottom(),
+            pos2(rect.right() - r, rect.bottom() - r),
+            0.0,
+        );
+        add_wedge(
+            rect.left_bottom(),
+            pos2(rect.left() + r, rect.bottom() - r),
+            half_pi,
+        );
     }
     if !mesh.indices.is_empty() {
         painter.add(egui::Shape::Mesh(std::sync::Arc::new(mesh)));
     }
 }
-
-
 
 pub fn pane_fill(ui: &Ui) -> Color32 {
     if ui.visuals().dark_mode {
@@ -1355,7 +1410,11 @@ pub fn tab_bar(ui: &mut Ui, id_salt: &str, tabs: &[TabSpec], selected: usize) ->
                     );
                     crate::ui::vector_icons::paint_icon(ui, icon_rect, icon, color);
                 }
-                let text_x = if has_icon { start_x + icon_size + 6.0 } else { start_x };
+                let text_x = if has_icon {
+                    start_x + icon_size + 6.0
+                } else {
+                    start_x
+                };
                 painter.galley(
                     pos2(text_x, tab_rect.center().y - galley.size().y * 0.5),
                     galley,
@@ -1599,10 +1658,7 @@ pub struct UiRow {
 
 impl UiRow {
     pub fn new(cells: Vec<UiCell>) -> Self {
-        Self {
-            cells,
-            group: None,
-        }
+        Self { cells, group: None }
     }
     pub fn group_header(label: impl Into<String>) -> Self {
         Self {
@@ -1637,9 +1693,8 @@ pub struct TableConfig<'a> {
     /// separator. Takes precedence over [`Self::context_actions`].
     /// Right-click menu rows: `(label, action id, enabled, leading glyph)`.
     /// An empty label draws a separator strip.
-    pub row_context: Option<
-        &'a (dyn Fn(usize, &mut Vec<(String, String, bool, Option<VectorIcon>)>) + 'a),
-    >,
+    pub row_context:
+        Option<&'a (dyn Fn(usize, &mut Vec<(String, String, bool, Option<VectorIcon>)>) + 'a)>,
     /// Row overlay callback (original `RowProgressDelegate`): called after
     /// each row is painted with `(row_index, row_rect, painter, phase)` — the
     /// caller paints download progress / sweep bands over the row.
@@ -1966,16 +2021,14 @@ pub fn table(ui: &mut Ui, state: &mut TableState, cfg: TableConfig<'_>) -> Table
     if !state.fitted || state.widths.len() != ncols {
         // Keyed tables restore the persisted widths when the column count
         // still matches; otherwise fit to content like before.
-        let saved = state
-            .key
-            .and_then(|k| {
-                COLUMN_WIDTHS
-                    .lock()
-                    .unwrap()
-                    .get(k)
-                    .cloned()
-                    .filter(|w| w.len() == ncols)
-            });
+        let saved = state.key.and_then(|k| {
+            COLUMN_WIDTHS
+                .lock()
+                .unwrap()
+                .get(k)
+                .cloned()
+                .filter(|w| w.len() == ncols)
+        });
         state.widths = match saved {
             Some(w) => w,
             None => (0..ncols).map(|c| natural_col_width(ui, &cfg, c)).collect(),
@@ -2039,7 +2092,12 @@ pub fn table(ui: &mut Ui, state: &mut TableState, cfg: TableConfig<'_>) -> Table
     let view_rect = Rect::from_min_size(top_left, vec2(view_w, view_h));
     let r = TABLE_FRAME_RADIUS as u8;
     let frame_cr = if cfg.flush_top {
-        CornerRadius { nw: 0, ne: 0, sw: r, se: r }
+        CornerRadius {
+            nw: 0,
+            ne: 0,
+            sw: r,
+            se: r,
+        }
     } else {
         CornerRadius::same(TABLE_FRAME_RADIUS as u8)
     };
@@ -2090,15 +2148,14 @@ pub fn table(ui: &mut Ui, state: &mut TableState, cfg: TableConfig<'_>) -> Table
                     (content_w - 2.0 * pad_x).max(0.0),
                 );
                 painter.galley(
-                    pos2(origin.x + pad_x, row_rect.center().y - galley.size().y * 0.5),
+                    pos2(
+                        origin.x + pad_x,
+                        row_rect.center().y - galley.size().y * 0.5,
+                    ),
                     galley,
                     visuals.strong_text_color(),
                 );
-                painter.hline(
-                    row_rect.x_range(),
-                    row_rect.bottom() - 0.5,
-                    line_stroke,
-                );
+                painter.hline(row_rect.x_range(), row_rect.bottom() - 0.5, line_stroke);
                 continue;
             }
             let selected = cfg.selected_row == Some(ri);
@@ -2152,7 +2209,14 @@ pub fn table(ui: &mut Ui, state: &mut TableState, cfg: TableConfig<'_>) -> Table
                             out.check_toggle = Some((ri, col));
                         }
                         painter.rect_filled(box_rect, 2.0, base_fill);
-                        painter.rect_stroke(box_rect, 2.0, line_stroke, StrokeKind::Inside);
+                        // Interactive table checkboxes follow the global
+                        // accent-hover rule (user request 31.12.2026).
+                        let check_stroke = if hit.hovered() {
+                            Stroke::new(1.0, visuals.selection.bg_fill)
+                        } else {
+                            line_stroke
+                        };
+                        painter.rect_stroke(box_rect, 2.0, check_stroke, StrokeKind::Inside);
                         if checked {
                             let mark = Rect::from_center_size(box_rect.center(), vec2(10.0, 10.0));
                             let color = visuals.text_color();
@@ -2236,11 +2300,7 @@ pub fn table(ui: &mut Ui, state: &mut TableState, cfg: TableConfig<'_>) -> Table
                                 .or_else(|| {
                                     // Elided cell: tooltip carries the full
                                     // value (user request 26.12.2026).
-                                    elided
-                                        .get(col)
-                                        .cloned()
-                                        .flatten()
-                                        .filter(|s| !s.is_empty())
+                                    elided.get(col).cloned().flatten().filter(|s| !s.is_empty())
                                 });
                             break;
                         }
@@ -2436,11 +2496,7 @@ pub fn table(ui: &mut Ui, state: &mut TableState, cfg: TableConfig<'_>) -> Table
         // stretch-first table keeps every divider interactive (user request
         // 29.12.2026: «я не могу менять размер столбцов!!!»).
         let resize_target = if Some(col) == fitted_col {
-            if col + 1 < ncols {
-                Some(col + 1)
-            } else {
-                None
-            }
+            if col + 1 < ncols { Some(col + 1) } else { None }
         } else {
             Some(col)
         };
@@ -2472,8 +2528,7 @@ pub fn table(ui: &mut Ui, state: &mut TableState, cfg: TableConfig<'_>) -> Table
                     } else {
                         // Stretch boundary: the neighbour's RIGHT edge is
                         // fixed, so dragging moves its LEFT edge instead.
-                        let right =
-                            ox + row_hw + effective[..=target].iter().sum::<f32>();
+                        let right = ox + row_hw + effective[..=target].iter().sum::<f32>();
                         (right - p.x).clamp(cfg.min_col_w, 1200.0)
                     };
                     // Stored widths are base-scale: convert the dragged
@@ -2515,9 +2570,9 @@ pub fn table(ui: &mut Ui, state: &mut TableState, cfg: TableConfig<'_>) -> Table
             );
             if body.width() > 8.0 && body.height() > 8.0 {
                 let wrap_w = (body.width() - 24.0).max(40.0);
-                let galley = ui.ctx().fonts_mut(|f| {
-                    f.layout(t.clone(), header_font(ui), Color32::WHITE, wrap_w)
-                });
+                let galley = ui
+                    .ctx()
+                    .fonts_mut(|f| f.layout(t.clone(), header_font(ui), Color32::WHITE, wrap_w));
                 let pos = body.center() - galley.size() * 0.5;
                 ui.painter().galley(pos, galley, visuals.weak_text_color());
             }
@@ -2786,10 +2841,7 @@ pub fn auto_table(ui: &mut Ui, cfg: AutoTableConfig<'_>) -> AutoTableOutcome {
             if let Some(Some(galley)) = layouts.get(ri).and_then(|v| v.get(c)) {
                 let indent = row.cells.get(c).map(|c| c.indent).unwrap_or(0.0);
                 painter.with_clip_rect(cell_rect).galley(
-                    pos2(
-                        cell_rect.left() + pad_x + indent,
-                        cell_rect.top() + pad_y,
-                    ),
+                    pos2(cell_rect.left() + pad_x + indent, cell_rect.top() + pad_y),
                     galley.clone(),
                     text_normal,
                 );
@@ -2905,7 +2957,10 @@ mod tests {
         remember_column_widths(Some("t1"), &[10.0, 20.5]);
         remember_column_widths(None, &[1.0]);
         let changed = take_column_width_changes().expect("dirty entry");
-        assert_eq!(changed.get("t1").map(|v| v.as_slice()), Some(&[10.0f32, 20.5][..]));
+        assert_eq!(
+            changed.get("t1").map(|v| v.as_slice()),
+            Some(&[10.0f32, 20.5][..])
+        );
         assert_eq!(changed.len(), 1, "keyless remember must not dirty");
         assert!(take_column_width_changes().is_none(), "dirty drains once");
         set_saved_column_widths(&old);
@@ -3108,7 +3163,10 @@ mod tests {
         let _guard = crate::ui::measure_guard();
         let ctx = crate::ui::measure_context();
         let input = egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(800.0, 600.0))),
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                vec2(800.0, 600.0),
+            )),
             ..Default::default()
         };
         let mut btn_h = 0.0;
@@ -3153,7 +3211,10 @@ mod tests {
         let lctx = egui::Context::default();
         lctx.set_visuals(crate::ui::themed_visuals(true));
         let linput = egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(800.0, 600.0))),
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                vec2(800.0, 600.0),
+            )),
             ..Default::default()
         };
         let mut out = lctx.run_ui(linput, |ui| {
@@ -3194,8 +3255,12 @@ mod tests {
                 .x
             })
         };
-        let lines =
-            wrap_caption_lines(&ctx, "Проверить актуальность", TOOL_CAP_MAX_W, TOOL_CAP_MAX_ROWS);
+        let lines = wrap_caption_lines(
+            &ctx,
+            "Проверить актуальность",
+            TOOL_CAP_MAX_W,
+            TOOL_CAP_MAX_ROWS,
+        );
         assert_eq!(lines.len(), 2, "caption must wrap into two rows: {lines:?}");
         assert!(lines.iter().all(|l| width(l) <= TOOL_CAP_MAX_W + 0.5));
         let lines = wrap_caption_lines(
@@ -3233,19 +3298,22 @@ mod tests {
                 ..Default::default()
             },
             |ui| {
-                h[0] = tool_button(ui, VectorIcon::Close, "Save", true).rect.height();
+                h[0] = tool_button(ui, VectorIcon::Close, "Save", true)
+                    .rect
+                    .height();
                 h[1] = tool_button_sub(ui, VectorIcon::Close, "Save", "Google", true)
                     .rect
                     .height();
-                h[2] = tool_button(ui, VectorIcon::Close, two_line, true).rect.height();
+                h[2] = tool_button(ui, VectorIcon::Close, two_line, true)
+                    .rect
+                    .height();
                 h[3] = tool_button_sub(ui, VectorIcon::Close, two_line, "sub", true)
                     .rect
                     .height();
             },
         );
         out.textures_delta.clear();
-        let line_h = ctx
-            .fonts_mut(|f| f.row_height(&FontId::proportional(TOOL_CAP_FONT_PX)));
+        let line_h = ctx.fonts_mut(|f| f.row_height(&FontId::proportional(TOOL_CAP_FONT_PX)));
         // 1-line label + sublabel: same height as the plain cell (two rows).
         assert!(
             (h[1] - h[0]).abs() < 0.5,
@@ -3292,7 +3360,14 @@ mod tests {
                      clicked: &mut bool| {
             let mut out = ctx.run_ui(input(at), |ui| {
                 let mut t = String::new();
-                let o = tool_field(ui, VectorIcon::Search, &mut t, "Search on HF", FIELD_W, true);
+                let o = tool_field(
+                    ui,
+                    VectorIcon::Search,
+                    &mut t,
+                    "Search on HF",
+                    FIELD_W,
+                    true,
+                );
                 *out_geo = Some((o.icon_rect, o.field_rect));
                 *clicked = o.icon_clicked;
             });
@@ -3417,10 +3492,7 @@ mod tests {
         assert!(clicked, "click on the in-field clear zone must fire");
         // Invisible button never fires.
         let mut clicked2 = true;
-        frame(
-            vec![egui::Event::PointerMoved(corner)],
-            &mut clicked2,
-        );
+        frame(vec![egui::Event::PointerMoved(corner)], &mut clicked2);
         frame(
             vec![
                 egui::Event::PointerButton {
@@ -3443,7 +3515,10 @@ mod tests {
         let mut out = ctx.run_ui(
             {
                 let mut i = egui::RawInput::default();
-                i.screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(300.0, 100.0)));
+                i.screen_rect = Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(300.0, 100.0),
+                ));
                 i.events = vec![egui::Event::PointerButton {
                     pos: corner,
                     button: egui::PointerButton::Primary,
@@ -3518,14 +3593,19 @@ mod tests {
                 }
             }
         }
-        assert!(vertical == 0, "photo-style tables have no column separators");
+        assert!(
+            vertical == 0,
+            "photo-style tables have no column separators"
+        );
         assert!(
             horizontal >= 2,
             "header hairline + row separator expected, got {horizontal}"
         );
         // No header band: no rect filled with the old header tint inside the table.
         let band = out.shapes.iter().any(|sh| match &sh.shape {
-            egui::epaint::Shape::Rect(r) => r.fill == expected_header_fill && r.rect.width() > 100.0,
+            egui::epaint::Shape::Rect(r) => {
+                r.fill == expected_header_fill && r.rect.width() > 100.0
+            }
             _ => false,
         });
         assert!(!band, "header band must be gone (photo style)");
@@ -3559,7 +3639,11 @@ mod tests {
                 }
             }
         }
-        assert_eq!(found, [true, true, true], "uppercase header captions missing");
+        assert_eq!(
+            found,
+            [true, true, true],
+            "uppercase header captions missing"
+        );
         // Borderless table: no outer stroke around the view.
         let stroked = out.shapes.iter().any(|sh| match &sh.shape {
             egui::epaint::Shape::Rect(r) => r.stroke.width > 0.0 && r.rect.width() > 300.0,
@@ -3575,8 +3659,10 @@ mod tests {
         let _guard = crate::ui::measure_guard();
         let ctx = egui::Context::default();
         let old_delay = ctx.style_of(egui::Theme::Dark).interaction.tooltip_delay;
-        let old_still =
-            ctx.style_of(egui::Theme::Dark).interaction.show_tooltips_only_when_still;
+        let old_still = ctx
+            .style_of(egui::Theme::Dark)
+            .interaction
+            .show_tooltips_only_when_still;
         ctx.all_styles_mut(|s| {
             s.interaction.tooltip_delay = 0.0;
             s.interaction.show_tooltips_only_when_still = false;
@@ -3805,26 +3891,41 @@ mod tests {
         let head_y = 13.0;
         // Drag the divider 60 px to the LEFT: the B column's right edge is
         // fixed, so its left edge follows the pointer and B grows.
-        run(&mut state, vec![egui::Event::PointerMoved(egui::pos2(divider_x, head_y))]);
-        run(&mut state, vec![
-            egui::Event::PointerMoved(egui::pos2(divider_x, head_y)),
-            egui::Event::PointerButton {
-                pos: egui::pos2(divider_x, head_y),
-                button: egui::PointerButton::Primary,
-                pressed: true,
-                modifiers: egui::Modifiers::default(),
-            },
-        ]);
-        run(&mut state, vec![egui::Event::PointerMoved(egui::pos2(divider_x - 60.0, head_y))]);
-        run(&mut state, vec![
-            egui::Event::PointerMoved(egui::pos2(divider_x - 60.0, head_y)),
-            egui::Event::PointerButton {
-                pos: egui::pos2(divider_x - 60.0, head_y),
-                button: egui::PointerButton::Primary,
-                pressed: false,
-                modifiers: egui::Modifiers::default(),
-            },
-        ]);
+        run(
+            &mut state,
+            vec![egui::Event::PointerMoved(egui::pos2(divider_x, head_y))],
+        );
+        run(
+            &mut state,
+            vec![
+                egui::Event::PointerMoved(egui::pos2(divider_x, head_y)),
+                egui::Event::PointerButton {
+                    pos: egui::pos2(divider_x, head_y),
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::default(),
+                },
+            ],
+        );
+        run(
+            &mut state,
+            vec![egui::Event::PointerMoved(egui::pos2(
+                divider_x - 60.0,
+                head_y,
+            ))],
+        );
+        run(
+            &mut state,
+            vec![
+                egui::Event::PointerMoved(egui::pos2(divider_x - 60.0, head_y)),
+                egui::Event::PointerButton {
+                    pos: egui::pos2(divider_x - 60.0, head_y),
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::default(),
+                },
+            ],
+        );
         assert!(
             state.widths[1] > w1_before + 30.0,
             "dragging the stretch-column boundary must grow the neighbour: {:?} -> {:?}",
@@ -3834,17 +3935,23 @@ mod tests {
         let w1_dragged = state.widths[1];
         // Double click on the (now moved) divider auto-fits the neighbour.
         let divider_x2 = size.x - (state.widths[1] + state.widths[2]);
-        run(&mut state, vec![egui::Event::PointerMoved(egui::pos2(divider_x2, head_y))]);
+        run(
+            &mut state,
+            vec![egui::Event::PointerMoved(egui::pos2(divider_x2, head_y))],
+        );
         for pressed in [true, false, true, false] {
-            run(&mut state, vec![
-                egui::Event::PointerMoved(egui::pos2(divider_x2, head_y)),
-                egui::Event::PointerButton {
-                    pos: egui::pos2(divider_x2, head_y),
-                    button: egui::PointerButton::Primary,
-                    pressed,
-                    modifiers: egui::Modifiers::default(),
-                },
-            ]);
+            run(
+                &mut state,
+                vec![
+                    egui::Event::PointerMoved(egui::pos2(divider_x2, head_y)),
+                    egui::Event::PointerButton {
+                        pos: egui::pos2(divider_x2, head_y),
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::default(),
+                    },
+                ],
+            );
         }
         // The auto-fit width is the natural content width of column B
         // («b0»/«b1» + header), back from the stretched drag width.
@@ -3877,7 +3984,11 @@ mod tests {
         ))
         .collect();
         let mut out = ctx.run_ui(input, |ui| {
-            let tabs = vec![TabSpec::new("One"), TabSpec::new("Two"), TabSpec::new("Three")];
+            let tabs = vec![
+                TabSpec::new("One"),
+                TabSpec::new("Two"),
+                TabSpec::new("Three"),
+            ];
             tab_bar(ui, "tab_square_test", &tabs, 1);
         });
         out.textures_delta.clear();
@@ -3929,7 +4040,11 @@ mod tests {
         .collect();
         let mut captured = (egui::Rect::ZERO, Color32::BLACK, 0.0, 0.0);
         let mut out = ctx.run_ui(input, |ui| {
-            let tabs = vec![TabSpec::new("One"), TabSpec::new("Two"), TabSpec::new("Three")];
+            let tabs = vec![
+                TabSpec::new("One"),
+                TabSpec::new("Two"),
+                TabSpec::new("Three"),
+            ];
             let bar = tab_bar(ui, "pane_round_test", &tabs, 0);
             let fill = tab_pane_fill(ui);
             let bottom = bar.bottom;
@@ -4081,13 +4196,20 @@ mod tests {
             texts.iter().any(|t| t == "▲"),
             "sort arrow must stay after the glyph header: {texts:?}"
         );
-        assert!(texts.iter().any(|t| t == "VALUE"), "other headers stay text");
+        assert!(
+            texts.iter().any(|t| t == "VALUE"),
+            "other headers stay text"
+        );
         // Glyph painted by `paint_icon_on`; the topmost mesh is the header
         // one (the status cell paints its own glyph below the header).
         let header_glyph = glyphs
             .iter()
             .copied()
-            .min_by(|a, b| a.top().partial_cmp(&b.top()).unwrap_or(std::cmp::Ordering::Equal))
+            .min_by(|a, b| {
+                a.top()
+                    .partial_cmp(&b.top())
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            })
             .expect("header glyph painted");
         assert!(
             (header_glyph.center().y - value_center_y).abs() < 3.0,
@@ -4127,7 +4249,10 @@ mod tests {
         let ctx = crate::ui::measure_context();
         // No tooltip delay so a single hovered frame shows the tooltip.
         let old_delay = ctx.style_of(egui::Theme::Dark).interaction.tooltip_delay;
-        let old_still = ctx.style_of(egui::Theme::Dark).interaction.show_tooltips_only_when_still;
+        let old_still = ctx
+            .style_of(egui::Theme::Dark)
+            .interaction
+            .show_tooltips_only_when_still;
         ctx.all_styles_mut(|s| {
             s.interaction.tooltip_delay = 0.0;
             s.interaction.show_tooltips_only_when_still = false;
@@ -4156,10 +4281,7 @@ mod tests {
         let rows = vec![UiRow::new(vec![UiCell::new(long), UiCell::new("b")])];
         // Narrow persisted columns so the first cell overflows its cell.
         let old_widths = saved_column_widths();
-        set_saved_column_widths(&HashMap::from([(
-            "ovf_tip".to_string(),
-            vec![40.0, 40.0],
-        )]));
+        set_saved_column_widths(&HashMap::from([("ovf_tip".to_string(), vec![40.0, 40.0])]));
         let mut state = TableState::default().with_key("ovf_tip");
         // Force a narrow first column: the stretch column takes the rest,
         // the first column stays at its minimum width.
@@ -4208,7 +4330,10 @@ mod tests {
         let _guard = crate::ui::measure_guard();
         let ctx = crate::ui::measure_context();
         let input = egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(800.0, 600.0))),
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                vec2(800.0, 600.0),
+            )),
             ..Default::default()
         };
         let mut rest_top = 0.0;
@@ -4250,10 +4375,9 @@ mod tests {
             screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
             ..Default::default()
         };
-        input.events.push(egui::Event::PointerMoved(egui::pos2(
-            size.x / 2.0,
-            14.0,
-        )));
+        input
+            .events
+            .push(egui::Event::PointerMoved(egui::pos2(size.x / 2.0, 14.0)));
         let mut text = String::new();
         let mut has_accent_frame = false;
         // The first frame warms the widget id; the second one is already in
@@ -4264,9 +4388,7 @@ mod tests {
             });
             out.textures_delta.clear();
             has_accent_frame = out.shapes.iter().any(|sh| match &sh.shape {
-                egui::epaint::Shape::Rect(r) => {
-                    r.stroke.width > 0.0 && r.stroke.color == accent
-                }
+                egui::epaint::Shape::Rect(r) => r.stroke.width > 0.0 && r.stroke.color == accent,
                 _ => false,
             });
             if has_accent_frame {
@@ -4279,17 +4401,18 @@ mod tests {
         ctx.memory_mut(|m| m.request_focus(id));
         let mut focused_frame = false;
         for _ in 0..2 {
-            let mut out = ctx.run_ui(egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
-                ..Default::default()
-            }, |ui| {
-                egui::TextEdit::singleline(&mut text).id(id).show(ui);
-            });
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                    ..Default::default()
+                },
+                |ui| {
+                    egui::TextEdit::singleline(&mut text).id(id).show(ui);
+                },
+            );
             out.textures_delta.clear();
             focused_frame = out.shapes.iter().any(|sh| match &sh.shape {
-                egui::epaint::Shape::Rect(r) => {
-                    r.stroke.width > 1.2 && r.stroke.color == accent
-                }
+                egui::epaint::Shape::Rect(r) => r.stroke.width > 1.2 && r.stroke.color == accent,
                 _ => false,
             });
             if focused_frame {
@@ -4300,6 +4423,66 @@ mod tests {
             focused_frame,
             "focused text field must use a stronger accent frame"
         );
+    }
+
+    #[test]
+    fn accent_control_themes_cover_drag_values_and_checkboxes() {
+        let accent = Color32::from_rgb(30, 160, 90);
+        let ctx = egui::Context::default();
+        ctx.set_visuals(crate::ui::themed_visuals_with_accent(false, accent));
+        install_accent_control_themes(&ctx);
+
+        let mut value = 6881i64;
+        let mut input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(400.0, 120.0),
+            )),
+            ..Default::default()
+        };
+        input
+            .events
+            .push(egui::Event::PointerMoved(egui::pos2(70.0, 14.0)));
+        let mut drag_hover = false;
+        for _ in 0..2 {
+            let mut out = ctx.run_ui(input.clone(), |ui| {
+                ui.add(
+                    egui::DragValue::new(&mut value)
+                        .range(0..=9999)
+                        .min_size(egui::vec2(120.0, 22.0)),
+                );
+            });
+            out.textures_delta.clear();
+            drag_hover = out.shapes.iter().any(|sh| match &sh.shape {
+                egui::epaint::Shape::Rect(r) => r.stroke.width > 0.0 && r.stroke.color == accent,
+                _ => false,
+            });
+            if drag_hover {
+                break;
+            }
+        }
+        assert!(
+            drag_hover,
+            "hovered numeric DragValue must use the accent frame"
+        );
+
+        let mut checked = false;
+        input.events = vec![egui::Event::PointerMoved(egui::pos2(10.0, 10.0))];
+        let mut check_hover = false;
+        for _ in 0..2 {
+            let mut out = ctx.run_ui(input.clone(), |ui| {
+                ui.checkbox(&mut checked, "");
+            });
+            out.textures_delta.clear();
+            check_hover = out.shapes.iter().any(|sh| match &sh.shape {
+                egui::epaint::Shape::Rect(r) => r.stroke.width > 0.0 && r.stroke.color == accent,
+                _ => false,
+            });
+            if check_hover {
+                break;
+            }
+        }
+        assert!(check_hover, "hovered checkbox must use the accent frame");
     }
 
     #[test]
@@ -4327,8 +4510,7 @@ mod tests {
         let mut changed = false;
         let mut outside = false;
         let mut out = ctx.run_ui(input, |ui| {
-            let inside =
-                egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400.0, 300.0));
+            let inside = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400.0, 300.0));
             changed = wheel_zoom(ui, inside);
             // The same frame outside the rect must not react.
             outside = wheel_zoom(
@@ -4712,4 +4894,3 @@ mod tests {
         assert!(h.top() >= TAB_H - 3.0, "accent must not sit at the top");
     }
 }
-

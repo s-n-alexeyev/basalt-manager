@@ -910,6 +910,7 @@
       "other": "{count} мадэлі"
     },
     "Verified": "Пацверджана",
+    "Actual": "Актуальна",
     "Unverified": "Не пацверджана",
     "Value {value}: the whole n-gram table is locked in RAM at start (mmap); its rows are read from memory.": "Значэнне {value}: вся n-gram таблица фіксуецца ў RAM пры старце (mmap); яе радкі чытаюцца з памяці.",
     "Value {value}: the table's rows are read from the SSD on demand (4 KiB reads); the table stays out of RAM. Default mode.": "Значэнне {value}: радкі табліцы чытаюцца з SSD па патрэбе (чыхтанні па 4 КіБ); таблица не займае RAM. Рэжым па змаўчанні.",

@@ -877,6 +877,7 @@
     "Engine endpoint": "引擎端点",
     "{count} models": "{count} 个模型",
     "Verified": "已验证",
+    "Actual": "最新",
     "Unverified": "未验证",
     "Value {value}: the whole n-gram table is locked in RAM at start (mmap); its rows are read from memory.": "值 {value}：整个 n-gram 表在启动时锁定在 RAM 中（mmap）；其行从内存读取。",
     "Value {value}: the table's rows are read from the SSD on demand (4 KiB reads); the table stays out of RAM. Default mode.": "值 {value}：表的行按需从 SSD 读取（4 KiB 读取）；表不占用 RAM。默认模式。",

@@ -10,7 +10,7 @@ use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 
-use egui::{pos2, Rect, Ui};
+use egui::{Rect, Ui, pos2};
 
 use crate::i18n;
 use crate::torrent::create::{quote_path, torrent_with_url_list};
@@ -394,6 +394,18 @@ fn url_port(url: &str) -> String {
         })
 }
 
+/// Initial value for «Open torrent from address»: prefill the field only when
+/// the clipboard already contains a usable magnet link, HTTP(S) .torrent URL or
+/// info-hash. Any other clipboard text leaves the prompt empty (user request
+/// 31.12.2026: «если в буфере обмена подходящая ссылка, то заполнить автоматически»).
+pub fn open_address_default(clipboard_text: &str) -> String {
+    let text = clipboard_text.trim();
+    if text.is_empty() || source_from_text(text).is_err() {
+        return String::new();
+    }
+    text.to_string()
+}
+
 /// Parse the free-text «Open address» input: magnet, .torrent URL or info
 /// hash. Returns a source or a localized error caption.
 pub fn source_from_text(text: &str) -> Result<crate::torrent::client::TorrentSource, String> {
@@ -441,11 +453,7 @@ fn persist_share_widths(overrides: &[Option<f32>; 8]) {
 /// width was explicitly resized. `needs_h_scroll` is true only when the real
 /// column total exceeds the viewport by more than a sub-pixel rounding tail;
 /// an exactly fitting table must not paint a horizontal scrollbar.
-fn share_table_widths(
-    overrides: &[Option<f32>; 8],
-    panel_w: f32,
-    zoom: f32,
-) -> (Vec<f32>, bool) {
+fn share_table_widths(overrides: &[Option<f32>; 8], panel_w: f32, zoom: f32) -> (Vec<f32>, bool) {
     let mut widths: Vec<f32> = (0..8)
         .map(|c| overrides[c].unwrap_or(DEFAULT_COL_W[c]) * zoom)
         .collect();
@@ -728,11 +736,18 @@ impl TorrentShareApp {
         let sh = self.shared.clone();
         let (tx, rx) = channel();
         std::thread::spawn(move || {
+            // Clipboard access is best-effort and may fail (no clipboard
+            // owner, Wayland restriction); a failed read is simply an empty
+            // field. Validation uses the exact same parser as the OK button.
+            let clipboard = arboard::Clipboard::new()
+                .and_then(|mut c| c.get_text())
+                .unwrap_or_default();
+            let initial = open_address_default(&clipboard);
             let answer = super::install::ask_text(
                 &sh,
                 &i18n::tr("Open torrent from address"),
                 &i18n::tr("Paste a magnet link, .torrent URL or info hash"),
-                "",
+                &initial,
             );
             let _ = tx.send(answer);
         });
@@ -998,13 +1013,8 @@ impl TorrentShareApp {
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
                 use crate::ui::vector_icons::VectorIcon;
-                if widgets::tool_button(
-                    ui,
-                    VectorIcon::Folder,
-                    &i18n::tr("Open .torrent…"),
-                    true,
-                )
-                .clicked()
+                if widgets::tool_button(ui, VectorIcon::Folder, &i18n::tr("Open .torrent…"), true)
+                    .clicked()
                 {
                     action = Some(UiAction::OpenTorrent);
                 }
@@ -1059,13 +1069,8 @@ impl TorrentShareApp {
                     }
                 }
                 widgets::tool_separator(ui);
-                if widgets::tool_button(
-                    ui,
-                    VectorIcon::Folder,
-                    &i18n::tr("Open folder"),
-                    has_sel,
-                )
-                .clicked()
+                if widgets::tool_button(ui, VectorIcon::Folder, &i18n::tr("Open folder"), has_sel)
+                    .clicked()
                 {
                     if let Some(s) = pre_sel.clone() {
                         action = Some(UiAction::OpenFolder(s));
@@ -1230,8 +1235,7 @@ impl TorrentShareApp {
                         // Collapsible groups: the header folds the group
                         // down to «header + total count» (user request
                         // 29.12.2026), persisted in the config.
-                        let mut state_collapsed =
-                            self.shared.with_config(|c| c.ts_state_collapsed);
+                        let mut state_collapsed = self.shared.with_config(|c| c.ts_state_collapsed);
                         let total_all = self.snapshots.len();
                         if sidebar_group_header(
                             ui,
@@ -1293,8 +1297,7 @@ impl TorrentShareApp {
                                     .iter()
                                     .filter(|s| s.trackers.iter().any(|t| t.url == url))
                                     .count();
-                                let selected =
-                                    self.tracker_filter.as_deref() == Some(url.as_str());
+                                let selected = self.tracker_filter.as_deref() == Some(url.as_str());
                                 let label = tracker_host(&url);
                                 let resp = sidebar_row(ui, &label, count, selected);
                                 if resp.clicked() {
@@ -1458,22 +1461,21 @@ impl TorrentShareApp {
                                 // request 30.12.2026: «в самом теле таба
                                 // сделай отступ чтобы не прилипали данные к
                                 // краям»).
-                                egui::Frame::new()
-                                    .inner_margin(egui::Margin::same(8))
-                                    .show(ui, |ui| match &selected_snapshot {
-                                        Some(snap) => {
-                                            render_detail_body(ui, detail_tab, snap)
-                                        }
+                                egui::Frame::new().inner_margin(egui::Margin::same(8)).show(
+                                    ui,
+                                    |ui| match &selected_snapshot {
+                                        Some(snap) => render_detail_body(ui, detail_tab, snap),
                                         None => {
                                             ui.add_space(12.0);
                                             ui.label(
-                                                egui::RichText::new(
-                                                    i18n::tr("No torrent selected"),
-                                                )
+                                                egui::RichText::new(i18n::tr(
+                                                    "No torrent selected",
+                                                ))
                                                 .weak(),
                                             );
                                         }
-                                    });
+                                    },
+                                );
                             });
                     },
                 );
@@ -1530,373 +1532,376 @@ impl TorrentShareApp {
                 egui::Margin::ZERO,
             ))
             .show(ui, |ui| {
-            if !self.polled {
-                // Synchronous placeholder until the first runtime snapshot
-                // arrives (user report 29.12.2026: toolbar renders first,
-                // content fills later).
-                ui.label(egui::RichText::new(i18n::tr("Loading data…")).weak());
-                ui.add_space(4.0);
-            }
-            let panel_w = ui.available_width().max(320.0);
-            // Global table zoom (Ctrl+wheel, 26.12.2026): stored column
-            // widths are base-scale and rendered scaled by the zoom
-            // (proportional table scaling — user: «масштабирование очень
-            // резкое»); the trailing column absorbs the remaining viewport
-            // width in SCREEN space.
-            let zoom = widgets::table_zoom();
-            // Size the trailing column to the ACTUAL central viewport (after
-            // the sidebar took its width); measuring from the root UI made the
-            // table wider than the panel and clipped the last columns.
-            let (widths, needs_h_scroll) =
-                share_table_widths(&self.col_w_override, panel_w, zoom);
-            let total_w: f32 = widths.iter().sum::<f32>().max(panel_w);
-            let border = widgets::border_color(ui);
-            let stroke = egui::Stroke::new(1.0, border);
-            let head_h = HEAD_H * zoom;
-            let row_h = ROW_H * zoom;
-            widgets::wheel_zoom(ui, ui.available_rect_before_wrap());
-            // Natural widths for double-click autosize (header + widest
-            // cell), converted back to base scale (fonts are zoom-scaled).
-            let natural: [f32; 8] = {
-                let mut nat = [0.0f32; 8];
-                for col in 0..8 {
-                    let header = format!("{} ▲", headers[col]);
-                    let mut max_w = measure_text_width(ui, &header);
-                    for (_, cells) in &rows_view {
-                        max_w = max_w.max(measure_text_width(ui, &cells[col]));
-                    }
-                    nat[col] =
-                        ((max_w + 16.0).clamp(60.0, 800.0)) / zoom.max(f32::EPSILON);
+                if !self.polled {
+                    // Synchronous placeholder until the first runtime snapshot
+                    // arrives (user report 29.12.2026: toolbar renders first,
+                    // content fills later).
+                    ui.label(egui::RichText::new(i18n::tr("Loading data…")).weak());
+                    ui.add_space(4.0);
                 }
-                nat
-            };
-
-            egui::ScrollArea::horizontal()
-                .id_salt("ts_hscroll")
-                .auto_shrink([false, false])
-                // An exactly fitting table has nothing to scroll horizontally;
-                // never let rounding reserve/paint its bar in that case.
-                .scroll_bar_visibility(if needs_h_scroll {
-                    egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded
-                } else {
-                    egui::scroll_area::ScrollBarVisibility::AlwaysHidden
-                })
-                .show(ui, |ui| {
-                    ui.set_min_width(if needs_h_scroll { total_w } else { panel_w });
-                    // Stationary header band.
-                    let head_pos = ui.cursor().min;
-                    let head_rect = ui
-                        .allocate_rect(
-                            Rect::from_min_size(head_pos, egui::vec2(total_w, head_h)),
-                            egui::Sense::hover(),
-                        )
-                        .rect;
-                    let hp = ui.painter();
-                    // Photo-style table header (27.12.2026): bandless,
-                    // uppercase weak captions + a hairline underneath.
-                    hp.hline(head_rect.x_range(), head_rect.bottom() - 0.5, stroke);
-                    let hfont = widgets::scale_font(&egui::TextStyle::Body.resolve(ui.style()));
-                    let hcolor = ui.visuals().weak_text_color();
-                    let mut hx = head_rect.left();
+                let panel_w = ui.available_width().max(320.0);
+                // Global table zoom (Ctrl+wheel, 26.12.2026): stored column
+                // widths are base-scale and rendered scaled by the zoom
+                // (proportional table scaling — user: «масштабирование очень
+                // резкое»); the trailing column absorbs the remaining viewport
+                // width in SCREEN space.
+                let zoom = widgets::table_zoom();
+                // Size the trailing column to the ACTUAL central viewport (after
+                // the sidebar took its width); measuring from the root UI made the
+                // table wider than the panel and clipped the last columns.
+                let (widths, needs_h_scroll) =
+                    share_table_widths(&self.col_w_override, panel_w, zoom);
+                let total_w: f32 = widths.iter().sum::<f32>().max(panel_w);
+                let border = widgets::border_color(ui);
+                let stroke = egui::Stroke::new(1.0, border);
+                let head_h = HEAD_H * zoom;
+                let row_h = ROW_H * zoom;
+                widgets::wheel_zoom(ui, ui.available_rect_before_wrap());
+                // Natural widths for double-click autosize (header + widest
+                // cell), converted back to base scale (fonts are zoom-scaled).
+                let natural: [f32; 8] = {
+                    let mut nat = [0.0f32; 8];
                     for col in 0..8 {
-                        let w = widths[col];
-                        let cell_rect = Rect::from_min_size(
-                            egui::pos2(hx, head_rect.top()),
-                            egui::vec2(w, head_h),
-                        );
-                        let sort_rect = Rect::from_min_max(
-                            egui::pos2(cell_rect.left() + 4.0, cell_rect.top()),
-                            egui::pos2(cell_rect.right() - 4.0, cell_rect.bottom()),
-                        );
-                        let resp = ui.interact(
-                            sort_rect,
-                            egui::Id::unique(("ts_hdr_sort", col)),
-                            egui::Sense::click(),
-                        );
-                        if resp.clicked() {
-                            if self.sort_col == Some(col) {
-                                self.sort_desc = !self.sort_desc;
-                            } else {
-                                self.sort_col = Some(col);
-                                self.sort_desc = false;
-                            }
-                            self.selected_key = None;
+                        let header = format!("{} ▲", headers[col]);
+                        let mut max_w = measure_text_width(ui, &header);
+                        for (_, cells) in &rows_view {
+                            max_w = max_w.max(measure_text_width(ui, &cells[col]));
                         }
-                        if resp.hovered() {
-                            hp.rect_filled(
-                                sort_rect,
-                                0,
-                                if ui.visuals().dark_mode {
-                                    egui::Color32::from_white_alpha(10)
-                                } else {
-                                    egui::Color32::from_white_alpha(6)
-                                },
-                            );
-                        }
-                        let sep = Rect::from_center_size(
-                            egui::pos2(cell_rect.right(), cell_rect.center().y),
-                            egui::vec2(7.0, head_h),
-                        );
-                        let sresp = ui.interact(
-                            sep,
-                            egui::Id::unique(("ts_sep", col)),
-                            egui::Sense::click_and_drag(),
-                        );
-                        if sresp.double_clicked() {
-                            self.col_w_override[col] = Some(natural[col]);
-                            persist_share_widths(&self.col_w_override);
-                        } else if sresp.dragged() {
-                            if let Some(p) = ui.ctx().input(|i| i.pointer.interact_pos()) {
-                                let left = head_rect.left() + widths[..col].iter().sum::<f32>();
-                                let new_w = (p.x - left).clamp(60.0, 800.0);
-                                // Stored overrides are base-scale so the zoom
-                                // keeps scaling them proportionally.
-                                self.col_w_override[col] =
-                                    Some(new_w / zoom.max(f32::EPSILON));
-                                persist_share_widths(&self.col_w_override);
-                            }
-                        }
-                        if sresp.hovered() || sresp.dragged() {
-                            ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
-                            hp.vline(
-                                cell_rect.right(),
-                                head_rect.y_range().shrink(3.0),
-                                egui::Stroke::new(2.0, ui.visuals().weak_text_color()),
-                            );
-                        }
-                        let arrow = if self.sort_col == Some(col) {
-                            if self.sort_desc { " ▼" } else { " ▲" }
-                        } else {
-                            ""
-                        };
-                        let label = format!("{}{arrow}", headers[col].to_uppercase());
-                        let galley = ui
-                            .ctx()
-                            .fonts_mut(|f| f.layout_no_wrap(label, hfont.clone(), hcolor));
-                        let pos = if align_right[col] {
-                            egui::pos2(
-                                hx + w - 8.0 - galley.size().x,
-                                head_rect.center().y - galley.size().y * 0.5,
-                            )
-                        } else {
-                            egui::pos2(hx + 8.0, head_rect.center().y - galley.size().y * 0.5)
-                        };
-                        hp.galley(pos, galley, hcolor);
-                        hx += w;
+                        nat[col] = ((max_w + 16.0).clamp(60.0, 800.0)) / zoom.max(f32::EPSILON);
                     }
+                    nat
+                };
 
-                    // Scrollable body under the stationary header (same
-                    // horizontal scroll lane as the header).
-                    let body_h = ui.available_height().max(60.0);
-                    egui::ScrollArea::vertical()
-                        .id_salt("ts_vscroll")
-                        .auto_shrink([false, false])
-                        .max_height(body_h)
-                        .show(ui, |ui| {
-                            ui.set_min_width(total_w);
-                            let body_font = widgets::scale_font(&egui::TextStyle::Body.resolve(ui.style()));
-                            for (ri, (snap, cells)) in rows_view.iter().enumerate() {
-                                let row_pos = ui.cursor().min;
-                                let resp = ui.allocate_rect(
-                                    Rect::from_min_size(row_pos, egui::vec2(total_w, row_h)),
-                                    egui::Sense::click(),
-                                );
-                                let row_rect = resp.rect;
-                                let selected = self
-                                    .selected_key
-                                    .as_deref()
-                                    .map(|k| k == snap.registry_key)
-                                    .unwrap_or(false);
-                                let painter = ui.painter().with_clip_rect(row_rect);
-                                if selected {
-                                    painter.rect_filled(
-                                        row_rect,
-                                        0.0,
-                                        ui.visuals().selection.bg_fill,
-                                    );
+                egui::ScrollArea::horizontal()
+                    .id_salt("ts_hscroll")
+                    .auto_shrink([false, false])
+                    // An exactly fitting table has nothing to scroll horizontally;
+                    // never let rounding reserve/paint its bar in that case.
+                    .scroll_bar_visibility(if needs_h_scroll {
+                        egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded
+                    } else {
+                        egui::scroll_area::ScrollBarVisibility::AlwaysHidden
+                    })
+                    .show(ui, |ui| {
+                        ui.set_min_width(if needs_h_scroll { total_w } else { panel_w });
+                        // Stationary header band.
+                        let head_pos = ui.cursor().min;
+                        let head_rect = ui
+                            .allocate_rect(
+                                Rect::from_min_size(head_pos, egui::vec2(total_w, head_h)),
+                                egui::Sense::hover(),
+                            )
+                            .rect;
+                        let hp = ui.painter();
+                        // Photo-style table header (27.12.2026): bandless,
+                        // uppercase weak captions + a hairline underneath.
+                        hp.hline(head_rect.x_range(), head_rect.bottom() - 0.5, stroke);
+                        let hfont = widgets::scale_font(&egui::TextStyle::Body.resolve(ui.style()));
+                        let hcolor = ui.visuals().weak_text_color();
+                        let mut hx = head_rect.left();
+                        for col in 0..8 {
+                            let w = widths[col];
+                            let cell_rect = Rect::from_min_size(
+                                egui::pos2(hx, head_rect.top()),
+                                egui::vec2(w, head_h),
+                            );
+                            let sort_rect = Rect::from_min_max(
+                                egui::pos2(cell_rect.left() + 4.0, cell_rect.top()),
+                                egui::pos2(cell_rect.right() - 4.0, cell_rect.bottom()),
+                            );
+                            let resp = ui.interact(
+                                sort_rect,
+                                egui::Id::unique(("ts_hdr_sort", col)),
+                                egui::Sense::click(),
+                            );
+                            if resp.clicked() {
+                                if self.sort_col == Some(col) {
+                                    self.sort_desc = !self.sort_desc;
+                                } else {
+                                    self.sort_col = Some(col);
+                                    self.sort_desc = false;
                                 }
-                                let base_color = if selected {
-                                    text_on_selection(ui)
-                                } else {
-                                    ui.visuals().text_color()
-                                };
-                                let name_color = if matches!(
-                                    snap.phase,
-                                    TorrentPhase::Seeding | TorrentPhase::Completed
-                                ) && !selected
-                                {
-                                    phase_color(ui, snap.phase)
-                                } else {
-                                    base_color
-                                };
-                                let mut cx = row_rect.left();
-                                for col in 0..8 {
-                                    let w = widths[col];
-                                    let cell_rect = Rect::from_min_size(
-                                        egui::pos2(cx, row_rect.top()),
-                                        egui::vec2(w, row_h),
+                                self.selected_key = None;
+                            }
+                            if resp.hovered() {
+                                hp.rect_filled(
+                                    sort_rect,
+                                    0,
+                                    if ui.visuals().dark_mode {
+                                        egui::Color32::from_white_alpha(10)
+                                    } else {
+                                        egui::Color32::from_white_alpha(6)
+                                    },
+                                );
+                            }
+                            let sep = Rect::from_center_size(
+                                egui::pos2(cell_rect.right(), cell_rect.center().y),
+                                egui::vec2(7.0, head_h),
+                            );
+                            let sresp = ui.interact(
+                                sep,
+                                egui::Id::unique(("ts_sep", col)),
+                                egui::Sense::click_and_drag(),
+                            );
+                            if sresp.double_clicked() {
+                                self.col_w_override[col] = Some(natural[col]);
+                                persist_share_widths(&self.col_w_override);
+                            } else if sresp.dragged() {
+                                if let Some(p) = ui.ctx().input(|i| i.pointer.interact_pos()) {
+                                    let left = head_rect.left() + widths[..col].iter().sum::<f32>();
+                                    let new_w = (p.x - left).clamp(60.0, 800.0);
+                                    // Stored overrides are base-scale so the zoom
+                                    // keeps scaling them proportionally.
+                                    self.col_w_override[col] = Some(new_w / zoom.max(f32::EPSILON));
+                                    persist_share_widths(&self.col_w_override);
+                                }
+                            }
+                            if sresp.hovered() || sresp.dragged() {
+                                ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+                                hp.vline(
+                                    cell_rect.right(),
+                                    head_rect.y_range().shrink(3.0),
+                                    egui::Stroke::new(2.0, ui.visuals().weak_text_color()),
+                                );
+                            }
+                            let arrow = if self.sort_col == Some(col) {
+                                if self.sort_desc { " ▼" } else { " ▲" }
+                            } else {
+                                ""
+                            };
+                            let label = format!("{}{arrow}", headers[col].to_uppercase());
+                            let galley = ui
+                                .ctx()
+                                .fonts_mut(|f| f.layout_no_wrap(label, hfont.clone(), hcolor));
+                            let pos = if align_right[col] {
+                                egui::pos2(
+                                    hx + w - 8.0 - galley.size().x,
+                                    head_rect.center().y - galley.size().y * 0.5,
+                                )
+                            } else {
+                                egui::pos2(hx + 8.0, head_rect.center().y - galley.size().y * 0.5)
+                            };
+                            hp.galley(pos, galley, hcolor);
+                            hx += w;
+                        }
+
+                        // Scrollable body under the stationary header (same
+                        // horizontal scroll lane as the header).
+                        let body_h = ui.available_height().max(60.0);
+                        egui::ScrollArea::vertical()
+                            .id_salt("ts_vscroll")
+                            .auto_shrink([false, false])
+                            .max_height(body_h)
+                            .show(ui, |ui| {
+                                ui.set_min_width(total_w);
+                                let body_font =
+                                    widgets::scale_font(&egui::TextStyle::Body.resolve(ui.style()));
+                                for (ri, (snap, cells)) in rows_view.iter().enumerate() {
+                                    let row_pos = ui.cursor().min;
+                                    let resp = ui.allocate_rect(
+                                        Rect::from_min_size(row_pos, egui::vec2(total_w, row_h)),
+                                        egui::Sense::click(),
                                     );
-                                    let ccolor = if selected {
-                                        // Qt HighlightedText paints every cell
-                                        // of the selected row in one colour.
-                                        base_color
-                                    } else if col == 0 {
-                                        name_color
-                                    } else if col == 3 && snap.phase == TorrentPhase::Error {
-                                        ui.visuals().error_fg_color
+                                    let row_rect = resp.rect;
+                                    let selected = self
+                                        .selected_key
+                                        .as_deref()
+                                        .map(|k| k == snap.registry_key)
+                                        .unwrap_or(false);
+                                    let painter = ui.painter().with_clip_rect(row_rect);
+                                    if selected {
+                                        painter.rect_filled(
+                                            row_rect,
+                                            0.0,
+                                            ui.visuals().selection.bg_fill,
+                                        );
+                                    }
+                                    let base_color = if selected {
+                                        text_on_selection(ui)
+                                    } else {
+                                        ui.visuals().text_color()
+                                    };
+                                    let name_color = if matches!(
+                                        snap.phase,
+                                        TorrentPhase::Seeding | TorrentPhase::Completed
+                                    ) && !selected
+                                    {
+                                        phase_color(ui, snap.phase)
                                     } else {
                                         base_color
                                     };
-                                    if col == 2 {
-                                        // Bar text sits on the theme track, not
-                                        // the selection highlight.
-                                        paint_progress_cell(
-                                            ui,
-                                            cell_rect,
-                                            snap.progress,
-                                            snap.phase,
-                                            &cells[2],
-                                            ui.visuals().text_color(),
+                                    let mut cx = row_rect.left();
+                                    for col in 0..8 {
+                                        let w = widths[col];
+                                        let cell_rect = Rect::from_min_size(
+                                            egui::pos2(cx, row_rect.top()),
+                                            egui::vec2(w, row_h),
                                         );
-                                    } else {
-                                        let g = widgets::elide_galley(
-                                            ui,
-                                            &cells[col],
-                                            &body_font,
-                                            ccolor,
-                                            w - 14.0,
-                                        );
-                                        let pos_x = if align_right[col] {
-                                            cx + w - 8.0 - g.size().x
+                                        let ccolor = if selected {
+                                            // Qt HighlightedText paints every cell
+                                            // of the selected row in one colour.
+                                            base_color
+                                        } else if col == 0 {
+                                            name_color
+                                        } else if col == 3 && snap.phase == TorrentPhase::Error {
+                                            ui.visuals().error_fg_color
                                         } else {
-                                            cx + 8.0
+                                            base_color
                                         };
-                                        painter.galley(
-                                            egui::pos2(
-                                                pos_x,
-                                                row_rect.center().y - g.size().y * 0.5,
-                                            ),
-                                            g,
-                                            ccolor,
-                                        );
+                                        if col == 2 {
+                                            // Bar text sits on the theme track, not
+                                            // the selection highlight.
+                                            paint_progress_cell(
+                                                ui,
+                                                cell_rect,
+                                                snap.progress,
+                                                snap.phase,
+                                                &cells[2],
+                                                ui.visuals().text_color(),
+                                            );
+                                        } else {
+                                            let g = widgets::elide_galley(
+                                                ui,
+                                                &cells[col],
+                                                &body_font,
+                                                ccolor,
+                                                w - 14.0,
+                                            );
+                                            let pos_x = if align_right[col] {
+                                                cx + w - 8.0 - g.size().x
+                                            } else {
+                                                cx + 8.0
+                                            };
+                                            painter.galley(
+                                                egui::pos2(
+                                                    pos_x,
+                                                    row_rect.center().y - g.size().y * 0.5,
+                                                ),
+                                                g,
+                                                ccolor,
+                                            );
+                                        }
+                                        cx += w;
                                     }
-                                    cx += w;
-                                }
-                                painter.hline(row_rect.x_range(), row_rect.bottom() - 0.5, stroke);
-
-                                // Context menu (flat native rows, closes on
-                                // click away / focus loss via shared helper).
-                                let mut ctx_kind: Option<RowActionKind> = None;
-                                widgets::context_menu_close_away(&resp, &mut menu_rect, |ui| {
-                                    let active = matches!(
-                                        snap.phase,
-                                        TorrentPhase::Seeding
-                                            | TorrentPhase::Downloading
-                                            | TorrentPhase::Metadata
-                                            | TorrentPhase::Checking
-                                            | TorrentPhase::Completed
+                                    painter.hline(
+                                        row_rect.x_range(),
+                                        row_rect.bottom() - 0.5,
+                                        stroke,
                                     );
-                                    // Flat menu rows with leading glyphs (user
-                                    // request 29.12.2026: no separator strips,
-                                    // icons in every context menu).
-                                    if active {
-                                        if widgets::menu_item_icon(
+
+                                    // Context menu (flat native rows, closes on
+                                    // click away / focus loss via shared helper).
+                                    let mut ctx_kind: Option<RowActionKind> = None;
+                                    widgets::context_menu_close_away(&resp, &mut menu_rect, |ui| {
+                                        let active = matches!(
+                                            snap.phase,
+                                            TorrentPhase::Seeding
+                                                | TorrentPhase::Downloading
+                                                | TorrentPhase::Metadata
+                                                | TorrentPhase::Checking
+                                                | TorrentPhase::Completed
+                                        );
+                                        // Flat menu rows with leading glyphs (user
+                                        // request 29.12.2026: no separator strips,
+                                        // icons in every context menu).
+                                        if active {
+                                            if widgets::menu_item_icon(
+                                                ui,
+                                                &i18n::tr("Stop"),
+                                                true,
+                                                Some(VectorIcon::Stop),
+                                            ) {
+                                                ctx_kind = Some(RowActionKind::Stop);
+                                                ui.close();
+                                            }
+                                        } else if widgets::menu_item_icon(
                                             ui,
-                                            &i18n::tr("Stop"),
+                                            &i18n::tr("Start"),
                                             true,
-                                            Some(VectorIcon::Stop),
+                                            Some(VectorIcon::Play),
                                         ) {
-                                            ctx_kind = Some(RowActionKind::Stop);
+                                            ctx_kind = Some(RowActionKind::Start);
                                             ui.close();
                                         }
-                                    } else if widgets::menu_item_icon(
-                                        ui,
-                                        &i18n::tr("Start"),
-                                        true,
-                                        Some(VectorIcon::Play),
-                                    ) {
-                                        ctx_kind = Some(RowActionKind::Start);
-                                        ui.close();
-                                    }
-                                    if widgets::menu_item_icon(
-                                        ui,
-                                        &i18n::tr("Open folder"),
-                                        true,
-                                        Some(VectorIcon::Folder),
-                                    ) {
-                                        ctx_kind = Some(RowActionKind::OpenFolder);
-                                        ui.close();
-                                    }
-                                    let can_mag = !snap.magnet.is_empty();
-                                    if widgets::menu_item_icon(
-                                        ui,
-                                        &i18n::tr("Copy magnet link"),
-                                        can_mag,
-                                        Some(VectorIcon::Link),
-                                    ) {
-                                        ctx_kind = Some(RowActionKind::CopyMagnet);
-                                        ui.close();
-                                    }
-                                    let can_hash = !snap.info_hash.is_empty();
-                                    if widgets::menu_item_icon(
-                                        ui,
-                                        &i18n::tr("Copy info hash"),
-                                        can_hash,
-                                        Some(VectorIcon::Info),
-                                    ) {
-                                        ctx_kind = Some(RowActionKind::CopyHash);
-                                        ui.close();
-                                    }
-                                    let can_save = !snap.torrent_path.is_empty()
-                                        && PathBuf::from(&snap.torrent_path).is_file();
-                                    if widgets::menu_item_icon(
-                                        ui,
-                                        &i18n::tr("Save .torrent with web seed"),
-                                        can_save,
-                                        Some(VectorIcon::Save),
-                                    ) {
-                                        ctx_kind = Some(RowActionKind::SaveWebseed);
-                                        ui.close();
-                                    }
-                                    if widgets::menu_item_icon(
-                                        ui,
-                                        &i18n::tr("Remove torrent"),
-                                        true,
-                                        Some(VectorIcon::Trash),
-                                    ) {
-                                        ctx_kind = Some(RowActionKind::Remove);
-                                        ui.close();
-                                    }
-                                });
-
-                                if resp.clicked() || resp.secondary_clicked() {
-                                    selected_click = Some(ri);
-                                }
-                                if let Some(kind) = ctx_kind {
-                                    selected_click = Some(ri);
-                                    row_ui_action = Some(match kind {
-                                        RowActionKind::Start => UiAction::Start(snap.clone()),
-                                        RowActionKind::Stop => UiAction::Stop(snap.clone()),
-                                        RowActionKind::OpenFolder => {
-                                            UiAction::OpenFolder(snap.clone())
+                                        if widgets::menu_item_icon(
+                                            ui,
+                                            &i18n::tr("Open folder"),
+                                            true,
+                                            Some(VectorIcon::Folder),
+                                        ) {
+                                            ctx_kind = Some(RowActionKind::OpenFolder);
+                                            ui.close();
                                         }
-                                        RowActionKind::CopyMagnet => {
-                                            UiAction::CopyMagnet(snap.clone())
+                                        let can_mag = !snap.magnet.is_empty();
+                                        if widgets::menu_item_icon(
+                                            ui,
+                                            &i18n::tr("Copy magnet link"),
+                                            can_mag,
+                                            Some(VectorIcon::Link),
+                                        ) {
+                                            ctx_kind = Some(RowActionKind::CopyMagnet);
+                                            ui.close();
                                         }
-                                        RowActionKind::CopyHash => UiAction::CopyHash(snap.clone()),
-                                        RowActionKind::SaveWebseed => {
-                                            UiAction::SaveWebseed(snap.clone())
+                                        let can_hash = !snap.info_hash.is_empty();
+                                        if widgets::menu_item_icon(
+                                            ui,
+                                            &i18n::tr("Copy info hash"),
+                                            can_hash,
+                                            Some(VectorIcon::Info),
+                                        ) {
+                                            ctx_kind = Some(RowActionKind::CopyHash);
+                                            ui.close();
                                         }
-                                        RowActionKind::Remove => {
-                                            UiAction::Remove(snap.clone())
+                                        let can_save = !snap.torrent_path.is_empty()
+                                            && PathBuf::from(&snap.torrent_path).is_file();
+                                        if widgets::menu_item_icon(
+                                            ui,
+                                            &i18n::tr("Save .torrent with web seed"),
+                                            can_save,
+                                            Some(VectorIcon::Save),
+                                        ) {
+                                            ctx_kind = Some(RowActionKind::SaveWebseed);
+                                            ui.close();
+                                        }
+                                        if widgets::menu_item_icon(
+                                            ui,
+                                            &i18n::tr("Remove torrent"),
+                                            true,
+                                            Some(VectorIcon::Trash),
+                                        ) {
+                                            ctx_kind = Some(RowActionKind::Remove);
+                                            ui.close();
                                         }
                                     });
+
+                                    if resp.clicked() || resp.secondary_clicked() {
+                                        selected_click = Some(ri);
+                                    }
+                                    if let Some(kind) = ctx_kind {
+                                        selected_click = Some(ri);
+                                        row_ui_action = Some(match kind {
+                                            RowActionKind::Start => UiAction::Start(snap.clone()),
+                                            RowActionKind::Stop => UiAction::Stop(snap.clone()),
+                                            RowActionKind::OpenFolder => {
+                                                UiAction::OpenFolder(snap.clone())
+                                            }
+                                            RowActionKind::CopyMagnet => {
+                                                UiAction::CopyMagnet(snap.clone())
+                                            }
+                                            RowActionKind::CopyHash => {
+                                                UiAction::CopyHash(snap.clone())
+                                            }
+                                            RowActionKind::SaveWebseed => {
+                                                UiAction::SaveWebseed(snap.clone())
+                                            }
+                                            RowActionKind::Remove => UiAction::Remove(snap.clone()),
+                                        });
+                                    }
                                 }
-                            }
-                        });
-                });
-            // Keep the scroll area/buffer result ignored; selection is applied below.
-        });
+                            });
+                    });
+                // Keep the scroll area/buffer result ignored; selection is applied below.
+            });
 
         if let Some(ri) = selected_click {
             if let Some((snap, _)) = rows_view.get(ri) {
@@ -2096,13 +2101,9 @@ fn progress_row(ui: &mut Ui, snap: &TorrentSnapshot) {
         egui::Sense::hover(),
     );
     let font = egui::TextStyle::Body.resolve(ui.style());
-    let label_g = ui.ctx().fonts_mut(|f| {
-        f.layout_no_wrap(
-            i18n::tr("Progress"),
-            font.clone(),
-            egui::Color32::WHITE,
-        )
-    });
+    let label_g = ui
+        .ctx()
+        .fonts_mut(|f| f.layout_no_wrap(i18n::tr("Progress"), font.clone(), egui::Color32::WHITE));
     let pct = format_progress(snap.progress);
     let pct_g = ui
         .ctx()
@@ -2172,14 +2173,12 @@ fn progress_row(ui: &mut Ui, snap: &TorrentSnapshot) {
 
 /// Centred group title (our borderless style, no qBittorrent box).
 fn group_title(ui: &mut Ui, title: &str) {
-    let (rect, _) = ui.allocate_exact_size(
-        egui::vec2(ui.available_width(), 18.0),
-        egui::Sense::hover(),
-    );
+    let (rect, _) =
+        ui.allocate_exact_size(egui::vec2(ui.available_width(), 18.0), egui::Sense::hover());
     let font = egui::TextStyle::Body.resolve(ui.style());
-    let g = ui.ctx().fonts_mut(|f| {
-        f.layout_no_wrap(i18n::tr(title), font, egui::Color32::WHITE)
-    });
+    let g = ui
+        .ctx()
+        .fonts_mut(|f| f.layout_no_wrap(i18n::tr(title), font, egui::Color32::WHITE));
     ui.painter().galley(
         pos2(
             rect.center().x - g.size().x * 0.5,
@@ -2206,7 +2205,7 @@ fn pair_grid(ui: &mut Ui, _salt: &'static str, pairs: &[(&str, String)]) {
                     egui::Color32::WHITE,
                 )
                 .size()
-                    .x
+                .x
             })
             .fold(0.0, f32::max)
             + 4.0
@@ -2228,14 +2227,11 @@ fn pair_grid(ui: &mut Ui, _salt: &'static str, pairs: &[(&str, String)]) {
                         egui::Color32::WHITE,
                     )
                 });
-                ui.painter().galley(
-                    pos2(slot.left(), cy - lg.size().y * 0.5),
-                    lg,
-                    weak,
-                );
-                let vg = ui.ctx().fonts_mut(|f| {
-                    f.layout_no_wrap(v.clone(), font.clone(), egui::Color32::WHITE)
-                });
+                ui.painter()
+                    .galley(pos2(slot.left(), cy - lg.size().y * 0.5), lg, weak);
+                let vg = ui
+                    .ctx()
+                    .fonts_mut(|f| f.layout_no_wrap(v.clone(), font.clone(), egui::Color32::WHITE));
                 ui.painter().galley(
                     pos2(slot.left() + label_w, cy - vg.size().y * 0.5),
                     vg,
@@ -2253,7 +2249,9 @@ fn single_row(ui: &mut Ui, key: &str, value: &str, mono: bool) {
         ui.label(egui::RichText::new(format!("{}:", i18n::tr(key))).weak());
         if mono {
             ui.add(egui::Label::new(
-                egui::RichText::new(value.to_string()).monospace().size(11.0),
+                egui::RichText::new(value.to_string())
+                    .monospace()
+                    .size(11.0),
             ));
         } else {
             ui.label(value.to_string());
@@ -2269,15 +2267,20 @@ fn paint_details_grip(ui: &egui::Ui, rect: Rect, active: bool) {
     } else {
         widgets::pane_border_color(ui)
     };
-    ui.painter()
-        .rect(rect, egui::CornerRadius::same(3), color, egui::Stroke::NONE, egui::StrokeKind::Inside);
+    ui.painter().rect(
+        rect,
+        egui::CornerRadius::same(3),
+        color,
+        egui::Stroke::NONE,
+        egui::StrokeKind::Inside,
+    );
     let dot = 1.5;
     for dx in [-8.0, 0.0, 8.0] {
         let c = rect.center() + egui::vec2(dx, 0.0);
-        ui.painter().circle(c, dot, ui.visuals().window_fill(), egui::Stroke::NONE);
+        ui.painter()
+            .circle(c, dot, ui.visuals().window_fill(), egui::Stroke::NONE);
     }
 }
-
 
 /// Draw the progress track + filled bar in the «Progress» column and center
 /// the percentage text above it (qBittorrent progress-bar delegate look).
@@ -2369,9 +2372,7 @@ fn render_detail_body(ui: &mut Ui, tab: usize, snap: &TorrentSnapshot) {
                 0.0
             };
             let eta = if snap.progress < 1.0 && snap.dl_bps > 0 {
-                fmt_hms(
-                    (snap.size.saturating_sub(snap.downloaded)) / snap.dl_bps.max(1) as u64,
-                )
+                fmt_hms((snap.size.saturating_sub(snap.downloaded)) / snap.dl_bps.max(1) as u64)
             } else {
                 "∞".to_string()
             };
@@ -2385,8 +2386,14 @@ fn render_detail_body(ui: &mut Ui, tab: usize, snap: &TorrentSnapshot) {
                 ),
                 ("Uploaded", i18n::format_bytes(Some(snap.uploaded as i64))),
                 ("Seeds", snap.seeds_connected.to_string()),
-                ("Download speed", fact_value_or_dash(&format_speed(snap.dl_bps))),
-                ("Upload speed", fact_value_or_dash(&format_speed(snap.up_bps))),
+                (
+                    "Download speed",
+                    fact_value_or_dash(&format_speed(snap.dl_bps)),
+                ),
+                (
+                    "Upload speed",
+                    fact_value_or_dash(&format_speed(snap.up_bps)),
+                ),
                 (
                     "Peers",
                     format!("{} ({})", snap.peers_connected, snap.peers_known),
@@ -2663,6 +2670,21 @@ mod tests {
     }
 
     #[test]
+    fn open_address_prefills_only_valid_clipboard_torrent_sources() {
+        let magnet = "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567&dn=x";
+        let hash = "0123456789abcdef0123456789abcdef01234567";
+        assert_eq!(open_address_default(&format!("  {magnet}\n")), magnet);
+        assert_eq!(
+            open_address_default("https://example.com/model.torrent"),
+            "https://example.com/model.torrent"
+        );
+        assert_eq!(open_address_default(hash), hash);
+        assert!(open_address_default("   ").is_empty());
+        assert!(open_address_default("ordinary clipboard text").is_empty());
+        assert!(open_address_default("magnet:?xt=broken").is_empty());
+    }
+
+    #[test]
     fn status_and_tracker_labels_localise_known_states() {
         let mut s = snap("m", 10, 0.0, TorrentPhase::Metadata);
         assert_eq!(share_status_text(&s), i18n::tr("Downloading metadata…"));
@@ -2797,7 +2819,11 @@ mod tests {
             !joined.contains(&i18n::tr("Settings")),
             "the settings gear must not be part of the Torrents toolbar: {joined}"
         );
-        let pos = |label: &str| joined.find(label).unwrap_or_else(|| panic!("{label} missing from toolbar: {joined}"));
+        let pos = |label: &str| {
+            joined
+                .find(label)
+                .unwrap_or_else(|| panic!("{label} missing from toolbar: {joined}"))
+        };
         assert!(pos(&i18n::tr("Open .torrent…")) < pos(&i18n::tr("Open address…")));
         assert!(pos(&i18n::tr("Open address…")) < pos(&i18n::tr("Create torrent…")));
         assert!(pos(&i18n::tr("Create torrent…")) < pos(&i18n::tr("Delete")));
@@ -2930,7 +2956,11 @@ mod tests {
                 _ => None,
             })
             .collect();
-        assert_eq!(cards.len(), 2, "expected 2 pane region cards, got {cards:?}");
+        assert_eq!(
+            cards.len(),
+            2,
+            "expected 2 pane region cards, got {cards:?}"
+        );
         // The sidebar card is LIGHTER than the backing (`tab_pane_fill`,
         // user request 30.12.2026: «светлее подложки») and floats inside an
         // 8 px AIR FRAME («воздушная рамка 8 px снаружи» — borderless, the
@@ -3180,17 +3210,11 @@ mod tests {
                 },
             ]
         };
-        let mut out = ctx.run_ui(share_input(size, at(true, 0.0)), |ui| {
-            app.render_body(ui)
-        });
+        let mut out = ctx.run_ui(share_input(size, at(true, 0.0)), |ui| app.render_body(ui));
         out.textures_delta.clear();
-        let mut out = ctx.run_ui(share_input(size, at(true, 40.0)), |ui| {
-            app.render_body(ui)
-        });
+        let mut out = ctx.run_ui(share_input(size, at(true, 40.0)), |ui| app.render_body(ui));
         out.textures_delta.clear();
-        let mut out = ctx.run_ui(share_input(size, at(false, 40.0)), |ui| {
-            app.render_body(ui)
-        });
+        let mut out = ctx.run_ui(share_input(size, at(false, 40.0)), |ui| app.render_body(ui));
         out.textures_delta.clear();
         assert!(
             app.details_h < before,
@@ -3336,7 +3360,10 @@ mod tests {
             })
             .collect();
         let joined = texts.join("|");
-        assert!(joined.contains(&i18n::tr("Torrent")), "Torrent group: {joined}");
+        assert!(
+            joined.contains(&i18n::tr("Torrent")),
+            "Torrent group: {joined}"
+        );
         assert!(
             joined.contains(&i18n::tr("Information")),
             "Information group: {joined}"

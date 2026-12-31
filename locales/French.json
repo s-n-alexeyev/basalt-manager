@@ -898,6 +898,7 @@
     "Engine endpoint": "Point d'accès du moteur",
     "{count} models": "{count} modèles",
     "Verified": "Vérifié",
+    "Actual": "À jour",
     "Unverified": "Non vérifié",
     "Value {value}: the whole n-gram table is locked in RAM at start (mmap); its rows are read from memory.": "Valeur {value} : toute la table n-grammes est verrouillée en RAM au démarrage (mmap) ; ses lignes sont lues depuis la mémoire.",
     "Value {value}: the table's rows are read from the SSD on demand (4 KiB reads); the table stays out of RAM. Default mode.": "Valeur {value} : les lignes de la table sont lues depuis le SSD à la demande (lectures de 4 Kio) ; la table n'occupe pas la RAM. Mode par défaut.",

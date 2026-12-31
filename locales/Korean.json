@@ -880,6 +880,7 @@
       "other": "{count}개 모델"
     },
     "Verified": "검증됨",
+    "Actual": "최신",
     "Unverified": "미검증",
     "Value {value}: the whole n-gram table is locked in RAM at start (mmap); its rows are read from memory.": "값 {value}: n-gram 테이블 전체가 시작 시 RAM에 고정됩니다(mmap); 행은 메모리에서 읽힙니다.",
     "Value {value}: the table's rows are read from the SSD on demand (4 KiB reads); the table stays out of RAM. Default mode.": "값 {value}: 테이블의 행은 요청 시 SSD에서 읽힙니다(4 KiB 읽기); 테이블은 RAM을 차지하지 않습니다. 기본 모드.",

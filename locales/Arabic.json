@@ -926,6 +926,7 @@
       "other": "{count} نموذج"
     },
     "Verified": "موثّق",
+    "Actual": "محدّث",
     "Unverified": "غير موثّق",
     "Value {value}: the whole n-gram table is locked in RAM at start (mmap); its rows are read from memory.": "القيمة {value}: يُقفل جدول n-gram بالكامل في RAM عند البدء (mmap)؛ تُقرأ صفوفه من الذاكرة.",
     "Value {value}: the table's rows are read from the SSD on demand (4 KiB reads); the table stays out of RAM. Default mode.": "القيمة {value}: تُقرأ صفوف الجدول من SSD عند الطلب (قراءات بحجم 4 KiB)؛ الجدول لا يشغل RAM. الوضع الافتراضي.",

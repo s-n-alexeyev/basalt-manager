@@ -1595,8 +1595,7 @@ impl ModelsApp {
             let filt = self.repo_filter.trim().to_lowercase();
             if !filt.is_empty() {
                 rows.retain(|r| {
-                    r.name.to_lowercase().contains(&filt)
-                        || r.base.to_lowercase().contains(&filt)
+                    r.name.to_lowercase().contains(&filt) || r.base.to_lowercase().contains(&filt)
                 });
             }
             self.sort_rows(&mut rows);
@@ -1848,11 +1847,37 @@ impl ModelsApp {
             }
         }
         let sel = self.selected.and_then(|i| rows.get(i));
+        // Keep the selected tab valid before the top toolbar decides which
+        // menu to paint. The Benchmark tab owns the whole top bar when it is
+        // selected (user request 31.12.2026: «меню должно сверху и заменяться
+        // на меню из бенчмарка»).
+        if let Some(row) = sel {
+            self.normalize_params_tab(Some(row));
+        }
+        let bench_toolbar_active = sel
+            .map(|r| r.local && self.params_tab == PTab::Bench)
+            .unwrap_or(false);
+        if bench_toolbar_active {
+            if let Some(row) = sel {
+                self.ensure_bench_for_row(row);
+            }
+        }
 
         // Unified top toolbar (user request 26.12.2026): the former bottom
         // action rows of both panes live here — one panel across the whole
-        // page, big SVG icon + caption per action.
-        let flags = {
+        // page, big SVG icon + caption per action. With the Benchmark data
+        // tab active this exact panel is replaced by the Benchmark menu.
+        let flags = if bench_toolbar_active {
+            let bar = egui::Panel::top("models_toolbar")
+                .show_separator_line(false)
+                .frame(widgets::toolbar_frame(ui));
+            bar.show(ui, |ui| {
+                if let Some(bench) = self.bench.as_mut() {
+                    bench.render_embedded_toolbar(ui);
+                }
+            });
+            ToolFlags::default()
+        } else {
             let bar = egui::Panel::top("models_toolbar")
                 .show_separator_line(false)
                 .frame(widgets::toolbar_frame(ui));
@@ -1969,7 +1994,6 @@ impl ModelsApp {
         self.shared.save_config();
         self.split_dirty = false;
     }
-
 }
 
 /// Actions requested by the unified top toolbar in one pass.
@@ -2077,13 +2101,8 @@ impl ModelsApp {
         let clear_visible = searching || !self.search_query.trim().is_empty();
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
-            if widgets::tool_button(
-                ui,
-                VectorIcon::Refresh,
-                &i18n::tr("Refresh / Check"),
-                true,
-            )
-            .clicked()
+            if widgets::tool_button(ui, VectorIcon::Refresh, &i18n::tr("Refresh / Check"), true)
+                .clicked()
             {
                 f.refresh = true;
             }
@@ -2095,13 +2114,23 @@ impl ModelsApp {
                 {
                     f.stop = true;
                 }
-            } else if widgets::tool_button(ui, VectorIcon::TriangleDown, &download_label, download_enabled)
-                .clicked()
+            } else if widgets::tool_button(
+                ui,
+                VectorIcon::TriangleDown,
+                &download_label,
+                download_enabled,
+            )
+            .clicked()
             {
                 f.update = true;
             }
-            if widgets::tool_button(ui, VectorIcon::Trash, &i18n::tr("Delete Selected"), delete_enabled)
-                .clicked()
+            if widgets::tool_button(
+                ui,
+                VectorIcon::Trash,
+                &i18n::tr("Delete Selected"),
+                delete_enabled,
+            )
+            .clicked()
             {
                 f.delete = true;
             }
@@ -2324,10 +2353,8 @@ impl ModelsApp {
                 } else {
                     i18n::tr("Popular")
                 };
-                let (combo_rect, combo_resp) = child.allocate_exact_size(
-                    egui::vec2(120.0, widgets::FIELD_H),
-                    egui::Sense::click(),
-                );
+                let (combo_rect, combo_resp) = child
+                    .allocate_exact_size(egui::vec2(120.0, widgets::FIELD_H), egui::Sense::click());
                 let field_bg = child.visuals().extreme_bg_color;
                 child.painter().rect(
                     combo_rect,
@@ -2336,8 +2363,7 @@ impl ModelsApp {
                     egui::Stroke::NONE,
                     egui::StrokeKind::Inside,
                 );
-                let cap_font =
-                    egui::FontId::proportional(widgets::FIELD_FONT_PX);
+                let cap_font = egui::FontId::proportional(widgets::FIELD_FONT_PX);
                 let galley = child.ctx().fonts_mut(|f| {
                     f.layout_no_wrap(cur.clone(), cap_font.clone(), child.visuals().text_color())
                 });
@@ -2369,8 +2395,16 @@ impl ModelsApp {
                     .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
                     .layout(egui::Layout::top_down_justified(egui::Align::Min))
                     .show(|ui| {
-                        let mark_pop = if self.hf_sort == "downloads" { "✓ " } else { "" };
-                        let mark_new = if self.hf_sort == "lastModified" { "✓ " } else { "" };
+                        let mark_pop = if self.hf_sort == "downloads" {
+                            "✓ "
+                        } else {
+                            ""
+                        };
+                        let mark_new = if self.hf_sort == "lastModified" {
+                            "✓ "
+                        } else {
+                            ""
+                        };
                         if widgets::menu_item(
                             ui,
                             &format!("{mark_pop}{}", i18n::tr("Popular")),
@@ -2461,7 +2495,9 @@ impl ModelsApp {
                 .downloads
                 .iter()
                 .filter_map(|(n, st)| {
-                    st.lock().ok().map(|s| (n.clone(), (s.pct, s.status.clone())))
+                    st.lock()
+                        .ok()
+                        .map(|s| (n.clone(), (s.pct, s.status.clone())))
                 })
                 .collect();
             // Original `_row_override`: partial (and corrupt) files on disk
@@ -2498,161 +2534,161 @@ impl ModelsApp {
                 .map(|d| match d {
                     DispRow::Group(label) => UiRow::group_header(label.clone()),
                     DispRow::Model(idx) => {
-                    let idx = *idx;
-                    let r = &rows[idx];
-                    let loaded = loaded_flags[idx];
-                    let installed = r.local;
-                    let base_color = if !installed {
-                        Some(dim_color)
-                    } else if loaded {
-                        Some(loaded_color)
-                    } else {
-                        None
-                    };
-                    let mut name_cell = UiCell::new(r.name.clone()).mono();
-                    if let Some(c) = base_color {
-                        name_cell = name_cell.color(c);
-                    }
-                    // No explicit «Model loaded» tip (user request
-                    // 26.12.2026: the tooltip must carry the FULL model
-                    // name); the table's overflow tooltip shows the whole
-                    // cell text when the name is elided.
-                    let mut size_cell =
-                        UiCell::new(size_gib_value(r.local_size.or(r.remote_size))).right();
-                    if let Some(c) = base_color {
-                        size_cell = size_cell.color(c);
-                    }
-                    // Downloads / likes columns (user request 27.12.2026):
-                    // glyph headers, numeric cells; «—» while the repo's HF
-                    // metrics are unknown.
-                    let metrics = metrics_by_repo.get(&r.repo).copied();
-                    let mut dl_cell = UiCell::new(
-                        metrics
-                            .map(|m| crate::ui::home_board::group_digits(m.0))
-                            .unwrap_or_else(|| "—".to_string()),
-                    )
-                    .mono()
-                    .right();
-                    let mut likes_cell = UiCell::new(
-                        metrics
-                            .map(|m| crate::ui::home_board::group_digits(m.1))
-                            .unwrap_or_else(|| "—".to_string()),
-                    )
-                    .mono()
-                    .right();
-                    if let Some(c) = base_color {
-                        dl_cell = dl_cell.color(c);
-                        likes_cell = likes_cell.color(c);
-                    }
-                    let base_status = r.status.clone().unwrap_or_default();
-                    let mut status_text = base_status.clone();
-                    // Word statuses become their glyph (user request
-                    // 27.12.2026): the glyph keeps the same colour the word
-                    // had; the full translated status stays in the tooltip.
-                    let mut status_icon = status_glyph(
-                        &base_status,
-                        &up_to_date,
-                        &update_avail,
-                        &not_installed,
-                        &not_on_hf,
-                    );
-                    let mut status_color = if loaded {
-                        loaded_color
-                    } else if base_status == up_to_date {
-                        // Plain status reads as text colour (white on the
-                        // dark theme), not green (user request 29.12.2026:
-                        // «в моделях статус сделай белым, а не зеленым,
-                        // кроме активного») — the loaded (active) row keeps
-                        // the accent colour above.
-                        visuals.text_color()
-                    } else if base_status == update_avail {
-                        update_color
-                    } else {
-                        dim_color
-                    };
-                    // Original `_row_override` / `_override_tooltip`: active
-                    // transfers override the status cell with the averaged
-                    // percentage ("{pct:.2f}%"), the details live in the row
-                    // tooltip; the SHA job overrides the same way. A
-                    // percentage is progress data, not a status word, so it
-                    // stays as text instead of a glyph.
-                    let mut names: Vec<String> = vec![r.name.clone()];
-                    names.extend(r.parts.iter().map(|p| p.name.clone()));
-                    let entries: Vec<(String, f64, String)> = names
-                        .iter()
-                        .filter_map(|n| {
-                            dl_snapshot.get(n).map(|(p, d)| (n.clone(), *p, d.clone()))
-                        })
-                        .collect();
-                    let mut status_tip: Option<String> = None;
-                    if !entries.is_empty() {
-                        let pct =
-                            entries.iter().map(|(_, p, _)| p).sum::<f64>() / entries.len() as f64;
-                        status_text = format!("{pct:.2}%");
-                        status_icon = None;
-                        status_color = theme_row_color("models_state_downloading", dark)
-                            .unwrap_or(status_color);
-                        status_tip = Some(if entries.len() == 1 {
-                            entries[0].2.clone()
+                        let idx = *idx;
+                        let r = &rows[idx];
+                        let loaded = loaded_flags[idx];
+                        let installed = r.local;
+                        let base_color = if !installed {
+                            Some(dim_color)
+                        } else if loaded {
+                            Some(loaded_color)
                         } else {
-                            entries
-                                .iter()
-                                .map(|(n, p, d)| {
-                                    let mut line = format!("{n} — {p:.2}%");
-                                    if !d.is_empty() {
-                                        line.push(' ');
-                                        line.push_str(d);
-                                    }
-                                    line
-                                })
-                                .collect::<Vec<_>>()
-                                .join("\n")
-                        });
-                    } else if let Some((base, done, total, pct)) = &sha_active {
-                        if *base == r.base {
+                            None
+                        };
+                        let mut name_cell = UiCell::new(r.name.clone()).mono();
+                        if let Some(c) = base_color {
+                            name_cell = name_cell.color(c);
+                        }
+                        // No explicit «Model loaded» tip (user request
+                        // 26.12.2026: the tooltip must carry the FULL model
+                        // name); the table's overflow tooltip shows the whole
+                        // cell text when the name is elided.
+                        let mut size_cell =
+                            UiCell::new(size_gib_value(r.local_size.or(r.remote_size))).right();
+                        if let Some(c) = base_color {
+                            size_cell = size_cell.color(c);
+                        }
+                        // Downloads / likes columns (user request 27.12.2026):
+                        // glyph headers, numeric cells; «—» while the repo's HF
+                        // metrics are unknown.
+                        let metrics = metrics_by_repo.get(&r.repo).copied();
+                        let mut dl_cell = UiCell::new(
+                            metrics
+                                .map(|m| crate::ui::home_board::group_digits(m.0))
+                                .unwrap_or_else(|| "—".to_string()),
+                        )
+                        .mono()
+                        .right();
+                        let mut likes_cell = UiCell::new(
+                            metrics
+                                .map(|m| crate::ui::home_board::group_digits(m.1))
+                                .unwrap_or_else(|| "—".to_string()),
+                        )
+                        .mono()
+                        .right();
+                        if let Some(c) = base_color {
+                            dl_cell = dl_cell.color(c);
+                            likes_cell = likes_cell.color(c);
+                        }
+                        let base_status = r.status.clone().unwrap_or_default();
+                        let mut status_text = base_status.clone();
+                        // Word statuses become their glyph (user request
+                        // 27.12.2026): the glyph keeps the same colour the word
+                        // had; the full translated status stays in the tooltip.
+                        let mut status_icon = status_glyph(
+                            &base_status,
+                            &up_to_date,
+                            &update_avail,
+                            &not_installed,
+                            &not_on_hf,
+                        );
+                        let mut status_color = if loaded {
+                            loaded_color
+                        } else if base_status == up_to_date {
+                            // Plain status reads as text colour (white on the
+                            // dark theme), not green (user request 29.12.2026:
+                            // «в моделях статус сделай белым, а не зеленым,
+                            // кроме активного») — the loaded (active) row keeps
+                            // the accent colour above.
+                            visuals.text_color()
+                        } else if base_status == update_avail {
+                            update_color
+                        } else {
+                            dim_color
+                        };
+                        // Original `_row_override` / `_override_tooltip`: active
+                        // transfers override the status cell with the averaged
+                        // percentage ("{pct:.2f}%"), the details live in the row
+                        // tooltip; the SHA job overrides the same way. A
+                        // percentage is progress data, not a status word, so it
+                        // stays as text instead of a glyph.
+                        let mut names: Vec<String> = vec![r.name.clone()];
+                        names.extend(r.parts.iter().map(|p| p.name.clone()));
+                        let entries: Vec<(String, f64, String)> = names
+                            .iter()
+                            .filter_map(|n| {
+                                dl_snapshot.get(n).map(|(p, d)| (n.clone(), *p, d.clone()))
+                            })
+                            .collect();
+                        let mut status_tip: Option<String> = None;
+                        if !entries.is_empty() {
+                            let pct = entries.iter().map(|(_, p, _)| p).sum::<f64>()
+                                / entries.len() as f64;
                             status_text = format!("{pct:.2}%");
                             status_icon = None;
                             status_color = theme_row_color("models_state_downloading", dark)
                                 .unwrap_or(status_color);
-                            status_tip = Some(format!(
-                                "{} / {} ({pct:.2}%)",
-                                i18n::format_bytes(Some(*done as i64)),
-                                i18n::format_bytes(Some(*total as i64))
-                            ));
+                            status_tip = Some(if entries.len() == 1 {
+                                entries[0].2.clone()
+                            } else {
+                                entries
+                                    .iter()
+                                    .map(|(n, p, d)| {
+                                        let mut line = format!("{n} — {p:.2}%");
+                                        if !d.is_empty() {
+                                            line.push(' ');
+                                            line.push_str(d);
+                                        }
+                                        line
+                                    })
+                                    .collect::<Vec<_>>()
+                                    .join("\n")
+                            });
+                        } else if let Some((base, done, total, pct)) = &sha_active {
+                            if *base == r.base {
+                                status_text = format!("{pct:.2}%");
+                                status_icon = None;
+                                status_color = theme_row_color("models_state_downloading", dark)
+                                    .unwrap_or(status_color);
+                                status_tip = Some(format!(
+                                    "{} / {} ({pct:.2}%)",
+                                    i18n::format_bytes(Some(*done as i64)),
+                                    i18n::format_bytes(Some(*total as i64))
+                                ));
+                            }
+                        } else if let Some((key, text, tip)) = partial_status_override(
+                            names.iter().find_map(|n| partial_lookup.get(n)),
+                            r.remote_size,
+                        ) {
+                            if key == "st_sha_bad" {
+                                // Corrupt part: warning glyph; the old long
+                                // «Corrupt part: size» text moves into the
+                                // tooltip together with the resume advice.
+                                status_text = String::new();
+                                status_icon = Some(VectorIcon::Warning);
+                                status_color =
+                                    theme_row_color("dup_hash", dark).unwrap_or(dim_color);
+                                status_tip = Some(format!("{text}\n{tip}"));
+                            } else {
+                                status_text = text;
+                                status_icon = None;
+                                status_color =
+                                    theme_row_color("st_partial", dark).unwrap_or(status_color);
+                                status_tip = Some(tip);
+                            }
                         }
-                    } else if let Some((key, text, tip)) = partial_status_override(
-                        names.iter().find_map(|n| partial_lookup.get(n)),
-                        r.remote_size,
-                    ) {
-                        if key == "st_sha_bad" {
-                            // Corrupt part: warning glyph; the old long
-                            // «Corrupt part: size» text moves into the
-                            // tooltip together with the resume advice.
+                        if status_icon.is_some() && status_tip.is_none() {
+                            status_tip = Some(base_status.clone());
                             status_text = String::new();
-                            status_icon = Some(VectorIcon::Warning);
-                            status_color =
-                                theme_row_color("dup_hash", dark).unwrap_or(dim_color);
-                            status_tip = Some(format!("{text}\n{tip}"));
-                        } else {
-                            status_text = text;
-                            status_icon = None;
-                            status_color =
-                                theme_row_color("st_partial", dark).unwrap_or(status_color);
-                            status_tip = Some(tip);
                         }
-                    }
-                    if status_icon.is_some() && status_tip.is_none() {
-                        status_tip = Some(base_status.clone());
-                        status_text = String::new();
-                    }
-                    let mut status_cell = UiCell::new(status_text).color(status_color);
-                    if let Some(icon) = status_icon {
-                        status_cell = status_cell.icon(icon);
-                    }
-                    if let Some(t) = status_tip {
-                        status_cell = status_cell.tip_text(t);
-                    }
-                    UiRow::new(vec![name_cell, size_cell, dl_cell, likes_cell, status_cell])
+                        let mut status_cell = UiCell::new(status_text).color(status_color);
+                        if let Some(icon) = status_icon {
+                            status_cell = status_cell.icon(icon);
+                        }
+                        if let Some(t) = status_tip {
+                            status_cell = status_cell.tip_text(t);
+                        }
+                        UiRow::new(vec![name_cell, size_cell, dl_cell, likes_cell, status_cell])
                     }
                 })
                 .collect();
@@ -2700,11 +2736,18 @@ impl ModelsApp {
             let sha_pct = self.sha_pct.unwrap_or(0.0);
             let overlay = |ri: usize, rect: egui::Rect, p: &egui::Painter, ph: f64| {
                 // `ri` is a DISPLAY row: group headers carry no progress.
-                let Some(&mi) = disp_to_model.get(ri) else { return };
-                let Some(row_names) = names_per_row.get(mi) else { return };
+                let Some(&mi) = disp_to_model.get(ri) else {
+                    return;
+                };
+                let Some(row_names) = names_per_row.get(mi) else {
+                    return;
+                };
                 // The SHA job matches the row's pack base, not part names.
                 let sha_here = !sha_row.is_empty()
-                    && bases_per_row.get(mi).map(|b| b == &sha_row).unwrap_or(false);
+                    && bases_per_row
+                        .get(mi)
+                        .map(|b| b == &sha_row)
+                        .unwrap_or(false);
                 let vals: Vec<f64> = row_names
                     .iter()
                     .filter_map(|n| dl_snapshot.get(n).map(|(p, _)| *p))
@@ -2807,14 +2850,17 @@ impl ModelsApp {
                 })
                 .collect();
             let sha_busy_local = self.sha_busy;
-            let row_ctx = |ri: usize, items: &mut Vec<(String, String, bool, Option<VectorIcon>)>| {
-                // DISPLAY row → model row (group headers have no menu).
-                let Some(&mi) = disp_to_model.get(ri) else { return };
-                let Some(info) = per_row.get(mi) else { return };
-                let dl = info.names.iter().any(|n| dl_active.contains(n));
-                let sha_here = sha_busy_local && sha_row == info.base;
-                items.append(&mut models_row_menu_items(info, dl, sha_here));
-            };
+            let row_ctx =
+                |ri: usize, items: &mut Vec<(String, String, bool, Option<VectorIcon>)>| {
+                    // DISPLAY row → model row (group headers have no menu).
+                    let Some(&mi) = disp_to_model.get(ri) else {
+                        return;
+                    };
+                    let Some(info) = per_row.get(mi) else { return };
+                    let dl = info.names.iter().any(|n| dl_active.contains(n));
+                    let sha_here = sha_busy_local && sha_row == info.base;
+                    items.append(&mut models_row_menu_items(info, dl, sha_here));
+                };
             let outcome = widgets::table(
                 ui,
                 &mut self.main_table,
@@ -2902,9 +2948,7 @@ impl ModelsApp {
                                 let title = self.shared.with_config(|c| c.service.clone());
                                 crate::notify::notify(
                                     &title,
-                                    &i18n::tr(
-                                        "The magnet link was copied to the clipboard",
-                                    ),
+                                    &i18n::tr("The magnet link was copied to the clipboard"),
                                 );
                             }
                         }
@@ -2914,17 +2958,14 @@ impl ModelsApp {
                             // registered model just copies its magnet again.
                             if MAKE_BUSY.load(Ordering::Relaxed) {
                                 // ignore
-                            } else if crate::torrent::load_torrent_registry()
-                                .contains_key(&r.name)
+                            } else if crate::torrent::load_torrent_registry().contains_key(&r.name)
                             {
                                 if let Some(link) = magnet_link_for_registry(&r.name) {
                                     ui.ctx().copy_text(link);
                                     let title = self.shared.with_config(|c| c.service.clone());
                                     crate::notify::notify(
                                         &title,
-                                        &i18n::tr(
-                                            "The magnet link was copied to the clipboard",
-                                        ),
+                                        &i18n::tr("The magnet link was copied to the clipboard"),
                                     );
                                 }
                             } else {
@@ -3324,6 +3365,43 @@ impl ModelsApp {
         });
     }
 
+    /// Original tab visibility: Sections/Meta/Model settings/Benchmark only
+    /// for installed packs, HF disabled without a repository; an unavailable
+    /// active tab falls back to Overview.
+    fn normalize_params_tab(&mut self, sel: Option<&ViewRow>) {
+        let Some(row) = sel else { return };
+        let installed = row.local;
+        let has_repo = !row.repo.is_empty();
+        if matches!(
+            self.params_tab,
+            PTab::Sections | PTab::Meta | PTab::ModelSettings | PTab::Bench
+        ) && !installed
+        {
+            self.params_tab = PTab::Overview;
+        }
+        if self.params_tab == PTab::Hf && !has_repo {
+            self.params_tab = PTab::Overview;
+        }
+    }
+
+    /// Create (or keep) the Benchmark instance for the selected installed row.
+    /// The instance is keyed by the engine-config name and survives tab
+    /// switches, so an in-flight run is neither adopted by another model nor
+    /// interrupted by navigation inside the data pane.
+    fn ensure_bench_for_row(&mut self, row: &ViewRow) {
+        let key = row.config_name();
+        let stale = self.bench_for.as_ref().map(|k| k != &key).unwrap_or(true);
+        if stale || self.bench.is_none() {
+            let path = if row.path.as_os_str().is_empty() {
+                self.models_dir.join(&row.name)
+            } else {
+                row.path.clone()
+            };
+            self.bench = Some(BenchApp::new(self.shared.clone(), key.clone(), path));
+            self.bench_for = Some(key);
+        }
+    }
+
     /// The right pane: "Model Parameters" with the original's tabs.
     fn ui_params(&mut self, ui: &mut Ui, sel: Option<&ViewRow>) {
         let Some(row) = sel else {
@@ -3355,19 +3433,11 @@ impl ModelsApp {
 
         // Original tab visibility: Sections/Meta only for installed packs, HF
         // disabled without a repository; an unavailable active tab falls back
-        // to Overview.
+        // to Overview. The top toolbar already normalised the same state
+        // before choosing the Models vs Benchmark menu.
+        self.normalize_params_tab(Some(row));
         let installed = row.local;
         let has_repo = !row.repo.is_empty();
-        if matches!(
-            self.params_tab,
-            PTab::Sections | PTab::Meta | PTab::ModelSettings | PTab::Bench
-        ) && !installed
-        {
-            self.params_tab = PTab::Overview;
-        }
-        if self.params_tab == PTab::Hf && !has_repo {
-            self.params_tab = PTab::Overview;
-        }
 
         // Fixed framed tab bar (QTabWidget documentMode look with a
         // connected bordered pane): stays at the top while the content
@@ -3477,28 +3547,12 @@ impl ModelsApp {
         }
     }
 
-    /// «Benchmark» tab for one installed model. The instance is keyed by the
-    /// engine-config name and survives tab switches, so an in-flight run is
-    /// neither adopted by another model nor interrupted by navigation inside
-    /// the data pane.
+    /// «Benchmark» tab body for one installed model. The toolbar is painted
+    /// by [`ModelsApp::render`] in the page's top panel, not inside this tab.
     fn ui_params_bench(&mut self, ui: &mut Ui, row: &ViewRow) {
-        let key = row.config_name();
-        let stale = self
-            .bench_for
-            .as_ref()
-            .map(|k| k != &key)
-            .unwrap_or(true);
-        if stale || self.bench.is_none() {
-            let path = if row.path.as_os_str().is_empty() {
-                self.models_dir.join(&row.name)
-            } else {
-                row.path.clone()
-            };
-            self.bench = Some(BenchApp::new(self.shared.clone(), key.clone(), path));
-            self.bench_for = Some(key);
-        }
+        self.ensure_bench_for_row(row);
         if let Some(bench) = self.bench.as_mut() {
-            bench.render_embedded(ui);
+            bench.render_embedded_body(ui);
         }
     }
 
@@ -3521,9 +3575,7 @@ impl ModelsApp {
             .server_model_states
             .iter()
             .filter(|(_, v)| {
-                crate::engine::is_loaded_server_state(
-                    &crate::engine::normalize_server_state(v),
-                )
+                crate::engine::is_loaded_server_state(&crate::engine::normalize_server_state(v))
             })
             .map(|(k, _)| k.clone())
             .collect();
@@ -4403,17 +4455,8 @@ fn paint_meta_header(ui: &mut Ui, headers: &[String; 2], avail_w: f32, col0_w: f
     for (i, w) in cols.iter().copied().enumerate() {
         let cell =
             egui::Rect::from_min_size(egui::pos2(x, rect.top()), egui::vec2(w, rect.height()));
-        let head = headers
-            .get(i)
-            .map(|s| s.to_uppercase())
-            .unwrap_or_default();
-        let galley = widgets::elide_galley(
-            ui,
-            &head,
-            &font,
-            color,
-            (w - 2.0 * META_PAD).max(0.0),
-        );
+        let head = headers.get(i).map(|s| s.to_uppercase()).unwrap_or_default();
+        let galley = widgets::elide_galley(ui, &head, &font, color, (w - 2.0 * META_PAD).max(0.0));
         let pos = egui::pos2(
             cell.left() + META_PAD,
             cell.center().y - galley.size().y * 0.5,
@@ -4507,7 +4550,8 @@ fn render_meta_tree(
                 };
                 let is_expanded = expanded.contains(&g.name);
                 // Top-level group row: arrow + bold group name + item count.
-                let (rect, resp) = ui.allocate_exact_size(egui::vec2(row_w, row_h), egui::Sense::click());
+                let (rect, resp) =
+                    ui.allocate_exact_size(egui::vec2(row_w, row_h), egui::Sense::click());
                 if resp.hovered() {
                     ui.painter().rect_filled(rect, 0, hover_bg);
                 }
@@ -4551,10 +4595,8 @@ fn render_meta_tree(
                         ui.add_space(META_INDENT);
                         let name_w = (col0_w - META_INDENT).max(20.0);
                         let value_w = (row_w - col0_w).max(20.0);
-                        let (name_rect, name_resp) = ui.allocate_exact_size(
-                            egui::vec2(name_w, row_h),
-                            egui::Sense::hover(),
-                        );
+                        let (name_rect, name_resp) =
+                            ui.allocate_exact_size(egui::vec2(name_w, row_h), egui::Sense::hover());
                         let ng = widgets::elide_galley(
                             ui,
                             &r.tail,
@@ -4571,10 +4613,8 @@ fn render_meta_tree(
                             .galley(npos, ng, text_color);
                         let _ = name_resp.on_hover_text(i18n::wrap_tip(&r.full, 50));
 
-                        let (value_rect, value_resp) = ui.allocate_exact_size(
-                            egui::vec2(value_w, row_h),
-                            egui::Sense::hover(),
-                        );
+                        let (value_rect, value_resp) = ui
+                            .allocate_exact_size(egui::vec2(value_w, row_h), egui::Sense::hover());
                         let vg = widgets::elide_galley(
                             ui,
                             &r.shown,
@@ -6119,11 +6159,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         let mut cfg = crate::config::Config::default();
         cfg.models_dir = dir.to_string_lossy().into_owned();
-        let shared = crate::ui::new_context(
-            cfg,
-            crate::sudo::Sudo::new(""),
-            rt.handle().clone(),
-        );
+        let shared = crate::ui::new_context(cfg, crate::sudo::Sudo::new(""), rt.handle().clone());
         let app = ModelsApp::test_new(shared, dir);
         assert!(
             (app.split_frac - SPLIT_DEFAULT_FRAC).abs() < 1e-6,
@@ -6140,11 +6176,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         let mut cfg = crate::config::Config::default();
         cfg.models_dir = dir.to_string_lossy().into_owned();
-        let shared = crate::ui::new_context(
-            cfg,
-            crate::sudo::Sudo::new(""),
-            rt.handle().clone(),
-        );
+        let shared = crate::ui::new_context(cfg, crate::sudo::Sudo::new(""), rt.handle().clone());
         let mut app = ModelsApp::test_new(shared, dir);
         let ctx = egui::Context::default();
         let _ = ctx.fonts_mut(|f| {
@@ -6178,7 +6210,9 @@ mod tests {
         let frac0 = app.split_frac;
 
         // Frame 2: press on the handle.
-        input.events.push(egui::Event::PointerMoved(egui::pos2(hx, hy)));
+        input
+            .events
+            .push(egui::Event::PointerMoved(egui::pos2(hx, hy)));
         input.events.push(egui::Event::PointerButton {
             pos: egui::pos2(hx, hy),
             button: egui::PointerButton::Primary,
@@ -6189,7 +6223,9 @@ mod tests {
         out.textures_delta.clear();
 
         // Frame 3: drag 100 px to the right, then release.
-        input.events.push(egui::Event::PointerMoved(egui::pos2(hx + 100.0, hy)));
+        input
+            .events
+            .push(egui::Event::PointerMoved(egui::pos2(hx + 100.0, hy)));
         let mut out = ctx.run_ui(input.clone(), |ui| app.render(ui));
         out.textures_delta.clear();
         input.events.push(egui::Event::PointerButton {
@@ -6208,12 +6244,7 @@ mod tests {
             app.split_frac
         );
         // The dragged widths are persisted for the next open.
-        let saved = app
-            .shared
-            .config()
-            .split_sizes
-            .get("models_main")
-            .cloned();
+        let saved = app.shared.config().split_sizes.get("models_main").cloned();
         let persisted = saved
             .as_ref()
             .map(|v| v.len() == 2 && v[0] > 0)
@@ -6864,14 +6895,7 @@ mod tests {
         let items = models_row_menu_items(&base(true, true), false, false);
         assert_eq!(
             ids(&items),
-            vec![
-                "toggle_load",
-                "delete",
-                "sha",
-                "torrents",
-                "magnet",
-                "seed",
-            ]
+            vec!["toggle_load", "delete", "sha", "torrents", "magnet", "seed",]
         );
         assert!(!items.iter().any(|i| i.0 == i18n::tr("Update Selected")));
         assert!(!items.iter().any(|i| i.0.is_empty()));
@@ -6983,10 +7007,22 @@ mod tests {
         let upd = i18n::tr("Update available");
         let absent = i18n::tr("Not installed");
         let nohf = i18n::tr("Not on HF");
-        assert_eq!(status_glyph(&up, &up, &upd, &absent, &nohf), Some(VectorIcon::Check));
-        assert_eq!(status_glyph(&upd, &up, &upd, &absent, &nohf), Some(VectorIcon::Restart));
-        assert_eq!(status_glyph(&absent, &up, &upd, &absent, &nohf), Some(VectorIcon::CircleDashed));
-        assert_eq!(status_glyph(&nohf, &up, &upd, &absent, &nohf), Some(VectorIcon::CloudOff));
+        assert_eq!(
+            status_glyph(&up, &up, &upd, &absent, &nohf),
+            Some(VectorIcon::Check)
+        );
+        assert_eq!(
+            status_glyph(&upd, &up, &upd, &absent, &nohf),
+            Some(VectorIcon::Restart)
+        );
+        assert_eq!(
+            status_glyph(&absent, &up, &upd, &absent, &nohf),
+            Some(VectorIcon::CircleDashed)
+        );
+        assert_eq!(
+            status_glyph(&nohf, &up, &upd, &absent, &nohf),
+            Some(VectorIcon::CloudOff)
+        );
         // Progress values are not word statuses: they stay as text.
         assert_eq!(status_glyph("42.00%", &up, &upd, &absent, &nohf), None);
         assert_eq!(status_glyph("", &up, &upd, &absent, &nohf), None);
@@ -7271,9 +7307,7 @@ mod tests {
             "downloads header must stay the word: {texts:?}"
         );
         assert!(
-            texts
-                .iter()
-                .any(|t| t == &i18n::tr("Likes").to_uppercase()),
+            texts.iter().any(|t| t == &i18n::tr("Likes").to_uppercase()),
             "likes header must stay the word: {texts:?}"
         );
         // The size unit lives in the header, the cells carry bare numbers
@@ -7289,7 +7323,9 @@ mod tests {
             "size cells must be bare GiB numbers: {texts:?}"
         );
         assert!(
-            !texts.iter().any(|t| t.ends_with(" GB") || t.ends_with("ГБ")),
+            !texts
+                .iter()
+                .any(|t| t.ends_with(" GB") || t.ends_with("ГБ")),
             "size cells must not carry the unit: {texts:?}"
         );
     }
@@ -7972,7 +8008,8 @@ mod tests {
         // says Running and the Reload toggle is active; selecting the OTHER
         // (unloaded) model must go back to Stopped (user report 28.12.2026:
         // «на любой выбранной модели пишет запущен!»).
-        app.server_model_states.insert("M.basalt".into(), "loaded".into());
+        app.server_model_states
+            .insert("M.basalt".into(), "loaded".into());
         let mut out = ctx.run_ui(input(), |ui| app.render(ui));
         out.textures_delta.clear();
         let joined_m = gather(&out).join(" | ");
@@ -8000,6 +8037,126 @@ mod tests {
         assert!(
             joined_n.contains(&i18n::tr("Save")),
             "Save visible for unlocked model: {joined_n}"
+        );
+        drop(app);
+        drop(rt);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The Benchmark tab owns the page's top toolbar: its Run/Export/Delete
+    /// menu is painted above the data pane and replaces the Models toolbar,
+    /// while the tab body itself starts with «Run mode» (user request
+    /// 31.12.2026: «меню должно сверху и заменяться на меню из бенчмарка»).
+    #[test]
+    fn benchmark_tab_owns_the_top_toolbar() {
+        let _lang = crate::ui::lang_test_guard();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let dir = std::env::temp_dir().join(format!("bm-models-bench-top-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::create_dir_all(&dir);
+        let mut cfg = crate::config::Config::default();
+        cfg.basalt_config = dir.join("no.json").to_string_lossy().into_owned();
+        cfg.launch_command = String::new();
+        cfg.service = "bm-no-such-service".into();
+        cfg.launch_mode = crate::config::LAUNCH_MODE_COMMAND.to_string();
+        cfg.models_dir = dir.to_string_lossy().into_owned();
+        let shared = crate::ui::new_context(cfg, crate::sudo::Sudo::new(""), rt.handle().clone());
+        let mut app = ModelsApp::test_new(shared.clone(), dir.clone());
+        app.local = vec![LocalModel {
+            name: "M.basalt".into(),
+            path: dir.join("M.basalt"),
+            repo: String::new(),
+            status: "up_to_date".into(),
+            has_update: false,
+            local_size: 10,
+            remote_size: None,
+            download_url: String::new(),
+            oid: String::new(),
+            mtime: String::new(),
+            arch: String::new(),
+            experts: 0,
+            expert_used: 0,
+            context: 0,
+            advice: Vec::new(),
+        }];
+        app.selected = Some(0);
+        app.params_tab = PTab::Bench;
+        let ctx = egui::Context::default();
+        let size = egui::vec2(1280.0, 820.0);
+        let input = || {
+            let mut i = egui::RawInput::default();
+            i.screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size));
+            i.viewports = std::iter::once((
+                egui::ViewportId::ROOT,
+                egui::ViewportInfo {
+                    inner_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                    ..Default::default()
+                },
+            ))
+            .collect();
+            i
+        };
+        fn placed(shape: &egui::Shape, out: &mut Vec<(String, f32)>) {
+            match shape {
+                egui::epaint::Shape::Text(t) => out.push((t.galley.text().to_string(), t.pos.y)),
+                egui::epaint::Shape::Vec(v) => {
+                    for s in v {
+                        placed(s, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let gather = |out: &egui::FullOutput| -> Vec<(String, f32)> {
+            let mut v = Vec::new();
+            for sh in &out.shapes {
+                placed(&sh.shape, &mut v);
+            }
+            v
+        };
+        let mut out = ctx.run_ui(input(), |ui| app.render(ui));
+        out.textures_delta.clear();
+        let t = gather(&out);
+        let texts: Vec<&str> = t.iter().map(|(s, _)| s.as_str()).collect();
+        let joined = texts.join(" | ");
+        assert!(
+            texts.iter().any(|s| *s == i18n::tr("Run")),
+            "Benchmark Run in top toolbar: {joined}"
+        );
+        assert!(texts.iter().any(|s| *s == i18n::tr("Export")), "{joined}");
+        assert!(texts.iter().any(|s| *s == i18n::tr("Delete")), "{joined}");
+        assert!(
+            !texts.iter().any(|s| *s == i18n::tr("Refresh / Check")),
+            "Models toolbar must be replaced on Benchmark tab: {joined}"
+        );
+        assert!(
+            texts.iter().any(|s| *s == i18n::tr("Run mode")),
+            "Benchmark body starts below the top menu: {joined}"
+        );
+        let run_y = t.iter().find(|(s, _)| s == &i18n::tr("Run")).unwrap().1;
+        let tab_y = t
+            .iter()
+            .find(|(s, _)| s == &i18n::tr("Benchmark"))
+            .unwrap()
+            .1;
+        assert!(
+            run_y < tab_y,
+            "Benchmark menu must be above the tab strip: run_y={run_y}, tab_y={tab_y}"
+        );
+
+        app.params_tab = PTab::Overview;
+        let mut out = ctx.run_ui(input(), |ui| app.render(ui));
+        out.textures_delta.clear();
+        let t = gather(&out);
+        let texts: Vec<&str> = t.iter().map(|(s, _)| s.as_str()).collect();
+        let joined = texts.join(" | ");
+        assert!(
+            texts.iter().any(|s| *s == i18n::tr("Refresh / Check")),
+            "Models toolbar returns on Overview: {joined}"
+        );
+        assert!(
+            !texts.iter().any(|s| *s == i18n::tr("Run")),
+            "Benchmark menu must not stay on Overview: {joined}"
         );
         drop(app);
         drop(rt);

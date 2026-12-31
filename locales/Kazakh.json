@@ -877,6 +877,7 @@
     "Engine endpoint": "Қозғалтқыш endpoint",
     "{count} models": "{count} модель",
     "Verified": "Расталған",
+    "Actual": "Өзекті",
     "Unverified": "Расталмаған",
     "Value {value}: the whole n-gram table is locked in RAM at start (mmap); its rows are read from memory.": "Мән {value}: бүкіл n-gram кестесі қосу кезінде RAM-да бекітіледі (mmap); оның жолдары жадыдан оқылады.",
     "Value {value}: the table's rows are read from the SSD on demand (4 KiB reads); the table stays out of RAM. Default mode.": "Мән {value}: кесте жолдары SSD-ден қажет кезде оқылады (4 КиБ оқу); кесте RAM-ды иеленбейді. Әдепкі режим.",

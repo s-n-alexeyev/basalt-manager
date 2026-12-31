@@ -160,6 +160,12 @@ fn main() {
     };
 
     let cfg = config::Config::load();
+    // First launch / pre-existing config without `icon_theme`: persist the
+    // system light/dark value detected by `Config::load` so the chosen icon
+    // style does not depend on a later save (user request 31.12.2026).
+    if config::icon_theme_unspecified() {
+        let _ = cfg.save();
+    }
     i18n::load_languages(Some(&cfg));
     i18n::set_language(&cfg.lang, Some(&cfg));
 

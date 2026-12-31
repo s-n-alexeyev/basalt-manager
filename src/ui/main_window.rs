@@ -15,7 +15,10 @@ use std::sync::atomic::Ordering;
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 
-use egui::{Align, Align2, Color32, CornerRadius, FontId, Frame, Margin, RichText, Rect, Sense, Stroke, Ui, pos2, vec2};
+use egui::{
+    Align, Align2, Color32, CornerRadius, FontId, Frame, Margin, Rect, RichText, Sense, Stroke, Ui,
+    pos2, vec2,
+};
 
 use crate::engine_activity::EngineActivity;
 use crate::engine_dashboard::EngineDashboard;
@@ -138,12 +141,10 @@ pub fn target_from_dialog(kind: &DialogKind) -> Option<MainTarget> {
         DialogKind::Logs => MainTarget::Page(MainPage::Logs),
         DialogKind::Models => MainTarget::Page(MainPage::Models),
         DialogKind::TorrentShare => MainTarget::Page(MainPage::Torrents),
-        DialogKind::EngineVersion => MainTarget::Engine(
-            crate::ui::engine_page::EngineTab::Versions,
-        ),
-        DialogKind::EngineConfig => MainTarget::Engine(
-            crate::ui::engine_page::EngineTab::Config,
-        ),
+        DialogKind::EngineVersion => {
+            MainTarget::Engine(crate::ui::engine_page::EngineTab::Versions)
+        }
+        DialogKind::EngineConfig => MainTarget::Engine(crate::ui::engine_page::EngineTab::Config),
         DialogKind::TorrentSearch(p) => MainTarget::TorrentsSearch(p.clone()),
         DialogKind::ModelParams(p) => MainTarget::Subpage(Subpage::ModelParams(p.clone())),
         DialogKind::About => MainTarget::Subpage(Subpage::About),
@@ -168,7 +169,12 @@ pub fn saved_main_size(shared: &Shared) -> [u32; 2] {
     shared.with_config(|c| {
         c.window_sizes
             .get(MAIN_GEO_KEY)
-            .map(|g| [g.first().copied().unwrap_or(0), g.get(1).copied().unwrap_or(0)])
+            .map(|g| {
+                [
+                    g.first().copied().unwrap_or(0),
+                    g.get(1).copied().unwrap_or(0),
+                ]
+            })
             .unwrap_or([0, 0])
     })
 }
@@ -469,16 +475,13 @@ fn sidebar_panel_width(ui: &Ui) -> f32 {
     labels.push(i18n::tr("About"));
     let mut max_w: f32 = 0.0;
     for l in &labels {
-        let g = ui.ctx().fonts_mut(|f| {
-            f.layout_no_wrap(l.clone(), FontId::proportional(14.0), Color32::WHITE)
-        });
+        let g = ui
+            .ctx()
+            .fonts_mut(|f| f.layout_no_wrap(l.clone(), FontId::proportional(14.0), Color32::WHITE));
         max_w = max_w.max(g.size().x);
     }
-    let content = SIDEBAR_ICON_LEFT
-        + SIDEBAR_ICON_W
-        + SIDEBAR_ICON_GAP
-        + max_w
-        + SIDEBAR_LABEL_RIGHT_PAD;
+    let content =
+        SIDEBAR_ICON_LEFT + SIDEBAR_ICON_W + SIDEBAR_ICON_GAP + max_w + SIDEBAR_LABEL_RIGHT_PAD;
     // No upper bound at the old fixed width: any language's longest label
     // fits exactly (user: «это должно работать для любого языка!!»). NO lower
     // clamp either (user report 29.12.2026, zh screenshot: «отступы не равны
@@ -1285,10 +1288,8 @@ fn loaded_model_id(
     rows: &[crate::engine::ServerModelRow],
     dashboard: &Option<EngineDashboard>,
 ) -> Option<String> {
-    let loaded: Vec<&crate::engine::ServerModelRow> = rows
-        .iter()
-        .filter(|r| is_loaded_model_row(r))
-        .collect();
+    let loaded: Vec<&crate::engine::ServerModelRow> =
+        rows.iter().filter(|r| is_loaded_model_row(r)).collect();
     if loaded.is_empty() {
         return None;
     }
@@ -1307,8 +1308,11 @@ fn loaded_model_id(
 /// Fit text to `max_w`, truncating with an ellipsis when needed.
 pub(crate) fn fit_text_to_width(ui: &Ui, text: &str, font: FontId, max_w: f32) -> String {
     let width = |t: &str| -> f32 {
-        ui.ctx()
-            .fonts_mut(|f| f.layout_no_wrap(t.to_string(), font.clone(), Color32::WHITE).size().x)
+        ui.ctx().fonts_mut(|f| {
+            f.layout_no_wrap(t.to_string(), font.clone(), Color32::WHITE)
+                .size()
+                .x
+        })
     };
     if width(text) <= max_w {
         return text.to_string();
@@ -1325,14 +1329,66 @@ pub(crate) fn fit_text_to_width(ui: &Ui, text: &str, font: FontId, max_w: f32) -
     out
 }
 
+/// Current engine action for the Overview model strip: a pending engine
+/// operation wins, then model load/unload, then live read/generate telemetry,
+/// then `Idle` for a loaded model. `None` only when there is no meaningful
+/// action to show.
+fn engine_action_label(
+    shared: &Shared,
+    loaded_model: Option<&str>,
+    active: bool,
+    pending: Option<&str>,
+) -> Option<String> {
+    if let Some(p) = pending {
+        return Some(p.to_string());
+    }
+    if !active {
+        return None;
+    }
+    let busy = shared
+        .model_busy
+        .lock()
+        .map(|v| v.clone())
+        .unwrap_or_default();
+    let busy_row = loaded_model
+        .and_then(|m| busy.iter().find(|(id, _)| id == m))
+        .or_else(|| busy.first());
+    if let Some((_, state)) = busy_row {
+        return Some(if state == "unloading" {
+            i18n::tr("Unloading…")
+        } else {
+            i18n::tr("Loading…")
+        });
+    }
+    // Keep the live activity line aligned with the selected/served model when
+    // the telemetry snapshot still refers to the previous model.
+    if let Some(line) = crate::engine_activity::activity_status_line(shared) {
+        let activity_model = shared
+            .engine_activity
+            .lock()
+            .ok()
+            .and_then(|a| a.as_ref().map(|a| a.model.trim().to_string()))
+            .unwrap_or_default();
+        if activity_model.is_empty()
+            || loaded_model.is_none()
+            || loaded_model == Some(activity_model.as_str())
+        {
+            return Some(line);
+        }
+    }
+    loaded_model.map(|_| i18n::tr("Idle"))
+}
+
 /// Compact Overview model selector strip: status dot + ellipsised model name
-/// (or the «Choose a model» hint when none is loaded) + a plain downward
-/// triangle. The caller passes the same width as the popup list.
+/// (or the «Choose a model» hint when none is loaded), the current engine
+/// action after it, and a plain downward triangle. The caller passes the same
+/// width as the popup list.
 fn model_strip(
     ui: &mut Ui,
     model: Option<&str>,
     loaded: bool,
     enabled: bool,
+    action: Option<&str>,
     width: f32,
 ) -> egui::Response {
     let visuals = ui.visuals().clone();
@@ -1395,17 +1451,56 @@ fn model_strip(
         placeholder = i18n::tr("Choose a model");
         placeholder.as_str()
     };
-    let label = fit_text_to_width(ui, raw, FontId::proportional(14.0), max_w);
-    let g = ui.ctx().fonts_mut(|f| {
-        f.layout_no_wrap(label, FontId::proportional(14.0), Color32::WHITE)
+    let action_text = action.map(str::trim).filter(|s| !s.is_empty());
+    let action_font = FontId::proportional(12.0);
+    let separator_w = {
+        let g = ui.ctx().fonts_mut(|f| {
+            f.layout_no_wrap(" · ".to_string(), action_font.clone(), Color32::WHITE)
+        });
+        g.size().x
+    };
+    let action_g = action_text.map(|text| {
+        ui.ctx()
+            .fonts_mut(|f| f.layout_no_wrap(text.to_string(), action_font.clone(), Color32::WHITE))
     });
+    let model_max_w = match action_g.as_ref() {
+        Some(ag) => (max_w - ag.size().x - separator_w - 8.0).max(20.0),
+        None => max_w,
+    };
+    let label = fit_text_to_width(ui, raw, FontId::proportional(14.0), model_max_w);
+    let g = ui
+        .ctx()
+        .fonts_mut(|f| f.layout_no_wrap(label, FontId::proportional(14.0), Color32::WHITE));
     let color = if has_model {
         visuals.strong_text_color()
     } else {
         visuals.weak_text_color()
     };
+    let mut x = text_left;
+    let g_size = g.size();
     ui.painter()
-        .galley(pos2(text_left, rect.center().y - g.size().y * 0.5), g, color);
+        .galley(pos2(x, rect.center().y - g_size.y * 0.5), g, color);
+    x += g_size.x + 8.0;
+    if let (Some(action_text), Some(ag)) = (action_text, action_g) {
+        let sep_color = visuals.weak_text_color();
+        ui.painter().galley(
+            pos2(x, rect.center().y - ag.size().y * 0.5),
+            ui.ctx().fonts_mut(|f| {
+                f.layout_no_wrap(" · ".to_string(), action_font.clone(), Color32::WHITE)
+            }),
+            sep_color,
+        );
+        x += separator_w + 8.0;
+        // The model name got the first claim on the row; a very long live
+        // status is ellipsised only when it no longer fits after the model.
+        let action_max_w = (text_right - x).max(20.0);
+        let action_label = fit_text_to_width(ui, action_text, action_font.clone(), action_max_w);
+        let ag = ui
+            .ctx()
+            .fonts_mut(|f| f.layout_no_wrap(action_label, action_font.clone(), Color32::WHITE));
+        ui.painter()
+            .galley(pos2(x, rect.center().y - ag.size().y * 0.5), ag, sep_color);
+    }
     if hovered {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
@@ -1452,22 +1547,19 @@ pub(crate) fn model_menu_rows(
     let accent = visuals.selection.bg_fill;
     let weak = visuals.weak_text_color();
     for row in rows {
-        let (rect, row_resp) = ui.allocate_exact_size(
-            vec2(ui.available_width(), MODEL_ROW_H),
-            Sense::hover(),
-        );
+        let (rect, row_resp) =
+            ui.allocate_exact_size(vec2(ui.available_width(), MODEL_ROW_H), Sense::hover());
         let norm = crate::engine::normalize_server_state(&row.status);
         let loaded = crate::engine::is_loaded_server_state(&norm);
         let loading = matches!(norm.as_str(), "loading" | "unloading");
         let verb = model_power_verb(row);
         let can_act = actions_enabled && verb.is_some();
-        let btn_rect = Rect::from_center_size(
-            pos2(rect.right() - 18.0, rect.center().y),
-            vec2(28.0, 28.0),
-        );
+        let btn_rect =
+            Rect::from_center_size(pos2(rect.right() - 18.0, rect.center().y), vec2(28.0, 28.0));
         let btn_resp = ui.interact(
             btn_rect,
-            ui.scope_id().with(("overview_model_power", row.id.as_str())),
+            ui.scope_id()
+                .with(("overview_model_power", row.id.as_str())),
             if can_act {
                 Sense::click()
             } else {
@@ -1485,8 +1577,7 @@ pub(crate) fn model_menu_rows(
             Color32::TRANSPARENT
         };
         if bg != Color32::TRANSPARENT {
-            ui.painter()
-                .rect_filled(rect, CornerRadius::same(6), bg);
+            ui.painter().rect_filled(rect, CornerRadius::same(6), bg);
         }
         let name_left = rect.left() + 10.0;
         let name_right = btn_rect.left() - 8.0;
@@ -1496,9 +1587,9 @@ pub(crate) fn model_menu_rows(
             FontId::proportional(13.0),
             (name_right - name_left).max(20.0),
         );
-        let ng = ui.ctx().fonts_mut(|f| {
-            f.layout_no_wrap(name, FontId::proportional(13.0), Color32::WHITE)
-        });
+        let ng = ui
+            .ctx()
+            .fonts_mut(|f| f.layout_no_wrap(name, FontId::proportional(13.0), Color32::WHITE));
         ui.painter().galley(
             pos2(name_left, rect.top() + 7.0),
             ng,
@@ -1511,8 +1602,7 @@ pub(crate) fn model_menu_rows(
         let facts_y = rect.top() + 26.0;
         let mut fx = name_left;
         if !facts.is_empty() && fx + fg.size().x <= name_right {
-            ui.painter()
-                .galley(pos2(fx, facts_y), fg.clone(), weak);
+            ui.painter().galley(pos2(fx, facts_y), fg.clone(), weak);
             fx += fg.size().x + 8.0;
         }
         if row.image {
@@ -1646,8 +1736,7 @@ impl HomePage {
             let cfg = shared.config();
             let url = format!(
                 "{}/v1/models",
-                crate::engine::resolve_monitor_url(&cfg, &shared.sudo)
-                    .trim_end_matches('/')
+                crate::engine::resolve_monitor_url(&cfg, &shared.sudo).trim_end_matches('/')
             );
             let key = crate::engine::resolve_api_key(&cfg, &shared.sudo);
             rt.spawn(async move {
@@ -1701,20 +1790,23 @@ impl HomePage {
         let action_idle = self.engine_card.action.is_none();
         let rows = self.server_models.clone();
         let loaded_model = loaded_model_id(&rows, dashboard);
+        let engine_action =
+            engine_action_label(shared, loaded_model.as_deref(), active, pending.as_deref());
         let mut menu_open = self.model_menu_open;
         let mut model_pick: Option<(String, &'static str)> = None;
         let mut requested: Option<EngineAction> = None;
 
         ui.horizontal(|ui| {
             let avail = ui.available_width();
-            let menu_w = (avail - MODEL_STRIP_RIGHT_RESERVE)
-                .clamp(MODEL_MENU_MIN_W, MODEL_MENU_MAX_W);
+            let menu_w =
+                (avail - MODEL_STRIP_RIGHT_RESERVE).clamp(MODEL_MENU_MIN_W, MODEL_MENU_MAX_W);
             let strip_enabled = active && !rows.is_empty();
             let strip_resp = model_strip(
                 ui,
                 loaded_model.as_deref(),
                 loaded_model.is_some(),
                 strip_enabled,
+                engine_action.as_deref(),
                 menu_w,
             );
             if strip_resp.clicked() {
@@ -2006,9 +2098,8 @@ impl MainWindowApp {
             engine_tab = Some(tab);
             current = MainTarget::Page(MainPage::Engine);
         }
-        let engine = engine_tab.map(|tab| {
-            crate::ui::engine_page::EnginePage::new(shared.clone(), tab)
-        });
+        let engine =
+            engine_tab.map(|tab| crate::ui::engine_page::EnginePage::new(shared.clone(), tab));
         let mut app = Self {
             shared,
             current,
@@ -2426,15 +2517,9 @@ impl MainWindowApp {
         // перестаёт подсвечивать пункты вертикального меню»).
         let drag_resp = ui.interact(drag, ui.scope_id().with("topbar_drag"), Sense::hover());
         let press_now = ui.input(|i| {
-            i.events.iter().any(|e| {
-                matches!(
-                    e,
-                    egui::Event::PointerButton {
-                        pressed: true,
-                        ..
-                    }
-                )
-            })
+            i.events
+                .iter()
+                .any(|e| matches!(e, egui::Event::PointerButton { pressed: true, .. }))
         });
         if drag_resp.contains_pointer() && press_now {
             let press_pos = ui.input(|i| i.pointer.latest_pos());
@@ -2549,11 +2634,11 @@ impl MainWindowApp {
                     WindowResizeEdge::SouthEast => egui::viewport::ResizeDirection::SouthEast,
                     WindowResizeEdge::SouthWest => egui::viewport::ResizeDirection::SouthWest,
                 };
-                ui.ctx().send_viewport_cmd(egui::ViewportCommand::BeginResize(dir));
+                ui.ctx()
+                    .send_viewport_cmd(egui::ViewportCommand::BeginResize(dir));
             }
         }
     }
-
 
     #[cfg(target_os = "linux")]
     fn begin_window_resize(&self, edge: WindowResizeEdge) -> bool {
@@ -2642,12 +2727,11 @@ impl MainWindowApp {
                     // The search tab replaces the toolbar above the strip
                     // with its own toolbar (user request 29.12.2026).
                     if self.torrent_search.is_none() {
-                        self.torrent_search = Some(
-                            crate::ui::torrent_search::TorrentSearchApp::new(
+                        self.torrent_search =
+                            Some(crate::ui::torrent_search::TorrentSearchApp::new(
                                 self.shared.clone(),
                                 None,
-                            ),
-                        );
+                            ));
                     }
                     if let Some(a) = self.torrent_search.as_mut() {
                         a.render_search_toolbar(ui);
@@ -2660,12 +2744,8 @@ impl MainWindowApp {
                     // просто поиск»).
                     widgets::TabSpec::new(i18n::tr("Search tab")),
                 ];
-                let bar = widgets::tab_bar(
-                    ui,
-                    "torrents_page_tabs",
-                    &tabs,
-                    self.torrents_tab.min(1),
-                );
+                let bar =
+                    widgets::tab_bar(ui, "torrents_page_tabs", &tabs, self.torrents_tab.min(1));
                 if let Some(i) = bar.clicked {
                     self.torrents_tab = i;
                 }
@@ -2719,12 +2799,11 @@ impl MainWindowApp {
                             }
                         } else {
                             if self.torrent_search.is_none() {
-                                self.torrent_search = Some(
-                                    crate::ui::torrent_search::TorrentSearchApp::new(
+                                self.torrent_search =
+                                    Some(crate::ui::torrent_search::TorrentSearchApp::new(
                                         self.shared.clone(),
                                         None,
-                                    ),
-                                );
+                                    ));
                             }
                             if let Some(a) = self.torrent_search.as_mut() {
                                 a.render_search_body(ui);
@@ -2867,13 +2946,8 @@ impl MainWindowApp {
         } else {
             Stroke::NONE
         };
-        ui.painter().rect(
-            outer_rect,
-            radius,
-            bg,
-            stroke,
-            egui::StrokeKind::Inside,
-        );
+        ui.painter()
+            .rect(outer_rect, radius, bg, stroke, egui::StrokeKind::Inside);
         let actions = self.render_shell(ui, active_engine);
         self.apply_shell_actions(ui.ctx(), actions);
         // Edge/corner resize zones are registered on the root UI after all
@@ -3221,7 +3295,10 @@ fn close_hover_colors(light: bool) -> (Color32, Color32) {
     if light {
         (Color32::from_rgb(218, 68, 83), Color32::WHITE)
     } else {
-        (Color32::from_rgb(240, 138, 138), Color32::from_rgb(27, 27, 27))
+        (
+            Color32::from_rgb(240, 138, 138),
+            Color32::from_rgb(27, 27, 27),
+        )
     }
 }
 
@@ -3474,9 +3551,7 @@ mod tests {
             assert!(backdrop, "{what}: pane-tone backdrop missing");
             let card_stroke = out.shapes.iter().any(|sh| match &sh.shape {
                 egui::epaint::Shape::Rect(r) => {
-                    r.stroke.width > 0.0
-                        && r.stroke.color == border
-                        && r.corner_radius == cr4
+                    r.stroke.width > 0.0 && r.stroke.color == border && r.corner_radius == cr4
                 }
                 _ => false,
             });
@@ -3596,8 +3671,7 @@ mod tests {
         out.textures_delta.clear();
         let t = texts(&out);
         assert!(
-            t.iter()
-                .any(|x| x == &i18n::tr("Choose a model")),
+            t.iter().any(|x| x == &i18n::tr("Choose a model")),
             "active/no-model strip must show the Choose a model hint: {t:?}"
         );
         assert!(
@@ -3679,26 +3753,57 @@ mod tests {
         assert!(joined.contains("DECODE"), "decode caption: {joined}");
         assert!(joined.contains("PREFILL"), "prefill caption: {joined}");
         assert!(joined.contains("EXPERTS"), "experts caption: {joined}");
-        assert!(joined.contains("last 2 s"), "live decode qualifier: {joined}");
-        assert!(joined.contains("1 slot · busy"), "slot state line: {joined}");
-        assert!(joined.contains("250"), "prefill last-request read rate: {joined}");
-        assert!(!joined.contains("all slots"), "single slot hides all-slots: {joined}");
-        assert!(joined.contains("Requests 2"), "requests tab badge: {joined}");
+        assert!(
+            joined.contains("last 2 s"),
+            "live decode qualifier: {joined}"
+        );
+        assert!(
+            joined.contains("1 slot · busy"),
+            "slot state line: {joined}"
+        );
+        assert!(
+            joined.contains("250"),
+            "prefill last-request read rate: {joined}"
+        );
+        assert!(
+            !joined.contains("all slots"),
+            "single slot hides all-slots: {joined}"
+        );
+        assert!(
+            joined.contains("Requests 2"),
+            "requests tab badge: {joined}"
+        );
         assert!(joined.contains("Slots 1/1"), "slots tab badge: {joined}");
-        assert!(joined.contains("Hardware 1 GPU"), "hardware tab badge: {joined}");
+        assert!(
+            joined.contains("Hardware 1 GPU"),
+            "hardware tab badge: {joined}"
+        );
         assert!(
             !t.iter().any(|x| x == &i18n::tr("Model settings")),
             "the Model-settings tab lives in Models, not Overview: {joined}"
         );
-        assert!(joined.contains("RECENT REQUESTS"), "requests pane: {joined}");
+        assert!(
+            joined.contains("RECENT REQUESTS"),
+            "requests pane: {joined}"
+        );
         assert!(joined.contains("TOTALS"), "totals block: {joined}");
-        assert!(joined.contains("Tok/s") || joined.contains("tok/s"), "unit: {joined}");
+        assert!(
+            joined.contains("Tok/s") || joined.contains("tok/s"),
+            "unit: {joined}"
+        );
         // Hex expert map painted as filled polygons.
-        let hex_paths = out.shapes.iter().filter(|sh| match &sh.shape {
-            egui::Shape::Path(p) => p.points.len() == 6 && p.fill != Color32::TRANSPARENT,
-            _ => false,
-        }).count();
-        assert!(hex_paths >= 500, "expert map hex cells painted: {hex_paths}");
+        let hex_paths = out
+            .shapes
+            .iter()
+            .filter(|sh| match &sh.shape {
+                egui::Shape::Path(p) => p.points.len() == 6 && p.fill != Color32::TRANSPARENT,
+                _ => false,
+            })
+            .count();
+        assert!(
+            hex_paths >= 500,
+            "expert map hex cells painted: {hex_paths}"
+        );
         // Borderless tab pane: fill-only card in the distinct tab-pane tone,
         // square top edge (tab seam) + rounded bottom corners, no stroke.
         let pane_fill = if ctx.global_style().visuals.dark_mode {
@@ -3707,13 +3812,11 @@ mod tests {
             Color32::from_rgb(0xF4, 0xF5, 0xF7)
         };
         let pane_rect = out.shapes.iter().find_map(|sh| match &sh.shape {
-            egui::epaint::Shape::Rect(r) => {
-                (r.fill == pane_fill
-                    && r.stroke.width == 0.0
-                    && r.corner_radius == widgets::tab_pane_corner_radius()
-                    && r.rect.height() > widgets::TAB_H + widgets::CORNER_R)
-                    .then_some((r.rect.left(), r.rect.top(), r.rect.right(), r.rect.bottom()))
-            }
+            egui::epaint::Shape::Rect(r) => (r.fill == pane_fill
+                && r.stroke.width == 0.0
+                && r.corner_radius == widgets::tab_pane_corner_radius()
+                && r.rect.height() > widgets::TAB_H + widgets::CORNER_R)
+                .then_some((r.rect.left(), r.rect.top(), r.rect.right(), r.rect.bottom())),
             _ => None,
         });
         let pane_rect = pane_rect.expect("tab pane fill card");
@@ -3726,7 +3829,13 @@ mod tests {
                 egui::Shape::Text(t) => {
                     let s = t.galley.size();
                     let r = egui::Rect::from_min_size(t.pos, s);
-                    out.push((r.left(), r.top(), r.right(), r.bottom(), t.galley.text().to_string()));
+                    out.push((
+                        r.left(),
+                        r.top(),
+                        r.right(),
+                        r.bottom(),
+                        t.galley.text().to_string(),
+                    ));
                 }
                 egui::Shape::Vec(v) => {
                     for s in v {
@@ -3761,7 +3870,10 @@ mod tests {
         let joined = texts(&out).join(" | ");
         assert!(joined.contains("Slot 0"), "slots pane: {joined}");
         assert!(joined.contains("1050.4 tok/s"), "slot speed: {joined}");
-        assert!(joined.contains("Context: 4,096 / 524,288"), "slot context: {joined}");
+        assert!(
+            joined.contains("Context: 4,096 / 524,288"),
+            "slot context: {joined}"
+        );
         assert!(joined.contains("TTFT"), "slot ttft label: {joined}");
 
         // 4. Hardware pane.
@@ -3771,10 +3883,16 @@ mod tests {
         });
         out.textures_delta.clear();
         let joined = texts(&out).join(" | ");
-        assert!(joined.contains("NVIDIA GeForce RTX 5070 Ti"), "gpu heading: {joined}");
+        assert!(
+            joined.contains("NVIDIA GeForce RTX 5070 Ti"),
+            "gpu heading: {joined}"
+        );
         assert!(joined.contains("GPU load"), "gpu load chart: {joined}");
         assert!(joined.contains("GPU power"), "gpu power chart: {joined}");
-        assert!(joined.contains("GPU temperature"), "gpu temperature chart: {joined}");
+        assert!(
+            joined.contains("GPU temperature"),
+            "gpu temperature chart: {joined}"
+        );
         assert!(joined.contains("SSD read"), "disk chart: {joined}");
         assert!(joined.contains("Uptime"), "uptime fact: {joined}");
         assert!(joined.contains("CUDA 13.5"), "driver fact: {joined}");
@@ -3908,8 +4026,7 @@ mod tests {
             .iter()
             .find_map(|sh| match &sh.shape {
                 egui::Shape::Rect(r)
-                    if (r.rect.height() - MODEL_STRIP_H).abs() < 1.0
-                        && r.rect.width() > 200.0 =>
+                    if (r.rect.height() - MODEL_STRIP_H).abs() < 1.0 && r.rect.width() > 200.0 =>
                 {
                     Some(r.rect)
                 }
@@ -3943,7 +4060,10 @@ mod tests {
         let t = texts(&out);
         let joined = t.join(" | ");
         assert!(joined.contains("1M · 1 GPU"), "loaded row facts: {joined}");
-        assert!(joined.contains("512k · 2 GPU"), "unloaded row facts: {joined}");
+        assert!(
+            joined.contains("512k · 2 GPU"),
+            "unloaded row facts: {joined}"
+        );
         assert!(
             t.iter().any(|x| x == "Qwen4-35B-A3B"),
             "model menu must list the unloaded model: {joined}"
@@ -3993,6 +4113,90 @@ mod tests {
             )),
             "no green loaded dot when the strip shows Choose a model"
         );
+    }
+
+    /// The model strip names the current engine action after the model
+    /// (user request 31.12.2026: «после модели добавь какое действие выполняется движком»).
+    #[test]
+    fn overview_model_strip_shows_engine_action() {
+        let _lang = crate::ui::lang_test_guard();
+        let _guard = crate::ui::measure_guard();
+        let (_rt, shared) = shared();
+        let model = "Qwen4-35B-A3B";
+        let generating = i18n::tr_f("Generating: {rate} tok/s", &[("rate", "57")]);
+        *shared.engine_activity.lock().unwrap() = Some(crate::engine_activity::EngineActivity {
+            state: "generating".into(),
+            tokens_per_s: 57.4,
+            ..Default::default()
+        });
+        assert_eq!(
+            engine_action_label(&shared, Some(model), true, None).as_deref(),
+            Some(generating.as_str())
+        );
+        *shared.engine_activity.lock().unwrap() = Some(crate::engine_activity::EngineActivity {
+            state: "idle".into(),
+            ..Default::default()
+        });
+        assert_eq!(
+            engine_action_label(&shared, Some(model), true, None).as_deref(),
+            Some(i18n::tr("Idle").as_str())
+        );
+        *shared.model_busy.lock().unwrap() = vec![(model.to_string(), "loading".to_string())];
+        assert_eq!(
+            engine_action_label(&shared, Some(model), true, None).as_deref(),
+            Some(i18n::tr("Loading…").as_str())
+        );
+        *shared.model_busy.lock().unwrap() = vec![];
+        assert_eq!(
+            engine_action_label(&shared, Some(model), true, Some("Stopping…")).as_deref(),
+            Some("Stopping…")
+        );
+        assert_eq!(engine_action_label(&shared, Some(model), false, None), None);
+        // Restore the live generating snapshot for the rendered strip check.
+        *shared.engine_activity.lock().unwrap() = Some(crate::engine_activity::EngineActivity {
+            state: "generating".into(),
+            tokens_per_s: 57.4,
+            ..Default::default()
+        });
+
+        let mut home = HomePage::new(shared.clone());
+        home.engine_probe.active = true;
+        home.last_models_poll = Instant::now();
+        home.server_models = vec![crate::engine::ServerModelRow {
+            id: model.into(),
+            status: "loaded".into(),
+            context_length: Some(524_288),
+            gpus: Some(1),
+            image: false,
+            video: false,
+        }];
+        let ctx = egui::Context::default();
+        let size = egui::vec2(1280.0, 820.0);
+        let mut input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+            ..Default::default()
+        };
+        input.viewports = std::iter::once((
+            egui::ViewportId::ROOT,
+            egui::ViewportInfo {
+                inner_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                ..Default::default()
+            },
+        ))
+        .collect();
+        let mut out = ctx.run_ui(input, |ui| home.render(ui));
+        out.textures_delta.clear();
+        let joined = out
+            .shapes
+            .iter()
+            .filter_map(|sh| match &sh.shape {
+                egui::Shape::Text(t) => Some(t.galley.text().to_string()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join(" | ");
+        assert!(joined.contains(model), "model name remains: {joined}");
+        assert!(joined.contains(&generating), "live engine action: {joined}");
     }
 
     #[test]
@@ -4065,11 +4269,15 @@ mod tests {
         );
         assert_eq!(
             target_from_dialog(&DialogKind::EngineVersion),
-            Some(MainTarget::Engine(crate::ui::engine_page::EngineTab::Versions))
+            Some(MainTarget::Engine(
+                crate::ui::engine_page::EngineTab::Versions
+            ))
         );
         assert_eq!(
             target_from_dialog(&DialogKind::EngineConfig),
-            Some(MainTarget::Engine(crate::ui::engine_page::EngineTab::Config))
+            Some(MainTarget::Engine(
+                crate::ui::engine_page::EngineTab::Config
+            ))
         );
         assert_eq!(
             target_from_dialog(&DialogKind::About),
@@ -4234,7 +4442,10 @@ mod tests {
             match shape {
                 egui::epaint::Shape::Text(t) => {
                     let r = egui::Rect::from_min_size(t.pos, t.galley.size());
-                    if r.left() > pane.left() && r.right() < pane.right() && r.top() > pane.top() + 4.0 {
+                    if r.left() > pane.left()
+                        && r.right() < pane.right()
+                        && r.top() > pane.top() + 4.0
+                    {
                         out.push((t.galley.text().to_string(), r.left(), r.right()));
                     }
                 }
@@ -4428,10 +4639,7 @@ mod tests {
             for sh in &out.shapes {
                 walk(&sh.shape, pane, &mut labels);
             }
-            let max_w = labels
-                .iter()
-                .map(|(_, l, r)| r - l)
-                .fold(0.0, f32::max);
+            let max_w = labels.iter().map(|(_, l, r)| r - l).fold(0.0, f32::max);
             let expected = (2.0 * SIDEBAR_PAD as f32 + 64.0 + max_w).min(320.0);
             assert!(
                 (pane.width() - expected).abs() < 0.5,
@@ -4515,12 +4723,7 @@ mod tests {
     #[test]
     fn torrents_page_hosts_search_tab_and_target_opens_it() {
         let (_rt, shared) = shared();
-        let mut app = MainWindowApp::new(
-            shared,
-            MainTarget::Page(MainPage::Torrents),
-            None,
-            None,
-        );
+        let mut app = MainWindowApp::new(shared, MainTarget::Page(MainPage::Torrents), None, None);
         let ctx = egui::Context::default();
         let size = egui::vec2(1100.0, 700.0);
         let texts = |out: &egui::FullOutput| -> Vec<String> {
@@ -4532,7 +4735,11 @@ mod tests {
                 })
                 .collect()
         };
-        let t = texts(&render_frame(&ctx, &mut app, raw_input_with_pointer(size, None)));
+        let t = texts(&render_frame(
+            &ctx,
+            &mut app,
+            raw_input_with_pointer(size, None),
+        ));
         let joined = t.join("|");
         assert!(joined.contains(&i18n::tr("Torrents")), "tabs: {joined}");
         assert!(
@@ -4542,7 +4749,11 @@ mod tests {
         app.open_target(MainTarget::TorrentsSearch(Some("q".into())));
         assert_eq!(app.torrents_tab, 1, "target opens the search tab");
         assert!(app.torrent_search.is_some(), "search app recreated");
-        let t = texts(&render_frame(&ctx, &mut app, raw_input_with_pointer(size, None)));
+        let t = texts(&render_frame(
+            &ctx,
+            &mut app,
+            raw_input_with_pointer(size, None),
+        ));
         let joined = t.join("|");
         assert!(
             joined.contains(&i18n::tr("Search tab")),
@@ -4556,12 +4767,7 @@ mod tests {
     #[test]
     fn switch_to_share_flips_to_transfer_tab() {
         let (_rt, shared) = shared();
-        let mut app = MainWindowApp::new(
-            shared,
-            MainTarget::Page(MainPage::Torrents),
-            None,
-            None,
-        );
+        let mut app = MainWindowApp::new(shared, MainTarget::Page(MainPage::Torrents), None, None);
         let ctx = egui::Context::default();
         let size = egui::vec2(1100.0, 700.0);
         app.open_target(MainTarget::TorrentsSearch(Some("q".into())));
@@ -4590,12 +4796,7 @@ mod tests {
     #[test]
     fn torrents_toolbar_above_the_tab_strip() {
         let (_rt, shared) = shared();
-        let mut app = MainWindowApp::new(
-            shared,
-            MainTarget::Page(MainPage::Torrents),
-            None,
-            None,
-        );
+        let mut app = MainWindowApp::new(shared, MainTarget::Page(MainPage::Torrents), None, None);
         let ctx = egui::Context::default();
         let size = egui::vec2(1200.0, 800.0);
         let out = render_frame(&ctx, &mut app, raw_input_with_pointer(size, None));
@@ -4628,12 +4829,7 @@ mod tests {
     #[test]
     fn torrents_page_tabs_sit_flush_on_the_body_card() {
         let (_rt, shared) = shared();
-        let mut app = MainWindowApp::new(
-            shared,
-            MainTarget::Page(MainPage::Torrents),
-            None,
-            None,
-        );
+        let mut app = MainWindowApp::new(shared, MainTarget::Page(MainPage::Torrents), None, None);
         let ctx = egui::Context::default();
         let size = egui::vec2(1200.0, 800.0);
         let out = render_frame(&ctx, &mut app, raw_input_with_pointer(size, None));
@@ -4731,7 +4927,10 @@ mod tests {
         };
         let st = label_y(&i18n::tr("Settings")).expect("Settings footer row");
         let ab = label_y(&i18n::tr("About")).expect("About footer row");
-        assert!(st < ab, "footer order must be Settings < About: {st} / {ab}");
+        assert!(
+            st < ab,
+            "footer order must be Settings < About: {st} / {ab}"
+        );
         assert!(
             label_y(&i18n::tr("Engine config")).is_none(),
             "Engine config must not be a sidebar row anymore"
@@ -4745,11 +4944,15 @@ mod tests {
     fn engine_config_page_routing_and_state_lifecycle() {
         assert_eq!(
             target_from_dialog(&DialogKind::EngineConfig),
-            Some(MainTarget::Engine(crate::ui::engine_page::EngineTab::Config))
+            Some(MainTarget::Engine(
+                crate::ui::engine_page::EngineTab::Config
+            ))
         );
         let (_rt, shared) = shared();
         let mut app = MainWindowApp::new(shared, MainTarget::Page(MainPage::Home), None, None);
-        app.open_target(MainTarget::Engine(crate::ui::engine_page::EngineTab::Config));
+        app.open_target(MainTarget::Engine(
+            crate::ui::engine_page::EngineTab::Config,
+        ));
         assert_eq!(app.current, MainTarget::Page(MainPage::Engine));
         assert_eq!(
             app.engine.as_ref().unwrap().tab(),
@@ -4792,8 +4995,10 @@ mod tests {
         let _guard = crate::ui::measure_guard();
         let ctx = crate::ui::measure_context();
         let old_delay = ctx.style_of(egui::Theme::Dark).interaction.tooltip_delay;
-        let old_still =
-            ctx.style_of(egui::Theme::Dark).interaction.show_tooltips_only_when_still;
+        let old_still = ctx
+            .style_of(egui::Theme::Dark)
+            .interaction
+            .show_tooltips_only_when_still;
         ctx.all_styles_mut(|s| {
             s.interaction.tooltip_delay = 0.0;
             s.interaction.show_tooltips_only_when_still = false;
@@ -4836,9 +5041,9 @@ mod tests {
                 hits = out
                     .shapes
                     .iter()
-                    .filter(|sh| {
-                        matches!(&sh.shape, egui::Shape::Text(t) if t.galley.text() == label)
-                    })
+                    .filter(
+                        |sh| matches!(&sh.shape, egui::Shape::Text(t) if t.galley.text() == label),
+                    )
                     .count();
             }
             assert_eq!(
@@ -4913,7 +5118,9 @@ mod tests {
         // `pointer.any_down()` stays stuck and every widget loses HOVERED
         // (egui `get_response`: `any_down() && !is_interacted_with`).
         let mut input = raw_input_with_pointer(size, Some(press_at + egui::vec2(60.0, 40.0)));
-        input.events.push(egui::Event::PointerMoved(press_at + egui::vec2(60.0, 40.0)));
+        input
+            .events
+            .push(egui::Event::PointerMoved(press_at + egui::vec2(60.0, 40.0)));
         crate::ui::host::append_synthetic_pointer_release(&mut input, press_at);
         let _ = render_frame(&ctx, &mut app, input);
         // Pointer moves onto an unselected sidebar row.
@@ -4943,7 +5150,9 @@ mod tests {
         let size = egui::vec2(800.0, 600.0);
         let press = egui::pos2(50.0, 50.0);
         let mut input = raw_input_with_pointer(size, None);
-        input.events.push(egui::Event::PointerMoved(egui::pos2(120.0, 90.0)));
+        input
+            .events
+            .push(egui::Event::PointerMoved(egui::pos2(120.0, 90.0)));
         crate::ui::host::append_synthetic_pointer_release(&mut input, press);
         let last = input.events.last().expect("release appended");
         assert!(
@@ -5037,10 +5246,9 @@ mod tests {
             "close button hover must paint the red rounded rect ({close_red:?}) at {close_rect:?}"
         );
         assert!(
-            !out
-                .shapes
-                .iter()
-                .any(|sh| matches!(&sh.shape, egui::epaint::Shape::Circle(c) if c.fill == close_red)),
+            !out.shapes.iter().any(
+                |sh| matches!(&sh.shape, egui::epaint::Shape::Circle(c) if c.fill == close_red)
+            ),
             "the close hover circle is gone (rect shape now)"
         );
         // Min/max keep the plain theme hover rect.
@@ -5232,7 +5440,9 @@ mod tests {
             assert!(check_corners(&out), "inset content shapes expected");
             // The Engine Config sidebar page keeps the same corner inset
             // (corner audit extended to the new page, user hit 26.12.2026).
-            app.open_target(MainTarget::Engine(crate::ui::engine_page::EngineTab::Config));
+            app.open_target(MainTarget::Engine(
+                crate::ui::engine_page::EngineTab::Config,
+            ));
             let out_ec = render_frame(&ctx, &mut app, raw_input_with_pointer(size, None));
             assert!(
                 check_corners(&out_ec),
@@ -5342,9 +5552,7 @@ mod tests {
                     }
                     raw.extend_from_slice(&tmp[..n]);
                     if head_end.is_none() {
-                        if let Some(p) =
-                            raw.windows(4).position(|w| w == b"\r\n\r\n")
-                        {
+                        if let Some(p) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
                             head_end = Some(p + 4);
                             let head = String::from_utf8_lossy(&raw[..p]);
                             content_len = head
@@ -5385,7 +5593,9 @@ mod tests {
         let shared = crate::ui::new_context(cfg, Sudo::new(""), rt.handle().clone());
         let res = reload_model_after_restart(&shared, "DeepSeek-V4.1-Flash-1214-iq1");
         assert!(res.is_ok(), "reload failed: {res:?}");
-        let posted = rx.recv_timeout(Duration::from_secs(5)).expect("POST /v1/load sent");
+        let posted = rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("POST /v1/load sent");
         assert!(posted.starts_with("POST /v1/load"));
         assert!(
             posted.contains("\"model\":\"DeepSeek-V4.1-Flash-1214-iq1\""),
@@ -5409,7 +5619,8 @@ mod tests {
         let ctx = crate::ui::measure_context();
         let (_rt, shared) = shared();
         let size = egui::vec2(1280.0, 820.0);
-        let mut app = MainWindowApp::new(shared.clone(), MainTarget::Page(MainPage::Home), None, None);
+        let mut app =
+            MainWindowApp::new(shared.clone(), MainTarget::Page(MainPage::Home), None, None);
         let first = render_frame(&ctx, &mut app, raw_input_with_pointer(size, None));
         let brand = first
             .shapes
@@ -5604,13 +5815,19 @@ mod tests {
         }
         for key in ["Hardware", "Versions", "Log", "Engine config"] {
             let want = i18n::tr(key);
-            assert!(texts.contains(&want.as_str()), "tab {key:?} ({want}) missing: {joined}");
+            assert!(
+                texts.contains(&want.as_str()),
+                "tab {key:?} ({want}) missing: {joined}"
+            );
         }
         // Headless there is no dashboard probe, so the hardware section shows
         // its synchronous loading placeholder until one arrives.
         for key in ["Graphics cards", "System", "Loading data…"] {
             let want = i18n::tr(key);
-            assert!(texts.contains(&want.as_str()), "hardware {key:?} ({want}) missing: {joined}");
+            assert!(
+                texts.contains(&want.as_str()),
+                "hardware {key:?} ({want}) missing: {joined}"
+            );
         }
         // Sidebar shows «Движок» and no Monitoring / Engine config rows.
         let sidebar_labels: Vec<&str> = t

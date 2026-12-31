@@ -177,8 +177,24 @@ impl Config {
         }
         if let Ok(text) = std::fs::read_to_string(&path) {
             if let Ok(Value::Object(obj)) = serde_json::from_str::<Value>(&text) {
+                // A pre-existing config may predate the icon-style field. In
+                // that case detect the system light/dark theme instead of
+                // silently keeping the internal `color` default (user request
+                // 31.12.2026: persist the first-launch value).
+                let icon_theme_missing = !obj.contains_key("icon_theme");
+                let detected_icon_theme = detect_system_icon_theme();
+                if icon_theme_missing {
+                    cfg.icon_theme = detected_icon_theme.clone();
+                }
                 match serde_json::from_value::<Config>(Value::Object(obj.clone())) {
-                    Ok(loaded) => cfg = loaded,
+                    Ok(loaded) => {
+                        cfg = loaded;
+                        // serde fills the missing field with its internal
+                        // default; restore the detected first-launch value.
+                        if icon_theme_missing {
+                            cfg.icon_theme = detected_icon_theme;
+                        }
+                    }
                     Err(_) => {
                         // Unparseable file: keep defaults but preserve raw keys.
                         cfg.extra = obj;
@@ -296,6 +312,34 @@ pub fn detect_system_theme_cached() -> String {
     v
 }
 
+/// True when `config.json` has no `icon_theme` key yet (missing file counts as
+/// first launch). Used by startup to persist the detected light/dark value.
+pub fn icon_theme_unspecified() -> bool {
+    match std::fs::read_to_string(paths::config_path()) {
+        Ok(text) => match serde_json::from_str::<Value>(&text) {
+            Ok(Value::Object(obj)) => !obj.contains_key("icon_theme"),
+            // A malformed object cannot provide the field either.
+            _ => true,
+        },
+        Err(_) => true,
+    }
+}
+
+/// Parse `reg query ... /v AppsUseLightTheme` output: `0x1` is the Windows
+/// light theme, `0x0` is dark. Returns `None` for malformed/missing output.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn parse_windows_icon_theme_output(text: &str) -> Option<&'static str> {
+    let value = text.lines().rev().find_map(|line| {
+        line.split_whitespace()
+            .find_map(|tok| tok.strip_prefix("0x"))
+    })?;
+    match value {
+        "1" => Some("light"),
+        "0" => Some("dark"),
+        _ => None,
+    }
+}
+
 /// Best-effort light/dark detection for the first-launch icon theme.
 fn detect_system_icon_theme() -> String {
     // KDE: ~/.config/kdeglobals
@@ -324,6 +368,27 @@ fn detect_system_icon_theme() -> String {
         }
         if v.contains("prefer-light") {
             return "light".to_string();
+        }
+    }
+    #[cfg(windows)]
+    {
+        for value in ["AppsUseLightTheme", "SystemUsesLightTheme"] {
+            let Ok(out) = std::process::Command::new("reg")
+                .args([
+                    "query",
+                    r"HKCU\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize",
+                    "/v",
+                    value,
+                ])
+                .output()
+            else {
+                continue;
+            };
+            if let Some(theme) =
+                parse_windows_icon_theme_output(&String::from_utf8_lossy(&out.stdout))
+            {
+                return theme.to_string();
+            }
         }
     }
     // GTK theme env var
@@ -613,6 +678,28 @@ mod tests {
         assert!(!cfg.launch_mode_is_daemon());
         cfg.launch_mode = LAUNCH_MODE_DAEMON.to_string();
         assert!(cfg.launch_mode_is_daemon());
+    }
+
+    #[test]
+    fn windows_icon_theme_registry_output_is_parsed() {
+        assert_eq!(
+            parse_windows_icon_theme_output(
+                "\nHKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize\n    AppsUseLightTheme    REG_DWORD    0x1\n"
+            ),
+            Some("light")
+        );
+        assert_eq!(
+            parse_windows_icon_theme_output("    AppsUseLightTheme    REG_DWORD    0x0\n"),
+            Some("dark")
+        );
+        assert_eq!(
+            parse_windows_icon_theme_output("The system was denied access."),
+            None
+        );
+        assert_eq!(
+            parse_windows_icon_theme_output("AppsUseLightTheme REG_SZ garbage"),
+            None
+        );
     }
 
     #[test]

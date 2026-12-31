@@ -7,14 +7,12 @@
 //! close behavior: X, Escape, Ctrl+Q, or losing focus. No Close button.
 
 use egui::text::{LayoutJob, TextFormat};
-use egui::{
-    Color32, CornerRadius, FontId, Rect, RichText, Sense, Stroke, Ui, pos2, vec2,
-};
+use egui::{Color32, CornerRadius, FontId, Rect, RichText, Sense, Stroke, Ui, pos2, vec2};
 
 use crate::i18n;
 use crate::icon;
 use crate::paths;
-use crate::ui::{Shared, widgets, vector_icons};
+use crate::ui::{Shared, vector_icons, widgets};
 use vector_icons::VectorIcon;
 
 /// Original `root_layout.setContentsMargins(24, 22, 24, 20)`.
@@ -98,6 +96,9 @@ pub struct AboutApp {
     /// Content-fit fixed window size (original `adjustSize` + `setFixedSize`).
     desired_w: f32,
     desired_h: f32,
+    /// Height of the information card alone (header + paragraphs), without
+    /// the donation strip pinned at the page bottom.
+    info_h: f32,
     /// Height already communicated to the viewport (refit throttle).
     last_h: f32,
     /// Body wrap width from the last measurement pass.
@@ -348,6 +349,7 @@ impl AboutApp {
             focus_since: None,
             desired_w: 0.0,
             desired_h: 0.0,
+            info_h: 0.0,
             last_h: 0.0,
             body_w: 0.0,
             measured_lang: String::new(),
@@ -457,21 +459,19 @@ impl AboutApp {
                 body_h += g.size().y + PARA_MARGIN_BOTTOM;
             }
             self.desired_w = body_w + MARGIN_LEFT + MARGIN_RIGHT;
-            self.desired_h = MARGIN_TOP
-                + ICON_SIZE
-                + ROOT_SPACING
-                + body_h
-                + DONATION_GAP
-                + DONATION_CARD_H
-                + MARGIN_BOTTOM;
+            self.info_h = MARGIN_TOP + ICON_SIZE + ROOT_SPACING + body_h + MARGIN_BOTTOM;
+            // Dialog mode is still one fixed window: the donation strip
+            // remains part of its content height. Page mode separates the
+            // information card from the strip pinned at the page bottom.
+            self.desired_h = self.info_h + DONATION_GAP + DONATION_CARD_H;
             self.body_w = body_w;
             self.measured_lang = lang;
         }
-        // Page mode: pane-tone backdrop with a visibly distinct content card
-        // (user request 27.12.2026: «сделай так чтобы форма отличалась от
-        // подложки»). Both stay borderless; the card uses the inner tab-card
-        // tone (`tab_pane_fill`), which sits away from the backdrop in both
-        // themes (lighter in dark, darker in light).
+        // Page mode: pane-tone backdrop with a visibly distinct information
+        // card (user request 27.12.2026: «сделай так чтобы форма отличалась от
+        // подложки»). The donation strip is NOT part of that card any more:
+        // it is pinned to the bottom of the page itself (user request
+        // 31.12.2026: «не надо толкать в карточку! помести вниз самой страницы»).
         if self.page_mode {
             let avail = ui.available_rect_before_wrap();
             ui.painter().rect_filled(
@@ -480,9 +480,25 @@ impl AboutApp {
                 crate::ui::widgets::pane_fill(ui),
             );
             let pad = 12.0;
-            let card_w = (self.desired_w + 2.0 * pad).min(avail.width() - 2.0 * pad);
-            let card_h = (self.desired_h + 2.0 * pad).min(avail.height() - 2.0 * pad);
-            let card = egui::Rect::from_center_size(avail.center(), egui::vec2(card_w, card_h));
+            let strip_h = DONATION_CARD_H;
+            let strip_gap = DONATION_GAP;
+            let strip_bottom = avail.bottom() - pad;
+            let strip_top = (strip_bottom - strip_h).max(avail.top() + pad);
+            let strip = egui::Rect::from_min_size(
+                egui::pos2(avail.left() + pad, strip_top),
+                egui::vec2((avail.width() - 2.0 * pad).max(120.0), strip_h),
+            );
+            let body_bottom = (strip_top - strip_gap).max(avail.top() + pad);
+            let body_rect = egui::Rect::from_min_size(
+                egui::pos2(avail.left() + pad, avail.top() + pad),
+                egui::vec2(
+                    (avail.width() - 2.0 * pad).max(120.0),
+                    (body_bottom - avail.top() - pad).max(40.0),
+                ),
+            );
+            let card_w = (self.desired_w + 2.0 * pad).min(body_rect.width());
+            let card_h = (self.info_h + 2.0 * pad).min(body_rect.height());
+            let card = egui::Rect::from_center_size(body_rect.center(), egui::vec2(card_w, card_h));
             ui.painter().rect(
                 card,
                 egui::CornerRadius::same(crate::ui::widgets::CORNER_R as u8),
@@ -499,13 +515,14 @@ impl AboutApp {
                     .id_salt("about_page_card")
                     .max_rect(inner),
             );
-            self.render_body(&mut child);
+            self.render_body(&mut child, false);
+            self.render_donations(ui, strip);
             return;
         }
-        self.render_body(ui);
+        self.render_body(ui, true);
     }
 
-    fn render_body(&mut self, ui: &mut Ui) {
+    fn render_body(&mut self, ui: &mut Ui, donations: bool) {
         let paras = about_paragraphs();
         let dark = ui.visuals().dark_mode;
         let body_text = ui.visuals().text_color();
@@ -538,8 +555,7 @@ impl AboutApp {
                         // are cached per theme.
                         let cfg_theme = self.shared.with_config(|c| c.icon_theme.clone());
                         let logo_theme = about_logo_theme(&cfg_theme, dark);
-                        let rgba =
-                            icon::cached_logo_icon(ICON_SIZE as u32, false, &logo_theme);
+                        let rgba = icon::cached_logo_icon(ICON_SIZE as u32, false, &logo_theme);
                         let img = egui::ColorImage::from_rgba_unmultiplied(
                             [ICON_SIZE as usize, ICON_SIZE as usize],
                             &rgba,
@@ -626,13 +642,13 @@ impl AboutApp {
                 ui.painter().galley(rect.min, galley, body_text);
                 ui.add_space(PARA_MARGIN_BOTTOM);
             }
-            ui.add_space(DONATION_GAP);
-            let card_w = ui.available_width().max(120.0);
-            let (card_rect, _) = ui.allocate_exact_size(
-                vec2(card_w, DONATION_CARD_H),
-                egui::Sense::hover(),
-            );
-            self.render_donations(ui, card_rect);
+            if donations {
+                ui.add_space(DONATION_GAP);
+                let card_w = ui.available_width().max(120.0);
+                let (card_rect, _) =
+                    ui.allocate_exact_size(vec2(card_w, DONATION_CARD_H), egui::Sense::hover());
+                self.render_donations(ui, card_rect);
+            }
         });
         if let Some(url) = link_clicked {
             ui.ctx().open_url(egui::OpenUrl::new_tab(url));
@@ -684,12 +700,16 @@ impl AboutApp {
         );
         vector_icons::paint_icon_on(&p, heart, VectorIcon::Heart, visuals.selection.bg_fill);
         let title = i18n::tr("Support the project");
-        let tg = ui.ctx().fonts_mut(|f| {
-            f.layout_no_wrap(title, FontId::proportional(13.0), Color32::WHITE)
-        });
+        let tg = ui
+            .ctx()
+            .fonts_mut(|f| f.layout_no_wrap(title, FontId::proportional(13.0), Color32::WHITE));
         let title_x = heart.right() + 7.0;
         let title_y = card.center().y - tg.size().y * 0.5;
-        p.galley(pos2(title_x, title_y), tg.clone(), visuals.strong_text_color());
+        p.galley(
+            pos2(title_x, title_y),
+            tg.clone(),
+            visuals.strong_text_color(),
+        );
         let tiles_x = title_x + tg.size().x + 16.0;
         let tiles_w = (card.right() - 14.0 - tiles_x).max(120.0);
         let gap = 8.0_f32;
@@ -714,12 +734,13 @@ impl AboutApp {
         for (idx, (label, display, full, is_link)) in items.iter().enumerate() {
             let x = tiles_x + idx as f32 * (tile_w + gap);
             let t = Rect::from_min_size(pos2(x, tile_top), vec2(tile_w, tile_h));
-            let tile_resp =
-                ui.interact(t, ui.scope_id().with(("donation_tile", idx)), Sense::click());
-            let copy_rect = Rect::from_center_size(
-                pos2(t.right() - 17.0, t.center().y),
-                vec2(24.0, 24.0),
+            let tile_resp = ui.interact(
+                t,
+                ui.scope_id().with(("donation_tile", idx)),
+                Sense::click(),
             );
+            let copy_rect =
+                Rect::from_center_size(pos2(t.right() - 17.0, t.center().y), vec2(24.0, 24.0));
             let copy_resp = ui.interact(
                 copy_rect,
                 ui.scope_id().with(("donation_copy", idx)),
@@ -776,9 +797,9 @@ impl AboutApp {
                 FontId::monospace(10.5),
                 text_max,
             );
-            let ag = ui.ctx().fonts_mut(|f| {
-                f.layout_no_wrap(addr_fit, FontId::monospace(10.5), Color32::WHITE)
-            });
+            let ag = ui
+                .ctx()
+                .fonts_mut(|f| f.layout_no_wrap(addr_fit, FontId::monospace(10.5), Color32::WHITE));
             p.galley(
                 pos2(t.left() + 8.0, t.top() + 24.0),
                 ag,
@@ -812,8 +833,7 @@ impl AboutApp {
                 self.donation_copied = Some((idx, std::time::Instant::now()));
             } else if tile_clicked {
                 if *is_link {
-                    ui.ctx()
-                        .open_url(egui::OpenUrl::new_tab(full.to_string()));
+                    ui.ctx().open_url(egui::OpenUrl::new_tab(full.to_string()));
                 } else {
                     ui.ctx().copy_text(full.to_string());
                     self.donation_copied = Some((idx, std::time::Instant::now()));
@@ -821,7 +841,8 @@ impl AboutApp {
             }
         }
         if self.donation_copied.is_some() {
-            ui.ctx().request_repaint_after(std::time::Duration::from_millis(150));
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_millis(150));
         }
     }
 }
@@ -969,7 +990,8 @@ mod tests {
         // realistic body width instead of testing the degenerate 240 px case.
         app.body_w = 700.0;
         app.desired_w = 700.0 + MARGIN_LEFT + MARGIN_RIGHT;
-        app.desired_h = 360.0;
+        app.info_h = 260.0;
+        app.desired_h = app.info_h + DONATION_GAP + DONATION_CARD_H;
         let ctx = egui::Context::default();
         let size = egui::vec2(1280.0, 900.0);
         let raw = |events: Vec<egui::Event>| {
@@ -999,7 +1021,10 @@ mod tests {
             })
             .collect();
         let joined = texts.join(" | ");
-        assert!(joined.contains(&i18n::tr("Support the project")), "{joined}");
+        assert!(
+            joined.contains(&i18n::tr("Support the project")),
+            "{joined}"
+        );
         // The narrow About card ellipsises long addresses visually; the full
         // value remains in the tooltip and is what the copy control copies.
         assert!(joined.contains("bc1q"), "{joined}");
@@ -1020,6 +1045,35 @@ mod tests {
             .collect();
         tiles.sort_by(|a, b| a.left().partial_cmp(&b.left()).unwrap());
         assert_eq!(tiles.len(), 3, "PayPal/BTC/ETH tiles: {tiles:?}");
+        // The information card and the donation strip are separate: the strip
+        // lives at the page bottom, below the card.
+        let info_card: Option<Rect> = out
+            .shapes
+            .iter()
+            .filter_map(|sh| match &sh.shape {
+                egui::epaint::Shape::Rect(r)
+                    if r.corner_radius
+                        == CornerRadius::same(crate::ui::widgets::CORNER_R as u8)
+                        && r.rect.height() > 200.0
+                        && r.rect.width() > 600.0
+                        && r.rect.width() < size.x - 2.0 =>
+                {
+                    Some(r.rect)
+                }
+                _ => None,
+            })
+            .max_by(|a, b| a.area().partial_cmp(&b.area()).unwrap());
+        let info_card = info_card.expect("About information card rendered");
+        assert!(
+            info_card.bottom() < tiles[0].top(),
+            "donation strip must be outside/below the info card: card {info_card:?}, tiles {tiles:?}"
+        );
+        let strip_bottom = tiles[1].bottom() + 12.0;
+        assert!(
+            size.y - strip_bottom <= 14.0,
+            "donation strip must sit at the page bottom: tiles {tiles:?}, page height {}",
+            size.y
+        );
         let at = pos2(tiles[1].right() - 17.0, tiles[1].center().y);
         let mut out = ctx.run_ui(
             raw(vec![
@@ -1054,13 +1108,10 @@ mod tests {
         );
         let mut out = ctx.run_ui(raw(vec![]), |ui| app.render(ui));
         out.textures_delta.clear();
-        let copied = out
-            .shapes
-            .iter()
-            .any(|sh| match &sh.shape {
-                egui::epaint::Shape::Text(t) => t.galley.text() == i18n::tr("Copied"),
-                _ => false,
-            });
+        let copied = out.shapes.iter().any(|sh| match &sh.shape {
+            egui::epaint::Shape::Text(t) => t.galley.text() == i18n::tr("Copied"),
+            _ => false,
+        });
         assert!(copied, "copy feedback must be visible");
     }
 

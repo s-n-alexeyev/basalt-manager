@@ -877,6 +877,7 @@
     "Engine endpoint": "Motor uç noktası",
     "{count} models": "{count} model",
     "Verified": "Doğrulandı",
+    "Actual": "Güncel",
     "Unverified": "Doğrulanmadı",
     "Value {value}: the whole n-gram table is locked in RAM at start (mmap); its rows are read from memory.": "Değer {value}: tüm n-gram tablosu başlangıçta RAM'e kilitlenir (mmap); satırları bellekten okunur.",
     "Value {value}: the table's rows are read from the SSD on demand (4 KiB reads); the table stays out of RAM. Default mode.": "Değer {value}: tablonun satırları SSD'den talep üzerine okunur (4 KiB okumalar); tablo RAM'e yerleştirilmez. Varsayılan kip.",

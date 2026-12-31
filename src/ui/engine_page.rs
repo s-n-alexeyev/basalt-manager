@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use egui::{Align, Color32, CornerRadius, FontId, Rect, RichText, Sense, Stroke, Ui, pos2, vec2};
 
-use crate::engine::{self, normalize_server_state, is_loaded_server_state};
+use crate::engine::{self, is_loaded_server_state, normalize_server_state};
 use crate::engine_dashboard::EngineDashboard;
 use crate::engine_diag::PreflightReport;
 use crate::i18n;
@@ -65,7 +65,13 @@ pub struct EnginePage {
     /// Full `/v1/models` rows (facts: context, GPU count, modality), shared
     /// with the Overview model popup.
     server_models: Vec<crate::engine::ServerModelRow>,
-    models_rx: Option<Receiver<(bool, std::collections::HashMap<String, String>, Vec<crate::engine::ServerModelRow>)>>,
+    models_rx: Option<
+        Receiver<(
+            bool,
+            std::collections::HashMap<String, String>,
+            Vec<crate::engine::ServerModelRow>,
+        )>,
+    >,
     last_models_poll: Instant,
     /// Engine power action in flight.
     action: Option<EngineAction>,
@@ -199,7 +205,10 @@ impl EnginePage {
     }
 
     fn refresh_config(&mut self) {
-        let cfg_gen = self.shared.cfg_generation.load(std::sync::atomic::Ordering::SeqCst);
+        let cfg_gen = self
+            .shared
+            .cfg_generation
+            .load(std::sync::atomic::Ordering::SeqCst);
         if self.cfg_gen == cfg_gen && !self.base.is_empty() {
             return;
         }
@@ -480,8 +489,6 @@ impl EnginePage {
                 .is_some_and(|v| v.is_some())
     }
 
-
-
     // ---------------------------------------------------------------------
     // Render
     // ---------------------------------------------------------------------
@@ -498,8 +505,10 @@ impl EnginePage {
         bar.show(ui, |ui| self.render_toolbar(ui));
         // Tabs + content pane identical to Overview/Models/Settings
         // («вкладки тоже должны быть как и у остальных»).
-        let tabs: Vec<widgets::TabSpec> =
-            EngineTab::ALL.iter().map(|t| widgets::TabSpec::new(t.title())).collect();
+        let tabs: Vec<widgets::TabSpec> = EngineTab::ALL
+            .iter()
+            .map(|t| widgets::TabSpec::new(t.title()))
+            .collect();
         let selected = EngineTab::ALL
             .iter()
             .position(|t| *t == self.tab)
@@ -666,7 +675,9 @@ impl EnginePage {
     /// Log-tab top-bar controls (search / filter / pause / copy), moved out of
     /// the pane so the page keeps ONE menu per tab.
     fn render_log_bar(&mut self, ui: &mut Ui) {
-        let Some(logs) = self.logs.as_mut() else { return };
+        let Some(logs) = self.logs.as_mut() else {
+            return;
+        };
         logs.poll_only(ui.ctx());
         if self.log_paused && self.log_paused_text.is_none() {
             self.log_paused_text = Some(logs.raw_text().to_string());
@@ -733,8 +744,7 @@ impl EnginePage {
                 self.log_filter_menu_open = false;
             }
             if self.log_paused {
-                if widgets::tool_button(ui, VectorIcon::Play, &i18n::tr("Resume"), true).clicked()
-                {
+                if widgets::tool_button(ui, VectorIcon::Play, &i18n::tr("Resume"), true).clicked() {
                     self.log_paused = false;
                     self.log_paused_text = None;
                 }
@@ -758,7 +768,6 @@ impl EnginePage {
             }
         });
     }
-
 
     fn post_model_action(&mut self, model: &str, verb: &str) {
         super::post_model_action(&self.shared, model, verb);
@@ -824,7 +833,11 @@ impl EnginePage {
                 // Graphics cards.
                 let gpus: Vec<DashGpuView> = build_gpu_views(dash.as_ref(), &res_val);
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new(i18n::tr("Graphics cards")).size(15.0).strong());
+                    ui.label(
+                        RichText::new(i18n::tr("Graphics cards"))
+                            .size(15.0)
+                            .strong(),
+                    );
                     if !gpus.is_empty() {
                         let in_use = gpus.iter().filter(|g| g.engine_mib > 0.0).count();
                         let active_txt = in_use.to_string();
@@ -860,41 +873,49 @@ impl EnginePage {
                     };
                     ui.label(RichText::new(text).weak().size(13.0));
                 } else {
-                    // The reference layout uses the full content width for a
-                    // single GPU card. Several GPUs still form a two-column
-                    // grid when there is room, with each card filling its
-                    // column rather than being capped at a narrow width.
+                    // Compact cards again (user request 31.12.2026: «не надо
+                    // растягивать на всю карточку, сделай размер аккуратный и
+                    // размести по центру по горизонтали»). One GPU keeps the
+                    // previous neat 560 px card, centred in the content width;
+                    // several GPUs use the same cap and form a centred grid of
+                    // at most two columns.
                     let avail = ui.available_width().max(260.0);
-                    let card_w = if gpus.len() == 1 {
-                        avail
-                    } else if avail >= 700.0 {
-                        ((avail - 20.0) * 0.5).max(260.0)
+                    let two_cols = avail >= GPU_CARD_MAX_W * 2.0 + 20.0;
+                    let card_w = if two_cols {
+                        ((avail - 20.0) * 0.5).max(260.0).min(GPU_CARD_MAX_W)
                     } else {
-                        avail
+                        avail.min(GPU_CARD_MAX_W)
                     };
-                    ui.horizontal_wrapped(|ui| {
-                        ui.spacing_mut().item_spacing = vec2(20.0, 16.0);
-                        for g in &gpus {
-                            ui.allocate_ui_with_layout(
-                                vec2(card_w, 0.0),
-                                egui::Layout::top_down(Align::Min),
-                                |ui| {
-                                    ui.set_width(card_w);
-                                    render_gpu_card(ui, g);
-                                },
-                            );
+                    for row in gpus.chunks(if two_cols { 2 } else { 1 }) {
+                        let row_w = row.len() as f32 * card_w + (row.len() - 1) as f32 * 20.0;
+                        let offset = ((avail - row_w) * 0.5).max(0.0);
+                        ui.horizontal(|ui| {
+                            ui.add_space(offset);
+                            ui.spacing_mut().item_spacing = vec2(20.0, 0.0);
+                            for g in row {
+                                ui.allocate_ui_with_layout(
+                                    vec2(card_w, 0.0),
+                                    egui::Layout::top_down(Align::Min),
+                                    |ui| {
+                                        ui.set_width(card_w);
+                                        render_gpu_card(ui, g);
+                                    },
+                                );
+                            }
+                        });
+                        // Rows are laid out vertically; a small gap keeps two
+                        // GPU rows apart when there are three or more cards.
+                        if row.len() == (if two_cols { 2 } else { 1 }) && gpus.len() > 2 {
+                            ui.add_space(16.0);
                         }
-                    });
+                    }
                 }
                 ui.add_space(22.0);
                 // System section.
                 ui.label(RichText::new(i18n::tr("System")).size(15.0).strong());
                 ui.add_space(8.0);
                 let cpu_usage = dash.as_ref().and_then(|d| d.hardware.cpu);
-                let cores = dash
-                    .as_ref()
-                    .map(|d| d.hardware_static.cores)
-                    .unwrap_or(0);
+                let cores = dash.as_ref().map(|d| d.hardware_static.cores).unwrap_or(0);
                 if let Some(d) = &dash {
                     let cuda = if d.hardware_static.cuda.trim().is_empty() {
                         i18n::tr("unavailable")
@@ -906,7 +927,11 @@ impl EnginePage {
                     } else {
                         d.hardware_static.driver.clone()
                     };
-                    system_line(ui, &i18n::tr("Graphics driver"), &format!("CUDA {} · {}", cuda, driver));
+                    system_line(
+                        ui,
+                        &i18n::tr("Graphics driver"),
+                        &format!("CUDA {} · {}", cuda, driver),
+                    );
                     let cpu = if d.hardware_static.cpu_name.trim().is_empty() {
                         i18n::tr("CPU")
                     } else {
@@ -962,7 +987,9 @@ impl EnginePage {
             app.page_mode = true;
             self.logs = Some(app);
         }
-        let Some(logs) = self.logs.as_mut() else { return };
+        let Some(logs) = self.logs.as_mut() else {
+            return;
+        };
         logs.poll_only(ui.ctx());
         // Snapshot captured on Pause (desktop freezes the view; the tail keeps
         // running in the background).
@@ -991,7 +1018,11 @@ impl EnginePage {
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
                     if view.is_empty() {
-                        ui.label(RichText::new(i18n::tr("No log output yet.")).monospace().weak());
+                        ui.label(
+                            RichText::new(i18n::tr("No log output yet."))
+                                .monospace()
+                                .weak(),
+                        );
                     } else {
                         // Colour error/warning lines like desktop; one layout job
                         // over the (already capped) filtered lines.
@@ -1046,7 +1077,9 @@ fn filter_log_lines(raw: &str, query: &str, filter: usize) -> String {
     let mut out: Vec<&str> = Vec::new();
     for line in &lines[start..] {
         let low = line.to_lowercase();
-        let is_error = ["error", "failed", "traceback"].iter().any(|k| low.contains(k));
+        let is_error = ["error", "failed", "traceback"]
+            .iter()
+            .any(|k| low.contains(k));
         let is_warn = low.contains("warn");
         let keep = match filter {
             1 => line.to_lowercase().contains("manager"),
@@ -1094,8 +1127,9 @@ fn build_gpu_views(
                 .map(|n| n.name.clone())
                 .filter(|s| !s.trim().is_empty())
                 .unwrap_or_else(|| format!("GPU {}", g.index));
-            let engine_bytes =
-                g.vram_experts.unwrap_or(0.0) + g.vram_kv.unwrap_or(0.0) + g.vram_other.unwrap_or(0.0);
+            let engine_bytes = g.vram_experts.unwrap_or(0.0)
+                + g.vram_kv.unwrap_or(0.0)
+                + g.vram_other.unwrap_or(0.0);
             out.push(DashGpuView {
                 index: g.index,
                 name,
@@ -1105,7 +1139,9 @@ fn build_gpu_views(
                 temp: g.temp,
                 power: g.power,
                 engine_mib: engine_bytes / 1024.0 / 1024.0 / 1024.0,
-                engine_unknown: g.vram_experts.is_none() && g.vram_kv.is_none() && g.vram_other.is_none(),
+                engine_unknown: g.vram_experts.is_none()
+                    && g.vram_kv.is_none()
+                    && g.vram_other.is_none(),
             });
         }
     }
@@ -1132,8 +1168,11 @@ fn build_gpu_views(
 fn fit_gpu_name(ui: &Ui, text: &str, max_w: f32) -> String {
     let font = FontId::proportional(14.0);
     let width = |t: &str| -> f32 {
-        ui.ctx()
-            .fonts_mut(|f| f.layout_no_wrap(t.to_string(), font.clone(), Color32::WHITE).size().x)
+        ui.ctx().fonts_mut(|f| {
+            f.layout_no_wrap(t.to_string(), font.clone(), Color32::WHITE)
+                .size()
+                .x
+        })
     };
     if width(text) <= max_w {
         return text.to_string();
@@ -1149,6 +1188,10 @@ fn fit_gpu_name(ui: &Ui, text: &str, max_w: f32) -> String {
     out.push('…');
     out
 }
+
+/// Neat maximum width of a GPU card. The card is centred horizontally in
+/// the available content area (user request 31.12.2026).
+const GPU_CARD_MAX_W: f32 = 560.0;
 
 fn render_gpu_card(ui: &mut Ui, g: &DashGpuView) {
     let accent = ui.visuals().selection.bg_fill;
@@ -1169,9 +1212,9 @@ fn render_gpu_card(ui: &mut Ui, g: &DashGpuView) {
         // full-width card layout).
         let (hrect, _) = ui.allocate_exact_size(vec2(width, 20.0), Sense::hover());
         let badge = format!("GPU {}", g.index);
-        let bg = ui.ctx().fonts_mut(|f| {
-            f.layout_no_wrap(badge, FontId::proportional(12.0), Color32::WHITE)
-        });
+        let bg = ui
+            .ctx()
+            .fonts_mut(|f| f.layout_no_wrap(badge, FontId::proportional(12.0), Color32::WHITE));
         let in_use = g.engine_mib > 0.0;
         let badge_color = if in_use { green } else { weak };
         let badge_left = hrect.right() - bg.size().x;
@@ -1190,9 +1233,9 @@ fn render_gpu_card(ui: &mut Ui, g: &DashGpuView) {
         let name = name.strip_prefix("GeForce ").unwrap_or(name);
         let max_name_w = (hrect.width() - bg.size().x - 11.0 - 10.0).max(20.0);
         let name_txt = fit_gpu_name(ui, name, max_name_w);
-        let ng = ui.ctx().fonts_mut(|f| {
-            f.layout_no_wrap(name_txt, FontId::proportional(14.0), Color32::WHITE)
-        });
+        let ng = ui
+            .ctx()
+            .fonts_mut(|f| f.layout_no_wrap(name_txt, FontId::proportional(14.0), Color32::WHITE));
         ui.painter().galley(
             pos2(hrect.left(), hrect.center().y - ng.size().y * 0.5),
             ng,
@@ -1212,17 +1255,17 @@ fn render_gpu_card(ui: &mut Ui, g: &DashGpuView) {
         };
         let (vrect, _) = ui.allocate_exact_size(vec2(width, 18.0), Sense::hover());
         let vlabel = i18n::tr("VRAM");
-        let vg = ui.ctx().fonts_mut(|f| {
-            f.layout_no_wrap(vlabel, FontId::proportional(11.0), Color32::WHITE)
-        });
+        let vg = ui
+            .ctx()
+            .fonts_mut(|f| f.layout_no_wrap(vlabel, FontId::proportional(11.0), Color32::WHITE));
         ui.painter().galley(
             pos2(vrect.left(), vrect.center().y - vg.size().y * 0.5),
             vg,
             weak,
         );
-        let mv = ui.ctx().fonts_mut(|f| {
-            f.layout_no_wrap(mem_txt, FontId::monospace(12.0), Color32::WHITE)
-        });
+        let mv = ui
+            .ctx()
+            .fonts_mut(|f| f.layout_no_wrap(mem_txt, FontId::monospace(12.0), Color32::WHITE));
         ui.painter().galley(
             pos2(
                 vrect.right() - mv.size().x,
@@ -1246,9 +1289,18 @@ fn render_gpu_card(ui: &mut Ui, g: &DashGpuView) {
         ui.add_space(8.0);
 
         // Metrics: three equal columns, small label over the large value.
-        let util = g.util.map(|v| format!("{:.0}%", v)).unwrap_or_else(|| "—".into());
-        let power = g.power.map(|v| format!("{:.0} W", v)).unwrap_or_else(|| "—".into());
-        let temp = g.temp.map(|v| format!("{:.0} °C", v)).unwrap_or_else(|| "—".into());
+        let util = g
+            .util
+            .map(|v| format!("{:.0}%", v))
+            .unwrap_or_else(|| "—".into());
+        let power = g
+            .power
+            .map(|v| format!("{:.0} W", v))
+            .unwrap_or_else(|| "—".into());
+        let temp = g
+            .temp
+            .map(|v| format!("{:.0} °C", v))
+            .unwrap_or_else(|| "—".into());
         let gap = 12.0_f32;
         let total_w = ui.available_width().max(90.0);
         let cell_w = ((total_w - gap * 2.0) / 3.0).max(40.0);
@@ -1428,7 +1480,7 @@ mod tests {
                 EngineTab::Log
             ]
         );
-   }
+    }
 
     #[test]
     fn uptime_formats_hours_and_minutes() {
@@ -1465,9 +1517,21 @@ mod tests {
         assert_eq!(views.len(), 1);
         let g = &views[0];
         // Bytes → GiB (not MiB): ~14.9 / 15.9 GiB.
-        assert!((g.mem_used.unwrap() - 14.88).abs() < 0.05, "{:?}", g.mem_used);
-        assert!((g.mem_total.unwrap() - 15.92).abs() < 0.05, "{:?}", g.mem_total);
-        assert!((g.engine_mib - 6.24).abs() < 0.05, "engine GiB {:?}", g.engine_mib);
+        assert!(
+            (g.mem_used.unwrap() - 14.88).abs() < 0.05,
+            "{:?}",
+            g.mem_used
+        );
+        assert!(
+            (g.mem_total.unwrap() - 15.92).abs() < 0.05,
+            "{:?}",
+            g.mem_total
+        );
+        assert!(
+            (g.engine_mib - 6.24).abs() < 0.05,
+            "engine GiB {:?}",
+            g.engine_mib
+        );
     }
 
     #[test]
@@ -1592,7 +1656,7 @@ mod tests {
             },
         ))
         .collect();
-        let mut out = ctx.run_ui(input, |ui| page.render(ui));
+        let mut out = ctx.run_ui(input.clone(), |ui| page.render(ui));
         out.textures_delta.clear();
         let mut texts: Vec<String> = Vec::new();
         fn walk(shape: &egui::Shape, out: &mut Vec<String>) {
@@ -1635,8 +1699,8 @@ mod tests {
             "models toolbar cell uses the plain caption: {joined}"
         );
 
-        // User report 31.12.2026: the GPU card spans the full content width;
-        // its blocks stay grouped instead of hugging opposite corners.
+        // User request 31.12.2026: the GPU card is compact again (max 560 px)
+        // and centred horizontally in the content area.
         fn collect_placed(shape: &egui::Shape, out: &mut Vec<(String, Rect)>) {
             match shape {
                 egui::epaint::Shape::Text(t) => out.push((
@@ -1684,9 +1748,13 @@ mod tests {
             .max_by(|a, b| a.width().partial_cmp(&b.width()).unwrap())
             .expect("GPU card frame rendered");
         assert!(
-            card.width() > size.x - 80.0,
-            "single GPU card must span the full content width: got {} wide in {}: {card:?}",
-            card.width(),
+            card.width() <= GPU_CARD_MAX_W + 0.5 && card.width() > 400.0,
+            "single GPU card must stay compact (max {GPU_CARD_MAX_W} px): got {} wide: {card:?}",
+            card.width()
+        );
+        assert!(
+            (card.center().x - size.x * 0.5).abs() < 2.0,
+            "single GPU card must be centred horizontally: card {card:?}, viewport width {}",
             size.x
         );
         assert!(
@@ -1696,8 +1764,8 @@ mod tests {
         );
         let heading_rect = find_rect(&i18n::tr("Graphics cards"));
         assert!(
-            (card.left() - heading_rect.left()).abs() < 4.0,
-            "GPU card must sit left-aligned: card {card:?}, heading {heading_rect:?}"
+            card.top() > heading_rect.bottom(),
+            "GPU card must sit below its heading: card {card:?}, heading {heading_rect:?}"
         );
         let name_rect = find_rect("RTX 5070 Ti");
         let badge_rect = find_rect("GPU 0");
@@ -1731,6 +1799,53 @@ mod tests {
                 && temp_rect.left() - power_rect.left() > card.width() * 0.25,
             "three metrics must spread in equal columns across the card: util {util_rect:?}, power {power_rect:?}, temp {temp_rect:?}, card {card:?}"
         );
+
+        // Two cards keep the same neat width and form one centred pair.
+        {
+            let mut two = shared.engine_dashboard.lock().unwrap().clone().unwrap();
+            let mut gpu = two.hardware.gpus[0].clone();
+            gpu.index = 1;
+            gpu.mem_used = Some(8_589_934_592.0);
+            two.hardware.gpus.push(gpu);
+            let mut named = two.hardware_static.gpus[0].clone();
+            named.index = 1;
+            two.hardware_static.gpus.push(named);
+            *shared.engine_dashboard.lock().unwrap() = Some(two);
+            let mut two_page = EnginePage::new(shared.clone(), EngineTab::Hardware);
+            let mut out = ctx.run_ui(input.clone(), |ui| two_page.render(ui));
+            out.textures_delta.clear();
+            let cards: Vec<Rect> = out
+                .shapes
+                .iter()
+                .filter_map(|sh| match &sh.shape {
+                    egui::epaint::Shape::Rect(r)
+                        if r.stroke.width == 0.0
+                            && r.corner_radius == CornerRadius::same(widgets::CORNER_R as u8)
+                            && r.rect.height() > 110.0
+                            && r.rect.height() < 280.0
+                            && r.rect.top() > 60.0 =>
+                    {
+                        Some(r.rect)
+                    }
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(cards.len(), 2, "two GPU cards: {cards:?}");
+            assert!(
+                cards.iter().all(|c| c.width() <= GPU_CARD_MAX_W + 0.5),
+                "both cards stay compact: {cards:?}"
+            );
+            let left = cards.iter().map(|c| c.left()).fold(f32::INFINITY, f32::min);
+            let right = cards
+                .iter()
+                .map(|c| c.right())
+                .fold(f32::NEG_INFINITY, f32::max);
+            assert!(
+                (left + right - size.x).abs() < 2.0,
+                "the pair must be centred: left {left}, right {right}, width {}",
+                size.x
+            );
+        }
         drop(page);
         drop(shared);
         drop(rt);

@@ -18,8 +18,8 @@ use egui::{Color32, RichText, Ui};
 use crate::bench::{self, BenchPreset, BenchRecord, BenchRunResult, BenchTools};
 use crate::i18n;
 use crate::paths;
-use crate::ui::widgets::{self, TableConfig, TableState, UiCell, UiRow};
 use crate::ui::Shared;
+use crate::ui::widgets::{self, TableConfig, TableState, UiCell, UiRow};
 
 const LOG_VIEW_MAX: usize = 6000;
 
@@ -119,6 +119,20 @@ struct UiActions {
     history_exp_clicked: bool,
     ctx_export: Option<BenchRecord>,
     ctx_delete: Option<BenchRecord>,
+}
+
+fn merge_actions(a: UiActions, b: UiActions) -> UiActions {
+    UiActions {
+        run_stop: a.run_stop || b.run_stop,
+        export_last: a.export_last || b.export_last,
+        tab: a.tab.or(b.tab),
+        sort_click: a.sort_click.or(b.sort_click),
+        history_pick: a.history_pick.or(b.history_pick),
+        history_del_clicked: a.history_del_clicked || b.history_del_clicked,
+        history_exp_clicked: a.history_exp_clicked || b.history_exp_clicked,
+        ctx_export: a.ctx_export.or(b.ctx_export),
+        ctx_delete: a.ctx_delete.or(b.ctx_delete),
+    }
 }
 
 pub struct BenchApp {
@@ -280,10 +294,7 @@ impl BenchApp {
             let dur = bench::format_bench_elapsed(secs);
             base.push_str(&format!(
                 " {}",
-                i18n::tr_f(
-                    "Last run of this mode took {dur}.",
-                    &[("dur", &dur)]
-                )
+                i18n::tr_f("Last run of this mode took {dur}.", &[("dur", &dur)])
             ));
         }
         base
@@ -365,11 +376,7 @@ impl BenchApp {
                     .cmp(&b.run_dir.clone().unwrap_or_default()),
                 _ => std::cmp::Ordering::Equal,
             };
-            if desc {
-                ord.reverse()
-            } else {
-                ord
-            }
+            if desc { ord.reverse() } else { ord }
         });
     }
 
@@ -479,7 +486,9 @@ impl BenchApp {
     }
 
     fn open_export_last(&mut self) {
-        let Some(run) = self.last_run.clone() else { return };
+        let Some(run) = self.last_run.clone() else {
+            return;
+        };
         if run.text.trim().is_empty() {
             return;
         }
@@ -606,11 +615,7 @@ impl BenchApp {
         if !self.running {
             return;
         }
-        let tail_lines = job
-            .log_tail
-            .lock()
-            .map(|v| v.clone())
-            .unwrap_or_default();
+        let tail_lines = job.log_tail.lock().map(|v| v.clone()).unwrap_or_default();
         let mut lines: Vec<String> = Vec::new();
         if let Some(prefix) = &self.log_prefix {
             lines.push(prefix.clone());
@@ -728,10 +733,7 @@ impl BenchApp {
         };
         if stopped_engine {
             if let Err(err) = super::stop_backend_result_current(&self.shared) {
-                let body = i18n::tr_f(
-                    "Could not stop the engine: {err}",
-                    &[("err", &err)],
-                );
+                let body = i18n::tr_f("Could not stop the engine: {err}", &[("err", &err)]);
                 self.show_message(&i18n::tr("Benchmark"), body, ModalKind::Error);
                 return;
             }
@@ -754,11 +756,7 @@ impl BenchApp {
         let ts = chrono::Local::now().format("%Y%m%d-%H%M%S").to_string();
         let run_dir = bench::bench_root().join(&ts);
         if let Err(e) = std::fs::create_dir_all(&run_dir) {
-            self.show_message(
-                &i18n::tr("Benchmark"),
-                e.to_string(),
-                ModalKind::Error,
-            );
+            self.show_message(&i18n::tr("Benchmark"), e.to_string(), ModalKind::Error);
             return;
         }
 
@@ -789,14 +787,7 @@ impl BenchApp {
             // Keep the unused receiver alive for the duration so sends do not
             // accumulate unboundedly; the shared tail is the real consumer.
             let _log_rx = log_rx;
-            let result = bench::run_bench_tracked(
-                argv,
-                run_dir,
-                cancel,
-                log_tx,
-                Some(tail),
-            )
-            .await;
+            let result = bench::run_bench_tracked(argv, run_dir, cancel, log_tx, Some(tail)).await;
             if let Ok(mut slot) = done.lock() {
                 *slot = Some(result.clone());
             }
@@ -846,10 +837,8 @@ impl BenchApp {
         self.elapsed_secs = Some(0);
         self.last_run = None;
         self.tab = BenchTab::Log;
-        let started_notice = i18n::tr_f(
-            "Benchmark started: {preset}",
-            &[("preset", &preset.label)],
-        );
+        let started_notice =
+            i18n::tr_f("Benchmark started: {preset}", &[("preset", &preset.label)]);
         crate::notify::notify(&i18n::tr("Benchmark"), &started_notice);
     }
 
@@ -857,18 +846,51 @@ impl BenchApp {
 
     /// Render the dialog into `ui` (host viewport or legacy window).
     pub fn render(&mut self, ui: &mut Ui) {
-        self.render_impl(ui, false);
+        self.prepare();
+        self.repaint_if_running(ui);
+        // Escape closes a real dialog window (Qt QDialog reject); an embedded
+        // tab must leave Escape to the enclosing window and never close itself.
+        if super::esc_pressed(ui) {
+            self.should_close = true;
+            return;
+        }
+        let toolbar_actions = self.render_toolbar(ui, false);
+        let body_actions = self.render_body(ui, false);
+        self.handle_actions(merge_actions(toolbar_actions, body_actions));
     }
 
     /// Render Benchmark inside the Models data pane. Unlike the dialog mode
-    /// this has no window-level toolbar panel, no model title line and no
-    /// Escape-to-close behaviour: the enclosing tab owns navigation, while the
-    /// benchmark run itself keeps living in this app instance.
+    /// this has no model title line and no Escape-to-close behaviour: the
+    /// enclosing tab owns navigation, while the benchmark run itself keeps
+    /// living in this app instance.
+    ///
+    /// The toolbar and body are separate entry points: the Models page puts
+    /// the Benchmark toolbar into its own top panel when this tab is active
+    /// (user request 31.12.2026: «меню должно сверху и заменяться на меню из
+    /// бенчмарка»), while the body starts directly with «Run mode».
     pub fn render_embedded(&mut self, ui: &mut Ui) {
-        self.render_impl(ui, true);
+        self.render_embedded_toolbar(ui);
+        self.render_embedded_body(ui);
     }
 
-    fn render_impl(&mut self, ui: &mut Ui, embedded: bool) {
+    /// Embedded Benchmark toolbar only. The caller provides the top-panel
+    /// frame; this method only paints the controls.
+    pub fn render_embedded_toolbar(&mut self, ui: &mut Ui) {
+        self.prepare();
+        self.repaint_if_running(ui);
+        let actions = self.render_toolbar(ui, true);
+        self.handle_actions(actions);
+    }
+
+    /// Embedded Benchmark body only (no toolbar, no model heading).
+    pub fn render_embedded_body(&mut self, ui: &mut Ui) {
+        self.prepare();
+        self.repaint_if_running(ui);
+        let actions = self.render_body(ui, true);
+        self.handle_actions(actions);
+    }
+
+    fn prepare(&mut self) {
         // Config generation hook (user request 22.12.2026): bench tools and
         // presets depend on the engine config — re-resolve them when the
         // config changed elsewhere.
@@ -879,26 +901,17 @@ impl BenchApp {
         }
         self.refresh_presets_if_needed();
         self.poll();
+    }
+
+    fn repaint_if_running(&self, ui: &Ui) {
         if self.running {
             ui.ctx().request_repaint_after(Duration::from_millis(250));
         }
+    }
 
-        // Escape closes a real dialog window (Qt QDialog reject); an embedded
-        // tab must leave Escape to the enclosing window and never close itself.
-        if !embedded && super::esc_pressed(ui) {
-            self.should_close = true;
-            return;
-        }
-
+    fn render_toolbar(&mut self, ui: &mut Ui, embedded: bool) -> UiActions {
         let presets = self.presets.clone();
-        let selected = self.selected;
         let running = self.running;
-        let desc_text = self.desc_text();
-        let cmd_text = self.command_preview();
-        let is_community = self
-            .current_preset()
-            .map(|p| p.id == "community")
-            .unwrap_or(false);
         let any_available = presets.iter().any(|p| p.available);
         let can_export = !running
             && self
@@ -914,24 +927,10 @@ impl BenchApp {
                 )
             })
             .unwrap_or_default();
-        let model_label = if self.model_name.is_empty() {
-            "—"
-        } else {
-            self.model_name.as_str()
-        };
-        let head_text = i18n::tr_f("Model: {model}", &[("model", model_label)]);
-
-        let mut actions = UiActions::default();
-        let mut args_buf = self.args_text.clone();
-        let mut submitter_buf = self.submitter.clone();
-
-        // Unified top toolbar (user request 26.12.2026): Run/Stop + elapsed
-        // and the history actions (Export / Delete) in one top panel — the
-        // old bottom action and history rows are gone. Embedded mode uses the
-        // same toolbar visual inside the Models tab instead of a window panel.
         let selected_exists = self.selected_history_record().is_some();
         let history_tab_active = self.tab == BenchTab::History;
-        let toolbar_content = |ui: &mut Ui| {
+        let mut actions = UiActions::default();
+        let mut toolbar_content = |ui: &mut Ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
                 let run_label = if running {
@@ -993,35 +992,51 @@ impl BenchApp {
             });
         };
         if embedded {
-            widgets::toolbar_frame(ui).show(ui, toolbar_content);
+            toolbar_content(ui);
         } else {
             egui::Panel::top("bench_toolbar")
                 .show_separator_line(false)
                 .frame(widgets::toolbar_frame(ui))
                 .show(ui, toolbar_content);
         }
+        actions
+    }
 
+    fn render_body(&mut self, ui: &mut Ui, embedded: bool) -> UiActions {
+        let presets = self.presets.clone();
+        let selected = self.selected;
+        let running = self.running;
+        let desc_text = self.desc_text();
+        let cmd_text = self.command_preview();
+        let is_community = self
+            .current_preset()
+            .map(|p| p.id == "community")
+            .unwrap_or(false);
+        let model_label = if self.model_name.is_empty() {
+            "—"
+        } else {
+            self.model_name.as_str()
+        };
+        let head_text = i18n::tr_f("Model: {model}", &[("model", model_label)]);
+
+        let mut actions = UiActions::default();
+        let mut args_buf = self.args_text.clone();
+        let mut submitter_buf = self.submitter.clone();
         let tab_clicked = std::cell::Cell::new(None::<BenchTab>);
         let preset_clicked = std::cell::Cell::new(None::<usize>);
-        let body = |ui: &mut Ui| {
+        let mut body = |ui: &mut Ui| {
             if !embedded {
-                ui.label(RichText::new(head_text).strong());
+                ui.label(RichText::new(head_text.as_str()).strong());
             }
 
             // Run mode choices use the application's plain controls; the old
             // thin QGroupBox outline was explicitly rejected by the user.
             ui.label(RichText::new(i18n::tr("Run mode")).strong());
             for (i, preset) in presets.iter().enumerate() {
-                let label = format!(
-                    "{}  ·  {}",
-                    preset.label,
-                    preset_mins_text(preset.mins)
-                );
+                let label = format!("{}  ·  {}", preset.label, preset_mins_text(preset.mins));
                 let enabled = preset.available && !running;
-                let resp = ui.add_enabled(
-                    enabled,
-                    egui::RadioButton::new(selected == Some(i), label),
-                );
+                let resp =
+                    ui.add_enabled(enabled, egui::RadioButton::new(selected == Some(i), label));
                 let mut tip = preset.desc.clone();
                 if !preset.available {
                     tip.push('\n');
@@ -1035,9 +1050,7 @@ impl BenchApp {
                 }
             }
             if !desc_text.is_empty() {
-                ui.add(egui::Label::new(
-                    RichText::new(&desc_text).italics(),
-                ));
+                ui.add(egui::Label::new(RichText::new(&desc_text).italics()));
             }
 
             if is_community {
@@ -1065,9 +1078,7 @@ impl BenchApp {
                 widgets::text_field(&mut args_buf).desired_width(f32::INFINITY),
             );
             if !cmd_text.is_empty() {
-                ui.add(
-                    egui::Label::new(RichText::new(&cmd_text).monospace()).wrap(),
-                );
+                ui.add(egui::Label::new(RichText::new(&cmd_text).monospace()).wrap());
             }
 
             // Framed QTabBar-style tabs connected to a bordered pane.
@@ -1106,14 +1117,16 @@ impl BenchApp {
         if submitter_buf != self.submitter {
             self.submitter = submitter_buf;
         }
-
         if let Some(idx) = preset_clicked.get() {
             self.select_preset(idx);
         }
         if let Some(tab) = tab_clicked.get() {
             actions.tab = Some(tab);
         }
+        actions
+    }
 
+    fn handle_actions(&mut self, actions: UiActions) {
         // Base-UI actions.
         {
             if let Some(tab) = actions.tab {
@@ -1180,12 +1193,7 @@ impl BenchApp {
         }
     }
 
-    fn render_tab_content(
-        &mut self,
-        ui: &mut Ui,
-        actions: &mut UiActions,
-        embedded: bool,
-    ) {
+    fn render_tab_content(&mut self, ui: &mut Ui, actions: &mut UiActions, embedded: bool) {
         let avail_h = ui.available_height().max(80.0);
         match self.tab {
             BenchTab::Results => {
@@ -1198,10 +1206,8 @@ impl BenchApp {
                             render_result(ui, &outcome);
                         } else {
                             ui.add(egui::Label::new(
-                                RichText::new(i18n::tr(
-                                    "The result will appear here after a run.",
-                                ))
-                                .weak(),
+                                RichText::new(i18n::tr("The result will appear here after a run."))
+                                    .weak(),
                             ));
                         }
                     });
@@ -1295,7 +1301,9 @@ impl BenchApp {
                 let cells = [
                     UiCell::new(label).color(color),
                     UiCell::new(model).color(color).tip_text(state.clone()),
-                    UiCell::new(rec.when.clone()).color(color).tip_text(state.clone()),
+                    UiCell::new(rec.when.clone())
+                        .color(color)
+                        .tip_text(state.clone()),
                     UiCell::new(dur_text).color(color).tip_text(state.clone()),
                     UiCell::new(folder.clone()).color(color).tip_text(folder),
                 ];
@@ -1306,11 +1314,9 @@ impl BenchApp {
         // The Delete/Export row moved to the unified top toolbar
         // (user request 26.12.2026).
 
-        let selected_idx = selected_key.as_ref().and_then(|key| {
-            history
-                .iter()
-                .position(|r| record_key(r) == *key)
-        });
+        let selected_idx = selected_key
+            .as_ref()
+            .and_then(|key| history.iter().position(|r| record_key(r) == *key));
 
         let mut picked_idx: Option<usize> = None;
         let mut ctx_hit: Option<(usize, String)> = None;
@@ -1382,16 +1388,16 @@ fn preset_mins_text(mins: (i64, i64)) -> String {
 
 fn bench_error_text(key: &str) -> String {
     match key {
-        "bench_no_tool" => i18n::tr(
-            "basalt-bench / basalt-probe not found next to the engine binary.",
-        ),
+        "bench_no_tool" => {
+            i18n::tr("basalt-bench / basalt-probe not found next to the engine binary.")
+        }
         "bench_no_model" => i18n::tr("The model file is not available."),
         "bench_no_fixtures" => i18n::tr(
             "Benchmark fixtures are missing (data/bench: conv.ids, struct.ids, prose.ids).",
         ),
-        "bench_submitter_bad" => i18n::tr(
-            "The submitter must be one word up to 40 characters, no spaces.",
-        ),
+        "bench_submitter_bad" => {
+            i18n::tr("The submitter must be one word up to 40 characters, no spaces.")
+        }
         other => i18n::tr(other),
     }
 }
@@ -1415,10 +1421,7 @@ fn render_result(ui: &mut Ui, outcome: &RunOutcome) {
         ui.label(RichText::new(i18n::tr("The benchmark was stopped.")).strong());
     } else if outcome.ok {
         let dur = bench::format_bench_elapsed(outcome.dur);
-        let text = i18n::tr_f(
-            "Benchmark finished in {dur}.",
-            &[("dur", &dur)],
-        );
+        let text = i18n::tr_f("Benchmark finished in {dur}.", &[("dur", &dur)]);
         ui.label(RichText::new(text).strong());
     } else {
         let text = i18n::tr_f(

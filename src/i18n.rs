@@ -132,12 +132,7 @@ pub fn load_languages(cfg: Option<&Config>) -> usize {
             .into_iter()
             .flatten()
             .flatten()
-            .filter(|e| {
-                e.path()
-                    .extension()
-                    .map(|x| x == "json")
-                    .unwrap_or(false)
-            })
+            .filter(|e| e.path().extension().map(|x| x == "json").unwrap_or(false))
             .collect();
         entries.sort_by_key(|e| e.file_name());
         for entry in entries {
@@ -202,9 +197,7 @@ pub fn resolve_lang(lang_pref: &str) -> String {
         lang_pref.trim().to_lowercase()
     };
     let st = state().read().ok();
-    let known = st
-        .map(|s| s.langs.contains_key(&pref))
-        .unwrap_or(false);
+    let known = st.map(|s| s.langs.contains_key(&pref)).unwrap_or(false);
     if known {
         pref
     } else {
@@ -257,7 +250,16 @@ pub fn available_languages() -> Vec<(String, String)> {
     let mut items: Vec<(String, String)> = st
         .langs
         .iter()
-        .map(|(code, m)| (code.clone(), if m.name.is_empty() { code.clone() } else { m.name.clone() }))
+        .map(|(code, m)| {
+            (
+                code.clone(),
+                if m.name.is_empty() {
+                    code.clone()
+                } else {
+                    m.name.clone()
+                },
+            )
+        })
         .collect();
     items.sort_by(|a, b| a.1.to_lowercase().cmp(&b.1.to_lowercase()));
     items
@@ -278,7 +280,10 @@ pub fn is_rtl() -> bool {
 pub fn tr(text: &str) -> String {
     match lookup(text) {
         Some(TrValue::Str(s)) => s,
-        Some(TrValue::Plural(forms)) => forms.get("other").cloned().unwrap_or_else(|| text.to_string()),
+        Some(TrValue::Plural(forms)) => forms
+            .get("other")
+            .cloned()
+            .unwrap_or_else(|| text.to_string()),
         None => text.to_string(),
     }
 }
@@ -324,11 +329,7 @@ fn plural_category(n: i64) -> &'static str {
 }
 
 fn plural_simple(n: i64) -> &'static str {
-    if n == 1 {
-        "one"
-    } else {
-        "other"
-    }
+    if n == 1 { "one" } else { "other" }
 }
 
 fn plural_slavic(n: i64) -> &'static str {
@@ -489,7 +490,10 @@ mod tests {
                 .get("strings")
                 .and_then(|s| s.as_object())
                 .unwrap_or_else(|| panic!("{_stem}: no strings object"));
-            assert!(strings.contains_key("Search tab"), "{_stem} missing Search tab");
+            assert!(
+                strings.contains_key("Search tab"),
+                "{_stem} missing Search tab"
+            );
         }
     }
 
@@ -591,10 +595,7 @@ mod tests {
                 "Authentication of user {user}",
                 "Enter password…",
             ] {
-                assert!(
-                    strings.contains_key(key),
-                    "{_stem} missing {key}"
-                );
+                assert!(strings.contains_key(key), "{_stem} missing {key}");
             }
         }
     }
@@ -609,10 +610,7 @@ mod tests {
                 .and_then(|s| s.as_object())
                 .unwrap_or_else(|| panic!("{_stem}: no strings object"));
             for key in ["Collapse menu", "Expand menu"] {
-                assert!(
-                    strings.contains_key(key),
-                    "{_stem} missing {key}"
-                );
+                assert!(strings.contains_key(key), "{_stem} missing {key}");
             }
         }
     }
@@ -681,10 +679,7 @@ mod tests {
                 .and_then(|s| s.as_object())
                 .unwrap_or_else(|| panic!("{_stem}: no strings object"));
             for key in ["Translate", "Off"] {
-                assert!(
-                    strings.contains_key(key),
-                    "{_stem} missing {key}"
-                );
+                assert!(strings.contains_key(key), "{_stem} missing {key}");
             }
         }
     }
@@ -699,10 +694,7 @@ mod tests {
                 .and_then(|s| s.as_object())
                 .unwrap_or_else(|| panic!("{_stem}: no strings object"));
             for key in ["Minimize", "Maximize", "Restore", "Close"] {
-                assert!(
-                    strings.contains_key(key),
-                    "{_stem} missing {key}"
-                );
+                assert!(strings.contains_key(key), "{_stem} missing {key}");
             }
         }
     }
@@ -1023,6 +1015,7 @@ mod tests {
             "Engine endpoint",
             "{count} models",
             "Verified",
+            "Actual",
             "Unverified",
             "Plan preview timed out",
             "Preallocate",
@@ -1101,19 +1094,31 @@ mod tests {
 
     #[test]
     fn format_substitution() {
-        assert_eq!(apply_format("Hello {name}", &[("name", "World")]), "Hello World");
+        assert_eq!(
+            apply_format("Hello {name}", &[("name", "World")]),
+            "Hello World"
+        );
         assert_eq!(apply_format("{count} parts", &[("count", "3")]), "3 parts");
         assert_eq!(apply_format("no placeholders", &[]), "no placeholders");
-        assert_eq!(apply_format("{a} and {b}", &[("a", "1"), ("b", "2")]), "1 and 2");
+        assert_eq!(
+            apply_format("{a} and {b}", &[("a", "1"), ("b", "2")]),
+            "1 and 2"
+        );
         // Unknown key left as-is.
         assert_eq!(apply_format("{missing}", &[("other", "x")]), "{missing}");
         // Multibyte translations must survive substitution byte-safely.
         assert_eq!(
-            apply_format("Версия {version} ниже {current}", &[("version", "1.2"), ("current", "1.0")]),
+            apply_format(
+                "Версия {version} ниже {current}",
+                &[("version", "1.2"), ("current", "1.0")]
+            ),
             "Версия 1.2 ниже 1.0"
         );
         assert_eq!(
-            apply_format("Лицензия: {l}. Исходный код: {r}.", &[("l", "GPL"), ("r", "url")]),
+            apply_format(
+                "Лицензия: {l}. Исходный код: {r}.",
+                &[("l", "GPL"), ("r", "url")]
+            ),
             "Лицензия: GPL. Исходный код: url."
         );
     }

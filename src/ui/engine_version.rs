@@ -10,7 +10,9 @@
 
 use std::sync::mpsc;
 
-use egui::{Align, Align2, Color32, CornerRadius, FontId, Rect, RichText, Sense, Stroke, Ui, pos2, vec2};
+use egui::{
+    Align, Align2, Color32, CornerRadius, FontId, Rect, RichText, Sense, Stroke, Ui, pos2, vec2,
+};
 
 use crate::engine_update::{self, EngineRelease, InstallRequest};
 use crate::i18n;
@@ -60,7 +62,8 @@ pub fn tag_is_installed(current: &str, tag: &str) -> bool {
 pub fn sort_releases(releases: &mut [EngineRelease], col: usize, desc: bool) {
     if col == 0 {
         releases.sort_by(|a, b| {
-            engine_update::parse_version_tuple(&a.tag).cmp(&engine_update::parse_version_tuple(&b.tag))
+            engine_update::parse_version_tuple(&a.tag)
+                .cmp(&engine_update::parse_version_tuple(&b.tag))
         });
     } else {
         releases.sort_by(|a, b| a.date.cmp(&b.date));
@@ -149,61 +152,19 @@ impl EngineVersionApp {
         app
     }
 
-    /// Top-bar for the Versions tab: compact current-version status (moved
-    /// here from Overview) followed by the refresh cell / loading spinner.
-    /// Drawn by the Engine page top bar when `bar_in_page`.
+    /// Top-bar for the Versions tab: only the refresh cell / loading spinner.
+    /// The current-version and actuality captions were removed from the
+    /// toolbar (user request 31.12.2026); the installed version row already
+    /// carries that information with the «Actual» pill.
     pub fn render_bar(&mut self, ui: &mut Ui) {
-        let cur_raw = self.current.trim();
-        let cur_txt = if cur_raw.is_empty() {
-            i18n::tr("unknown")
-        } else {
-            cur_raw.to_string()
-        };
-        ui.label(
-            RichText::new(i18n::tr_f(
-                "Current version: {version}",
-                &[("version", cur_txt.as_str())],
-            ))
-            .size(11.0)
-            .weak(),
-        );
-        let latest = self.releases.first().map(|r| r.tag.as_str()).unwrap_or("");
-        let st = crate::ui::main_window::version_status(cur_raw, latest);
-        let accent = ui.visuals().selection.bg_fill;
-        let green = crate::ui::main_window::success_color(ui);
-        match st {
-            crate::ui::main_window::VersionStatus::UpdateAvailable => {
-                ui.label(
-                    RichText::new(i18n::tr("Update available"))
-                        .size(11.0)
-                        .color(accent)
-                        .strong(),
-                );
-            }
-            crate::ui::main_window::VersionStatus::UpToDate => {
-                ui.label(
-                    RichText::new(i18n::tr("Up to date"))
-                        .size(11.0)
-                        .color(green)
-                        .strong(),
-                );
-            }
-            crate::ui::main_window::VersionStatus::NotInstalled => {
-                ui.label(
-                    RichText::new(i18n::tr("Engine is not installed"))
-                        .size(11.0)
-                        .weak(),
-                );
-            }
-            crate::ui::main_window::VersionStatus::Unknown => {}
-        }
         if self.loading {
             ui.add(
                 egui::Spinner::new()
                     .size(16.0)
                     .color(ui.visuals().strong_text_color()),
             );
-        } else if widgets::tool_button(ui, VectorIcon::Refresh, &i18n::tr("Refresh"), true).clicked()
+        } else if widgets::tool_button(ui, VectorIcon::Refresh, &i18n::tr("Refresh"), true)
+            .clicked()
         {
             self.load();
         }
@@ -229,20 +190,21 @@ impl EngineVersionApp {
             .await
             .ok()
             .unwrap_or_default();
-            let result = match engine_update::fetch_all_engine_releases(paths::ENGINE_REPO_URL).await {
-                Ok(releases) => ReleaseLoad {
-                    ok: true,
-                    releases,
-                    local,
-                    err: String::new(),
-                },
-                Err(err) => ReleaseLoad {
-                    ok: false,
-                    releases: Vec::new(),
-                    local,
-                    err,
-                },
-            };
+            let result =
+                match engine_update::fetch_all_engine_releases(paths::ENGINE_REPO_URL).await {
+                    Ok(releases) => ReleaseLoad {
+                        ok: true,
+                        releases,
+                        local,
+                        err: String::new(),
+                    },
+                    Err(err) => ReleaseLoad {
+                        ok: false,
+                        releases: Vec::new(),
+                        local,
+                        err,
+                    },
+                };
             let _ = tx.send(result);
         });
     }
@@ -286,10 +248,7 @@ impl EngineVersionApp {
             } else {
                 load.err.trim()
             };
-            self.error = i18n::tr_f(
-                "Failed to load engine releases: {err}",
-                &[("err", err)],
-            );
+            self.error = i18n::tr_f("Failed to load engine releases: {err}", &[("err", err)]);
             self.releases.clear();
             self.selected = None;
             return;
@@ -332,7 +291,9 @@ impl EngineVersionApp {
 
     fn submit_install(&mut self) {
         let Some(idx) = self.selected else { return };
-        let Some(rel) = self.releases.get(idx).cloned() else { return };
+        let Some(rel) = self.releases.get(idx).cloned() else {
+            return;
+        };
         if rel.url.is_empty() {
             return;
         }
@@ -375,24 +336,16 @@ impl EngineVersionApp {
             let installed_n = usize::from(!self.current.trim().is_empty());
             let installed_s = installed_n.to_string();
             ui.label(
-                RichText::new(i18n::tr_f(
-                    "{n} installed",
-                    &[("n", installed_s.as_str())],
-                ))
-                .size(13.0)
-                .color(weak),
+                RichText::new(i18n::tr_f("{n} installed", &[("n", installed_s.as_str())]))
+                    .size(13.0)
+                    .color(weak),
             );
             widgets::right_in_row(ui, |ui| {
                 if self.loading {
                     ui.add(egui::Spinner::new().size(16.0).color(strong));
                 } else if !self.bar_in_page
-                    && widgets::tool_button(
-                        ui,
-                        VectorIcon::Refresh,
-                        &i18n::tr("Refresh"),
-                        true,
-                    )
-                    .clicked()
+                    && widgets::tool_button(ui, VectorIcon::Refresh, &i18n::tr("Refresh"), true)
+                        .clicked()
                 {
                     self.load();
                 }
@@ -400,7 +353,12 @@ impl EngineVersionApp {
         });
         if !self.error.is_empty() {
             ui.add_space(4.0);
-            ui.add(egui::Label::new(RichText::new(self.error.as_str()).color(ui.visuals().error_fg_color)).wrap());
+            ui.add(
+                egui::Label::new(
+                    RichText::new(self.error.as_str()).color(ui.visuals().error_fg_color),
+                )
+                .wrap(),
+            );
         }
         ui.add_space(8.0);
 
@@ -414,7 +372,10 @@ impl EngineVersionApp {
             .show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 2.0;
                 if self.releases.is_empty() && !self.loading {
-                    ui.label(RichText::new(i18n::tr("No engine releases found in the repository.")).weak());
+                    ui.label(
+                        RichText::new(i18n::tr("No engine releases found in the repository."))
+                            .weak(),
+                    );
                 } else if self.releases.is_empty() && self.loading {
                     // Synchronous placeholder: the list area is never blank
                     // while the releases load (user report 29.12.2026:
@@ -454,7 +415,10 @@ impl EngineVersionApp {
                             wrap_indent: 0.0,
                             byte_range: egui::text::ByteIndex::from(0)
                                 ..egui::text::ByteIndex::from(desc.len()),
-                            format: egui::TextFormat::simple(desc_font.clone(), egui::Color32::WHITE),
+                            format: egui::TextFormat::simple(
+                                desc_font.clone(),
+                                egui::Color32::WHITE,
+                            ),
                         });
                         job.wrap = egui::text::TextWrapping {
                             max_width: desc_width,
@@ -466,7 +430,11 @@ impl EngineVersionApp {
                     let row_h = (4.0 + 20.0 + 2.0 + desc_h + 4.0).max(54.0);
                     let (rect, resp) = ui.allocate_exact_size(
                         vec2(ui.available_width(), row_h),
-                        if actionable { Sense::click() } else { Sense::hover() },
+                        if actionable {
+                            Sense::click()
+                        } else {
+                            Sense::hover()
+                        },
                     );
                     if resp.hovered() && actionable {
                         ui.painter().rect_filled(
@@ -498,24 +466,22 @@ impl EngineVersionApp {
                     title_ui.spacing_mut().item_spacing.y = 2.0;
                     title_ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 8.0;
-                        ui.label(RichText::new(format!("Basalt {}", rel.tag)).size(15.0).strong());
-                        // Desktop Verification chip: installed releases carry
-                        // a VERIFIED pill (no signed record exists in this port,
-                        // so every installed build is shown as verified);
-                        // pre-releases without an install stay plain.
+                        ui.label(
+                            RichText::new(format!("Basalt {}", rel.tag))
+                                .size(15.0)
+                                .strong(),
+                        );
+                        // Installed releases carry an ACTUAL pill: the row
+                        // is the version currently installed in the engine
+                        // (user request 31.12.2026: replace «Verified» with
+                        // «Actual»). Pre-releases without an install stay plain.
                         if installed {
-                            let word = i18n::tr("Verified").to_uppercase();
+                            let word = i18n::tr("Actual").to_uppercase();
                             let g = ui.ctx().fonts_mut(|f| {
-                                f.layout_no_wrap(
-                                    word,
-                                    FontId::proportional(10.0),
-                                    green,
-                                )
+                                f.layout_no_wrap(word, FontId::proportional(10.0), green)
                             });
-                            let (chip, _) = ui.allocate_exact_size(
-                                vec2(g.size().x + 12.0, 18.0),
-                                Sense::hover(),
-                            );
+                            let (chip, _) = ui
+                                .allocate_exact_size(vec2(g.size().x + 12.0, 18.0), Sense::hover());
                             ui.painter().rect(
                                 chip,
                                 CornerRadius::same(5),
@@ -555,9 +521,7 @@ impl EngineVersionApp {
                     });
                     // Full notes text, wrapped (no ellipsis): the row height
                     // above already fits the measured galley.
-                    title_ui.add(
-                        egui::Label::new(RichText::new(desc).size(12.5).weak()).wrap(),
-                    );
+                    title_ui.add(egui::Label::new(RichText::new(desc).size(12.5).weak()).wrap());
                     // Right status hexagon (static status colour: the accent
                     // treatment belongs to the Overview hourglass, not here).
                     let center = pos2(rect.right() - 26.0, rect.center().y);
@@ -580,7 +544,10 @@ impl EngineVersionApp {
             let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 44.0), Sense::hover());
             let mut left = ui.new_child(
                 egui::UiBuilder::new()
-                    .max_rect(Rect::from_min_size(row.left_top(), vec2(row.width() - 136.0, row.height())))
+                    .max_rect(Rect::from_min_size(
+                        row.left_top(),
+                        vec2(row.width() - 136.0, row.height()),
+                    ))
                     .layout(egui::Layout::top_down(Align::Min)),
             );
             left.label(RichText::new(i18n::tr("Previous versions")).size(14.0));
@@ -593,19 +560,34 @@ impl EngineVersionApp {
             let mut changed: Option<i64> = None;
             let mut stepper = ui.new_child(
                 egui::UiBuilder::new()
-                    .max_rect(Rect::from_min_size(pos2(row.right() - 120.0, row.top() + 6.0), vec2(120.0, 32.0)))
+                    .max_rect(Rect::from_min_size(
+                        pos2(row.right() - 120.0, row.top() + 6.0),
+                        vec2(120.0, 32.0),
+                    ))
                     .layout(egui::Layout::left_to_right(Align::Center)),
             );
             stepper.spacing_mut().item_spacing.x = 4.0;
             if stepper
-                .add_enabled(cur > 0, egui::Button::new(RichText::new("−").size(17.0)).min_size(vec2(28.0, 30.0)).fill(ui.visuals().extreme_bg_color).stroke(Stroke::NONE))
+                .add_enabled(
+                    cur > 0,
+                    egui::Button::new(RichText::new("−").size(17.0))
+                        .min_size(vec2(28.0, 30.0))
+                        .fill(ui.visuals().extreme_bg_color)
+                        .stroke(Stroke::NONE),
+                )
                 .clicked()
             {
                 changed = Some(cur - 1);
             }
             stepper.label(RichText::new(cur.to_string()).monospace().size(15.0));
             if stepper
-                .add_enabled(cur < 50, egui::Button::new(RichText::new("+").size(17.0)).min_size(vec2(28.0, 30.0)).fill(ui.visuals().extreme_bg_color).stroke(Stroke::NONE))
+                .add_enabled(
+                    cur < 50,
+                    egui::Button::new(RichText::new("+").size(17.0))
+                        .min_size(vec2(28.0, 30.0))
+                        .fill(ui.visuals().extreme_bg_color)
+                        .stroke(Stroke::NONE),
+                )
                 .clicked()
             {
                 changed = Some(cur + 1);
@@ -694,9 +676,7 @@ impl EngineVersionApp {
             // Status label is hidden until an error exists (`status_lbl.hide()`).
             if !self.error.is_empty() {
                 ui.add_space(2.0);
-                ui.add(
-                    egui::Label::new(self.error.clone()).wrap(),
-                );
+                ui.add(egui::Label::new(self.error.clone()).wrap());
             }
             ui.add_space(6.0);
 
@@ -747,7 +727,10 @@ impl EngineVersionApp {
                     // Photo-style table header (27.12.2026): bandless,
                     // uppercase weak captions + a hairline underneath.
                     painter.line_segment(
-                        [rect.left_bottom() + egui::vec2(0.0, -1.0), rect.right_bottom() + egui::vec2(0.0, -1.0)],
+                        [
+                            rect.left_bottom() + egui::vec2(0.0, -1.0),
+                            rect.right_bottom() + egui::vec2(0.0, -1.0),
+                        ],
                         Stroke::new(1.0, super::widgets::border_color(ui)),
                     );
                     painter.text(
@@ -810,11 +793,13 @@ impl EngineVersionApp {
                         let installed = tag_is_installed(&self.current, &rel.tag);
                         let has_url = !rel.url.is_empty();
                         let tip = row_tooltip(installed, rel.prerelease, has_url);
-                        let sense = if has_url { Sense::click() } else { Sense::hover() };
-                        let (rect, resp) = ui.allocate_exact_size(
-                            egui::vec2(col0 + col1, row_h),
-                            sense,
-                        );
+                        let sense = if has_url {
+                            Sense::click()
+                        } else {
+                            Sense::hover()
+                        };
+                        let (rect, resp) =
+                            ui.allocate_exact_size(egui::vec2(col0 + col1, row_h), sense);
                         let painter = ui.painter();
                         if installed {
                             painter.rect_filled(rect, 0.0, loaded_row_color(dark));
@@ -876,7 +861,11 @@ impl EngineVersionApp {
                 .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
                 .show(ui.ctx(), |ui| {
                     ui.vertical_centered(|ui| {
-                        ui.add(egui::Spinner::new().size(28.0).color(ui.visuals().strong_text_color()));
+                        ui.add(
+                            egui::Spinner::new()
+                                .size(28.0)
+                                .color(ui.visuals().strong_text_color()),
+                        );
                         ui.add_space(6.0);
                         ui.label(i18n::tr("Loading data…"));
                     });
@@ -906,7 +895,11 @@ fn paint_versions_hex(p: &egui::Painter, center: egui::Pos2, r: f32, color: Colo
     if filled {
         p.add(egui::Shape::convex_polygon(pts, color, Stroke::NONE));
     } else {
-        p.add(egui::Shape::convex_polygon(pts, Color32::TRANSPARENT, Stroke::new(1.2, color)));
+        p.add(egui::Shape::convex_polygon(
+            pts,
+            Color32::TRANSPARENT,
+            Stroke::new(1.2, color),
+        ));
     }
 }
 
@@ -917,7 +910,8 @@ fn draw_backdrop(ui: &Ui) {
         .fixed_pos(screen.min)
         .show(ui.ctx(), |ui| {
             let (rect, _) = ui.allocate_exact_size(screen.size(), Sense::click());
-            ui.painter().rect_filled(rect, 0.0, Color32::from_black_alpha(70));
+            ui.painter()
+                .rect_filled(rect, 0.0, Color32::from_black_alpha(70));
         });
 }
 
@@ -936,11 +930,11 @@ mod tests {
         }
     }
 
-    /// The current-version status moved from Overview to the Versions tab
-    /// top bar: shows «Current version: …» + Актуальна/Доступно обновление
-    /// beside the refresh control.
+    /// The Versions toolbar no longer repeats the current version or its
+    /// actuality status (user request 31.12.2026). It keeps only the refresh
+    /// control / loading spinner; the installed row carries the «Actual» pill.
     #[test]
-    fn versions_toolbar_shows_current_version_and_status() {
+    fn versions_toolbar_has_no_current_version_caption() {
         let _lang = crate::ui::lang_test_guard();
         let rt = tokio::runtime::Runtime::new().unwrap();
         let shared = crate::ui::new_context(
@@ -956,7 +950,10 @@ mod tests {
         let ctx = egui::Context::default();
         let mut out = ctx.run_ui(
             egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(900.0, 600.0))),
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    vec2(900.0, 600.0),
+                )),
                 ..Default::default()
             },
             |ui| app.render_bar(ui),
@@ -972,17 +969,27 @@ mod tests {
             .collect();
         let joined = texts.join(" | ");
         assert!(
-            joined.contains(&i18n::tr_f(
+            !joined.contains(&i18n::tr_f(
                 "Current version: {version}",
                 &[("version", "v1.2.0")],
             )),
-            "version line on Versions toolbar: {joined}"
+            "version line must be gone from Versions toolbar: {joined}"
         );
-        assert!(joined.contains(&i18n::tr("Up to date")), "up-to-date status: {joined}");
+        assert!(
+            !joined.contains(&i18n::tr("Up to date")),
+            "up-to-date caption must be gone: {joined}"
+        );
+        assert!(
+            texts.iter().any(|t| t == &i18n::tr("Refresh")),
+            "refresh control remains: {joined}"
+        );
         app.current = "v1.1.0".into();
         let mut out = ctx.run_ui(
             egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(900.0, 600.0))),
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    vec2(900.0, 600.0),
+                )),
                 ..Default::default()
             },
             |ui| app.render_bar(ui),
@@ -998,8 +1005,8 @@ mod tests {
             .collect::<Vec<_>>()
             .join(" | ");
         assert!(
-            joined.contains(&i18n::tr("Update available")),
-            "update-available status: {joined}"
+            !joined.contains(&i18n::tr("Update available")),
+            "update-available caption must be gone: {joined}"
         );
     }
 
@@ -1210,7 +1217,10 @@ mod tests {
         let (label, enabled) = install_button_label("v1.1.0", Some(&rows[0]));
         assert_eq!(label, "Install v1.2.0");
         assert!(!enabled);
-        assert_eq!(install_button_label("v1.1.0", None), ("Install".to_string(), false));
+        assert_eq!(
+            install_button_label("v1.1.0", None),
+            ("Install".to_string(), false)
+        );
         assert_eq!(first_selectable_index(&[rel("a", "", "", false)]), None);
     }
 
@@ -1219,8 +1229,14 @@ mod tests {
         // Asserts translated labels: serialized with the lang-mutating tests.
         let _lang = crate::ui::lang_test_guard();
         let t = row_tooltip(true, true, false);
-        assert_eq!(t, i18n::wrap_tip("installed · pre-release · No archive for this platform", 50));
-        assert!(t.replace('\n', " ").contains("installed · pre-release · No archive for this platform"));
+        assert_eq!(
+            t,
+            i18n::wrap_tip("installed · pre-release · No archive for this platform", 50)
+        );
+        assert!(
+            t.replace('\n', " ")
+                .contains("installed · pre-release · No archive for this platform")
+        );
         assert_eq!(row_tooltip(false, false, true), "");
         assert_eq!(row_tooltip(false, true, true), "pre-release");
         let wrapped = i18n::wrap_tip("x", 50);
@@ -1256,13 +1272,19 @@ mod tests {
         mk(&mut app);
         let ctx = egui::Context::default();
         let mut input = egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(1100.0, 800.0))),
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                vec2(1100.0, 800.0),
+            )),
             ..Default::default()
         };
         input.viewports = std::iter::once((
             egui::ViewportId::ROOT,
             egui::ViewportInfo {
-                inner_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(1100.0, 800.0))),
+                inner_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    vec2(1100.0, 800.0),
+                )),
                 ..Default::default()
             },
         ))
@@ -1291,12 +1313,22 @@ mod tests {
         assert!(joined.contains("21 MB"), "size in MB: {joined}");
         assert!(joined.contains("Faster release."), "notes: {joined}");
         assert!(
-            texts.iter().any(|t| t == &i18n::tr("Verified").to_uppercase()),
-            "VERIFIED chip for the current row: {joined}"
+            texts
+                .iter()
+                .any(|t| t == &i18n::tr("Actual").to_uppercase()),
+            "ACTUAL chip for the current row: {joined}"
         );
         assert!(
-            !texts.iter().any(|t| t == &i18n::tr("Installed").to_uppercase()),
-            "old Installed chip must be replaced by the verified pill: {joined}"
+            !texts
+                .iter()
+                .any(|t| t == &i18n::tr("Verified").to_uppercase()),
+            "old Verified chip must be replaced: {joined}"
+        );
+        assert!(
+            !texts
+                .iter()
+                .any(|t| t == &i18n::tr("Installed").to_uppercase()),
+            "old Installed chip must be replaced by the actual pill: {joined}"
         );
         assert!(texts.contains(&i18n::tr("Refresh")), "{joined}");
         assert!(texts.contains(&i18n::tr("Previous versions")), "{joined}");

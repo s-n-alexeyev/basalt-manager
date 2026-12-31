@@ -901,6 +901,7 @@
       "other": "{count} modelos"
     },
     "Verified": "Verificado",
+    "Actual": "Atual",
     "Unverified": "Não verificado",
     "Value {value}: the whole n-gram table is locked in RAM at start (mmap); its rows are read from memory.": "Valor {value}: toda a tabela de n-gramas é travada na RAM no início (mmap); suas linhas são lidas da memória.",
     "Value {value}: the table's rows are read from the SSD on demand (4 KiB reads); the table stays out of RAM. Default mode.": "Valor {value}: as linhas da tabela são lidas do SSD sob demanda (leituras de 4 KiB); a tabela não ocupa RAM. Modo padrão.",
