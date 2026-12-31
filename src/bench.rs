@@ -1,4 +1,4 @@
-//! Benchmark backend: locate the engine's `basalt-bench`/`basalt-probe` tools and
+//! Benchmark backend: locate the engine's `basalt-bench` tool and
 //! fixtures, the five run presets, command building with pre-checks, result
 //! parsing/headline, and the per-model run history. Mirrors the `_bench_*` /
 //! `bench_*` family and `BenchWorker`'s data side. (The process runner + dialog
@@ -44,7 +44,7 @@ fn is_executable(p: &Path) -> bool {
     }
 }
 
-/// The directory next to the engine binary (basalt-bench/probe live there too).
+/// The directory next to the engine binary (basalt-bench lives there too).
 fn bench_bin_dir(cfg: &Config, sudo: &Sudo) -> Option<PathBuf> {
     if !cfg.launch_mode_is_daemon() {
         let command = cfg.launch_command.trim();
@@ -73,7 +73,6 @@ fn bench_bin_dir(cfg: &Config, sudo: &Sudo) -> Option<PathBuf> {
 #[derive(Debug, Clone, Default)]
 pub struct BenchTools {
     pub bench: Option<PathBuf>,
-    pub probe: Option<PathBuf>,
     pub fixtures: PathBuf,
     pub fixtures_ok: bool,
 }
@@ -82,7 +81,6 @@ impl BenchTools {
     pub fn tool(&self, binary: &str) -> Option<&Path> {
         match binary {
             "bench" => self.bench.as_deref(),
-            "probe" => self.probe.as_deref(),
             _ => None,
         }
     }
@@ -104,7 +102,6 @@ pub fn resolve_bench_tools(cfg: &Config, sudo: &Sudo) -> BenchTools {
     dirs.push(PathBuf::from(format!("/opt/{svc}/bin")));
 
     let mut bench: Option<PathBuf> = None;
-    let mut probe: Option<PathBuf> = None;
     for cand in &dirs {
         if bench.is_none() {
             let c = cand.join("basalt-bench");
@@ -112,13 +109,7 @@ pub fn resolve_bench_tools(cfg: &Config, sudo: &Sudo) -> BenchTools {
                 bench = Some(c);
             }
         }
-        if probe.is_none() {
-            let c = cand.join("basalt-probe");
-            if is_executable(&c) {
-                probe = Some(c);
-            }
-        }
-        if bench.is_some() && probe.is_some() {
+        if bench.is_some() {
             break;
         }
     }
@@ -138,7 +129,6 @@ pub fn resolve_bench_tools(cfg: &Config, sudo: &Sudo) -> BenchTools {
 
     BenchTools {
         bench,
-        probe,
         fixtures,
         fixtures_ok,
     }
@@ -160,7 +150,7 @@ pub struct BenchPreset {
 
 /// The five run modes (mirrors `_BENCH_PRESET_EN` + the defs table).
 pub fn bench_presets(tools: &BenchTools) -> Vec<BenchPreset> {
-    let defs: [(&str, &str, &[&str], (i64, i64), bool, bool, &str, &str); 5] = [
+    let defs: [(&str, &str, &[&str], (i64, i64), bool, bool, &str, &str); 4] = [
         (
             "quick",
             "bench",
@@ -174,7 +164,16 @@ pub fn bench_presets(tools: &BenchTools) -> Vec<BenchPreset> {
         (
             "full",
             "bench",
-            &["-p", "16384,32768,65536", "-t", "conv,struct,prose", "-o", "json", "-r", "2"],
+            &[
+                "-p",
+                "16384,32768,65536",
+                "-t",
+                "conv,struct,prose",
+                "-o",
+                "json",
+                "-r",
+                "2",
+            ],
             (10, 25),
             true,
             true,
@@ -192,16 +191,6 @@ pub fn bench_presets(tools: &BenchTools) -> Vec<BenchPreset> {
             "The fixed public preset with int8 KV and cold engine processes: comparable numbers for the shared table. Needs a free GPU; refuse to submit if experts are read from disk.",
         ),
         (
-            "probe",
-            "probe",
-            &[],
-            (3, 8),
-            true,
-            true,
-            "Probe",
-            "basalt-probe: rates, decode speeds and recommended values for this machine and model. Nothing is saved.",
-        ),
-        (
             "hardware",
             "bench",
             &["--hardware"],
@@ -213,17 +202,19 @@ pub fn bench_presets(tools: &BenchTools) -> Vec<BenchPreset> {
         ),
     ];
     defs.iter()
-        .map(|(id, binary, args, mins, needs_engine, needs_model, label_en, desc_en)| BenchPreset {
-            id: id.to_string(),
-            binary: binary.to_string(),
-            args: args.iter().map(|s| s.to_string()).collect(),
-            mins: *mins,
-            needs_engine: *needs_engine,
-            needs_model: *needs_model,
-            label: i18n::tr(label_en),
-            desc: i18n::tr(desc_en),
-            available: tools.tool(binary).is_some(),
-        })
+        .map(
+            |(id, binary, args, mins, needs_engine, needs_model, label_en, desc_en)| BenchPreset {
+                id: id.to_string(),
+                binary: binary.to_string(),
+                args: args.iter().map(|s| s.to_string()).collect(),
+                mins: *mins,
+                needs_engine: *needs_engine,
+                needs_model: *needs_model,
+                label: i18n::tr(label_en),
+                desc: i18n::tr(desc_en),
+                available: tools.tool(binary).is_some(),
+            },
+        )
         .collect()
 }
 
@@ -533,9 +524,9 @@ pub fn delete_bench_run(model_name: &str, run_dir: &str) {
 // kill the process group on cancel, capture stdout to the result file.
 // ---------------------------------------------------------------------------
 
+use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
 
 /// Outcome of one bench run.
 #[derive(Debug, Clone)]
@@ -724,7 +715,13 @@ pub async fn run_bench_tracked(
 
     let code = match &exited {
         Some(s) => s.code().unwrap_or(-1) as i64,
-        None => if cancelled { -9 } else { -1 },
+        None => {
+            if cancelled {
+                -9
+            } else {
+                -1
+            }
+        }
     };
     let text = merged.lock().map(|m| m.clone()).unwrap_or_default();
     let _ = std::fs::write(&out_path, &text);
@@ -765,7 +762,10 @@ mod tests {
 
     #[test]
     fn first_json_extracts() {
-        assert_eq!(first_json(r#"prefix {"tps": 42} suffix"#), Some(serde_json::json!({"tps": 42})));
+        assert_eq!(
+            first_json(r#"prefix {"tps": 42} suffix"#),
+            Some(serde_json::json!({"tps": 42}))
+        );
         assert_eq!(first_json("no json here"), None);
     }
 
@@ -779,12 +779,12 @@ mod tests {
     }
 
     #[test]
-    fn presets_have_five_modes() {
+    fn presets_have_four_modes() {
         let tools = BenchTools::default();
         let presets = bench_presets(&tools);
-        assert_eq!(presets.len(), 5);
+        assert_eq!(presets.len(), 4);
         let ids: Vec<&str> = presets.iter().map(|p| p.id.as_str()).collect();
-        assert_eq!(ids, vec!["quick", "full", "community", "probe", "hardware"]);
+        assert_eq!(ids, vec!["quick", "full", "community", "hardware"]);
         // No tools → nothing available.
         assert!(presets.iter().all(|p| !p.available));
     }
@@ -794,7 +794,10 @@ mod tests {
         let tools = BenchTools::default();
         let presets = bench_presets(&tools);
         let quick = presets.iter().find(|p| p.id == "quick").unwrap();
-        assert_eq!(build_bench_command(quick, &tools, None, "", None, None, None), Err("bench_no_tool".to_string()));
+        assert_eq!(
+            build_bench_command(quick, &tools, None, "", None, None, None),
+            Err("bench_no_tool".to_string())
+        );
     }
 
     #[test]
@@ -806,13 +809,21 @@ mod tests {
         std::fs::write(&model, b"x").unwrap();
         let tools = BenchTools {
             bench: Some(dir.join("basalt-bench")),
-            probe: None,
             fixtures: dir.join("data"),
             fixtures_ok: true,
         };
         let presets = bench_presets(&tools);
         let quick = presets.iter().find(|p| p.id == "quick").unwrap();
-        let argv = build_bench_command(quick, &tools, Some(&model), "", None, Some(&dir.join("logs")), None).unwrap();
+        let argv = build_bench_command(
+            quick,
+            &tools,
+            Some(&model),
+            "",
+            None,
+            Some(&dir.join("logs")),
+            None,
+        )
+        .unwrap();
         assert!(argv[0].ends_with("basalt-bench"));
         assert!(argv.contains(&"-p".to_string()));
         assert!(argv.contains(&"--model".to_string()));
@@ -840,7 +851,10 @@ mod tests {
         while let Ok(l) = log_rx.try_recv() {
             logs.push(l);
         }
-        assert!(logs.iter().any(|l| l.contains("stderr-line")), "logs: {logs:?}");
+        assert!(
+            logs.iter().any(|l| l.contains("stderr-line")),
+            "logs: {logs:?}"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -871,7 +885,6 @@ mod tests {
         std::fs::write(&model, b"x").unwrap();
         let tools = BenchTools {
             bench: Some(dir.join("basalt-bench")),
-            probe: None,
             fixtures: dir.join("data"),
             fixtures_ok: true,
         };
@@ -883,7 +896,8 @@ mod tests {
             Err("bench_submitter_bad".to_string())
         );
         // Good submitter.
-        let argv = build_bench_command(comm, &tools, Some(&model), "alice", None, None, None).unwrap();
+        let argv =
+            build_bench_command(comm, &tools, Some(&model), "alice", None, None, None).unwrap();
         assert!(argv.contains(&"--submitter".to_string()));
         assert!(argv.contains(&"alice".to_string()));
         let _ = std::fs::remove_dir_all(&dir);

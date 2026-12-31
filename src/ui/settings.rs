@@ -431,17 +431,8 @@ impl SettingsApp {
                         },
                     );
 
-                    // 18-19. tray click behaviour
-                    form_row(
-                        ui,
-                        label_w,
-                        field_w,
-                        &i18n::tr("Left mouse button click:"),
-                        None,
-                        |ui| {
-                            click_combo(ui, field_w, "click_left", &mut draft.click_left);
-                        },
-                    );
+                    // 18. tray click behaviour (middle only; the left click
+                    // toggles the manager window, user request 31.12.2026)
                     form_row(
                         ui,
                         label_w,
@@ -1051,7 +1042,7 @@ fn measure_labels(ui: &Ui, labels: &[String]) -> f32 {
 /// All row labels of the form in the order they are rendered (used to
 /// measure the label column like the original's QGridLayout does).
 fn row_labels() -> Vec<String> {
-    const KEYS: [&str; 22] = [
+    const KEYS: [&str; 21] = [
         "sudo password:",
         "Launch mode:",
         "Launch command:",
@@ -1068,7 +1059,6 @@ fn row_labels() -> Vec<String> {
         "Tray icon style:",
         "Icon animation:",
         "Show menu item icons:",
-        "Left mouse button click:",
         "Middle mouse button click:",
         "Basalt update:",
         "Keep old versions:",
@@ -1359,9 +1349,7 @@ mod tests {
             ("en".to_string(), "English".to_string()),
             ("ru".to_string(), "Русский".to_string()),
         ];
-        assert!(lang_combo_items(&choices)
-            .iter()
-            .any(|(c, _)| c == "en"));
+        assert!(lang_combo_items(&choices).iter().any(|(c, _)| c == "en"));
         let _lang = crate::ui::lang_test_guard();
         let _ = i18n::load_languages(None);
         let loaded = i18n::available_languages();
@@ -1633,8 +1621,7 @@ mod tests {
                 r.fill == pane_fill
                     && r.stroke.width == 0.0
                     && r.corner_radius == pane_cr
-                    && r.rect.height()
-                        > crate::ui::widgets::TAB_H + crate::ui::widgets::CORNER_R
+                    && r.rect.height() > crate::ui::widgets::TAB_H + crate::ui::widgets::CORNER_R
             }
             _ => false,
         });
@@ -1642,10 +1629,7 @@ mod tests {
         // The three groups live as tabs.
         let t = texts(&out);
         for key in ["Engine", "Torrents", "Interface"] {
-            assert!(
-                t.iter().any(|x| x == &i18n::tr(key)),
-                "tab {key} missing"
-            );
+            assert!(t.iter().any(|x| x == &i18n::tr(key)), "tab {key} missing");
         }
         // No Cancel button any more (user request 26.12.2026).
         assert!(
@@ -1721,6 +1705,6 @@ mod tests {
 
     #[test]
     fn row_labels_match_form_rows() {
-        assert_eq!(row_labels().len(), 23);
+        assert_eq!(row_labels().len(), 22);
     }
 }

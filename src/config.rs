@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use crate::paths;
+use crate::ui::main_window::MainTarget;
 
 /// Launch mode for the engine: a systemd unit (`daemon`) or a local command.
 pub const LAUNCH_MODE_DAEMON: &str = "daemon";
@@ -35,8 +36,11 @@ pub struct Config {
     // --- behaviour ---
     pub autostart_on_launch: bool,
     pub show_menu_icons: bool,
-    pub click_left: String,
     pub click_middle: String,
+    /// Last page/subpage shown in the unified main window (user request
+    /// 31.12.2026: the tray left-click reopens the manager there).
+    #[serde(default)]
+    pub last_main_target: MainTarget,
     pub update_check_interval_h: i64,
     pub keep_prev_versions: i64,
     pub poll_ms: u64,
@@ -116,8 +120,8 @@ impl Default for Config {
             monitor_url: paths::DEFAULT_MONITOR_URL.to_string(),
             autostart_on_launch: true,
             show_menu_icons: true,
-            click_left: "window".to_string(),
             click_middle: "log".to_string(),
+            last_main_target: MainTarget::default(),
             update_check_interval_h: 24,
             keep_prev_versions: 0,
             poll_ms: 5000,
@@ -202,6 +206,9 @@ impl Config {
                 }
             }
         }
+        // The tray left-click binding was removed (user request 31.12.2026):
+        // drop the legacy key so the next save cleans it from the file.
+        cfg.extra.remove("click_left");
         if cfg.launch_mode != LAUNCH_MODE_DAEMON && cfg.launch_mode != LAUNCH_MODE_COMMAND {
             cfg.launch_mode = LAUNCH_MODE_COMMAND.to_string();
         }
@@ -579,6 +586,27 @@ pub fn merge_config_values(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ui::main_window::MainPage;
+
+    /// The tray left-click binding was removed (user request 31.12.2026):
+    /// the config no longer carries `click_left` (load() drops the legacy
+    /// key); the manager's last opened page persists instead, with a serde
+    /// default so old config files keep loading.
+    #[test]
+    fn click_left_gone_and_last_main_target_roundtrips() {
+        let cfg = Config::default();
+        assert_eq!(cfg.last_main_target, MainTarget::default());
+        let legacy = r#"{"service":"basalt","click_left":"window"}"#;
+        let back: Config = serde_json::from_str(legacy).unwrap();
+        // The unknown legacy key lands in `extra` (load() drops it later).
+        assert!(back.extra.contains_key("click_left"));
+        assert_eq!(back.last_main_target, MainTarget::default());
+        let mut cfg2 = Config::default();
+        cfg2.last_main_target = MainTarget::Page(MainPage::Models);
+        let json = serde_json::to_string(&cfg2).unwrap();
+        let back2: Config = serde_json::from_str(&json).unwrap();
+        assert_eq!(back2.last_main_target, MainTarget::Page(MainPage::Models));
+    }
 
     #[test]
     fn defaults_match_python() {

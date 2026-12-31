@@ -947,9 +947,7 @@ impl BenchApp {
                 let resp = widgets::tool_button(ui, run_icon, &run_label, enabled);
                 let resp = if !running && !any_available {
                     resp.on_hover_text(i18n::wrap_tip(
-                        &i18n::tr(
-                            "basalt-bench / basalt-probe not found next to the engine binary.",
-                        ),
+                        &i18n::tr("basalt-bench not found next to the engine binary."),
                         50,
                     ))
                 } else {
@@ -1035,13 +1033,15 @@ impl BenchApp {
             for (i, preset) in presets.iter().enumerate() {
                 let label = format!("{}  ·  {}", preset.label, preset_mins_text(preset.mins));
                 let enabled = preset.available && !running;
-                let resp =
-                    ui.add_enabled(enabled, egui::RadioButton::new(selected == Some(i), label));
+                // Accent hover on the radio circle (user request
+                // 31.12.2026: «radio button тоже должен иметь везде hover
+                // акцентного цвета»).
+                let resp = widgets::radio_button(ui, selected == Some(i), &label, enabled);
                 let mut tip = preset.desc.clone();
                 if !preset.available {
                     tip.push('\n');
                     tip.push_str(&i18n::tr(
-                        "basalt-bench / basalt-probe not found next to the engine binary.",
+                        "basalt-bench not found next to the engine binary.",
                     ));
                 }
                 let resp = resp.on_hover_text(i18n::wrap_tip(&tip, 50));
@@ -1391,9 +1391,7 @@ fn preset_mins_text(mins: (i64, i64)) -> String {
 
 fn bench_error_text(key: &str) -> String {
     match key {
-        "bench_no_tool" => {
-            i18n::tr("basalt-bench / basalt-probe not found next to the engine binary.")
-        }
+        "bench_no_tool" => i18n::tr("basalt-bench not found next to the engine binary."),
         "bench_no_model" => i18n::tr("The model file is not available."),
         "bench_no_fixtures" => i18n::tr(
             "Benchmark fixtures are missing (data/bench: conv.ids, struct.ids, prose.ids).",
@@ -1616,7 +1614,6 @@ mod tests {
 
         let tools = BenchTools {
             bench: Some(script),
-            probe: None,
             fixtures,
             fixtures_ok: true,
         };

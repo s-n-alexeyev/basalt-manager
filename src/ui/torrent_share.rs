@@ -3119,14 +3119,15 @@ mod tests {
             "details card height: {:?}",
             details.height()
         );
-        // The selected detail chip: the pane-tone rounded rect of chip
-        // height (TAB_H + CORNER_R fill overflow) — standard tab style
+        // The selected detail chip: the pane-tone rect of chip height
+        // (TAB_H, rounded at the TOP corners only — the strip-band tab style
+        // of user request 31.12.2026) — standard tab style
         // (user request: «повтори табы в других местах»), so only the
         // selected chip carries pane_tone in the details area. There is no
         // details CARD anymore (user request 30.12.2026: «убрать светлую
         // кромку карточки» — the content sits directly on the backing), so
         // no card rect is asserted.
-        let chip_h = widgets::TAB_H + widgets::CORNER_R as f32;
+        let chip_h = widgets::TAB_H as f32;
         let chip_idx = out
             .shapes
             .iter()
@@ -3135,7 +3136,10 @@ mod tests {
                     &sh.shape,
                     egui::epaint::Shape::Rect(r)
                         if r.fill == pane_tone
-                            && r.corner_radius == radius
+                            && r.corner_radius.nw == widgets::CORNER_R as u8
+                            && r.corner_radius.ne == widgets::CORNER_R as u8
+                            && r.corner_radius.sw == 0
+                            && r.corner_radius.se == 0
                             && r.rect.top() > 100.0
                             && (r.rect.height() - chip_h).abs() < 1.5
                 )

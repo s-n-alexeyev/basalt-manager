@@ -3995,6 +3995,10 @@ impl ModelsApp {
                 // resize + double-click auto-fit still work on those).
                 .stretch(Some(0))
                 .fit_width(true)
+                // Borderless list like Pack Metadata (user request
+                // 31.12.2026: «убери рамку, сделай также как в метаданные
+                // пака»): rows sit on the pane, header hairline only.
+                .plain(true)
                 .row_height(24.0)
                 .header_height(26.0),
         );
@@ -4097,8 +4101,9 @@ impl ModelsApp {
             .map(|r| r.norm.as_str());
         match info {
             Some(info) => {
-                // Facts as a bordered auto-width two-column grid table,
-                // followed by a separator and the wrapped README Markdown
+                // Facts as a borderless auto-width two-column list (user
+                // request 31.12.2026: «в HF рамка тоже не нужна»), followed
+                // by a separator and the wrapped README Markdown
                 // (same content/order as `_render_hf_payload`).
                 let mut facts: Vec<(String, UiCell)> = Vec::new();
                 if !row.repo.is_empty() {
@@ -4134,7 +4139,10 @@ impl ModelsApp {
                             ui.available_width().max(120.0),
                         )
                         .min_col(84.0)
-                        .stretch_last(true),
+                        .stretch_last(true)
+                        // Borderless like Pack Metadata (user request
+                        // 31.12.2026: «в HF рамка тоже не нужна»).
+                        .plain(true),
                     );
                     if let Some(url) = out.clicked_link {
                         ui.ctx().open_url(egui::OpenUrl::same_tab(url));

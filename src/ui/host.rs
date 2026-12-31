@@ -36,7 +36,7 @@ use tray_icon::menu::{
 };
 use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 
-use super::main_window::{MainPage, MainTarget, MainWindowApp, Subpage};
+use super::main_window::{MainCommand, MainPage, MainTarget, MainWindowApp, Subpage};
 use super::{
     DialogKind, MIN_GEO_H, MIN_GEO_W, Shared, about, engine_config, engine_is_active,
     engine_version, install, logs, main_window, model_params, models, prompt, settings,
@@ -96,8 +96,7 @@ pub enum PendingAction {
 pub const TRAY_ACTIONS: [&str; 6] = ["window", "monitor", "log", "toggle", "models", "settings"];
 
 /// `_tray_click_action`: trimmed lowercase config value when it names a valid
-/// action, otherwise the binding's default (`click_left` → `monitor`,
-/// `click_middle` → `log`).
+/// action, otherwise the binding's default (`click_middle` → `log`).
 pub(crate) fn tray_click_action(raw: &str, default: &'static str) -> &'static str {
     let action = raw.trim().to_lowercase();
     match TRAY_ACTIONS.iter().find(|a| **a == action).copied() {
@@ -111,7 +110,9 @@ pub(crate) fn tray_click_action(raw: &str, default: &'static str) -> &'static st
 /// double-click only refresh the status (original `on_tray_activated`).
 pub(crate) fn tray_action_for_button(button: MouseButton, cfg: &Config) -> Option<&'static str> {
     match button {
-        MouseButton::Left => Some(tray_click_action(&cfg.click_left, "window")),
+        // Left click always toggles the manager window on the last opened
+        // page (user request 31.12.2026): no config binding any more.
+        MouseButton::Left => Some("toggle_window"),
         MouseButton::Middle => Some(tray_click_action(&cfg.click_middle, "log")),
         _ => None,
     }
@@ -335,15 +336,17 @@ pub fn dialog_root_size(shared: &Shared, kind: &DialogKind) -> [f32; 2] {
     state.auto_size().unwrap_or_else(|| kind.default_size())
 }
 
-/// The tray menu (same items/ids as the old `run_tray` menu), with the
-/// original's monochrome item glyphs when `show_icons` is set.
+/// The tray menu (user request 31.12.2026: only the manager entry — named
+/// «basalt-manager» with the theme logo — Settings, About and Quit). The
+/// monochrome item glyphs follow `show_icons`; the manager entry carries the
+/// logo rendered for the configured `icon_theme`.
 fn build_menu(
-    shared: &Shared,
-    active: bool,
+    _shared: &Shared,
+    _active: bool,
     show_icons: bool,
-    _theme: &str,
+    theme: &str,
     wizard_open: bool,
-    service: &str,
+    _service: &str,
 ) -> Menu {
     // Original `_mono_menu_color`: glyph color follows the SYSTEM palette
     // lightness, not the icon_theme setting.
@@ -365,82 +368,20 @@ fn build_menu(
             .build()
     };
 
-    // Status + launch in ONE row (user request 22.12.2026: the status must
-    // not live separately from the launch): the toggle-switch icon (theme
-    // track, accent knob) states the state — «{service} started» /
-    // «{service} stopped» — and the click toggles the engine. This merges
-    // the original's status QAction and the Start/Stop action; the row stays
-    // enabled (bright) like the other items.
-    // v2.0: top item opens/focuses the unified main window (disabled while
-    // the setup wizard locks navigation).
-    let open = mk("open", i18n::tr("Open Basalt Manager"), !wizard_open, None);
-    let _ = menu.append(&open);
+    let manager_ic = if show_icons {
+        MenuIcon::from_rgba(icon::make_logo_icon(20, false, theme), 20, 20).ok()
+    } else {
+        None
+    };
+    let manager = IconMenuItemBuilder::new()
+        .id(MenuId::new("manager"))
+        .text("basalt-manager")
+        .enabled(!wizard_open)
+        .icon(manager_ic)
+        .build();
+    let _ = menu.append(&manager);
     let sep0 = PredefinedMenuItem::separator();
     let _ = menu.append(&sep0);
-
-    let (track, knob) = super::status_toggle_colors_live(active);
-    let toggle_ic = MenuIcon::from_rgba(
-        icon::make_toggle_icon(
-            24,
-            active,
-            (track[0], track[1], track[2]),
-            (knob[0], knob[1], knob[2]),
-        ),
-        24,
-        24,
-    )
-    .ok();
-    let toggle = IconMenuItemBuilder::new()
-        .id(MenuId::new("toggle"))
-        .text(if active {
-            i18n::tr_f("{service} started", &[("service", service)])
-        } else {
-            i18n::tr_f("{service} stopped", &[("service", service)])
-        })
-        .enabled(true)
-        .icon(toggle_ic)
-        .build();
-    let _ = menu.append(&toggle);
-    let sep1 = PredefinedMenuItem::separator();
-    let _ = menu.append(&sep1);
-
-    let log = mk("log", i18n::tr("View Logs"), !wizard_open, Some("logs"));
-    let _ = menu.append(&log);
-    let monitor = mk(
-        "monitor",
-        i18n::tr("Engine"),
-        !wizard_open,
-        // Engine identity is the gauge glyph everywhere (sidebar + tray);
-        // the lightning bolt stays on the «Basalt update» item below.
-        Some("gauge"),
-    );
-    let _ = menu.append(&monitor);
-    let models = mk(
-        "models",
-        i18n::tr("Models Manager"),
-        !wizard_open,
-        Some("models"),
-    );
-    let _ = menu.append(&models);
-    let share = mk(
-        "share",
-        i18n::tr("Torrent distribution…"),
-        true,
-        Some("torrent"),
-    );
-    let _ = menu.append(&share);
-    let tsearch = mk("torrent_search", i18n::tr("Torrent Search"), true, None);
-    let _ = menu.append(&tsearch);
-    let update_enabled = !wizard_open && shared.installs.load(Ordering::SeqCst) == 0;
-    let update = mk(
-        "update",
-        super::engine_menu_text(shared),
-        update_enabled,
-        // Original: ic_engine = make_mono_menu_icon("bolt", 20) — the
-        // lightning glyph, not the console glyph.
-        Some("bolt"),
-    );
-    let _ = menu.append(&update);
     let settings = mk(
         "settings",
         i18n::tr("Settings"),
@@ -564,10 +505,7 @@ pub fn toggle_monitor(shared: &Shared) {
 
 /// Menu entries disabled while the setup wizard is open (`_set_wizard_menu_lock`).
 fn menu_locked_by_wizard(id: &str) -> bool {
-    matches!(
-        id,
-        "open" | "log" | "monitor" | "models" | "update" | "settings" | "about"
-    )
+    matches!(id, "manager" | "settings" | "about")
 }
 
 /// Build the tray icon (icon + menu + tooltip). Err when no tray host is
@@ -718,10 +656,6 @@ pub struct HostApp {
     model_rx: Option<Receiver<(bool, std::collections::HashMap<String, String>)>>,
     /// Last tooltip set on the tray (avoid redundant SNI property updates).
     last_tooltip: String,
-    /// Last dynamic engine menu text / update-item enabled state (rebuild
-    /// menu when an install starts/progresses/finishes or the version is learned).
-    last_menu_engine: String,
-    last_menu_update_enabled: bool,
     /// When the current engine-start spin window began (60 s timeout).
     engine_spin_since: Option<Instant>,
     /// Native Wayland toplevel icon (xdg-toplevel-icon-v1) for this process's
@@ -756,6 +690,9 @@ pub struct HostApp {
     /// Pending «show + focus the root window» request (tray menu / icon
     /// click while hidden), consumed in `logic`.
     want_show_root: bool,
+    /// Pending «hide the manager window to the tray» request (tray left
+    /// click while visible), consumed in `logic` (user request 31.12.2026).
+    want_hide_root: bool,
 }
 
 impl HostApp {
@@ -812,7 +749,7 @@ impl HostApp {
         // Startup update-check scheduler (first check 4000 ms after start,
         // warm local version 1200 ms; deferred while the setup wizard is open).
         update_check::init(&shared, wizard_needed);
-        Self {
+        let mut app = Self {
             shared,
             tray,
             mode,
@@ -842,8 +779,6 @@ impl HostApp {
             last_theme_check: std::time::Instant::now() - Duration::from_secs(31),
             model_rx,
             last_tooltip: String::new(),
-            last_menu_engine: String::new(),
-            last_menu_update_enabled: true,
             engine_spin_since: None,
             #[cfg(target_os = "linux")]
             window_icon: None,
@@ -859,7 +794,17 @@ impl HostApp {
             main_cmd_ctx: None,
             root_hidden: false,
             want_show_root: false,
+            want_hide_root: false,
+        };
+        // Tray hosts persist the last opened page to the config file so the
+        // left-click toggle reopens the manager there (user request
+        // 31.12.2026); headless window mode keeps it in memory.
+        if app.tray.is_some() {
+            if let Some(mw) = app.main_window.as_mut() {
+                mw.set_persist_last_target(true);
+            }
         }
+        app
     }
 
     /// Dialog child process host: the root window is the dialog itself;
@@ -940,8 +885,6 @@ impl HostApp {
             last_theme_check: std::time::Instant::now() - Duration::from_secs(31),
             model_rx: None,
             last_tooltip: String::new(),
-            last_menu_engine: String::new(),
-            last_menu_update_enabled: true,
             engine_spin_since: None,
             #[cfg(target_os = "linux")]
             window_icon: None,
@@ -957,6 +900,7 @@ impl HostApp {
             main_cmd_ctx: None,
             root_hidden: false,
             want_show_root: false,
+            want_hide_root: false,
         }
     }
 
@@ -968,7 +912,7 @@ impl HostApp {
     pub fn new_main_child(
         shared: Shared,
         initial: MainTarget,
-        cmd_rx: Option<Receiver<MainTarget>>,
+        cmd_rx: Option<Receiver<MainCommand>>,
         cmd_ctx: Option<Arc<Mutex<Option<egui::Context>>>>,
     ) -> Self {
         let registry: Arc<Mutex<Vec<DialogEntry>>> = Arc::new(Mutex::new(Vec::new()));
@@ -1000,7 +944,7 @@ impl HostApp {
             Some(open_rx),
             cmd_rx,
         ));
-        Self {
+        let mut app = Self {
             shared,
             tray: None,
             mode: HostMode::MainChild,
@@ -1029,8 +973,6 @@ impl HostApp {
             last_theme_check: std::time::Instant::now() - Duration::from_secs(31),
             model_rx: None,
             last_tooltip: String::new(),
-            last_menu_engine: String::new(),
-            last_menu_update_enabled: true,
             engine_spin_since: None,
             #[cfg(target_os = "linux")]
             window_icon: None,
@@ -1046,7 +988,14 @@ impl HostApp {
             main_cmd_ctx: cmd_ctx,
             root_hidden: false,
             want_show_root: false,
+            want_hide_root: false,
+        };
+        // The tray-daemon child persists navigation to the config file (the
+        // daemon reads it when spawning the window on a left-click).
+        if let Some(mw) = app.main_window.as_mut() {
+            mw.set_persist_last_target(true);
         }
+        app
     }
 
     /// Attach the native Wayland toplevel icon on the first frame (see
@@ -1195,43 +1144,28 @@ impl HostApp {
         }
         match id {
             "quit" => std::process::exit(0),
-            "open" | "window" => {
-                if self.root_hidden {
-                    // Hidden to the tray: `logic` consumes the request
-                    // (show + focus + navigate), not the legacy fallback.
-                    self.want_show_root = true;
-                } else if let Some(mw) = self.main_window.as_mut() {
-                    mw.open_target(MainTarget::Page(MainPage::Home));
-                } else {
-                    self.shared.open_dialog(DialogKind::Models);
-                }
-            }
-            "monitor" | "engine" => {
-                self.open_target_or_dialog(MainTarget::Page(MainPage::Engine), DialogKind::Logs)
-            }
-            "log" => self.open_target_or_dialog(MainTarget::Page(MainPage::Logs), DialogKind::Logs),
-            "models" => {
-                self.open_target_or_dialog(MainTarget::Page(MainPage::Models), DialogKind::Models)
-            }
-            "share" => self.open_target_or_dialog(
-                MainTarget::Page(MainPage::Torrents),
-                DialogKind::TorrentShare,
-            ),
-            "torrent_search" => self.open_target_or_dialog(
-                MainTarget::TorrentsSearch(None),
-                DialogKind::TorrentSearch(None),
-            ),
-            "update" => self.open_target_or_dialog(
-                MainTarget::Engine(crate::ui::engine_page::EngineTab::Versions),
-                DialogKind::EngineVersion,
-            ),
+            "manager" | "open" | "window" => self.open_manager_window(),
             "settings" => self
                 .open_target_or_dialog(MainTarget::Page(MainPage::Settings), DialogKind::Settings),
             "about" => {
                 self.open_target_or_dialog(MainTarget::Subpage(Subpage::About), DialogKind::About)
             }
-            "toggle" => self.handle_toggle(),
             _ => {}
+        }
+    }
+
+    /// Open (or focus) the unified manager window on its last opened page
+    /// (user request 31.12.2026).
+    fn open_manager_window(&mut self) {
+        if self.root_hidden {
+            // Hidden to the tray: `logic` consumes the request
+            // (show + focus + navigate), not the legacy fallback.
+            self.want_show_root = true;
+        } else if let Some(mw) = self.main_window.as_mut() {
+            let target = mw.last_target();
+            mw.open_target(target);
+        } else {
+            self.shared.open_dialog(DialogKind::Models);
         }
     }
 
@@ -1239,13 +1173,24 @@ impl HostApp {
     /// in ksni) actions — original `_run_tray_action`.
     fn dispatch_tray_action(&mut self, action: &str) {
         match action {
+            // Left click (user request 31.12.2026): toggle the manager
+            // window — hide it to the tray while visible, reopen it on the
+            // last opened page while hidden.
+            "toggle_window" => {
+                if self.root_hidden {
+                    self.want_show_root = true;
+                } else if self.tray.is_some() {
+                    self.want_hide_root = true;
+                }
+            }
             // v2.0: tray click opens/focuses the unified window page; the
             // in-process Window mode is always visible here (focus no-op).
             "window" => {
                 if self.root_hidden {
                     self.want_show_root = true;
                 } else if let Some(mw) = self.main_window.as_mut() {
-                    mw.open_target(MainTarget::Page(MainPage::Home));
+                    let target = mw.last_target();
+                    mw.open_target(target);
                 }
             }
             "log" => self.open_target_or_dialog(MainTarget::Page(MainPage::Logs), DialogKind::Logs),
@@ -1341,8 +1286,6 @@ impl HostApp {
             wiz,
             &tray_service(&self.shared),
         ))));
-        self.last_menu_engine = super::engine_menu_text(&self.shared);
-        self.last_menu_update_enabled = self.shared.installs.load(Ordering::SeqCst) == 0;
         let tooltip = super::tray_tooltip(&self.shared, active);
         self.last_tooltip = tooltip.clone();
         let _ = tray.set_tooltip(Some(tooltip));
@@ -1976,7 +1919,7 @@ impl eframe::App for HostApp {
         }
         // Windows tray host: a pending «show the root window» request (tray
         // menu / icon click while hidden) restores visibility + focus and
-        // navigates the unified window to Home.
+        // navigates the unified window to its last opened page.
         if self.want_show_root {
             self.want_show_root = false;
             if self.root_hidden {
@@ -1985,8 +1928,16 @@ impl eframe::App for HostApp {
             }
             ctx.send_viewport_cmd_to(ViewportId::ROOT, egui::ViewportCommand::Focus);
             if let Some(mw) = self.main_window.as_mut() {
-                mw.open_target(MainTarget::Page(MainPage::Home));
+                let target = mw.last_target();
+                mw.open_target(target);
             }
+        }
+        // Left click while the manager window is visible hides it to the
+        // tray (user request 31.12.2026: the repeated click closes it).
+        if self.want_hide_root {
+            self.want_hide_root = false;
+            self.root_hidden = true;
+            ctx.send_viewport_cmd_to(ViewportId::ROOT, egui::ViewportCommand::Visible(false));
         }
         // 3. Sudo password result → run the pending action.
         if let Some(rx) = self.pwd_rx.as_ref() {
@@ -2058,30 +2009,6 @@ impl eframe::App for HostApp {
                 if let Ok(new_icon) = Icon::from_rgba(rgba, 64, 64) {
                     let _ = tray.set_icon(Some(new_icon));
                 }
-            }
-        }
-        // Dynamic Engine menu item (original `_engine_menu_text` +
-        // `_set_engine_install_progress`): react on every frame so the text
-        // follows install percentage immediately, not only on the poll tick.
-        let engine_text = super::engine_menu_text(&self.shared);
-        let update_enabled = self.shared.installs.load(Ordering::SeqCst) == 0;
-        if engine_text != self.last_menu_engine || update_enabled != self.last_menu_update_enabled {
-            self.last_menu_engine = engine_text;
-            self.last_menu_update_enabled = update_enabled;
-            let (show_icons, theme) = self
-                .shared
-                .with_config(|c| (c.show_menu_icons, c.icon_theme.clone()));
-            let wiz_open = self.wizard_open();
-            if let Some(tray) = self.tray.as_ref() {
-                let active = self.last_active.unwrap_or(false);
-                tray.set_menu(Some(Box::new(build_menu(
-                    &self.shared,
-                    active,
-                    show_icons,
-                    &theme,
-                    wiz_open,
-                    &tray_service(&self.shared),
-                ))));
             }
         }
         // 5. Icon animation while background work is in flight. Triggers:
@@ -2327,9 +2254,9 @@ fn daemon_spawn_main(children: &mut Vec<DaemonChild>, target: &MainTarget) -> bo
     false
 }
 
-/// Focus the main window, or open it on the Overview page if closed.
+/// Focus the main window, or open it on the last opened page if closed.
 #[cfg(unix)]
-fn daemon_focus_or_spawn_main(children: &mut Vec<DaemonChild>) -> bool {
+fn daemon_focus_or_spawn_main(children: &mut Vec<DaemonChild>, shared: &Shared) -> bool {
     children.retain_mut(|c| matches!(c.child.try_wait(), Ok(None)));
     if let Some(pos) = children.iter().position(|c| c.key == MAIN_CHILD_KEY) {
         if crate::platform::process::signal_focus(children[pos].child.id()) {
@@ -2339,7 +2266,8 @@ fn daemon_focus_or_spawn_main(children: &mut Vec<DaemonChild>) -> bool {
         let _ = children[pos].child.wait();
         children.remove(pos);
     }
-    daemon_spawn_main(children, &MainTarget::Page(MainPage::Home))
+    let target = shared.with_config(|c| c.last_main_target.clone());
+    daemon_spawn_main(children, &target)
 }
 
 /// Spawn a dialog child and track it (killed on quit). v2.0: former
@@ -2425,8 +2353,6 @@ pub fn run_tray_daemon(shared: Shared, tray: TrayIcon, wizard_needed: bool) -> !
     crate::engine_activity::spawn_activity_stream(shared.clone());
     let mut engine_spin_since: Option<Instant> = None;
     let mut last_tooltip = String::new();
-    let mut last_menu_engine = String::new();
-    let mut last_menu_update_enabled = true;
     let mut last_transfer_poll = Instant::now() - Duration::from_secs(10);
     update_check::init(&shared, wizard_needed);
 
@@ -2467,29 +2393,8 @@ pub fn run_tray_daemon(shared: Shared, tray: TrayIcon, wizard_needed: bool) -> !
                             }
                             std::process::exit(0);
                         }
-                        "open" => {
-                            daemon_focus_or_spawn_main(&mut children);
-                        }
-                        "monitor" | "engine" => {
-                            daemon_spawn_main(&mut children, &MainTarget::Page(MainPage::Engine));
-                        }
-                        "log" => {
-                            daemon_spawn_main(&mut children, &MainTarget::Page(MainPage::Logs));
-                        }
-                        "models" => {
-                            daemon_spawn_main(&mut children, &MainTarget::Page(MainPage::Models));
-                        }
-                        "share" => {
-                            daemon_spawn_main(&mut children, &MainTarget::Page(MainPage::Torrents));
-                        }
-                        "torrent_search" => {
-                            daemon_spawn_main(&mut children, &MainTarget::TorrentsSearch(None));
-                        }
-                        "update" => {
-                            daemon_spawn_main(
-                                &mut children,
-                                &MainTarget::Engine(crate::ui::engine_page::EngineTab::Versions),
-                            );
+                        "manager" | "open" => {
+                            daemon_focus_or_spawn_main(&mut children, &shared);
                         }
                         "settings" => {
                             daemon_spawn_main(&mut children, &MainTarget::Page(MainPage::Settings));
@@ -2559,10 +2464,23 @@ pub fn run_tray_daemon(shared: Shared, tray: TrayIcon, wizard_needed: bool) -> !
                         }
                         force_poll = true;
                         match action {
-                            // v2.0: tray click opens/focuses the unified window;
-                            // named actions navigate it to their page.
+                            // Left click (user request 31.12.2026): toggle
+                            // the manager window — close the open child,
+                            // else open it on the last opened page.
+                            "toggle_window" => {
+                                children.retain_mut(|c| matches!(c.child.try_wait(), Ok(None)));
+                                let alive = children.iter().any(|c| c.key == MAIN_CHILD_KEY);
+                                if alive {
+                                    let _ = crate::ui::main_window::send_main_close();
+                                } else {
+                                    let target = shared.with_config(|c| c.last_main_target.clone());
+                                    daemon_spawn_main(&mut children, &target);
+                                }
+                            }
+                            // Middle click with the «window» binding opens or
+                            // focuses the unified window.
                             "window" => {
-                                daemon_focus_or_spawn_main(&mut children);
+                                daemon_focus_or_spawn_main(&mut children, &shared);
                             }
                             "log" => {
                                 daemon_spawn_main(&mut children, &MainTarget::Page(MainPage::Logs));
@@ -2808,8 +2726,6 @@ pub fn run_tray_daemon(shared: Shared, tray: TrayIcon, wizard_needed: bool) -> !
                 wizard_open,
                 &tray_service(&shared),
             ))));
-            last_menu_engine = super::engine_menu_text(&shared);
-            last_menu_update_enabled = shared.installs.load(Ordering::SeqCst) == 0;
             if closed {
                 update_check::on_wizard_closed(&shared);
             }
@@ -2856,8 +2772,6 @@ pub fn run_tray_daemon(shared: Shared, tray: TrayIcon, wizard_needed: bool) -> !
                     last_wizard_open,
                     &tray_service(&shared),
                 ))));
-                last_menu_engine = super::engine_menu_text(&shared);
-                last_menu_update_enabled = shared.installs.load(Ordering::SeqCst) == 0;
                 let tooltip = super::tray_tooltip(&shared, active);
                 last_tooltip = tooltip.clone();
                 let _ = tray.set_tooltip(Some(tooltip));
@@ -2884,8 +2798,6 @@ pub fn run_tray_daemon(shared: Shared, tray: TrayIcon, wizard_needed: bool) -> !
                     last_wizard_open,
                     &tray_service(&shared),
                 ))));
-                last_menu_engine = super::engine_menu_text(&shared);
-                last_menu_update_enabled = shared.installs.load(Ordering::SeqCst) == 0;
                 let rgba = if animating {
                     icon::make_logo_icon_busy(64, active, spin_step, &th)
                 } else {
@@ -2895,26 +2807,6 @@ pub fn run_tray_daemon(shared: Shared, tray: TrayIcon, wizard_needed: bool) -> !
                     let _ = tray.set_icon(Some(new_icon));
                 }
             }
-        }
-
-        // 5c. Dynamic Engine menu item (original `_engine_menu_text` +
-        //     `_set_engine_install_progress`): text follows install progress /
-        //     known version and is disabled while an install thread is active.
-        let engine_text = super::engine_menu_text(&shared);
-        let update_enabled = shared.installs.load(Ordering::SeqCst) == 0;
-        if engine_text != last_menu_engine || update_enabled != last_menu_update_enabled {
-            last_menu_engine = engine_text;
-            last_menu_update_enabled = update_enabled;
-            let (si, th) = shared.with_config(|c| (c.show_menu_icons, c.icon_theme.clone()));
-            let active = last_active.unwrap_or(false);
-            tray.set_menu(Some(Box::new(build_menu(
-                &shared,
-                active,
-                si,
-                &th,
-                last_wizard_open,
-                &tray_service(&shared),
-            ))));
         }
 
         // 5b. Global /v1/models snapshot → model loading/unloading animation
@@ -3028,7 +2920,28 @@ mod tests {
         assert!(!reg[0].force_close.load(Ordering::SeqCst));
     }
 
+    /// The tray left click is a fixed manager-window toggle (user request
+    /// 31.12.2026); the middle click still follows the config binding.
     #[test]
+    fn tray_left_click_is_fixed_toggle() {
+        let cfg = crate::config::Config::default();
+        assert_eq!(
+            tray_action_for_button(MouseButton::Left, &cfg),
+            Some("toggle_window")
+        );
+        assert_eq!(
+            tray_action_for_button(MouseButton::Middle, &cfg),
+            Some("log")
+        );
+        let mut cfg = crate::config::Config::default();
+        cfg.click_middle = "window".to_string();
+        assert_eq!(
+            tray_action_for_button(MouseButton::Middle, &cfg),
+            Some("window")
+        );
+        assert_eq!(tray_action_for_button(MouseButton::Right, &cfg), None);
+    }
+
     fn channel_backed_dialogs_cover_prompt_family() {
         // Prompt answers travel through the opener's in-process channel, so a
         // dialog child must open them as nested viewports: an IPC route to the

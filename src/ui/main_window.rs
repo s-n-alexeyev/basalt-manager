@@ -226,22 +226,47 @@ pub fn main_command_socket_path() -> PathBuf {
     std::env::temp_dir().join(format!("basalt-manager-main-{uid}.sock"))
 }
 
+/// Command line for the main-window child over its command socket: navigate
+/// to a target or close the window (tray left-click toggle, user request
+/// 31.12.2026).
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub enum MainCommand {
+    Navigate(MainTarget),
+    Close,
+}
+
 #[cfg(unix)]
-pub fn send_main_command(target: &MainTarget) -> bool {
+fn send_main_command_raw(cmd: &MainCommand) -> bool {
     let path = main_command_socket_path();
     let Ok(mut stream) = std::os::unix::net::UnixStream::connect(&path) else {
         return false;
     };
     use std::io::Write;
-    let Ok(mut line) = serde_json::to_string(target) else {
+    let Ok(mut line) = serde_json::to_string(cmd) else {
         return false;
     };
     line.push('\n');
     stream.write_all(line.as_bytes()).is_ok()
 }
 
+#[cfg(unix)]
+pub fn send_main_command(target: &MainTarget) -> bool {
+    send_main_command_raw(&MainCommand::Navigate(target.clone()))
+}
+
+/// Ask the main-window child to close itself (tray left-click toggle).
+#[cfg(unix)]
+pub fn send_main_close() -> bool {
+    send_main_command_raw(&MainCommand::Close)
+}
+
 #[cfg(not(unix))]
 pub fn send_main_command(_target: &MainTarget) -> bool {
+    false
+}
+
+#[cfg(not(unix))]
+pub fn send_main_close() -> bool {
     false
 }
 
@@ -251,13 +276,13 @@ pub fn send_main_command(_target: &MainTarget) -> bool {
 #[cfg(unix)]
 pub fn bind_main_command_socket(
     ctx_slot: std::sync::Arc<std::sync::Mutex<Option<egui::Context>>>,
-) -> Option<Receiver<MainTarget>> {
+) -> Option<Receiver<MainCommand>> {
     use std::os::unix::fs::PermissionsExt;
     let path = main_command_socket_path();
     let _ = std::fs::remove_file(&path);
     let listener = std::os::unix::net::UnixListener::bind(&path).ok()?;
     let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
-    let (tx, rx) = channel::<MainTarget>();
+    let (tx, rx) = channel::<MainCommand>();
     std::thread::spawn(move || {
         for stream in listener.incoming() {
             let Ok(stream) = stream else { continue };
@@ -272,8 +297,8 @@ pub fn bind_main_command_socket(
                 if line.is_empty() {
                     continue;
                 }
-                if let Ok(target) = serde_json::from_str::<MainTarget>(line) {
-                    if tx.send(target).is_err() {
+                if let Ok(cmd) = serde_json::from_str::<MainCommand>(line) {
+                    if tx.send(cmd).is_err() {
                         return;
                     }
                     let ctx = ctx_slot.lock().ok().and_then(|g| g.clone());
@@ -291,7 +316,7 @@ pub fn bind_main_command_socket(
 #[cfg(not(unix))]
 pub fn bind_main_command_socket(
     _ctx_slot: std::sync::Arc<std::sync::Mutex<Option<egui::Context>>>,
-) -> Option<Receiver<MainTarget>> {
+) -> Option<Receiver<MainCommand>> {
     None
 }
 
@@ -2044,7 +2069,10 @@ pub struct MainWindowApp {
     /// In-process host opener queue (non-modal dialogs navigate in-window).
     open_rx: Option<Receiver<MainTarget>>,
     /// Daemon → main window navigation commands (Unix child process).
-    cmd_rx: Option<Receiver<MainTarget>>,
+    cmd_rx: Option<Receiver<MainCommand>>,
+    /// Persist navigation to the config file (tray hosts / daemon children;
+    /// headless tests keep it false so the user config stays untouched).
+    persist_last_target: bool,
     /// Last wizard-open notification sent/observed, to avoid duplicates.
     wizard_notified: bool,
     /// Off-thread engine-status probe for the sidebar footer.
@@ -2076,7 +2104,7 @@ impl MainWindowApp {
         shared: Shared,
         initial: MainTarget,
         open_rx: Option<Receiver<MainTarget>>,
-        cmd_rx: Option<Receiver<MainTarget>>,
+        cmd_rx: Option<Receiver<MainCommand>>,
     ) -> Self {
         let mut engine_tab: Option<crate::ui::engine_page::EngineTab> = None;
         let mut current = initial.clone();
@@ -2101,6 +2129,7 @@ impl MainWindowApp {
             settings: None,
             open_rx,
             cmd_rx,
+            persist_last_target: false,
             wizard_notified: false,
             sidebar_probe: EngineProbe::default(),
             window_maximized: false,
@@ -2121,8 +2150,17 @@ impl MainWindowApp {
     pub fn logic(&mut self, ctx: &egui::Context) {
         let mut targets: Vec<MainTarget> = Vec::new();
         if let Some(rx) = &self.cmd_rx {
-            while let Ok(t) = rx.try_recv() {
-                targets.push(t);
+            while let Ok(c) = rx.try_recv() {
+                match c {
+                    MainCommand::Navigate(t) => targets.push(t),
+                    MainCommand::Close => {
+                        ctx.send_viewport_cmd_to(
+                            egui::ViewportId::ROOT,
+                            egui::ViewportCommand::Close,
+                        );
+                        ctx.request_repaint();
+                    }
+                }
             }
         }
         if let Some(rx) = &self.open_rx {
@@ -2244,6 +2282,40 @@ impl MainWindowApp {
         if is_wizard {
             self.notify_wizard(true);
         }
+        self.remember_last_target();
+    }
+
+    /// Remember the shown page/subpage as the window's last opened item so
+    /// the tray left-click reopens the manager there (user request
+    /// 31.12.2026). The config file is written only by tray hosts and
+    /// tray-daemon children (headless tests keep their default config
+    /// untouched); in-process window mode keeps the value in memory.
+    fn remember_last_target(&mut self) {
+        if matches!(self.current, MainTarget::Subpage(Subpage::SetupWizard)) {
+            return;
+        }
+        {
+            let mut cfg = self.shared.cfg.lock().unwrap();
+            if cfg.last_main_target == self.current {
+                return;
+            }
+            cfg.last_main_target = self.current.clone();
+        }
+        if self.persist_last_target {
+            self.shared.save_config();
+        }
+    }
+
+    /// The last opened page/subpage (tray left-click reopens the manager
+    /// there).
+    pub fn last_target(&self) -> MainTarget {
+        self.current.clone()
+    }
+
+    /// Persist navigation to the config file (tray hosts / daemon children
+    /// only; headless tests keep the default false).
+    pub fn set_persist_last_target(&mut self, v: bool) {
+        self.persist_last_target = v;
     }
 
     fn navigate(&mut self, target: MainTarget) {
@@ -4703,6 +4775,30 @@ mod tests {
         rest.textures_delta.clear();
     }
 
+    /// Navigation remembers the shown page so the tray left-click reopens
+    /// the manager there (user request 31.12.2026). Headless tests keep the
+    /// persist flag off, so the user config file stays untouched.
+    #[test]
+    fn navigation_remembers_last_main_target() {
+        let (_rt, shared) = shared();
+        let mut app =
+            MainWindowApp::new(shared.clone(), MainTarget::Page(MainPage::Home), None, None);
+        assert!(!app.persist_last_target);
+        assert_eq!(app.last_target(), MainTarget::Page(MainPage::Home));
+        app.open_target(MainTarget::Page(MainPage::Models));
+        assert_eq!(app.last_target(), MainTarget::Page(MainPage::Models));
+        assert_eq!(
+            shared.with_config(|c| c.last_main_target.clone()),
+            MainTarget::Page(MainPage::Models)
+        );
+        // The wizard page is never remembered (it locks navigation).
+        app.open_target(MainTarget::Subpage(Subpage::SetupWizard));
+        assert_eq!(
+            shared.with_config(|c| c.last_main_target.clone()),
+            MainTarget::Page(MainPage::Models)
+        );
+    }
+
     #[test]
     fn sidebar_collapsed_config_roundtrip_and_primary_pages() {
         let cfg = Config::default();
@@ -4855,7 +4951,7 @@ mod tests {
         }
         let tab_text_y = tab_text_y.expect("Search tab label rendered");
 
-        let tab_fill_h = widgets::TAB_H + widgets::CORNER_R;
+        let tab_fill_h = widgets::TAB_H;
         let mut tab_fills: Vec<(usize, egui::Rect)> = Vec::new();
         let mut backing_shapes: Vec<(usize, egui::Rect)> = Vec::new();
         for (idx, sh) in out.shapes.iter().enumerate() {
@@ -4870,8 +4966,8 @@ mod tests {
                 && rect.top() <= tab_text_y
                 && rect.bottom() >= tab_text_y
             {
-                // tab_bar chip fill: extends CORNER_R below the allocated
-                // TAB_H row and is hidden by the pane below on normal pages.
+                // tab_bar chip fill: top-rounded card ending exactly at the
+                // row bottom (strip-band geometry, 31.12.2026).
                 tab_fills.push((idx, rect));
             }
             if rect.width() > 600.0

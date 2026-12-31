@@ -430,6 +430,23 @@ pub fn install_accent_control_themes(ctx: &egui::Context) {
     ctx.add_widget_theme(AccentCheckboxTheme);
 }
 
+/// Radio button with the accent hover (user request 31.12.2026: «элемент
+/// radio button тоже должен иметь везде hover акцентного цвета»). egui 0.38
+/// paints [`egui::RadioButton`] from the legacy `interact()` visuals — no
+/// widget-style provider reaches it — so the accent is applied by overriding
+/// the hovered/active widget stroke inside a scope around the stock widget:
+/// the circle outline turns accent on hover/press, the label stays stock.
+/// Disabled radios keep the stock dim look (never hovered).
+pub fn radio_button(ui: &mut Ui, checked: bool, text: &str, enabled: bool) -> egui::Response {
+    let accent = crate::ui::accent_color(!ui.visuals().dark_mode);
+    ui.scope(|ui| {
+        ui.visuals_mut().widgets.hovered.bg_stroke = Stroke::new(1.0, accent);
+        ui.visuals_mut().widgets.active.bg_stroke = Stroke::new(1.5, accent);
+        ui.add_enabled(enabled, egui::RadioButton::new(checked, text))
+    })
+    .inner
+}
+
 // ---------------------------------------------------------------------------
 // Unified top toolbar (user request 26.12.2026: bottom action bars moved to
 // one top panel per window, big SVG icon + caption)
@@ -1213,6 +1230,21 @@ pub fn tab_pane_fill(ui: &Ui) -> Color32 {
     }
 }
 
+/// Fill of the tab-strip band behind the tab row (user request 31.12.2026:
+/// the chips «hung in the air» — rounded buttons on an arbitrary backdrop
+/// with no seam). The band gives the row its OWN surface on every backdrop
+/// (including a nested [`tab_pane_fill`] pane, e.g. the Benchmark embedded
+/// in the Models params tab), so the selected tab (pane tone) stays visible
+/// and the band's bottom edge reads as the pane seam the tabs sit on. Tone
+/// hierarchy in both themes: strip < inactive < pane (hover above inactive).
+pub fn tab_strip_fill(ui: &Ui) -> Color32 {
+    if ui.visuals().dark_mode {
+        Color32::from_rgb(0x14, 0x16, 0x1A)
+    } else {
+        Color32::from_rgb(0xDC, 0xDE, 0xE5)
+    }
+}
+
 pub fn header_fill(ui: &Ui) -> Color32 {
     if ui.visuals().dark_mode {
         Color32::from_rgb(0x31, 0x36, 0x3B)
@@ -1275,15 +1307,19 @@ pub fn tab_bar(ui: &mut Ui, id_salt: &str, tabs: &[TabSpec], selected: usize) ->
     let style = ui.style().clone();
     let font_id = TextStyle::Button.resolve(&style);
     let base_fill = tab_pane_fill(ui);
+    let strip_fill = tab_strip_fill(ui);
+    // Inactive chips stay RECESSED below the pane tone in both themes (the
+    // old dark palette had them lighter than the pane, so the inactive tabs
+    // read «raised» over the selected one): strip < inactive < pane.
     let inactive_fill = if visuals.dark_mode {
-        Color32::from_rgb(47, 50, 57)
+        Color32::from_rgb(30, 33, 37)
     } else {
         Color32::from_rgb(230, 233, 239)
     };
     let hover_fill = if visuals.dark_mode {
-        Color32::from_rgb(61, 66, 77)
+        Color32::from_rgb(46, 50, 58)
     } else {
-        Color32::from_rgb(217, 222, 233)
+        Color32::from_rgb(237, 240, 245)
     };
     // Inactive labels use the regular text color: the weak gray made the tab
     // bar look washed out next to the (bright) Qt table content.
@@ -1334,6 +1370,18 @@ pub fn tab_bar(ui: &mut Ui, id_salt: &str, tabs: &[TabSpec], selected: usize) ->
     let mut selected_rect = Rect::ZERO;
     let mut row_right = 0.0;
     let bar_top = ui.cursor().min.y;
+    // The strip band: the row's own surface on EVERY backdrop (a nested
+    // `tab_pane_fill` pane included), so the selected tab never dissolves
+    // into the backing and the band's bottom edge is the pane seam the tabs
+    // sit on (user request 31.12.2026: «вкладки висят в воздухе»).
+    ui.painter().rect_filled(
+        Rect::from_min_size(
+            pos2(ui.cursor().min.x, bar_top),
+            vec2(ui.available_width(), TAB_H),
+        ),
+        0,
+        strip_fill,
+    );
     ui.push_id(id_salt, |ui| {
         ui.horizontal(|ui| {
             // Visible gap between tabs: flush tabs merged into one block.
@@ -1355,9 +1403,9 @@ pub fn tab_bar(ui: &mut Ui, id_salt: &str, tabs: &[TabSpec], selected: usize) ->
                 let hovered = enabled && resp.hovered();
                 let fill = if !enabled {
                     if visuals.dark_mode {
-                        Color32::from_rgb(38, 40, 45)
+                        Color32::from_rgb(25, 27, 31)
                     } else {
-                        Color32::from_rgb(240, 242, 246)
+                        Color32::from_rgb(222, 224, 230)
                     }
                 } else if is_sel {
                     base_fill
@@ -1368,31 +1416,30 @@ pub fn tab_bar(ui: &mut Ui, id_salt: &str, tabs: &[TabSpec], selected: usize) ->
                 };
                 // All tabs sit flush at the allocated top so the tab row
                 // occupies the same 26 px band as the table header row
-                // (table and tabs on one level); the selected tab merges
-                // with the pane below via the open bottom border. The rect
-                // is used as-is (no ±0.5 px inset): the side borders must
-                // land EXACTLY on the allocated edges so a selected first /
-                // last tab aligns with the pane frame's side borders (the
-                // old half-pixel inset offset them into a smudge where the
-                // tab merges into the pane).
+                // (table and tabs on one level). The rect is used as-is (no
+                // ±0.5 px inset): the side edges must land EXACTLY on the
+                // allocated edges so a selected first / last tab aligns with
+                // the pane frame's side borders.
                 let tab_rect = rect;
                 // User requests 29.12.2026: «сами табы не должны иметь
-                // острого угла» and the clarification «я просил не скруглять
-                // верхний угол содержимого табов, а не сами табы» — the TABS
-                // are rounded at all corners, the pane keeps a square top
-                // seam (see [`tab_pane_corner_radius`]). The bottom rounding
-                // is hidden under the seam: the fill rectangle extends one
-                // radius below the allocated rect and the pane (drawn after
-                // the tab row) covers that strip, so the seam stays a clean
-                // line without background notches.
-                let cr = CornerRadius::same(CORNER_R as u8);
-                let _ = is_sel;
-                let fill_rect =
-                    Rect::from_min_size(rect.min, vec2(rect.width(), rect.height() + CORNER_R));
+                // острого угла» — the TABS keep rounded corners; user
+                // request 31.12.2026: they round at the TOP only and end
+                // exactly at the row bottom (TAB_H), where the strip band's
+                // seam begins: the selected card (pane tone) merges into the
+                // pane below without a cut, the inactive ones sit ON the
+                // seam like real tabs instead of floating chips.
+                let cr = CornerRadius {
+                    nw: CORNER_R as u8,
+                    ne: CORNER_R as u8,
+                    sw: 0,
+                    se: 0,
+                };
+                let fill_rect = Rect::from_min_size(rect.min, vec2(rect.width(), TAB_H));
                 let painter = ui.painter().with_clip_rect(fill_rect);
-                // Borderless tab cards (user decision 27.12.2026): the fill is
-                // the only separator; the selected tab merges with the pane
-                // below because both share `tab_pane_fill`.
+                // Borderless tab cards (user decision 27.12.2026): the fill
+                // on the strip band is the only separator; the selected tab
+                // merges with the pane below because both share
+                // `tab_pane_fill`.
                 painter.rect_filled(fill_rect, cr, fill);
                 if is_sel {
                     // Accent highlight on the BOTTOM edge of the selected
@@ -1755,6 +1802,12 @@ pub struct TableConfig<'a> {
     pub header_icons: Vec<(usize, VectorIcon)>,
     /// Tooltips for the glyph headers (see [`Self::header_tip`]).
     pub header_tips: Vec<(usize, String)>,
+    /// Borderless list style (user request 31.12.2026: «сделай также как в
+    /// метаданные пака»): no card background, no corner masks and no
+    /// per-row separators — the rows sit directly on the surrounding pane
+    /// and the header hairline stays the only line (hover/selection still
+    /// highlight a row).
+    pub plain: bool,
 }
 
 impl<'a> TableConfig<'a> {
@@ -1785,6 +1838,7 @@ impl<'a> TableConfig<'a> {
             fit_width: false,
             header_icons: Vec::new(),
             header_tips: Vec::new(),
+            plain: false,
         }
     }
     /// Paint `icon` instead of the textual caption of header column `col`.
@@ -1821,6 +1875,11 @@ impl<'a> TableConfig<'a> {
     /// no longer reads as a framed card inside it.
     pub fn table_bg(mut self, v: Color32) -> Self {
         self.table_bg = Some(v);
+        self
+    }
+    /// Borderless list style (see [`Self::plain`]).
+    pub fn plain(mut self, v: bool) -> Self {
+        self.plain = v;
         self
     }
     pub fn row_context(
@@ -2150,7 +2209,9 @@ pub fn table(ui: &mut Ui, state: &mut TableState, cfg: TableConfig<'_>) -> Table
     } else {
         CornerRadius::same(TABLE_FRAME_RADIUS as u8)
     };
-    ui.painter().rect_filled(view_rect, frame_cr, base_fill);
+    if !cfg.plain {
+        ui.painter().rect_filled(view_rect, frame_cr, base_fill);
+    }
     // Ctrl+wheel over the table zooms every table (and must not scroll it).
     wheel_zoom(ui, view_rect);
     let pointer_pos = ui.ctx().input(|i| i.pointer.hover_pos());
@@ -2186,7 +2247,9 @@ pub fn table(ui: &mut Ui, state: &mut TableState, cfg: TableConfig<'_>) -> Table
         let origin = full_rect.min;
         out_origin_x = origin.x;
         let painter = ui.painter().with_clip_rect(full_rect);
-        painter.rect_filled(full_rect, 0, base_fill);
+        if !cfg.plain {
+            painter.rect_filled(full_rect, 0, base_fill);
+        }
         // Body rows.
         for (ri, row) in cfg.rows.iter().enumerate() {
             let row_rect = Rect::from_min_size(
@@ -2335,7 +2398,9 @@ pub fn table(ui: &mut Ui, state: &mut TableState, cfg: TableConfig<'_>) -> Table
             }
 
             // Horizontal grid line under every data row.
-            painter.hline(row_rect.x_range(), row_rect.bottom() - 0.5, line_stroke);
+            if !cfg.plain {
+                painter.hline(row_rect.x_range(), row_rect.bottom() - 0.5, line_stroke);
+            }
             // Row overlay (original `RowProgressDelegate` paints download
             // progress over the row after the cell content).
             if let Some(ov) = cfg.row_overlay {
@@ -2640,16 +2705,24 @@ pub fn table(ui: &mut Ui, state: &mut TableState, cfg: TableConfig<'_>) -> Table
     }
     // Photo-style card (27.12.2026): no outer stroke. Mask only the corner
     // wedges outside the rounded curve so square content fills cannot bleed
-    // past the card's rounded corners.
-    let corner_bg = cfg
-        .corner_bg
-        .unwrap_or_else(|| cfg.table_bg.unwrap_or_else(|| page_fill(ui)));
-    if cfg.flush_top {
-        // Top corners are square (the control strip above owns the rounded
-        // top); mask only the bottom wedges.
-        paint_rounded_bottom_corner_mask(ui.painter(), view_rect, TABLE_FRAME_RADIUS, corner_bg);
-    } else {
-        paint_rounded_corner_mask(ui.painter(), view_rect, TABLE_FRAME_RADIUS, corner_bg);
+    // past the card's rounded corners. Plain tables draw no card at all
+    // (user request 31.12.2026), so no masks either.
+    if !cfg.plain {
+        let corner_bg = cfg
+            .corner_bg
+            .unwrap_or_else(|| cfg.table_bg.unwrap_or_else(|| page_fill(ui)));
+        if cfg.flush_top {
+            // Top corners are square (the control strip above owns the
+            // rounded top); mask only the bottom wedges.
+            paint_rounded_bottom_corner_mask(
+                ui.painter(),
+                view_rect,
+                TABLE_FRAME_RADIUS,
+                corner_bg,
+            );
+        } else {
+            paint_rounded_corner_mask(ui.painter(), view_rect, TABLE_FRAME_RADIUS, corner_bg);
+        }
     }
     out
 }
@@ -2666,6 +2739,10 @@ pub struct AutoTableConfig<'a> {
     pub max_width: f32,
     pub min_col_w: f32,
     pub stretch_last: bool,
+    /// Borderless list style (see [`TableConfig::plain`]): no card fill, no
+    /// row separators and no corner masks (user request 31.12.2026 for the
+    /// HF facts).
+    pub plain: bool,
 }
 
 impl<'a> AutoTableConfig<'a> {
@@ -2677,6 +2754,7 @@ impl<'a> AutoTableConfig<'a> {
             max_width,
             min_col_w: 56.0,
             stretch_last: true,
+            plain: false,
         }
     }
     pub fn header_rows(mut self, v: usize) -> Self {
@@ -2689,6 +2767,11 @@ impl<'a> AutoTableConfig<'a> {
     }
     pub fn stretch_last(mut self, v: bool) -> Self {
         self.stretch_last = v;
+        self
+    }
+    /// Borderless list style (see [`TableConfig::plain`]).
+    pub fn plain(mut self, v: bool) -> Self {
+        self.plain = v;
         self
     }
 }
@@ -2883,11 +2966,13 @@ pub fn auto_table(ui: &mut Ui, cfg: AutoTableConfig<'_>) -> AutoTableOutcome {
     let (full_rect, _) = ui.allocate_exact_size(vec2(total_w, total_h), Sense::hover());
     let origin = full_rect.min;
     let painter = ui.painter().with_clip_rect(full_rect);
-    painter.rect_filled(
-        full_rect,
-        CornerRadius::same(TABLE_FRAME_RADIUS as u8),
-        base_fill,
-    );
+    if !cfg.plain {
+        painter.rect_filled(
+            full_rect,
+            CornerRadius::same(TABLE_FRAME_RADIUS as u8),
+            base_fill,
+        );
+    }
 
     let mut y = origin.y;
     let mut out = AutoTableOutcome::default();
@@ -2955,10 +3040,14 @@ pub fn auto_table(ui: &mut Ui, cfg: AutoTableConfig<'_>) -> AutoTableOutcome {
             }
             x += w;
         }
-        painter.hline(row_rect.x_range(), row_rect.bottom() - 0.5, line_stroke);
+        if !cfg.plain {
+            painter.hline(row_rect.x_range(), row_rect.bottom() - 0.5, line_stroke);
+        }
         y += *row_h;
     }
-    paint_rounded_corner_mask(&painter, full_rect, TABLE_FRAME_RADIUS, tab_pane_fill(ui));
+    if !cfg.plain {
+        paint_rounded_corner_mask(&painter, full_rect, TABLE_FRAME_RADIUS, tab_pane_fill(ui));
+    }
     let _ = dark;
     out
 }
@@ -4024,12 +4113,14 @@ mod tests {
         set_saved_column_widths(&old_widths);
     }
 
-    /// Every tab card is rounded at ALL corners (user request 29.12.2026:
-    /// «сами табы не должны иметь острого угла»); the bottom rounding is
-    /// hidden under the pane seam because the fill rect extends one radius
-    /// below the allocated rect.
+    /// The tab row sits on its own strip band (user request 31.12.2026: the
+    /// chips «hung in the air»): the band spans the full row width and ends
+    /// exactly where the pane seam starts; the cards round at the TOP
+    /// corners only (user requests 29.12.2026: no sharp corners on the tabs)
+    /// and end at the row bottom (TAB_H), so the selected card (pane tone)
+    /// merges into the pane below without a cut.
     #[test]
-    fn tab_corners_rounded_with_hidden_bottom() {
+    fn tab_cards_sit_on_the_strip_band() {
         let _guard = crate::ui::measure_guard();
         let ctx = egui::Context::default();
         let size = egui::vec2(600.0, 200.0);
@@ -4043,7 +4134,9 @@ mod tests {
             },
         ))
         .collect();
+        let mut captured = (Color32::TRANSPARENT, Color32::TRANSPARENT);
         let mut out = ctx.run_ui(input, |ui| {
+            captured = (tab_strip_fill(ui), tab_pane_fill(ui));
             let tabs = vec![
                 TabSpec::new("One"),
                 TabSpec::new("Two"),
@@ -4052,15 +4145,38 @@ mod tests {
             tab_bar(ui, "tab_square_test", &tabs, 1);
         });
         out.textures_delta.clear();
+        let (strip, pane) = captured;
+        // The band: full-row-width rect in the strip tone at the row top.
+        let band = out
+            .shapes
+            .iter()
+            .filter_map(|sh| match &sh.shape {
+                egui::epaint::Shape::Rect(r)
+                    if r.fill == strip
+                        && r.stroke.width == 0.0
+                        && r.rect.height() <= TAB_H + 0.5 =>
+                {
+                    Some(r.rect)
+                }
+                _ => None,
+            })
+            .next()
+            .expect("strip band behind the tab row");
+        assert!(
+            band.width() > 300.0,
+            "band spans the row width: {:?}",
+            band.width()
+        );
         let tab_rects: Vec<_> = out
             .shapes
             .iter()
             .filter_map(|sh| match &sh.shape {
-                // Tab cards are the only borderless rects at the extended
-                // height (TAB_H + one corner radius) in this probe.
+                // Tab cards are the only borderless rects at exactly TAB_H
+                // in this probe (the band is the strip tone, not a card).
                 egui::epaint::Shape::Rect(r)
                     if r.stroke.width == 0.0
-                        && (r.rect.height() - (TAB_H + CORNER_R)).abs() < 0.5 =>
+                        && r.fill != strip
+                        && (r.rect.height() - TAB_H).abs() < 0.5 =>
                 {
                     Some(r)
                 }
@@ -4068,12 +4184,260 @@ mod tests {
             })
             .collect();
         assert_eq!(tab_rects.len(), 3, "three tab cards: {tab_rects:?}");
-        for r in tab_rects {
+        for r in &tab_rects {
             assert_eq!(
                 r.corner_radius,
-                egui::CornerRadius::same(CORNER_R as u8),
-                "every tab corner is rounded: {r:?}"
+                egui::CornerRadius {
+                    nw: CORNER_R as u8,
+                    ne: CORNER_R as u8,
+                    sw: 0,
+                    se: 0
+                },
+                "tab cards round at the top only: {r:?}"
             );
+            assert!(
+                (r.rect.bottom() - band.bottom()).abs() < 0.5,
+                "tab bottom sits on the band seam: {:?} vs {:?}",
+                r.rect.bottom(),
+                band.bottom()
+            );
+        }
+        // The selected card carries the pane tone so it merges with the pane.
+        assert!(
+            tab_rects.iter().any(|r| r.fill == pane),
+            "selected card uses the pane tone: {tab_rects:?}"
+        );
+    }
+
+    /// Plain tables (user request 31.12.2026: «убери рамку… сделай также как
+    /// в метаданные пака») draw no card fill, no row separators and no
+    /// corner masks — the header hairline stays the only line; the framed
+    /// mode keeps them.
+    #[test]
+    fn plain_tables_draw_no_card_or_row_lines() {
+        let _guard = crate::ui::measure_guard();
+        let headers: Vec<String> = ["Section".to_string(), "Size".to_string()]
+            .into_iter()
+            .collect();
+        let rows = vec![
+            UiRow::new(vec![UiCell::new("alpha"), UiCell::new("1 GiB")]),
+            UiRow::new(vec![UiCell::new("beta"), UiCell::new("2 GiB")]),
+            UiRow::new(vec![UiCell::new("gamma"), UiCell::new("3 GiB")]),
+        ];
+        let hlines = |out: &egui::FullOutput| {
+            out.shapes
+                .iter()
+                .filter(|sh| {
+                    matches!(
+                        &sh.shape,
+                        egui::epaint::Shape::LineSegment { points, .. }
+                            if (points[0].y - points[1].y).abs() < 0.1
+                    )
+                })
+                .count()
+        };
+        let cards = |out: &egui::FullOutput, fill: Color32| {
+            out.shapes
+                .iter()
+                .filter(|sh| {
+                    matches!(
+                        &sh.shape,
+                        egui::epaint::Shape::Rect(r)
+                            if r.fill == fill && r.rect.height() > 40.0
+                    )
+                })
+                .count()
+        };
+        let mut state_plain = TableState::default();
+        let mut state_card = TableState::default();
+        let ctx = egui::Context::default();
+        let size = egui::vec2(600.0, 300.0);
+        let mut pane = Color32::TRANSPARENT;
+        let input = || {
+            let mut i = egui::RawInput::default();
+            i.screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size));
+            i.viewports = std::iter::once((
+                egui::ViewportId::ROOT,
+                egui::ViewportInfo {
+                    inner_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                    ..Default::default()
+                },
+            ))
+            .collect();
+            i
+        };
+        let mut plain_out = ctx.run_ui(input(), |ui| {
+            pane = pane_fill(ui);
+            table(
+                ui,
+                &mut state_plain,
+                TableConfig::new("plain_probe", &headers, &rows).plain(true),
+            );
+        });
+        plain_out.textures_delta.clear();
+        let mut card_out = ctx.run_ui(input(), |ui| {
+            table(
+                ui,
+                &mut state_card,
+                TableConfig::new("card_probe", &headers, &rows),
+            );
+        });
+        card_out.textures_delta.clear();
+        assert_eq!(cards(&plain_out, pane), 0, "plain table draws no card fill");
+        assert!(cards(&card_out, pane) >= 1, "framed table keeps its card");
+        // Header hairline in both; the framed mode adds a line per row.
+        assert_eq!(hlines(&plain_out), 1, "plain: header hairline only");
+        assert_eq!(hlines(&card_out), 4, "framed: header + 3 row lines");
+        // Auto tables: plain facts carry no card and no row separators.
+        let auto_rows = label_value_rows(&[
+            ("License".to_string(), UiCell::new("mit".to_string())),
+            ("Likes".to_string(), UiCell::new("186".to_string())),
+        ]);
+        let mut auto_plain_out = ctx.run_ui(input(), |ui| {
+            auto_table(
+                ui,
+                AutoTableConfig::new("plain_auto", &auto_rows, 400.0).plain(true),
+            );
+        });
+        auto_plain_out.textures_delta.clear();
+        let mut auto_card_out = ctx.run_ui(input(), |ui| {
+            auto_table(ui, AutoTableConfig::new("card_auto", &auto_rows, 400.0));
+        });
+        auto_card_out.textures_delta.clear();
+        assert_eq!(hlines(&auto_plain_out), 0, "plain auto: no separators");
+        assert_eq!(hlines(&auto_card_out), 2, "framed auto: row separators");
+    }
+
+    /// The radio circle takes the accent stroke on hover (user request
+    /// 31.12.2026: «radio button тоже должен иметь везде hover акцентного
+    /// цвета»); the idle circle keeps the stock stroke.
+    #[test]
+    fn radio_button_hovers_with_accent_stroke() {
+        let _guard = crate::ui::measure_guard();
+        let ctx = egui::Context::default();
+        let size = egui::vec2(400.0, 100.0);
+        let input = |events: Vec<egui::Event>| {
+            let mut i = egui::RawInput::default();
+            i.screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size));
+            i.viewports = std::iter::once((
+                egui::ViewportId::ROOT,
+                egui::ViewportInfo {
+                    inner_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                    ..Default::default()
+                },
+            ))
+            .collect();
+            i.events = events;
+            i
+        };
+        let circle_strokes = |out: &egui::FullOutput| -> Vec<(Color32, f32)> {
+            out.shapes
+                .iter()
+                .filter_map(|sh| match &sh.shape {
+                    egui::epaint::Shape::Circle(c) => Some((c.stroke.color, c.stroke.width)),
+                    _ => None,
+                })
+                .collect()
+        };
+        let mut rect = Rect::ZERO;
+        let mut idle = ctx.run_ui(input(vec![]), |ui| {
+            let resp = radio_button(ui, false, "mode", true);
+            rect = resp.rect;
+        });
+        idle.textures_delta.clear();
+        let accent = crate::ui::accent_color(false);
+        let idle_strokes = circle_strokes(&idle);
+        assert!(!idle_strokes.is_empty(), "radio circle painted");
+        assert!(
+            !idle_strokes.iter().any(|(c, w)| *c == accent && *w > 0.0),
+            "idle radio keeps the stock stroke: {idle_strokes:?}"
+        );
+        let mut hover = ctx.run_ui(
+            input(vec![egui::Event::PointerMoved(rect.center())]),
+            |ui| {
+                radio_button(ui, false, "mode", true);
+            },
+        );
+        hover.textures_delta.clear();
+        let hover_strokes = circle_strokes(&hover);
+        assert!(
+            hover_strokes.iter().any(|(c, w)| *c == accent && *w > 0.0),
+            "hovered radio circle turns accent: {hover_strokes:?}"
+        );
+    }
+
+    /// Tone hierarchy on every backdrop (user request 31.12.2026): strip <
+    /// inactive < pane in BOTH themes and hover lighter than inactive, so
+    /// the selected tab never dissolves into a nested `tab_pane_fill` pane
+    /// (the Benchmark embedded in the Models params tab) and inactive chips
+    /// stay recessed instead of «raised».
+    #[test]
+    fn tab_tone_hierarchy_and_nested_backdrop() {
+        let _guard = crate::ui::measure_guard();
+        let lum = |c: Color32| c.r() as u32 + c.g() as u32 + c.b() as u32;
+        for dark in [true, false] {
+            let ctx = egui::Context::default();
+            ctx.set_visuals(if dark {
+                egui::Visuals::dark()
+            } else {
+                egui::Visuals::light()
+            });
+            let size = egui::vec2(600.0, 300.0);
+            let mut input = egui::RawInput::default();
+            input.screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size));
+            input.viewports = std::iter::once((
+                egui::ViewportId::ROOT,
+                egui::ViewportInfo {
+                    inner_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                    ..Default::default()
+                },
+            ))
+            .collect();
+            let mut captured = (Color32::TRANSPARENT, Color32::TRANSPARENT);
+            let mut out = ctx.run_ui(input, |ui| {
+                captured = (tab_strip_fill(ui), tab_pane_fill(ui));
+                // A nested backdrop in the pane tone, exactly the surface
+                // the embedded Benchmark sits on.
+                ui.painter().rect_filled(
+                    Rect::from_min_size(egui::Pos2::ZERO, size),
+                    0,
+                    captured.1,
+                );
+                let tabs = vec![TabSpec::new("One"), TabSpec::new("Two")];
+                let bar = tab_bar(ui, "tone_test", &tabs, 0);
+                let _ = bar;
+            });
+            out.textures_delta.clear();
+            let (strip, pane) = captured;
+            assert!(
+                lum(strip) < lum(pane),
+                "dark={dark}: strip {strip:?} darker than pane {pane:?}"
+            );
+            let chips: Vec<Color32> = out
+                .shapes
+                .iter()
+                .filter_map(|sh| match &sh.shape {
+                    egui::epaint::Shape::Rect(r)
+                        if r.stroke.width == 0.0
+                            && (r.rect.height() - TAB_H).abs() < 0.5
+                            && r.fill != strip
+                            && r.fill != pane =>
+                    {
+                        Some(r.fill)
+                    }
+                    _ => None,
+                })
+                .collect();
+            let inactive = *chips
+                .first()
+                .expect("inactive chip fill on the nested backdrop");
+            assert!(
+                lum(strip) < lum(inactive) && lum(inactive) < lum(pane),
+                "dark={dark}: strip {strip:?} < inactive {inactive:?} < pane {pane:?}"
+            );
+            // The selected chip (pane tone) is visible against the strip on
+            // the nested backdrop: it is NOT the backdrop colour.
+            assert_ne!(strip, pane, "dark={dark}: tones must differ");
         }
     }
 
