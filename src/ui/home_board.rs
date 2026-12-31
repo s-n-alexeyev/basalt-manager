@@ -1822,7 +1822,9 @@ impl BoardView {
             format!("{} {} GPU", i18n::tr("Hardware"), d.hardware.gpus.len()),
         ];
         let tabs: Vec<widgets::TabSpec> = labels.into_iter().map(widgets::TabSpec::new).collect();
-        let bar = widgets::tab_bar(ui, "home_board_tabs", &tabs, self.tab.min(2));
+        // Overview keeps the pre-redesign chip row (user request 31.12.2026:
+        // «верни как было» — the strip redesign never covered Overview).
+        let bar = widgets::tab_bar_legacy(ui, "home_board_tabs", &tabs, self.tab.min(2));
         let tab = bar.clicked.unwrap_or(self.tab).min(2);
         self.tab = tab;
 
