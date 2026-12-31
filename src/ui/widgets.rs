@@ -1302,7 +1302,7 @@ pub fn card_frame(ui: &Ui, inner: egui::Margin, outer: egui::Margin) -> egui::Fr
 
 /// Framed, rounded tab bar (strip-band design, user request 31.12.2026).
 pub fn tab_bar(ui: &mut Ui, id_salt: &str, tabs: &[TabSpec], selected: usize) -> TabBarOutcome {
-    tab_bar_impl(ui, id_salt, tabs, selected, false)
+    tab_bar_impl(ui, id_salt, tabs, selected, false, None, None)
 }
 
 /// Legacy chip row (pre-strip look, restored for the Torrents details tabs
@@ -1315,7 +1315,29 @@ pub fn tab_bar_legacy(
     tabs: &[TabSpec],
     selected: usize,
 ) -> TabBarOutcome {
-    tab_bar_impl(ui, id_salt, tabs, selected, true)
+    tab_bar_impl(ui, id_salt, tabs, selected, true, None, None)
+}
+
+/// Tab row with a caller-chosen strip band colour and a 1 px outline around
+/// every chip (user request 31.12.2026 for the embedded Benchmark: «другим
+/// цветом табов и рамками, чтобы не сливались с фоном»).
+pub fn tab_bar_styled(
+    ui: &mut Ui,
+    id_salt: &str,
+    tabs: &[TabSpec],
+    selected: usize,
+    strip: Color32,
+    chip_stroke: Color32,
+) -> TabBarOutcome {
+    tab_bar_impl(
+        ui,
+        id_salt,
+        tabs,
+        selected,
+        false,
+        Some(strip),
+        Some(chip_stroke),
+    )
 }
 
 fn tab_bar_impl(
@@ -1324,6 +1346,8 @@ fn tab_bar_impl(
     tabs: &[TabSpec],
     selected: usize,
     legacy: bool,
+    strip_override: Option<Color32>,
+    chip_stroke: Option<Color32>,
 ) -> TabBarOutcome {
     let visuals = ui.visuals().clone();
     let style = ui.style().clone();
@@ -1430,7 +1454,7 @@ fn tab_bar_impl(
                 vec2(ui.available_width(), TAB_H),
             ),
             0,
-            strip_fill,
+            strip_override.unwrap_or(strip_fill),
         );
     }
     ui.push_id(id_salt, |ui| {
@@ -1497,6 +1521,9 @@ fn tab_bar_impl(
                 // merges with the pane below because both share
                 // `tab_pane_fill`.
                 painter.rect_filled(fill_rect, cr, fill);
+                if let Some(sc) = chip_stroke {
+                    painter.rect_stroke(fill_rect, cr, Stroke::new(1.0, sc), StrokeKind::Inside);
+                }
                 if is_sel {
                     // Accent highlight on the BOTTOM edge of the selected
                     // tab (user request 27.12.2026); the inset clears the

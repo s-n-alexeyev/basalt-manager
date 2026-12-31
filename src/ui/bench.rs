@@ -1096,7 +1096,19 @@ impl BenchApp {
                 BenchTab::History => 1,
                 BenchTab::Log => 2,
             };
-            let bar = widgets::tab_bar(ui, "bench_tabs", &specs, selected_idx);
+            let bar = if embedded {
+                // Distinct band + outlined chips inside the framed card.
+                widgets::tab_bar_styled(
+                    ui,
+                    "bench_tabs",
+                    &specs,
+                    selected_idx,
+                    widgets::header_fill(ui),
+                    widgets::pane_border_color(ui),
+                )
+            } else {
+                widgets::tab_bar(ui, "bench_tabs", &specs, selected_idx)
+            };
             if let Some(idx) = bar.clicked {
                 tab_clicked.set(Some(match idx {
                     0 => BenchTab::Results,
@@ -1109,7 +1121,16 @@ impl BenchApp {
             });
         };
         if embedded {
-            body(ui);
+            // Framed card with padding around the embedded Benchmark body
+            // (user request 31.12.2026: «с отступом … и рамками, чтобы не
+            // сливались с фоном»): the card fill/outline separate it from
+            // the surrounding tab pane.
+            let frame = egui::Frame::new()
+                .fill(widgets::pane_fill(ui))
+                .corner_radius(widgets::CORNER_R as u8)
+                .inner_margin(egui::Margin::same(12))
+                .stroke(egui::Stroke::new(1.0, widgets::pane_border_color(ui)));
+            frame.show(ui, body);
         } else {
             egui::CentralPanel::no_frame().show(ui, body);
         }
@@ -1559,6 +1580,25 @@ mod tests {
                 _ => None,
             })
             .collect();
+        // The embedded body sits in a framed card with a distinct fill and
+        // the inner tab row on its own band with outlined chips (user
+        // request 31.12.2026: «с отступом другим цветом табов и рамками»).
+        let pane_dark = egui::Color32::from_rgb(0x1B, 0x1E, 0x20);
+        let band_dark = egui::Color32::from_rgb(0x31, 0x36, 0x3B);
+        assert!(
+            out.shapes.iter().any(|sh| matches!(
+                &sh.shape,
+                egui::epaint::Shape::Rect(r) if r.fill == pane_dark && r.stroke.width > 0.0
+            )),
+            "framed card outline missing"
+        );
+        assert!(
+            out.shapes.iter().any(|sh| matches!(
+                &sh.shape,
+                egui::epaint::Shape::Rect(r) if r.fill == band_dark && r.stroke.width == 0.0
+            )),
+            "styled tab band missing"
+        );
         let joined = texts.join(" | ");
         assert!(
             !joined.contains("HiddenModel"),
