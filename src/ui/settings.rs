@@ -44,6 +44,159 @@ enum PickerTarget {
     ModelsDir,
     Config,
     Locales,
+    Theme,
+}
+
+/// Local state of the theme editor in Settings → Interface. The selected
+/// theme is previewed live in this process; only the normal Settings Save
+/// commits `config.theme`, while «Save theme» writes a user `.colors` file.
+struct ThemeEditorState {
+    catalog: Vec<crate::theme::catalog::ThemeEntry>,
+    selected: Option<crate::theme::Theme>,
+    tokens: Option<crate::theme::ThemeTokens>,
+    dirty: bool,
+    expanded: bool,
+    new_name: String,
+    message: Option<String>,
+}
+
+impl Default for ThemeEditorState {
+    fn default() -> Self {
+        Self {
+            catalog: Vec::new(),
+            selected: None,
+            tokens: None,
+            dirty: false,
+            expanded: false,
+            new_name: String::new(),
+            message: None,
+        }
+    }
+}
+
+impl ThemeEditorState {
+    fn ensure_for(&mut self, shared: &super::Shared, selected_id: &str) {
+        if self.catalog.is_empty() {
+            self.catalog = crate::theme::catalog::list();
+        }
+        if self
+            .selected
+            .as_ref()
+            .map(|t| t.id.as_str())
+            .is_some_and(|id| id != selected_id)
+        {
+            self.load_selected(shared, selected_id);
+        }
+        if self.selected.is_none() {
+            self.load_selected(shared, selected_id);
+        }
+    }
+
+    fn load_selected(&mut self, shared: &super::Shared, selected_id: &str) {
+        let theme = super::theme::resolve_configured(selected_id);
+        self.tokens = Some(theme.tokens);
+        self.selected = Some(theme);
+        self.dirty = false;
+        self.preview(shared);
+    }
+
+    fn preview(&self, shared: &super::Shared) {
+        let Some(base) = self.selected.as_ref() else {
+            return;
+        };
+        let Some(tokens) = self.tokens else {
+            return;
+        };
+        let mut preview = base.clone();
+        preview.tokens = tokens;
+        super::theme::set_preview(shared, Some(preview));
+    }
+
+    fn save_theme(&mut self, shared: &super::Shared) {
+        let Some((theme, tokens)) = self.selected.as_ref().zip(self.tokens) else {
+            return;
+        };
+        match crate::theme::catalog::save_user_theme(theme, &tokens) {
+            Ok(path) => {
+                super::theme::invalidate();
+                let id = theme.id.clone();
+                self.message = Some(i18n::tr_f(
+                    "Theme saved: {path}",
+                    &[("path", &path.to_string_lossy())],
+                ));
+                self.load_selected(shared, &id);
+            }
+            Err(error) => self.message = Some(error),
+        }
+    }
+
+    fn create_from_current(&mut self, shared: &super::Shared, draft: &mut Config) {
+        let Some(tokens) = self.tokens else {
+            return;
+        };
+        let requested = if self.new_name.trim().is_empty() {
+            "My theme".to_string()
+        } else {
+            self.new_name.trim().to_string()
+        };
+        let stem = theme_stem(&requested);
+        match crate::theme::catalog::create_user_theme(&stem, &requested, &tokens) {
+            Ok(theme) => {
+                self.catalog = crate::theme::catalog::list();
+                draft.theme = theme.id.clone();
+                self.selected = Some(theme);
+                self.tokens = Some(tokens);
+                self.dirty = false;
+                self.new_name.clear();
+                self.preview(shared);
+                self.message = Some(i18n::tr("Theme created."));
+            }
+            Err(error) => self.message = Some(error),
+        }
+    }
+
+    fn reload(&mut self, shared: &super::Shared, selected_id: &str) {
+        self.catalog = crate::theme::catalog::list();
+        self.load_selected(shared, selected_id);
+        self.message = Some(i18n::tr("Theme catalog reloaded."));
+    }
+
+    fn delete_selected(&mut self, shared: &super::Shared, draft: &mut Config) {
+        let Some(theme) = self.selected.clone() else {
+            return;
+        };
+        match crate::theme::catalog::delete_user_theme(&theme) {
+            Ok(()) => {
+                self.catalog = crate::theme::catalog::list();
+                draft.theme = crate::theme::THEME_SYSTEM.to_string();
+                self.load_selected(shared, crate::theme::THEME_SYSTEM);
+                self.message = Some(i18n::tr("Theme deleted."));
+            }
+            Err(error) => self.message = Some(error),
+        }
+    }
+}
+
+fn theme_stem(name: &str) -> String {
+    let mut out = String::new();
+    let mut previous_dash = true;
+    for ch in name.chars() {
+        if ch.is_alphanumeric() {
+            out.push(ch.to_ascii_lowercase());
+            previous_dash = false;
+        } else if !previous_dash {
+            out.push('-');
+            previous_dash = true;
+        }
+    }
+    while out.ends_with('-') {
+        out.pop();
+    }
+    if out.is_empty() {
+        "theme".to_string()
+    } else {
+        out
+    }
 }
 
 pub struct SettingsApp {
@@ -61,6 +214,8 @@ pub struct SettingsApp {
     pub open_wizard_after: bool,
     /// Pending file-picker result channel + what it fills.
     picker: Option<(PickerTarget, std::sync::mpsc::Receiver<String>)>,
+    /// Theme picker / editor state for the Interface tab.
+    theme_editor: ThemeEditorState,
     /// Last content-fit window height (fixed 520-px width, content height).
     desired_h: f32,
     /// Height already communicated to the viewport (refit throttle).
@@ -99,6 +254,7 @@ impl SettingsApp {
             should_close: false,
             page_mode: false,
             settings_tab: 0,
+            theme_editor: ThemeEditorState::default(),
         };
         // Headless measure pass at the exact fixed window width (520): the
         // content height (= original's sizeHint().height()) defines the
@@ -138,6 +294,7 @@ impl SettingsApp {
             *cfg = self.draft.clone();
         }
         self.shared.save_config();
+        super::theme::set_preview(&self.shared, None);
         // Windows daemon mode: keep the registered service's runner binPath
         // in sync with the edited launch mode/command/service name. A failed
         // UAC registration is logged; the next Start retries it.
@@ -156,6 +313,7 @@ impl SettingsApp {
     /// Reject (Cancel / Esc / X): roll the live language preview back to the
     /// saved config value (original `finish(False)`).
     fn cancel_settings(&mut self) {
+        super::theme::set_preview(&self.shared, None);
         if self.committed {
             return;
         }
@@ -216,6 +374,24 @@ impl SettingsApp {
                     PickerTarget::ModelsDir => self.draft.models_dir = path,
                     PickerTarget::Config => self.draft.basalt_config = path,
                     PickerTarget::Locales => self.draft.locales_dir = path,
+                    PickerTarget::Theme => {
+                        let shared = self.shared.clone();
+                        let draft = &mut self.draft;
+                        let editor = &mut self.theme_editor;
+                        match crate::theme::catalog::import_kde_scheme(std::path::Path::new(&path))
+                        {
+                            Ok(theme) => {
+                                editor.catalog = crate::theme::catalog::list();
+                                draft.theme = theme.id.clone();
+                                editor.selected = Some(theme);
+                                editor.tokens = editor.selected.as_ref().map(|t| t.tokens);
+                                editor.dirty = false;
+                                editor.preview(&shared);
+                                editor.message = Some(i18n::tr("KDE theme imported."));
+                            }
+                            Err(error) => editor.message = Some(error),
+                        }
+                    }
                 }
             } else {
                 self.picker = Some((target, rx));
@@ -358,6 +534,7 @@ impl SettingsApp {
                 let shared = &self.shared;
                 let draft = &mut self.draft;
                 let picker = &mut self.picker;
+                let theme_editor = &mut self.theme_editor;
                 let model_aliases = self.model_aliases.clone();
                 let lang_choices = self.lang_choices.clone();
 
@@ -399,6 +576,16 @@ impl SettingsApp {
                         // request 26.12.2026: «интерфейс и торренты поменяй
                         // местами»).
                         1 => {
+                    render_theme_section(
+                        ui,
+                        theme_editor,
+                        draft,
+                        shared,
+                        picker,
+                        label_w,
+                        field_w,
+                    );
+
                     // 15. tray icon style
                     form_row(
                         ui,
@@ -1077,7 +1264,7 @@ fn measure_labels(ui: &Ui, labels: &[String]) -> f32 {
 /// All row labels of the form in the order they are rendered (used to
 /// measure the label column like the original's QGridLayout does).
 fn row_labels() -> Vec<String> {
-    const KEYS: [&str; 21] = [
+    const KEYS: [&str; 23] = [
         "sudo password:",
         "Launch mode:",
         "Launch command:",
@@ -1091,6 +1278,8 @@ fn row_labels() -> Vec<String> {
         "Web seed port:",
         "Advertised external port:",
         "Use DHT:",
+        "Color theme:",
+        "New theme name:",
         "Tray icon style:",
         "Icon animation:",
         "Show menu item icons:",
@@ -1106,6 +1295,330 @@ fn row_labels() -> Vec<String> {
         out.push(i18n::tr(k));
     }
     out
+}
+
+/// Canonical theme token editor metadata: `(group, [(key, English label)])`.
+/// The group and label are translation keys; unknown languages fall back to
+/// the English label.
+fn theme_token_groups() -> &'static [(&'static str, &'static [(&'static str, &'static str)])] {
+    &[
+        (
+            "Surfaces",
+            &[
+                ("page", "Page"),
+                ("pane", "Pane"),
+                ("tab_pane", "Tab pane"),
+                ("tab_strip", "Tab strip"),
+                ("tab_inactive", "Inactive tab"),
+                ("tab_hover", "Tab hover"),
+                ("tab_disabled", "Disabled tab"),
+                ("legacy_tab_inactive", "Legacy inactive tab"),
+                ("legacy_tab_hover", "Legacy tab hover"),
+                ("legacy_tab_disabled", "Legacy disabled tab"),
+                ("header", "Header"),
+                ("field", "Field"),
+                ("table_hover", "Table row hover"),
+                ("bench_page", "Benchmark page"),
+                ("tooltip", "Tooltip"),
+                ("border", "Border"),
+                ("pane_border", "Pane border"),
+                ("window_frame", "Window frame"),
+            ],
+        ),
+        (
+            "Text",
+            &[
+                ("text", "Text"),
+                ("strong_text", "Strong text"),
+                ("weak_text", "Weak text"),
+                ("disabled_text", "Disabled text"),
+                ("on_accent", "Text on accent"),
+                ("link", "Link"),
+            ],
+        ),
+        (
+            "Accent and status",
+            &[
+                ("accent", "Accent"),
+                ("accent_hover", "Accent hover"),
+                ("accent_pressed", "Accent pressed"),
+                ("success", "Success"),
+                ("warning", "Warning"),
+                ("error", "Error"),
+                ("info", "Info"),
+                ("danger_hover", "Danger hover"),
+                ("danger_hover_text", "Danger hover text"),
+                ("toggle_track_off", "Toggle track (off)"),
+                ("row_update", "Update available"),
+                ("row_dup_hash", "Duplicate hash"),
+                ("row_downloading", "Downloading"),
+                ("row_partial", "Partial file"),
+            ],
+        ),
+        (
+            "Overview",
+            &[
+                ("tier_vram", "VRAM tier"),
+                ("tier_peer", "Peer / PCIe tier"),
+                ("tier_cpu", "CPU tier"),
+                ("ssd_fill", "SSD cell fill"),
+                ("ssd_outline", "SSD cell outline"),
+                ("heat_0", "Heat 0%"),
+                ("heat_1", "Heat 30%"),
+                ("heat_2", "Heat 48%"),
+                ("heat_3", "Heat 64%"),
+                ("heat_4", "Heat 82%"),
+                ("heat_5", "Heat 100%"),
+            ],
+        ),
+        (
+            "JSON syntax",
+            &[
+                ("json_key", "Key"),
+                ("json_string", "String"),
+                ("json_number", "Number"),
+                ("json_literal", "Literal"),
+                ("json_punctuation", "Punctuation"),
+                ("json_text", "Default text"),
+            ],
+        ),
+    ]
+}
+
+fn render_theme_section(
+    ui: &mut Ui,
+    editor: &mut ThemeEditorState,
+    draft: &mut Config,
+    shared: &super::Shared,
+    picker: &mut Option<(PickerTarget, std::sync::mpsc::Receiver<String>)>,
+    label_w: f32,
+    field_w: f32,
+) {
+    editor.ensure_for(shared, &draft.theme);
+    let old_id = draft.theme.clone();
+    let selected_name = editor
+        .selected
+        .as_ref()
+        .map(|t| t.name.clone())
+        .unwrap_or_else(|| crate::theme::theme_label(&old_id));
+    let mut picked = None;
+    form_row(
+        ui,
+        label_w,
+        field_w,
+        &i18n::tr("Color theme:"),
+        Some(i18n::tr(
+            "Built-in Basalt themes and installed KDE Color Schemes can be selected directly. User themes are stored as KDE .colors files in the application theme directory.",
+        )),
+        |ui| {
+            egui::ComboBox::from_id_salt("color_theme")
+                .selected_text(selected_name)
+                .width(field_w)
+                .show_ui(ui, |ui| {
+                    for entry in &editor.catalog {
+                        if ui
+                            .selectable_value(&mut picked, Some(entry.id.clone()), &entry.name)
+                            .clicked()
+                        {
+                            // Applied after the row so the editor can load it.
+                        }
+                    }
+                });
+        },
+    );
+    if let Some(id) = picked {
+        draft.theme = id;
+        editor.load_selected(shared, &draft.theme);
+    }
+    if let Some(warning) = editor.selected.as_ref().and_then(|t| t.warning.as_ref()) {
+        ui.colored_label(
+            crate::ui::theme::current(ui).tokens.warning,
+            format!("{}: {warning}", i18n::tr("Theme fallback")),
+        );
+    }
+
+    form_row(
+        ui,
+        label_w,
+        field_w,
+        &i18n::tr("New theme name:"),
+        Some(i18n::tr(
+            "Creates an editable KDE .colors theme from the currently previewed colors.",
+        )),
+        |ui| {
+            ui.add(
+                egui::TextEdit::singleline(&mut editor.new_name)
+                    .desired_width(field_w)
+                    .hint_text(i18n::tr("My theme")),
+            );
+        },
+    );
+
+    ui.horizontal_wrapped(|ui| {
+        ui.add_space(label_w + LABEL_FIELD_GAP);
+        let editable = editor
+            .selected
+            .as_ref()
+            .map(|t| t.editable())
+            .unwrap_or(false);
+        if ui
+            .add_enabled(editable, egui::Button::new(i18n::tr("Save theme")))
+            .on_hover_text(i18n::wrap_tip(
+                &i18n::tr("Write the edited user theme to its .colors file."),
+                50,
+            ))
+            .clicked()
+        {
+            editor.save_theme(shared);
+        }
+        if ui
+            .add(egui::Button::new(i18n::tr("Create from current")))
+            .on_hover_text(i18n::wrap_tip(
+                &i18n::tr("Create an editable user theme from the currently previewed colors."),
+                50,
+            ))
+            .clicked()
+        {
+            editor.create_from_current(shared, draft);
+        }
+        if ui
+            .add(egui::Button::new(i18n::tr("Reload")))
+            .on_hover_text(i18n::wrap_tip(
+                &i18n::tr("Rescan user and KDE themes and reread the selected file."),
+                50,
+            ))
+            .clicked()
+        {
+            editor.reload(shared, &draft.theme);
+        }
+        if ui
+            .add(egui::Button::new(i18n::tr("Import KDE…")))
+            .on_hover_text(i18n::wrap_tip(
+                &i18n::tr(
+                    "Copy an arbitrary KDE .colors file into the application theme directory.",
+                ),
+                50,
+            ))
+            .clicked()
+        {
+            let (tx, rx) = std::sync::mpsc::channel();
+            *picker = Some((PickerTarget::Theme, rx));
+            super::native_file_dialog::open(
+                false,
+                &i18n::tr("Import KDE theme…"),
+                &crate::theme::themes_dir().to_string_lossy(),
+                tx,
+            );
+        }
+        if ui
+            .add_enabled(editable, egui::Button::new(i18n::tr("Delete")))
+            .on_hover_text(i18n::wrap_tip(
+                &i18n::tr("Delete the selected user theme file."),
+                50,
+            ))
+            .clicked()
+        {
+            editor.delete_selected(shared, draft);
+        }
+    });
+    if let Some(message) = editor.message.take() {
+        ui.colored_label(crate::ui::theme::current(ui).tokens.text, message);
+    }
+
+    ui.group(|ui| {
+        let header = egui::CollapsingHeader::new(i18n::tr("Edit theme colors"))
+            .id_salt("theme_colors_editor")
+            .default_open(editor.expanded);
+        let response = header.show(ui, |ui| {
+            let editable = editor
+                .selected
+                .as_ref()
+                .map(|t| t.editable())
+                .unwrap_or(false);
+            egui::ScrollArea::vertical()
+                .id_salt("theme_colors_scroll")
+                .max_height(260.0)
+                .show(ui, |ui| {
+                    let Some(tokens) = editor.tokens.as_mut() else {
+                        return;
+                    };
+                    let mut tokens_changed = false;
+                    for (group, entries) in theme_token_groups() {
+                        ui.add_space(4.0);
+                        ui.colored_label(
+                            crate::ui::theme::current(ui).tokens.strong_text,
+                            i18n::tr(group),
+                        );
+                        for (key, label) in entries.iter() {
+                            theme_color_row(ui, tokens, key, &i18n::tr(label), editable, || {
+                                tokens_changed = true;
+                            });
+                        }
+                    }
+                    if tokens_changed {
+                        editor.dirty = true;
+                        editor.preview(shared);
+                    }
+                });
+        });
+        if response.body_response.is_some() {
+            editor.expanded = true;
+        } else if response.fully_closed() {
+            editor.expanded = false;
+        }
+    });
+}
+
+fn theme_color_row<R>(
+    ui: &mut Ui,
+    tokens: &mut crate::theme::ThemeTokens,
+    key: &str,
+    label: &str,
+    editable: bool,
+    mut changed: R,
+) where
+    R: FnMut(),
+{
+    let Some(mut value) = tokens.get(key) else {
+        return;
+    };
+    ui.horizontal(|ui| {
+        ui.add_space(8.0);
+        ui.allocate_ui_with_layout(
+            egui::vec2(180.0, ROW_HEIGHT),
+            egui::Layout::left_to_right(egui::Align::Center),
+            |ui| {
+                ui.label(label);
+            },
+        );
+        let mut egui_value = egui::Color32::from(value);
+        let picker = ui
+            .add_enabled_ui(editable, |ui| {
+                egui::color_picker::color_edit_button_srgba(
+                    ui,
+                    &mut egui_value,
+                    egui::color_picker::Alpha::Opaque,
+                )
+            })
+            .inner;
+        if picker.changed() {
+            value = crate::theme::Rgb(egui_value.r(), egui_value.g(), egui_value.b());
+            tokens.set(key, value);
+            changed();
+        }
+        let mut hex = value.to_hex();
+        let hex_response = ui.add_enabled(
+            editable,
+            egui::TextEdit::singleline(&mut hex).desired_width(90.0),
+        );
+        if hex_response.changed() {
+            if let Some(parsed) = crate::theme::Rgb::from_hex(&hex) {
+                value = parsed;
+                tokens.set(key, parsed);
+                changed();
+            }
+        }
+    });
 }
 
 /// One QGridLayout row: label right-aligned in column 0 (`label_w`), field
@@ -1378,6 +1891,43 @@ mod tests {
     /// like any other language (user report 29.12.2026: «в выборе языка его
     /// нет!»): the helper keeps every entry, and the opened combo really
     /// paints the English item.
+    #[test]
+    fn theme_stem_and_token_groups_are_sane() {
+        assert_eq!(theme_stem("My Night Theme"), "my-night-theme");
+        assert_eq!(theme_stem("///"), "theme");
+        let groups = theme_token_groups();
+        let mut keys = std::collections::HashSet::new();
+        for (_, entries) in groups {
+            for (key, _) in entries.iter() {
+                assert!(keys.insert(*key), "duplicate theme token `{key}`");
+                assert!(
+                    crate::theme::ThemeTokens::basalt_dark(crate::theme::Rgb(1, 2, 3))
+                        .get(key)
+                        .is_some()
+                );
+            }
+        }
+        assert!(keys.len() >= 45);
+    }
+
+    #[test]
+    fn theme_preview_is_local_until_settings_save() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let shared = crate::ui::new_context(
+            Config::default(),
+            crate::sudo::Sudo::new(""),
+            rt.handle().clone(),
+        );
+        let light = crate::theme::catalog::load(crate::theme::THEME_BASALT_LIGHT);
+        crate::ui::theme::set_preview(&shared, Some(light));
+        let active = crate::ui::theme::active(&shared);
+        assert_eq!(active.id, crate::theme::THEME_BASALT_LIGHT);
+        assert!(active.light);
+        crate::ui::theme::set_preview(&shared, None);
+        let active = crate::ui::theme::active(&shared);
+        assert_eq!(active.id, crate::theme::THEME_SYSTEM);
+    }
+
     #[test]
     fn lang_popup_lists_english() {
         let choices = vec![
@@ -1725,6 +2275,34 @@ mod tests {
             "interface rows missing on tab 1"
         );
         assert!(
+            t.iter().any(|x| x == &i18n::tr("Color theme:")),
+            "theme picker missing on the interface tab"
+        );
+        assert!(
+            t.iter().any(|x| x == &i18n::tr("Edit theme colors")),
+            "collapsed theme editor control missing"
+        );
+        assert!(
+            !t.iter().any(|x| x == &i18n::tr("Page")),
+            "theme token rows must stay collapsed by default"
+        );
+        app.theme_editor.expanded = true;
+        // Fresh context: the previous frames registered the header as closed,
+        // and `default_open` intentionally does not fight an existing memory.
+        let expanded_ctx = egui::Context::default();
+        let mut out = expanded_ctx.run_ui(input(), |ui| app.render(ui));
+        out.textures_delta.clear();
+        let t = texts(&out);
+        for key in ["Surfaces", "Page"] {
+            assert!(
+                t.iter().any(|x| x == &i18n::tr(key)),
+                "expanded theme editor is missing group {key}"
+            );
+        }
+        // The remaining groups are inside the editor's 260px scroll area; their
+        // existence and token coverage are pinned by `theme_stem_and_token_groups_are_sane`.
+        app.theme_editor.expanded = false;
+        assert!(
             !t.iter().any(|x| x == &i18n::tr("Seeding port:")),
             "torrent rows must not show on the interface tab"
         );
@@ -1740,6 +2318,6 @@ mod tests {
 
     #[test]
     fn row_labels_match_form_rows() {
-        assert_eq!(row_labels().len(), 22);
+        assert_eq!(row_labels().len(), 24);
     }
 }

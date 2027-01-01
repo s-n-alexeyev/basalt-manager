@@ -33,36 +33,22 @@ fn json_number_regex() -> &'static regex::Regex {
     RE.get_or_init(|| regex::Regex::new(r#"^-?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?$"#).unwrap())
 }
 
-fn json_palette(dark: bool) -> [Color32; 5] {
-    if dark {
-        [
-            Color32::from_rgb(0x9C, 0xDC, 0xFE), // key
-            Color32::from_rgb(0xCE, 0x91, 0x78), // string
-            Color32::from_rgb(0xB5, 0xCE, 0xA8), // number
-            Color32::from_rgb(0x56, 0x9C, 0xD6), // literal
-            Color32::from_rgb(0x8B, 0x8B, 0x8B), // punctuation
-        ]
-    } else {
-        [
-            Color32::from_rgb(0x04, 0x51, 0xA5),
-            Color32::from_rgb(0xA3, 0x15, 0x15),
-            Color32::from_rgb(0x09, 0x86, 0x58),
-            Color32::from_rgb(0x00, 0x00, 0xFF),
-            Color32::from_rgb(0x7F, 0x7F, 0x7F),
-        ]
-    }
+fn json_palette(t: &crate::theme::ThemeTokens) -> [Color32; 5] {
+    [
+        t.json_key.into(),         // key
+        t.json_string.into(),      // string
+        t.json_number.into(),      // number
+        t.json_literal.into(),     // literal
+        t.json_punctuation.into(), // punctuation
+    ]
 }
 
 /// Original `_JsonHighlighter`: token regex per line, strings followed by `:`
 /// are keys, numbers/literals/punctuation use the VS Code dark/light palette.
 /// Returns `(text, color)` spans covering the whole input (newlines default).
-fn json_highlight_spans(text: &str, dark: bool) -> Vec<(String, Color32)> {
-    let default = if dark {
-        Color32::from_rgb(0xD4, 0xD4, 0xD4)
-    } else {
-        Color32::from_rgb(0x00, 0x00, 0x00)
-    };
-    let pal = json_palette(dark);
+fn json_highlight_spans(text: &str, t: &crate::theme::ThemeTokens) -> Vec<(String, Color32)> {
+    let default = t.json_text.into();
+    let pal = json_palette(t);
     let mut spans: Vec<(String, Color32)> = Vec::new();
     let lines: Vec<&str> = text.split('\n').collect();
     for (li, line) in lines.iter().enumerate() {
@@ -111,22 +97,17 @@ fn build_json_layout_job(
     text: &str,
     font_id: FontId,
     line_height: f32,
-    dark: bool,
+    t: &crate::theme::ThemeTokens,
     fallback_color: Color32,
 ) -> LayoutJob {
     let mut job = LayoutJob::default();
     job.wrap.max_width = f32::INFINITY;
     job.keep_trailing_whitespace = true;
     job.halign = egui::Align::LEFT;
-    for (span, color) in json_highlight_spans(text, dark) {
+    for (span, color) in json_highlight_spans(text, t) {
         // Invalid/unclassified tokens use the editor's normal text color, not
         // the highlighter's default literal.
-        let c = if color
-            == if dark {
-                Color32::from_rgb(0xD4, 0xD4, 0xD4)
-            } else {
-                Color32::from_rgb(0x00, 0x00, 0x00)
-            } {
+        let c = if color == t.json_text.into() {
             fallback_color
         } else {
             color
@@ -1590,7 +1571,7 @@ impl EngineConfigApp {
         // Central editor pane: editor fills the pane, JSON status sits below.
         egui::CentralPanel::no_frame().show(ui, |ui| {
             if !self.load_error.is_empty() {
-                ui.colored_label(Color32::RED, &self.load_error);
+                ui.colored_label(crate::ui::theme::current(ui).tokens.error, &self.load_error);
             }
             if let Some(p) = &self.cfg_path {
                 let _ = p;
@@ -1666,13 +1647,13 @@ impl EngineConfigApp {
                                         );
                                         let row_h = ui.fonts_mut(|f| f.row_height(&font_id));
                                         let line_h = row_h + ui.spacing().extra_text_line_spacing;
-                                        let dark = ui.visuals().dark_mode;
-                                        let body_color = ui.visuals().text_color();
+                                        let theme = crate::ui::theme::current(ui);
+                                        let body_color = theme.tokens.text.into();
                                         let job = build_json_layout_job(
                                             buf.as_str(),
                                             font_id,
                                             line_h,
-                                            dark,
+                                            &theme.tokens,
                                             body_color,
                                         );
                                         ui.fonts_mut(|f| f.layout_job(job))
@@ -2060,7 +2041,7 @@ impl EngineConfigApp {
                                 ("reason", reason),
                             ],
                         ))
-                        .color(Color32::from_rgb(242, 139, 130)),
+                        .color(crate::ui::theme::current(ui).tokens.danger_hover),
                     )
                     .wrap(),
                 );
@@ -3200,34 +3181,43 @@ mod tests {
     }
 
     #[test]
-    fn json_highlighter_matches_vscode_palettes() {
+    fn json_highlighter_follows_theme_palette() {
+        let dark_tokens = crate::theme::ThemeTokens::basalt_dark(crate::theme::Rgb(139, 92, 246));
         let dark = json_highlight_spans(
             r#"{"key": "str", "n": -12.5e2, "b": true, "x": null}"#,
-            true,
+            &dark_tokens,
         );
         let by_text = |txt: &str| dark.iter().find(|(t, _)| t == txt).map(|(_, c)| *c);
-        assert_eq!(by_text("\"key\""), Some(json_palette(true)[0]));
-        assert_eq!(by_text("\"str\""), Some(json_palette(true)[1]));
-        assert_eq!(by_text("-12.5e2"), Some(json_palette(true)[2]));
-        assert_eq!(by_text("true"), Some(json_palette(true)[3]));
-        assert_eq!(by_text("{"), Some(json_palette(true)[4]));
-        let light = json_highlight_spans(r#"{"k": 1}"#, false);
+        assert_eq!(by_text("\"key\""), Some(json_palette(&dark_tokens)[0]));
+        assert_eq!(by_text("\"str\""), Some(json_palette(&dark_tokens)[1]));
+        assert_eq!(by_text("-12.5e2"), Some(json_palette(&dark_tokens)[2]));
+        assert_eq!(by_text("true"), Some(json_palette(&dark_tokens)[3]));
+        assert_eq!(by_text("{"), Some(json_palette(&dark_tokens)[4]));
+        let light_tokens = crate::theme::ThemeTokens::basalt_light(crate::theme::Rgb(109, 40, 217));
+        let light = json_highlight_spans(r#"{"k": 1}"#, &light_tokens);
         assert!(
             light
                 .iter()
-                .any(|(t, c)| t == "\"k\"" && *c == json_palette(false)[0])
+                .any(|(t, c)| t == "\"k\"" && *c == json_palette(&light_tokens)[0])
         );
         assert!(
             light
                 .iter()
-                .any(|(t, c)| t == "1" && *c == json_palette(false)[2])
+                .any(|(t, c)| t == "1" && *c == json_palette(&light_tokens)[2])
         );
     }
 
     #[test]
     fn json_layout_job_preserves_full_text_without_wrap() {
         let input = "{\n  \"a\": [1, true, null]\n}\n";
-        let job = build_json_layout_job(input, FontId::monospace(13.0), 17.0, true, Color32::WHITE);
+        let tokens = crate::theme::ThemeTokens::basalt_dark(crate::theme::Rgb(139, 92, 246));
+        let job = build_json_layout_job(
+            input,
+            FontId::monospace(13.0),
+            17.0,
+            &tokens,
+            Color32::WHITE,
+        );
         assert_eq!(job.text, input);
         assert_eq!(job.wrap.max_width, f32::INFINITY);
     }
@@ -3337,12 +3327,13 @@ mod tests {
                                                         ui.fonts_mut(|f| f.row_height(&font_id));
                                                     let line_h = row_h
                                                         + ui.spacing().extra_text_line_spacing;
+                                                    let theme = crate::ui::theme::current(ui);
                                                     let job = build_json_layout_job(
                                                         buf.as_str(),
                                                         font_id,
                                                         line_h,
-                                                        ui.visuals().dark_mode,
-                                                        ui.visuals().text_color(),
+                                                        &theme.tokens,
+                                                        theme.tokens.text.into(),
                                                     );
                                                     ui.fonts_mut(|f| f.layout_job(job))
                                                 };

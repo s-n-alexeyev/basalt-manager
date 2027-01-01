@@ -298,12 +298,11 @@ struct BoardColors {
 
 fn colors(ui: &Ui) -> BoardColors {
     let v = ui.visuals();
-    let dark = v.dark_mode;
     let accent = v.selection.bg_fill;
     let warn =
-        crate::ui::models::theme_row_color("update_available", dark).unwrap_or(v.warn_fg_color);
-    let green = crate::ui::models::theme_row_color("loaded", dark).unwrap_or(v.text_color());
-    let red = crate::ui::models::theme_row_color("dup_hash", dark).unwrap_or(v.error_fg_color);
+        crate::ui::models::theme_row_color(ui, "update_available").unwrap_or(v.warn_fg_color);
+    let green = crate::ui::models::theme_row_color(ui, "loaded").unwrap_or(v.text_color());
+    let red = crate::ui::models::theme_row_color(ui, "dup_hash").unwrap_or(v.error_fg_color);
     BoardColors {
         text: v.strong_text_color(),
         weak: v.weak_text_color(),
@@ -318,7 +317,7 @@ fn colors(ui: &Ui) -> BoardColors {
     }
 }
 
-fn contrast_on(bg: Color32) -> Color32 {
+fn contrast_on(ui: &egui::Ui, bg: Color32) -> Color32 {
     let lum = |c: Color32| -> f32 {
         let f = |v: u8| -> f32 {
             let x = v as f32 / 255.0;
@@ -330,10 +329,11 @@ fn contrast_on(bg: Color32) -> Color32 {
         };
         0.2126 * f(c.r()) + 0.7152 * f(c.g()) + 0.0722 * f(c.b())
     };
+    let t = &crate::ui::theme::current(ui).tokens;
     if lum(bg) > 0.42 {
-        Color32::from_rgb(0x16, 0x18, 0x1B)
+        t.text.into()
     } else {
-        Color32::WHITE
+        t.on_accent.into()
     }
 }
 
@@ -1847,7 +1847,7 @@ fn settings_button(
     let text_color = if !enabled {
         col.weak
     } else if primary {
-        contrast_on(col.accent)
+        contrast_on(ui, col.accent)
     } else {
         col.text
     };

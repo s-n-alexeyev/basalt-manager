@@ -634,12 +634,6 @@ pub struct HostApp {
     last_theme: String,
     /// Whether the setup wizard was open at the last menu rebuild.
     last_wizard_open: bool,
-    /// Last applied system theme (window visuals follow the system).
-    system_theme: String,
-    /// Last applied system accent color (re-read with the theme check so an
-    /// accent change in the system settings is picked up without a theme flip).
-    system_accent: Option<[u8; 3]>,
-    last_theme_check: std::time::Instant,
     /// Global `/v1/models` poller (loading/unloading model spin + tooltip).
     model_rx: Option<Receiver<(bool, std::collections::HashMap<String, String>)>>,
     /// Last tooltip set on the tray (avoid redundant SNI property updates).
@@ -761,10 +755,6 @@ impl HostApp {
             last_show_icons,
             last_theme,
             last_wizard_open: false,
-            system_theme: String::new(),
-            system_accent: None,
-            // Apply the system theme on the very first tick.
-            last_theme_check: std::time::Instant::now() - Duration::from_secs(31),
             model_rx,
             last_tooltip: String::new(),
             engine_spin_since: None,
@@ -868,9 +858,7 @@ impl HostApp {
             last_show_icons,
             last_theme,
             last_wizard_open: false,
-            system_theme: String::new(),
-            system_accent: None,
-            last_theme_check: std::time::Instant::now() - Duration::from_secs(31),
+
             model_rx: None,
             last_tooltip: String::new(),
             engine_spin_since: None,
@@ -956,9 +944,7 @@ impl HostApp {
             last_show_icons,
             last_theme,
             last_wizard_open: false,
-            system_theme: String::new(),
-            system_accent: None,
-            last_theme_check: std::time::Instant::now() - Duration::from_secs(31),
+
             model_rx: None,
             last_tooltip: String::new(),
             engine_spin_since: None,
@@ -1662,33 +1648,12 @@ impl eframe::App for HostApp {
         // their next frame (user request 22.12.2026: saved settings take
         // effect immediately in ALL open windows).
         super::poll_config_change(&self.shared);
-        // System theme follow-up FIRST: dialog children early-return below,
-        // so the Breeze palette must be applied before that branch or every
-        // tray dialog would keep egui's default (dim) visuals.
-        // Text fields use the same system accent for hover/focus as the rest
-        // of the application chrome. Registration is idempotent per context.
+        // Theme follow-up FIRST: dialog children early-return below, so every
+        // process must receive the active palette before that branch. The
+        // resolver is cached by theme id / file mtime / config generation /
+        // system accent, while Settings may install a local live preview.
         super::widgets::install_accent_control_themes(ctx);
-        // System theme follow-up (cached; gsettings/file reads are cheap but
-        // not per-frame).
-        if self.last_theme_check.elapsed() >= Duration::from_secs(30) {
-            self.last_theme_check = std::time::Instant::now();
-            let theme = crate::config::detect_system_theme();
-            // Accent color is read from the system every check (original Qt
-            // reads QPalette.Highlight live): a changed accent alone must
-            // rebuild the visuals too, not only a light/dark flip.
-            let accent = crate::config::detect_accent_color();
-            if theme != self.system_theme || accent != self.system_accent {
-                self.system_theme = theme.clone();
-                self.system_accent = accent;
-                let light = theme == "light";
-                // The accent every element reads from the visuals: nudged
-                // for readability on the dark/light page (user request
-                // 25.12.2026), so a low-contrast system accent never melts
-                // into the background anywhere in the window.
-                let accent = super::adjusted_accent(super::resolve_accent(accent, light), light);
-                ctx.set_visuals(super::themed_visuals_with_accent(light, accent));
-            }
-        }
+        super::theme::sync(ctx, &self.shared);
         // Global table zoom (user request 26.12.2026): persist the Ctrl+wheel
         // changes (config.table_zoom, merged-safe) and follow config edits
         // made by other processes; Ctrl+0 resets to the default.

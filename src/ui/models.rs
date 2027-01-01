@@ -37,22 +37,15 @@ const SPLIT_DEFAULT_FRAC: f32 = 0.307;
 /// highlighted with the live system accent at the call site, and a plain
 /// «up to date» status reads as the text colour (white on the dark theme)
 /// instead of green — only the active (loaded) row stays coloured.
-pub(crate) fn theme_row_color(key: &str, dark: bool) -> Option<Color32> {
-    let (dark_hex, light_hex) = match key {
-        "update_available" | "obsolete" => ("#F59E0B", "#B45309"),
-        "dup_hash" => ("#F87171", "#B91C1C"),
-        "models_state_downloading" => ("#FBBF24", "#B45309"),
-        "st_partial" => ("#FB923C", "#C2410C"),
+pub(crate) fn theme_row_color(ui: &Ui, key: &str) -> Option<Color32> {
+    let t = &crate::ui::theme::current(ui).tokens;
+    Some(match key {
+        "update_available" | "obsolete" => t.row_update.into(),
+        "dup_hash" => t.row_dup_hash.into(),
+        "models_state_downloading" => t.row_downloading.into(),
+        "st_partial" => t.row_partial.into(),
         _ => return None,
-    };
-    let hex = if dark { dark_hex } else { light_hex };
-    let hex = hex.trim_start_matches('#');
-    let v = u32::from_str_radix(hex, 16).ok()?;
-    Some(Color32::from_rgb(
-        ((v >> 16) & 0xff) as u8,
-        ((v >> 8) & 0xff) as u8,
-        (v & 0xff) as u8,
-    ))
+    })
 }
 
 pub struct ModelsApp {
@@ -735,7 +728,7 @@ fn paint_split_grip(ui: &Ui, rect: Rect, active: bool) {
     let center = rect.center();
     let pill = Rect::from_center_size(center, egui::vec2(6.0, 34.0));
     let fill = if active {
-        crate::ui::accent_color(!ui.visuals().dark_mode)
+        crate::ui::theme::current(ui).tokens.accent.into()
     } else {
         widgets::pane_border_color(ui)
     };
@@ -2217,7 +2210,7 @@ impl ModelsApp {
                     field.icon_rect.center(),
                     12.5,
                     phase,
-                    super::accent_color(!ui.visuals().dark_mode),
+                    crate::ui::theme::current(ui).tokens.accent.into(),
                 );
                 field
                     .icon_resp
@@ -2358,7 +2351,10 @@ impl ModelsApp {
             // The old directory heading ("/run/media/...") is intentionally
             // omitted (user request: no window caption / path heading).
             if !self.hf_error.is_empty() {
-                ui.colored_label(egui::Color32::YELLOW, format!("HF: {}", self.hf_error));
+                ui.colored_label(
+                    crate::ui::theme::current(ui).tokens.warning,
+                    format!("HF: {}", self.hf_error),
+                );
             }
             // Sort + filter strip as the top segment of the table block
             // (user requests 26.12.2026: «верни как было … сделай всё
@@ -2526,10 +2522,9 @@ impl ModelsApp {
             // keep default text except status colors, uninstalled rows are
             // dimmed (alpha 140).
             let visuals = ui.visuals().clone();
-            let dark = visuals.dark_mode;
             let loaded_color = visuals.selection.bg_fill;
             let update_color =
-                theme_row_color("update_available", dark).unwrap_or(visuals.text_color());
+                theme_row_color(ui, "update_available").unwrap_or(visuals.text_color());
             let text = visuals.text_color();
             let dim_color = Color32::from_rgba_unmultiplied(text.r(), text.g(), text.b(), 140);
             let loaded_flags: Vec<bool> = rows.iter().map(|r| self.row_is_loaded(r)).collect();
@@ -2673,7 +2668,7 @@ impl ModelsApp {
                                 / entries.len() as f64;
                             status_text = format!("{pct:.2}%");
                             status_icon = None;
-                            status_color = theme_row_color("models_state_downloading", dark)
+                            status_color = theme_row_color(ui, "models_state_downloading")
                                 .unwrap_or(status_color);
                             status_tip = Some(if entries.len() == 1 {
                                 entries[0].2.clone()
@@ -2695,7 +2690,7 @@ impl ModelsApp {
                             if *base == r.base {
                                 status_text = format!("{pct:.2}%");
                                 status_icon = None;
-                                status_color = theme_row_color("models_state_downloading", dark)
+                                status_color = theme_row_color(ui, "models_state_downloading")
                                     .unwrap_or(status_color);
                                 status_tip = Some(format!(
                                     "{} / {} ({pct:.2}%)",
@@ -2713,14 +2708,13 @@ impl ModelsApp {
                                 // tooltip together with the resume advice.
                                 status_text = String::new();
                                 status_icon = Some(VectorIcon::Warning);
-                                status_color =
-                                    theme_row_color("dup_hash", dark).unwrap_or(dim_color);
+                                status_color = theme_row_color(ui, "dup_hash").unwrap_or(dim_color);
                                 status_tip = Some(format!("{text}\n{tip}"));
                             } else {
                                 status_text = text;
                                 status_icon = None;
                                 status_color =
-                                    theme_row_color("st_partial", dark).unwrap_or(status_color);
+                                    theme_row_color(ui, "st_partial").unwrap_or(status_color);
                                 status_tip = Some(tip);
                             }
                         }
@@ -2781,6 +2775,7 @@ impl ModelsApp {
                 String::new()
             };
             let sha_pct = self.sha_pct.unwrap_or(0.0);
+            let info: egui::Color32 = crate::ui::theme::current(ui).tokens.info.into();
             let overlay = |ri: usize, rect: egui::Rect, p: &egui::Painter, ph: f64| {
                 // `ri` is a DISPLAY row: group headers carry no progress.
                 let Some(&mi) = disp_to_model.get(ri) else {
@@ -2820,7 +2815,7 @@ impl ModelsApp {
                                 egui::vec2(w, rect.height()),
                             ),
                             0,
-                            egui::Color32::from_rgba_unmultiplied(56, 189, 248, 60),
+                            egui::Color32::from_rgba_unmultiplied(info.r(), info.g(), info.b(), 60),
                         );
                         let edge_x = start_x + filled - 1.5;
                         if start_x <= edge_x && edge_x <= rect.right() + 1.0 {
@@ -2830,7 +2825,12 @@ impl ModelsApp {
                                     egui::vec2(1.5, rect.height()),
                                 ),
                                 0,
-                                egui::Color32::from_rgba_unmultiplied(56, 189, 248, 190),
+                                egui::Color32::from_rgba_unmultiplied(
+                                    info.r(),
+                                    info.g(),
+                                    info.b(),
+                                    190,
+                                ),
                             );
                         }
                     }
@@ -2851,7 +2851,7 @@ impl ModelsApp {
                                 egui::vec2(w, rect.height()),
                             ),
                             0,
-                            egui::Color32::from_rgba_unmultiplied(56, 189, 248, 55),
+                            egui::Color32::from_rgba_unmultiplied(info.r(), info.g(), info.b(), 55),
                         );
                         let edge_x = left_abs + band - 1.5;
                         if from <= edge_x && edge_x <= rect.right() + 1.0 {
@@ -2861,7 +2861,12 @@ impl ModelsApp {
                                     egui::vec2(1.5, rect.height()),
                                 ),
                                 0,
-                                egui::Color32::from_rgba_unmultiplied(56, 189, 248, 170),
+                                egui::Color32::from_rgba_unmultiplied(
+                                    info.r(),
+                                    info.g(),
+                                    info.b(),
+                                    170,
+                                ),
                             );
                         }
                     }
@@ -4587,11 +4592,7 @@ fn render_meta_tree(
 
     let filter_on = !needle.is_empty();
     let visuals = ui.visuals().clone();
-    let hover_bg = if visuals.dark_mode {
-        Color32::from_rgb(43, 46, 53)
-    } else {
-        Color32::from_rgb(237, 241, 247)
-    };
+    let hover_bg: egui::Color32 = crate::ui::theme::current(ui).tokens.table_hover.into();
     let text_color = visuals.text_color();
     let strong_color = visuals.strong_text_color();
     let arrow_color = visuals.weak_text_color();
@@ -6118,7 +6119,7 @@ fn render_list_item(ui: &mut Ui, item: &MdListItem) {
         }
         let mut rt = RichText::new(marker);
         rt = match checked {
-            Some(true) => rt.color(egui::Color32::from_rgb(120, 190, 120)),
+            Some(true) => rt.color(crate::ui::theme::current(ui).tokens.success),
             _ => rt.weak(),
         };
         ui.label(rt);
@@ -6875,23 +6876,39 @@ mod tests {
         assert_eq!(remote.config_name(), "llama.basalt");
         assert!(!row_loaded_flag(remote.local, "running"));
 
-        // Exact original palette pairs; «loaded» left the green pair — the
-        // loaded row is highlighted with the live system accent at the call
-        // site, and a plain «up to date» status reads as the text colour
-        // (white on the dark theme), not green (user request 29.12.2026).
-        assert_eq!(theme_row_color("loaded", true), None);
-        assert_eq!(theme_row_color("loaded", false), None);
-        assert_eq!(theme_row_color("up_to_date", true), None);
-        assert_eq!(theme_row_color("up_to_date", false), None);
+        // Row status colors come from the active theme; «loaded» intentionally
+        // has no special token and is highlighted with the accent at the call
+        // site.
+        let ctx = egui::Context::default();
+        let mut dark = (None, None, None, None);
+        let mut _out = ctx.run_ui(Default::default(), |ui| {
+            crate::ui::theme::install(
+                ui.ctx(),
+                &crate::theme::catalog::load(crate::theme::THEME_BASALT_DARK),
+            );
+            dark = (
+                theme_row_color(ui, "loaded"),
+                theme_row_color(ui, "up_to_date"),
+                theme_row_color(ui, "update_available"),
+                theme_row_color(ui, "unknown"),
+            );
+        });
+        _out.textures_delta.clear();
         assert_eq!(
-            theme_row_color("update_available", true),
-            Some(Color32::from_rgb(0xF5, 0x9E, 0x0B))
+            dark,
+            (None, None, Some(Color32::from_rgb(0xF5, 0x9E, 0x0B)), None)
         );
-        assert_eq!(
-            theme_row_color("update_available", false),
-            Some(Color32::from_rgb(0xB4, 0x53, 0x09))
-        );
-        assert_eq!(theme_row_color("unknown", true), None);
+        let ctx = egui::Context::default();
+        let mut light = None;
+        let mut _out = ctx.run_ui(Default::default(), |ui| {
+            crate::ui::theme::install(
+                ui.ctx(),
+                &crate::theme::catalog::load(crate::theme::THEME_BASALT_LIGHT),
+            );
+            light = theme_row_color(ui, "update_available");
+        });
+        _out.textures_delta.clear();
+        assert_eq!(light, Some(Color32::from_rgb(0xB4, 0x53, 0x09)));
     }
 
     fn meta_fixture() -> Vec<MetaGroup> {

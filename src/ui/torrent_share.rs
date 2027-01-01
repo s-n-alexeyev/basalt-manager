@@ -198,11 +198,10 @@ fn format_progress(progress: f64) -> String {
 fn phase_color(ui: &Ui, phase: TorrentPhase) -> egui::Color32 {
     match phase {
         TorrentPhase::Seeding | TorrentPhase::Completed => {
-            super::models::theme_row_color("loaded", ui.visuals().dark_mode)
-                .unwrap_or(ui.visuals().strong_text_color())
+            super::models::theme_row_color(ui, "loaded").unwrap_or(ui.visuals().strong_text_color())
         }
         TorrentPhase::Metadata | TorrentPhase::Checking | TorrentPhase::Downloading => {
-            super::accent_color(!ui.visuals().dark_mode)
+            crate::ui::theme::current(ui).tokens.accent.into()
         }
         TorrentPhase::Error => ui.visuals().error_fg_color,
         _ => ui.visuals().weak_text_color(),
@@ -1695,15 +1694,7 @@ impl TorrentShareApp {
                                 self.selected_key = None;
                             }
                             if resp.hovered() {
-                                hp.rect_filled(
-                                    sort_rect,
-                                    0,
-                                    if ui.visuals().dark_mode {
-                                        egui::Color32::from_white_alpha(10)
-                                    } else {
-                                        egui::Color32::from_white_alpha(6)
-                                    },
-                                );
+                                hp.rect_filled(sort_rect, 0, widgets::header_fill(ui));
                             }
                             let sep = Rect::from_center_size(
                                 egui::pos2(cell_rect.right(), cell_rect.center().y),
@@ -2026,10 +2017,11 @@ fn measure_text_width(ui: &Ui, text: &str) -> f32 {
 fn text_on_selection(ui: &Ui) -> egui::Color32 {
     let bg = ui.visuals().selection.bg_fill;
     let lum = (0.299 * bg.r() as f32 + 0.587 * bg.g() as f32 + 0.114 * bg.b() as f32) / 255.0;
+    let t = &crate::ui::theme::current(ui).tokens;
     if lum < 0.62 {
-        egui::Color32::WHITE
+        t.on_accent.into()
     } else {
-        ui.visuals().text_color()
+        t.text.into()
     }
 }
 
@@ -2043,15 +2035,7 @@ fn sidebar_group_header(ui: &mut Ui, label: &str, collapsed: bool, total: usize)
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, 24.0), egui::Sense::click());
     let painter = ui.painter();
     if resp.hovered() {
-        painter.rect_filled(
-            rect,
-            3.0,
-            if ui.visuals().dark_mode {
-                egui::Color32::from_white_alpha(10)
-            } else {
-                egui::Color32::from_white_alpha(6)
-            },
-        );
+        painter.rect_filled(rect, 3.0, widgets::header_fill(ui));
     }
     let weak = ui.visuals().weak_text_color();
     let irect = egui::Rect::from_min_size(
@@ -2206,7 +2190,7 @@ fn progress_row(ui: &mut Ui, snap: &TorrentSnapshot) {
         let n = snap.pieces_total as usize;
         if n > 0 && !snap.pieces_have.is_empty() {
             let seg_w = bar.width() / n as f32;
-            let accent = crate::ui::accent_color(!ui.visuals().dark_mode);
+            let accent: egui::Color32 = crate::ui::theme::current(ui).tokens.accent.into();
             for (i, &have) in snap.pieces_have.iter().enumerate() {
                 if have == 0 {
                     continue;
@@ -2229,7 +2213,7 @@ fn progress_row(ui: &mut Ui, snap: &TorrentSnapshot) {
             ui.painter().rect(
                 Rect::from_min_size(bar.min, egui::vec2(fill_w, bar.height())),
                 egui::CornerRadius::same(3),
-                crate::ui::accent_color(!ui.visuals().dark_mode),
+                crate::ui::theme::current(ui).tokens.accent,
                 egui::Stroke::NONE,
                 egui::StrokeKind::Inside,
             );
@@ -2334,7 +2318,7 @@ fn single_row(ui: &mut Ui, key: &str, value: &str, mono: bool) {
 /// 29.12.2026): a rounded pill with three dots, accent when hovered/dragged.
 fn paint_details_grip(ui: &egui::Ui, rect: Rect, active: bool) {
     let color = if active {
-        crate::ui::accent_color(!ui.visuals().dark_mode)
+        crate::ui::theme::current(ui).tokens.accent.into()
     } else {
         widgets::pane_border_color(ui)
     };

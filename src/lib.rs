@@ -31,6 +31,7 @@ pub mod platform;
 pub mod service;
 pub mod startfail;
 pub mod sudo;
+pub mod theme;
 pub mod torrent;
 pub mod transfer;
 pub mod transfer_worker;

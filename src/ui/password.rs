@@ -76,20 +76,18 @@ fn password_body(
     prompt: &str,
     subline: &str,
 ) -> (BodyOutcome, f32) {
-    let light = crate::config::detect_system_theme_cached() == "light";
-    let accent = super::accent_color(light);
+    let theme = crate::ui::theme::current(ui);
+    let light = theme.light;
+    let accent = theme.tokens.accent.into();
 
     // Theme-derived palette (Breeze-ish): sunken field, grey badge disc.
     let visuals = ui.visuals();
     let strong = visuals.strong_text_color();
     let weak = visuals.weak_text_color();
     let border = visuals.widgets.inactive.bg_stroke.color;
-    let field_bg = if light {
-        egui::Color32::WHITE
-    } else {
-        egui::Color32::from_gray(26)
-    };
-    let badge_fill = if light { (120, 120, 120) } else { (82, 84, 90) };
+    let field_bg = theme.tokens.field.into();
+    let badge_color: egui::Color32 = theme.tokens.weak_text.into();
+    let badge_fill = (badge_color.r(), badge_color.g(), badge_color.b());
 
     const BADGE: f32 = PWD_BADGE;
     const FIELD_H: f32 = 34.0;
@@ -148,7 +146,7 @@ fn password_body(
                     // window can never push the field past the right margin.
                     let focused = ui.memory(|m| m.has_focus(egui::Id::unique(FIELD_ID)));
                     let stroke_col = if !v.error.is_empty() {
-                        egui::Color32::RED
+                        theme.tokens.error.into()
                     } else if focused {
                         accent
                     } else {
@@ -228,7 +226,7 @@ fn password_body(
                             egui::Align2::LEFT_TOP,
                             &v.error,
                             egui::FontId::proportional(12.0),
-                            egui::Color32::RED,
+                            theme.tokens.error.into(),
                         );
                     }
                     ui.add_space(4.0);

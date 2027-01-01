@@ -359,22 +359,19 @@ fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
     Color32::from_rgb(l(a.r(), b.r()), l(a.g(), b.g()), l(a.b(), b.b()))
 }
 
-fn contrast_text(bg: Color32) -> Color32 {
+fn contrast_text(ui: &Ui, bg: Color32) -> Color32 {
     let lum = 0.299 * bg.r() as f32 + 0.587 * bg.g() as f32 + 0.114 * bg.b() as f32;
+    let t = &crate::ui::theme::current(ui).tokens;
     if lum > 165.0 {
-        Color32::from_rgb(0x18, 0x1A, 0x1F)
+        t.text.into()
     } else {
-        Color32::WHITE
+        t.on_accent.into()
     }
 }
 
 /// Success (up-to-date / active) green that stays readable on both themes.
 pub(crate) fn success_color(ui: &Ui) -> Color32 {
-    if ui.visuals().dark_mode {
-        Color32::from_rgb(0x4A, 0xDE, 0x80)
-    } else {
-        Color32::from_rgb(0x15, 0x80, 0x3D)
-    }
+    crate::ui::theme::current(ui).tokens.success.into()
 }
 
 /// Vector-styled button (icon + label) that follows the active theme/accent.
@@ -390,9 +387,9 @@ fn vbutton(
     let body_font = FontId::proportional(14.0);
     let (mut text_color, mut fill, hover_fill, mut stroke) = match kind {
         BtnKind::Primary => (
-            contrast_text(accent),
+            contrast_text(ui, accent),
             accent,
-            mix(accent, contrast_text(accent), 0.16),
+            mix(accent, contrast_text(ui, accent), 0.16),
             Stroke::NONE,
         ),
         BtnKind::Secondary => (
@@ -3804,15 +3801,9 @@ fn window_button_rect(
 /// Close button hover background (user request 26.12.2026, KDE Breeze
 /// parity): a red circle under the cross, dark glyph on the light red of
 /// the dark theme, white glyph on the saturated red of the light theme.
-fn close_hover_colors(light: bool) -> (Color32, Color32) {
-    if light {
-        (Color32::from_rgb(218, 68, 83), Color32::WHITE)
-    } else {
-        (
-            Color32::from_rgb(240, 138, 138),
-            Color32::from_rgb(27, 27, 27),
-        )
-    }
+fn close_hover_colors(ui: &Ui) -> (Color32, Color32) {
+    let t = &crate::ui::theme::current(ui).tokens;
+    (t.danger_hover.into(), t.danger_hover_text.into())
 }
 
 fn window_button_rect_kind(
@@ -3827,10 +3818,9 @@ fn window_button_rect_kind(
     let hovered = ui.rect_contains_pointer(rect) || resp.hovered();
     let pressed = resp.is_pointer_button_down_on();
     let visuals = ui.visuals().clone();
-    let light = !visuals.dark_mode;
     if hovered {
         let fill = if danger {
-            let (base, _) = close_hover_colors(light);
+            let (base, _) = close_hover_colors(ui);
             if pressed {
                 base.gamma_multiply(0.85)
             } else {
@@ -3865,7 +3855,7 @@ fn window_button_rect_kind(
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
     let icon_color = if hovered && danger {
-        close_hover_colors(light).1
+        close_hover_colors(ui).1
     } else {
         visuals.text_color()
     };
@@ -5884,6 +5874,13 @@ mod tests {
         let (_rt, shared) = shared();
         let size = egui::vec2(1280.0, 820.0);
         let mut app = MainWindowApp::new(shared, MainTarget::Page(MainPage::Home), None, None);
+        // The host installs the active theme before rendering; pin the same
+        // built-in theme here so the test does not depend on another test's
+        // process-wide measurement context.
+        crate::ui::theme::install(
+            &ctx,
+            &crate::theme::catalog::load(crate::theme::THEME_BASALT_DARK),
+        );
         // Warm up widget geometry (sidebar rows + topbar drag zone).
         let out0 = render_frame(&ctx, &mut app, raw_input_with_pointer(size, None));
         let row_y = out0
@@ -5925,7 +5922,10 @@ mod tests {
             !ctx.input(|i| i.pointer.any_down()),
             "the synthetic release must clear the swallowed press"
         );
-        let hover_fill = crate::ui::themed_visuals(false).widgets.hovered.bg_fill;
+        let hover_fill = crate::ui::theme::current_ctx(&ctx)
+            .tokens
+            .table_hover
+            .into();
         let hovered_row = out.shapes.iter().any(|sh| match &sh.shape {
             egui::epaint::Shape::Rect(r) => {
                 r.fill == hover_fill && r.rect.width() > 100.0 && r.rect.contains(hover_at)
@@ -6018,7 +6018,15 @@ mod tests {
             egui::pos2(size.x - SHELL_MARGIN - 36.0, top_pad + margin_top),
             egui::vec2(36.0, 30.0),
         );
-        let close_red = close_hover_colors(false).0;
+        let mut close_red = Color32::TRANSPARENT;
+        let mut _out = ctx.run_ui(Default::default(), |ui| {
+            crate::ui::theme::install(
+                ui.ctx(),
+                &crate::theme::catalog::load(crate::theme::THEME_BASALT_DARK),
+            );
+            close_red = close_hover_colors(ui).0;
+        });
+        _out.textures_delta.clear();
         let out = render_frame(
             &ctx,
             &mut app,
@@ -6381,8 +6389,22 @@ mod tests {
         let rt = tokio::runtime::Runtime::new().unwrap();
         let mut cfg = Config::default();
         cfg.monitor_url = format!("http://127.0.0.1:{port}");
-        // Keep resolve_monitor_url on the fallback (no basalt_config lookup):
-        cfg.basalt_config = "/nonexistent-test/basalt_config.json".into();
+        // An explicit but EMPTY engine config keeps `resolve_monitor_url` on
+        // the test's fallback URL. A merely nonexistent path is not enough:
+        // auto-detection then walks the real `~/.basalt` and can override the
+        // local test server (the old environment-dependent flake).
+        let config_dir = std::env::temp_dir().join(format!(
+            "basalt-manager-reload-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&config_dir).unwrap();
+        let engine_config = config_dir.join("basalt_config.json");
+        std::fs::write(&engine_config, "{}").unwrap();
+        cfg.basalt_config = engine_config.to_string_lossy().into_owned();
         cfg.launch_mode = crate::config::LAUNCH_MODE_COMMAND.to_string();
         cfg.service = "bm-no-such-service".into();
         let shared = crate::ui::new_context(cfg, Sudo::new(""), rt.handle().clone());
@@ -6402,6 +6424,8 @@ mod tests {
         assert!(res_empty.is_ok());
         drop(shared);
         drop(rt);
+        let _ = std::fs::remove_file(&engine_config);
+        let _ = std::fs::remove_dir(&config_dir);
     }
 
     /// The brand (logo + «basalt-manager») lives in the top bar, not the

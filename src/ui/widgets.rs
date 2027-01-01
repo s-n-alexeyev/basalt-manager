@@ -438,7 +438,7 @@ pub fn install_accent_control_themes(ctx: &egui::Context) {
 /// the circle outline turns accent on hover/press, the label stays stock.
 /// Disabled radios keep the stock dim look (never hovered).
 pub fn radio_button(ui: &mut Ui, checked: bool, text: &str, enabled: bool) -> egui::Response {
-    let accent = crate::ui::accent_color(!ui.visuals().dark_mode);
+    let accent: Color32 = crate::ui::theme::current(ui).tokens.accent.into();
     ui.scope(|ui| {
         ui.visuals_mut().widgets.hovered.bg_stroke = Stroke::new(1.0, accent);
         ui.visuals_mut().widgets.active.bg_stroke = Stroke::new(1.5, accent);
@@ -1113,22 +1113,14 @@ pub struct TabBarOutcome {
 /// Palette helpers: Breeze (KDE Qt) roles — `Mid` for grid lines / frames,
 /// `Base` for table & pane backgrounds, `Button`/`Window` for the header band.
 pub fn border_color(ui: &Ui) -> Color32 {
-    if ui.visuals().dark_mode {
-        Color32::from_rgb(0x31, 0x36, 0x3B)
-    } else {
-        Color32::from_rgb(0xB8, 0xBA, 0xBC)
-    }
+    crate::ui::theme::current(ui).tokens.border.into()
 }
 
 /// Frame colour of the framed tab bar/pane and of the rounded table frames
 /// (user request 26.12.2026: the main tables must carry the same outline as
 /// the right «Parameters» section so they do not stand out).
 pub fn pane_border_color(ui: &Ui) -> Color32 {
-    if ui.visuals().dark_mode {
-        Color32::from_rgb(104, 109, 119) // #686D77
-    } else {
-        Color32::from_rgb(165, 170, 180) // #A5AAB4
-    }
+    crate::ui::theme::current(ui).tokens.pane_border.into()
 }
 
 /// Paint the four corner wedges *outside* the rounded curve of `rect` in the
@@ -1210,11 +1202,7 @@ fn paint_corner_wedges(
 }
 
 pub fn pane_fill(ui: &Ui) -> Color32 {
-    if ui.visuals().dark_mode {
-        Color32::from_rgb(0x1B, 0x1E, 0x20)
-    } else {
-        Color32::from_rgb(0xFC, 0xFC, 0xFC)
-    }
+    crate::ui::theme::current(ui).tokens.pane.into()
 }
 
 /// Fill of the tab cards (`tab_bar` + `tab_pane`). With the outlines gone
@@ -1223,11 +1211,7 @@ pub fn pane_fill(ui: &Ui) -> Color32 {
 /// `page_fill`, so the tab card uses a neutral tone sitting between the two
 /// — distinct from both surfaces in either theme.
 pub fn tab_pane_fill(ui: &Ui) -> Color32 {
-    if ui.visuals().dark_mode {
-        Color32::from_rgb(0x22, 0x26, 0x2A)
-    } else {
-        Color32::from_rgb(0xF4, 0xF5, 0xF7)
-    }
+    crate::ui::theme::current(ui).tokens.tab_pane.into()
 }
 
 /// Fill of the tab-strip band behind the tab row (user request 31.12.2026:
@@ -1238,41 +1222,25 @@ pub fn tab_pane_fill(ui: &Ui) -> Color32 {
 /// and the band's bottom edge reads as the pane seam the tabs sit on. Tone
 /// hierarchy in both themes: strip < inactive < pane (hover above inactive).
 pub fn tab_strip_fill(ui: &Ui) -> Color32 {
-    if ui.visuals().dark_mode {
-        Color32::from_rgb(0x14, 0x16, 0x1A)
-    } else {
-        Color32::from_rgb(0xDC, 0xDE, 0xE5)
-    }
+    crate::ui::theme::current(ui).tokens.tab_strip.into()
 }
 
 pub fn header_fill(ui: &Ui) -> Color32 {
-    if ui.visuals().dark_mode {
-        Color32::from_rgb(0x31, 0x36, 0x3B)
-    } else {
-        Color32::from_rgb(0xEF, 0xF0, 0xF1)
-    }
+    crate::ui::theme::current(ui).tokens.header.into()
 }
 
 /// Page background around the floating sidebar card and the window top bar
 /// (ComfyUI-style chrome): near-black in the dark theme, the Breeze Window
 /// tone in the light theme. The card itself uses [`pane_fill`].
 pub fn page_fill(ui: &Ui) -> Color32 {
-    if ui.visuals().dark_mode {
-        Color32::from_rgb(0x0F, 0x10, 0x12)
-    } else {
-        Color32::from_rgb(0xEF, 0xF0, 0xF1)
-    }
+    crate::ui::theme::current(ui).tokens.page.into()
 }
 
 /// Visible frame color around the CSD main window (user request 26.12.2026):
 /// the dark window on a dark desktop needs a readable outline; on light
 /// themes the Breeze border tone stays visible.
 pub fn window_frame_color(ui: &Ui) -> Color32 {
-    if ui.visuals().dark_mode {
-        Color32::from_rgb(0x68, 0x6D, 0x77)
-    } else {
-        Color32::from_rgb(0xB8, 0xBA, 0xBC)
-    }
+    crate::ui::theme::current(ui).tokens.window_frame.into()
 }
 
 /// Transparent frame for page-level bars/panels (user request 26.12.2026:
@@ -1373,48 +1341,25 @@ fn tab_bar_impl(
     // Strip design: inactive chips stay RECESSED below the pane tone in both
     // themes (strip < inactive < pane). Legacy chips (Torrents details row):
     // the pre-strip palette with lighter inactive chips.
+    let tokens = &crate::ui::theme::current(ui).tokens;
     let (inactive_fill, hover_fill, disabled_fill) = if legacy {
         (
-            if visuals.dark_mode {
-                Color32::from_rgb(47, 50, 57)
-            } else {
-                Color32::from_rgb(230, 233, 239)
-            },
-            if visuals.dark_mode {
-                Color32::from_rgb(61, 66, 77)
-            } else {
-                Color32::from_rgb(217, 222, 233)
-            },
-            if visuals.dark_mode {
-                Color32::from_rgb(38, 40, 45)
-            } else {
-                Color32::from_rgb(240, 242, 246)
-            },
+            tokens.legacy_tab_inactive.into(),
+            tokens.legacy_tab_hover.into(),
+            tokens.legacy_tab_disabled.into(),
         )
     } else {
         (
-            if visuals.dark_mode {
-                Color32::from_rgb(30, 33, 37)
-            } else {
-                Color32::from_rgb(230, 233, 239)
-            },
-            if visuals.dark_mode {
-                Color32::from_rgb(46, 50, 58)
-            } else {
-                Color32::from_rgb(237, 240, 245)
-            },
-            if visuals.dark_mode {
-                Color32::from_rgb(25, 27, 31)
-            } else {
-                Color32::from_rgb(222, 224, 230)
-            },
+            tokens.tab_inactive.into(),
+            tokens.tab_hover.into(),
+            tokens.tab_disabled.into(),
         )
     };
     // Inactive labels use the regular text color: the weak gray made the tab
     // bar look washed out next to the (bright) Qt table content.
     let idle_text = visuals.text_color();
     let selected_text = visuals.strong_text_color();
-    let accent = crate::ui::accent_color(!visuals.dark_mode);
+    let accent: Color32 = tokens.accent.into();
     let disabled_text = visuals.widgets.noninteractive.fg_stroke.color;
 
     // Icon size derived from the chip height with a quarter padding on each
@@ -2251,7 +2196,6 @@ pub fn table(ui: &mut Ui, state: &mut TableState, cfg: TableConfig<'_>) -> Table
     }
 
     let visuals = ui.visuals().clone();
-    let dark = visuals.dark_mode;
     let base_fill = cfg.table_bg.unwrap_or_else(|| pane_fill(ui));
     // Group header bands (owner titles inside the body) keep the header
     // tint; the table's own header is bandless (photo style, 27.12.2026).
@@ -2260,11 +2204,7 @@ pub fn table(ui: &mut Ui, state: &mut TableState, cfg: TableConfig<'_>) -> Table
     let line_stroke = Stroke::new(1.0, line_color);
     let header_weak = visuals.weak_text_color();
     let selected_bg = visuals.selection.bg_fill;
-    let hover_bg = if dark {
-        Color32::from_rgb(43, 46, 53)
-    } else {
-        Color32::from_rgb(237, 241, 247)
-    };
+    let hover_bg: Color32 = crate::ui::theme::current(ui).tokens.table_hover.into();
     let resize_highlight = Stroke::new(2.0, visuals.weak_text_color());
 
     let mut effective: Vec<f32> = state.widths.iter().map(|w| w * zoom).collect();
@@ -2716,7 +2656,7 @@ pub fn table(ui: &mut Ui, state: &mut TableState, cfg: TableConfig<'_>) -> Table
                 painter.rect_filled(
                     sort_rect,
                     0,
-                    Color32::from_white_alpha(if dark { 10 } else { 6 }),
+                    Color32::from_white_alpha(if ui.visuals().dark_mode { 10 } else { 6 }),
                 );
             }
         } else if let Some((_, text)) = cfg.header_tips.iter().find(|(c, _)| *c == col) {
@@ -3426,6 +3366,10 @@ mod tests {
     fn toolbar_panel_is_styled_band_with_group_separator() {
         let _guard = crate::ui::measure_guard();
         let ctx = crate::ui::measure_context();
+        crate::ui::theme::install(
+            &ctx,
+            &crate::theme::catalog::load(crate::theme::THEME_BASALT_DARK),
+        );
         let input = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO,
@@ -3473,7 +3417,10 @@ mod tests {
         // Light theme: the band switches to the bright `pane_fill` (the
         // page and header fills coincide there) with the light border.
         let lctx = egui::Context::default();
-        lctx.set_visuals(crate::ui::themed_visuals(true));
+        crate::ui::theme::install(
+            &lctx,
+            &crate::theme::catalog::load(crate::theme::THEME_BASALT_LIGHT),
+        );
         let linput = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO,

@@ -421,17 +421,14 @@ impl ModelParamsApp {
                 if !self.hints.is_empty() {
                     ui.add_space(4.0);
                     ui.colored_label(
-                        egui::Color32::from_rgb(200, 160, 40),
+                        crate::ui::theme::current(ui).tokens.warning,
                         self.hints.join(" · "),
                     );
                 }
                 if !self.status.is_empty() {
                     ui.add_space(4.0);
-                    let color = if self.done {
-                        egui::Color32::GREEN
-                    } else {
-                        egui::Color32::RED
-                    };
+                    let t = &crate::ui::theme::current(ui).tokens;
+                    let color = if self.done { t.success } else { t.error };
                     ui.colored_label(color, &self.status);
                 }
 

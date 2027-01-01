@@ -114,12 +114,8 @@ pub fn row_tooltip(installed: bool, prerelease: bool, has_url: bool) -> String {
     }
 }
 
-fn loaded_row_color(dark: bool) -> Color32 {
-    if dark {
-        Color32::from_rgb(0x4A, 0xDE, 0x80)
-    } else {
-        Color32::from_rgb(0x15, 0x80, 0x3D)
-    }
+fn loaded_row_color(ui: &egui::Ui) -> Color32 {
+    crate::ui::main_window::success_color(ui)
 }
 
 impl EngineVersionApp {
@@ -689,7 +685,6 @@ impl EngineVersionApp {
             }
             ui.add_space(6.0);
 
-            let dark = ui.visuals().dark_mode;
             let text_color = ui.visuals().text_color();
             let weak_color = ui.visuals().weak_text_color();
             // Global table zoom (Ctrl+wheel, 26.12.2026): stored column
@@ -811,7 +806,7 @@ impl EngineVersionApp {
                             ui.allocate_exact_size(egui::vec2(col0 + col1, row_h), sense);
                         let painter = ui.painter();
                         if installed {
-                            painter.rect_filled(rect, 0.0, loaded_row_color(dark));
+                            painter.rect_filled(rect, 0.0, loaded_row_color(ui));
                         } else if self.selected == Some(idx) {
                             painter.rect_filled(rect, 0.0, ui.visuals().selection.bg_fill);
                         }

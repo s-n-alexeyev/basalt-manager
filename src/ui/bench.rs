@@ -1134,11 +1134,7 @@ impl BenchApp {
             // Flat area tone specified by the user (31.12.2026: «не на
             // чёрном фоне а #17191a»): between the page and pane tones so
             // the tab row and the single tab_pane card read like Overview.
-            let bench_bg = if ui.visuals().dark_mode {
-                egui::Color32::from_rgb(0x17, 0x19, 0x1A)
-            } else {
-                egui::Color32::from_rgb(0xE9, 0xEB, 0xEF)
-            };
+            let bench_bg: egui::Color32 = crate::ui::theme::current(ui).tokens.bench_page.into();
             ui.painter().rect_filled(area, 0, bench_bg);
             // No wrapper margin: the tab row and the tab_pane card span the
             // full width like the Overview tab panes (user request
@@ -1328,9 +1324,9 @@ impl BenchApp {
                 let folder = rec.run_dir.clone().unwrap_or_default();
                 let color = if !rec.ok {
                     if rec.cancelled {
-                        Color32::from_rgb(150, 150, 150)
+                        crate::ui::theme::current(ui).tokens.weak_text.into()
                     } else {
-                        Color32::from_rgb(0xB3, 0x26, 0x1E)
+                        crate::ui::theme::current(ui).tokens.error.into()
                     }
                 } else {
                     ui.visuals().text_color()
@@ -1445,7 +1441,7 @@ fn record_key(rec: &BenchRecord) -> String {
 }
 
 fn render_result(ui: &mut Ui, outcome: &RunOutcome) {
-    let red = Color32::from_rgb(0xB3, 0x26, 0x1E);
+    let red: Color32 = crate::ui::theme::current(ui).tokens.error.into();
     if let Some(err) = &outcome.err {
         ui.label(RichText::new(i18n::tr("Error")).strong().color(red));
         ui.add_space(4.0);

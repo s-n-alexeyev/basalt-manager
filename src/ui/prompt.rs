@@ -723,15 +723,14 @@ fn paint_dialog_icon(ui: &mut Ui, show_icon: Option<MessageLevel>, question: boo
     let (rect, _) = ui.allocate_exact_size(egui::vec2(40.0, 40.0), egui::Sense::hover());
     let painter = ui.painter();
     let center = rect.center();
+    let t = &crate::ui::theme::current(ui).tokens;
     let (fill, glyph, size) = if question {
-        let light = crate::config::detect_system_theme_cached() == "light";
-        let accent = super::accent_color(light);
-        (accent, "?", 24.0)
+        (Color32::from(t.accent), "?", 24.0)
     } else {
-        let (color, glyph) = match show_icon.unwrap_or(MessageLevel::Info) {
-            MessageLevel::Info => (Color32::from_rgb(0x3B, 0x82, 0xF6), "i"),
-            MessageLevel::Warning => (Color32::from_rgb(0xF5, 0x9E, 0x0B), "!"),
-            MessageLevel::Critical => (Color32::from_rgb(0xEF, 0x44, 0x44), "✕"),
+        let (color, glyph): (Color32, &str) = match show_icon.unwrap_or(MessageLevel::Info) {
+            MessageLevel::Info => (t.info.into(), "i"),
+            MessageLevel::Warning => (t.warning.into(), "!"),
+            MessageLevel::Critical => (t.error.into(), "✕"),
         };
         (color, glyph, 20.0)
     };
@@ -746,7 +745,7 @@ fn paint_dialog_icon(ui: &mut Ui, show_icon: Option<MessageLevel>, question: boo
         egui::Align2::CENTER_CENTER,
         glyph,
         FontId::proportional(size),
-        Color32::WHITE,
+        t.on_accent.into(),
     );
 }
 
@@ -842,8 +841,7 @@ pub(crate) fn dialog_button(
     );
     btn = btn.min_size(egui::vec2(76.0, 28.0));
     if focused {
-        let light = crate::config::detect_system_theme_cached() == "light";
-        let accent = super::accent_color(light);
+        let accent: egui::Color32 = crate::ui::theme::current(ui).tokens.accent.into();
         btn = btn.stroke(Stroke::new(1.5, accent));
     }
     ui.add(btn)

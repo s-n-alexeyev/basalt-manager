@@ -55,6 +55,14 @@ pub struct Config {
     pub icon_theme: String,
     pub icon_animation: bool,
 
+    // --- appearance ---
+    /// Active color theme: `system`, `basalt-dark`, `basalt-light`,
+    /// `user:<name>` or `kde:<path>`. Missing/invalid values fall back to
+    /// `system` when the theme is resolved, so older copies and corrupt files
+    /// remain safe.
+    #[serde(default = "default_theme")]
+    pub theme: String,
+
     // --- window geometry ---
     /// Per-window geometry. This Wayland-only port writes `[width, height]`
     /// (Wayland exposes no client-readable toplevel position); legacy PyQt
@@ -131,6 +139,7 @@ impl Default for Config {
             locales_dir: String::new(),
             icon_theme: "color".to_string(),
             icon_animation: true,
+            theme: default_theme(),
             window_sizes: default_window_sizes(),
             split_sizes: HashMap::new(),
             sidebar_collapsed: false,
@@ -158,6 +167,10 @@ impl Default for Config {
 
 fn default_table_zoom() -> f64 {
     1.0
+}
+
+fn default_theme() -> String {
+    crate::theme::THEME_SYSTEM.to_string()
 }
 
 fn default_window_sizes() -> HashMap<String, Vec<u32>> {
@@ -672,6 +685,19 @@ mod tests {
         assert_eq!(cfg.webseed_port, 8081);
         assert!(cfg.autostart_on_launch);
         assert!(cfg.dht_enabled);
+    }
+
+    #[test]
+    fn theme_defaults_to_system_and_roundtrips() {
+        let cfg = Config::default();
+        assert_eq!(cfg.theme, crate::theme::THEME_SYSTEM);
+        let mut value = serde_json::to_value(&cfg).unwrap();
+        value["theme"] = serde_json::json!(crate::theme::THEME_BASALT_DARK);
+        let loaded: Config = serde_json::from_value(value).unwrap();
+        assert_eq!(loaded.theme, crate::theme::THEME_BASALT_DARK);
+
+        let old: Config = serde_json::from_str(r#"{"service":"basalt"}"#).unwrap();
+        assert_eq!(old.theme, crate::theme::THEME_SYSTEM);
     }
 
     #[test]

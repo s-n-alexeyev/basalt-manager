@@ -96,40 +96,35 @@ struct BoardPalette {
     page_bg: Color32,
     outline: Color32,
     tiers: [Color32; 4],
+    heat: [Color32; 6],
 }
 
 fn palette(ui: &Ui) -> BoardPalette {
-    let light = !ui.visuals().dark_mode;
-    let bg = widgets::pane_fill(ui);
-    let page_bg = widgets::page_fill(ui);
-    // Tier 3 (SSD) is painted as an outlined neutral cell (see
-    // `paint_tier_swatch` / map painters); its palette slot mirrors the map
-    // background and never carries an invented amber fill.
-    let tiers = if light {
-        [
-            Color32::from_rgb(0x8C, 0x9B, 0xAE),
-            Color32::from_rgb(0x7B, 0x68, 0xCC),
-            Color32::from_rgb(0x69, 0x74, 0x80),
-            page_bg,
-        ]
-    } else {
-        [
-            Color32::from_rgb(0xC2, 0xCA, 0xD0),
-            Color32::from_rgb(0x9A, 0x86, 0xE0),
-            Color32::from_rgb(0x5E, 0x6A, 0x75),
-            page_bg,
-        ]
-    };
-    let _ = light;
+    let t = &crate::ui::theme::current(ui).tokens;
+    let bg = t.pane.into();
+    let page_bg = t.ssd_fill.into();
     BoardPalette {
-        accent: ui.visuals().selection.bg_fill,
-        weak: ui.visuals().weak_text_color(),
-        text: ui.visuals().text_color(),
-        strong: ui.visuals().strong_text_color(),
+        accent: t.accent.into(),
+        weak: t.weak_text.into(),
+        text: t.text.into(),
+        strong: t.strong_text.into(),
         bg,
         page_bg,
-        outline: mix(bg, widgets::pane_border_color(ui), 0.72),
-        tiers,
+        outline: t.ssd_outline.into(),
+        tiers: [
+            t.tier_vram.into(),
+            t.tier_peer.into(),
+            t.tier_cpu.into(),
+            t.ssd_fill.into(),
+        ],
+        heat: [
+            t.heat_0.into(),
+            t.heat_1.into(),
+            t.heat_2.into(),
+            t.heat_3.into(),
+            t.heat_4.into(),
+            t.heat_5.into(),
+        ],
     }
 }
 
@@ -139,26 +134,20 @@ fn palette(ui: &Ui) -> BoardPalette {
 /// surface while keeping the Console's colour progression.
 fn heat_color(t: f64, pal: &BoardPalette) -> Color32 {
     let t = t.clamp(0.0, 1.0);
-    let stops: [(f64, Color32); 6] = [
-        (0.0, mix(pal.bg, pal.accent, 0.12)),
-        (0.30, mix(pal.bg, pal.accent, 0.55)),
-        (0.48, mix(pal.bg, pal.accent, 0.82)),
-        (0.64, pal.accent),
-        (0.82, mix(pal.accent, Color32::WHITE, 0.42)),
-        (1.0, mix(pal.accent, Color32::WHITE, 0.80)),
-    ];
-    for pair in stops.windows(2) {
-        let (a0, c0) = (&pair[0], &pair[1]);
-        if t <= c0.0 {
-            let f = if c0.0 == a0.0 {
-                0.0
-            } else {
-                (t - a0.0) / (c0.0 - a0.0)
-            };
-            return mix(a0.1, c0.1, f);
+    let positions = [0.0, 0.30, 0.48, 0.64, 0.82, 1.0];
+    for pair in positions.windows(2) {
+        let (a0, c0) = (pair[0], pair[1]);
+        if t <= c0 {
+            let f = if c0 == a0 { 0.0 } else { (t - a0) / (c0 - a0) };
+            let index = positions
+                .iter()
+                .position(|x| *x == a0)
+                .unwrap_or(0)
+                .min(pal.heat.len() - 2);
+            return mix(pal.heat[index], pal.heat[index + 1], f);
         }
     }
-    Color32::WHITE
+    pal.heat[5]
 }
 
 /// Console `heatTop` + clamped ratio: live decode/prefill figures take the
@@ -593,7 +582,7 @@ fn paint_home_split_grip(ui: &Ui, rect: Rect, active: bool) {
     let center = rect.center();
     let pill = Rect::from_center_size(center, vec2(34.0, 6.0));
     let fill = if active {
-        crate::ui::accent_color(!ui.visuals().dark_mode)
+        crate::ui::theme::current(ui).tokens.accent.into()
     } else {
         widgets::pane_border_color(ui)
     };
@@ -1578,6 +1567,7 @@ impl BoardView {
         let map = &d.experts_map;
         let is_wmap = map.kind == "weights";
         let dense = is_wmap || d.engine.host_weight_bytes.is_some();
+        let map_open = (is_wmap || !dense) && !map.tier.is_empty();
         let title_key = if dense { "Weights" } else { "Experts" };
         let mut quals: Vec<String> = Vec::new();
         if !dense && d.requests.first().is_some() {
@@ -1599,6 +1589,9 @@ impl BoardView {
         if tiers.is_empty() {
             return;
         }
+        // The legend is derived from the same base-cell calculation as the hex
+        // map below (not from a second, independently hardcoded palette).
+        let legend_visuals = legend_cell_visuals(d, &tiers, dense, map_open, &pal);
         let first = &tiers[0];
         let val_str = if first.missing || first.value.is_none() {
             "-".to_string()
@@ -1654,20 +1647,14 @@ impl BoardView {
             let ur = paint_galley_on_baseline(&p, sx, baseline_y, ug, pal.weak);
             sx = ur.right() + 6.0;
         }
-        paint_tier_swatch(
-            &p,
-            pos2(sx, baseline_y - 10.0),
-            first.tier,
-            first.color,
-            &pal,
-        );
+        paint_tier_swatch(&p, pos2(sx, baseline_y - 10.0), legend_visuals[0]);
         sx += 9.0 + 5.0;
         paint_galley_on_baseline(&p, sx, baseline_y, &label_g, pal.weak);
 
         // Legend row under the figure: remaining tiers as swatch + name + value.
         let ly = rect.top() + HERO_SUB_TOP;
         let mut x = rect.left();
-        for spec in tiers.iter().skip(1) {
+        for (slot, spec) in tiers.iter().enumerate().skip(1) {
             let val_txt = if spec.missing || spec.value.is_none() {
                 "-".to_string()
             } else {
@@ -1687,7 +1674,7 @@ impl BoardView {
             if x + need > rect.right() {
                 break;
             }
-            paint_legend_tier_swatch(&p, pos2(x, ly + 1.0), spec.tier, spec.color, &pal);
+            paint_tier_swatch(&p, pos2(x, ly + 1.0), legend_visuals[slot]);
             let nx = x + 9.0 + 5.0;
             p.galley(pos2(nx, ly), ng.clone(), pal.weak);
             let vx = nx + ng.size().x + 4.0;
@@ -1952,13 +1939,12 @@ impl BoardView {
 #[derive(Clone, Debug)]
 struct TierSpec {
     label: String,
-    color: Color32,
     value: Option<f64>,
     tier: usize,
     missing: bool,
 }
 
-fn expert_tiers(d: &EngineDashboard, pal: &BoardPalette) -> Vec<TierSpec> {
+fn expert_tiers(d: &EngineDashboard, _pal: &BoardPalette) -> Vec<TierSpec> {
     let spill_on = spill_present(d);
     let resident =
         !spill_on && d.engine.expert_total > 0 && d.engine.expert_slots >= d.engine.expert_total;
@@ -1977,7 +1963,6 @@ fn expert_tiers(d: &EngineDashboard, pal: &BoardPalette) -> Vec<TierSpec> {
     let mut tiers = Vec::new();
     tiers.push(TierSpec {
         label: "VRAM".into(),
-        color: pal.tiers[0],
         value: hit.map(|h| h * (1.0 - peer.unwrap_or(0.0))),
         tier: 0,
         missing: hit.is_none(),
@@ -1993,7 +1978,6 @@ fn expert_tiers(d: &EngineDashboard, pal: &BoardPalette) -> Vec<TierSpec> {
         };
         tiers.push(TierSpec {
             label,
-            color: pal.tiers[1],
             value: Some(p),
             tier: 1,
             missing: false,
@@ -2001,7 +1985,6 @@ fn expert_tiers(d: &EngineDashboard, pal: &BoardPalette) -> Vec<TierSpec> {
     }
     tiers.push(TierSpec {
         label: "CPU".into(),
-        color: pal.tiers[2],
         value: hit.map(|h| ((1.0 - h) * (1.0 - peer.unwrap_or(0.0)) - ssd.unwrap_or(0.0)).max(0.0)),
         tier: 2,
         missing: hit.is_none(),
@@ -2009,7 +1992,6 @@ fn expert_tiers(d: &EngineDashboard, pal: &BoardPalette) -> Vec<TierSpec> {
     if spill_on {
         tiers.push(TierSpec {
             label: "SSD".into(),
-            color: pal.tiers[3],
             value: ssd,
             tier: 3,
             missing: ssd.is_none(),
@@ -2078,7 +2060,7 @@ fn with_warning_line(title: String, warning: Option<&str>) -> String {
     }
 }
 
-fn weights_tiers(d: &EngineDashboard, pal: &BoardPalette) -> Vec<TierSpec> {
+fn weights_tiers(d: &EngineDashboard, _pal: &BoardPalette) -> Vec<TierSpec> {
     let b = |o: Option<f64>| o.unwrap_or(0.0).max(0.0);
     let (spill_ram, ssd) = weights_spill_amounts(d);
     let ram = spill_ram + b(d.engine.host_embedding_bytes) + b(d.engine.host_vision_bytes);
@@ -2086,14 +2068,12 @@ fn weights_tiers(d: &EngineDashboard, pal: &BoardPalette) -> Vec<TierSpec> {
     let mut tiers = vec![
         TierSpec {
             label: "VRAM".into(),
-            color: pal.tiers[0],
             value: gpu,
             tier: 0,
             missing: gpu.is_none(),
         },
         TierSpec {
             label: "RAM".into(),
-            color: pal.tiers[2],
             value: Some(ram),
             tier: 2,
             missing: false,
@@ -2102,7 +2082,6 @@ fn weights_tiers(d: &EngineDashboard, pal: &BoardPalette) -> Vec<TierSpec> {
     if ssd > 0.0 {
         tiers.push(TierSpec {
             label: "SSD".into(),
-            color: pal.tiers[3],
             value: Some(ssd),
             tier: 3,
             missing: false,
@@ -2181,85 +2160,213 @@ fn split_classes(tiers: &[TierSpec], n: usize) -> Vec<Option<usize>> {
     out
 }
 
-/// Hex tier swatch of the hero and its legend row. VRAM/PCIe/CPU are filled
-/// with their own palette colours; SSD (tier 3) keeps the web Console's
-/// neutral outline so CPU and SSD stay distinct without inventing a legend
-/// colour, while CPU (slate fill) and SSD (outline) remain distinguishable.
-fn paint_tier_swatch(
-    p: &Painter,
-    pos: Pos2,
-    tier: usize,
-    color: Color32,
-    pal: &BoardPalette,
-) -> Rect {
+/// One hexagon cell exactly as the BASE visualization paints it, before any
+/// transient heat / spark / ripple overlay. The map painters and the legend
+/// swatches share this type, so a legend color cannot drift from the cells it
+/// explains.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct CellVisual {
+    fill: Color32,
+    stroke: Option<Stroke>,
+}
+
+fn swatch_points(pos: Pos2) -> Vec<Pos2> {
     let rect = Rect::from_min_size(pos, vec2(9.0, 10.0));
     let (l, t, r, b) = (rect.left(), rect.top(), rect.right(), rect.bottom());
     let cx = rect.center().x;
-    let pts = vec![
+    vec![
         pos2(cx, t),
         pos2(r, t + 0.25 * (b - t)),
         pos2(r, t + 0.75 * (b - t)),
         pos2(cx, b),
         pos2(l, t + 0.75 * (b - t)),
         pos2(l, t + 0.25 * (b - t)),
-    ];
-    let (fill, stroke) = if tier == 3 {
-        (pal.page_bg, Stroke::new(1.1, pal.outline))
-    } else {
-        (color, Stroke::NONE)
-    };
+    ]
+}
+
+fn paint_tier_swatch(p: &Painter, pos: Pos2, visual: CellVisual) -> Rect {
+    let rect = Rect::from_min_size(pos, vec2(9.0, 10.0));
+    let stroke = visual.stroke.unwrap_or(Stroke::NONE);
     p.add(egui::Shape::Path(PathShape::convex_polygon(
-        pts, fill, stroke,
+        swatch_points(pos),
+        visual.fill,
+        stroke,
     )));
     rect
 }
 
-/// Legend-row swatch drawn the way the hexagon visualisation paints the
-/// tier: the tier base colour at the stone-pass alpha of a typical (median)
-/// map cell, SSD as the map's neutral outlined hexagon. The legend row must
-/// not show a saturated copy of the palette next to the dimmed map cells
-/// (user 01.01.2027: «цвета должны браться согласно визуализации хексагона»).
-/// The hero suffix swatch keeps the solid [`paint_tier_swatch`] look.
-fn paint_legend_tier_swatch(
-    p: &Painter,
-    pos: Pos2,
-    tier: usize,
-    color: Color32,
-    pal: &BoardPalette,
-) -> Rect {
-    let rect = Rect::from_min_size(pos, vec2(9.0, 10.0));
-    let (l, t, r, b) = (rect.left(), rect.top(), rect.right(), rect.bottom());
-    let cx = rect.center().x;
-    let pts = vec![
-        pos2(cx, t),
-        pos2(r, t + 0.25 * (b - t)),
-        pos2(r, t + 0.75 * (b - t)),
-        pos2(cx, b),
-        pos2(l, t + 0.75 * (b - t)),
-        pos2(l, t + 0.25 * (b - t)),
-    ];
-    // Same alpha `paint_experts_stone` gives a median cell (v == med); the
-    // stone pass computes it in f64, so mirror that for an identical byte.
-    let op: f64 = 0.14 + 0.26 * (1.0 - (-1.0f64 / 6.0).exp());
-    let alpha = (op * 255.0).clamp(0.0, 255.0) as u8;
-    let (fill, stroke) = if tier == 3 {
-        (
-            with_alpha(pal.page_bg, alpha),
-            Stroke::new(
+/// Median lookup used by the stone pass. A missing / non-positive distribution
+/// degrades to one lookup per cell, exactly as the map painter does.
+fn stone_median(recent: &[f64]) -> f64 {
+    let mut sorted: Vec<f64> = recent.iter().copied().filter(|v| v.is_finite()).collect();
+    sorted.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    let med = sorted.get(sorted.len() >> 1).copied().unwrap_or(1.0);
+    if med <= 0.0 { 1.0 } else { med }
+}
+
+fn stone_opacity(value: f64, med: f64) -> f64 {
+    0.14 + 0.26 * (1.0 - (-value / med / 6.0).exp())
+}
+
+/// Base-cell style shared by the hex map and the legend. Tier 3 is the web
+/// Console's neutral outlined cell; the other tiers are filled with their
+/// theme color at the supplied base opacity.
+fn base_cell_style(tier: usize, opacity: f64, pal: &BoardPalette) -> CellVisual {
+    let alpha = (opacity.clamp(0.0, 1.0) * 255.0) as u8;
+    if tier >= 3 {
+        CellVisual {
+            fill: with_alpha(pal.page_bg, alpha),
+            stroke: Some(Stroke::new(
                 1.0,
                 with_alpha(
                     pal.outline,
                     ((alpha as f32) * 0.8 + 70.0).clamp(0.0, 235.0) as u8,
                 ),
-            ),
-        )
+            )),
+        }
     } else {
-        (with_alpha(color, alpha), Stroke::NONE)
-    };
-    p.add(egui::Shape::Path(PathShape::convex_polygon(
-        pts, fill, stroke,
-    )));
-    rect
+        CellVisual {
+            fill: with_alpha(pal.tiers[tier.min(pal.tiers.len() - 1)], alpha),
+            stroke: None,
+        }
+    }
+}
+
+/// Flat base pass (dense weights and the split fallback). It uses the same
+/// neutral SSD cell as the stone pass but the flat painter's simpler stroke
+/// alpha; keeping both formulas here prevents the legend from copying the
+/// wrong mode.
+fn flat_cell_style(tier: usize, opacity: f64, pal: &BoardPalette) -> CellVisual {
+    let alpha = (opacity.clamp(0.0, 1.0) * 255.0) as u8;
+    if tier >= 3 {
+        CellVisual {
+            fill: with_alpha(pal.page_bg, alpha),
+            stroke: Some(Stroke::new(1.0, with_alpha(pal.outline, alpha.max(90)))),
+        }
+    } else {
+        CellVisual {
+            fill: with_alpha(pal.tiers[tier.min(pal.tiers.len() - 1)], alpha),
+            stroke: None,
+        }
+    }
+}
+
+/// Alpha-composite a translucent map color over the surface behind the hex
+/// matrix. The legend stores this opaque result, so its color is the color
+/// actually produced by the visualization rather than another palette entry.
+fn composite_over(color: Color32, bg: Color32) -> Color32 {
+    let c = color.to_srgba_unmultiplied();
+    let a = c[3] as f32 / 255.0;
+    let mix = |fg: u8, back: u8| (back as f32 * (1.0 - a) + fg as f32 * a).round() as u8;
+    Color32::from_rgb(mix(c[0], bg.r()), mix(c[1], bg.g()), mix(c[2], bg.b()))
+}
+
+fn median_color(colors: &[Color32]) -> Color32 {
+    let mut channel = [Vec::new(), Vec::new(), Vec::new()];
+    for c in colors {
+        let rgb = c.to_srgba_unmultiplied();
+        channel[0].push(rgb[0]);
+        channel[1].push(rgb[1]);
+        channel[2].push(rgb[2]);
+    }
+    let mut out = [0u8; 3];
+    for (i, values) in channel.iter_mut().enumerate() {
+        values.sort_unstable();
+        out[i] = values[values.len() / 2];
+    }
+    Color32::from_rgb(out[0], out[1], out[2])
+}
+
+/// Legend colors derived from the BASE cells of the currently computed hex
+/// visualization. Experts use their actual `recent` distribution and the
+/// stone-pass alpha; dense weights use the flat 0.16 base pass; a split
+/// fallback uses its 0.85 pass. Live heat, sparks and ripples are excluded by
+/// design (user choice 01.01.2027: base cells without flashes).
+fn legend_cell_visuals(
+    d: &EngineDashboard,
+    tiers: &[TierSpec],
+    dense: bool,
+    map_open: bool,
+    pal: &BoardPalette,
+) -> Vec<CellVisual> {
+    let map = &d.experts_map;
+    let mut fills: Vec<Vec<Color32>> = vec![Vec::new(); tiers.len()];
+    let mut strokes: Vec<Vec<Color32>> = vec![Vec::new(); tiers.len()];
+    let mut default_opacity = 0.85;
+
+    if map_open {
+        if dense || map.kind == "weights" {
+            default_opacity = 0.16;
+            for (i, tier) in map.tier.iter().enumerate() {
+                let tier = (*tier).clamp(0, 3) as usize;
+                if let Some(slot) = tiers.iter().position(|x| x.tier == tier) {
+                    let visual = flat_cell_style(tier, default_opacity, pal);
+                    fills[slot].push(composite_over(visual.fill, pal.bg));
+                    if let Some(stroke) = visual.stroke {
+                        strokes[slot].push(composite_over(stroke.color, pal.bg));
+                    }
+                }
+                let _ = i;
+            }
+        } else {
+            let med = stone_median(&map.recent);
+            default_opacity = stone_opacity(med, med);
+            for (i, tier) in map.tier.iter().enumerate() {
+                let tier = (*tier).clamp(0, 3) as usize;
+                if let Some(slot) = tiers.iter().position(|x| x.tier == tier) {
+                    let value = map.recent.get(i).copied().unwrap_or(0.0);
+                    let visual = base_cell_style(tier, stone_opacity(value, med), pal);
+                    fills[slot].push(composite_over(visual.fill, pal.bg));
+                    if let Some(stroke) = visual.stroke {
+                        strokes[slot].push(composite_over(stroke.color, pal.bg));
+                    }
+                }
+            }
+        }
+    } else {
+        let classes = split_classes(tiers, SPLIT_CELLS);
+        for (i, class) in classes.iter().enumerate() {
+            let Some(tier) = *class else { continue };
+            let tier = tier.clamp(0, 3) as usize;
+            if let Some(slot) = tiers.iter().position(|x| x.tier == tier) {
+                let visual = flat_cell_style(tier, default_opacity, pal);
+                fills[slot].push(composite_over(visual.fill, pal.bg));
+                if let Some(stroke) = visual.stroke {
+                    strokes[slot].push(composite_over(stroke.color, pal.bg));
+                }
+            }
+            let _ = i;
+        }
+    }
+
+    let flat_mode = !map_open || dense || map.kind == "weights";
+    tiers
+        .iter()
+        .enumerate()
+        .map(|(slot, spec)| {
+            let visual = if fills[slot].is_empty() {
+                if flat_mode {
+                    flat_cell_style(spec.tier, default_opacity, pal)
+                } else {
+                    base_cell_style(spec.tier, default_opacity, pal)
+                }
+            } else {
+                CellVisual {
+                    fill: median_color(&fills[slot]),
+                    stroke: (!strokes[slot].is_empty())
+                        .then(|| Stroke::new(1.0, median_color(&strokes[slot]))),
+                }
+            };
+            // The map already chose its surface; make the swatch opaque so the
+            // legend itself does not introduce another alpha layer.
+            CellVisual {
+                fill: composite_over(visual.fill, pal.bg),
+                stroke: visual
+                    .stroke
+                    .map(|s| Stroke::new(s.width, composite_over(s.color, pal.bg))),
+            }
+        })
+        .collect()
 }
 
 fn hex_points(cx: f32, cy: f32, r: f32) -> Vec<Pos2> {
@@ -2395,23 +2502,15 @@ fn paint_flat_cells(
     opacity: f32,
     pal: &BoardPalette,
 ) {
-    let alpha = (opacity.clamp(0.0, 1.0) * 255.0) as u8;
     for (i, center) in layout.centers.iter().enumerate() {
         let pts = hex_points(center.x, center.y, layout.radius);
         match classes.get(i).copied().flatten() {
-            Some(tier) if tier >= 3 => {
-                let fill = with_alpha(pal.page_bg, alpha);
-                let stroke = Stroke::new(1.0, with_alpha(pal.outline, alpha.max(90)));
-                p.add(egui::Shape::Path(PathShape::convex_polygon(
-                    pts, fill, stroke,
-                )));
-            }
             Some(tier) => {
-                let color = with_alpha(pal.tiers[tier], alpha);
+                let visual = flat_cell_style(tier, opacity as f64, pal);
                 p.add(egui::Shape::Path(PathShape::convex_polygon(
                     pts,
-                    color,
-                    Stroke::NONE,
+                    visual.fill,
+                    visual.stroke.unwrap_or(Stroke::NONE),
                 )));
             }
             None => {
@@ -2433,36 +2532,17 @@ fn paint_experts_stone(
     recent: &[f64],
     pal: &BoardPalette,
 ) {
-    let mut sorted: Vec<f64> = recent.iter().copied().filter(|v| v.is_finite()).collect();
-    sorted.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-    let mut med = sorted.get(sorted.len() >> 1).copied().unwrap_or(1.0);
-    if med <= 0.0 {
-        med = 1.0;
-    }
+    let med = stone_median(recent);
     for (i, center) in layout.centers.iter().enumerate() {
         let tier = tiers.get(i).copied().unwrap_or(2).clamp(0, 3) as usize;
         let v = recent.get(i).copied().unwrap_or(0.0);
-        let op = 0.14 + 0.26 * (1.0 - (-v / med / 6.0).exp());
-        let alpha = (op * 255.0).clamp(0.0, 255.0) as u8;
+        let visual = base_cell_style(tier, stone_opacity(v, med), pal);
         let pts = hex_points(center.x, center.y, layout.radius);
-        // CPU keeps its slate fill; SSD is a neutral outlined cell (web
-        // Console style), so the two tiers never look identical and no new
-        // legend colour is invented.
-        if tier >= 3 {
-            let fill = with_alpha(pal.page_bg, alpha);
-            let stroke_alpha = ((alpha as f32) * 0.8 + 70.0).clamp(0.0, 235.0) as u8;
-            let stroke = Stroke::new(1.0, with_alpha(pal.outline, stroke_alpha));
-            p.add(egui::Shape::Path(PathShape::convex_polygon(
-                pts, fill, stroke,
-            )));
-        } else {
-            let fill = with_alpha(pal.tiers[tier], alpha);
-            p.add(egui::Shape::Path(PathShape::convex_polygon(
-                pts,
-                fill,
-                Stroke::NONE,
-            )));
-        }
+        p.add(egui::Shape::Path(PathShape::convex_polygon(
+            pts,
+            visual.fill,
+            visual.stroke.unwrap_or(Stroke::NONE),
+        )));
     }
 }
 
@@ -5779,11 +5859,12 @@ mod tests {
         let mut board = BoardView::default();
         let ctx = egui::Context::default();
         let size = vec2(1280.0, 900.0);
+        let mut accent = Color32::TRANSPARENT;
         let mut out = ctx.run_ui(headless_board_input(size, None), |ui| {
+            accent = crate::ui::theme::current(ui).tokens.accent.into();
             board.render(ui, &d, true, false);
         });
         out.textures_delta.clear();
-        let accent = ctx.global_style().visuals.selection.bg_fill;
         let amber = Color32::from_rgb(0xC9, 0xA2, 0x4B);
         let accent_steps: Vec<Color32> = vec![
             with_alpha(accent, 148),
@@ -6118,11 +6199,12 @@ mod tests {
         let d = prefill_dashboard();
         let mut board = BoardView::default();
         let ctx = egui::Context::default();
+        let mut accent = Color32::TRANSPARENT;
         let mut out = ctx.run_ui(headless_board_input(vec2(1280.0, 900.0), None), |ui| {
+            accent = crate::ui::theme::current(ui).tokens.accent.into();
             board.render(ui, &d, true, false);
         });
         out.textures_delta.clear();
-        let accent = ctx.global_style().visuals.selection.bg_fill;
         // The bright ramp steps (alpha ≥ 148) are pure accent / accent+white
         // mixes; the dim steps additionally mix with the pane background.
         let accent_steps: Vec<Color32> = vec![
@@ -6175,6 +6257,14 @@ mod tests {
             page_bg: Color32::BLACK,
             outline: Color32::GRAY,
             tiers: [Color32::RED, Color32::GREEN, Color32::BLUE, Color32::YELLOW],
+            heat: [
+                Color32::BLACK,
+                Color32::from_rgb(40, 40, 80),
+                Color32::from_rgb(80, 80, 160),
+                Color32::BLUE,
+                Color32::from_rgb(120, 120, 255),
+                Color32::WHITE,
+            ],
         }
     }
 
@@ -6407,6 +6497,14 @@ mod tests {
             page_bg: Color32::from_rgb(10, 10, 12),
             outline: Color32::from_rgb(90, 95, 105),
             tiers: [Color32::RED, Color32::GREEN, Color32::BLUE, Color32::YELLOW],
+            heat: [
+                Color32::BLACK,
+                Color32::from_rgb(40, 40, 80),
+                Color32::from_rgb(80, 80, 160),
+                Color32::BLUE,
+                Color32::from_rgb(120, 120, 255),
+                Color32::WHITE,
+            ],
         };
         // Without a request every tier is a dash: no placement fallback.
         let items = expert_tiers(&d, &pal);
@@ -6449,6 +6547,14 @@ mod tests {
             page_bg: Color32::BLACK,
             outline: Color32::GRAY,
             tiers: [Color32::RED, Color32::GREEN, Color32::BLUE, Color32::YELLOW],
+            heat: [
+                Color32::BLACK,
+                Color32::from_rgb(40, 40, 80),
+                Color32::from_rgb(80, 80, 160),
+                Color32::BLUE,
+                Color32::from_rgb(120, 120, 255),
+                Color32::WHITE,
+            ],
         };
         let tiers = weights_tiers(&d, &pal);
         let labels: Vec<&str> = tiers.iter().map(|i| i.label.as_str()).collect();
@@ -6463,13 +6569,12 @@ mod tests {
         assert!((ratio0 - 20.0 / 25.5).abs() < 0.01);
     }
 
-    /// User report 30.12.2026: first «легенда неверная, два одинаковых
-    /// значка» (CPU and SSD shared one hollow outline), then «зачем выдумал
-    /// цвет легенды для ssd???». Final choice through `question`: SSD keeps a
-    /// neutral outlined hexagon, CPU stays slate-filled; map cells follow the
-    /// same distinction and no amber fill is invented.
+    /// The legend is derived from the computed BASE cells of the current hex
+    /// visualization, not from a second hardcoded palette and not from the
+    /// transient heat overlay. SSD remains a neutral outlined cell; CPU stays
+    /// a filled tier cell.
     #[test]
-    fn expert_legend_outlines_ssd_and_fills_cpu_without_invented_amber() {
+    fn expert_legend_uses_computed_base_cell_colors() {
         let mut d = EngineDashboard::default();
         d.live.state = "generating".into();
         d.live.tok_s = 10.0;
@@ -6483,7 +6588,7 @@ mod tests {
         d.experts_map.total = 15360;
         d.experts_map.tier = (0..576).map(|i| if i % 2 == 0 { 2 } else { 3 }).collect();
         d.experts_map.routed = vec![1.0; 576];
-        d.experts_map.recent = vec![1.0; 576];
+        d.experts_map.recent = (0..576).map(|i| 1.0 + (i % 7) as f64 * 0.1).collect();
         let v = serde_json::json!({
             "live": {"state": "generating"},
             "requests": [{
@@ -6499,6 +6604,27 @@ mod tests {
             board.render(ui, &d, true, false)
         });
         out.textures_delta.clear();
+
+        // Recompute the expected swatches through the same pure helper used by
+        // the renderer. This is the single source of truth for both surfaces.
+        let mut pal = BoardPalette {
+            accent: Color32::WHITE,
+            weak: Color32::WHITE,
+            text: Color32::WHITE,
+            strong: Color32::WHITE,
+            bg: Color32::BLACK,
+            page_bg: Color32::BLACK,
+            outline: Color32::GRAY,
+            tiers: [Color32::RED, Color32::GREEN, Color32::BLUE, Color32::YELLOW],
+            heat: [Color32::BLACK; 6],
+        };
+        let mut palette_out = ctx.run_ui(Default::default(), |ui| {
+            pal = palette(ui);
+        });
+        palette_out.textures_delta.clear();
+        let tiers = expert_tiers(&d, &pal);
+        let expected = legend_cell_visuals(&d, &tiers, false, true, &pal);
+
         use egui::epaint::{ColorMode, PathStroke};
         let stroke_color = |s: &PathStroke| -> Color32 {
             match s.color {
@@ -6521,104 +6647,111 @@ mod tests {
                 }
             }
         }
-        assert_eq!(
-            legend.len(),
-            4,
-            "VRAM suffix + PCIe/CPU/SSD legend swatches"
-        );
-        assert!(
-            legend[0].1.width == 0.0 && legend[1].1.width == 0.0 && legend[2].1.width == 0.0,
-            "VRAM/PCIe/CPU swatches stay solid fills: {:?}",
-            legend
-        );
-        assert!(
-            legend[3].1.width > 0.0,
-            "SSD swatch must be outlined, not an invented solid amber fill: {:?}",
-            legend[3]
-        );
+        assert_eq!(legend.len(), expected.len(), "one swatch per legend tier");
+        for (i, (fill, stroke)) in legend.iter().enumerate() {
+            assert_eq!(
+                *fill, expected[i].fill,
+                "legend swatch {i} must equal the computed base-cell composite"
+            );
+            assert_eq!(fill.a(), 255, "legend swatches are opaque composites");
+            let expected_stroke = expected[i].stroke.map(|s| s.width);
+            assert_eq!(
+                if stroke.width == 0.0 {
+                    None
+                } else {
+                    Some(stroke.width)
+                },
+                expected_stroke,
+                "legend swatch {i} outline must follow the base-cell style"
+            );
+            if let (Some(_), true) = (expected[i].stroke, stroke.width > 0.0) {
+                assert_eq!(stroke_color(stroke), expected[i].stroke.unwrap().color);
+            }
+        }
+
+        // The actual map cells composite to exactly those legend colors.
         let rgb3 = |c: Color32| -> [u8; 3] {
             let u = c.to_srgba_unmultiplied();
             [u[0], u[1], u[2]]
         };
         let near = |c: Color32, want: [u8; 3]| {
-            (0..3).all(|i| (rgb3(c)[i] as i32 - want[i] as i32).abs() <= 3)
+            (0..3).all(|i| (rgb3(c)[i] as i32 - want[i] as i32).abs() <= 2)
         };
-        // The rendered board uses the theme palette; derive CPU/SSD styles
-        // from the legend and require the map to paint matching cells.
-        let legend_cpu = legend[2].0;
-        let legend_ssd_fill = legend[3].0;
-        let legend_ssd_stroke = stroke_color(&legend[3].1);
         assert!(
-            legend[3].1.width > 0.0,
-            "SSD swatch must carry an outline stroke: {:?}",
-            legend[3]
-        );
-        assert_ne!(
-            legend_cpu.to_srgba_unmultiplied()[..3],
-            legend_ssd_fill.to_srgba_unmultiplied()[..3],
-            "CPU fill and SSD neutral outline fill must differ"
+            map.iter().any(|(f, st)| st.width == 0.0
+                && near(composite_over(*f, pal.bg), rgb3(expected[2].fill))),
+            "CPU map cells must composite to the CPU legend swatch"
         );
         assert!(
-            map.iter()
-                .any(|(f, st)| st.width == 0.0 && near(*f, rgb3(legend_cpu))),
-            "experts map must keep CPU cells filled with the CPU tier colour"
+            map.iter().any(|(f, st)| st.width > 0.0
+                && near(composite_over(*f, pal.bg), rgb3(expected[3].fill))
+                && near(
+                    composite_over(stroke_color(st), pal.bg),
+                    rgb3(expected[3].stroke.unwrap().color)
+                )),
+            "SSD map cells must composite to the SSD legend swatch and outline"
         );
-        assert!(
-            map.iter().any(|(f, st)| {
-                st.width > 0.0
-                    && near(*f, rgb3(legend_ssd_fill))
-                    && near(stroke_color(st), rgb3(legend_ssd_stroke))
-            }),
-            "experts map must paint SSD cells as neutral outlined hexagons matching the legend"
-        );
-        // The legend swatch carries the stone-pass alpha of a typical map
-        // cell: the legend colours follow the hexagon visualisation
-        // (user 01.01.2027: «цвета должны браться согласно визуализации
-        // хексагона»), not a saturated copy of the palette.
-        let map_cpu = map
-            .iter()
-            .find(|(f, st)| st.width == 0.0 && near(*f, rgb3(legend_cpu)))
-            .map(|(f, _)| *f)
-            .unwrap();
-        assert_eq!(
-            legend_cpu.a(),
-            map_cpu.a(),
-            "legend CPU swatch alpha == map cell alpha"
-        );
-        let map_ssd = map
-            .iter()
-            .find(|(f, st)| {
-                st.width > 0.0
-                    && near(*f, rgb3(legend_ssd_fill))
-                    && near(stroke_color(st), rgb3(legend_ssd_stroke))
-            })
-            .map(|(f, _)| *f)
-            .unwrap();
-        assert_eq!(
-            legend_ssd_fill.a(),
-            map_ssd.a(),
-            "legend SSD swatch alpha == map cell alpha"
-        );
-        // No filled invented amber on the map or in the legend.
+
+        // No invented amber fill in either surface.
         let invented_amber = [0xC9u8, 0xA2, 0x4B];
-        assert!(
-            !map.iter().any(|(f, _)| near(*f, invented_amber)),
-            "invented amber fill must be gone from the experts map"
-        );
-        assert!(
-            !legend.iter().any(|(f, _)| near(*f, invented_amber)),
-            "invented amber fill must be gone from the legend"
-        );
-        // Палитра Обзора тоже не хранит янтарный tier 3.
-        let mut out2 = ctx.run_ui(Default::default(), |ui| {
-            let pal = palette(ui);
-            assert!(
-                pal.tiers.iter().all(|c| !near(*c, invented_amber)),
-                "palette must not carry an invented amber tier: {:?}",
-                pal.tiers
-            );
+        assert!(!map.iter().any(|(f, _)| near(*f, invented_amber)));
+        assert!(!legend.iter().any(|(f, _)| near(*f, invented_amber)));
+        assert!(pal.tiers.iter().all(|c| !near(*c, invented_amber)));
+    }
+
+    #[test]
+    fn legend_base_cells_ignore_heat_overlay_but_track_recent_data() {
+        let mut d = EngineDashboard::default();
+        d.live.state = "generating".into();
+        d.engine.model = "M".into();
+        d.engine.expert_slots = 640;
+        d.engine.expert_total = 15360;
+        d.experts_map.kind = "experts".into();
+        d.experts_map.total = 15360;
+        d.experts_map.tier = vec![0, 1, 2];
+        d.experts_map.routed = vec![0.0; 3];
+        d.experts_map.recent = vec![1.0, 8.0, 3.0];
+        let v = serde_json::json!({
+            "live": {"state": "generating"},
+            "requests": [{"id":"r","time":1.0,"hit_rate":1.0,"pcie_share":0.0,"ssd_share":0.0}]
         });
-        out2.textures_delta.clear();
+        d.requests = crate::engine_dashboard::parse_dashboard_value(&v)
+            .unwrap()
+            .requests;
+        let pal = BoardPalette {
+            accent: Color32::from_rgb(100, 100, 220),
+            weak: Color32::WHITE,
+            text: Color32::WHITE,
+            strong: Color32::WHITE,
+            bg: Color32::BLACK,
+            page_bg: Color32::BLACK,
+            outline: Color32::GRAY,
+            tiers: [Color32::RED, Color32::GREEN, Color32::BLUE, Color32::YELLOW],
+            heat: [Color32::WHITE; 6],
+        };
+        let tiers = expert_tiers(&d, &pal);
+        let calm = legend_cell_visuals(&d, &tiers, false, true, &pal);
+        // Heat is not an input to the base-cell legend calculation; changing
+        // the palette's heat ramp must not alter it.
+        let mut hot_pal = BoardPalette {
+            accent: pal.accent,
+            weak: pal.weak,
+            text: pal.text,
+            strong: pal.strong,
+            bg: pal.bg,
+            page_bg: pal.page_bg,
+            outline: pal.outline,
+            tiers: pal.tiers,
+            heat: [Color32::BLACK; 6],
+        };
+        hot_pal.heat = [Color32::BLACK; 6];
+        let hot = legend_cell_visuals(&d, &tiers, false, true, &hot_pal);
+        assert_eq!(calm, hot);
+        // A higher lookup rate changes the stone-pass alpha, so the legend
+        // follows the computed visualization rather than a fixed 0.18 alpha.
+        d.experts_map.recent = vec![8.0, 8.0, 8.0];
+        let busy = legend_cell_visuals(&d, &tiers, false, true, &pal);
+        assert_ne!(calm[0].fill, busy[0].fill);
     }
 
     fn test_board_dashboard() -> EngineDashboard {

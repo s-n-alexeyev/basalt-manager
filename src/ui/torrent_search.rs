@@ -654,7 +654,7 @@ impl TorrentSearchApp {
                     outcome.icon_rect.center(),
                     12.5,
                     phase,
-                    crate::ui::accent_color(!ui.visuals().dark_mode),
+                    crate::ui::theme::current(ui).tokens.accent.into(),
                 );
                 let _ = outcome.icon_resp.on_hover_text(i18n::tr("Searching…"));
                 ui.ctx()

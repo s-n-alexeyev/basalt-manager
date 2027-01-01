@@ -1515,10 +1515,11 @@ impl SetupWizardApp {
                     }
 
                     if !self.status.is_empty() {
-                        let color = if self.status_ok {
-                            egui::Color32::GREEN
+                        let t = &crate::ui::theme::current(ui).tokens;
+                        let color: egui::Color32 = if self.status_ok {
+                            t.success.into()
                         } else {
-                            egui::Color32::RED
+                            t.error.into()
                         };
                         ui.add_space(4.0);
                         ui.colored_label(color, &self.status);

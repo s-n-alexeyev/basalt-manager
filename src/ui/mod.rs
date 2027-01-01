@@ -22,6 +22,7 @@ pub mod prompt;
 pub mod settings;
 pub mod setup_wizard;
 pub mod start_remedy;
+pub mod theme;
 pub mod torrent_create;
 pub mod torrent_runtime;
 pub mod torrent_search;
@@ -224,6 +225,10 @@ pub struct Context {
     /// (Models rescan, Logs follow source, Bench tools) refresh when it
     /// changes; language and theme apply globally by themselves.
     pub cfg_generation: Arc<AtomicU64>,
+    /// Local Settings live-preview override. It is never written to
+    /// `config.json`; Save commits the selected theme id through the normal
+    /// config path and Cancel clears this field.
+    pub theme_preview: Mutex<Option<Arc<crate::theme::Theme>>>,
 }
 
 pub type Shared = Arc<Context>;
@@ -258,6 +263,7 @@ pub fn new_context(cfg: Config, sudo: Sudo, rt: Handle) -> Shared {
         pass_denied_until: Mutex::new(None),
         update: Mutex::new(crate::ui::update_check::UpdateScheduler::default()),
         dialog_opener: Mutex::new(None),
+        theme_preview: Mutex::new(None),
         cfg_mtime_seen: Mutex::new(
             std::fs::metadata(crate::paths::config_path())
                 .and_then(|m| m.modified())
@@ -969,38 +975,13 @@ pub fn themed_visuals(light: bool) -> egui::Visuals {
 /// already read the fresh system accent, so the selection fill and the tab
 /// underline never disagree through the cache).
 pub fn themed_visuals_with_accent(light: bool, accent: egui::Color32) -> egui::Visuals {
-    let mut v = if light {
-        egui::Visuals::light()
+    let accent = crate::theme::Rgb(accent.r(), accent.g(), accent.b());
+    let tokens = if light {
+        crate::theme::ThemeTokens::basalt_light(accent)
     } else {
-        egui::Visuals::dark()
+        crate::theme::ThemeTokens::basalt_dark(accent)
     };
-    if light {
-        v.override_text_color = Some(egui::Color32::from_rgb(0x23, 0x26, 0x29));
-        v.weak_text_color = Some(egui::Color32::from_rgb(0x6B, 0x72, 0x80));
-    } else {
-        v.override_text_color = Some(egui::Color32::from_rgb(0xEF, 0xF0, 0xF1));
-        v.weak_text_color = Some(egui::Color32::from_rgb(0x9A, 0xA0, 0xA8));
-    }
-    // Widget chrome (buttons, checkboxes, combos, tabs…) takes its text from
-    // `widgets.*.fg_stroke`, NOT from `override_text_color` — without this the
-    // whole UI stays dim grey next to the Qt palette.
-    let chrome = if light {
-        egui::Color32::from_rgb(0x23, 0x26, 0x29)
-    } else {
-        egui::Color32::from_rgb(0xEF, 0xF0, 0xF1)
-    };
-    v.widgets.inactive.fg_stroke.color = chrome;
-    v.widgets.hovered.fg_stroke.color = chrome;
-    v.widgets.active.fg_stroke.color = chrome;
-    // Selected rows / buttons use the system accent (original Qt
-    // QPalette.Highlight; fallback violet only when the system gives none),
-    // same color as the selected tab underline.
-    v.selection.bg_fill = accent;
-    // Links follow the system accent as well (user request 29.12.2026:
-    // «ссылки в обзоре и HF тоже акцентным цветом») — repository/path links
-    // on Overview, README/tag links in the HF tab, everywhere.
-    v.hyperlink_color = accent;
-    v
+    theme::visuals_for_tokens(light, &tokens)
 }
 
 /// System accent color (what the original Qt app sees as `QPalette.Highlight`;
@@ -1010,8 +991,7 @@ pub fn themed_visuals_with_accent(light: bool, accent: egui::Color32) -> egui::V
 pub fn resolve_accent(system: Option<[u8; 3]>, light: bool) -> egui::Color32 {
     match system {
         Some([r, g, b]) => egui::Color32::from_rgb(r, g, b),
-        None if light => egui::Color32::from_rgb(0x6D, 0x28, 0xD9),
-        None => egui::Color32::from_rgb(0x8B, 0x5C, 0xF6),
+        None => crate::theme::fallback_accent(light).into(),
     }
 }
 
@@ -1025,22 +1005,19 @@ pub fn status_toggle_colors(
     light: bool,
     accent: Option<[u8; 3]>,
 ) -> ([u8; 3], [u8; 3]) {
-    let track = if active {
-        if light {
-            [0x23, 0x26, 0x29]
-        } else {
-            [0xEF, 0xF0, 0xF1]
-        }
+    let accent = crate::theme::Rgb(
+        resolve_accent(accent, light).r(),
+        resolve_accent(accent, light).g(),
+        resolve_accent(accent, light).b(),
+    );
+    let tokens = if light {
+        crate::theme::ThemeTokens::basalt_light(accent)
     } else {
-        [0x71, 0x71, 0x7A]
+        crate::theme::ThemeTokens::basalt_dark(accent)
     };
-    let knob = if active {
-        let c = resolve_accent(accent, light);
-        [c.r(), c.g(), c.b()]
-    } else {
-        [255, 255, 255]
-    };
-    (track, knob)
+    let track = if active { tokens.strong_text } else { tokens.toggle_track_off };
+    let knob = if active { tokens.accent } else { tokens.on_accent };
+    (track.to_array(), knob.to_array())
 }
 
 /// [`status_toggle_colors`] with the cached system theme and accent colour
@@ -1054,11 +1031,21 @@ pub fn status_toggle_colors_live(active: bool) -> ([u8; 3], [u8; 3]) {
 /// The page background the accent is validated against (the darkest common
 /// surface the accent is painted on: page strip, cards sit on top of it).
 pub fn accent_bg(light: bool) -> egui::Color32 {
-    if light {
-        egui::Color32::from_rgb(0xEF, 0xF0, 0xF1)
+    let accent = resolve_accent(None, light);
+    let tokens = if light {
+        crate::theme::ThemeTokens::basalt_light(crate::theme::Rgb(
+            accent.r(),
+            accent.g(),
+            accent.b(),
+        ))
     } else {
-        egui::Color32::from_rgb(0x0F, 0x10, 0x12)
-    }
+        crate::theme::ThemeTokens::basalt_dark(crate::theme::Rgb(
+            accent.r(),
+            accent.g(),
+            accent.b(),
+        ))
+    };
+    tokens.page.into()
 }
 
 /// Accent adjusted for readability on the app surfaces: a low-contrast

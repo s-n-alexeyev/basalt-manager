@@ -262,12 +262,8 @@ fn about_paragraphs() -> std::sync::Arc<Vec<Vec<Seg>>> {
     guard.1.clone()
 }
 
-fn link_color(dark: bool) -> Color32 {
-    if dark {
-        Color32::from_rgb(0xCB, 0xD5, 0xE1)
-    } else {
-        Color32::from_rgb(0x1E, 0x29, 0x3B)
-    }
+fn link_color(ui: &egui::Ui) -> Color32 {
+    crate::ui::theme::current(ui).tokens.link.into()
 }
 
 /// Logo palette for the About header: the configured tray-icon style with the
@@ -428,9 +424,8 @@ impl AboutApp {
         }
 
         let paras = about_paragraphs();
-        let dark = ui.visuals().dark_mode;
         let body_text = ui.visuals().text_color();
-        let lcolor = link_color(dark);
+        let lcolor = link_color(ui);
         let strong_color = ui.visuals().strong_text_color();
 
         // Measure the natural unwrapped body width and the height wrapped at
@@ -534,7 +529,7 @@ impl AboutApp {
         let paras = about_paragraphs();
         let dark = ui.visuals().dark_mode;
         let body_text = ui.visuals().text_color();
-        let lcolor = link_color(dark);
+        let lcolor = link_color(ui);
         let strong_color = ui.visuals().strong_text_color();
         let body_w = self.body_w;
 
@@ -962,9 +957,19 @@ mod tests {
     }
 
     #[test]
-    fn original_link_colors_match_palette() {
-        assert_eq!(link_color(true), Color32::from_rgb(0xCB, 0xD5, 0xE1));
-        assert_eq!(link_color(false), Color32::from_rgb(0x1E, 0x29, 0x3B));
+    fn link_colors_follow_active_theme() {
+        let ctx = egui::Context::default();
+        let mut color = Color32::TRANSPARENT;
+        let mut _out = ctx.run_ui(Default::default(), |ui| {
+            crate::ui::theme::install(
+                ui.ctx(),
+                &crate::theme::catalog::load(crate::theme::THEME_BASALT_DARK),
+            );
+            color = link_color(ui);
+        });
+        _out.textures_delta.clear();
+        let dark = crate::theme::ThemeTokens::basalt_dark(crate::theme::Rgb(139, 92, 246));
+        assert_eq!(color, dark.link.into());
     }
 
     #[test]
