@@ -2168,59 +2168,75 @@ fn render_theme_editor_card(
         if let Some(i) = bar.clicked {
             editor.category = i.min(specs.len() - 1);
         }
-        // Content card flush with the tab row: no vertical gap, `tab_pane`
-        // tone equal to the selected tab, top edge squared under the row so
-        // no notch appears under the first/last chip (same trick as
-        // `widgets::tab_pane`).
+        // Content card flush with the tab row (user report 02.01.2027: the
+        // tabs still looked detached from the content). The card is painted
+        // with EXPLICIT geometry at the row bottom — no `Frame`/spacing
+        // interplay that could leave a gap — deterministic height
+        // `demo_h + gap + role_h + margins`; the top edge is squared under
+        // the row so the selected tab (same `tab_pane` tone) merges into it
+        // without a notch, exactly like `widgets::tab_pane` on the pages.
         ui.spacing_mut().item_spacing.y = 0.0;
         let margin = 8.0;
-        let card = egui::Frame::new()
-            .fill(crate::ui::widgets::tab_pane_fill(ui))
-            .corner_radius(egui::CornerRadius::same(
-                crate::ui::widgets::CORNER_R as u8,
-            ))
-            .inner_margin(egui::Margin::same(8));
-        card.show(ui, |ui| {
-            let outer_min = ui.min_rect().min - egui::vec2(margin, margin);
-            let outer_right = outer_min.x + ui.min_rect().width() + 2.0 * margin;
-            let patch_right = bar.row_right.min(outer_right);
-            if patch_right > outer_min.x {
-                ui.painter().rect_filled(
-                    egui::Rect::from_min_max(
-                        outer_min,
-                        egui::pos2(
-                            patch_right,
-                            outer_min.y + crate::ui::widgets::CORNER_R as f32,
-                        ),
+        let demo_h = 270.0;
+        let role_h = 300.0;
+        let card_h = demo_h + 8.0 + role_h + 2.0 * margin;
+        let card_rect = egui::Rect::from_min_size(
+            ui.cursor().min,
+            egui::vec2(ui.available_width(), card_h),
+        );
+        let fill = crate::ui::widgets::tab_pane_fill(ui);
+        ui.painter().rect_filled(
+            card_rect,
+            egui::CornerRadius::same(crate::ui::widgets::CORNER_R as u8),
+            fill,
+        );
+        let patch_right = bar.row_right.min(card_rect.right());
+        if patch_right > card_rect.left() {
+            ui.painter().rect_filled(
+                egui::Rect::from_min_max(
+                    egui::pos2(card_rect.left(), card_rect.top()),
+                    egui::pos2(
+                        patch_right,
+                        card_rect.top() + crate::ui::widgets::CORNER_R as f32,
                     ),
-                    0,
-                    crate::ui::widgets::tab_pane_fill(ui),
+                ),
+                0,
+                fill,
+            );
+        }
+        let inner = card_rect.shrink(margin);
+        ui.scope_builder(
+            egui::UiBuilder::new()
+                .max_rect(inner)
+                .layout(egui::Layout::top_down(egui::Align::Min)),
+            |ui| {
+                ui.spacing_mut().item_spacing.y = 8.0;
+                // Demo window: natural row height at normal widths (the
+                // internal scroll is only a fallback for narrow windows).
+                ui.allocate_ui_with_layout(
+                    egui::vec2(ui.available_width(), demo_h),
+                    egui::Layout::top_down(egui::Align::Min),
+                    |ui| {
+                        egui::ScrollArea::vertical()
+                            .id_salt("theme_demo_scroll")
+                            .show(ui, |ui| {
+                                theme_demo_panel(ui, editor.tokens.as_ref());
+                            });
+                    },
                 );
-            }
-            ui.spacing_mut().item_spacing.y = 8.0;
-            // Demo window: fixed height, internal scroll for wrapped rows.
-            let demo_h = 150.0;
-            ui.allocate_ui_with_layout(
-                egui::vec2(ui.available_width(), demo_h),
-                egui::Layout::top_down(egui::Align::Min),
-                |ui| {
-                    egui::ScrollArea::vertical()
-                        .id_salt("theme_demo_scroll")
-                        .show(ui, |ui| {
-                            theme_demo_panel(ui, editor.tokens.as_ref());
-                        });
-                },
-            );
-            // Role list: fixed height (its own scroll inside).
-            let role_h = 300.0;
-            ui.allocate_ui_with_layout(
-                egui::vec2(ui.available_width(), role_h),
-                egui::Layout::top_down(egui::Align::Min),
-                |ui| {
-                    render_theme_role_list(ui, editor, shared);
-                },
-            );
-        });
+                // Role list: fixed height (its own scroll inside).
+                ui.allocate_ui_with_layout(
+                    egui::vec2(ui.available_width(), role_h),
+                    egui::Layout::top_down(egui::Align::Min),
+                    |ui| {
+                        render_theme_role_list(ui, editor, shared);
+                    },
+                );
+            },
+        );
+        // The outer page frame sizes to the allocated content: advance the
+        // cursor over the whole card so it is never clipped.
+        ui.advance_cursor_after_rect(card_rect);
     });
 }
 
@@ -2320,14 +2336,11 @@ fn theme_demo_panel(ui: &mut Ui, t: Option<&crate::theme::ThemeTokens>) {
         sw: 0,
         se: 0,
     };
-    ui.painter().rect_filled(
-        egui::Rect::from_min_size(rect.min, egui::vec2(70.0, 20.0)),
-        chip,
-        c32(t.tab_inactive),
-    );
+    let idle = egui::Rect::from_min_size(rect.min, egui::vec2(70.0, 20.0));
+    ui.painter().rect_filled(idle, chip, c32(t.tab_inactive));
     let sel = egui::Rect::from_min_size(
         egui::pos2(rect.min.x + 76.0, rect.min.y),
-        egui::vec2(70.0, 20.0),
+        egui::vec2(86.0, 20.0),
     );
     ui.painter().rect_filled(sel, chip, c32(t.tab_pane));
     ui.painter().rect_filled(
@@ -2338,7 +2351,14 @@ fn theme_demo_panel(ui: &mut Ui, t: Option<&crate::theme::ThemeTokens>) {
         0,
         c32(t.accent),
     );
-    let sel_label = demo_galley(ui, &font, i18n::tr("Text"));
+    // Labels like the real app tabs («Обзор» / «Настройка»).
+    let idle_label = demo_galley(ui, &font, i18n::tr("Overview"));
+    ui.painter().galley(
+        idle.center() - egui::vec2(idle_label.size().x / 2.0, idle_label.size().y / 2.0),
+        idle_label,
+        c32(t.weak_text),
+    );
+    let sel_label = demo_galley(ui, &font, i18n::tr("Model settings"));
     ui.painter().galley(
         sel.center() - egui::vec2(sel_label.size().x / 2.0, sel_label.size().y / 2.0),
         sel_label,
@@ -3675,6 +3695,42 @@ mod tests {
         assert!(
             t.iter().any(|x| x == &i18n::tr("Basalt Manager")),
             "demo window missing for a user theme"
+        );
+        // Seam geometry (user report 02.01.2027: «табы все еще оторваны от
+        // содержимого»): the content card top must coincide with the tab row
+        // bottom — the selected tab and the card are one surface.
+        let pane = {
+            let tokens = app.theme_editor.tokens.as_ref().unwrap();
+            egui::Color32::from_rgb(tokens.tab_pane.0, tokens.tab_pane.1, tokens.tab_pane.2)
+        };
+        let card = out
+            .shapes
+            .iter()
+            .find_map(|sh| match &sh.shape {
+                egui::epaint::Shape::Rect(r) if r.fill == pane && r.rect.height() > 400.0 => {
+                    Some(r.rect)
+                }
+                _ => None,
+            })
+            .expect("content card rect");
+        let chip = out
+            .shapes
+            .iter()
+            .find_map(|sh| match &sh.shape {
+                egui::epaint::Shape::Rect(r)
+                    if r.fill == pane
+                        && (r.rect.height() - crate::ui::widgets::TAB_H).abs() < 1.0 =>
+                {
+                    Some(r.rect)
+                }
+                _ => None,
+            })
+            .expect("selected tab chip rect");
+        assert!(
+            (card.top() - chip.bottom()).abs() < 0.5,
+            "tab row bottom {} must meet the card top {}",
+            chip.bottom(),
+            card.top()
         );
         // Built-in theme: no editor card AND no read-only status/hint plate
         // (user decision 01.01.2027: «только просмотр … она вообще не нужна»).
