@@ -5292,9 +5292,12 @@ fn render_code_block(ui: &mut Ui, code_lines: &[&str], clip: Rect) {
                     .inner_margin(egui::Margin::symmetric(3, 1))
                     .show(ui, |ui| {
                         ui.label(
+                            // The accent colour, not `selection.stroke`: after the
+                            // selection-text fix the stroke is the on-accent white,
+                            // which would vanish on the window-fill pill.
                             egui::RichText::new(i18n::tr("Copied"))
                                 .small()
-                                .color(ui.visuals().selection.stroke.color),
+                                .color(crate::ui::theme::current(ui).tokens.accent),
                         );
                     });
             });

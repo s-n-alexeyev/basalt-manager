@@ -43,7 +43,11 @@ pub fn visuals_for_tokens(theme_light: bool, t: &crate::theme::ThemeTokens) -> e
     v.weak_text_color = Some(to_color(t.weak_text));
     v.hyperlink_color = to_color(t.link);
     v.selection.bg_fill = to_color(t.accent);
-    v.selection.stroke = egui::Stroke::new(1.0, to_color(t.accent));
+    // The selected-text colour lives in `selection.stroke` (egui paints the
+    // selection background with `bg_fill` and the glyphs with `stroke.color`);
+    // reusing the accent for both made the letters invisible on the accent
+    // background (user report 01.01.2027: «при выделении не видно букв»).
+    v.selection.stroke = egui::Stroke::new(1.0, to_color(t.on_accent));
     v.window_fill = to_color(t.page);
     v.panel_fill = to_color(t.pane);
     v.faint_bg_color = to_color(t.tab_strip);
@@ -214,15 +218,21 @@ mod tests {
 
     #[test]
     fn visuals_carry_semantic_colors() {
-        let theme = Arc::new(crate::theme::catalog::load(crate::theme::THEME_BASALT_DARK));
-        let v = visuals(&theme);
-        assert_eq!(v.window_fill, to_color(theme.tokens.page));
-        assert_eq!(v.panel_fill, to_color(theme.tokens.pane));
-        assert_eq!(v.selection.bg_fill, to_color(theme.tokens.accent));
-        assert_eq!(v.hyperlink_color, to_color(theme.tokens.link));
-        assert_eq!(
-            v.widgets.hovered.bg_fill,
-            to_color(theme.tokens.table_hover)
-        );
+        for id in [crate::theme::THEME_BASALT_DARK, crate::theme::THEME_BASALT_LIGHT] {
+            let theme = Arc::new(crate::theme::catalog::load(id));
+            let v = visuals(&theme);
+            assert_eq!(v.window_fill, to_color(theme.tokens.page));
+            assert_eq!(v.panel_fill, to_color(theme.tokens.pane));
+            // Selected text: accent background, but the glyphs must take the
+            // on-accent colour so they stay readable (user report 01.01.2027).
+            assert_eq!(v.selection.bg_fill, to_color(theme.tokens.accent));
+            assert_eq!(v.selection.stroke.color, to_color(theme.tokens.on_accent));
+            assert_ne!(v.selection.stroke.color, v.selection.bg_fill);
+            assert_eq!(v.hyperlink_color, to_color(theme.tokens.link));
+            assert_eq!(
+                v.widgets.hovered.bg_fill,
+                to_color(theme.tokens.table_hover)
+            );
+        }
     }
 }
