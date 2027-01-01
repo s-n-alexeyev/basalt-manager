@@ -2072,21 +2072,13 @@ fn render_theme_tab(
                         if resp.hovered() {
                             mouse_hover = Some(id.clone());
                         }
-                        if editor.theme_combo_kbd == Some(idx) {
-                            // Keyboard cursor: accent underline under the entry.
-                            let accent = crate::ui::theme::current(ui).tokens.accent;
-                            ui.painter().rect_filled(
-                                egui::Rect::from_min_max(
-                                    egui::pos2(resp.rect.left(), resp.rect.bottom() - 2.0),
-                                    egui::pos2(resp.rect.right(), resp.rect.bottom()),
-                                ),
-                                0,
-                                c32(accent),
-                            );
-                            if kbd_changed {
-                                // Centre the cursor entry in the popup viewport.
-                                ui.scroll_to_rect(resp.rect, Some(egui::Align::Center));
-                            }
+                        if editor.theme_combo_kbd == Some(idx) && kbd_changed {
+                            // Centre the cursor entry in the popup viewport.
+                            // NO underline marker (user report 02.01.2027:
+                            // «зачем подчёркивание в списке????»): the list
+                            // stays clean; the cursor is visible via the live
+                            // theme preview and the scroll position.
+                            ui.scroll_to_rect(resp.rect, Some(egui::Align::Center));
                         }
                     }
                     editor.theme_combo_kbd_shown = editor.theme_combo_kbd;
