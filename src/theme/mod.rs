@@ -83,6 +83,30 @@ pub fn mix(a: Rgb, b: Rgb, t: f32) -> Rgb {
     Rgb(one(a.0, b.0), one(a.1, b.1), one(a.2, b.2))
 }
 
+/// The whole accent family of the visualizations is computed from the accent
+/// color (user request 01.01.2027: «цвета визуализации должны рассчитываться
+/// из акцентного цвета»). One recipe shared by the built-in themes and the
+/// KDE schemes so every theme's accent drives the Overview tiers and heat
+/// ramp consistently.
+pub fn derive_tiers(pane: Rgb, accent: Rgb) -> [Rgb; 3] {
+    [
+        mix(pane, accent, 0.30),
+        mix(pane, accent, 0.55),
+        mix(pane, accent, 0.80),
+    ]
+}
+
+pub fn derive_heat(pane: Rgb, accent: Rgb) -> [Rgb; 6] {
+    [
+        mix(pane, accent, 0.12),
+        mix(pane, accent, 0.55),
+        mix(pane, accent, 0.82),
+        accent,
+        mix(accent, Rgb::new(255, 255, 255), 0.42),
+        mix(accent, Rgb::new(255, 255, 255), 0.80),
+    ]
+}
+
 /// All application colors that the UI reads directly. The field names are the
 /// canonical semantic token keys; the theme editor lists them by group.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -159,6 +183,8 @@ impl ThemeTokens {
         let header = Rgb(0x31, 0x36, 0x3B);
         let border = header;
         let pane_border = Rgb(0x68, 0x6D, 0x77);
+        let [tier_vram, tier_peer, tier_cpu] = derive_tiers(pane, accent);
+        let [heat_0, heat_1, heat_2, heat_3, heat_4, heat_5] = derive_heat(pane, accent);
         Self {
             page,
             pane,
@@ -198,17 +224,17 @@ impl ThemeTokens {
             row_dup_hash: Rgb(0xF8, 0x71, 0x71),
             row_downloading: Rgb(0xFB, 0xBF, 0x24),
             row_partial: Rgb(0xFB, 0x92, 0x3C),
-            tier_vram: Rgb(0xC2, 0xCA, 0xD0),
-            tier_peer: Rgb(0x9A, 0x86, 0xE0),
-            tier_cpu: Rgb(0x5E, 0x6A, 0x75),
+            tier_vram,
+            tier_peer,
+            tier_cpu,
             ssd_fill: page,
             ssd_outline: pane_border,
-            heat_0: mix(pane, accent, 0.12),
-            heat_1: mix(pane, accent, 0.55),
-            heat_2: mix(pane, accent, 0.82),
-            heat_3: accent,
-            heat_4: mix(accent, Rgb::new(255, 255, 255), 0.42),
-            heat_5: mix(accent, Rgb::new(255, 255, 255), 0.80),
+            heat_0,
+            heat_1,
+            heat_2,
+            heat_3,
+            heat_4,
+            heat_5,
             json_key: Rgb(0x9C, 0xDC, 0xFE),
             json_string: Rgb(0xCE, 0x91, 0x78),
             json_number: Rgb(0xB5, 0xCE, 0xA8),
@@ -225,6 +251,8 @@ impl ThemeTokens {
         let header = page;
         let border = Rgb(0xB8, 0xBA, 0xBC);
         let pane_border = Rgb(0xA5, 0xAA, 0xB4);
+        let [tier_vram, tier_peer, tier_cpu] = derive_tiers(pane, accent);
+        let [heat_0, heat_1, heat_2, heat_3, heat_4, heat_5] = derive_heat(pane, accent);
         Self {
             page,
             pane,
@@ -264,17 +292,17 @@ impl ThemeTokens {
             row_dup_hash: Rgb(0xB9, 0x1C, 0x1C),
             row_downloading: Rgb(0xB4, 0x53, 0x09),
             row_partial: Rgb(0xC2, 0x41, 0x0C),
-            tier_vram: Rgb(0x8C, 0x9B, 0xAE),
-            tier_peer: Rgb(0x7B, 0x68, 0xCC),
-            tier_cpu: Rgb(0x69, 0x74, 0x80),
+            tier_vram,
+            tier_peer,
+            tier_cpu,
             ssd_fill: page,
             ssd_outline: pane_border,
-            heat_0: mix(pane, accent, 0.12),
-            heat_1: mix(pane, accent, 0.55),
-            heat_2: mix(pane, accent, 0.82),
-            heat_3: accent,
-            heat_4: mix(accent, Rgb::new(255, 255, 255), 0.42),
-            heat_5: mix(accent, Rgb::new(255, 255, 255), 0.80),
+            heat_0,
+            heat_1,
+            heat_2,
+            heat_3,
+            heat_4,
+            heat_5,
             json_key: Rgb(0x04, 0x51, 0xA5),
             json_string: Rgb(0xA3, 0x15, 0x15),
             json_number: Rgb(0x09, 0x86, 0x58),

@@ -1812,9 +1812,10 @@ fn render_theme_editor_card(
     editor: &mut ThemeEditorState,
     shared: &super::Shared,
 ) {
+    // Fill-only card (user request 01.01.2027: «тонкие обводные рамки нигде не
+    // используются» — panels/cards carry no outlines, only tone separation).
     let frame = egui::Frame::new()
         .fill(crate::ui::widgets::page_fill(ui))
-        .stroke(egui::Stroke::new(1.0, crate::ui::widgets::pane_border_color(ui)))
         .corner_radius(egui::CornerRadius::same(
             crate::ui::widgets::CORNER_R as u8,
         ))
@@ -1884,63 +1885,21 @@ fn render_theme_editor_filter(ui: &mut Ui, editor: &mut ThemeEditorState) {
     ) {
         editor.search.clear();
     }
-    ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing.x = 4.0;
-        for (idx, (group, _)) in theme_token_groups().iter().enumerate() {
-            if theme_chip(ui, &i18n::tr(group), idx == editor.category) {
-                editor.category = idx;
-            }
-        }
-    });
-}
-
-/// One category chip: the app's tab-chip palette (inactive / hover / pane
-/// tones, accent underline when selected), rounded.
-fn theme_chip(ui: &mut Ui, label: &str, selected: bool) -> bool {
-    let tokens = crate::ui::theme::current(ui).tokens;
-    let font = egui::TextStyle::Body.resolve(ui.style());
-    let galley = ui.ctx().fonts_mut(|f| {
-        f.layout_no_wrap(label.to_string(), font, egui::Color32::WHITE)
-    });
-    let (rect, resp) = ui.allocate_exact_size(
-        egui::vec2(galley.size().x + 20.0, 24.0),
-        egui::Sense::click(),
+    // Inner categories are drawn as the app's shared tab row (user request
+    // 01.01.2027: «если есть внутренние табы, то и оформляй их как табы!»).
+    let specs: Vec<crate::ui::widgets::TabSpec> = theme_token_groups()
+        .iter()
+        .map(|(group, _)| crate::ui::widgets::TabSpec::new(i18n::tr(group)))
+        .collect();
+    let bar = crate::ui::widgets::tab_bar_on_backdrop(
+        ui,
+        "theme_categories",
+        &specs,
+        editor.category,
     );
-    let fill = if selected {
-        crate::ui::widgets::tab_pane_fill(ui)
-    } else if resp.hovered() {
-        tokens.tab_hover.into()
-    } else {
-        tokens.tab_inactive.into()
-    };
-    ui.painter().rect(
-        rect,
-        egui::CornerRadius::same(6),
-        fill,
-        egui::Stroke::NONE,
-        egui::StrokeKind::Inside,
-    );
-    if selected {
-        let y = rect.bottom() - 1.0;
-        ui.painter().line_segment(
-            [
-                egui::pos2(rect.left() + 4.0, y),
-                egui::pos2(rect.right() - 4.0, y),
-            ],
-            egui::Stroke::new(2.0, tokens.accent),
-        );
+    if let Some(i) = bar.clicked {
+        editor.category = i.min(specs.len() - 1);
     }
-    let text_color = if selected {
-        tokens.strong_text
-    } else {
-        tokens.text
-    };
-    ui.painter().galley(
-        rect.center() - galley.size() / 2.0,
-        galley,
-        text_color.into(),
-    );
-    resp.clicked()
 }
 
 /// Contextual mini-preview (user decision 01.01.2027): a band sampling the
@@ -1949,9 +1908,9 @@ fn theme_chip(ui: &mut Ui, label: &str, selected: bool) -> bool {
 /// Painted straight from the editor tokens, so dragging the picker updates
 /// it immediately.
 fn theme_preview_strip(ui: &mut Ui, category: usize, t: &crate::theme::ThemeTokens) {
+    // Fill-only band (no outline, matching the app's card style).
     let frame = egui::Frame::new()
         .fill(c32(t.pane))
-        .stroke(egui::Stroke::new(1.0, t.border))
         .corner_radius(egui::CornerRadius::same(8))
         .inner_margin(egui::Margin::symmetric(8, 6));
     frame.show(ui, |ui| {
@@ -2269,18 +2228,17 @@ fn theme_token_row(
                 ui.scope_id().with("theme_swatch").with(key),
                 egui::Sense::click(),
             );
-            ui.painter().rect(
+            // Fill-only swatch (no outline, user request 01.01.2027).
+            ui.painter().rect_filled(
                 srect,
                 egui::CornerRadius::same(4),
                 egui::Color32::from(value),
-                egui::Stroke::new(1.0, tokens.border),
-                egui::StrokeKind::Inside,
             );
             if sresp.hovered() {
                 ui.painter().rect_stroke(
-                    srect.expand(1.0),
-                    egui::CornerRadius::same(5),
-                    egui::Stroke::new(1.5, tokens.accent),
+                    srect,
+                    egui::CornerRadius::same(4),
+                    egui::Stroke::new(1.5, c32(tokens.accent)),
                     egui::StrokeKind::Inside,
                 );
             }
@@ -2428,7 +2386,6 @@ fn render_theme_readonly_hint(ui: &mut Ui) {
     let tokens = crate::ui::theme::current(ui).tokens;
     let frame = egui::Frame::new()
         .fill(crate::ui::widgets::page_fill(ui))
-        .stroke(egui::Stroke::new(1.0, crate::ui::widgets::pane_border_color(ui)))
         .corner_radius(egui::CornerRadius::same(
             crate::ui::widgets::CORNER_R as u8,
         ))

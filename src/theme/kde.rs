@@ -473,24 +473,20 @@ pub fn resolve(scheme: &KdeScheme) -> ThemeTokens {
     tokens.row_dup_hash = error;
     tokens.row_downloading = if light { warning } else { tokens.info };
     tokens.row_partial = mix(warning, error, 0.35);
-    tokens.tier_vram = if light {
-        mix(text, pane, 0.32)
-    } else {
-        mix(text, pane, 0.18)
-    };
-    tokens.tier_peer = mix(accent, text, 0.18);
-    tokens.tier_cpu = if light {
-        mix(text, pane, 0.52)
-    } else {
-        mix(text, pane, 0.68)
-    };
+    // The whole accent family (tiers + heat ramp) is derived from the accent
+    // color via the shared recipe (user request 01.01.2027).
+    let [tier_vram, tier_peer, tier_cpu] = crate::theme::derive_tiers(pane, accent);
+    let [heat_0, heat_1, heat_2, heat_3, heat_4, heat_5] = crate::theme::derive_heat(pane, accent);
+    tokens.tier_vram = tier_vram;
+    tokens.tier_peer = tier_peer;
+    tokens.tier_cpu = tier_cpu;
     tokens.ssd_outline = pane_border;
-    tokens.heat_0 = mix(pane, accent, 0.12);
-    tokens.heat_1 = mix(pane, accent, 0.55);
-    tokens.heat_2 = mix(pane, accent, 0.82);
-    tokens.heat_3 = accent;
-    tokens.heat_4 = mix(accent, Rgb::new(255, 255, 255), 0.42);
-    tokens.heat_5 = mix(accent, Rgb::new(255, 255, 255), 0.80);
+    tokens.heat_0 = heat_0;
+    tokens.heat_1 = heat_1;
+    tokens.heat_2 = heat_2;
+    tokens.heat_3 = heat_3;
+    tokens.heat_4 = heat_4;
+    tokens.heat_5 = heat_5;
     tokens.json_key = if light {
         link
     } else {
