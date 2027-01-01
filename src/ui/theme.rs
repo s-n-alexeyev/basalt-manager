@@ -82,7 +82,14 @@ pub fn visuals_for_tokens(theme_light: bool, t: &crate::theme::ThemeTokens) -> e
 /// Install a theme in one egui context. Safe to call repeatedly; the pointer
 /// comparison in [`sync`] avoids needless `set_visuals` work.
 pub fn install(ctx: &Context, theme: &Theme) {
-    ctx.data_mut(|d| d.insert_temp(egui::Id::NULL, Arc::new(theme.clone())));
+    install_arc(ctx, &Arc::new(theme.clone()));
+}
+
+/// Install an already-shared theme [`Arc`] so [`sync`]'s pointer comparison
+/// stays stable (a fresh `Arc` per call would re-install the visuals every
+/// single frame).
+pub fn install_arc(ctx: &Context, theme: &Arc<Theme>) {
+    ctx.data_mut(|d| d.insert_temp(egui::Id::NULL, theme.clone()));
     ctx.set_visuals(visuals(theme));
 }
 
@@ -194,7 +201,9 @@ pub fn sync(ctx: &Context, shared: &super::Shared) {
         .data(|d| d.get_temp::<Arc<Theme>>(egui::Id::NULL))
         .is_some_and(|current| Arc::ptr_eq(&current, &theme));
     if !unchanged {
-        install(ctx, &theme);
+        // Share the very Arc `active` returned so the pointer comparison
+        // above is stable on the following frames.
+        install_arc(ctx, &theme);
     }
 }
 

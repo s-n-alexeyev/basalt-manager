@@ -106,6 +106,11 @@ struct ThemeEditorState {
     /// `SettingsApp` and drained on a later frame.
     theme_name_rx: Option<std::sync::mpsc::Receiver<Option<String>>>,
     theme_name_pending: Option<ThemeNamePrompt>,
+    /// Content key of the last preview installed into the UI context this
+    /// frame (`(theme id, tokens)`): [`Self::install_preview_now`] is called
+    /// every frame while the tab is on screen and must be a no-op unless the
+    /// preview actually changed.
+    preview_key: Option<(String, crate::theme::ThemeTokens)>,
     message: Option<ThemeMessage>,
 }
 
@@ -130,6 +135,7 @@ impl Default for ThemeEditorState {
             hex_edit: None,
             theme_name_rx: None,
             theme_name_pending: None,
+            preview_key: None,
             message: None,
         }
     }
@@ -204,6 +210,31 @@ impl ThemeEditorState {
         let mut preview = base.clone();
         preview.tokens = tokens;
         super::theme::set_preview(shared, Some(preview));
+    }
+
+    /// Apply the live preview to the UI context IN THE SAME FRAME (user
+    /// request 02.01.2027: «при выборе темы и акцента я должен сразу видеть,
+    /// как изменится облик приложения»). The host `theme::sync` would apply
+    /// it one logic tick later; installing here makes the choice visible
+    /// immediately. Guarded by [`Self::preview_key`]: called every frame
+    /// while the theme tab is on screen, it is a no-op unless the preview
+    /// content changed.
+    fn install_preview_now(&mut self, ui: &mut Ui) {
+        let Some(base) = self.selected.as_ref() else {
+            return;
+        };
+        let Some(tokens) = self.tokens else {
+            return;
+        };
+        let key = (base.id.clone(), tokens);
+        if self.preview_key.as_ref() == Some(&key) {
+            return;
+        }
+        self.preview_key = Some(key);
+        let mut preview = base.clone();
+        preview.tokens = tokens;
+        super::theme::install(ui.ctx(), &preview);
+        ui.ctx().request_repaint();
     }
 
     fn set_message(&mut self, kind: ThemeMessageKind, text: String) {
@@ -2085,6 +2116,9 @@ fn render_theme_tab(
         render_theme_editor_card(ui, editor, shared);
     }
     render_theme_message(ui, editor);
+    // Same-frame preview application (theme pick, accent pick, toolbar
+    // actions, stale-theme fallback all funnel through this one call).
+    editor.install_preview_now(ui);
 }
 
 /// Concrete [`egui::Color32`] from a theme token (the `From` impl makes the
@@ -3916,6 +3950,84 @@ mod tests {
             accent_swatch_color("auto", None, None),
             crate::theme::Rgb(139, 92, 246)
         );
+    }
+
+    /// The theme/accent choice repaints the window in the SAME frame (user
+    /// request 02.01.2027: «при выборе темы и акцента я должен сразу видеть,
+    /// как изменится облик приложения»): after `load_selected` /
+    /// `refresh_accent` the installed visuals must already reflect the new
+    /// theme/accent without waiting for the host tick or «Save».
+    #[test]
+    fn preview_applies_in_the_same_frame() {
+        let _lang = crate::ui::lang_test_guard();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let shared = crate::ui::new_context(
+            Config::default(),
+            crate::sudo::Sudo::new(""),
+            rt.handle().clone(),
+        );
+        let mut app = SettingsApp::new(shared.clone());
+        app.page_mode = true;
+        app.settings_tab = TAB_THEME;
+        let dark = crate::theme::catalog::load(crate::theme::THEME_BASALT_DARK);
+        let light = crate::theme::catalog::load(crate::theme::THEME_BASALT_LIGHT);
+        // A PRIVATE context: installing a preview theme must not leak into
+        // the process-wide `measure_context()` (later widget tests read the
+        // shared context's theme data and would see this test's theme).
+        let ctx = egui::Context::default();
+        let mut input = egui::RawInput::default();
+        input.screen_rect = Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(560.0, 400.0),
+        ));
+        input.viewports = std::iter::once((
+            egui::ViewportId::ROOT,
+            egui::ViewportInfo {
+                inner_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(560.0, 400.0),
+                )),
+                ..Default::default()
+            },
+        ))
+        .collect();
+        let mut out = ctx.run_ui(input, |ui| {
+            // `ui.visuals()` is a per-frame snapshot taken at UI start; the
+            // same-frame effect is visible in the context style itself.
+            let visuals = |ui: &Ui| ui.ctx().global_style().visuals.clone();
+            app.theme_editor.load_selected(&shared, &dark.id);
+            app.theme_editor.install_preview_now(ui);
+            assert_eq!(
+                visuals(ui).window_fill,
+                egui::Color32::from_rgb(
+                    dark.tokens.page.0,
+                    dark.tokens.page.1,
+                    dark.tokens.page.2
+                ),
+                "theme pick must repaint in the same frame"
+            );
+            app.theme_editor.load_selected(&shared, &light.id);
+            app.theme_editor.install_preview_now(ui);
+            assert_eq!(
+                visuals(ui).window_fill,
+                egui::Color32::from_rgb(
+                    light.tokens.page.0,
+                    light.tokens.page.1,
+                    light.tokens.page.2
+                ),
+                "theme pick must repaint in the same frame"
+            );
+            // Accent override in the same frame too.
+            app.theme_editor
+                .refresh_accent(&shared, "custom", Some(crate::theme::Rgb(10, 200, 60)));
+            app.theme_editor.install_preview_now(ui);
+            assert_eq!(
+                visuals(ui).selection.bg_fill,
+                egui::Color32::from_rgb(10, 200, 60),
+                "accent pick must repaint in the same frame"
+            );
+        });
+        out.textures_delta.clear();
     }
 
     /// The theme name is asked in a modal window, not a form field (user
