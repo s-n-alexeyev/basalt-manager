@@ -62,6 +62,17 @@ pub struct Config {
     /// remain safe.
     #[serde(default = "default_theme")]
     pub theme: String,
+    /// Accent source on top of the theme (user request 01.01.2027: the accent
+    /// must be selectable, not only picked up automatically):
+    /// `auto` = the theme's own accent, with a ready-made KDE scheme honoring
+    /// the KDE global accent (`kdeglobals`), `theme` = always the scheme's own
+    /// accent, `custom` = [`Self::theme_accent`].
+    #[serde(default = "default_accent_source")]
+    pub theme_accent_source: String,
+    /// Custom accent color (`#rrggbb`) used when `theme_accent_source` is
+    /// `custom`.
+    #[serde(default)]
+    pub theme_accent: Option<String>,
 
     // --- window geometry ---
     /// Per-window geometry. This Wayland-only port writes `[width, height]`
@@ -140,6 +151,8 @@ impl Default for Config {
             icon_theme: "color".to_string(),
             icon_animation: true,
             theme: default_theme(),
+            theme_accent_source: default_accent_source(),
+            theme_accent: None,
             window_sizes: default_window_sizes(),
             split_sizes: HashMap::new(),
             sidebar_collapsed: false,
@@ -171,6 +184,10 @@ fn default_table_zoom() -> f64 {
 
 fn default_theme() -> String {
     crate::theme::THEME_SYSTEM.to_string()
+}
+
+fn default_accent_source() -> String {
+    "auto".to_string()
 }
 
 fn default_window_sizes() -> HashMap<String, Vec<u32>> {

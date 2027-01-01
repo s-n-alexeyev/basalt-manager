@@ -7,7 +7,7 @@
 //! derived from those roles. A legacy `[Basalt:Palette]` extension is ignored
 //! on read and dropped on write.
 
-use super::{Rgb, ThemeTokens, mix};
+use super::{Rgb, ThemeTokens, mix, on_accent_for};
 
 /// One ordered section of a KDE scheme file.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -260,15 +260,6 @@ fn default_rgb(scheme: &KdeScheme, section: &str, key: &str, fallback: Rgb) -> R
     scheme.get_rgb(section, key).unwrap_or(fallback)
 }
 
-/// Readable text color on top of an accent (black on light, white on dark).
-fn on_accent_for(accent: Rgb) -> Rgb {
-    if accent.is_light() {
-        Rgb(0, 0, 0)
-    } else {
-        Rgb(255, 255, 255)
-    }
-}
-
 /// Resolve a KDE scheme to application tokens. Only standard KDE roles are
 /// read; every other application color is derived from them (user decision
 /// 01.01.2027: a theme is a real KDE scheme, with no invented parameters).
@@ -410,7 +401,10 @@ pub fn resolve_with_accent(scheme: &KdeScheme, accent_override: Option<Rgb>) -> 
     tokens.legacy_tab_inactive = tokens.tab_inactive;
     tokens.legacy_tab_hover = tokens.tab_hover;
     tokens.legacy_tab_disabled = tokens.tab_disabled;
-    tokens.field = tokens.tab_pane;
+    // The field must stand out from every surface it sits on (page backdrop
+    // and the pane/tab_pane cards) — never a tone equal to one of them
+    // (user report 01.01.2027: «проблемы фоном и полями», поля сливались).
+    tokens.field = crate::theme::derive_field(light, tokens.page, tokens.tab_pane, text);
     tokens.table_hover = if light {
         mix(pane, accent, 0.055)
     } else {

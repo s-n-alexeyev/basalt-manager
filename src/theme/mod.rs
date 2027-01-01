@@ -109,6 +109,56 @@ pub fn derive_heat(pane: Rgb, accent: Rgb) -> [Rgb; 6] {
     ]
 }
 
+/// Readable text color on top of an accent (black on light, white on dark).
+pub fn on_accent_for(accent: Rgb) -> Rgb {
+    if accent.is_light() {
+        Rgb(0, 0, 0)
+    } else {
+        Rgb(255, 255, 255)
+    }
+}
+
+/// Field background recipe (user report 01.01.2027: «поля сливаются с
+/// фоном»): the field must stand out from EVERY surface it is placed on (the
+/// page backdrop and the `pane`/`tab_pane` cards). Dark themes get a tone
+/// LIGHTER than all card tones, light themes a tone DARKER than all of them —
+/// never a tone equal to one of the surfaces.
+pub fn derive_field(light: bool, page: Rgb, tab_pane: Rgb, text: Rgb) -> Rgb {
+    if light {
+        mix(page, text, 0.07)
+    } else {
+        mix(tab_pane, text, 0.10)
+    }
+}
+
+/// Apply an accent color on top of already-resolved tokens: the whole accent
+/// family (link, readable `on_accent`, hover/pressed, Overview tiers and the
+/// heat ramp) is recomputed from it. Single recipe shared by the KDE global
+/// accent and the user-chosen accent.
+pub fn apply_accent_override(tokens: &mut ThemeTokens, accent: Rgb) {
+    let shade = if tokens.page.is_light() {
+        Rgb(0, 0, 0)
+    } else {
+        Rgb::new(255, 255, 255)
+    };
+    tokens.accent = accent;
+    tokens.link = accent;
+    tokens.on_accent = on_accent_for(accent);
+    tokens.accent_hover = mix(accent, shade, 0.10);
+    tokens.accent_pressed = mix(accent, shade, 0.16);
+    let [tier_vram, tier_peer, tier_cpu] = derive_tiers(tokens.pane, accent);
+    tokens.tier_vram = tier_vram;
+    tokens.tier_peer = tier_peer;
+    tokens.tier_cpu = tier_cpu;
+    let heat = derive_heat(tokens.pane, accent);
+    tokens.heat_0 = heat[0];
+    tokens.heat_1 = heat[1];
+    tokens.heat_2 = heat[2];
+    tokens.heat_3 = heat[3];
+    tokens.heat_4 = heat[4];
+    tokens.heat_5 = heat[5];
+}
+
 /// All application colors that the UI reads directly. The field names are the
 /// canonical semantic token keys; the theme editor lists them by group.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -186,10 +236,12 @@ impl ThemeTokens {
         let pane_border = Rgb(0x68, 0x6D, 0x77);
         let [tier_vram, tier_peer, tier_cpu] = derive_tiers(pane, accent);
         let [heat_0, heat_1, heat_2, heat_3, heat_4, heat_5] = derive_heat(pane, accent);
+        let tab_pane = Rgb(0x22, 0x26, 0x2A);
+        let text = Rgb(0xEF, 0xF0, 0xF1);
         Self {
             page,
             pane,
-            tab_pane: Rgb(0x22, 0x26, 0x2A),
+            tab_pane,
             tab_strip: Rgb(0x14, 0x16, 0x1A),
             tab_inactive: Rgb(30, 33, 37),
             tab_hover: Rgb(46, 50, 58),
@@ -198,7 +250,7 @@ impl ThemeTokens {
             legacy_tab_hover: Rgb(61, 66, 77),
             legacy_tab_disabled: Rgb(38, 40, 45),
             header,
-            field: Rgb(0x22, 0x26, 0x2A),
+            field: derive_field(false, page, tab_pane, text),
             table_hover: Rgb(43, 46, 53),
             tooltip: pane,
             border,
@@ -253,10 +305,12 @@ impl ThemeTokens {
         let pane_border = Rgb(0xA5, 0xAA, 0xB4);
         let [tier_vram, tier_peer, tier_cpu] = derive_tiers(pane, accent);
         let [heat_0, heat_1, heat_2, heat_3, heat_4, heat_5] = derive_heat(pane, accent);
+        let tab_pane = Rgb(0xF4, 0xF5, 0xF7);
+        let text = Rgb(0x23, 0x26, 0x29);
         Self {
             page,
             pane,
-            tab_pane: Rgb(0xF4, 0xF5, 0xF7),
+            tab_pane,
             tab_strip: Rgb(0xDC, 0xDE, 0xE5),
             tab_inactive: Rgb(230, 233, 239),
             tab_hover: Rgb(237, 240, 245),
@@ -265,7 +319,7 @@ impl ThemeTokens {
             legacy_tab_hover: Rgb(217, 222, 233),
             legacy_tab_disabled: Rgb(240, 242, 246),
             header,
-            field: Rgb(0xF4, 0xF5, 0xF7),
+            field: derive_field(true, page, tab_pane, text),
             table_hover: Rgb(237, 241, 247),
             tooltip: pane,
             border,

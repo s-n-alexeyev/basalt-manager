@@ -124,20 +124,39 @@ impl Default for ThemeEditorState {
 }
 
 impl ThemeEditorState {
-    fn ensure_for(&mut self, shared: &super::Shared, selected_id: &str) {
+    fn ensure_for(&mut self, shared: &super::Shared, draft: &mut Config) {
         if self.catalog.is_empty() {
             self.catalog = crate::theme::catalog::list();
         }
+        let selected_id = draft.theme.clone();
         if self
             .selected
             .as_ref()
             .map(|t| t.id.as_str())
             .is_some_and(|id| id != selected_id)
         {
-            self.load_selected(shared, selected_id);
+            self.load_selected(shared, &selected_id);
         }
         if self.selected.is_none() {
-            self.load_selected(shared, selected_id);
+            self.load_selected(shared, &selected_id);
+        }
+        // A selected theme whose file vanished (deleted/cleaned outside the
+        // app) must not keep the form stuck on a broken id with the orange
+        // «cannot read …» line (user report 01.01.2027: «зачем эта надпись
+        // тут появляется»): fall back to the system theme quietly and say so
+        // with a short info message. Corrupt-but-present files keep their
+        // diagnostic warning.
+        let stale = self
+            .selected
+            .as_ref()
+            .is_some_and(|t| t.warning.is_some() && theme_file_missing(&t.id));
+        if stale {
+            draft.theme = crate::theme::THEME_SYSTEM.to_string();
+            self.load_selected(shared, &draft.theme);
+            self.set_message(
+                ThemeMessageKind::Info,
+                i18n::tr("Selected theme is missing — fallback theme enabled."),
+            );
         }
     }
 
@@ -307,6 +326,20 @@ impl ThemeEditorState {
             }
             Err(error) => self.set_message(ThemeMessageKind::Error, error),
         }
+    }
+}
+
+/// True when a theme id points at a file that is no longer on disk (the id
+/// went stale after the file was deleted outside the app).
+fn theme_file_missing(id: &str) -> bool {
+    if let Some(stem) = id.strip_prefix("user:") {
+        !crate::theme::themes_dir()
+            .join(format!("{stem}.colors"))
+            .exists()
+    } else if let Some(path) = id.strip_prefix("kde:") {
+        !std::path::Path::new(path).exists()
+    } else {
+        false
     }
 }
 
@@ -680,8 +713,7 @@ impl SettingsApp {
             // The editor is (re)loaded here so the buttons know the selected
             // theme and its editability before the body renders.
             if self.settings_tab == TAB_THEME {
-                self.theme_editor
-                    .ensure_for(&self.shared, &self.draft.theme);
+                self.theme_editor.ensure_for(&self.shared, &mut self.draft);
                 let editable = self
                     .theme_editor
                     .selected
@@ -1703,7 +1735,7 @@ fn render_theme_tab(
     label_w: f32,
     field_w: f32,
 ) {
-    editor.ensure_for(shared, &draft.theme);
+    editor.ensure_for(shared, draft);
 
     let old_id = draft.theme.clone();
     let selected_name = editor
