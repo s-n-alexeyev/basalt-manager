@@ -111,6 +111,12 @@ struct ThemeEditorState {
     /// every frame while the tab is on screen and must be a no-op unless the
     /// preview actually changed.
     preview_key: Option<(String, crate::theme::ThemeTokens)>,
+    /// Keyboard cursor over the theme combo entries while its popup is open.
+    theme_combo_kbd: Option<usize>,
+    /// Live «try-on» preview theme while the pointer (or the keyboard
+    /// cursor) hovers a theme combo entry: hovering previews without
+    /// selecting; leaving reverts to the selected theme.
+    hover_preview: Option<crate::theme::Theme>,
     message: Option<ThemeMessage>,
 }
 
@@ -136,6 +142,8 @@ impl Default for ThemeEditorState {
             theme_name_rx: None,
             theme_name_pending: None,
             preview_key: None,
+            theme_combo_kbd: None,
+            hover_preview: None,
             message: None,
         }
     }
@@ -220,19 +228,36 @@ impl ThemeEditorState {
     /// while the theme tab is on screen, it is a no-op unless the preview
     /// content changed.
     fn install_preview_now(&mut self, ui: &mut Ui) {
-        let Some(base) = self.selected.as_ref() else {
-            return;
+        // While a theme combo entry is hovered (mouse or keyboard cursor)
+        // the try-on theme is the preview base; otherwise the selected one.
+        let (base_id, tokens) = match self.hover_preview.as_ref() {
+            Some(hover) => (hover.id.clone(), hover.tokens),
+            None => {
+                let Some(base) = self.selected.as_ref() else {
+                    return;
+                };
+                let Some(tokens) = self.tokens else {
+                    return;
+                };
+                (base.id.clone(), tokens)
+            }
         };
-        let Some(tokens) = self.tokens else {
-            return;
-        };
-        let key = (base.id.clone(), tokens);
+        let key = (base_id, tokens);
         if self.preview_key.as_ref() == Some(&key) {
             return;
         }
         self.preview_key = Some(key);
-        let mut preview = base.clone();
-        preview.tokens = tokens;
+        let preview = match self.hover_preview.clone() {
+            Some(hover) => hover,
+            None => {
+                let Some(base) = self.selected.as_ref() else {
+                    return;
+                };
+                let mut preview = base.clone();
+                preview.tokens = tokens;
+                preview
+            }
+        };
         super::theme::install(ui.ctx(), &preview);
         ui.ctx().request_repaint();
     }
@@ -1960,7 +1985,7 @@ fn render_theme_tab(
         .map(|t| t.name.clone())
         .unwrap_or_else(|| crate::theme::theme_label(&old_id));
     let mut picked = None;
-    form_row(
+    let (hovered, combo_open) = form_row(
         ui,
         label_w,
         field_w,
@@ -1969,23 +1994,81 @@ fn render_theme_tab(
             "Built-in Basalt themes and installed KDE Color Schemes can be selected directly. User themes are stored as KDE .colors files in the application theme directory.",
         )),
         |ui| {
-            egui::ComboBox::from_id_salt("color_theme")
+            // Try-on preview while hovering or navigating with the keyboard
+            // (user request 02.01.2027: «не работает просмотр темы когда я
+            // выбираю стрелками или провожу мышкой»): egui's ComboBox has no
+            // built-in arrow navigation, so the entries implement it here;
+            // hovering previews without selecting, click/Enter commits.
+            let entries: Vec<(String, String)> = editor
+                .catalog
+                .iter()
+                .map(|e| (e.id.clone(), e.name.clone()))
+                .collect();
+            let len = entries.len();
+            if ui.input(|i| i.key_pressed(egui::Key::ArrowDown)) {
+                editor.theme_combo_kbd = Some(combo_kbd_move(editor.theme_combo_kbd, 1, len));
+            }
+            if ui.input(|i| i.key_pressed(egui::Key::ArrowUp)) {
+                editor.theme_combo_kbd = Some(combo_kbd_move(editor.theme_combo_kbd, -1, len));
+            }
+            let mut mouse_hover: Option<String> = None;
+            let combo_ir = egui::ComboBox::from_id_salt("color_theme")
                 .selected_text(selected_name)
                 .width(field_w)
                 .show_ui(ui, |ui| {
-                    for entry in &editor.catalog {
-                        if ui
-                            .selectable_value(&mut picked, Some(entry.id.clone()), &entry.name)
-                            .clicked()
-                        {
-                            // Applied after the row so the editor can load it.
+                    for (idx, (id, name)) in entries.iter().enumerate() {
+                        let resp = ui.selectable_value(&mut picked, Some(id.clone()), name);
+                        if resp.hovered() {
+                            mouse_hover = Some(id.clone());
+                        }
+                        if editor.theme_combo_kbd == Some(idx) {
+                            // Keyboard cursor: accent underline under the entry.
+                            let accent = crate::ui::theme::current(ui).tokens.accent;
+                            ui.painter().rect_filled(
+                                egui::Rect::from_min_max(
+                                    egui::pos2(resp.rect.left(), resp.rect.bottom() - 2.0),
+                                    egui::pos2(resp.rect.right(), resp.rect.bottom()),
+                                ),
+                                0,
+                                c32(accent),
+                            );
+                        }
+                    }
+                    if ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                        if let Some(k) = editor.theme_combo_kbd {
+                            if let Some((id, _)) = entries.get(k) {
+                                picked = Some(id.clone());
+                                egui::Popup::close_all(ui.ctx());
+                            }
                         }
                     }
                 });
+            // The keyboard cursor previews too; the mouse hover wins when
+            // both are present.
+            let kbd_hover = editor
+                .theme_combo_kbd
+                .and_then(|k| entries.get(k).map(|e| e.0.clone()));
+            (mouse_hover.or(kbd_hover), combo_ir.inner.is_some())
         },
     );
+    // Closing the popup resets the keyboard cursor.
+    if !combo_open {
+        editor.theme_combo_kbd = None;
+    }
+    // Try-on preview: applied when the hovered entry changed; leaving the
+    // list reverts to the selected theme.
+    if editor.hover_preview.as_ref().map(|t| t.id.as_str()) != hovered.as_deref() {
+        editor.hover_preview = hovered
+            .as_deref()
+            .map(|id| super::theme::resolve_configured(id));
+        match &editor.hover_preview {
+            Some(theme) => super::theme::set_preview(shared, Some(theme.clone())),
+            None => editor.preview(shared),
+        }
+    }
     if let Some(id) = picked {
         draft.theme = id;
+        editor.hover_preview = None;
         editor.load_selected(shared, &draft.theme);
     }
     if let Some(warning) = editor.selected.as_ref().and_then(|t| t.warning.as_ref()) {
@@ -2141,6 +2224,25 @@ fn contrast(c: crate::theme::Rgb) -> crate::theme::Rgb {
 fn demo_galley(ui: &Ui, font: &egui::FontId, text: String) -> std::sync::Arc<egui::Galley> {
     ui.ctx()
         .fonts_mut(|f| f.layout_no_wrap(text, font.clone(), egui::Color32::WHITE))
+}
+
+/// Keyboard cursor movement over the theme combo entries (egui's ComboBox
+/// has no built-in arrow navigation): `None` starts at the first entry on
+/// ArrowDown and at the last on ArrowUp; otherwise clamped stepping.
+fn combo_kbd_move(kbd: Option<usize>, dir: i32, len: usize) -> usize {
+    if len == 0 {
+        return 0;
+    }
+    match kbd {
+        None => {
+            if dir >= 0 {
+                0
+            } else {
+                len - 1
+            }
+        }
+        Some(i) => (i as i32 + dir).clamp(0, len as i32 - 1) as usize,
+    }
 }
 
 /// The color the accent swatch shows: the saved custom color in `custom`
@@ -4028,6 +4130,152 @@ mod tests {
             );
         });
         out.textures_delta.clear();
+    }
+
+    /// The keyboard cursor stepping over the theme combo entries (egui's
+    /// ComboBox has no built-in arrow navigation): starts at the ends,
+    /// clamps, never overflows.
+    #[test]
+    fn combo_kbd_move_clamps_and_starts_at_ends() {
+        assert_eq!(combo_kbd_move(None, 1, 5), 0);
+        assert_eq!(combo_kbd_move(None, -1, 5), 4);
+        assert_eq!(combo_kbd_move(Some(0), -1, 5), 0);
+        assert_eq!(combo_kbd_move(Some(4), 1, 5), 4);
+        assert_eq!(combo_kbd_move(Some(2), 1, 5), 3);
+        assert_eq!(combo_kbd_move(Some(2), -1, 5), 1);
+        assert_eq!(combo_kbd_move(Some(0), 0, 5), 0);
+        assert_eq!(combo_kbd_move(None, 1, 0), 0);
+    }
+
+    /// Hovering / arrow keys in the theme combo preview the theme immediately
+    /// (user request 02.01.2027: «не работает просмотр темы когда я выбираю
+    /// стрелками или провожу мышкой»): opening the combo and pressing
+    /// ArrowDown previews the first catalog entry WITHOUT selecting it;
+    /// Enter commits the previewed entry.
+    #[test]
+    fn theme_combo_hover_and_keyboard_preview() {
+        let _lang = crate::ui::lang_test_guard();
+        let root = std::env::temp_dir().join(format!(
+            "basalt-manager-theme-combo-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let dir = root.join("themes");
+        std::fs::create_dir_all(&dir).unwrap();
+        let _guard = crate::theme::set_test_themes_dir(Some(dir.clone()));
+        let tokens = crate::theme::ThemeTokens::basalt_dark(crate::theme::Rgb(139, 92, 246));
+        let user_theme =
+            crate::theme::catalog::create_user_theme("tabs-demo", "Tabs demo", &tokens).unwrap();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let shared = crate::ui::new_context(
+            Config::default(),
+            crate::sudo::Sudo::new(""),
+            rt.handle().clone(),
+        );
+        let mut app = SettingsApp::new(shared.clone());
+        app.page_mode = true;
+        app.settings_tab = TAB_THEME;
+        app.draft.theme = user_theme.id.clone();
+        let ctx = crate::ui::measure_context();
+        let _mg = crate::ui::measure_guard();
+        let base_input = |events: Vec<egui::Event>| {
+            let mut i = egui::RawInput::default();
+            i.screen_rect = Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(560.0, 400.0),
+            ));
+            i.viewports = std::iter::once((
+                egui::ViewportId::ROOT,
+                egui::ViewportInfo {
+                    inner_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(560.0, 400.0),
+                    )),
+                    ..Default::default()
+                },
+            ))
+            .collect();
+            i.events = events;
+            i
+        };
+        // Frame 1: locate the combo button by its selected text.
+        let mut out = ctx.run_ui(base_input(vec![]), |ui| app.render(ui));
+        out.textures_delta.clear();
+        let center = out
+            .shapes
+            .iter()
+            .find_map(|sh| match &sh.shape {
+                egui::epaint::Shape::Text(t) if t.galley.text() == "Tabs demo" => {
+                    Some(egui::Rect::from_min_size(t.pos, t.galley.size()).center())
+                }
+                _ => None,
+            })
+            .expect("combo selected text");
+        // Click the button: the popup opens.
+        for ev in [
+            vec![egui::Event::PointerMoved(center)],
+            vec![egui::Event::PointerButton {
+                pos: center,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::default(),
+            }],
+            vec![egui::Event::PointerButton {
+                pos: center,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::default(),
+            }],
+        ] {
+            let mut out = ctx.run_ui(base_input(ev), |ui| app.render(ui));
+            out.textures_delta.clear();
+        }
+        // ArrowDown previews the first catalog entry without selecting it.
+        let mut out = ctx.run_ui(
+            base_input(vec![egui::Event::Key {
+                key: egui::Key::ArrowDown,
+                physical_key: Some(egui::Key::ArrowDown),
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::default(),
+            }]),
+            |ui| app.render(ui),
+        );
+        out.textures_delta.clear();
+        assert_eq!(
+            crate::ui::theme::active(&shared).id,
+            app.theme_editor.catalog[0].id,
+            "ArrowDown must preview the first entry"
+        );
+        assert_eq!(
+            app.draft.theme,
+            user_theme.id,
+            "preview must not select the theme"
+        );
+        // Enter commits the previewed entry.
+        let mut out = ctx.run_ui(
+            base_input(vec![egui::Event::Key {
+                key: egui::Key::Enter,
+                physical_key: Some(egui::Key::Enter),
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::default(),
+            }]),
+            |ui| app.render(ui),
+        );
+        out.textures_delta.clear();
+        assert_eq!(app.draft.theme, app.theme_editor.catalog[0].id);
+        // Leave the shared context on the fallback theme so later tests see
+        // the same palette they would with no preview installed.
+        crate::ui::theme::install(
+            &ctx,
+            &crate::ui::theme::resolve_configured(crate::theme::THEME_SYSTEM),
+        );
+        drop(_guard);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// The theme name is asked in a modal window, not a form field (user
