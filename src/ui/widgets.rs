@@ -1302,7 +1302,19 @@ pub fn card_frame(ui: &Ui, inner: egui::Margin, outer: egui::Margin) -> egui::Fr
 
 /// Framed, rounded tab bar (strip-band design, user request 31.12.2026).
 pub fn tab_bar(ui: &mut Ui, id_salt: &str, tabs: &[TabSpec], selected: usize) -> TabBarOutcome {
-    tab_bar_impl(ui, id_salt, tabs, selected, false)
+    tab_bar_impl(ui, id_salt, tabs, selected, false, false)
+}
+
+/// Tab row without the strip band: the chips sit directly on the page
+/// backdrop (user 01.01.2027, «Движок»: «полосы тулбара/табов = фон окна» —
+/// the bands must not introduce a lighter tone over the window backdrop).
+pub fn tab_bar_on_backdrop(
+    ui: &mut Ui,
+    id_salt: &str,
+    tabs: &[TabSpec],
+    selected: usize,
+) -> TabBarOutcome {
+    tab_bar_impl(ui, id_salt, tabs, selected, false, true)
 }
 
 /// Legacy chip row (pre-strip look, restored for the Torrents details tabs
@@ -1315,7 +1327,7 @@ pub fn tab_bar_legacy(
     tabs: &[TabSpec],
     selected: usize,
 ) -> TabBarOutcome {
-    tab_bar_impl(ui, id_salt, tabs, selected, true)
+    tab_bar_impl(ui, id_salt, tabs, selected, true, false)
 }
 
 fn tab_bar_impl(
@@ -1324,6 +1336,7 @@ fn tab_bar_impl(
     tabs: &[TabSpec],
     selected: usize,
     legacy: bool,
+    no_strip: bool,
 ) -> TabBarOutcome {
     let visuals = ui.visuals().clone();
     let style = ui.style().clone();
@@ -1423,7 +1436,7 @@ fn tab_bar_impl(
     // `tab_pane_fill` pane included), so the selected tab never dissolves
     // into the backing and the band's bottom edge is the pane seam the tabs
     // sit on (user request 31.12.2026: «вкладки висят в воздухе»).
-    if !legacy {
+    if !legacy && !no_strip {
         ui.painter().rect_filled(
             Rect::from_min_size(
                 pos2(ui.cursor().min.x, bar_top),
@@ -4886,6 +4899,49 @@ mod tests {
 
     /// The toolbar band keeps the shell-margin gap to the page content
     /// (user request 26.12.2026: same distance as window edge to panel).
+    /// `tab_bar_on_backdrop` (user 01.01.2027: the «Движок» toolbar/tab
+    /// bands = window backdrop) omits the strip band; the default `tab_bar`
+    /// keeps it, and both rows keep the selected chip / pane tone.
+    #[test]
+    fn tab_bar_on_backdrop_omits_strip_band() {
+        let _guard = crate::ui::measure_guard();
+        let ctx = crate::ui::measure_context();
+        let tabs = [TabSpec::new("A"), TabSpec::new("B")];
+        let mut colors = (Color32::TRANSPARENT, Color32::TRANSPARENT);
+        let mut out_def = ctx.run_ui(egui::RawInput::default(), |ui| {
+            colors = (tab_strip_fill(ui), tab_pane_fill(ui));
+            tab_bar(ui, "default_tabs", &tabs, 0);
+        });
+        out_def.textures_delta.clear();
+        let mut out_bg = ctx.run_ui(egui::RawInput::default(), |ui| {
+            tab_bar_on_backdrop(ui, "backdrop_tabs", &tabs, 0);
+        });
+        out_bg.textures_delta.clear();
+        let fills = |out: &egui::FullOutput| -> Vec<Color32> {
+            out.shapes
+                .iter()
+                .filter_map(|sh| match &sh.shape {
+                    egui::epaint::Shape::Rect(r) => Some(r.fill),
+                    _ => None,
+                })
+                .collect()
+        };
+        let def = fills(&out_def);
+        let bg = fills(&out_bg);
+        assert!(
+            def.contains(&colors.0),
+            "default tab_bar keeps the strip band: {def:?}"
+        );
+        assert!(
+            !bg.contains(&colors.0),
+            "on-backdrop tab_bar omits the strip band: {bg:?}"
+        );
+        assert!(
+            def.contains(&colors.1) && bg.contains(&colors.1),
+            "selected chip / pane tone stays in both rows: {def:?} {bg:?}"
+        );
+    }
+
     #[test]
     fn toolbar_frame_leaves_shell_gap_below() {
         let _guard = crate::ui::measure_guard();

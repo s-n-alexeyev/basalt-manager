@@ -3485,7 +3485,10 @@ impl ModelsApp {
             .position(|(p, _)| *p == self.params_tab)
             .unwrap_or(0);
         let specs: Vec<widgets::TabSpec> = spec_ptabs.iter().map(|(_, s)| s.clone()).collect();
-        let bar = widgets::tab_bar(ui, "models_params_tabs", &specs, selected_idx);
+        // User request 01.01.2027 («тут тоже самое», после «полосы тулбара/
+        // табов = фон окна»): the params tab strip sits directly on the page
+        // backdrop — no lighter strip band over the window backdrop.
+        let bar = widgets::tab_bar_on_backdrop(ui, "models_params_tabs", &specs, selected_idx);
         if let Some(idx) = bar.clicked {
             if let Some((ptab, _)) = spec_ptabs.get(idx) {
                 self.params_tab = *ptab;

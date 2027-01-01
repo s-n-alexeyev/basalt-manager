@@ -1687,7 +1687,7 @@ impl BoardView {
             if x + need > rect.right() {
                 break;
             }
-            paint_tier_swatch(&p, pos2(x, ly + 1.0), spec.tier, spec.color, &pal);
+            paint_legend_tier_swatch(&p, pos2(x, ly + 1.0), spec.tier, spec.color, &pal);
             let nx = x + 9.0 + 5.0;
             p.galley(pos2(nx, ly), ng.clone(), pal.weak);
             let vx = nx + ng.size().x + 4.0;
@@ -2207,6 +2207,54 @@ fn paint_tier_swatch(
         (pal.page_bg, Stroke::new(1.1, pal.outline))
     } else {
         (color, Stroke::NONE)
+    };
+    p.add(egui::Shape::Path(PathShape::convex_polygon(
+        pts, fill, stroke,
+    )));
+    rect
+}
+
+/// Legend-row swatch drawn the way the hexagon visualisation paints the
+/// tier: the tier base colour at the stone-pass alpha of a typical (median)
+/// map cell, SSD as the map's neutral outlined hexagon. The legend row must
+/// not show a saturated copy of the palette next to the dimmed map cells
+/// (user 01.01.2027: «цвета должны браться согласно визуализации хексагона»).
+/// The hero suffix swatch keeps the solid [`paint_tier_swatch`] look.
+fn paint_legend_tier_swatch(
+    p: &Painter,
+    pos: Pos2,
+    tier: usize,
+    color: Color32,
+    pal: &BoardPalette,
+) -> Rect {
+    let rect = Rect::from_min_size(pos, vec2(9.0, 10.0));
+    let (l, t, r, b) = (rect.left(), rect.top(), rect.right(), rect.bottom());
+    let cx = rect.center().x;
+    let pts = vec![
+        pos2(cx, t),
+        pos2(r, t + 0.25 * (b - t)),
+        pos2(r, t + 0.75 * (b - t)),
+        pos2(cx, b),
+        pos2(l, t + 0.75 * (b - t)),
+        pos2(l, t + 0.25 * (b - t)),
+    ];
+    // Same alpha `paint_experts_stone` gives a median cell (v == med); the
+    // stone pass computes it in f64, so mirror that for an identical byte.
+    let op: f64 = 0.14 + 0.26 * (1.0 - (-1.0f64 / 6.0).exp());
+    let alpha = (op * 255.0).clamp(0.0, 255.0) as u8;
+    let (fill, stroke) = if tier == 3 {
+        (
+            with_alpha(pal.page_bg, alpha),
+            Stroke::new(
+                1.0,
+                with_alpha(
+                    pal.outline,
+                    ((alpha as f32) * 0.8 + 70.0).clamp(0.0, 235.0) as u8,
+                ),
+            ),
+        )
+    } else {
+        (with_alpha(color, alpha), Stroke::NONE)
     };
     p.add(egui::Shape::Path(PathShape::convex_polygon(
         pts, fill, stroke,
@@ -6522,6 +6570,34 @@ mod tests {
                     && near(stroke_color(st), rgb3(legend_ssd_stroke))
             }),
             "experts map must paint SSD cells as neutral outlined hexagons matching the legend"
+        );
+        // The legend swatch carries the stone-pass alpha of a typical map
+        // cell: the legend colours follow the hexagon visualisation
+        // (user 01.01.2027: «цвета должны браться согласно визуализации
+        // хексагона»), not a saturated copy of the palette.
+        let map_cpu = map
+            .iter()
+            .find(|(f, st)| st.width == 0.0 && near(*f, rgb3(legend_cpu)))
+            .map(|(f, _)| *f)
+            .unwrap();
+        assert_eq!(
+            legend_cpu.a(),
+            map_cpu.a(),
+            "legend CPU swatch alpha == map cell alpha"
+        );
+        let map_ssd = map
+            .iter()
+            .find(|(f, st)| {
+                st.width > 0.0
+                    && near(*f, rgb3(legend_ssd_fill))
+                    && near(stroke_color(st), rgb3(legend_ssd_stroke))
+            })
+            .map(|(f, _)| *f)
+            .unwrap();
+        assert_eq!(
+            legend_ssd_fill.a(),
+            map_ssd.a(),
+            "legend SSD swatch alpha == map cell alpha"
         );
         // No filled invented amber on the map or in the legend.
         let invented_amber = [0xC9u8, 0xA2, 0x4B];

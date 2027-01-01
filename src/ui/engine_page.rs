@@ -1,10 +1,13 @@
 //! «Движок» page (user request 28.12.2026): replaces the old Monitoring page
 //! and replicates the basalt-desktop Basalt Engine screen. Tabs: Hardware,
 //! Versions, Config, Log (Overview and Requests stay on their own pages).
-//! Styling follows every other page (user request 29.12.2026): a standard
-//! toolbar band on top carries the status, the version link and the control
-//! cells (power / models menu / checks), and the tabs use the shared
-//! [`widgets::tab_bar`] + [`widgets::tab_pane`] card like Overview/Models.
+//! Styling follows every other page (user request 29.12.2026): a toolbar on
+//! top carries the status, the version link and the control cells (power /
+//! models menu / checks), and the tabs use the shared [`widgets::tab_pane`]
+//! card like Overview/Models. From 01.01.2027 («полосы тулбара/табов = фон
+//! окна») the toolbar band and the tab strip sit directly on the window
+//! backdrop: both band fills are transparent here, the chips and the pane
+//! card keep their tones.
 
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::time::{Duration, Instant};
@@ -589,7 +592,22 @@ impl EnginePage {
         // checks) live in the standard toolbar band every other page uses.
         let bar = egui::Panel::top("engine_toolbar")
             .show_separator_line(false)
-            .frame(widgets::toolbar_frame(ui));
+            .frame(
+                // User request 01.01.2027 («полосы тулбара/табов = фон
+                // окна»): the band fill goes transparent so the window
+                // backdrop shows through instead of a lighter `pane_fill`
+                // tone; margins and rhythm stay as the global toolbar frame.
+                egui::Frame::new()
+                    .fill(Color32::TRANSPARENT)
+                    .inner_margin(egui::Margin::symmetric(10, 5))
+                    .corner_radius(CornerRadius::same(widgets::CORNER_R as u8))
+                    .outer_margin(egui::Margin {
+                        left: 0,
+                        right: 0,
+                        top: 0,
+                        bottom: widgets::TOOLBAR_GAP as i8,
+                    }),
+            );
         bar.show(ui, |ui| self.render_toolbar(ui));
         // Tabs + content pane identical to Overview/Models/Settings
         // («вкладки тоже должны быть как и у остальных»).
@@ -601,7 +619,7 @@ impl EnginePage {
             .iter()
             .position(|t| *t == self.tab)
             .unwrap_or(0);
-        let out = widgets::tab_bar(ui, "engine_tabs", &tabs, selected);
+        let out = widgets::tab_bar_on_backdrop(ui, "engine_tabs", &tabs, selected);
         if let Some(i) = out.clicked {
             if let Some(t) = EngineTab::ALL.get(i) {
                 self.set_tab(*t);
@@ -1653,6 +1671,82 @@ mod tests {
     #[test]
     fn uptime_formats_hours_and_minutes() {
         assert!(system_uptime() == "—" || system_uptime().contains('h'));
+    }
+
+    /// User request 01.01.2027 («полосы тулбара/табов = фон окна»): on the
+    /// «Движок» page the toolbar band and the tab strip must not introduce a
+    /// lighter tone over the window backdrop — no `pane_fill` toolbar band
+    /// rect and no `tab_strip_fill` strip rect on the page, while the chips
+    /// and the pane card stay.
+    #[test]
+    fn toolbar_and_tab_bands_sit_on_window_backdrop() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let shared = crate::ui::new_context(
+            crate::config::Config::default(),
+            crate::sudo::Sudo::new(""),
+            rt.handle().clone(),
+        );
+        let ctx = egui::Context::default();
+        let size = egui::vec2(1280.0, 800.0);
+        let mut input = egui::RawInput::default();
+        input.screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size));
+        input.viewports = std::iter::once((
+            egui::ViewportId::ROOT,
+            egui::ViewportInfo {
+                inner_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                ..Default::default()
+            },
+        ))
+        .collect();
+        let mut colors = (
+            Color32::TRANSPARENT,
+            Color32::TRANSPARENT,
+            Color32::TRANSPARENT,
+        );
+        let mut page = EnginePage::new(shared.clone(), EngineTab::Hardware);
+        let mut out = ctx.run_ui(input.clone(), |ui| {
+            colors = (
+                widgets::pane_fill(ui),
+                widgets::tab_strip_fill(ui),
+                widgets::tab_pane_fill(ui),
+            );
+            page.render(ui);
+        });
+        out.textures_delta.clear();
+        let (pane, strip, tab_pane) = colors;
+        let rects: Vec<(Rect, Color32)> = out
+            .shapes
+            .iter()
+            .filter_map(|sh| match &sh.shape {
+                egui::epaint::Shape::Rect(r) => Some((r.rect, r.fill)),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            !rects.iter().any(|(_, f)| *f == strip),
+            "tab strip band must sit on the window backdrop: {} rects",
+            rects.iter().filter(|(_, f)| *f == strip).count()
+        );
+        assert!(
+            !rects.iter().any(|(r, f)| *f == pane
+                && r.width() > 300.0
+                && r.height() <= 70.0
+                && r.top() < 80.0),
+            "toolbar band must sit on the window backdrop: {:?}",
+            rects
+                .iter()
+                .filter(|(r, f)| *f == pane && r.width() > 300.0 && r.height() <= 70.0)
+                .map(|(r, _)| r)
+                .collect::<Vec<_>>()
+        );
+        // Chips and pane card stay: the selected chip and the pane use the
+        // tab-pane tone.
+        assert!(
+            rects
+                .iter()
+                .any(|(r, f)| *f == tab_pane && r.height() > 100.0),
+            "tab pane card must stay"
+        );
     }
 
     #[test]
