@@ -2189,6 +2189,29 @@ pub fn paint_focus_outline(ui: &mut Ui) {
     );
 }
 
+/// Keyboard-focusable region wrapper (user request 02.01.2027: «всё с
+/// клавиатуры»): allocates one invisible click-sense interact rect over the
+/// whole region BEFORE the content, so Tab/Shift+Tab stops at the region ONCE
+/// (instead of every row) and the global focus outline (`paint_focus_outline`)
+/// makes the stop VISIBLE. Content widgets hit-test above the region and keep
+/// their own clicks. Returns the content result plus whether the region holds
+/// focus and whether the pointer is over it (arrow-key gates).
+pub fn keyboard_region<R>(
+    ui: &mut Ui,
+    id_salt: &str,
+    add: impl FnOnce(&mut Ui) -> R,
+) -> (R, bool, bool) {
+    // Global (scope-independent) id so callers/tests can reference the same
+    // region regardless of the ui scope it is rendered in.
+    let id = egui::Id::NULL.with(id_salt);
+    let rect = ui.available_rect_before_wrap();
+    let resp = ui.interact(rect, id, egui::Sense::click());
+    let focused = ui.memory(|m| m.focused() == Some(id));
+    let hovered = resp.hovered();
+    let out = add(ui);
+    (out, focused, hovered)
+}
+
 /// Shared QTableWidget-style grid table: frames, header, row-number header,
 /// both grid lines, hover/selection, sort arrows, resizable columns (drag the
 /// separator; double-click fits the column to its content) and a stretch
