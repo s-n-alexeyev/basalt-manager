@@ -612,6 +612,27 @@ mod tests {
         assert!(!Rgb::new(0, 0, 0).is_light());
     }
 
+    /// The field background must stand out from every surface it is placed
+    /// on (page backdrop and the pane/tab_pane cards) — user report
+    /// 01.01.2027: «везде наблюдаются проблемы фоном и полями» (поля
+    /// сливались с фоном, потому что `field` равнялся `tab_pane`).
+    #[test]
+    fn field_stands_out_from_every_surface() {
+        for tokens in [
+            ThemeTokens::basalt_dark(Rgb(139, 92, 246)),
+            ThemeTokens::basalt_light(Rgb(109, 40, 217)),
+        ] {
+            for surface in [tokens.page, tokens.pane, tokens.tab_pane] {
+                assert!(
+                    (tokens.field.luminance() as i32 - surface.luminance() as i32).abs() >= 8,
+                    "field {:?} must contrast with surface {:?}",
+                    tokens.field,
+                    surface
+                );
+            }
+        }
+    }
+
     #[test]
     fn token_accessors_cover_every_field_key() {
         let mut t = ThemeTokens::basalt_dark(Rgb::new(1, 2, 3));

@@ -552,6 +552,61 @@ pub fn parse_kde_global_accent(text: &str) -> Option<[u8; 3]> {
     None
 }
 
+/// Theme accent source as persisted in the config file: `(source, custom)`.
+/// `source` is `auto` (theme's own accent; ready-made KDE schemes honor the
+/// KDE global accent), `theme` (always the scheme's own accent) or `custom`
+/// ([`Config::theme_accent`]). Missing/malformed values degrade to `auto`.
+pub fn theme_accent_mode() -> (String, Option<[u8; 3]>) {
+    #[cfg(test)]
+    {
+        let guard = TEST_THEME_ACCENT.lock().unwrap();
+        if let Some(v) = guard.as_ref() {
+            return v.clone();
+        }
+    }
+    let Ok(text) = std::fs::read_to_string(paths::config_path()) else {
+        return ("auto".to_string(), None);
+    };
+    let Ok(Value::Object(obj)) = serde_json::from_str::<Value>(&text) else {
+        return ("auto".to_string(), None);
+    };
+    let source = obj
+        .get("theme_accent_source")
+        .and_then(Value::as_str)
+        .unwrap_or("auto")
+        .to_string();
+    let custom = obj
+        .get("theme_accent")
+        .and_then(Value::as_str)
+        .and_then(|s| crate::theme::Rgb::from_hex(s))
+        .map(|c| [c.0, c.1, c.2]);
+    (source, custom)
+}
+
+/// Test-only override of [`theme_accent_mode`] (process-global, restored by
+/// the guard). `set_test_theme_accent(None)` restores reading the config file.
+#[cfg(test)]
+static TEST_THEME_ACCENT: std::sync::Mutex<Option<(String, Option<[u8; 3]>)>> =
+    std::sync::Mutex::new(None);
+
+/// Restores the previous [`TEST_THEME_ACCENT`] on drop.
+#[cfg(test)]
+pub struct TestThemeAccentGuard(Option<(String, Option<[u8; 3]>)>);
+
+#[cfg(test)]
+impl Drop for TestThemeAccentGuard {
+    fn drop(&mut self) {
+        *TEST_THEME_ACCENT.lock().unwrap() = self.0.take();
+    }
+}
+
+/// Override the theme accent source for a test.
+#[cfg(test)]
+pub fn set_test_theme_accent(mode: Option<(String, Option<[u8; 3]>)>) -> TestThemeAccentGuard {
+    let previous = std::mem::replace(&mut *TEST_THEME_ACCENT.lock().unwrap(), mode);
+    TestThemeAccentGuard(previous)
+}
+
 /// Read the KDE global accent (`[General]/AccentColor`) from
 /// `~/.config/kdeglobals`. `None` when the file is missing, the key is absent,
 /// or it is transparent/malformed — ready-made KDE schemes then keep their own

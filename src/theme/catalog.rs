@@ -36,6 +36,36 @@ fn system_resolution() -> (bool, Option<[u8; 3]>) {
 /// unreadable or malformed explicit theme never fails the UI: the returned
 /// theme falls back to `System` and carries a human-readable `warning`.
 pub fn load(id: &str) -> Theme {
+    let mut theme = load_inner(id);
+    apply_accent_mode(&mut theme);
+    theme
+}
+
+/// Apply the configured accent source on top of a resolved theme (user
+/// request 01.01.2027: the accent must be selectable, not only picked up
+/// automatically): `custom` replaces the whole accent family with the chosen
+/// color, `theme` keeps the scheme's own accent, `auto` lets a ready-made KDE
+/// scheme honor the KDE global accent (wallpaper / hand-picked in Plasma).
+fn apply_accent_mode(theme: &mut Theme) {
+    let (mode, custom) = crate::config::theme_accent_mode();
+    match mode.as_str() {
+        "custom" => {
+            if let Some(a) = custom {
+                super::apply_accent_override(&mut theme.tokens, super::Rgb(a[0], a[1], a[2]));
+            }
+        }
+        "theme" => {}
+        _ => {
+            if theme.source == ThemeSource::Kde {
+                if let Some(a) = crate::config::detect_kde_global_accent() {
+                    super::apply_accent_override(&mut theme.tokens, super::Rgb(a[0], a[1], a[2]));
+                }
+            }
+        }
+    }
+}
+
+fn load_inner(id: &str) -> Theme {
     match id {
         THEME_SYSTEM => system(None),
         THEME_BASALT_DARK | THEME_BASALT_LIGHT => builtin(id),
@@ -166,13 +196,9 @@ fn load_user(stem: &str) -> Result<Theme, String> {
 
 fn load_kde_file(path: &Path) -> Result<Theme, String> {
     let scheme = load_scheme_file(path)?;
-    // Ready-made KDE schemes honor the KDE *global* accent (`kdeglobals`
-    // `[General]/AccentColor`, chosen from the wallpaper or by hand) exactly
-    // like Plasma re-tints an applied scheme; without it the scheme keeps its
-    // own `Colors:Selection` accent (user request 01.01.2027).
-    let accent_override = crate::config::detect_kde_global_accent()
-        .map(|a| super::Rgb(a[0], a[1], a[2]));
-    let tokens = super::kde::resolve_with_accent(&scheme, accent_override);
+    // The scheme's own accent; the configured accent source (auto/theme/custom)
+    // is applied by [`Self::load`] on top of every source.
+    let tokens = super::kde::resolve(&scheme);
     let name = scheme.name().unwrap_or_else(|| {
         path.file_stem()
             .map(|x| x.to_string_lossy().to_string())
@@ -533,6 +559,53 @@ mod tests {
         assert_eq!(theme.tokens.page, Rgb(10, 20, 30));
         assert_eq!(theme.tokens.pane, Rgb(20, 30, 40));
         assert_eq!(theme.tokens.accent, Rgb(80, 120, 200));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// The accent source config (user request 01.01.2027: «акцентный цвет
+    /// нужно иметь возможность выбирать, а не только задавать автоматом»):
+    /// `custom` replaces the accent family on any theme; `theme` keeps the
+    /// scheme's own accent even when kdeglobals carries one; `auto` lets a
+    /// ready-made KDE scheme honor kdeglobals.
+    #[test]
+    fn accent_source_modes() {
+        let root = temp_root("accent-modes");
+        let path = root.join("Scheme.colors");
+        std::fs::write(
+            &path,
+            "[General]\nName=Scheme\n\n[Colors:Window]\nBackgroundNormal=10,20,30\nForegroundNormal=240,240,240\n\n[Colors:Selection]\nBackgroundNormal=80,120,200\nForegroundNormal=255,255,255\n",
+        )
+        .unwrap();
+        let id = super::kde_theme_id(&path);
+
+        // auto: the kdeglobals global accent wins over the scheme's own.
+        let _g = crate::config::set_test_global_accent(Some([200, 30, 90]));
+        let _m = crate::config::set_test_theme_accent(Some(("auto".to_string(), None)));
+        assert_eq!(load(&id).tokens.accent, Rgb(200, 30, 90));
+
+        // theme: the scheme keeps its own accent despite kdeglobals.
+        let _m2 = crate::config::set_test_theme_accent(Some(("theme".to_string(), None)));
+        assert_eq!(load(&id).tokens.accent, Rgb(80, 120, 200));
+
+        // custom: the chosen color wins over both, and the whole accent
+        // family follows it.
+        let _m3 = crate::config::set_test_theme_accent(Some((
+            "custom".to_string(),
+            Some([10, 200, 60]),
+        )));
+        let theme = load(&id);
+        assert_eq!(theme.tokens.accent, Rgb(10, 200, 60));
+        assert_eq!(theme.tokens.link, Rgb(10, 200, 60));
+        assert_eq!(theme.tokens.heat_3, Rgb(10, 200, 60));
+
+        // Builtin themes honor `custom` too.
+        let builtin = load(super::THEME_BASALT_DARK);
+        assert_eq!(builtin.tokens.accent, Rgb(10, 200, 60));
+
+        drop(_m3);
+        drop(_m2);
+        drop(_m);
+        drop(_g);
         let _ = std::fs::remove_dir_all(&root);
     }
 
