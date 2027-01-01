@@ -11,6 +11,7 @@
 //! demand via a small command socket). In `--window` / no-tray mode the same
 //! `MainWindowApp` is rendered by the in-process host instead.
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 use std::sync::mpsc::{Receiver, channel};
@@ -60,7 +61,7 @@ const CARD_MARGIN: Margin = Margin {
 /// in the footer. The journal has no page of its own — it lives only as the
 /// Engine «Журнал» tab (user 01.01.2027: the separate Logs page duplicated
 /// the Engine tab and was removed).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum MainPage {
     Home,
     Models,
@@ -1686,6 +1687,14 @@ pub struct HomePage {
     server_models: Vec<crate::engine::ServerModelRow>,
     models_rx: Option<Receiver<(bool, Vec<crate::engine::ServerModelRow>)>>,
     last_models_poll: Instant,
+    /// One frame's dashboard snapshot, computed by `page_prepare` so the
+    /// menu and body see exactly the same state (the unified page contract
+    /// paints them in separate phases).
+    frame_dashboard: Option<EngineDashboard>,
+    frame_active: bool,
+    frame_model_loading_now: bool,
+    frame_board_present: bool,
+    frame_hot_live: bool,
 }
 
 /// True while the live snapshot is hot: generating / reading or a slot works.
@@ -1709,6 +1718,11 @@ impl HomePage {
             server_models: Vec::new(),
             models_rx: None,
             last_models_poll: Instant::now() - Duration::from_secs(2),
+            frame_dashboard: None,
+            frame_active: false,
+            frame_model_loading_now: false,
+            frame_board_present: false,
+            frame_hot_live: false,
         }
     }
 
@@ -1909,19 +1923,40 @@ impl HomePage {
         }
     }
 
-    pub fn render(&mut self, ui: &mut Ui) {
-        let page = ui.available_rect_before_wrap();
-        // Page backdrop in the card tone (user request 26.12.2026: the
-        // Overview screen must not show empty black areas).
-        ui.painter().rect_filled(
-            page,
-            CornerRadius::same(widgets::CORNER_R as u8),
-            widgets::pane_fill(ui),
-        );
-        let ctx = ui.ctx().clone();
-        self.poll_async(&ctx);
+    /// Phase 1 of the unified page contract: poll probes/models and freeze
+    /// one dashboard snapshot for the menu and body phases.
+    pub(crate) fn page_prepare(&mut self, ctx: &egui::Context) -> bool {
+        self.poll_async(ctx);
+        self.frame_dashboard = self.dashboard();
+        // A live SSE snapshot proves the engine is serving even before the
+        // async probe thread reports back on its first pass.
+        self.frame_active = self.engine_probe.active || self.frame_dashboard.is_some();
+        // «Loading» status of any /v1/models row = the model is being
+        // loaded right now (user choice 31.12.2026: часы во время загрузки).
+        self.frame_model_loading_now = self
+            .server_models
+            .iter()
+            .any(|r| crate::engine::normalize_server_state(&r.status).contains("loading"));
+        self.frame_board_present = self
+            .frame_dashboard
+            .as_ref()
+            .is_some_and(|d| !d.engine.model.trim().is_empty() || self.frame_model_loading_now);
+        self.frame_hot_live = self.frame_dashboard.as_ref().is_some_and(home_live_hot);
+        false
+    }
+
+    /// Phase 2: the Overview menu row (model strip + engine switch). The
+    /// unified shell paints it inside the page surface, not in a separate
+    /// toolbar band — the approved Overview look is preserved.
+    pub(crate) fn page_toolbar(&mut self, ui: &mut Ui) {
         let shared = self.shared.clone();
-        let service = shared.with_config(|c| {
+        let dashboard = self.frame_dashboard.clone();
+        self.render_home_header(ui, &shared, &dashboard, self.frame_active);
+    }
+
+    /// Phase 3: the hero / idle placeholder below the menu row.
+    pub(crate) fn page_body(&mut self, ui: &mut Ui) {
+        let service = self.shared.with_config(|c| {
             let s = c.service.trim().to_string();
             if s.is_empty() {
                 paths::DEFAULT_SERVICE.to_string()
@@ -1929,83 +1964,58 @@ impl HomePage {
                 s
             }
         });
-        let dashboard = self.dashboard();
-        // A live SSE snapshot proves the engine is serving even before the
-        // async probe thread reports back on its first pass.
-        let active = self.engine_probe.active || dashboard.is_some();
-        // «Loading» status of any /v1/models row = the model is being
-        // loaded right now (user choice 31.12.2026: часы во время загрузки).
-        let model_loading_now = self
-            .server_models
-            .iter()
-            .any(|r| crate::engine::normalize_server_state(&r.status).contains("loading"));
-        let board_present = dashboard
-            .as_ref()
-            .is_some_and(|d| !d.engine.model.trim().is_empty() || model_loading_now);
-        let hot_live = dashboard.as_ref().is_some_and(home_live_hot);
-        let inner = page.shrink(12.0);
-        // The donation card belongs to About now; Overview uses the full
-        // inner height for the header and hero/tabs.
-        let content_rect = inner;
+        if self.frame_board_present {
+            if let Some(d) = self.frame_dashboard.clone() {
+                // The heartbeat keys off the UI truth («no model
+                // loaded» = empty `loaded_model_id` from
+                // /v1/models), not the stale SSE `engine.model`
+                // (user hit 31.12.2026: selector empty but the
+                // hourglass ran instead of the heart).
+                let model_loaded = loaded_model_id(&self.server_models, &Some(d.clone())).is_some();
+                self.board.render(
+                    ui,
+                    &d,
+                    model_loaded,
+                    self.frame_model_loading_now && !model_loaded,
+                );
+            }
+        } else {
+            // Calm idle placeholder (user choice: «заглушка idle»).
+            let avail = ui.available_rect_before_wrap();
+            let w = avail.width().max(120.0);
+            let h = avail.height().max(120.0);
+            let (rect, _) = ui.allocate_exact_size(vec2(w, h), Sense::hover());
+            // Borderless idle card (user decision 27.12.2026: no
+            // outlines on panels/cards).
+            ui.painter().rect_filled(
+                rect,
+                CornerRadius::same(widgets::CORNER_R as u8),
+                widgets::pane_fill(ui),
+            );
+            let mut child = ui.new_child(
+                egui::UiBuilder::new()
+                    .max_rect(rect.shrink(24.0))
+                    .layout(egui::Layout::top_down(egui::Align::Center)),
+            );
+            child.add_space((rect.height() * 0.30).min(140.0));
+            let title = if self.frame_active {
+                i18n::tr("No model loaded")
+            } else {
+                i18n::tr_f("{service} stopped", &[("service", service.as_str())])
+            };
+            child.label(RichText::new(title).size(18.0).strong());
+            child.add_space(4.0);
+            let sub = if self.frame_active {
+                i18n::tr("Loading data…")
+            } else {
+                i18n::tr("Start the engine to see live decoding, prefill and expert placement.")
+            };
+            child.label(RichText::new(sub).size(12.0).weak());
+        }
+    }
 
-        ui.scope_builder(
-            egui::UiBuilder::new()
-                .max_rect(content_rect)
-                .layout(egui::Layout::top_down(egui::Align::Min)),
-            |ui| {
-                ui.set_clip_rect(content_rect);
-                self.render_home_header(ui, &shared, &dashboard, active);
-                ui.add_space(8.0);
-                if board_present {
-                    if let Some(d) = &dashboard {
-                        // The heartbeat keys off the UI truth («no model
-                        // loaded» = empty `loaded_model_id` from
-                        // /v1/models), not the stale SSE `engine.model`
-                        // (user hit 31.12.2026: selector empty but the
-                        // hourglass ran instead of the heart).
-                        let model_loaded =
-                            loaded_model_id(&self.server_models, &Some(d.clone())).is_some();
-                        self.board
-                            .render(ui, d, model_loaded, model_loading_now && !model_loaded);
-                    }
-                } else {
-                    // Calm idle placeholder (user choice: «заглушка idle»).
-                    let avail = ui.available_rect_before_wrap();
-                    let w = avail.width().max(120.0);
-                    let h = avail.height().max(120.0);
-                    let (rect, _) = ui.allocate_exact_size(vec2(w, h), Sense::hover());
-                    // Borderless idle card (user decision 27.12.2026: no
-                    // outlines on panels/cards).
-                    ui.painter().rect_filled(
-                        rect,
-                        CornerRadius::same(widgets::CORNER_R as u8),
-                        widgets::pane_fill(ui),
-                    );
-                    let mut child = ui.new_child(
-                        egui::UiBuilder::new()
-                            .max_rect(rect.shrink(24.0))
-                            .layout(egui::Layout::top_down(egui::Align::Center)),
-                    );
-                    child.add_space((rect.height() * 0.30).min(140.0));
-                    let title = if active {
-                        i18n::tr("No model loaded")
-                    } else {
-                        i18n::tr_f("{service} stopped", &[("service", service.as_str())])
-                    };
-                    child.label(RichText::new(title).size(18.0).strong());
-                    child.add_space(4.0);
-                    let sub = if active {
-                        i18n::tr("Loading data…")
-                    } else {
-                        i18n::tr(
-                            "Start the engine to see live decoding, prefill and expert placement.",
-                        )
-                    };
-                    child.label(RichText::new(sub).size(12.0).weak());
-                }
-            },
-        );
-
+    /// Phase 4: splitter persistence and the page's repaint cadence.
+    pub(crate) fn page_finish(&mut self, ui: &Ui) {
         // Persist the hero/tab splitter ratio once the drag stopped
         // (`split_sizes["home_main"]`, same pattern as the Models splitter).
         if let Some(px) = self.board.take_split() {
@@ -2021,12 +2031,44 @@ impl HomePage {
         } else if self.board.hourglass_active() || self.board.heartbeat_active() {
             // Empty-matrix hourglass / heartbeat: smooth animation rate.
             33
-        } else if hot_live || self.board.animating() {
+        } else if self.frame_hot_live || self.board.animating() {
             80
         } else {
             1000
         };
-        ctx.request_repaint_after(Duration::from_millis(delay));
+        ui.ctx().request_repaint_after(Duration::from_millis(delay));
+    }
+
+    /// Standalone composition used by headless tests and any non-shell host:
+    /// the unified main window drives the four phases above through
+    /// [`PageSurface::EmbeddedPane`] instead.
+    pub fn render(&mut self, ui: &mut Ui) {
+        let page = ui.available_rect_before_wrap();
+        // Page backdrop in the card tone (user request 26.12.2026: the
+        // Overview screen must not show empty black areas).
+        ui.painter().rect_filled(
+            page,
+            CornerRadius::same(widgets::CORNER_R as u8),
+            widgets::pane_fill(ui),
+        );
+        let ctx = ui.ctx().clone();
+        self.page_prepare(&ctx);
+        let inner = page.shrink(12.0);
+        // The donation card belongs to About now; Overview uses the full
+        // inner height for the header and hero/tabs.
+        let content_rect = inner;
+        ui.scope_builder(
+            egui::UiBuilder::new()
+                .max_rect(content_rect)
+                .layout(egui::Layout::top_down(Align::Min)),
+            |ui| {
+                ui.set_clip_rect(content_rect);
+                self.page_toolbar(ui);
+                ui.add_space(8.0);
+                self.page_body(ui);
+            },
+        );
+        self.page_finish(ui);
     }
 }
 
@@ -2090,6 +2132,414 @@ fn make_subpage(shared: &Shared, sub: &Subpage) -> SubpageState {
 }
 
 // ---------------------------------------------------------------------------
+// Unified page contract
+// ---------------------------------------------------------------------------
+
+/// How the shell places a page's menu and body. `ToolbarBand` is the common
+/// rounded `pane_fill` band owned by the single page menu; `EmbeddedPane`
+/// keeps the Overview's current look — one full-page `pane_fill` surface with
+/// the menu row painted inside it (user decision 01.01.2027: the Overview
+/// view must not change during the refactor).
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum PageSurface {
+    ToolbarBand,
+    EmbeddedPane { margin: f32, gap: f32 },
+}
+
+/// Result of the menu phase. `Done` means the page already finished this
+/// frame (Settings Save/Cancel or Escape) and the body must be skipped.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ToolbarPhase {
+    Continue,
+    Done,
+}
+
+/// One page of the unified main window. Every page is driven through the
+/// same four phases by [`MainWindowApp::render_page`]:
+///
+/// 1. [`PageView::prepare`] — drain workers / refresh state BEFORE the menu;
+/// 2. the shell paints ONE toolbar band and calls [`PageView::toolbar`];
+/// 3. [`PageView::body`] paints everything below the menu;
+/// 4. [`PageView::finish`] handles page-local post-render work and may ask
+///    the shell to open a subpage.
+///
+/// The contract deliberately keeps page-local details (tabs, card geometry,
+/// repaint cadence) inside the page: the refactor unifies the chrome and the
+/// call order, not the approved per-page appearance.
+trait PageView {
+    fn prepare(&mut self, ui: &Ui) -> bool;
+    fn toolbar(&mut self, ui: &mut Ui) -> ToolbarPhase;
+    fn body(&mut self, ui: &mut Ui);
+    fn finish(&mut self, _ui: &Ui) -> Option<Subpage> {
+        None
+    }
+    fn on_leave(&mut self) {}
+    fn surface(&self) -> PageSurface {
+        PageSurface::ToolbarBand
+    }
+}
+
+struct HomeView {
+    app: HomePage,
+}
+
+impl HomeView {
+    fn new(shared: Shared) -> Self {
+        Self {
+            app: HomePage::new(shared),
+        }
+    }
+}
+
+impl PageView for HomeView {
+    fn prepare(&mut self, ui: &Ui) -> bool {
+        self.app.page_prepare(&ui.ctx().clone())
+    }
+
+    fn toolbar(&mut self, ui: &mut Ui) -> ToolbarPhase {
+        self.app.page_toolbar(ui);
+        ToolbarPhase::Continue
+    }
+
+    fn body(&mut self, ui: &mut Ui) {
+        self.app.page_body(ui);
+    }
+
+    fn finish(&mut self, ui: &Ui) -> Option<Subpage> {
+        self.app.page_finish(ui);
+        None
+    }
+
+    fn surface(&self) -> PageSurface {
+        // The Overview keeps its pre-refactor full-page pane surface; the
+        // menu row is painted inside it, not in a separate band.
+        PageSurface::EmbeddedPane {
+            margin: 12.0,
+            gap: 8.0,
+        }
+    }
+}
+
+struct ModelsView {
+    app: crate::ui::models::ModelsApp,
+}
+
+impl ModelsView {
+    fn new(shared: Shared) -> Self {
+        let mut app = crate::ui::models::ModelsApp::new(shared);
+        app.page_mode = true;
+        Self { app }
+    }
+}
+
+impl PageView for ModelsView {
+    fn prepare(&mut self, ui: &Ui) -> bool {
+        self.app.prepare_page(&ui.ctx().clone());
+        false
+    }
+
+    fn toolbar(&mut self, ui: &mut Ui) -> ToolbarPhase {
+        self.app.render_page_toolbar(ui);
+        ToolbarPhase::Continue
+    }
+
+    fn body(&mut self, ui: &mut Ui) {
+        self.app.render_page_body(ui);
+    }
+}
+
+struct EngineView {
+    app: crate::ui::engine_page::EnginePage,
+}
+
+impl EngineView {
+    fn new(shared: Shared, tab: crate::ui::engine_page::EngineTab) -> Self {
+        Self {
+            app: crate::ui::engine_page::EnginePage::new(shared, tab),
+        }
+    }
+}
+
+impl PageView for EngineView {
+    fn prepare(&mut self, ui: &Ui) -> bool {
+        self.app.page_prepare(&ui.ctx().clone());
+        false
+    }
+
+    fn toolbar(&mut self, ui: &mut Ui) -> ToolbarPhase {
+        self.app.page_toolbar(ui);
+        ToolbarPhase::Continue
+    }
+
+    fn body(&mut self, ui: &mut Ui) {
+        self.app.page_body(ui);
+    }
+
+    fn finish(&mut self, ui: &Ui) -> Option<Subpage> {
+        self.app.page_finish(ui);
+        None
+    }
+
+    fn on_leave(&mut self) {
+        self.app.leave();
+    }
+}
+
+struct TorrentsView {
+    shared: Shared,
+    share: crate::ui::torrent_share::TorrentShareApp,
+    search: Option<crate::ui::torrent_search::TorrentSearchApp>,
+    /// 0 = share list, 1 = embedded torrent search.
+    tab: usize,
+}
+
+impl TorrentsView {
+    fn new(shared: Shared) -> Self {
+        let mut share = crate::ui::torrent_share::TorrentShareApp::new(shared.clone());
+        share.page_mode = true;
+        Self {
+            shared,
+            share,
+            search: None,
+            tab: 0,
+        }
+    }
+
+    fn open_search(&mut self, prefill: Option<String>) {
+        self.tab = 1;
+        self.search = Some(crate::ui::torrent_search::TorrentSearchApp::new(
+            self.shared.clone(),
+            prefill,
+        ));
+    }
+
+    fn search(&mut self) -> &mut crate::ui::torrent_search::TorrentSearchApp {
+        self.search.get_or_insert_with(|| {
+            crate::ui::torrent_search::TorrentSearchApp::new(self.shared.clone(), None)
+        })
+    }
+}
+
+impl PageView for TorrentsView {
+    fn prepare(&mut self, _ui: &Ui) -> bool {
+        // The search app is created on demand by the menu/body phases; keep
+        // the share list warm exactly like the previous `ensure_page_state`.
+        false
+    }
+
+    fn toolbar(&mut self, ui: &mut Ui) -> ToolbarPhase {
+        match self.tab {
+            0 => self.share.render_toolbar_cells(ui),
+            _ => {
+                // The search tab replaces the share toolbar with its own
+                // toolbar (user request 29.12.2026).
+                self.search().render_search_toolbar_cells(ui);
+            }
+        }
+        ToolbarPhase::Continue
+    }
+
+    fn body(&mut self, ui: &mut Ui) {
+        let tabs = vec![
+            widgets::TabSpec::new(i18n::tr("Torrents")),
+            // «Поиск», not «Поиск торрентов» (user request
+            // 29.12.2026: «вкладка поиск торееното должна называть
+            // просто поиск»).
+            widgets::TabSpec::new(i18n::tr("Search tab")),
+        ];
+        // User request 01.01.2027 («цвет под табами сделай как в
+        // моделях и движке»): the strip sits on the page backdrop —
+        // no lighter band over the window backdrop.
+        let bar = widgets::tab_bar_on_backdrop(ui, "torrents_page_tabs", &tabs, self.tab.min(1));
+        if let Some(i) = bar.clicked {
+            self.tab = i;
+        }
+        // ONE common backing under separate segments (user request
+        // 30.12.2026: «там идет общая подложка, а на ней уже
+        // расположены отдельные сегменты» — like the Overview page,
+        // where the bottom card is a single surface with the table /
+        // charts / stats laid out on it): the whole page body is a
+        // `pane_fill` surface, so every gap between the segments
+        // (sidebar↔table, grip zone, details↔status) shows the
+        // backing tone — no dark dividing strips. The toolbar above
+        // and the main tab row are NOT part of the backing (user:
+        // «меню с кнопками ... к этой общей подложке не относятся»)
+        // and stay untouched; the backing merely meets the bottom
+        // edge of the tab row (the dark 8 px gap below it is gone).
+        // The backing card starts EXACTLY at `bar.bottom`, like
+        // `widgets::tab_pane` on every other page: `tab_bar` extends
+        // the chip fills CORNER_R below TAB_H to hide their bottom
+        // rounding, and the card fill drawn afterwards covers that
+        // overhang. A Frame shown as the next layout item started one
+        // vertical item spacing below the row, leaving the overhang
+        // visible and making «Торренты | Поиск» look stretched/taller
+        // than normal tabs with the accent line floating above the
+        // bottom (user report 30.12.2026). Keeps the square top-left
+        // corner requested earlier.
+        let frame_rect = widgets::tab_pane_backing_rect(ui, &bar);
+        ui.painter().rect_filled(
+            frame_rect,
+            widgets::tab_pane_square_top_radius(),
+            widgets::pane_fill(ui),
+        );
+        let _ = ui.scope_builder(
+            egui::UiBuilder::new()
+                .max_rect(frame_rect)
+                .layout(egui::Layout::top_down(egui::Align::Min)),
+            |ui| {
+                if self.tab == 0 {
+                    self.share.render_body(ui);
+                } else {
+                    self.search().render_search_body(ui);
+                }
+            },
+        );
+        // A search result was added to OUR torrents: switch to the
+        // transfer list so the progress is visible (user request
+        // 29.12.2026: «по двойному клику надо добавлять на закачку в
+        // наш торрент»).
+        if self.search.as_ref().is_some_and(|a| a.switch_to_share) {
+            if let Some(a) = self.search.as_mut() {
+                a.switch_to_share = false;
+            }
+            self.tab = 0;
+            self.share.force_refresh();
+            ui.ctx().request_repaint();
+        }
+    }
+}
+
+struct SettingsView {
+    shared: Shared,
+    app: crate::ui::settings::SettingsApp,
+}
+
+impl SettingsView {
+    fn new(shared: Shared) -> Self {
+        let mut app = crate::ui::settings::SettingsApp::new(shared.clone());
+        app.page_mode = true;
+        Self { shared, app }
+    }
+}
+
+impl PageView for SettingsView {
+    fn prepare(&mut self, ui: &Ui) -> bool {
+        self.app.prepare_frame(ui)
+    }
+
+    fn toolbar(&mut self, ui: &mut Ui) -> ToolbarPhase {
+        if self.app.render_toolbar_cells(ui) {
+            ToolbarPhase::Done
+        } else {
+            ToolbarPhase::Continue
+        }
+    }
+
+    fn body(&mut self, ui: &mut Ui) {
+        self.app.render_form(ui, 0.0);
+    }
+
+    fn finish(&mut self, _ui: &Ui) -> Option<Subpage> {
+        if !self.app.should_close {
+            return None;
+        }
+        let wizard = self.app.open_wizard_after;
+        // Settings as a sidebar page never closes the window: Save/Cancel/Esc
+        // restart the form from the persisted config (accepted values on
+        // Save, rolled-back values on Cancel) and stay on the Settings page.
+        // The wizard path leaves the page to the shell's subpage navigation.
+        self.app = SettingsView::new(self.shared.clone()).app;
+        wizard.then_some(Subpage::SetupWizard)
+    }
+}
+
+/// The concrete page owned by [`MainWindowApp::pages`]. An enum (rather than
+/// `Box<dyn PageView>`) keeps the shell's typed access paths small while the
+/// [`PageView`] impl below gives the renderer one uniform call sequence.
+enum PageHandle {
+    Home(HomeView),
+    Models(ModelsView),
+    Engine(EngineView),
+    Torrents(TorrentsView),
+    Settings(SettingsView),
+}
+
+impl PageView for PageHandle {
+    fn prepare(&mut self, ui: &Ui) -> bool {
+        match self {
+            Self::Home(v) => v.prepare(ui),
+            Self::Models(v) => v.prepare(ui),
+            Self::Engine(v) => v.prepare(ui),
+            Self::Torrents(v) => v.prepare(ui),
+            Self::Settings(v) => v.prepare(ui),
+        }
+    }
+
+    fn toolbar(&mut self, ui: &mut Ui) -> ToolbarPhase {
+        match self {
+            Self::Home(v) => v.toolbar(ui),
+            Self::Models(v) => v.toolbar(ui),
+            Self::Engine(v) => v.toolbar(ui),
+            Self::Torrents(v) => v.toolbar(ui),
+            Self::Settings(v) => v.toolbar(ui),
+        }
+    }
+
+    fn body(&mut self, ui: &mut Ui) {
+        match self {
+            Self::Home(v) => v.body(ui),
+            Self::Models(v) => v.body(ui),
+            Self::Engine(v) => v.body(ui),
+            Self::Torrents(v) => v.body(ui),
+            Self::Settings(v) => v.body(ui),
+        }
+    }
+
+    fn finish(&mut self, ui: &Ui) -> Option<Subpage> {
+        match self {
+            Self::Home(v) => v.finish(ui),
+            Self::Models(v) => v.finish(ui),
+            Self::Engine(v) => v.finish(ui),
+            Self::Torrents(v) => v.finish(ui),
+            Self::Settings(v) => v.finish(ui),
+        }
+    }
+
+    fn on_leave(&mut self) {
+        match self {
+            Self::Home(v) => v.on_leave(),
+            Self::Models(v) => v.on_leave(),
+            Self::Engine(v) => v.on_leave(),
+            Self::Torrents(v) => v.on_leave(),
+            Self::Settings(v) => v.on_leave(),
+        }
+    }
+
+    fn surface(&self) -> PageSurface {
+        match self {
+            Self::Home(v) => v.surface(),
+            Self::Models(v) => v.surface(),
+            Self::Engine(v) => v.surface(),
+            Self::Torrents(v) => v.surface(),
+            Self::Settings(v) => v.surface(),
+        }
+    }
+}
+
+/// Stable per-page toolbar panel id. The menu implementation is shared, but
+/// egui widget ids stay page-scoped exactly as before (popups / focus state
+/// of one page never leak into another).
+fn toolbar_panel_id(page: MainPage) -> &'static str {
+    match page {
+        MainPage::Home => "page_toolbar_home",
+        MainPage::Models => "page_toolbar_models",
+        MainPage::Engine => "page_toolbar_engine",
+        MainPage::Torrents => "page_toolbar_torrents",
+        MainPage::Settings => "page_toolbar_settings",
+    }
+}
+
+// ---------------------------------------------------------------------------
 // MainWindowApp
 // ---------------------------------------------------------------------------
 
@@ -2100,15 +2550,13 @@ pub struct MainWindowApp {
     history: Vec<MainTarget>,
     sub_state: Option<SubpageState>,
 
-    home: Option<HomePage>,
-    engine: Option<crate::ui::engine_page::EnginePage>,
-    models: Option<crate::ui::models::ModelsApp>,
-    torrents: Option<crate::ui::torrent_share::TorrentShareApp>,
-    /// Active tab of the Torrents page: 0 = share list, 1 = the embedded
-    /// torrent search (user request 29.12.2026: search merged into the page).
-    torrents_tab: usize,
-    torrent_search: Option<crate::ui::torrent_search::TorrentSearchApp>,
-    settings: Option<crate::ui::settings::SettingsApp>,
+    /// Page states, created on entry and kept according to each page's
+    /// lifecycle (Overview/Models/Engine/Torrents stay warm; Settings is
+    /// rebuilt after Save/Cancel and dropped on leave). The unified renderer
+    /// drives every value through [`PageView`].
+    pages: HashMap<MainPage, PageHandle>,
+    /// Engine tab requested by a navigation target before the page exists.
+    pending_engine_tab: Option<crate::ui::engine_page::EngineTab>,
 
     /// In-process host opener queue (non-modal dialogs navigate in-window).
     open_rx: Option<Receiver<MainTarget>>,
@@ -2150,26 +2598,19 @@ impl MainWindowApp {
         open_rx: Option<Receiver<MainTarget>>,
         cmd_rx: Option<Receiver<MainCommand>>,
     ) -> Self {
-        let mut engine_tab: Option<crate::ui::engine_page::EngineTab> = None;
+        let mut pending_engine_tab: Option<crate::ui::engine_page::EngineTab> = None;
         let mut current = initial.clone();
         if let MainTarget::Engine(tab) = current {
-            engine_tab = Some(tab);
+            pending_engine_tab = Some(tab);
             current = MainTarget::Page(MainPage::Engine);
         }
-        let engine =
-            engine_tab.map(|tab| crate::ui::engine_page::EnginePage::new(shared.clone(), tab));
         let mut app = Self {
             shared,
             current,
             history: Vec::new(),
             sub_state: None,
-            home: None,
-            engine,
-            models: None,
-            torrents: None,
-            torrents_tab: 0,
-            torrent_search: None,
-            settings: None,
+            pages: HashMap::new(),
+            pending_engine_tab,
             open_rx,
             cmd_rx,
             persist_last_target: false,
@@ -2247,12 +2688,121 @@ impl MainWindowApp {
     /// Settings page stays selected: the form reloads persisted config values
     /// instead of leaving a blank page (when the wizard button was pressed
     /// the page navigates to the Setup Wizard instead).
+    #[cfg(test)]
     fn reset_settings_page(&mut self, wizard: bool) {
-        self.settings = None;
+        self.pages.remove(&MainPage::Settings);
         if !wizard && matches!(self.current, MainTarget::Page(MainPage::Settings)) {
-            let mut app = crate::ui::settings::SettingsApp::new(self.shared.clone());
-            app.page_mode = true;
-            self.settings = Some(app);
+            self.pages.insert(
+                MainPage::Settings,
+                PageHandle::Settings(SettingsView::new(self.shared.clone())),
+            );
+        }
+    }
+
+    /// The page a target resolves to, if it is a primary page.
+    fn current_page(&self) -> Option<MainPage> {
+        match &self.current {
+            MainTarget::Page(page) => Some(*page),
+            // Normalized on entry, kept for robustness of direct state edits.
+            MainTarget::Engine(_) => Some(MainPage::Engine),
+            MainTarget::TorrentsSearch(_) => Some(MainPage::Torrents),
+            MainTarget::Subpage(_) => None,
+        }
+    }
+
+    fn page_handle(&mut self, page: MainPage) -> &mut PageHandle {
+        self.pages.entry(page).or_insert_with(|| match page {
+            MainPage::Home => PageHandle::Home(HomeView::new(self.shared.clone())),
+            MainPage::Models => PageHandle::Models(ModelsView::new(self.shared.clone())),
+            MainPage::Engine => PageHandle::Engine(EngineView::new(
+                self.shared.clone(),
+                self.pending_engine_tab
+                    .take()
+                    .unwrap_or(crate::ui::engine_page::EngineTab::Hardware),
+            )),
+            MainPage::Torrents => PageHandle::Torrents(TorrentsView::new(self.shared.clone())),
+            MainPage::Settings => PageHandle::Settings(SettingsView::new(self.shared.clone())),
+        })
+    }
+
+    /// Typed access used by navigation and tests (the renderer itself only
+    /// uses the uniform [`PageView`] contract).
+    fn page(&self, page: MainPage) -> Option<&PageHandle> {
+        self.pages.get(&page)
+    }
+
+    #[cfg(test)]
+    fn page_mut(&mut self, page: MainPage) -> Option<&mut PageHandle> {
+        self.pages.get_mut(&page)
+    }
+
+    fn engine_tab(&self) -> Option<crate::ui::engine_page::EngineTab> {
+        match self.page(MainPage::Engine) {
+            Some(PageHandle::Engine(v)) => Some(v.app.tab()),
+            _ => None,
+        }
+    }
+
+    #[cfg(test)]
+    fn set_engine_tab(&mut self, tab: crate::ui::engine_page::EngineTab) {
+        if let Some(PageHandle::Engine(v)) = self.page_mut(MainPage::Engine) {
+            v.app.set_tab(tab);
+        }
+    }
+
+    #[cfg(test)]
+    fn torrents_tab(&self) -> usize {
+        match self.page(MainPage::Torrents) {
+            Some(PageHandle::Torrents(v)) => v.tab,
+            _ => 0,
+        }
+    }
+
+    #[cfg(test)]
+    fn has_torrent_search(&self) -> bool {
+        match self.page(MainPage::Torrents) {
+            Some(PageHandle::Torrents(v)) => v.search.is_some(),
+            _ => false,
+        }
+    }
+
+    #[cfg(test)]
+    fn set_torrent_search_switch(&mut self, value: bool) {
+        if let Some(PageHandle::Torrents(v)) = self.page_mut(MainPage::Torrents) {
+            if let Some(search) = v.search.as_mut() {
+                search.switch_to_share = value;
+            }
+        }
+    }
+
+    #[cfg(test)]
+    fn torrent_search_switch(&self) -> Option<bool> {
+        match self.page(MainPage::Torrents) {
+            Some(PageHandle::Torrents(v)) => v.search.as_ref().map(|s| s.switch_to_share),
+            _ => None,
+        }
+    }
+
+    #[cfg(test)]
+    fn settings_page_mode(&self) -> Option<bool> {
+        match self.page(MainPage::Settings) {
+            Some(PageHandle::Settings(v)) => Some(v.app.page_mode),
+            _ => None,
+        }
+    }
+
+    #[cfg(test)]
+    fn set_settings_should_close(&mut self, value: bool) {
+        if let Some(PageHandle::Settings(v)) = self.page_mut(MainPage::Settings) {
+            v.app.should_close = value;
+        }
+    }
+
+    #[cfg(test)]
+    fn settings_should_close(&self) -> Option<bool> {
+        match self.page(MainPage::Settings) {
+            Some(PageHandle::Settings(v)) => Some(v.app.should_close),
+            _ => None,
         }
     }
 
@@ -2261,58 +2811,23 @@ impl MainWindowApp {
             MainTarget::Subpage(Subpage::SetupWizard) => self.notify_wizard(false),
             _ => {}
         }
-        if matches!(self.current, MainTarget::Page(MainPage::Engine)) {
-            // Drop tab-local state: Config reloads the file next time and Log
-            // kills its follower; the Engine page (tab) itself stays warm.
-            if let Some(p) = self.engine.as_mut() {
-                p.leave();
+        if let Some(page) = self.current_page() {
+            if page == MainPage::Settings {
+                // The old page dropped its form on leave; Save/Cancel/Esc
+                // rebuild it through `reset_settings_page`.
+                self.pages.remove(&page);
+            } else if let Some(view) = self.pages.get_mut(&page) {
+                view.on_leave();
             }
-        }
-        if matches!(self.current, MainTarget::Page(MainPage::Settings)) {
-            self.settings = None;
         }
         self.sub_state = None;
     }
 
     fn ensure_page_state(&mut self) {
-        match &self.current {
-            MainTarget::Page(MainPage::Home) => {
-                if self.home.is_none() {
-                    self.home = Some(HomePage::new(self.shared.clone()));
-                }
-            }
-            MainTarget::Engine(_) | MainTarget::Page(MainPage::Engine) => {
-                if self.engine.is_none() {
-                    self.engine = Some(crate::ui::engine_page::EnginePage::new(
-                        self.shared.clone(),
-                        crate::ui::engine_page::EngineTab::Hardware,
-                    ));
-                }
-            }
-            MainTarget::Page(MainPage::Models) => {
-                if self.models.is_none() {
-                    let mut app = crate::ui::models::ModelsApp::new(self.shared.clone());
-                    app.page_mode = true;
-                    self.models = Some(app);
-                }
-            }
-            MainTarget::Page(MainPage::Torrents) => {
-                if self.torrents.is_none() {
-                    let mut app =
-                        crate::ui::torrent_share::TorrentShareApp::new(self.shared.clone());
-                    app.page_mode = true;
-                    self.torrents = Some(app);
-                }
-            }
-            MainTarget::TorrentsSearch(_) => {}
-            MainTarget::Page(MainPage::Settings) => {
-                if self.settings.is_none() {
-                    let mut app = crate::ui::settings::SettingsApp::new(self.shared.clone());
-                    app.page_mode = true;
-                    self.settings = Some(app);
-                }
-            }
-            MainTarget::Subpage(_) => {}
+        if let Some(page) = self.current_page() {
+            // `page_handle` creates the page on first entry; the Engine tab
+            // requested by a navigation target is consumed here.
+            let _ = self.page_handle(page);
         }
         if let MainTarget::Subpage(sub) = &self.current {
             if self.sub_state.is_none() {
@@ -2371,27 +2886,25 @@ impl MainWindowApp {
         if let MainTarget::TorrentsSearch(prefill) = target {
             self.leave_current();
             self.history.clear();
-            self.torrents_tab = 1;
-            self.torrent_search = Some(crate::ui::torrent_search::TorrentSearchApp::new(
-                self.shared.clone(),
-                prefill.clone(),
-            ));
             self.current = MainTarget::Page(MainPage::Torrents);
+            // Entering with a pre-filled query recreates the embedded search
+            // app so the query lands in the input (user request
+            // 29.12.2026).
+            if let PageHandle::Torrents(view) = self.page_handle(MainPage::Torrents) {
+                view.open_search(prefill);
+            }
             self.enter_current(true);
             return;
         }
         if let MainTarget::Engine(tab) = target {
             self.leave_current();
             self.history.clear();
-            if self.engine.is_none() {
-                self.engine = Some(crate::ui::engine_page::EnginePage::new(
-                    self.shared.clone(),
-                    tab,
-                ));
-            } else if let Some(p) = self.engine.as_mut() {
-                p.set_tab(tab);
-            }
+            self.pending_engine_tab = Some(tab);
             self.current = MainTarget::Page(MainPage::Engine);
+            if let PageHandle::Engine(view) = self.page_handle(MainPage::Engine) {
+                view.app.set_tab(tab);
+            }
+            self.pending_engine_tab = None;
             self.enter_current(true);
             return;
         }
@@ -2454,7 +2967,7 @@ impl MainWindowApp {
         match target {
             MainTarget::Engine(tab) => {
                 matches!(self.current, MainTarget::Page(MainPage::Engine))
-                    && self.engine.as_ref().map(|p| p.tab()) == Some(*tab)
+                    && self.engine_tab() == Some(*tab)
             }
             _ => &self.current == target,
         }
@@ -2794,239 +3307,128 @@ impl MainWindowApp {
         self.shared.save_config();
     }
 
+    /// One render pass for every primary page. The shell owns the single menu
+    /// band; the page only supplies its buttons and body through
+    /// [`PageView`]. This is the whole point of the refactor: page structs no
+    /// longer own window chrome or know how the shell places them.
     fn render_page(&mut self, ui: &mut Ui) -> Option<Subpage> {
         match self.current.clone() {
             // Normalizes to `Page(Torrents)` on entry (navigate), so this arm
             // only keeps the match exhaustive.
             MainTarget::TorrentsSearch(_) => None,
-            MainTarget::Page(MainPage::Home) => {
-                if let Some(p) = self.home.as_mut() {
-                    p.render(ui);
-                }
-                None
-            }
-            MainTarget::Page(MainPage::Models) => {
-                if let Some(a) = self.models.as_mut() {
-                    a.render(ui);
-                }
-                None
-            }
-            MainTarget::Engine(_) | MainTarget::Page(MainPage::Engine) => {
-                if let Some(a) = self.engine.as_mut() {
-                    a.render(ui);
-                }
-                None
-            }
-            MainTarget::Page(MainPage::Torrents) => {
-                // The Torrents page hosts two tabs (user request
-                // 29.12.2026: «поиск в торрентах совместить с меню торренты»):
-                // the share list and the embedded torrent search. The share
-                // toolbar sits ABOVE the tab strip (user request 29.12.2026:
-                // «сам тулбар перенести наверх, а не внутри вкладок»); the
-                // search tab keeps its own toolbar inside the tab.
-                if self.torrents_tab == 0 {
-                    if let Some(a) = self.torrents.as_mut() {
-                        a.render_toolbar(ui);
-                    }
+            MainTarget::Page(page) => {
+                let view = self.page_handle(page);
+                let frame_done = view.prepare(ui);
+                let phase = if frame_done {
+                    ToolbarPhase::Done
                 } else {
-                    // The search tab replaces the toolbar above the strip
-                    // with its own toolbar (user request 29.12.2026).
-                    if self.torrent_search.is_none() {
-                        self.torrent_search =
-                            Some(crate::ui::torrent_search::TorrentSearchApp::new(
-                                self.shared.clone(),
-                                None,
-                            ));
-                    }
-                    if let Some(a) = self.torrent_search.as_mut() {
-                        a.render_search_toolbar(ui);
-                    }
-                }
-                let tabs = vec![
-                    widgets::TabSpec::new(i18n::tr("Torrents")),
-                    // «Поиск», not «Поиск торрентов» (user request
-                    // 29.12.2026: «вкладка поиск торееното должна называть
-                    // просто поиск»).
-                    widgets::TabSpec::new(i18n::tr("Search tab")),
-                ];
-                // User request 01.01.2027 («цвет под табами сделай как в
-                // моделях и движке»): the strip sits on the page backdrop —
-                // no lighter band over the window backdrop.
-                let bar = widgets::tab_bar_on_backdrop(
-                    ui,
-                    "torrents_page_tabs",
-                    &tabs,
-                    self.torrents_tab.min(1),
-                );
-                if let Some(i) = bar.clicked {
-                    self.torrents_tab = i;
-                }
-                // ONE common backing under separate segments (user request
-                // 30.12.2026: «там идет общая подложка, а на ней уже
-                // расположены отдельные сегменты» — like the Overview page,
-                // where the bottom card is a single surface with the table /
-                // charts / stats laid out on it): the whole page body is a
-                // `pane_fill` surface, so every gap between the segments
-                // (sidebar↔table, grip zone, details↔status) shows the
-                // backing tone — no dark dividing strips. The toolbar above
-                // and the main tab row are NOT part of the backing (user:
-                // «меню с кнопками ... к этой общей подложке не относятся»)
-                // and stay untouched; the backing merely meets the bottom
-                // edge of the tab row (the dark 8 px gap below it is gone).
-                // The backing card starts EXACTLY at `bar.bottom`, like
-                // `widgets::tab_pane` on every other page: `tab_bar` extends
-                // the chip fills CORNER_R below TAB_H to hide their bottom
-                // rounding, and the card fill drawn afterwards covers that
-                // overhang. A Frame shown as the next layout item started one
-                // vertical item spacing below the row, leaving the overhang
-                // visible and making «Торренты | Поиск» look stretched/taller
-                // than normal tabs with the accent line floating above the
-                // bottom (user report 30.12.2026). Keeps the square top-left
-                // corner requested earlier.
-                let card_top = ui.cursor().min;
-                let view_bottom = card_top.y + ui.available_height();
-                let frame_top = bar.bottom;
-                let frame_rect = egui::Rect::from_min_size(
-                    egui::pos2(card_top.x, frame_top),
-                    vec2(ui.available_width(), (view_bottom - frame_top).max(24.0)),
-                );
-                ui.painter().rect_filled(
-                    frame_rect,
-                    CornerRadius {
-                        nw: 0,
-                        ne: widgets::CORNER_R as u8,
-                        sw: widgets::CORNER_R as u8,
-                        se: widgets::CORNER_R as u8,
-                    },
-                    widgets::pane_fill(ui),
-                );
-                let _ = ui.scope_builder(
-                    egui::UiBuilder::new()
-                        .max_rect(frame_rect)
-                        .layout(egui::Layout::top_down(egui::Align::Min)),
-                    |ui| {
-                        if self.torrents_tab == 0 {
-                            if let Some(a) = self.torrents.as_mut() {
-                                a.render_body(ui);
-                            }
-                        } else {
-                            if self.torrent_search.is_none() {
-                                self.torrent_search =
-                                    Some(crate::ui::torrent_search::TorrentSearchApp::new(
-                                        self.shared.clone(),
-                                        None,
-                                    ));
-                            }
-                            if let Some(a) = self.torrent_search.as_mut() {
-                                a.render_search_body(ui);
-                            }
+                    match view.surface() {
+                        PageSurface::ToolbarBand => {
+                            let bar = egui::Panel::top(toolbar_panel_id(page))
+                                .show_separator_line(false)
+                                .frame(widgets::toolbar_frame(ui));
+                            bar.show(ui, |ui| view.toolbar(ui)).inner
                         }
+                        PageSurface::EmbeddedPane { margin, gap } => {
+                            // Overview's approved look: one full-page
+                            // `pane_fill` surface, menu row inside it.
+                            let page_rect = ui.available_rect_before_wrap();
+                            ui.painter().rect_filled(
+                                page_rect,
+                                CornerRadius::same(widgets::CORNER_R as u8),
+                                widgets::pane_fill(ui),
+                            );
+                            let content_rect = page_rect.shrink(margin);
+                            ui.scope_builder(
+                                egui::UiBuilder::new()
+                                    .max_rect(content_rect)
+                                    .layout(egui::Layout::top_down(Align::Min)),
+                                |ui| {
+                                    ui.set_clip_rect(content_rect);
+                                    let phase = view.toolbar(ui);
+                                    if phase == ToolbarPhase::Continue {
+                                        ui.add_space(gap);
+                                        view.body(ui);
+                                    }
+                                    phase
+                                },
+                            )
+                            .inner
+                        }
+                    }
+                };
+                if phase == ToolbarPhase::Continue && view.surface() == PageSurface::ToolbarBand {
+                    view.body(ui);
+                }
+                view.finish(ui)
+            }
+            MainTarget::Subpage(sub) => self.render_subpage(ui, sub),
+            MainTarget::Engine(_) => None,
+        }
+    }
+
+    /// In-window subpages keep their own header rules (the wizard hides the
+    /// chrome; About has no header), but they are rendered outside the page
+    /// match so [`Self::render_page`] stays a single uniform page pass.
+    fn render_subpage(&mut self, ui: &mut Ui, sub: Subpage) -> Option<Subpage> {
+        if matches!(sub, Subpage::SetupWizard) {
+            // First-run wizard occupies the window and keeps its
+            // content width (620) centred; the sidebar and Back header
+            // stay hidden so navigation is locked while it runs.
+            let mut close_sub = false;
+            if let Some(st) = self.sub_state.as_mut() {
+                let avail = ui.available_rect_before_wrap();
+                let w = avail.width().min(640.0).max(320.0);
+                let rect = egui::Rect::from_min_size(
+                    egui::pos2(avail.center().x - w / 2.0, avail.top()),
+                    egui::vec2(w, avail.height()),
+                );
+                ui.scope_builder(
+                    egui::UiBuilder::new()
+                        .max_rect(rect)
+                        .layout(egui::Layout::top_down(Align::Min)),
+                    |ui| {
+                        ui.set_clip_rect(rect);
+                        st.render(ui);
                     },
                 );
-                // A search result was added to OUR torrents: switch to the
-                // transfer list so the progress is visible (user request
-                // 29.12.2026: «по двойному клику надо добавлять на закачку в
-                // наш торрент»).
-                if self
-                    .torrent_search
-                    .as_ref()
-                    .is_some_and(|a| a.switch_to_share)
-                {
-                    if let Some(a) = self.torrent_search.as_mut() {
-                        a.switch_to_share = false;
-                    }
-                    self.torrents_tab = 0;
-                    if let Some(sh) = self.torrents.as_mut() {
-                        sh.force_refresh();
-                    }
-                    ui.ctx().request_repaint();
-                }
-                None
+                close_sub = st.should_close();
             }
-            MainTarget::Page(MainPage::Settings) => {
-                let mut wizard = false;
-                let mut reset = false;
-                if let Some(a) = self.settings.as_mut() {
-                    a.render(ui);
-                    if a.should_close {
-                        reset = true;
-                        wizard = a.open_wizard_after;
-                    }
-                }
-                if reset {
-                    // Settings as a sidebar page never closes the window:
-                    // Save/Cancel/Esc restart the form from the persisted
-                    // config (accepted values on Save, rolled-back values on
-                    // Cancel) and stay on the Settings page.
-                    self.reset_settings_page(wizard);
-                }
-                if wizard {
-                    return Some(Subpage::SetupWizard);
-                }
-                None
+            if close_sub {
+                self.go_back();
             }
-            MainTarget::Subpage(sub) => {
-                if matches!(sub, Subpage::SetupWizard) {
-                    // First-run wizard occupies the window and keeps its
-                    // content width (620) centred; the sidebar and Back header
-                    // stay hidden so navigation is locked while it runs.
-                    let mut close_sub = false;
-                    if let Some(st) = self.sub_state.as_mut() {
-                        let avail = ui.available_rect_before_wrap();
-                        let w = avail.width().min(640.0).max(320.0);
-                        let rect = egui::Rect::from_min_size(
-                            egui::pos2(avail.center().x - w / 2.0, avail.top()),
-                            egui::vec2(w, avail.height()),
-                        );
-                        ui.scope_builder(
-                            egui::UiBuilder::new()
-                                .max_rect(rect)
-                                .layout(egui::Layout::top_down(egui::Align::Min)),
-                            |ui| {
-                                ui.set_clip_rect(rect);
-                                st.render(ui);
-                            },
-                        );
-                        close_sub = st.should_close();
-                    }
-                    if close_sub {
-                        self.go_back();
-                    }
-                    return None;
-                }
-                // Subpage header row (the Back button is gone per user
-                // request 26.12.2026: «эта кнопка не нужна»). About has no
-                // header at all (user request 26.12.2026: «это тоже не
-                // надо»): the page starts directly with its content.
-                if !matches!(sub, Subpage::About) {
-                    let title = subpage_title(&self.shared, &sub);
-                    egui::Panel::top("mw_sub_header")
-                        .resizable(false)
-                        .show_separator_line(false)
-                        .frame(egui::Frame::new().inner_margin(Margin {
-                            left: 14,
-                            right: 14,
-                            top: 8,
-                            bottom: 6,
-                        }))
-                        .show(ui, |ui| {
-                            ui.horizontal(|ui| {
-                                ui.label(RichText::new(title.as_str()).size(16.0).strong());
-                            });
-                        });
-                }
-                let mut close_sub = false;
-                if let Some(st) = self.sub_state.as_mut() {
-                    st.render(ui);
-                    close_sub = st.should_close();
-                }
-                if close_sub {
-                    self.go_back();
-                }
-                let _ = sub;
-                None
-            }
+            return None;
         }
+        // Subpage header row (the Back button is gone per user
+        // request 26.12.2026: «эта кнопка не нужна»). About has no
+        // header at all (user request 26.12.2026: «это тоже не
+        // надо»): the page starts directly with its content.
+        if !matches!(sub, Subpage::About) {
+            let title = subpage_title(&self.shared, &sub);
+            egui::Panel::top("mw_sub_header")
+                .resizable(false)
+                .show_separator_line(false)
+                .frame(egui::Frame::new().inner_margin(Margin {
+                    left: 14,
+                    right: 14,
+                    top: 8,
+                    bottom: 6,
+                }))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(title.as_str()).size(16.0).strong());
+                    });
+                });
+        }
+        let mut close_sub = false;
+        if let Some(st) = self.sub_state.as_mut() {
+            st.render(ui);
+            close_sub = st.should_close();
+        }
+        if close_sub {
+            self.go_back();
+        }
+        None
     }
 
     pub fn render(&mut self, ui: &mut Ui) {
@@ -3222,11 +3624,10 @@ impl MainWindowApp {
     /// Repaint cadence when idle: pages/animations request their own; the
     /// shell keeps a 350 ms tick while an action/subpage spinner is live.
     fn idle_repaint(&self) -> Duration {
-        if self
-            .home
-            .as_ref()
-            .is_some_and(|h| h.engine_card.action.is_some())
-        {
+        if matches!(
+            self.page(MainPage::Home),
+            Some(PageHandle::Home(h)) if h.app.engine_card.action.is_some()
+        ) {
             Duration::from_millis(250)
         } else {
             Duration::from_millis(1000)
@@ -3515,6 +3916,30 @@ mod tests {
         let rt = tokio::runtime::Runtime::new().unwrap();
         let shared = crate::ui::new_context(Config::default(), Sudo::new(""), rt.handle().clone());
         (rt, shared)
+    }
+
+    /// Rects that look like the unified page menu band: the shared
+    /// `toolbar_frame` fill, card radius, a wide short strip in the top part
+    /// of the content pane. The Overview's full-page `pane_fill` surface is
+    /// deliberately too tall to match.
+    fn page_toolbar_band_rects(out: &egui::FullOutput) -> Vec<egui::Rect> {
+        let pane = Color32::from_rgb(0x1B, 0x1E, 0x20);
+        out.shapes
+            .iter()
+            .filter_map(|sh| match &sh.shape {
+                egui::epaint::Shape::Rect(r) => {
+                    let rect = r.rect;
+                    (r.fill == pane
+                        && r.stroke.width == 0.0
+                        && r.corner_radius == CornerRadius::same(widgets::CORNER_R as u8)
+                        && rect.width() > 600.0
+                        && (20.0..=95.0).contains(&rect.height())
+                        && rect.top() < 130.0)
+                        .then_some(rect)
+                }
+                _ => None,
+            })
+            .collect()
     }
 
     /// The About subpage has no header band and is borderless (user decision
@@ -4876,7 +5301,7 @@ mod tests {
         assert!(app.showing(&log_target));
         assert_eq!(app.last_target(), MainTarget::Page(MainPage::Engine));
         assert_eq!(
-            app.engine.as_ref().map(|p| p.tab()),
+            app.engine_tab(),
             Some(crate::ui::engine_page::EngineTab::Log)
         );
         // Toggle while this tab is shown asks the window to close (the second
@@ -4908,7 +5333,7 @@ mod tests {
             "toggle from another page opens the log tab"
         );
         assert_eq!(
-            app.engine.as_ref().map(|p| p.tab()),
+            app.engine_tab(),
             Some(crate::ui::engine_page::EngineTab::Log)
         );
         // The daemon Toggle command serializes over the socket.
@@ -5015,8 +5440,8 @@ mod tests {
             "search tab missing: {joined}"
         );
         app.open_target(MainTarget::TorrentsSearch(Some("q".into())));
-        assert_eq!(app.torrents_tab, 1, "target opens the search tab");
-        assert!(app.torrent_search.is_some(), "search app recreated");
+        assert_eq!(app.torrents_tab(), 1, "target opens the search tab");
+        assert!(app.has_torrent_search(), "search app recreated");
         let t = texts(&render_frame(
             &ctx,
             &mut app,
@@ -5041,19 +5466,18 @@ mod tests {
         app.open_target(MainTarget::TorrentsSearch(Some("q".into())));
         // First frame: the search tab renders and torrent_search exists.
         render_frame(&ctx, &mut app, raw_input_with_pointer(size, None));
-        assert_eq!(app.torrents_tab, 1);
+        assert_eq!(app.torrents_tab(), 1);
         // Simulate the search body accepting a download.
-        app.torrent_search
-            .as_mut()
-            .expect("search app")
-            .switch_to_share = true;
+        app.set_torrent_search_switch(true);
         render_frame(&ctx, &mut app, raw_input_with_pointer(size, None));
         assert_eq!(
-            app.torrents_tab, 0,
+            app.torrents_tab(),
+            0,
             "an accepted download switches to the transfer list"
         );
-        assert!(
-            !app.torrent_search.as_ref().unwrap().switch_to_share,
+        assert_eq!(
+            app.torrent_search_switch(),
+            Some(false),
             "the flag is consumed"
         );
     }
@@ -5086,6 +5510,112 @@ mod tests {
         assert!(
             cell_y < tab_y,
             "toolbar above tabs: cell {cell_y}, tab {tab_y}"
+        );
+    }
+
+    /// Refactor 01.01.2027 («одно меню на все страницы»): every primary page
+    /// is rendered by the same shell pass and therefore has exactly one
+    /// toolbar band — except Overview, whose approved look keeps the menu
+    /// row inside the full-page pane surface (no separate band).
+    #[test]
+    fn unified_page_menu_has_one_band_per_page() {
+        let ctx = egui::Context::default();
+        let size = egui::vec2(1280.0, 820.0);
+        for page in MainPage::ALL {
+            let (_rt, shared) = shared();
+            let mut app = MainWindowApp::new(shared, MainTarget::Page(page), None, None);
+            let out = render_frame(&ctx, &mut app, raw_input_with_pointer(size, None));
+            let bands = page_toolbar_band_rects(&out);
+            let expected = if page == MainPage::Home { 0 } else { 1 };
+            assert_eq!(
+                bands.len(),
+                expected,
+                "{page:?} must render {expected} page menu band(s), got {bands:?}"
+            );
+        }
+    }
+
+    /// The single menu belongs to the shell, but its BUTTONS belong to the
+    /// active page state: Engine swaps the cells per tab (including Config,
+    /// whose old nested `engine_config_toolbar` panel is gone), Torrents
+    /// swaps them between the share list and search.
+    #[test]
+    fn page_menu_buttons_follow_page_state() {
+        let ctx = egui::Context::default();
+        let size = egui::vec2(1280.0, 820.0);
+        let (_rt, shared) = shared();
+        let mut app = MainWindowApp::new(
+            shared.clone(),
+            MainTarget::Page(MainPage::Engine),
+            None,
+            None,
+        );
+        let texts = |out: &egui::FullOutput| -> String {
+            out.shapes
+                .iter()
+                .filter_map(|sh| match &sh.shape {
+                    egui::epaint::Shape::Text(t) => Some(t.galley.text().to_string()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+                .join("|")
+        };
+        for tab in crate::ui::engine_page::EngineTab::ALL {
+            app.set_engine_tab(tab);
+            let out = render_frame(&ctx, &mut app, raw_input_with_pointer(size, None));
+            let joined = texts(&out);
+            let bands = page_toolbar_band_rects(&out);
+            assert_eq!(bands.len(), 1, "Engine {tab:?} menu bands: {bands:?}");
+            match tab {
+                crate::ui::engine_page::EngineTab::Hardware => {
+                    assert!(joined.contains(&i18n::tr("Start engine")));
+                    assert!(joined.contains(&i18n::tr("Models")));
+                }
+                crate::ui::engine_page::EngineTab::Versions => {
+                    // The first frame is the loading spinner; the menu must
+                    // at least not keep the Hardware tab's power cell.
+                    assert!(!joined.contains(&i18n::tr("Start engine")));
+                }
+                crate::ui::engine_page::EngineTab::Config => {
+                    // Captions wrap inside the ribbon cell, so check the
+                    // words rather than the whole key.
+                    for word in ["Save", "Check", "Models", "Translate", "Launch", "keys"] {
+                        assert!(joined.contains(word), "Config menu: {joined}");
+                    }
+                }
+                crate::ui::engine_page::EngineTab::Log => {
+                    assert!(joined.contains(&i18n::tr("Search")));
+                    assert!(joined.contains(&i18n::tr("Pause")));
+                }
+            }
+        }
+
+        let mut app = MainWindowApp::new(shared, MainTarget::Page(MainPage::Torrents), None, None);
+        let share = texts(&render_frame(
+            &ctx,
+            &mut app,
+            raw_input_with_pointer(size, None),
+        ));
+        assert!(share.contains(&i18n::tr("Open .torrent…")));
+        app.open_target(MainTarget::TorrentsSearch(Some("q".into())));
+        let search = texts(&render_frame(
+            &ctx,
+            &mut app,
+            raw_input_with_pointer(size, None),
+        ));
+        // The prefilled query replaces the placeholder; the search tab's own
+        // cells are the reliable marker.
+        assert!(search.contains(&i18n::tr("Sources")));
+        assert!(search.contains(&i18n::tr("Show all")));
+        assert_eq!(
+            page_toolbar_band_rects(&render_frame(
+                &ctx,
+                &mut app,
+                raw_input_with_pointer(size, None)
+            ))
+            .len(),
+            1,
+            "the search tab keeps the one shared menu band"
         );
     }
 
@@ -5223,13 +5753,13 @@ mod tests {
         ));
         assert_eq!(app.current, MainTarget::Page(MainPage::Engine));
         assert_eq!(
-            app.engine.as_ref().unwrap().tab(),
+            app.engine_tab().unwrap(),
             crate::ui::engine_page::EngineTab::Config
         );
         app.open_page(MainPage::Home);
         // Leaving Engine drops Config (reloads the config file next time).
         assert_eq!(
-            app.engine.as_ref().unwrap().tab(),
+            app.engine_tab().unwrap(),
             crate::ui::engine_page::EngineTab::Config
         );
     }
@@ -5330,18 +5860,15 @@ mod tests {
     fn settings_page_reset_keeps_the_page_and_drops_dialog_close_flag() {
         let (_rt, shared) = shared();
         let mut app = MainWindowApp::new(shared, MainTarget::Page(MainPage::Settings), None, None);
-        assert!(app.settings.as_ref().is_some_and(|s| s.page_mode));
-        app.settings.as_mut().unwrap().should_close = true;
+        assert_eq!(app.settings_page_mode(), Some(true));
+        app.set_settings_should_close(true);
         app.reset_settings_page(false);
         assert_eq!(app.current, MainTarget::Page(MainPage::Settings));
-        assert!(
-            app.settings
-                .as_ref()
-                .is_some_and(|s| s.page_mode && !s.should_close)
-        );
+        assert_eq!(app.settings_page_mode(), Some(true));
+        assert_eq!(app.settings_should_close(), Some(false));
         // Wizard button: Settings is gone while the wizard subpage takes over.
         app.reset_settings_page(true);
-        assert!(app.settings.is_none());
+        assert_eq!(app.settings_page_mode(), None);
     }
 
     /// Regression (bug report 27.12.2026: «если щёлкнуть по заголовку,
@@ -6117,10 +6644,7 @@ mod tests {
         );
 
         // Config tab embeds the full editor with its toolbar buttons moved in.
-        app.engine
-            .as_mut()
-            .unwrap()
-            .set_tab(crate::ui::engine_page::EngineTab::Config);
+        app.set_engine_tab(crate::ui::engine_page::EngineTab::Config);
         let out_cfg = render_frame(&ctx, &mut app, raw_input_with_pointer(size, None));
         let t_cfg = collect(&out_cfg);
         let texts_cfg: Vec<&str> = t_cfg.iter().map(|x| x.0.as_str()).collect();

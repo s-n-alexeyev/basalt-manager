@@ -331,9 +331,6 @@ pub struct EngineConfigApp {
     /// Rendered as a sidebar page of the main window (user request
     /// 26.12.2026): Esc does not close, the toolbar drops the Close button.
     pub page_mode: bool,
-    /// When embedded in the Engine page, the toolbar cells are drawn by the
-    /// page top bar (one menu per tab) instead of an inline band here.
-    pub bar_in_page: bool,
     /// Set by the Close button; the host closes the viewport.
     pub should_close: bool,
 }
@@ -577,7 +574,6 @@ impl EngineConfigApp {
             models_dir,
             auto_checked: false,
             page_mode: false,
-            bar_in_page: false,
             should_close: false,
         };
         let _ = &mut app.keys_rx;
@@ -1318,8 +1314,20 @@ impl EngineConfigApp {
         }
     }
 
-    /// Render the dialog into `ui` (host viewport or legacy window).
+    /// Render the dialog into `ui` (host viewport or legacy window): the
+    /// dialog owns its toolbar band.
     pub fn render(&mut self, ui: &mut Ui) {
+        self.render_with_toolbar(ui, true);
+    }
+
+    /// Engine page composition: everything except the toolbar band. The page
+    /// renders [`Self::render_bar`] cells inside the unified main-window menu,
+    /// so this body must not open another panel.
+    pub(crate) fn render_page_body(&mut self, ui: &mut Ui) {
+        self.render_with_toolbar(ui, false);
+    }
+
+    fn render_with_toolbar(&mut self, ui: &mut Ui, draw_toolbar: bool) {
         // Prompt-dialog continuations first (proper dialog windows).
         self.drain_modal_rx();
         self.drain_diag();
@@ -1414,15 +1422,14 @@ impl EngineConfigApp {
             }
         }
 
-        // Unified top toolbar (user request 26.12.2026). When embedded in the
-        // Engine page the bar cells are drawn by the page top bar instead
-        // (user request 29.12.2026: one menu per tab), so `bar_in_page` skips
-        // the inline band here.
-        if !self.bar_in_page {
+        // Unified top toolbar (user request 26.12.2026). The Engine page
+        // renders the same cells in its single menu (`draw_toolbar == false`),
+        // so the body does not open a second band here.
+        if draw_toolbar {
             egui::Panel::top("engine_config_toolbar")
                 .show_separator_line(false)
                 .frame(crate::ui::widgets::toolbar_frame(ui))
-                .show(ui, |ui| self.draw_bar(ui));
+                .show(ui, |ui| self.draw_bar_cells(ui));
         }
 
         let mut copied_key: Option<String> = None;
@@ -3600,11 +3607,11 @@ mod tests {
 }
 
 impl EngineConfigApp {
-    /// Toolbar cells (Save / Check Models / Translate / Launch keys). Rendered
-    /// inline by `render` (dialog / standalone) or by the Engine page top bar
-    /// via [`Self::render_bar`] when embedded (`bar_in_page`). Handles its own
-    /// actions so both hosts behave identically.
-    fn draw_bar(&mut self, ui: &mut Ui) {
+    /// Toolbar cells (Save / Check Models / Translate / Launch keys), WITHOUT
+    /// a panel/frame: `render` wraps them in the dialog's toolbar band, while
+    /// the Engine page renders them inside the unified main-window menu. The
+    /// cells handle their own actions, so both hosts behave identically.
+    fn draw_bar_cells(&mut self, ui: &mut Ui) {
         let models_enabled = self
             .models_dir
             .as_ref()
@@ -3624,14 +3631,11 @@ impl EngineConfigApp {
         let mut tr_menu_open = self.tr_menu_open;
 
         // Unified top toolbar (user request 26.12.2026): Check Models,
-        // Launch keys, translation combo, Save and Close in one top panel —
-        // the old bottom row is gone. Panels must be declared before the
-        // CentralPanel so it keeps only the remaining space.
-        egui::Panel::top("engine_config_toolbar")
-            .show_separator_line(false)
-            .frame(crate::ui::widgets::toolbar_frame(ui))
-            .show(ui, |ui| {
-                ui.horizontal_wrapped(|ui| {
+        // Launch keys, translation combo, Save and Close in one row — the old
+        // bottom row is gone. The panel/frame belongs to the caller, never to
+        // these cells (the old nested panel doubled the band on the Engine
+        // page and in the standalone dialog).
+        ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing.x = 4.0;
                     use crate::ui::vector_icons::VectorIcon;
                     // «Save» is always the leftmost cell (user request
@@ -3783,8 +3787,7 @@ impl EngineConfigApp {
                             keys_toggle_clicked = true;
                         }
                     });
-                });
-            });
+        });
 
         self.tr_menu_open = tr_menu_open;
         if keys_toggle_clicked {
@@ -3805,8 +3808,9 @@ impl EngineConfigApp {
     }
 
     /// Public entry for the Engine page top bar: draws the config toolbar
-    /// cells (and handles their actions) into the given ui.
+    /// cells (and handles their actions) into the given ui. The caller owns
+    /// the surrounding toolbar panel.
     pub fn render_bar(&mut self, ui: &mut Ui) {
-        self.draw_bar(ui);
+        self.draw_bar_cells(ui);
     }
 }

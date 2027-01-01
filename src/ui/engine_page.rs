@@ -192,18 +192,16 @@ impl EnginePage {
         match self.tab {
             EngineTab::Versions => {
                 if self.versions.is_none() {
-                    let mut app = EngineVersionApp::new(self.shared.clone());
-                    // The refresh control lives in the page top bar now.
-                    app.bar_in_page = true;
-                    self.versions = Some(app);
+                    // The refresh control lives in the page top bar now;
+                    // `render_versions_tab_in_page` keeps the body from
+                    // repeating it.
+                    self.versions = Some(EngineVersionApp::new(self.shared.clone()));
                 }
             }
             EngineTab::Config => {
                 if self.config.is_none() {
                     let mut app = EngineConfigApp::new(self.shared.clone());
                     app.page_mode = true;
-                    // The config toolbar lives in the page top bar now.
-                    app.bar_in_page = true;
                     self.config = Some(app);
                 }
             }
@@ -585,11 +583,10 @@ impl EnginePage {
     // ---------------------------------------------------------------------
 
     pub fn render(&mut self, ui: &mut Ui) {
-        self.poll(ui.ctx());
-        // Unified top bar (user decision 29.12.2026: «шапку заменю на бар с
-        // меню и помести туда пункты управления»): the former hero header is
-        // gone; status + version and the control cells (power, models menu,
-        // checks) live in the standard toolbar band every other page uses.
+        self.page_prepare(ui.ctx());
+        // The standalone/dialog composition keeps the page's own toolbar
+        // panel. The unified main window renders the same cells inside its
+        // single page menu instead (see `MainWindowApp::render_page`).
         let bar = egui::Panel::top("engine_toolbar")
             .show_separator_line(false)
             // The toolbar plate keeps the global frame: user request
@@ -597,7 +594,26 @@ impl EnginePage {
             // strip sits on the window backdrop, the band under the controls
             // stays as every other page.
             .frame(widgets::toolbar_frame(ui));
-        bar.show(ui, |ui| self.render_toolbar(ui));
+        bar.show(ui, |ui| self.page_toolbar(ui));
+        self.page_body(ui);
+        self.page_finish(ui);
+    }
+
+    /// Phase 1 of the unified page contract: refresh state BEFORE the menu is
+    /// painted, so the toolbar always shows the current engine status.
+    pub(crate) fn page_prepare(&mut self, ctx: &egui::Context) -> bool {
+        self.poll(ctx);
+        false
+    }
+
+    /// Phase 2: the menu CONTENT only. The caller owns the toolbar panel and
+    /// its frame (the unified shell has one menu for every page).
+    pub(crate) fn page_toolbar(&mut self, ui: &mut Ui) {
+        self.render_toolbar(ui);
+    }
+
+    /// Phase 3: tabs and the active tab's body.
+    pub(crate) fn page_body(&mut self, ui: &mut Ui) {
         // Tabs + content pane identical to Overview/Models/Settings
         // («вкладки тоже должны быть как и у остальных»).
         let tabs: Vec<widgets::TabSpec> = EngineTab::ALL
@@ -618,31 +634,26 @@ impl EnginePage {
         if self.dep_repair_show {
             self.render_dep_repair_modal(ui);
         }
+    }
+
+    /// Phase 4: page-local repaint cadence after the body.
+    pub(crate) fn page_finish(&mut self, ui: &Ui) {
         // Repaint while something is animating/loading.
         if self.action.is_some() || self.engine_probe.active {
             ui.ctx().request_repaint_after(Duration::from_millis(100));
         }
     }
 
-    /// Top bar: status + version on the left, then the control cells (power,
-    /// models menu) and the checks link — the standard toolbar vocabulary
-    /// (tool cells + separators) used by every other page (user decision
-    /// 29.12.2026: «шапку заменю на бар с меню и помести туда пункты
-    /// управления»).
-    /// Top bar: always-on info (status + version + checks) on the left, then
-    /// the control cells of the ACTIVE tab (user request 29.12.2026: «при
-    /// переключении вкладок меню должно заменяться на то, которое
-    /// соответствует вкладке»). Hardware → power / models / monitoring;
-    /// Versions → refresh; Config → save / check / translate / keys;
-    /// Log → search / filter / pause / copy. The in-pane toolbars of the
-    /// embedded apps are suppressed via `bar_in_page` so the page has ONE
-    /// menu.
-    /// Top bar: ONLY the control cells of the active tab. The former info row
-    /// (status / version / checks) is removed per user request 29.12.2026
-    /// («убери эту хуету из меню с баром»). Each tab lays its own cells out,
-    /// and the embedded apps wrap their own row, so captions are never clipped
-    /// by a nested wrap (the previous single outer `horizontal_wrapped` cut
-    /// the config/versions captions — user: «ты ломаешь сам тулбар»).
+    /// Top bar: ONLY the control cells of the active tab (user request
+    /// 29.12.2026: the menu is replaced by the menu that corresponds to the
+    /// tab). Hardware → power / models / monitoring / checks; Versions →
+    /// refresh; Config → save / check / translate / keys; Log → search /
+    /// filter / pause / copy. The embedded apps expose their cells through
+    /// `render_bar` / `render_*_in_page`, so the page has ONE menu and the
+    /// body never repeats the controls. Each tab lays its own cells out; the
+    /// embedded apps wrap their own row, so captions are never clipped by a
+    /// nested wrap (the previous single outer `horizontal_wrapped` cut the
+    /// config/versions captions — user: «ты ломаешь сам тулбар»).
     fn render_toolbar(&mut self, ui: &mut Ui) {
         let active = self.active();
         let action_label = self.action.map(|a| a.label());
@@ -705,12 +716,9 @@ impl EnginePage {
             EngineTab::Versions => {
                 ui.horizontal(|ui| {
                     if self.versions.is_none() {
-                        let mut app = EngineVersionApp::new(self.shared.clone());
-                        app.bar_in_page = true;
-                        self.versions = Some(app);
+                        self.versions = Some(EngineVersionApp::new(self.shared.clone()));
                     }
                     if let Some(v) = self.versions.as_mut() {
-                        v.bar_in_page = true;
                         v.render_bar(ui);
                     }
                 });
@@ -719,7 +727,6 @@ impl EnginePage {
                 if self.config.is_none() {
                     let mut app = EngineConfigApp::new(self.shared.clone());
                     app.page_mode = true;
-                    app.bar_in_page = true;
                     self.config = Some(app);
                 }
                 if let Some(c) = self.config.as_mut() {
@@ -947,7 +954,7 @@ impl EnginePage {
             EngineTab::Versions => self.render_versions_tab(&mut child),
             EngineTab::Config => {
                 if let Some(app) = self.config.as_mut() {
-                    app.render(&mut child);
+                    app.render_page_body(&mut child);
                 }
             }
             EngineTab::Log => self.render_log_tab(&mut child),
@@ -1136,7 +1143,7 @@ impl EnginePage {
             self.versions = Some(EngineVersionApp::new(self.shared.clone()));
         }
         if let Some(app) = self.versions.as_mut() {
-            app.render_versions_tab(ui);
+            app.render_versions_tab_in_page(ui);
         }
     }
 

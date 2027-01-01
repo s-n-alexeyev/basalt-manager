@@ -41,9 +41,6 @@ pub struct EngineVersionApp {
     /// the separator snaps back to the content width, Qt `HeaderAutosize`).
     col0_override: Option<f32>,
     pub should_close: bool,
-    /// When embedded in the Engine page, the refresh control is drawn by the
-    /// page top bar (one menu per tab) instead of the in-pane row.
-    pub bar_in_page: bool,
 }
 
 /// Whether `tag` is the installed version (original `is_installed`:
@@ -146,7 +143,6 @@ impl EngineVersionApp {
                 .get("engine_version.col0")
                 .and_then(|w| w.first().copied()),
             should_close: false,
-            bar_in_page: false,
         };
         app.load();
         app
@@ -320,7 +316,20 @@ impl EngineVersionApp {
     /// date · size · notes with tooltip, right status hexagon), clicking a
     /// downloadable release sends the install request to the controller, and
     /// the Previous-versions stepper at the bottom edits `keep_prev_versions`.
+    /// Standalone composition used by headless tests: the in-row Refresh
+    /// cell is shown. The Engine page uses `render_versions_tab_in_page`.
+    #[cfg(test)]
     pub(crate) fn render_versions_tab(&mut self, ui: &mut Ui) {
+        self.render_versions_tab_inner(ui, true);
+    }
+
+    /// Same body for the Engine page: the Refresh cell lives in the page's
+    /// single menu, so the body must not repeat it.
+    pub(crate) fn render_versions_tab_in_page(&mut self, ui: &mut Ui) {
+        self.render_versions_tab_inner(ui, false);
+    }
+
+    fn render_versions_tab_inner(&mut self, ui: &mut Ui, show_refresh: bool) {
         use crate::ui::widgets;
         self.poll();
         if self.loading {
@@ -343,7 +352,7 @@ impl EngineVersionApp {
             widgets::right_in_row(ui, |ui| {
                 if self.loading {
                     ui.add(egui::Spinner::new().size(16.0).color(strong));
-                } else if !self.bar_in_page
+                } else if show_refresh
                     && widgets::tool_button(ui, VectorIcon::Refresh, &i18n::tr("Refresh"), true)
                         .clicked()
                 {

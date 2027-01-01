@@ -111,6 +111,12 @@ pub struct ModelsApp {
     /// Selected row index in the current view list (original's table
     /// selection; drives the bottom buttons and the parameters pane).
     selected: Option<usize>,
+    /// Rows and selected row computed by the latest `prepare_page` pass. The
+    /// unified page contract paints the menu before the body, so both phases
+    /// must see exactly the same table snapshot (as the old single `render`
+    /// did). Replaced on every frame; never used for persistence.
+    frame_rows: Vec<ViewRow>,
+    frame_selected: Option<ViewRow>,
     /// The table shows HF search results instead of local models once a
     /// search returned (the original's table doubles as the search view).
     view_search: bool,
@@ -801,6 +807,8 @@ impl ModelsApp {
             worker_epoch: 0,
             worker_seen: HashSet::new(),
             selected: None,
+            frame_rows: Vec::new(),
+            frame_selected: None,
             view_search: false,
             params_tab: PTab::Overview,
             model_settings: None,
@@ -877,6 +885,8 @@ impl ModelsApp {
             worker_epoch: 0,
             worker_seen: HashSet::new(),
             selected: None,
+            frame_rows: Vec::new(),
+            frame_selected: None,
             view_search: false,
             params_tab: PTab::Overview,
             model_settings: None,
@@ -1766,7 +1776,11 @@ impl ModelsApp {
         });
     }
 
-    /// Render the dialog into `ui` (host viewport).
+    /// Render the dialog into `ui` (host viewport). The unified main window
+    /// does not call this method: it drives [`Self::prepare_page`],
+    /// [`Self::render_page_toolbar`] and [`Self::render_page_body`] through
+    /// its single page menu, while standalone dialog hosts keep their own
+    /// toolbar panel around the same phases.
     pub fn render(&mut self, ui: &mut Ui) {
         // Escape closes the dialog (Qt QDialog reject parity); when hosted
         // as a page of the main window it does nothing.
@@ -1774,7 +1788,22 @@ impl ModelsApp {
             self.should_close = true;
             return;
         }
+        self.prepare_page(ui.ctx());
 
+        // Unified top toolbar (user request 26.12.2026): the former bottom
+        // action rows of both panes live here — one panel across the whole
+        // page, big SVG icon + caption per action. With the Benchmark data
+        // tab active this exact panel is replaced by the Benchmark menu.
+        let bar = egui::Panel::top("models_toolbar")
+            .show_separator_line(false)
+            .frame(widgets::toolbar_frame(ui));
+        bar.show(ui, |ui| self.render_page_toolbar(ui));
+        self.render_page_body(ui);
+    }
+
+    /// Phase 1 of the unified page contract: drain workers, refresh the row
+    /// snapshot and keep the selected tab valid BEFORE the menu is painted.
+    pub(crate) fn prepare_page(&mut self, ctx: &egui::Context) -> bool {
         // Delete worker result: rescan the table when the deletion reached
         // the reload step (the worker shows its own error/warn boxes).
         if let Some(rx) = &self.delete_rx {
@@ -1805,7 +1834,7 @@ impl ModelsApp {
         // Wake periodically to drain `/v1/models` states changed while idle
         // (1 s heartbeat: a full Models pass at 2 fps kept ~54% CPU in idle,
         // user report 22.12.2026; row-state freshness of ≤1 s is fine).
-        ui.ctx().request_repaint_after(Duration::from_millis(1000));
+        ctx.request_repaint_after(Duration::from_millis(1000));
         // Repaint while any download is active; the tray host separately polls
         // the worker snapshot (`transfer_worker::poll_host`), so tooltip and
         // animation survive closing this window.
@@ -1825,7 +1854,7 @@ impl ModelsApp {
             .any(|v| row_animating_flag(v));
         if any_active || self.sha_busy || any_loading_row {
             // Row sweep animation (original `_on_anim_tick`: 60 ms ticks).
-            ui.ctx().request_repaint_after(Duration::from_millis(60));
+            ctx.request_repaint_after(Duration::from_millis(60));
         }
         if any_active
             || self.searching
@@ -1837,54 +1866,58 @@ impl ModelsApp {
             // Bounded tick, not a bare `request_repaint()`: a stuck flag must
             // never turn the window into a max-FPS repaint loop (the 60 ms
             // sweep tick above keeps animations smooth either way).
-            ui.ctx().request_repaint_after(Duration::from_millis(60));
+            ctx.request_repaint_after(Duration::from_millis(60));
         }
 
-        let rows = self.view_rows();
+        self.frame_rows = self.view_rows();
         if let Some(i) = self.selected {
-            if i >= rows.len() {
+            if i >= self.frame_rows.len() {
                 self.selected = None;
             }
         }
-        let sel = self.selected.and_then(|i| rows.get(i));
+        self.frame_selected = self.selected.and_then(|i| self.frame_rows.get(i).cloned());
         // Keep the selected tab valid before the top toolbar decides which
         // menu to paint. The Benchmark tab owns the whole top bar when it is
         // selected (user request 31.12.2026: «меню должно сверху и заменяться
         // на меню из бенчмарка»).
-        if let Some(row) = sel {
-            self.normalize_params_tab(Some(row));
+        if let Some(row) = self.frame_selected.clone() {
+            self.normalize_params_tab(Some(&row));
         }
-        let bench_toolbar_active = sel
+        let bench_toolbar_active = self
+            .frame_selected
+            .as_ref()
             .map(|r| r.local && self.params_tab == PTab::Bench)
             .unwrap_or(false);
         if bench_toolbar_active {
-            if let Some(row) = sel {
-                self.ensure_bench_for_row(row);
+            if let Some(row) = self.frame_selected.clone() {
+                self.ensure_bench_for_row(&row);
             }
         }
+        false
+    }
 
-        // Unified top toolbar (user request 26.12.2026): the former bottom
-        // action rows of both panes live here — one panel across the whole
-        // page, big SVG icon + caption per action. With the Benchmark data
-        // tab active this exact panel is replaced by the Benchmark menu.
-        let flags = if bench_toolbar_active {
-            let bar = egui::Panel::top("models_toolbar")
-                .show_separator_line(false)
-                .frame(widgets::toolbar_frame(ui));
-            bar.show(ui, |ui| {
-                if let Some(bench) = self.bench.as_mut() {
-                    bench.render_embedded_toolbar(ui);
-                }
-            });
-            ToolFlags::default()
-        } else {
-            let bar = egui::Panel::top("models_toolbar")
-                .show_separator_line(false)
-                .frame(widgets::toolbar_frame(ui));
-            bar.show(ui, |ui| self.render_top_toolbar(ui, sel)).inner
-        };
-        self.handle_toolbar_flags(&flags, sel);
+    /// Phase 2: menu CONTENT only. The caller owns the toolbar panel/frame.
+    pub(crate) fn render_page_toolbar(&mut self, ui: &mut Ui) {
+        let sel = self.frame_selected.clone();
+        let bench_toolbar_active = sel
+            .as_ref()
+            .map(|r| r.local && self.params_tab == PTab::Bench)
+            .unwrap_or(false);
+        if bench_toolbar_active {
+            if let Some(bench) = self.bench.as_mut() {
+                bench.render_embedded_toolbar(ui);
+            }
+            return;
+        }
+        let flags = self.render_top_toolbar(ui, sel.as_ref());
+        self.handle_toolbar_flags(&flags, sel.as_ref());
+    }
 
+    /// Phase 3: the two-pane body. It uses the snapshot prepared before the
+    /// menu, exactly like the previous single `render` pass.
+    pub(crate) fn render_page_body(&mut self, ui: &mut Ui) {
+        let rows = std::mem::take(&mut self.frame_rows);
+        let sel = self.frame_selected.clone();
         // --- two-pane horizontal splitter (original QSplitter: stable pane
         // widths from `split_sizes["models_main"]` or the ~31/69 default;
         // children never collapse; content cannot resize the splitter) ---
@@ -1920,7 +1953,7 @@ impl ModelsApp {
                     .layout(pane_layout),
                 |ui| {
                     ui.set_clip_rect(left_rect);
-                    self.ui_left_pane(ui, &rows, sel);
+                    self.ui_left_pane(ui, &rows, sel.as_ref());
                 },
             );
 
@@ -1930,7 +1963,7 @@ impl ModelsApp {
                     .layout(pane_layout),
                 |ui| {
                     ui.set_clip_rect(right_rect);
-                    self.ui_right_pane(ui, sel);
+                    self.ui_right_pane(ui, sel.as_ref());
                 },
             );
 
@@ -1965,6 +1998,7 @@ impl ModelsApp {
             }
             paint_split_grip(ui, sep_rect, hovered || sep_resp.dragged());
         });
+        self.frame_rows = rows;
 
         // Data refresh in progress: the waiting cursor replaces the inline
         // toolbar spinner (user request 26.12.2026: «это что за значок

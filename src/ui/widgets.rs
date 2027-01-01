@@ -1300,9 +1300,24 @@ pub fn card_frame(ui: &Ui, inner: egui::Margin, outer: egui::Margin) -> egui::Fr
         .outer_margin(outer)
 }
 
-/// Framed, rounded tab bar (strip-band design, user request 31.12.2026).
+/// The three approved tab-row looks. They are distinct visual contracts
+/// (not boolean switches): a refactor must preserve the exact style a page
+/// was approved with, and a new call site must pick one named variant.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TabBarStyle {
+    /// Framed, rounded strip band (user request 31.12.2026).
+    Strip,
+    /// Chips directly on the page backdrop, no strip band (user
+    /// 01.01.2027: «полосы тулбара/табов = фон окна» for Engine/Models/
+    /// Torrents/Settings).
+    OnBackdrop,
+    /// Pre-strip legacy row (Overview/Bench/Torrents details; restored on
+    /// user request 31.12.2026: «верни как было… я это трогать не просил»).
+    Legacy,
+}
+
 pub fn tab_bar(ui: &mut Ui, id_salt: &str, tabs: &[TabSpec], selected: usize) -> TabBarOutcome {
-    tab_bar_impl(ui, id_salt, tabs, selected, false, false)
+    tab_bar_with_style(ui, id_salt, tabs, selected, TabBarStyle::Strip)
 }
 
 /// Tab row without the strip band: the chips sit directly on the page
@@ -1314,7 +1329,7 @@ pub fn tab_bar_on_backdrop(
     tabs: &[TabSpec],
     selected: usize,
 ) -> TabBarOutcome {
-    tab_bar_impl(ui, id_salt, tabs, selected, false, true)
+    tab_bar_with_style(ui, id_salt, tabs, selected, TabBarStyle::OnBackdrop)
 }
 
 /// Legacy chip row (pre-strip look, restored for the Torrents details tabs
@@ -1327,7 +1342,19 @@ pub fn tab_bar_legacy(
     tabs: &[TabSpec],
     selected: usize,
 ) -> TabBarOutcome {
-    tab_bar_impl(ui, id_salt, tabs, selected, true, false)
+    tab_bar_with_style(ui, id_salt, tabs, selected, TabBarStyle::Legacy)
+}
+
+pub fn tab_bar_with_style(
+    ui: &mut Ui,
+    id_salt: &str,
+    tabs: &[TabSpec],
+    selected: usize,
+    style: TabBarStyle,
+) -> TabBarOutcome {
+    let legacy = style == TabBarStyle::Legacy;
+    let no_strip = style == TabBarStyle::OnBackdrop;
+    tab_bar_impl(ui, id_salt, tabs, selected, legacy, no_strip)
 }
 
 fn tab_bar_impl(
@@ -1583,17 +1610,36 @@ pub fn tab_pane_corner_radius() -> CornerRadius {
     CornerRadius::same(CORNER_R as u8)
 }
 
+/// Corner radius of a tab card whose top-left corner must stay square under
+/// the first chip (Torrents page body / Torrents details card).
+pub fn tab_pane_square_top_radius() -> CornerRadius {
+    CornerRadius {
+        nw: 0,
+        ne: CORNER_R as u8,
+        sw: CORNER_R as u8,
+        se: CORNER_R as u8,
+    }
+}
+
+/// Geometry of the card below a tab row: it starts exactly at the row's
+/// bottom and fills the remaining viewport height. Shared by [`tab_pane`]
+/// and the page-specific cards that need the same seam without the generic
+/// inner padding.
+pub fn tab_pane_backing_rect(ui: &Ui, bar: &TabBarOutcome) -> Rect {
+    let cursor = ui.cursor().min;
+    let view_bottom = cursor.y + ui.available_height();
+    let frame_top = bar.bottom;
+    let h = (view_bottom - frame_top).max(24.0);
+    Rect::from_min_size(pos2(cursor.x, frame_top), vec2(ui.available_width(), h))
+}
+
 /// Borderless content pane visually connected to the selected tab above it.
 pub fn tab_pane<R>(ui: &mut Ui, bar: &TabBarOutcome, add: impl FnOnce(&mut Ui) -> R) -> R {
     // The pane is a fill-only card (user decision 27.12.2026: tab cards lose
     // their frames, and the inner fill `tab_pane_fill` keeps them distinct
     // from the page background). Its top starts at the tab row's bottom.
     let fill = bar.pane_fill;
-    let cursor = ui.cursor().min;
-    let view_bottom = cursor.y + ui.available_height();
-    let frame_top = bar.bottom;
-    let h = (view_bottom - frame_top).max(24.0);
-    let frame_rect = Rect::from_min_size(pos2(cursor.x, frame_top), vec2(ui.available_width(), h));
+    let frame_rect = tab_pane_backing_rect(ui, bar);
     // Round all four corners, then re-square the top edge under the tab row
     // [pane.left .. row_right]: tabs never sit on a rounded corner and the
     // selected tab still merges seamlessly; the strip right of the last tab
@@ -1603,8 +1649,8 @@ pub fn tab_pane<R>(ui: &mut Ui, bar: &TabBarOutcome, add: impl FnOnce(&mut Ui) -
     let patch_right = bar.row_right.min(frame_rect.right());
     if patch_right > frame_rect.left() {
         let patch = Rect::from_min_max(
-            pos2(frame_rect.left(), frame_top),
-            pos2(patch_right, frame_top + CORNER_R),
+            pos2(frame_rect.left(), frame_rect.top()),
+            pos2(patch_right, frame_rect.top() + CORNER_R),
         );
         ui.painter().rect_filled(patch, CornerRadius::ZERO, fill);
     }

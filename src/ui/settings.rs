@@ -225,63 +225,85 @@ impl SettingsApp {
 }
 
 impl SettingsApp {
-    /// Render the dialog into `ui` (host viewport).
+    /// Render the dialog into `ui` (host viewport). The unified main window
+    /// drives the same phases through its single page menu instead; this
+    /// method remains the standalone dialog composition.
     pub fn render(&mut self, ui: &mut Ui) {
-        // Escape closes the dialog (Qt QDialog reject parity), rolling the
-        // live language preview back like the original's reject().
-        if super::esc_pressed(ui) {
-            self.cancel_settings();
-            self.should_close = true;
+        if self.prepare_frame(ui) {
             return;
         }
-
-        self.drain_picker();
-        self.drain_password();
-        let mut save_clicked = false;
-        let mut wizard_clicked = false;
         // Unified top toolbar (user request 26.12.2026): wizard left,
         // Save/Cancel on the same row — the old bottom bar is gone.
         let bar_ir = egui::Panel::top("settings_toolbar")
             .show_separator_line(false)
             .frame(crate::ui::widgets::toolbar_frame(ui))
-            .show(ui, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing.x = 4.0;
-                    use crate::ui::vector_icons::VectorIcon;
-                    // Save first, wizard second (user request 26.12.2026:
-                    // «сохранить и мастер настройки поменяй местами»).
-                    if crate::ui::widgets::tool_button(
-                        ui,
-                        VectorIcon::Save,
-                        &i18n::tr("Save"),
-                        true,
-                    )
-                    .clicked()
-                    {
-                        save_clicked = true;
-                    }
-                    if crate::ui::widgets::tool_button(
-                        ui,
-                        VectorIcon::Wand,
-                        &i18n::tr("Engine setup wizard…"),
-                        true,
-                    )
-                    .on_hover_text(i18n::wrap_tip(
-                        &i18n::tr(
-                            "Re-run the setup wizard: engine directory, launch mode, config file, models directory and global engine parameters.",
-                        ),
-                        50,
-                    ))
-                    .clicked()
-                    {
-                        wizard_clicked = true;
-                    }
-                });
-            });
+            .show(ui, |ui| self.render_toolbar_cells(ui));
+        if bar_ir.inner {
+            return;
+        }
+        self.render_form(ui, bar_ir.response.rect.height());
+    }
+
+    /// Phase 1 of the unified page contract. `true` means the frame is
+    /// already completed (Escape closed/cancelled the page) and the menu and
+    /// body must not run.
+    pub(crate) fn prepare_frame(&mut self, ui: &Ui) -> bool {
+        // Escape closes the dialog (Qt QDialog reject parity), rolling the
+        // live language preview back like the original's reject().
+        if super::esc_pressed(ui) {
+            self.cancel_settings();
+            self.should_close = true;
+            return true;
+        }
+        self.drain_picker();
+        self.drain_password();
+        self.should_close
+    }
+
+    /// Phase 2: menu CONTENT only. Returns `true` when Save/Cancel or the
+    /// wizard ended the frame and the body must be skipped.
+    pub(crate) fn render_toolbar_cells(&mut self, ui: &mut Ui) -> bool {
+        if self.should_close {
+            return true;
+        }
+        let mut save_clicked = false;
+        let mut wizard_clicked = false;
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            use crate::ui::vector_icons::VectorIcon;
+            // Save first, wizard second (user request 26.12.2026:
+            // «сохранить и мастер настройки поменяй местами»).
+            if crate::ui::widgets::tool_button(
+                ui,
+                VectorIcon::Save,
+                &i18n::tr("Save"),
+                true,
+            )
+            .clicked()
+            {
+                save_clicked = true;
+            }
+            if crate::ui::widgets::tool_button(
+                ui,
+                VectorIcon::Wand,
+                &i18n::tr("Engine setup wizard…"),
+                true,
+            )
+            .on_hover_text(i18n::wrap_tip(
+                &i18n::tr(
+                    "Re-run the setup wizard: engine directory, launch mode, config file, models directory and global engine parameters.",
+                ),
+                50,
+            ))
+            .clicked()
+            {
+                wizard_clicked = true;
+            }
+        });
         if save_clicked {
             self.accept_settings();
             self.should_close = true;
-            return;
+            return true;
         }
         if wizard_clicked {
             // Original `_on_wizard_btn`: accept the settings first, close the
@@ -292,9 +314,15 @@ impl SettingsApp {
             self.should_close = true;
             self.open_wizard_after = true;
             self.shared.open_dialog(DialogKind::SetupWizard);
-            return;
+            return true;
         }
+        false
+    }
 
+    /// Phase 3: the form below the menu. `toolbar_h` is the dialog toolbar's
+    /// measured height (the unified page menu owns its own frame and passes 0;
+    /// the value is only used by the dialog's fixed-size refit).
+    pub(crate) fn render_form(&mut self, ui: &mut Ui, toolbar_h: f32) {
         let mut content_h = 0.0;
         let mut forget_sudo = false;
         let mut set_sudo = false;
@@ -973,7 +1001,7 @@ impl SettingsApp {
         // sizeHint().height())). The central frame contributes FORM_MARGIN on
         // top and bottom; the bottom bar owns its own 12-px bottom margin and
         // the controls height (no extra slack — equal top/bottom spacing).
-        self.desired_h = (content_h + bar_ir.response.rect.height() + FORM_MARGIN * 2.0).max(320.0);
+        self.desired_h = (content_h + toolbar_h + FORM_MARGIN * 2.0).max(320.0);
         // Parity with retranslate(): the title follows the language, and a
         // changed content height refits the fixed-size window. As a page of
         // the unified main window neither the title nor the size is touched.

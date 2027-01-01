@@ -1086,129 +1086,123 @@ impl TorrentShareApp {
     /// меню»). The state combo used to live in the second row and duplicated
     /// the sidebar «СОСТОЯНИЕ» group — it is gone; state is filtered from the
     /// sidebar only («убрать инструмент из тулбара где сейчас написано все»).
+    ///
+    /// This is the dialog/standalone composition: it owns the toolbar panel.
+    /// The unified main window calls [`Self::render_toolbar_cells`] inside its
+    /// single page menu instead.
     pub fn render_toolbar(&mut self, ui: &mut Ui) {
-        let pre_sel = self.selected_snapshot().cloned();
-        let mut action: Option<UiAction> = None;
-
-        // --- 1. Toolbar (top panel) ------------------------------------------
         let toolbar = egui::Panel::top("ts_toolbar")
             .show_separator_line(false)
             .frame(widgets::toolbar_frame(ui));
-        toolbar.show(ui, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing.x = 4.0;
-                use crate::ui::vector_icons::VectorIcon;
-                if widgets::tool_button(ui, VectorIcon::Folder, &i18n::tr("Open .torrent…"), true)
-                    .clicked()
-                {
-                    action = Some(UiAction::OpenTorrent);
+        toolbar.show(ui, |ui| self.render_toolbar_cells(ui));
+    }
+
+    /// Toolbar CONTENT only (no panel/frame): the caller owns the surrounding
+    /// toolbar band. Actions are applied immediately, as in dialog mode.
+    pub(crate) fn render_toolbar_cells(&mut self, ui: &mut Ui) {
+        let pre_sel = self.selected_snapshot().cloned();
+        let mut action: Option<UiAction> = None;
+
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            use crate::ui::vector_icons::VectorIcon;
+            if widgets::tool_button(ui, VectorIcon::Folder, &i18n::tr("Open .torrent…"), true)
+                .clicked()
+            {
+                action = Some(UiAction::OpenTorrent);
+            }
+            if widgets::tool_button(ui, VectorIcon::Link, &i18n::tr("Open address…"), true)
+                .clicked()
+            {
+                action = Some(UiAction::OpenAddress);
+            }
+            if widgets::tool_button(ui, VectorIcon::Plus, &i18n::tr("Create torrent…"), true)
+                .clicked()
+            {
+                action = Some(UiAction::CreateTorrent);
+            }
+            widgets::tool_separator(ui);
+            let has_sel = pre_sel.is_some();
+            if widgets::tool_button(ui, VectorIcon::Trash, &i18n::tr("Delete"), has_sel).clicked() {
+                if let Some(s) = pre_sel.clone() {
+                    action = Some(UiAction::Remove(s));
                 }
-                if widgets::tool_button(ui, VectorIcon::Link, &i18n::tr("Open address…"), true)
-                    .clicked()
-                {
-                    action = Some(UiAction::OpenAddress);
+            }
+            let sel_active = pre_sel
+                .as_ref()
+                .map(|s| {
+                    matches!(
+                        s.phase,
+                        TorrentPhase::Seeding
+                            | TorrentPhase::Downloading
+                            | TorrentPhase::Metadata
+                            | TorrentPhase::Checking
+                            | TorrentPhase::Completed
+                    )
+                })
+                .unwrap_or(false);
+            let sel_stopped = pre_sel
+                .as_ref()
+                .map(|s| matches!(s.phase, TorrentPhase::Stopped | TorrentPhase::Error))
+                .unwrap_or(false);
+            if widgets::tool_button(ui, VectorIcon::Play, &i18n::tr("Start"), sel_stopped).clicked()
+            {
+                if let Some(s) = pre_sel.clone() {
+                    action = Some(UiAction::Start(s));
                 }
-                if widgets::tool_button(ui, VectorIcon::Plus, &i18n::tr("Create torrent…"), true)
-                    .clicked()
-                {
-                    action = Some(UiAction::CreateTorrent);
+            }
+            if widgets::tool_button(ui, VectorIcon::Stop, &i18n::tr("Stop"), sel_active).clicked() {
+                if let Some(s) = pre_sel.clone() {
+                    action = Some(UiAction::Stop(s));
                 }
-                widgets::tool_separator(ui);
-                let has_sel = pre_sel.is_some();
-                if widgets::tool_button(ui, VectorIcon::Trash, &i18n::tr("Delete"), has_sel)
-                    .clicked()
-                {
-                    if let Some(s) = pre_sel.clone() {
-                        action = Some(UiAction::Remove(s));
-                    }
+            }
+            widgets::tool_separator(ui);
+            if widgets::tool_button(ui, VectorIcon::Folder, &i18n::tr("Open folder"), has_sel)
+                .clicked()
+            {
+                if let Some(s) = pre_sel.clone() {
+                    action = Some(UiAction::OpenFolder(s));
                 }
-                let sel_active = pre_sel
-                    .as_ref()
-                    .map(|s| {
-                        matches!(
-                            s.phase,
-                            TorrentPhase::Seeding
-                                | TorrentPhase::Downloading
-                                | TorrentPhase::Metadata
-                                | TorrentPhase::Checking
-                                | TorrentPhase::Completed
-                        )
-                    })
-                    .unwrap_or(false);
-                let sel_stopped = pre_sel
-                    .as_ref()
-                    .map(|s| matches!(s.phase, TorrentPhase::Stopped | TorrentPhase::Error))
-                    .unwrap_or(false);
-                if widgets::tool_button(ui, VectorIcon::Play, &i18n::tr("Start"), sel_stopped)
-                    .clicked()
-                {
-                    if let Some(s) = pre_sel.clone() {
-                        action = Some(UiAction::Start(s));
-                    }
+            }
+            widgets::tool_separator(ui);
+            let can_magnet = pre_sel
+                .as_ref()
+                .map(|s| !s.magnet.is_empty() && s.info_hash.len() == 40)
+                .unwrap_or(false);
+            let r =
+                widgets::tool_button(ui, VectorIcon::Copy, &i18n::tr("Copy magnet"), can_magnet)
+                    .on_hover_text(i18n::tr("Copy magnet link"));
+            if r.clicked() {
+                if let Some(s) = pre_sel.clone() {
+                    action = Some(UiAction::CopyMagnet(s));
                 }
-                if widgets::tool_button(ui, VectorIcon::Stop, &i18n::tr("Stop"), sel_active)
-                    .clicked()
-                {
-                    if let Some(s) = pre_sel.clone() {
-                        action = Some(UiAction::Stop(s));
-                    }
+            }
+            let can_save = pre_sel
+                .as_ref()
+                .map(|s| !s.torrent_path.is_empty() && PathBuf::from(&s.torrent_path).is_file())
+                .unwrap_or(false);
+            let r =
+                widgets::tool_button(ui, VectorIcon::Save, &i18n::tr("Save .torrent"), can_save)
+                    .on_hover_text(i18n::tr("Save .torrent with web seed"));
+            if r.clicked() {
+                if let Some(s) = pre_sel.clone() {
+                    action = Some(UiAction::SaveWebseed(s));
                 }
-                widgets::tool_separator(ui);
-                if widgets::tool_button(ui, VectorIcon::Folder, &i18n::tr("Open folder"), has_sel)
-                    .clicked()
-                {
-                    if let Some(s) = pre_sel.clone() {
-                        action = Some(UiAction::OpenFolder(s));
-                    }
-                }
-                widgets::tool_separator(ui);
-                let can_magnet = pre_sel
-                    .as_ref()
-                    .map(|s| !s.magnet.is_empty() && s.info_hash.len() == 40)
-                    .unwrap_or(false);
-                let r = widgets::tool_button(
-                    ui,
-                    VectorIcon::Copy,
-                    &i18n::tr("Copy magnet"),
-                    can_magnet,
-                )
-                .on_hover_text(i18n::tr("Copy magnet link"));
-                if r.clicked() {
-                    if let Some(s) = pre_sel.clone() {
-                        action = Some(UiAction::CopyMagnet(s));
-                    }
-                }
-                let can_save = pre_sel
-                    .as_ref()
-                    .map(|s| !s.torrent_path.is_empty() && PathBuf::from(&s.torrent_path).is_file())
-                    .unwrap_or(false);
-                let r = widgets::tool_button(
-                    ui,
-                    VectorIcon::Save,
-                    &i18n::tr("Save .torrent"),
-                    can_save,
-                )
-                .on_hover_text(i18n::tr("Save .torrent with web seed"));
-                if r.clicked() {
-                    if let Some(s) = pre_sel.clone() {
-                        action = Some(UiAction::SaveWebseed(s));
-                    }
-                }
-                widgets::tool_separator(ui);
-                // Stacked compact filter control in the SAME row (single-
-                // storey toolbar): icon above a narrow short field.
-                let _field = widgets::tool_field(
-                    ui,
-                    VectorIcon::Filter,
-                    &mut self.filter_text,
-                    &i18n::tr("Filter"),
-                    widgets::FIELD_W,
-                    false,
-                );
-                // The «{shown} of {total} torrents» counter was removed (user
-                // request 30.12.2026: «убери эту надпись»): it always read
-                // «N of N» (shown == total), carrying no information.
-            });
+            }
+            widgets::tool_separator(ui);
+            // Stacked compact filter control in the SAME row (single-
+            // storey toolbar): icon above a narrow short field.
+            let _field = widgets::tool_field(
+                ui,
+                VectorIcon::Filter,
+                &mut self.filter_text,
+                &i18n::tr("Filter"),
+                widgets::FIELD_W,
+                false,
+            );
+            // The «{shown} of {total} torrents» counter was removed (user
+            // request 30.12.2026: «убери эту надпись»): it always read
+            // «N of N» (shown == total), carrying no information.
         });
         if let Some(act) = action {
             self.apply_action(act);
@@ -1508,29 +1502,19 @@ impl TorrentShareApp {
                 // chip-row overflow is covered by the card fill; the
                 // scrollbar is `VisibleWhenNeeded` (hidden while the data
                 // fits, visible for scrolling when it does not).
-                let card_top = ui.cursor().min;
-                let view_bottom = card_top.y + ui.available_height();
                 // The card starts exactly at the chip row's bottom edge
                 // (`bar.bottom`), NOT at the post-row cursor — the row's
                 // trailing spacing would otherwise leave a bare band under
-                // the chips (the card fill covers it).
-                let frame_top = bar.bottom;
-                let frame_h = (view_bottom - frame_top).max(24.0);
-                let frame_rect = Rect::from_min_size(
-                    pos2(card_top.x, frame_top),
-                    egui::vec2(ui.available_width(), frame_h),
-                );
+                // the chips (the card fill covers it). The geometry helper is
+                // shared with the Torrents page body and `widgets::tab_pane`.
+                let frame_rect = widgets::tab_pane_backing_rect(ui, &bar);
                 // Square top-left corner under the tab chips; the other
                 // three corners stay rounded.
-                let r = widgets::CORNER_R as u8;
-                let card_radius = egui::CornerRadius {
-                    nw: 0,
-                    ne: r,
-                    sw: r,
-                    se: r,
-                };
-                ui.painter()
-                    .rect_filled(frame_rect, card_radius, bar.pane_fill);
+                ui.painter().rect_filled(
+                    frame_rect,
+                    widgets::tab_pane_square_top_radius(),
+                    bar.pane_fill,
+                );
                 let _ = ui.scope_builder(
                     egui::UiBuilder::new()
                         .max_rect(frame_rect)

@@ -464,7 +464,21 @@ impl TorrentSearchApp {
     /// «Поиск» tab is active (user request 29.12.2026: «тулбар при выборе
     /// ее тулбар должен заменяться на тулбар поиска»); dialog mode calls it
     /// right before [`Self::render_search_body`].
+    ///
+    /// This is the dialog/standalone composition: it owns the toolbar panel.
+    /// The unified main window calls [`Self::render_search_toolbar_cells`]
+    /// inside its single page menu instead.
     pub fn render_search_toolbar(&mut self, ui: &mut Ui) {
+        let bar = egui::Panel::top("search_toolbar")
+            .show_separator_line(false)
+            .frame(crate::ui::widgets::toolbar_frame(ui));
+        bar.show(ui, |ui| self.render_search_toolbar_cells(ui));
+    }
+
+    /// Search toolbar CONTENT only (no panel/frame): the caller owns the
+    /// surrounding toolbar band. Polling and row actions stay exactly as in
+    /// dialog mode.
+    pub(crate) fn render_search_toolbar_cells(&mut self, ui: &mut Ui) {
         // Folder-picker answer for a pending new download (user request
         // 31.12.2026): start it in the chosen folder, or drop it on cancel.
         self.poll_destination();
@@ -523,185 +537,169 @@ impl TorrentSearchApp {
         // меню и в тулбаре, сам тулбар разбей по категориям»).
         let selected_row = self.selected.and_then(|i| self.displayed().get(i).cloned());
         let mut row_action: Option<RowAction> = None;
-        let bar = egui::Panel::top("search_toolbar")
-            .show_separator_line(false)
-            .frame(crate::ui::widgets::toolbar_frame(ui));
-        bar.show(ui, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing.x = 4.0;
-                use crate::ui::vector_icons::VectorIcon;
-                // Ribbon-cell vocabulary for the whole row (user request
-                // 29.12.2026: «сделай нормальные кнопки у тулбара»): sources
-                // cell with the enabled-count sub-caption and a check-marked
-                // popup, a show-all toggle cell, the stacked search field and
-                // the Search/Stop cell — no pill menu button, no bare
-                // checkbox.
-                let enabled = self.sources.len();
-                let total = TORRENT_SOURCES.len();
-                let sources_resp = crate::ui::widgets::tool_button_sub(
-                    ui,
-                    VectorIcon::Filter,
-                    &i18n::tr("Sources"),
-                    &format!("{enabled}/{total}"),
-                    true,
-                );
-                if sources_resp.clicked() {
-                    self.sources_menu_open = !self.sources_menu_open;
-                }
-                // The popup closure borrows `self.sources_menu_open` (via
-                // `open_bool`) for its whole duration, so the config save is
-                // deferred to a flag and applied after the popup closes.
-                let mut sources_toggled = false;
-                egui::Popup::from_response(&sources_resp)
-                    .open_bool(&mut self.sources_menu_open)
-                    .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-                    .layout(egui::Layout::top_down_justified(egui::Align::Min))
-                    .show(|ui| {
-                        for source in TORRENT_SOURCES {
-                            let mark = if self.sources.iter().any(|s| s == source) {
-                                "✓ "
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            use crate::ui::vector_icons::VectorIcon;
+            // Ribbon-cell vocabulary for the whole row (user request
+            // 29.12.2026: «сделай нормальные кнопки у тулбара»): sources
+            // cell with the enabled-count sub-caption and a check-marked
+            // popup, a show-all toggle cell, the stacked search field and
+            // the Search/Stop cell — no pill menu button, no bare
+            // checkbox.
+            let enabled = self.sources.len();
+            let total = TORRENT_SOURCES.len();
+            let sources_resp = crate::ui::widgets::tool_button_sub(
+                ui,
+                VectorIcon::Filter,
+                &i18n::tr("Sources"),
+                &format!("{enabled}/{total}"),
+                true,
+            );
+            if sources_resp.clicked() {
+                self.sources_menu_open = !self.sources_menu_open;
+            }
+            // The popup closure borrows `self.sources_menu_open` (via
+            // `open_bool`) for its whole duration, so the config save is
+            // deferred to a flag and applied after the popup closes.
+            let mut sources_toggled = false;
+            egui::Popup::from_response(&sources_resp)
+                .open_bool(&mut self.sources_menu_open)
+                .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                .layout(egui::Layout::top_down_justified(egui::Align::Min))
+                .show(|ui| {
+                    for source in TORRENT_SOURCES {
+                        let mark = if self.sources.iter().any(|s| s == source) {
+                            "✓ "
+                        } else {
+                            ""
+                        };
+                        if crate::ui::widgets::menu_item(ui, &format!("{mark}{source}"), true) {
+                            if self.sources.iter().any(|s| s == source) {
+                                self.sources.retain(|s| s != source);
                             } else {
-                                ""
-                            };
-                            if crate::ui::widgets::menu_item(
-                                ui,
-                                &format!("{mark}{source}"),
-                                true,
-                            ) {
-                                if self.sources.iter().any(|s| s == source) {
-                                    self.sources.retain(|s| s != source);
-                                } else {
-                                    self.sources.push(source.to_string());
-                                }
-                                sources_toggled = true;
+                                self.sources.push(source.to_string());
                             }
+                            sources_toggled = true;
                         }
-                    });
-                if sources_toggled {
-                    self.persist_sources();
-                }
-                let show_all_resp = crate::ui::widgets::tool_toggle(
-                    ui,
-                    VectorIcon::Eye,
-                    &i18n::tr("Show all"),
-                    self.show_all,
-                    true,
-                )
-                .on_hover_text(i18n::tr(
-                    "Show every returned row, including results that share no words with the query.",
-                ));
-                if show_all_resp.clicked() {
-                    self.show_all = !self.show_all;
-                }
-                crate::ui::widgets::tool_separator(ui);
-                // The search trigger lives on the field's own magnifier
-                // (user request 29.12.2026: «ты зачем отдельно кнопку найти
-                // поилепил???» — no separate ribbon cell): click starts the
-                // search, click during a search cancels it; the busy ring
-                // rotates on the icon while running (Models pattern) and
-                // Enter in the field also starts.
-                let outcome = crate::ui::widgets::tool_field(
-                    ui,
-                    VectorIcon::Search,
-                    &mut self.query,
-                    &i18n::tr("Search torrents…"),
-                    crate::ui::widgets::FIELD_W,
-                    true,
-                );
-                if outcome.field.gained_focus() {
-                    self.field_focused = true;
-                }
-                if outcome.field.lost_focus() {
-                    self.field_focused = false;
-                }
-                // Clicking outside the query field gives the table the
-                // keyboard back (user request 29.12.2026: arrows/Enter must
-                // work right after a row click, even when the text edit never
-                // reported a focus loss).
-                let press_outside = ui.input(|i| {
-                    i.pointer.primary_pressed()
-                        && i
-                            .pointer
-                            .interact_pos()
-                            .is_some_and(|p| !outcome.field_rect.contains(p))
-                });
-                if press_outside && self.field_focused {
-                    self.field_focused = false;
-                    let field_id = outcome.field.id;
-                    ui.ctx().memory_mut(|m| m.surrender_focus(field_id));
-                }
-                let enter =
-                    outcome.field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                let can = !self.query.trim().is_empty() && !self.sources.is_empty();
-                if outcome.icon_clicked {
-                    if self.searching {
-                        self.searching = false;
-                        self.search_rx = None;
-                    } else if can {
-                        self.start_search();
                     }
-                } else if enter && can && !self.searching {
+                });
+            if sources_toggled {
+                self.persist_sources();
+            }
+            let show_all_resp = crate::ui::widgets::tool_toggle(
+                ui,
+                VectorIcon::Eye,
+                &i18n::tr("Show all"),
+                self.show_all,
+                true,
+            )
+            .on_hover_text(i18n::tr(
+                "Show every returned row, including results that share no words with the query.",
+            ));
+            if show_all_resp.clicked() {
+                self.show_all = !self.show_all;
+            }
+            crate::ui::widgets::tool_separator(ui);
+            // The search trigger lives on the field's own magnifier
+            // (user request 29.12.2026: «ты зачем отдельно кнопку найти
+            // поилепил???» — no separate ribbon cell): click starts the
+            // search, click during a search cancels it; the busy ring
+            // rotates on the icon while running (Models pattern) and
+            // Enter in the field also starts.
+            let outcome = crate::ui::widgets::tool_field(
+                ui,
+                VectorIcon::Search,
+                &mut self.query,
+                &i18n::tr("Search torrents…"),
+                crate::ui::widgets::FIELD_W,
+                true,
+            );
+            if outcome.field.gained_focus() {
+                self.field_focused = true;
+            }
+            if outcome.field.lost_focus() {
+                self.field_focused = false;
+            }
+            // Clicking outside the query field gives the table the
+            // keyboard back (user request 29.12.2026: arrows/Enter must
+            // work right after a row click, even when the text edit never
+            // reported a focus loss).
+            let press_outside = ui.input(|i| {
+                i.pointer.primary_pressed()
+                    && i.pointer
+                        .interact_pos()
+                        .is_some_and(|p| !outcome.field_rect.contains(p))
+            });
+            if press_outside && self.field_focused {
+                self.field_focused = false;
+                let field_id = outcome.field.id;
+                ui.ctx().memory_mut(|m| m.surrender_focus(field_id));
+            }
+            let enter = outcome.field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            let can = !self.query.trim().is_empty() && !self.sources.is_empty();
+            if outcome.icon_clicked {
+                if self.searching {
+                    self.searching = false;
+                    self.search_rx = None;
+                } else if can {
                     self.start_search();
                 }
-                if self.searching {
-                    let phase = (ui.input(|i| i.time) as f32 * 1.3).fract();
-                    crate::ui::widgets::paint_busy_arc(
-                        ui,
-                        outcome.icon_rect.center(),
-                        12.5,
-                        phase,
-                        crate::ui::accent_color(!ui.visuals().dark_mode),
-                    );
-                    let _ = outcome
-                        .icon_resp
-                        .on_hover_text(i18n::tr("Searching…"));
-                    ui.ctx()
-                        .request_repaint_after(std::time::Duration::from_millis(60));
-                }
-                crate::ui::widgets::tool_separator(ui);
-                let can_download = selected_row
-                    .as_ref()
-                    .map(row_can_download)
-                    .unwrap_or(false);
-                let can_copy_magnet = selected_row
-                    .as_ref()
-                    .map(|r| !r.magnet.is_empty())
-                    .unwrap_or(false);
-                let can_copy_hash = selected_row
-                    .as_ref()
-                    .map(|r| !r.infohash.is_empty())
-                    .unwrap_or(false);
-                if crate::ui::widgets::tool_button(
+            } else if enter && can && !self.searching {
+                self.start_search();
+            }
+            if self.searching {
+                let phase = (ui.input(|i| i.time) as f32 * 1.3).fract();
+                crate::ui::widgets::paint_busy_arc(
                     ui,
-                    VectorIcon::TriangleDown,
-                    &i18n::tr("Download torrent"),
-                    can_download,
-                )
-                .clicked()
-                {
-                    row_action = Some(RowAction::Download);
-                }
-                if crate::ui::widgets::tool_button(
-                    ui,
-                    VectorIcon::Copy,
-                    &i18n::tr("Copy magnet"),
-                    can_copy_magnet,
-                )
-                .clicked()
-                {
-                    row_action = Some(RowAction::CopyMagnet);
-                }
-                if crate::ui::widgets::tool_button(
-                    ui,
-                    VectorIcon::Info,
-                    &i18n::tr("Copy info hash"),
-                    can_copy_hash,
-                )
-                .clicked()
-                {
-                    row_action = Some(RowAction::CopyInfoHash);
-                }
-            });
+                    outcome.icon_rect.center(),
+                    12.5,
+                    phase,
+                    crate::ui::accent_color(!ui.visuals().dark_mode),
+                );
+                let _ = outcome.icon_resp.on_hover_text(i18n::tr("Searching…"));
+                ui.ctx()
+                    .request_repaint_after(std::time::Duration::from_millis(60));
+            }
+            crate::ui::widgets::tool_separator(ui);
+            let can_download = selected_row.as_ref().map(row_can_download).unwrap_or(false);
+            let can_copy_magnet = selected_row
+                .as_ref()
+                .map(|r| !r.magnet.is_empty())
+                .unwrap_or(false);
+            let can_copy_hash = selected_row
+                .as_ref()
+                .map(|r| !r.infohash.is_empty())
+                .unwrap_or(false);
+            if crate::ui::widgets::tool_button(
+                ui,
+                VectorIcon::TriangleDown,
+                &i18n::tr("Download torrent"),
+                can_download,
+            )
+            .clicked()
+            {
+                row_action = Some(RowAction::Download);
+            }
+            if crate::ui::widgets::tool_button(
+                ui,
+                VectorIcon::Copy,
+                &i18n::tr("Copy magnet"),
+                can_copy_magnet,
+            )
+            .clicked()
+            {
+                row_action = Some(RowAction::CopyMagnet);
+            }
+            if crate::ui::widgets::tool_button(
+                ui,
+                VectorIcon::Info,
+                &i18n::tr("Copy info hash"),
+                can_copy_hash,
+            )
+            .clicked()
+            {
+                row_action = Some(RowAction::CopyInfoHash);
+            }
         });
         if let (Some(row), Some(action)) = (selected_row, row_action) {
             self.execute_row_action(&row, action);
