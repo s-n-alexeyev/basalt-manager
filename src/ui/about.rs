@@ -958,6 +958,9 @@ mod tests {
 
     #[test]
     fn link_colors_follow_active_theme() {
+        // «auto» accent mode would repaint the theme with the host's system
+        // accent; this test checks the theme's own colors.
+        let _sys = crate::config::set_test_system_accent(None);
         let ctx = egui::Context::default();
         let mut color = Color32::TRANSPARENT;
         let mut _out = ctx.run_ui(Default::default(), |ui| {

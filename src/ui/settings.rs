@@ -513,12 +513,12 @@ impl ThemeEditorState {
                 }
             }
             _ => {
-                if base.source == crate::theme::ThemeSource::Kde {
-                    if let Some(a) = crate::config::detect_kde_global_accent()
-                        .map(|a| crate::theme::Rgb(a[0], a[1], a[2]))
-                    {
-                        crate::theme::apply_accent_override(&mut tokens, a);
-                    }
+                // «auto» = the system accent currently in use (user decision
+                // 02.01.2027), applied on top of any theme.
+                if let Some(a) =
+                    crate::config::detect_accent_color().map(|a| crate::theme::Rgb(a[0], a[1], a[2]))
+                {
+                    crate::theme::apply_accent_override(&mut tokens, a);
                 }
             }
         }
@@ -2148,7 +2148,7 @@ fn render_theme_tab(
         field_w,
         &i18n::tr("Accent color:"),
         Some(i18n::tr(
-            "Where the theme accent comes from: the theme itself, the system (wallpaper), or a custom color.",
+            "System: the accent in use by the system now (wallpaper in Plasma); From theme: the theme's own accent; Custom color: the chosen color.",
         )),
         |ui| {
             ui.horizontal(|ui| {
@@ -2157,12 +2157,12 @@ fn render_theme_tab(
                     .selected_text(match source.as_str() {
                         "theme" => i18n::tr("From theme"),
                         "custom" => i18n::tr("Custom color"),
-                        _ => i18n::tr("Auto"),
+                        _ => i18n::tr("System accent"),
                     })
                     .width(150.0)
                     .show_ui(ui, |ui| {
                         for (value, label) in [
-                            ("auto", i18n::tr("Auto")),
+                            ("auto", i18n::tr("System accent")),
                             ("theme", i18n::tr("From theme")),
                             ("custom", i18n::tr("Custom color")),
                         ] {

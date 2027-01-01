@@ -502,60 +502,11 @@ pub fn parse_accent_kdeglobals(text: &str) -> Option<[u8; 3]> {
     selection.or(accent)
 }
 
-/// KDE *global* accent override: `[General]/AccentColor` in
-/// `~/.config/kdeglobals`. Plasma writes the user's chosen accent here when it
-/// comes from the wallpaper or was picked by hand; the key is absent (or
-/// transparent / `invalid`) when the accent comes from the color scheme
-/// itself. Returns `None` in those cases so the caller keeps the scheme's own
-/// accent. Unlike [`parse_accent_kdeglobals`] (which prefers the materialized
-/// `[Colors:Selection]` for the System theme), this reads ONLY the raw
-/// `[General]/AccentColor` the user selected.
-pub fn parse_kde_global_accent(text: &str) -> Option<[u8; 3]> {
-    let mut section = String::new();
-    for raw in text.lines() {
-        let line = raw.trim();
-        if line.is_empty() || line.starts_with('#') || line.starts_with(';') {
-            continue;
-        }
-        if let Some(sec) = line.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
-            section = sec.to_lowercase();
-            continue;
-        }
-        if section != "general" {
-            continue;
-        }
-        let Some((k, v)) = line.split_once('=') else {
-            continue;
-        };
-        if !k.trim().eq_ignore_ascii_case("accentcolor") {
-            continue;
-        }
-        // `r,g,b` or `r,g,b,a`; a 4th alpha of 0 (transparent) or any malformed
-        // value means "no override".
-        let mut it = v.split(',').map(|p| p.trim());
-        let r = it.next()?.parse::<u16>().ok()?;
-        let g = it.next()?.parse::<u16>().ok()?;
-        let b = it.next()?.parse::<u16>().ok()?;
-        if r > 255 || g > 255 || b > 255 {
-            return None;
-        }
-        if let Some(a) = it.next() {
-            if !a.is_empty() && a.parse::<u16>().ok() == Some(0) {
-                return None;
-            }
-        }
-        if it.next().is_some() {
-            return None;
-        }
-        return Some([r as u8, g as u8, b as u8]);
-    }
-    None
-}
-
 /// Theme accent source as persisted in the config file: `(source, custom)`.
-/// `source` is `auto` (theme's own accent; ready-made KDE schemes honor the
-/// KDE global accent), `theme` (always the scheme's own accent) or `custom`
-/// ([`Config::theme_accent`]). Missing/malformed values degrade to `auto`.
+/// `source` is `auto` — the SYSTEM accent currently in use (user decision
+/// 02.01.2027), applied on top of any theme; `theme` (always the scheme's own
+/// accent) or `custom` ([`Config::theme_accent`]). Missing/malformed values
+/// degrade to `auto`.
 pub fn theme_accent_mode() -> (String, Option<[u8; 3]>) {
     #[cfg(test)]
     {
@@ -607,54 +558,42 @@ pub fn set_test_theme_accent(mode: Option<(String, Option<[u8; 3]>)>) -> TestThe
     TestThemeAccentGuard(previous)
 }
 
-/// Read the KDE global accent (`[General]/AccentColor`) from
-/// `~/.config/kdeglobals`. `None` when the file is missing, the key is absent,
-/// or it is transparent/malformed — ready-made KDE schemes then keep their own
-/// accent.
-pub fn detect_kde_global_accent() -> Option<[u8; 3]> {
-    #[cfg(test)]
-    {
-        // Test override: `Some(None)` forces «no global accent» so tests do not
-        // depend on the host's kdeglobals.
-        let guard = TEST_GLOBAL_ACCENT.lock().unwrap();
-        if let Some(inner) = guard.as_ref() {
-            return *inner;
-        }
-    }
-    let kdeglobals = paths::home_dir().join(".config").join("kdeglobals");
-    if let Ok(text) = std::fs::read_to_string(&kdeglobals) {
-        return parse_kde_global_accent(&text);
-    }
-    None
-}
-
-/// Test-only override of [`detect_kde_global_accent`] (process-global, restored
-/// by the guard). `set_test_global_accent(None)` forces «no global accent».
+/// Test-only override of [`detect_accent_color`] (process-global, restored by
+/// the guard). `set_test_system_accent(None)` forces «no system accent».
 #[cfg(test)]
-static TEST_GLOBAL_ACCENT: std::sync::Mutex<Option<Option<[u8; 3]>>> = std::sync::Mutex::new(None);
+static TEST_SYSTEM_ACCENT: std::sync::Mutex<Option<Option<[u8; 3]>>> = std::sync::Mutex::new(None);
 
-/// Restores the previous [`TEST_GLOBAL_ACCENT`] on drop.
+/// Restores the previous [`TEST_SYSTEM_ACCENT`] on drop.
 #[cfg(test)]
-pub struct TestGlobalAccentGuard(Option<Option<[u8; 3]>>);
+pub struct TestSystemAccentGuard(Option<Option<[u8; 3]>>);
 
 #[cfg(test)]
-impl Drop for TestGlobalAccentGuard {
+impl Drop for TestSystemAccentGuard {
     fn drop(&mut self) {
-        *TEST_GLOBAL_ACCENT.lock().unwrap() = self.0.take();
+        *TEST_SYSTEM_ACCENT.lock().unwrap() = self.0.take();
     }
 }
 
-/// Override the KDE global accent for a test.
+/// Override the system accent color for a test.
 #[cfg(test)]
-pub fn set_test_global_accent(accent: Option<[u8; 3]>) -> TestGlobalAccentGuard {
-    let previous = std::mem::replace(&mut *TEST_GLOBAL_ACCENT.lock().unwrap(), Some(accent));
-    TestGlobalAccentGuard(previous)
+pub fn set_test_system_accent(accent: Option<[u8; 3]>) -> TestSystemAccentGuard {
+    let previous = std::mem::replace(&mut *TEST_SYSTEM_ACCENT.lock().unwrap(), Some(accent));
+    TestSystemAccentGuard(previous)
 }
 
 /// Read the system accent color from `~/.config/kdeglobals` (KDE) or the
 /// Windows colorization registry value. `None` when nothing readable is found
 /// (the UI keeps a fallback color in that case).
 pub fn detect_accent_color() -> Option<[u8; 3]> {
+    #[cfg(test)]
+    {
+        // Test override: `Some(None)` forces «no system accent» so tests do
+        // not depend on the host's kdeglobals/registry.
+        let guard = TEST_SYSTEM_ACCENT.lock().unwrap();
+        if let Some(inner) = guard.as_ref() {
+            return *inner;
+        }
+    }
     let kdeglobals = paths::home_dir().join(".config").join("kdeglobals");
     if let Ok(text) = std::fs::read_to_string(&kdeglobals) {
         if let Some(rgb) = parse_accent_kdeglobals(&text) {

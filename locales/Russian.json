@@ -304,6 +304,8 @@
     "Accent color:": "Акцентный цвет:",
     "Auto": "Авто",
     "From theme": "Из темы",
+    "System accent": "Системный",
+    "System: the accent in use by the system now (wallpaper in Plasma); From theme: the theme's own accent; Custom color: the chosen color.": "Системный — акцент, используемый системой сейчас (обои в Plasma); Из темы — собственный акцент темы; Свой цвет — выбранный цвет.",
     "Custom color": "Свой цвет",
     "Change the displayed name of the user theme.": "Изменить отображаемое имя пользовательской темы.",
     "Where the theme accent comes from: the theme itself, the system (wallpaper), or a custom color.": "Откуда берётся акцент темы: из самой темы, из системы (обои) или свой цвет.",
