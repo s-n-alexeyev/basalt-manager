@@ -1,8 +1,9 @@
 //! Unified main window for basalt-manager 2.0: a vertical sidebar with the
-//! Overview (engine + version + resources), Models, Monitoring, Logs,
-//! Torrents and Settings pages, plus in-window subpages (Engine Version,
-//! Engine Config, Benchmark, Launch Parameters, Torrent Search, About, Setup
-//! Wizard). Modal prompts/password/file-picker stay separate modal windows.
+//! Overview (engine + version + resources), Models, Engine (Hardware /
+//! Versions / Config / Log tabs), Torrents and Settings pages, plus
+//! in-window subpages (Engine Version, Engine Config, Benchmark, Launch
+//! Parameters, Torrent Search, About, Setup Wizard). Modal prompts/password/
+//! file-picker stay separate modal windows.
 //!
 //! On Linux tray mode the window runs as its own child process spawned by the
 //! tray daemon, which owns the engine/seeders/downloads; closing the window
@@ -55,7 +56,10 @@ const CARD_MARGIN: Margin = Margin {
     bottom: 14,
 };
 
-/// The seven primary pages of the sidebar.
+/// The pages of the unified window: the sidebar primary pages plus Settings
+/// in the footer. The journal has no page of its own — it lives only as the
+/// Engine «Журнал» tab (user 01.01.2027: the separate Logs page duplicated
+/// the Engine tab and was removed).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum MainPage {
     Home,
@@ -63,26 +67,23 @@ pub enum MainPage {
     /// «Движок» page (replaces Monitoring; user request 28.12.2026): the
     /// desktop Basalt Engine screen with Hardware/Versions/Config/Log tabs.
     Engine,
-    Logs,
     Torrents,
     Settings,
 }
 
 impl MainPage {
-    pub const ALL: [MainPage; 6] = [
+    pub const ALL: [MainPage; 5] = [
         MainPage::Home,
         MainPage::Models,
         MainPage::Engine,
-        MainPage::Logs,
         MainPage::Torrents,
         MainPage::Settings,
     ];
 
     /// Pages listed in the main body of the sidebar. Settings lives in the
-    /// footer; Config/Versions are tabs inside Engine now; the Logs page left
-    /// the sidebar (user request 29.12.2026: «пункт журнал убрать из
-    /// вертикального меню») — the journal lives as the Engine page «Журнал»
-    /// tab and stays reachable from the tray item / the Logs dialog.
+    /// footer; Config/Versions/Log are tabs inside Engine (the journal is the
+    /// Engine «Журнал» tab, reachable from the tray «View Logs» action and the
+    /// legacy Logs dialog).
     pub const PRIMARY: [MainPage; 4] = [
         MainPage::Home,
         MainPage::Models,
@@ -95,7 +96,6 @@ impl MainPage {
             MainPage::Home => i18n::tr("Overview"),
             MainPage::Models => i18n::tr("Models"),
             MainPage::Engine => i18n::tr("Engine"),
-            MainPage::Logs => i18n::tr("Logs"),
             MainPage::Torrents => i18n::tr("Torrents"),
             MainPage::Settings => i18n::tr("Settings"),
         }
@@ -138,7 +138,7 @@ impl Default for MainTarget {
 pub fn target_from_dialog(kind: &DialogKind) -> Option<MainTarget> {
     Some(match kind {
         DialogKind::Settings => MainTarget::Page(MainPage::Settings),
-        DialogKind::Logs => MainTarget::Page(MainPage::Logs),
+        DialogKind::Logs => MainTarget::Engine(crate::ui::engine_page::EngineTab::Log),
         DialogKind::Models => MainTarget::Page(MainPage::Models),
         DialogKind::TorrentShare => MainTarget::Page(MainPage::Torrents),
         DialogKind::EngineVersion => {
@@ -160,7 +160,14 @@ pub fn encode_target(target: &MainTarget) -> String {
 
 pub fn decode_target(arg: &str) -> Option<MainTarget> {
     let bytes = hex::decode(arg.trim()).ok()?;
-    serde_json::from_slice::<MainTarget>(&bytes).ok()
+    if let Ok(target) = serde_json::from_slice::<MainTarget>(&bytes) {
+        return Some(target);
+    }
+    // Older binaries persisted the removed Logs page ("Page":"Logs"): route
+    // legacy payloads to the canonical Engine «Журнал» tab.
+    let v: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
+    (v.get("Page").and_then(|p| p.as_str()) == Some("Logs"))
+        .then_some(MainTarget::Engine(crate::ui::engine_page::EngineTab::Log))
 }
 
 /// Last persisted main-window size (debounce baseline for the resize
@@ -227,11 +234,13 @@ pub fn main_command_socket_path() -> PathBuf {
 }
 
 /// Command line for the main-window child over its command socket: navigate
-/// to a target or close the window (tray left-click toggle, user request
-/// 31.12.2026).
+/// to a target, toggle the window for a target (tray middle-click «View
+/// Logs»: close if that target is already shown, else navigate to it), or
+/// close the window (tray left-click toggle, user request 31.12.2026).
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum MainCommand {
     Navigate(MainTarget),
+    Toggle(MainTarget),
     Close,
 }
 
@@ -254,6 +263,14 @@ pub fn send_main_command(target: &MainTarget) -> bool {
     send_main_command_raw(&MainCommand::Navigate(target.clone()))
 }
 
+/// Toggle the main window for a target: close it when it already shows
+/// `target`, otherwise navigate to it (daemon tray middle-click «View Logs»,
+/// user request 01.01.2027).
+#[cfg(unix)]
+pub fn send_main_toggle(target: &MainTarget) -> bool {
+    send_main_command_raw(&MainCommand::Toggle(target.clone()))
+}
+
 /// Ask the main-window child to close itself (tray left-click toggle).
 #[cfg(unix)]
 pub fn send_main_close() -> bool {
@@ -262,6 +279,11 @@ pub fn send_main_close() -> bool {
 
 #[cfg(not(unix))]
 pub fn send_main_command(_target: &MainTarget) -> bool {
+    false
+}
+
+#[cfg(not(unix))]
+pub fn send_main_toggle(_target: &MainTarget) -> bool {
     false
 }
 
@@ -2081,7 +2103,6 @@ pub struct MainWindowApp {
     home: Option<HomePage>,
     engine: Option<crate::ui::engine_page::EnginePage>,
     models: Option<crate::ui::models::ModelsApp>,
-    logs: Option<crate::ui::logs::LogsApp>,
     torrents: Option<crate::ui::torrent_share::TorrentShareApp>,
     /// Active tab of the Torrents page: 0 = share list, 1 = the embedded
     /// torrent search (user request 29.12.2026: search merged into the page).
@@ -2145,7 +2166,6 @@ impl MainWindowApp {
             home: None,
             engine,
             models: None,
-            logs: None,
             torrents: None,
             torrents_tab: 0,
             torrent_search: None,
@@ -2169,13 +2189,16 @@ impl MainWindowApp {
         matches!(self.current, MainTarget::Subpage(Subpage::SetupWizard))
     }
 
-    /// Drain navigation commands from the daemon socket / in-process opener.
+    /// Drain navigation and toggle commands from the daemon socket /
+    /// in-process opener.
     pub fn logic(&mut self, ctx: &egui::Context) {
         let mut targets: Vec<MainTarget> = Vec::new();
+        let mut toggles: Vec<MainTarget> = Vec::new();
         if let Some(rx) = &self.cmd_rx {
             while let Ok(c) = rx.try_recv() {
                 match c {
                     MainCommand::Navigate(t) => targets.push(t),
+                    MainCommand::Toggle(t) => toggles.push(t),
                     MainCommand::Close => {
                         ctx.send_viewport_cmd_to(
                             egui::ViewportId::ROOT,
@@ -2192,10 +2215,20 @@ impl MainWindowApp {
             }
         }
         for t in targets {
-            if self.current == t {
-                continue;
+            self.open_target(t);
+            ctx.request_repaint();
+        }
+        for t in toggles {
+            // Middle-click «View Logs» parity: a second press closes the
+            // window that the first press opened (user request 01.01.2027:
+            // «повторное нажатие средней кнопки мыши не закрывает окно,
+            // выбранное для этой функции»). When the window shows something
+            // else, the press navigates it to the requested target.
+            if self.showing(&t) {
+                ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Close);
+            } else {
+                self.open_target(t);
             }
-            self.navigate(t);
             ctx.request_repaint();
         }
     }
@@ -2227,9 +2260,6 @@ impl MainWindowApp {
         match &self.current {
             MainTarget::Subpage(Subpage::SetupWizard) => self.notify_wizard(false),
             _ => {}
-        }
-        if matches!(self.current, MainTarget::Page(MainPage::Logs)) {
-            self.logs = None;
         }
         if matches!(self.current, MainTarget::Page(MainPage::Engine)) {
             // Drop tab-local state: Config reloads the file next time and Log
@@ -2264,13 +2294,6 @@ impl MainWindowApp {
                     let mut app = crate::ui::models::ModelsApp::new(self.shared.clone());
                     app.page_mode = true;
                     self.models = Some(app);
-                }
-            }
-            MainTarget::Page(MainPage::Logs) => {
-                if self.logs.is_none() {
-                    let mut app = crate::ui::logs::LogsApp::new(self.shared.clone());
-                    app.page_mode = true;
-                    self.logs = Some(app);
                 }
             }
             MainTarget::Page(MainPage::Torrents) => {
@@ -2424,16 +2447,23 @@ impl MainWindowApp {
         self.enter_current(true);
     }
 
+    /// True when the window already displays `target` (used by the tray
+    /// middle-click toggle — a second press closes the window opened for
+    /// that function instead of navigating again).
+    pub fn showing(&self, target: &MainTarget) -> bool {
+        match target {
+            MainTarget::Engine(tab) => {
+                matches!(self.current, MainTarget::Page(MainPage::Engine))
+                    && self.engine.as_ref().map(|p| p.tab()) == Some(*tab)
+            }
+            _ => &self.current == target,
+        }
+    }
+
     /// External navigation entry for the in-process host (tray menu, installer
     /// controller): same semantics as a daemon command target.
     pub fn open_target(&mut self, target: MainTarget) {
-        if let MainTarget::Engine(tab) = &target {
-            if matches!(self.current, MainTarget::Page(MainPage::Engine))
-                && self.engine.as_ref().map(|p| p.tab()) == Some(*tab)
-            {
-                return;
-            }
-        } else if self.current == target {
+        if self.showing(&target) {
             return;
         }
         self.navigate(target);
@@ -2783,12 +2813,6 @@ impl MainWindowApp {
             }
             MainTarget::Engine(_) | MainTarget::Page(MainPage::Engine) => {
                 if let Some(a) = self.engine.as_mut() {
-                    a.render(ui);
-                }
-                None
-            }
-            MainTarget::Page(MainPage::Logs) => {
-                if let Some(a) = self.logs.as_mut() {
                     a.render(ui);
                 }
                 None
@@ -4349,7 +4373,6 @@ mod tests {
             MainTarget::Page(MainPage::Home),
             MainTarget::Page(MainPage::Models),
             MainTarget::Page(MainPage::Engine),
-            MainTarget::Page(MainPage::Logs),
             MainTarget::Page(MainPage::Torrents),
             MainTarget::Page(MainPage::Settings),
             MainTarget::Engine(crate::ui::engine_page::EngineTab::Hardware),
@@ -4372,6 +4395,17 @@ mod tests {
         assert_eq!(
             target_from_dialog(&DialogKind::Models),
             Some(MainTarget::Page(MainPage::Models))
+        );
+        assert_eq!(
+            target_from_dialog(&DialogKind::Logs),
+            Some(MainTarget::Engine(crate::ui::engine_page::EngineTab::Log))
+        );
+        // Old builds persisted the removed duplicate Logs page: decode maps
+        // the legacy payload to the canonical Engine «Журнал» tab.
+        let legacy = hex::encode(r#"{"Page":"Logs"}"#);
+        assert_eq!(
+            decode_target(&legacy),
+            Some(MainTarget::Engine(crate::ui::engine_page::EngineTab::Log))
         );
         assert_eq!(
             target_from_dialog(&DialogKind::EngineVersion),
@@ -4823,6 +4857,62 @@ mod tests {
     }
 
     #[test]
+    fn engine_log_tab_is_the_only_journal_and_middle_click_toggles_it() {
+        let (_rt, shared) = shared();
+        let (open_tx, open_rx) = channel::<MainTarget>();
+        let (cmd_tx, cmd_rx) = channel::<MainCommand>();
+        let _ = open_tx;
+        let log_target = MainTarget::Engine(crate::ui::engine_page::EngineTab::Log);
+        let mut app = MainWindowApp::new(shared, log_target.clone(), Some(open_rx), Some(cmd_rx));
+        // Opening Engine(Log) normalizes to the Engine page with the Log tab
+        // active — there is no separate duplicate Logs page any more.
+        assert!(app.showing(&log_target));
+        assert_eq!(app.last_target(), MainTarget::Page(MainPage::Engine));
+        assert_eq!(
+            app.engine.as_ref().map(|p| p.tab()),
+            Some(crate::ui::engine_page::EngineTab::Log)
+        );
+        // Toggle while this tab is shown asks the window to close (the second
+        // middle-click press closes the window it opened).
+        cmd_tx
+            .send(MainCommand::Toggle(log_target.clone()))
+            .unwrap();
+        let ctx = egui::Context::default();
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| app.logic(ui.ctx()));
+        out.textures_delta.clear();
+        let close_sent = out
+            .viewport_output
+            .get(&egui::ViewportId::ROOT)
+            .is_some_and(|v| v.commands.contains(&egui::ViewportCommand::Close));
+        assert!(
+            close_sent,
+            "toggle while showing the log tab must close the window"
+        );
+        // From another page, the same press navigates back to the log tab
+        // instead of closing.
+        app.open_target(MainTarget::Page(MainPage::Models));
+        cmd_tx
+            .send(MainCommand::Toggle(log_target.clone()))
+            .unwrap();
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| app.logic(ui.ctx()));
+        out.textures_delta.clear();
+        assert!(
+            app.showing(&log_target),
+            "toggle from another page opens the log tab"
+        );
+        assert_eq!(
+            app.engine.as_ref().map(|p| p.tab()),
+            Some(crate::ui::engine_page::EngineTab::Log)
+        );
+        // The daemon Toggle command serializes over the socket.
+        let json = serde_json::to_string(&MainCommand::Toggle(log_target.clone())).unwrap();
+        assert_eq!(
+            serde_json::from_str::<MainCommand>(&json).unwrap(),
+            MainCommand::Toggle(log_target)
+        );
+    }
+
+    #[test]
     fn sidebar_collapsed_config_roundtrip_and_primary_pages() {
         let cfg = Config::default();
         assert!(!cfg.sidebar_collapsed);
@@ -4831,19 +4921,17 @@ mod tests {
         let json = serde_json::to_string(&cfg2).unwrap();
         let back: Config = serde_json::from_str(&json).unwrap();
         assert!(back.sidebar_collapsed);
-        // Settings moved to the footer before About; the primary list drops it.
-        // Logs left the sidebar too (29.12.2026): the journal is the Engine
-        // page tab now, the page itself stays in ALL for tray/dialog routing.
+        // Settings moved to the footer before About; the primary list drops
+        // it. The former duplicate Logs page was removed entirely (01.01.2027):
+        // the journal lives only as the Engine «Журнал» tab now.
         assert_eq!(MainPage::PRIMARY.len(), 4);
         assert!(!MainPage::PRIMARY.contains(&MainPage::Settings));
-        assert!(!MainPage::PRIMARY.contains(&MainPage::Logs));
         assert!(MainPage::ALL.contains(&MainPage::Settings));
-        assert!(MainPage::ALL.contains(&MainPage::Logs));
-        // Engine (formerly Monitoring) is a primary page; Config/Versions
-        // are tabs inside it now.
+        // Engine (formerly Monitoring) is a primary page; Config/Versions/
+        // Log are tabs inside it now.
         assert!(MainPage::PRIMARY.contains(&MainPage::Engine));
         assert!(MainPage::ALL.contains(&MainPage::Engine));
-        assert_eq!(MainPage::ALL.len(), 6);
+        assert_eq!(MainPage::ALL.len(), 5);
     }
 
     /// The Torrents page hosts the share list and the embedded torrent

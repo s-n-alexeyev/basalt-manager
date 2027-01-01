@@ -588,18 +588,6 @@ fn maybe_offer_service_switch(
     });
 }
 
-/// Force-close an in-process Logs viewport for the toggle action.
-#[cfg(any(test, not(unix)))]
-#[allow(dead_code)]
-fn force_close_logs_entry(registry: &Arc<Mutex<Vec<DialogEntry>>>) -> bool {
-    let reg = registry.lock().unwrap();
-    if let Some(entry) = reg.iter().find(|e| e.kind.instance_key() == "log") {
-        entry.force_close.store(true, Ordering::SeqCst);
-        return true;
-    }
-    false
-}
-
 /// The single-event-loop host app: tray tick + dialog viewports + (window
 /// mode) the control UI in the root window.
 pub struct HostApp {
@@ -1193,15 +1181,48 @@ impl HostApp {
                     mw.open_target(target);
                 }
             }
-            "log" => self.open_target_or_dialog(MainTarget::Page(MainPage::Logs), DialogKind::Logs),
+            "log" => self.toggle_log_window(),
             "toggle" => self.handle_toggle(),
             "models" => {
                 self.open_target_or_dialog(MainTarget::Page(MainPage::Models), DialogKind::Models)
             }
             "settings" => self
                 .open_target_or_dialog(MainTarget::Page(MainPage::Settings), DialogKind::Settings),
-            // "monitor" and unknown restored defaults open the Monitoring page.
+            // "monitor" and unknown restored defaults open the Engine page.
             _ => self.open_target_or_dialog(MainTarget::Page(MainPage::Engine), DialogKind::Logs),
+        }
+    }
+
+    /// Middle-click «View Logs» open/resume: the canonical journal is the
+    /// Engine «Журнал» tab (never the removed duplicate Logs page), and a
+    /// repeat press closes the window opened for that function (user request
+    /// 01.01.2027: «повторное нажатие средней кнопки мыши не закрывает
+    /// окно, выбранное для этой функции»).
+    fn toggle_log_window(&mut self) {
+        let target = MainTarget::Engine(crate::ui::engine_page::EngineTab::Log);
+        if self.root_hidden {
+            if let Some(mw) = self.main_window.as_mut() {
+                if !mw.showing(&target) {
+                    mw.open_target(target.clone());
+                }
+            }
+            self.want_show_root = true;
+            return;
+        }
+        if let Some(mw) = self.main_window.as_mut() {
+            if mw.showing(&target) {
+                // Same semantics as the left-click toggle: hide the manager
+                // window to the tray (Windows tray host). In the daemon
+                // MainChild path the Toggle command closes the window process.
+                if self.tray.is_some() {
+                    self.want_hide_root = true;
+                }
+            } else {
+                mw.open_target(target);
+            }
+        } else {
+            // Legacy dialog fallback (no unified window in this host).
+            self.open_target_or_dialog(target, DialogKind::Logs);
         }
     }
 
@@ -2254,6 +2275,42 @@ fn daemon_spawn_main(children: &mut Vec<DaemonChild>, target: &MainTarget) -> bo
     false
 }
 
+/// Toggle the unified main window for a target (tray middle-click «View
+/// Logs», user request 01.01.2027): a live window receives `Toggle` — it
+/// closes itself when it already shows the target, else navigates there; a
+/// closed window is spawned fresh at the target.
+#[cfg(unix)]
+fn daemon_toggle_main(children: &mut Vec<DaemonChild>, target: &MainTarget) -> bool {
+    children.retain_mut(|c| matches!(c.child.try_wait(), Ok(None)));
+    if let Some(pos) = children.iter().position(|c| c.key == MAIN_CHILD_KEY) {
+        // The command socket binds in the first frames after map: retry
+        // briefly if a click races startup, then focus at least.
+        for _ in 0..10 {
+            if crate::ui::main_window::send_main_toggle(target) {
+                crate::platform::process::signal_focus(children[pos].child.id());
+                return true;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(60));
+        }
+        if crate::platform::process::alive(children[pos].child.id()) {
+            crate::platform::process::signal_focus(children[pos].child.id());
+            return true;
+        }
+        let _ = children[pos].child.kill();
+        let _ = children[pos].child.wait();
+        children.remove(pos);
+    }
+    if let Some(c) = crate::ui::main_window::spawn_main_window(target) {
+        children.push(DaemonChild {
+            child: c,
+            key: MAIN_CHILD_KEY.to_string(),
+            wizard: false,
+        });
+        return true;
+    }
+    false
+}
+
 /// Focus the main window, or open it on the last opened page if closed.
 #[cfg(unix)]
 fn daemon_focus_or_spawn_main(children: &mut Vec<DaemonChild>, shared: &Shared) -> bool {
@@ -2483,7 +2540,10 @@ pub fn run_tray_daemon(shared: Shared, tray: TrayIcon, wizard_needed: bool) -> !
                                 daemon_focus_or_spawn_main(&mut children, &shared);
                             }
                             "log" => {
-                                daemon_spawn_main(&mut children, &MainTarget::Page(MainPage::Logs));
+                                daemon_toggle_main(
+                                    &mut children,
+                                    &MainTarget::Engine(crate::ui::engine_page::EngineTab::Log),
+                                );
                             }
                             "toggle" => {
                                 if pending.is_none() {

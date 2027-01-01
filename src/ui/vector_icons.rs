@@ -209,7 +209,6 @@ impl VectorIcon {
             MainPage::Home => VectorIcon::Home,
             MainPage::Models => VectorIcon::Models,
             MainPage::Engine => VectorIcon::Gauge,
-            MainPage::Logs => VectorIcon::Logs,
             MainPage::Torrents => VectorIcon::Torrents,
             MainPage::Settings => VectorIcon::Settings,
         }

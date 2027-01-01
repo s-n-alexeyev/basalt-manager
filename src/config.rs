@@ -167,6 +167,23 @@ fn default_window_sizes() -> HashMap<String, Vec<u32>> {
         .collect()
 }
 
+/// Old configs may hold `"last_main_target":{"Page":"Logs"}` from the removed
+/// duplicate Logs page. Rewrite it to the canonical Engine «Журнал» tab
+/// (`{"Engine":"Log"}`) before deserializing so the setting survives.
+fn migrate_legacy_logs_target(obj: &mut serde_json::Map<String, Value>) {
+    if obj
+        .get("last_main_target")
+        .and_then(|v| v.get("Page"))
+        .and_then(|p| p.as_str())
+        == Some("Logs")
+    {
+        obj.insert(
+            "last_main_target".to_string(),
+            serde_json::json!({"Engine": "Log"}),
+        );
+    }
+}
+
 impl Config {
     /// Move `~/.config/basalt-manage` to `~/.config/basalt-manager` once, then
     /// load `config.json` merged over the defaults. Never fails: a corrupt or
@@ -180,7 +197,7 @@ impl Config {
             cfg.icon_theme = detect_system_icon_theme();
         }
         if let Ok(text) = std::fs::read_to_string(&path) {
-            if let Ok(Value::Object(obj)) = serde_json::from_str::<Value>(&text) {
+            if let Ok(Value::Object(mut obj)) = serde_json::from_str::<Value>(&text) {
                 // A pre-existing config may predate the icon-style field. In
                 // that case detect the system light/dark theme instead of
                 // silently keeping the internal `color` default (user request
@@ -190,6 +207,10 @@ impl Config {
                 if icon_theme_missing {
                     cfg.icon_theme = detected_icon_theme.clone();
                 }
+                // Old configs may hold the removed duplicate Logs page in
+                // `last_main_target`: migrate it to the Engine «Журнал» tab
+                // before deserializing (user 01.01.2027).
+                migrate_legacy_logs_target(&mut obj);
                 match serde_json::from_value::<Config>(Value::Object(obj.clone())) {
                     Ok(loaded) => {
                         cfg = loaded;
@@ -606,6 +627,36 @@ mod tests {
         let json = serde_json::to_string(&cfg2).unwrap();
         let back2: Config = serde_json::from_str(&json).unwrap();
         assert_eq!(back2.last_main_target, MainTarget::Page(MainPage::Models));
+    }
+
+    #[test]
+    fn legacy_logs_page_target_migrates_to_engine_log() {
+        let mut obj = match serde_json::from_str::<Value>(
+            r#"{"last_main_target":{"Page":"Logs"},"service":"basalt"}"#,
+        )
+        .unwrap()
+        {
+            Value::Object(o) => o,
+            _ => unreachable!(),
+        };
+        migrate_legacy_logs_target(&mut obj);
+        let cfg: Config = serde_json::from_value(Value::Object(obj)).unwrap();
+        assert_eq!(
+            cfg.last_main_target,
+            MainTarget::Engine(crate::ui::engine_page::EngineTab::Log)
+        );
+        assert_eq!(cfg.service, "basalt");
+        // Other targets are left untouched.
+        let mut ok = serde_json::Map::new();
+        ok.insert(
+            "last_main_target".into(),
+            serde_json::json!({"Page": "Models"}),
+        );
+        migrate_legacy_logs_target(&mut ok);
+        assert_eq!(
+            ok["last_main_target"],
+            serde_json::json!({"Page": "Models"})
+        );
     }
 
     #[test]
