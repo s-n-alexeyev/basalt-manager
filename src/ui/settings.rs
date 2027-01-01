@@ -113,6 +113,11 @@ struct ThemeEditorState {
     preview_key: Option<(String, crate::theme::ThemeTokens)>,
     /// Keyboard cursor over the theme combo entries while its popup is open.
     theme_combo_kbd: Option<usize>,
+    /// Whether the theme combo popup was open on the previous frame: the
+    /// arrow-key gate is «popup open OR the combo button has keyboard
+    /// focus», and the previous frame's open state is the only way to know
+    /// it before `show_ui` runs.
+    theme_combo_open: bool,
     /// Live «try-on» preview theme while the pointer (or the keyboard
     /// cursor) hovers a theme combo entry: hovering previews without
     /// selecting; leaving reverts to the selected theme.
@@ -143,6 +148,7 @@ impl Default for ThemeEditorState {
             theme_name_pending: None,
             preview_key: None,
             theme_combo_kbd: None,
+            theme_combo_open: false,
             hover_preview: None,
             message: None,
         }
@@ -1985,7 +1991,7 @@ fn render_theme_tab(
         .map(|t| t.name.clone())
         .unwrap_or_else(|| crate::theme::theme_label(&old_id));
     let mut picked = None;
-    let (hovered, combo_open) = form_row(
+    let (hovered, combo_open, combo_focused) = form_row(
         ui,
         label_w,
         field_w,
@@ -2005,10 +2011,18 @@ fn render_theme_tab(
                 .map(|e| (e.id.clone(), e.name.clone()))
                 .collect();
             let len = entries.len();
-            if ui.input(|i| i.key_pressed(egui::Key::ArrowDown)) {
+            // Arrow keys drive the cursor when the popup is open (previous
+            // frame's state) OR the combo button holds keyboard focus — the
+            // closed-but-focused state pages through themes without opening
+            // the list (user report 02.01.2027: arrows stopped working
+            // because the cursor was reset every frame while closed).
+            let button_id = ui.make_persistent_id("color_theme");
+            let combo_focused = ui.memory(|m| m.focused() == Some(button_id));
+            let arrows_active = editor.theme_combo_open || combo_focused;
+            if arrows_active && ui.input(|i| i.key_pressed(egui::Key::ArrowDown)) {
                 editor.theme_combo_kbd = Some(combo_kbd_move(editor.theme_combo_kbd, 1, len));
             }
-            if ui.input(|i| i.key_pressed(egui::Key::ArrowUp)) {
+            if arrows_active && ui.input(|i| i.key_pressed(egui::Key::ArrowUp)) {
                 editor.theme_combo_kbd = Some(combo_kbd_move(editor.theme_combo_kbd, -1, len));
             }
             let mut mouse_hover: Option<String> = None;
@@ -2048,11 +2062,18 @@ fn render_theme_tab(
             let kbd_hover = editor
                 .theme_combo_kbd
                 .and_then(|k| entries.get(k).map(|e| e.0.clone()));
-            (mouse_hover.or(kbd_hover), combo_ir.inner.is_some())
+            (
+                mouse_hover.or(kbd_hover),
+                combo_ir.inner.is_some(),
+                combo_focused,
+            )
         },
     );
-    // Closing the popup resets the keyboard cursor.
-    if !combo_open {
+    // Remember the open state for the next frame's arrow gate; the keyboard
+    // cursor resets only once the popup is closed AND the focus left the
+    // button (closed-but-focused pages through themes without resetting).
+    editor.theme_combo_open = combo_open;
+    if !combo_open && !combo_focused {
         editor.theme_combo_kbd = None;
     }
     // Try-on preview: applied when the hovered entry changed; leaving the
