@@ -4,10 +4,10 @@
 //! Styling follows every other page (user request 29.12.2026): a toolbar on
 //! top carries the status, the version link and the control cells (power /
 //! models menu / checks), and the tabs use the shared [`widgets::tab_pane`]
-//! card like Overview/Models. From 01.01.2027 («полосы тулбара/табов = фон
-//! окна») the toolbar band and the tab strip sit directly on the window
-//! backdrop: both band fills are transparent here, the chips and the pane
-//! card keep their tones.
+//! card like Overview/Models. From 01.01.2027 only the tab strip sits on the
+//! window backdrop ([`widgets::tab_bar_on_backdrop`], revert «вернуть
+//! полосу тулбара» keeps the toolbar band as the global frame); the chips
+//! and the pane card keep their tones.
 
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::time::{Duration, Instant};
@@ -592,22 +592,11 @@ impl EnginePage {
         // checks) live in the standard toolbar band every other page uses.
         let bar = egui::Panel::top("engine_toolbar")
             .show_separator_line(false)
-            .frame(
-                // User request 01.01.2027 («полосы тулбара/табов = фон
-                // окна»): the band fill goes transparent so the window
-                // backdrop shows through instead of a lighter `pane_fill`
-                // tone; margins and rhythm stay as the global toolbar frame.
-                egui::Frame::new()
-                    .fill(Color32::TRANSPARENT)
-                    .inner_margin(egui::Margin::symmetric(10, 5))
-                    .corner_radius(CornerRadius::same(widgets::CORNER_R as u8))
-                    .outer_margin(egui::Margin {
-                        left: 0,
-                        right: 0,
-                        top: 0,
-                        bottom: widgets::TOOLBAR_GAP as i8,
-                    }),
-            );
+            // The toolbar plate keeps the global frame: user request
+            // 01.01.2027 revert («вернуть полосу тулбара») — only the tab
+            // strip sits on the window backdrop, the band under the controls
+            // stays as every other page.
+            .frame(widgets::toolbar_frame(ui));
         bar.show(ui, |ui| self.render_toolbar(ui));
         // Tabs + content pane identical to Overview/Models/Settings
         // («вкладки тоже должны быть как и у остальных»).
@@ -1673,13 +1662,12 @@ mod tests {
         assert!(system_uptime() == "—" || system_uptime().contains('h'));
     }
 
-    /// User request 01.01.2027 («полосы тулбара/табов = фон окна»): on the
-    /// «Движок» page the toolbar band and the tab strip must not introduce a
-    /// lighter tone over the window backdrop — no `pane_fill` toolbar band
-    /// rect and no `tab_strip_fill` strip rect on the page, while the chips
-    /// and the pane card stay.
+    /// User request 01.01.2027 (revert «вернуть полосу тулбара» after
+    /// «полосы тулбара/табов = фон окна»): on the «Движок» page the toolbar
+    /// band keeps its global `pane_fill` plate, while the tab strip sits on
+    /// the window backdrop (no `tab_strip_fill` rect); the pane card stays.
     #[test]
-    fn toolbar_and_tab_bands_sit_on_window_backdrop() {
+    fn toolbar_band_stays_and_tab_strip_sits_on_backdrop() {
         let rt = tokio::runtime::Runtime::new().unwrap();
         let shared = crate::ui::new_context(
             crate::config::Config::default(),
@@ -1728,11 +1716,11 @@ mod tests {
             rects.iter().filter(|(_, f)| *f == strip).count()
         );
         assert!(
-            !rects.iter().any(|(r, f)| *f == pane
+            rects.iter().any(|(r, f)| *f == pane
                 && r.width() > 300.0
                 && r.height() <= 70.0
                 && r.top() < 80.0),
-            "toolbar band must sit on the window backdrop: {:?}",
+            "toolbar band must keep its plate: {:?}",
             rects
                 .iter()
                 .filter(|(r, f)| *f == pane && r.width() > 300.0 && r.height() <= 70.0)

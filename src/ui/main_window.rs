@@ -2849,8 +2849,15 @@ impl MainWindowApp {
                     // просто поиск»).
                     widgets::TabSpec::new(i18n::tr("Search tab")),
                 ];
-                let bar =
-                    widgets::tab_bar(ui, "torrents_page_tabs", &tabs, self.torrents_tab.min(1));
+                // User request 01.01.2027 («цвет под табами сделай как в
+                // моделях и движке»): the strip sits on the page backdrop —
+                // no lighter band over the window backdrop.
+                let bar = widgets::tab_bar_on_backdrop(
+                    ui,
+                    "torrents_page_tabs",
+                    &tabs,
+                    self.torrents_tab.min(1),
+                );
                 if let Some(i) = bar.clicked {
                     self.torrents_tab = i;
                 }
@@ -4910,6 +4917,49 @@ mod tests {
             serde_json::from_str::<MainCommand>(&json).unwrap(),
             MainCommand::Toggle(log_target)
         );
+    }
+
+    /// User request 01.01.2027 («цвет под табами сделай как делал только что
+    /// в моделях и движке» + «в настройках то же самое»): the tab strips of
+    /// the Torrents and Settings pages sit on the page backdrop — no
+    /// `tab_strip_fill` band rect on either page (the toolbars stay as the
+    /// global frame).
+    #[test]
+    fn torrents_and_settings_tab_strips_sit_on_backdrop() {
+        // No measure_guard here: `SettingsApp::new` takes the guard itself
+        // (settings.rs pattern), an external hold would deadlock the page.
+        let ctx = egui::Context::default();
+        for page in [MainPage::Torrents, MainPage::Settings] {
+            let (_rt, shared) = shared();
+            let mut app = MainWindowApp::new(shared, MainTarget::Page(page), None, None);
+            let mut strip = Color32::TRANSPARENT;
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1280.0, 820.0),
+                    )),
+                    ..Default::default()
+                },
+                |ui| {
+                    strip = widgets::tab_strip_fill(ui);
+                    app.render(ui);
+                },
+            );
+            out.textures_delta.clear();
+            let bands = out
+                .shapes
+                .iter()
+                .filter(|sh| match &sh.shape {
+                    egui::epaint::Shape::Rect(r) => r.fill == strip,
+                    _ => false,
+                })
+                .count();
+            assert_eq!(
+                bands, 0,
+                "{page:?} tab strip must sit on the backdrop, found {bands} band rects"
+            );
+        }
     }
 
     #[test]

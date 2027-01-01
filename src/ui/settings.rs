@@ -348,8 +348,15 @@ impl SettingsApp {
                 .iter()
                 .map(|t| crate::ui::widgets::TabSpec::new(t.clone()))
                 .collect();
-                let bar =
-                    crate::ui::widgets::tab_bar(ui, "settings_tabs", &tab_specs, tab_sel);
+                // User request 01.01.2027 («в настройках то же самое»): the
+                // strip sits on the page backdrop — no lighter band over the
+                // window backdrop.
+                let bar = crate::ui::widgets::tab_bar_on_backdrop(
+                    ui,
+                    "settings_tabs",
+                    &tab_specs,
+                    tab_sel,
+                );
                 if let Some(i) = bar.clicked {
                     tab_sel = i.min(2);
                 }
