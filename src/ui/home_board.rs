@@ -1742,6 +1742,16 @@ impl BoardView {
         let plain_matrix = !self.animating && !board_serving(d);
         let prefill_phase = plain_matrix && board_prefill(d);
 
+        // Placeholder grids keep the SAME matrix size as the normal map: the
+        // map's own cell count when the dashboard carries one, otherwise the
+        // 631-cell fallback (user complaint 31.12.2026: «я не просил менять
+        // размер матрицы!!!!!» — the placeholders had dropped to 169 cells).
+        let placeholder_cells = map_open
+            .as_ref()
+            .map(|(_, _, cells)| *cells)
+            .filter(|n| *n > 0)
+            .unwrap_or(SPLIT_CELLS);
+
         // No model loaded: the heartbeat placeholder runs over a neutral hex
         // field (user task 31.12.2026: «использовать эту анимацию когда нет
         // загруженной модели», оттенки акцента).
@@ -1749,7 +1759,7 @@ impl BoardView {
             // While the model loads: the hourglass runs over the neutral hex
             // field (user choice 31.12.2026: часы во время загрузки модели);
             // map data may not exist yet, so the placeholder grid stands in.
-            let cells = centered_hex_count(7);
+            let cells = placeholder_cells;
             let layout = map_layout(cells, map_rect);
             if !layout.centers.is_empty() {
                 let blank: Vec<Option<usize>> = vec![None; cells];
@@ -1765,7 +1775,7 @@ impl BoardView {
             self.hg_reset();
         }
         if !model_loaded && plain_matrix && !prefill_phase {
-            let cells = centered_hex_count(7);
+            let cells = placeholder_cells;
             let layout = map_layout(cells, map_rect);
             if !layout.centers.is_empty() {
                 let blank: Vec<Option<usize>> = vec![None; cells];
@@ -2945,9 +2955,52 @@ fn heart_inside(x: f32, y: f32) -> bool {
     a * a * a - x * x * y * y * y < 0.0
 }
 
-/// Heartbeat placeholder over the hex grid: per-cell accent shades (inside
-/// the heart brightens towards the core at peak; a per-cell halo surrounds
-/// it) — nothing spills outside its own hex cell.
+/// Approximate signed distance to the heart boundary (positive inside,
+/// negative outside) in heart-local coordinates. Uses the implicit field
+/// `f = (x²+y²−1)³ − x²y³` divided by its gradient magnitude, so the
+/// halftone shading follows the real silhouette instead of a crude radius.
+fn heart_depth(x: f32, y: f32) -> f32 {
+    let a = x * x + y * y - 1.0;
+    let f = a * a * a - x * x * y * y * y;
+    let gx = 6.0 * x * a * a - 2.0 * x * y * y * y;
+    let gy = 6.0 * y * a * a - 3.0 * x * x * y * y;
+    let g = (gx * gx + gy * gy).sqrt().max(1e-3);
+    -f / g
+}
+
+/// Halftone ramp for the heartbeat placeholder: 16 discrete shades from a
+/// dim accent spill through the pure system accent to a bright
+/// accent/white core highlight. Every cell stays a flat accent shade, so the
+/// grid reads as a true halftone gradient instead of a two-tone silhouette.
+fn heart_tone_paint(t: f32, pal: &BoardPalette) -> Option<(Color32, u8)> {
+    if t < 0.04 {
+        return None;
+    }
+    let q = (t.clamp(0.0, 1.0) * 15.0).round() / 15.0;
+    let base = pal.accent;
+    let (col, alpha) = if q < 0.25 {
+        let u = q / 0.25;
+        (
+            mix(base, pal.bg, (0.42 * (1.0 - u)) as f64),
+            54.0 + 86.0 * u,
+        )
+    } else if q < 0.62 {
+        let u = (q - 0.25) / 0.37;
+        (base, 140.0 + 70.0 * u)
+    } else {
+        let u = (q - 0.62) / 0.38;
+        (
+            mix(base, Color32::WHITE, (0.52 * u * u) as f64),
+            210.0 + 45.0 * u,
+        )
+    };
+    Some((col, alpha.clamp(0.0, 255.0) as u8))
+}
+
+/// Heartbeat placeholder over the hex grid: a smooth halftone tone field in
+/// accent shades — the heart brightens towards its core with the pulse, and
+/// a soft per-cell halo fades outside the silhouette. Nothing spills outside
+/// its own hex cell.
 fn paint_experts_heartbeat(p: &Painter, layout: &MapLayout, clock: f32, pal: &BoardPalette) {
     if layout.centers.is_empty() {
         return;
@@ -2964,28 +3017,24 @@ fn paint_experts_heartbeat(p: &Painter, layout: &MapLayout, clock: f32, pal: &Bo
     let cy = (min_y + max_y) / 2.0;
     let hw = ((max_x - min_x) / 2.0).max(1.0);
     let hh = ((max_y - min_y) / 2.0).max(1.0);
-    let accent = pal.accent;
+    let pulse = 0.55 + 0.45 * glow;
     for c in &layout.centers {
         let x = (c.x - cx) / (hw * 0.8 * scale);
         let y = (cy - c.y) / (hh * 0.9 * scale);
-        let rr = (x * x + y * y).sqrt();
-        let pts = hex_points(c.x, c.y, layout.radius);
-        let fill = if heart_inside(x, y) {
-            let core = (glow * (1.0 - (rr / 1.1).min(1.0))).max(0.0);
-            with_alpha(mix(accent, Color32::WHITE, (0.55 * core) as f64), 235)
+        let depth = heart_depth(x, y);
+        let tone = if depth > 0.0 {
+            let core = (depth / 0.5).clamp(0.0, 1.0);
+            0.20 + 0.80 * core * pulse
         } else {
-            let fall = ((rr - 1.15).max(0.0) * 1.8).exp();
-            let a = (glow * 0.45 * fall).clamp(0.0, 1.0);
-            if a < 0.03 {
-                continue;
-            }
-            with_alpha(accent, (a * 255.0) as u8)
+            0.62 * glow * (-depth / 0.35).exp()
         };
-        p.add(egui::Shape::Path(PathShape::convex_polygon(
-            pts,
-            fill,
-            Stroke::NONE,
-        )));
+        if let Some((col, a)) = heart_tone_paint(tone, pal) {
+            p.add(egui::Shape::Path(PathShape::convex_polygon(
+                hex_points(c.x, c.y, layout.radius),
+                with_alpha(col, a),
+                Stroke::NONE,
+            )));
+        }
     }
 }
 
@@ -4768,7 +4817,6 @@ mod tests {
         counts
     }
 
-    #[test]
     /// The heartbeat placeholder runs only while no model is loaded; with a
     /// loaded model the idle hourglass returns (user task 31.12.2026).
     #[test]
@@ -4796,6 +4844,7 @@ mod tests {
         d.engine.model = "Stale".to_string();
         d.live.state = "idle".to_string();
         d.slots.clear();
+        d.experts_map = crate::engine_dashboard::DashExpertsMap::default();
         let mut board = BoardView::default();
         let (out, accent) = render(&mut board, &d, false);
         assert!(
@@ -4814,6 +4863,38 @@ mod tests {
             .filter(|sh| matches!(&sh.shape, egui::epaint::Shape::Path(p) if near_accent(p.fill)))
             .count();
         assert!(accent_cells > 20, "heart cells painted: {accent_cells}");
+        // The placeholder keeps the FULL matrix (631 cells, 29 rows) and the
+        // heart is drawn as a multi-step halftone gradient, not a two-tone
+        // silhouette (user complaint 31.12.2026: «я не просил менять размер
+        // матрицы!!!!! сама анимация примитивная, нет полутонов»).
+        let mut rows: std::collections::BTreeSet<i32> = Default::default();
+        let mut shades: std::collections::BTreeSet<(u8, u8, u8, u8)> = Default::default();
+        let mut hexes = 0usize;
+        for sh in &out.shapes {
+            if let egui::epaint::Shape::Path(p) = &sh.shape {
+                if p.points.len() == 6 {
+                    let cy = p.points.iter().map(|q| q.y).sum::<f32>() / 6.0;
+                    if cy < CHART_TOP {
+                        continue;
+                    }
+                    hexes += 1;
+                    rows.insert((cy * 4.0).round() as i32);
+                    if p.fill.a() > 0 {
+                        shades.insert((p.fill.r(), p.fill.g(), p.fill.b(), p.fill.a()));
+                    }
+                }
+            }
+        }
+        assert!(
+            hexes >= SPLIT_CELLS,
+            "heart placeholder uses full matrix: {hexes}"
+        );
+        assert_eq!(rows.len(), 29, "placeholder matrix keeps 29 hex rows");
+        assert!(
+            shades.len() >= 8,
+            "heart halftone has multiple accent shades: {}",
+            shades.len()
+        );
         // Model loaded: hourglass back, heartbeat off.
         d.engine.model = "Model".to_string();
         let mut board2 = BoardView::default();
@@ -4833,6 +4914,7 @@ mod tests {
         d.engine.model = String::new();
         d.live.state = "idle".to_string();
         d.slots.clear();
+        d.experts_map = crate::engine_dashboard::DashExpertsMap::default();
         let ctx = egui::Context::default();
         let mut board = BoardView::default();
         let mut out = ctx.run_ui(
@@ -4845,6 +4927,27 @@ mod tests {
             !board.heartbeat_active(),
             "heartbeat stays away while loading"
         );
+        // Loading hourglass also keeps the full 631-cell / 29-row matrix
+        // (user complaint 31.12.2026: matrix must not shrink).
+        let mut rows: std::collections::BTreeSet<i32> = Default::default();
+        let mut hexes = 0usize;
+        for sh in &out.shapes {
+            if let egui::epaint::Shape::Path(p) = &sh.shape {
+                if p.points.len() == 6 {
+                    let cy = p.points.iter().map(|q| q.y).sum::<f32>() / 6.0;
+                    if cy < CHART_TOP {
+                        continue;
+                    }
+                    hexes += 1;
+                    rows.insert((cy * 4.0).round() as i32);
+                }
+            }
+        }
+        assert!(
+            hexes >= SPLIT_CELLS,
+            "loading hourglass uses full matrix: {hexes}"
+        );
+        assert_eq!(rows.len(), 29, "loading matrix keeps 29 hex rows");
     }
 
     /// Heartbeat phase keyframes (diastole → onset → peak → relaxation) and
