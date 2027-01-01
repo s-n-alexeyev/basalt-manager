@@ -1973,8 +1973,8 @@ impl HomePage {
 
         let delay = if self.engine_card.action.is_some() {
             250
-        } else if self.board.hourglass_active() {
-            // Empty-matrix hourglass: falling sand + flip need a smooth rate.
+        } else if self.board.hourglass_active() || self.board.heartbeat_active() {
+            // Empty-matrix hourglass / heartbeat: smooth animation rate.
             33
         } else if hot_live || self.board.animating() {
             80

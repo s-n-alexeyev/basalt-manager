@@ -634,6 +634,13 @@ pub struct BoardView {
     spiral_last: Option<Instant>,
     /// True while the pre-fill spiral is being drawn (drives repaint).
     spiral_active: bool,
+    /// Heartbeat phase (seconds) while no model is loaded (user task
+    /// 31.12.2026: heart on the hex grid in accent shades).
+    heart_clock: f32,
+    /// Wall-clock of the last heartbeat tick (for dt clamping).
+    heart_last: Option<Instant>,
+    /// True while the heartbeat placeholder is being drawn (drives repaint).
+    heart_active: bool,
 }
 
 impl Default for BoardView {
@@ -656,6 +663,9 @@ impl Default for BoardView {
             spiral_clock: 0.0,
             spiral_last: None,
             spiral_active: false,
+            heart_clock: 0.0,
+            heart_last: None,
+            heart_active: false,
         }
     }
 }
@@ -714,6 +724,32 @@ impl BoardView {
         self.spiral_active = false;
         self.spiral_clock = 0.0;
         self.spiral_last = None;
+    }
+
+    /// True while the no-model heartbeat placeholder is animating.
+    pub fn heartbeat_active(&self) -> bool {
+        self.heart_active
+    }
+
+    /// Advance the heartbeat phase by real elapsed time (clamped like the
+    /// spiral tick so a hidden window does not jump on return) and mark the
+    /// heartbeat active so the page keeps repainting.
+    fn heart_tick(&mut self) {
+        let now = Instant::now();
+        let dt = self
+            .heart_last
+            .map(|l| now.duration_since(l).as_secs_f32().clamp(0.0, 0.1))
+            .unwrap_or(0.0);
+        self.heart_last = Some(now);
+        self.heart_clock += dt;
+        self.heart_active = true;
+    }
+
+    /// Stop the heartbeat and reset its phase (a model got loaded).
+    fn heart_reset(&mut self) {
+        self.heart_active = false;
+        self.heart_clock = 0.0;
+        self.heart_last = None;
     }
 
     /// Restore the persisted splitter ratio (`split_sizes["home_main"]`).
@@ -1679,6 +1715,28 @@ impl BoardView {
         // the idle matrix.
         let plain_matrix = !self.animating && !board_serving(d);
         let prefill_phase = plain_matrix && board_prefill(d);
+
+        // No model loaded: the heartbeat placeholder runs over a neutral hex
+        // field (user task 31.12.2026: «использовать эту анимацию когда нет
+        // загруженной модели», оттенки акцента).
+        if d.engine.model.is_empty() && plain_matrix && !prefill_phase {
+            let cells = centered_hex_count(7);
+            let layout = map_layout(cells, map_rect);
+            if !layout.centers.is_empty() {
+                let blank: Vec<Option<usize>> = vec![None; cells];
+                paint_flat_cells(&p, &layout, &blank, 0.85, &pal);
+                self.hg_reset();
+                self.spiral_reset();
+                self.heart_tick();
+                paint_experts_heartbeat(&p, &layout, self.heart_clock, &pal);
+                ui.ctx()
+                    .request_repaint_after(Duration::from_millis(SPIRAL_REPAINT_MS));
+                return;
+            }
+            self.heart_reset();
+        } else {
+            self.heart_reset();
+        }
 
         if let Some((_mt, _mtotal, cells)) = map_open {
             let layout = map_layout(cells, map_rect);
@@ -2809,6 +2867,80 @@ fn spiral_tone(ux: f32, uy: f32, clock: f32) -> f32 {
 /// only). `clock` is the BoardView's spiral phase in seconds. Each lit cell
 /// is painted with its own hexagon at the cell radius, so nothing spills into
 /// the neighbours (user requirement 31.12.2026: no glow may leave the cell).
+/// Heartbeat phases (user reference 31.12.2026: diastole → onset → peak
+/// systole → relaxation): (scale, glow) keyframes over the cycle,
+/// smoothstep-eased between them.
+fn heart_phase(clock: f32) -> (f32, f32) {
+    const T: f32 = 1.6;
+    let t = (clock % T) / T;
+    let smooth = |a: f32, b: f32, u: f32| {
+        let u = u.clamp(0.0, 1.0);
+        a + (b - a) * (u * u * (3.0 - 2.0 * u))
+    };
+    if t < 0.30 {
+        (0.88, 0.30)
+    } else if t < 0.45 {
+        let u = (t - 0.30) / 0.15;
+        (smooth(0.88, 1.00, u), smooth(0.30, 0.65, u))
+    } else if t < 0.62 {
+        let u = (t - 0.45) / 0.17;
+        (smooth(1.00, 1.08, u), smooth(0.65, 1.00, u))
+    } else {
+        let u = (t - 0.62) / 0.38;
+        (smooth(1.08, 0.88, u), smooth(1.00, 0.30, u))
+    }
+}
+
+/// Heart implicit surface: (x²+y²−1)³ − x²·y³ < 0 inside (y up).
+fn heart_inside(x: f32, y: f32) -> bool {
+    let a = x * x + y * y - 1.0;
+    a * a * a - x * x * y * y * y < 0.0
+}
+
+/// Heartbeat placeholder over the hex grid: per-cell accent shades (inside
+/// the heart brightens towards the core at peak; a per-cell halo surrounds
+/// it) — nothing spills outside its own hex cell.
+fn paint_experts_heartbeat(p: &Painter, layout: &MapLayout, clock: f32, pal: &BoardPalette) {
+    if layout.centers.is_empty() {
+        return;
+    }
+    let (scale, glow) = heart_phase(clock);
+    let (mut min_x, mut min_y, mut max_x, mut max_y) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
+    for c in &layout.centers {
+        min_x = min_x.min(c.x);
+        max_x = max_x.max(c.x);
+        min_y = min_y.min(c.y);
+        max_y = max_y.max(c.y);
+    }
+    let cx = (min_x + max_x) / 2.0;
+    let cy = (min_y + max_y) / 2.0;
+    let hw = ((max_x - min_x) / 2.0).max(1.0);
+    let hh = ((max_y - min_y) / 2.0).max(1.0);
+    let accent = pal.accent;
+    for c in &layout.centers {
+        let x = (c.x - cx) / (hw * 0.8 * scale);
+        let y = (cy - c.y) / (hh * 0.9 * scale);
+        let rr = (x * x + y * y).sqrt();
+        let pts = hex_points(c.x, c.y, layout.radius);
+        let fill = if heart_inside(x, y) {
+            let core = (glow * (1.0 - (rr / 1.1).min(1.0))).max(0.0);
+            with_alpha(mix(accent, Color32::WHITE, (0.55 * core) as f64), 235)
+        } else {
+            let fall = ((rr - 1.15).max(0.0) * 1.8).exp();
+            let a = (glow * 0.45 * fall).clamp(0.0, 1.0);
+            if a < 0.03 {
+                continue;
+            }
+            with_alpha(accent, (a * 255.0) as u8)
+        };
+        p.add(egui::Shape::Path(PathShape::convex_polygon(
+            pts,
+            fill,
+            Stroke::NONE,
+        )));
+    }
+}
+
 fn paint_spiral(p: &Painter, layout: &MapLayout, clock: f32, pal: &BoardPalette) {
     if layout.sx <= 0.0 || layout.centers.is_empty() {
         return;
@@ -4589,6 +4721,71 @@ mod tests {
     }
 
     #[test]
+    /// The heartbeat placeholder runs only while no model is loaded; with a
+    /// loaded model the idle hourglass returns (user task 31.12.2026).
+    #[test]
+    fn heartbeat_runs_only_without_loaded_model() {
+        let mut d = test_board_dashboard();
+        let ctx = egui::Context::default();
+        let size = egui::vec2(1280.0, 820.0);
+        let render = |board: &mut BoardView, d: &EngineDashboard| -> (egui::FullOutput, Color32) {
+            let mut accent = Color32::TRANSPARENT;
+            let mut out = ctx.run_ui(headless_board_input(size, None), |ui| {
+                accent = palette(ui).accent;
+                board.render(ui, d);
+            });
+            out.textures_delta.clear();
+            (out, accent)
+        };
+        // No model loaded: heartbeat over a neutral hex field.
+        d.engine.model = String::new();
+        d.live.state = "idle".to_string();
+        d.slots.clear();
+        let mut board = BoardView::default();
+        let (out, accent) = render(&mut board, &d);
+        assert!(
+            board.heartbeat_active(),
+            "heartbeat must run without a model"
+        );
+        assert!(!board.hourglass_active(), "hourglass stays away");
+        let near_accent = |c: Color32| {
+            (c.r() as i32 - accent.r() as i32).abs() <= 48
+                && (c.g() as i32 - accent.g() as i32).abs() <= 48
+                && (c.b() as i32 - accent.b() as i32).abs() <= 48
+        };
+        let accent_cells = out
+            .shapes
+            .iter()
+            .filter(|sh| matches!(&sh.shape, egui::epaint::Shape::Path(p) if near_accent(p.fill)))
+            .count();
+        assert!(accent_cells > 20, "heart cells painted: {accent_cells}");
+        // Model loaded: hourglass back, heartbeat off.
+        d.engine.model = "Model".to_string();
+        let mut board2 = BoardView::default();
+        let (_out2, _a2) = render(&mut board2, &d);
+        assert!(!board2.heartbeat_active());
+        assert!(
+            board2.hourglass_active(),
+            "idle hourglass returns with a model"
+        );
+    }
+
+    /// Heartbeat phase keyframes (diastole → onset → peak → relaxation) and
+    /// the heart implicit mask sanity.
+    #[test]
+    fn heart_phase_keyframes_and_mask() {
+        let (s0, g0) = heart_phase(0.0);
+        assert!((s0 - 0.88).abs() < 1e-3 && (g0 - 0.30).abs() < 1e-3);
+        let (_, gp) = heart_phase(1.6 * 0.62);
+        assert!(gp > 0.95, "peak systole glow: {gp}");
+        let (sr, gr) = heart_phase(1.6 - 1e-3);
+        assert!(sr < 1.0 && gr < 0.4, "relaxation returns: {sr} {gr}");
+        assert!(heart_inside(0.0, 0.0));
+        assert!(heart_inside(0.5, 0.2));
+        assert!(!heart_inside(1.0, 0.0));
+        assert!(!heart_inside(0.0, 1.1));
+    }
+
     fn hourglass_frame_runs_flow_pause_flip_and_wraps_seamlessly() {
         // Early flow: upright, top bulb full, sand falling.
         let f = hourglass_frame(0.0);
