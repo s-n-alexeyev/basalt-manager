@@ -2053,6 +2053,20 @@ fn render_theme_tab(
                 .selected_text(selected_name)
                 .width(field_w)
                 .show_ui(ui, |ui| {
+                    // Tab / Shift+Tab page the cursor inside the open list
+                    // (standard controls: arrows and Tab both move, Space/
+                    // Enter activate).
+                    let (tab, shift_tab) = ui.input(|i| {
+                        (
+                            i.key_pressed(egui::Key::Tab) && !i.modifiers.shift,
+                            i.key_pressed(egui::Key::Tab) && i.modifiers.shift,
+                        )
+                    });
+                    if tab || shift_tab {
+                        let dir = if tab { 1 } else { -1 };
+                        editor.theme_combo_kbd =
+                            Some(combo_kbd_move(editor.theme_combo_kbd, dir, entries.len()));
+                    }
                     for (idx, (id, name)) in entries.iter().enumerate() {
                         let resp = ui.selectable_value(&mut picked, Some(id.clone()), name);
                         if resp.hovered() {
@@ -2854,22 +2868,27 @@ fn render_theme_role_list(
     let search = editor.search.trim().to_lowercase();
     let sections = theme_visible_sections(editor.category, &search);
     // Keyboard cursor over the role rows (user request 02.01.2027: arrows
-    // page through ANY list, the container scrolling to follow): the gate is
-    // the previous frame's pointer hover over the list; the target rect is
+    // page through ANY list, the container scrolling to follow). Gate: the
+    // previous frame's pointer hover over the list OR no egui focus at all
+    // (keyboard-only users; a focused text field keeps its own arrows).
+    // Tab / Shift+Tab page the cursor like the arrows; the target rect is
     // collected while the rows render and scrolled to in the same frame.
-    let arrows = editor.role_hover;
+    let no_focus = ui.memory(|m| m.focused().is_none());
+    let arrows = editor.role_hover || (no_focus && !editor.theme_combo_open);
     editor.role_hover = false;
-    let (up, down) = ui.input(|i| {
+    let (up, down, tab, shift_tab) = ui.input(|i| {
         (
             i.key_pressed(egui::Key::ArrowUp),
             i.key_pressed(egui::Key::ArrowDown),
+            i.key_pressed(egui::Key::Tab) && !i.modifiers.shift,
+            i.key_pressed(egui::Key::Tab) && i.modifiers.shift,
         )
     });
-    if arrows && (up || down) {
+    if arrows && (up || down || tab || shift_tab) {
         let len: usize = sections.iter().map(|(_, roles)| roles.len()).sum();
         if len > 0 {
             let cur = editor.role_kbd.unwrap_or(usize::MAX);
-            editor.role_kbd = Some(if down {
+            editor.role_kbd = Some(if down || tab {
                 if cur == usize::MAX {
                     0
                 } else {

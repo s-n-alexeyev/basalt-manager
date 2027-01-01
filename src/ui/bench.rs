@@ -1378,6 +1378,40 @@ impl BenchApp {
                     .corner_bg(widgets::pane_fill(ui))
                     .context(&ctx_actions),
             );
+            // Keyboard navigation (user request 02.01.2027): arrows / Tab
+            // page the selected run, scrolled into view.
+            let (up, down, tab, shift_tab) = ui.input(|i| {
+                (
+                    i.key_pressed(egui::Key::ArrowUp),
+                    i.key_pressed(egui::Key::ArrowDown),
+                    i.key_pressed(egui::Key::Tab) && !i.modifiers.shift,
+                    i.key_pressed(egui::Key::Tab) && i.modifiers.shift,
+                )
+            });
+            let tab_gate = ui
+                .input(|i| i.pointer.hover_pos())
+                .and_then(|p| outcome.row_rects.iter().position(|r| r.contains(p)))
+                .is_some();
+            if ((up || down) || (tab_gate && (tab || shift_tab))) && !history.is_empty() {
+                let cur = selected_idx.unwrap_or(usize::MAX);
+                let next = if down || (tab_gate && tab) {
+                    if cur == usize::MAX {
+                        0
+                    } else {
+                        (cur + 1).min(history.len() - 1)
+                    }
+                } else if cur == usize::MAX {
+                    history.len() - 1
+                } else {
+                    cur.saturating_sub(1)
+                };
+                if let Some(rec) = history.get(next) {
+                    self.selected_history_key = Some(record_key(rec));
+                }
+                if let Some(rect) = outcome.row_rects.get(next) {
+                    ui.scroll_to_rect(*rect, Some(egui::Align::Center));
+                }
+            }
             if let Some(col) = outcome.sort_click {
                 actions.sort_click = Some(col);
             }

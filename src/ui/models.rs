@@ -174,6 +174,9 @@ pub struct ModelsApp {
     /// (main table and Sections). Pack Metadata is a tree, not a grid.
     main_table: TableState,
     sections_table: TableState,
+    /// Keyboard cursor over the sections table rows (arrows / Tab page it,
+    /// the table scrolls to follow).
+    sections_cursor: Option<usize>,
     /// Expanded Pack Metadata prefix groups (QTreeWidget default-collapsed;
     /// filtering expands all groups).
     meta_expanded: HashSet<String>,
@@ -834,6 +837,7 @@ impl ModelsApp {
             last_split_px: [0, 0],
             main_table: TableState::default().with_key("models.main"),
             sections_table: TableState::default().with_key("models.sections"),
+            sections_cursor: None,
             meta_expanded: HashSet::new(),
             meta_filter_applied: String::new(),
             model_ids,
@@ -912,6 +916,7 @@ impl ModelsApp {
             last_split_px: [0, 0],
             main_table: TableState::default().with_key("models.main"),
             sections_table: TableState::default().with_key("models.sections"),
+            sections_cursor: None,
             meta_expanded: HashSet::new(),
             meta_filter_applied: String::new(),
             model_ids: HashMap::new(),
@@ -2951,18 +2956,27 @@ impl ModelsApp {
             // cursor stays visible): arrows move the display-row selection,
             // mapped back to the model row; the page has no competing text
             // field, and the same pattern as the torrent search table.
-            let (up, down) = ui.input(|i| {
+            let (up, down, tab, shift_tab) = ui.input(|i| {
                 (
                     i.key_pressed(egui::Key::ArrowUp),
                     i.key_pressed(egui::Key::ArrowDown),
+                    i.key_pressed(egui::Key::Tab) && !i.modifiers.shift,
+                    i.key_pressed(egui::Key::Tab) && i.modifiers.shift,
                 )
             });
-            if (up || down) && !ui_rows.is_empty() {
+            // Tab / Shift+Tab page through rows only while the pointer is
+            // over the table, so native focus navigation between the other
+            // controls keeps working.
+            let tab_gate = ui
+                .input(|i| i.pointer.hover_pos())
+                .and_then(|p| outcome.row_rects.iter().position(|r| r.contains(p)))
+                .is_some();
+            if ((up || down) || (tab_gate && (tab || shift_tab))) && !ui_rows.is_empty() {
                 let cur_disp = self
                     .selected
                     .and_then(|mi| model_to_disp.get(mi).copied())
                     .filter(|&d| d != usize::MAX);
-                let next = if down {
+                let next = if down || (tab_gate && tab) {
                     match cur_disp {
                         None => 0,
                         Some(d) => (d + 1).min(ui_rows.len() - 1),
@@ -4075,9 +4089,42 @@ impl ModelsApp {
                 // 31.12.2026: «убери рамку, сделай также как в метаданные
                 // пака»): rows sit on the pane, header hairline only.
                 .plain(true)
+                .selected(self.sections_cursor)
                 .row_height(24.0)
                 .header_height(26.0),
         );
+        // Keyboard navigation (user request 02.01.2027): arrows / Tab page
+        // the section cursor, scrolled into view.
+        let (up, down, tab, shift_tab) = ui.input(|i| {
+            (
+                i.key_pressed(egui::Key::ArrowUp),
+                i.key_pressed(egui::Key::ArrowDown),
+                i.key_pressed(egui::Key::Tab) && !i.modifiers.shift,
+                i.key_pressed(egui::Key::Tab) && i.modifiers.shift,
+            )
+        });
+        let tab_gate = ui
+            .input(|i| i.pointer.hover_pos())
+            .and_then(|p| outcome.row_rects.iter().position(|r| r.contains(p)))
+            .is_some();
+        if ((up || down) || (tab_gate && (tab || shift_tab))) && !ui_rows.is_empty() {
+            let cur = self.sections_cursor.unwrap_or(usize::MAX);
+            let next = if down || (tab_gate && tab) {
+                if cur == usize::MAX {
+                    0
+                } else {
+                    (cur + 1).min(ui_rows.len() - 1)
+                }
+            } else if cur == usize::MAX {
+                ui_rows.len() - 1
+            } else {
+                cur.saturating_sub(1)
+            };
+            self.sections_cursor = Some(next);
+            if let Some(rect) = outcome.row_rects.get(next) {
+                ui.scroll_to_rect(*rect, Some(egui::Align::Center));
+            }
+        }
         if let Some(col) = outcome.sort_click {
             if self.sections_sort.0 == col {
                 self.sections_sort.1 = !self.sections_sort.1;
