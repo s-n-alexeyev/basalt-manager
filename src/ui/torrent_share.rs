@@ -1758,6 +1758,46 @@ impl TorrentShareApp {
                                 ui.set_min_width(total_w);
                                 let body_font =
                                     widgets::scale_font(&egui::TextStyle::Body.resolve(ui.style()));
+                                // Keyboard navigation (user request
+                                // 02.01.2027: arrows page the selection, the
+                                // area scrolls to follow; Tab stays focus
+                                // navigation — «таб всегда было переключение
+                                // по полям»). Rows are contiguous, so the
+                                // target rect is computed from the row pitch.
+                                let body_top = ui.cursor().min.y;
+                                let body_x = ui.cursor().min.x;
+                                let (up, down) = ui.input(|i| {
+                                    (
+                                        i.key_pressed(egui::Key::ArrowUp),
+                                        i.key_pressed(egui::Key::ArrowDown),
+                                    )
+                                });
+                                if (up || down) && !rows_view.is_empty() {
+                                    let cur = self.selected_key.as_deref().and_then(|k| {
+                                        rows_view
+                                            .iter()
+                                            .position(|(snap, _)| snap.registry_key == k)
+                                    });
+                                    let next = if down {
+                                        match cur {
+                                            None => 0,
+                                            Some(i) => (i + 1).min(rows_view.len() - 1),
+                                        }
+                                    } else {
+                                        match cur {
+                                            None => rows_view.len() - 1,
+                                            Some(i) => i.saturating_sub(1),
+                                        }
+                                    };
+                                    if let Some((snap, _)) = rows_view.get(next) {
+                                        self.selected_key = Some(snap.registry_key.clone());
+                                    }
+                                    let rect = Rect::from_min_size(
+                                        egui::pos2(body_x, body_top + next as f32 * row_h),
+                                        egui::vec2(total_w, row_h),
+                                    );
+                                    ui.scroll_to_rect(rect, Some(egui::Align::Center));
+                                }
                                 for (ri, (snap, cells)) in rows_view.iter().enumerate() {
                                     let row_pos = ui.cursor().min;
                                     let resp = ui.allocate_rect(

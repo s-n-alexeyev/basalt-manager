@@ -2958,27 +2958,21 @@ impl ModelsApp {
             // cursor stays visible): arrows move the display-row selection,
             // mapped back to the model row; the page has no competing text
             // field, and the same pattern as the torrent search table.
-            let (up, down, tab, shift_tab) = ui.input(|i| {
+            // Arrows move the selection; Tab/Shift+Tab stay focus navigation
+            // (user decision 02.01.2027: «таб всегда было переключение по
+            // полям»).
+            let (up, down) = ui.input(|i| {
                 (
                     i.key_pressed(egui::Key::ArrowUp),
                     i.key_pressed(egui::Key::ArrowDown),
-                    i.key_pressed(egui::Key::Tab) && !i.modifiers.shift,
-                    i.key_pressed(egui::Key::Tab) && i.modifiers.shift,
                 )
             });
-            // Tab / Shift+Tab page through rows only while the pointer is
-            // over the table, so native focus navigation between the other
-            // controls keeps working.
-            let tab_gate = ui
-                .input(|i| i.pointer.hover_pos())
-                .and_then(|p| outcome.row_rects.iter().position(|r| r.contains(p)))
-                .is_some();
-            if ((up || down) || (tab_gate && (tab || shift_tab))) && !ui_rows.is_empty() {
+            if (up || down) && !ui_rows.is_empty() {
                 let cur_disp = self
                     .selected
                     .and_then(|mi| model_to_disp.get(mi).copied())
                     .filter(|&d| d != usize::MAX);
-                let next = if down || (tab_gate && tab) {
+                let next = if down {
                     match cur_disp {
                         None => 0,
                         Some(d) => (d + 1).min(ui_rows.len() - 1),
@@ -4097,23 +4091,17 @@ impl ModelsApp {
                 .header_height(26.0),
             )
         });
-        // Keyboard navigation (user request 02.01.2027): arrows / Tab page
-        // the section cursor, scrolled into view.
-        let (up, down, tab, shift_tab) = ui.input(|i| {
+        // Keyboard navigation (user request 02.01.2027): arrows page the
+        // section cursor, scrolled into view; Tab stays focus navigation.
+        let (up, down) = ui.input(|i| {
             (
                 i.key_pressed(egui::Key::ArrowUp),
                 i.key_pressed(egui::Key::ArrowDown),
-                i.key_pressed(egui::Key::Tab) && !i.modifiers.shift,
-                i.key_pressed(egui::Key::Tab) && i.modifiers.shift,
             )
         });
-        let tab_gate = ui
-            .input(|i| i.pointer.hover_pos())
-            .and_then(|p| outcome.row_rects.iter().position(|r| r.contains(p)))
-            .is_some();
-        if ((up || down) || (tab_gate && (tab || shift_tab))) && !ui_rows.is_empty() {
+        if (up || down) && !ui_rows.is_empty() {
             let cur = self.sections_cursor.unwrap_or(usize::MAX);
-            let next = if down || (tab_gate && tab) {
+            let next = if down {
                 if cur == usize::MAX {
                     0
                 } else {

@@ -1380,23 +1380,17 @@ impl BenchApp {
                     .context(&ctx_actions),
                 )
             });
-            // Keyboard navigation (user request 02.01.2027): arrows / Tab
-            // page the selected run, scrolled into view.
-            let (up, down, tab, shift_tab) = ui.input(|i| {
+            // Keyboard navigation (user request 02.01.2027): arrows page the
+            // selected run, scrolled into view; Tab stays focus navigation.
+            let (up, down) = ui.input(|i| {
                 (
                     i.key_pressed(egui::Key::ArrowUp),
                     i.key_pressed(egui::Key::ArrowDown),
-                    i.key_pressed(egui::Key::Tab) && !i.modifiers.shift,
-                    i.key_pressed(egui::Key::Tab) && i.modifiers.shift,
                 )
             });
-            let tab_gate = ui
-                .input(|i| i.pointer.hover_pos())
-                .and_then(|p| outcome.row_rects.iter().position(|r| r.contains(p)))
-                .is_some();
-            if ((up || down) || (tab_gate && (tab || shift_tab))) && !history.is_empty() {
+            if (up || down) && !history.is_empty() {
                 let cur = selected_idx.unwrap_or(usize::MAX);
-                let next = if down || (tab_gate && tab) {
+                let next = if down {
                     if cur == usize::MAX {
                         0
                     } else {

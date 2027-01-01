@@ -2053,20 +2053,9 @@ fn render_theme_tab(
                 .selected_text(selected_name)
                 .width(field_w)
                 .show_ui(ui, |ui| {
-                    // Tab / Shift+Tab page the cursor inside the open list
-                    // (standard controls: arrows and Tab both move, Space/
-                    // Enter activate).
-                    let (tab, shift_tab) = ui.input(|i| {
-                        (
-                            i.key_pressed(egui::Key::Tab) && !i.modifiers.shift,
-                            i.key_pressed(egui::Key::Tab) && i.modifiers.shift,
-                        )
-                    });
-                    if tab || shift_tab {
-                        let dir = if tab { 1 } else { -1 };
-                        editor.theme_combo_kbd =
-                            Some(combo_kbd_move(editor.theme_combo_kbd, dir, entries.len()));
-                    }
+                    // Tab / Shift+Tab stay FOCUS navigation (egui-native,
+                    // user decision 02.01.2027: «таб всегда было переключение
+                    // по полям»); the list cursor moves with arrows only.
                     for (idx, (id, name)) in entries.iter().enumerate() {
                         let resp = ui.selectable_value(&mut picked, Some(id.clone()), name);
                         if resp.hovered() {
@@ -2868,19 +2857,19 @@ fn render_theme_role_list(
     let no_focus = ui.memory(|m| m.focused().is_none());
     let arrows = editor.role_hover || (no_focus && !editor.theme_combo_open);
     editor.role_hover = false;
-    let (up, down, tab, shift_tab) = ui.input(|i| {
+    // Arrows move the cursor; Tab/Shift+Tab stay focus navigation
+    // (user decision 02.01.2027: «таб всегда было переключение по полям»).
+    let (up, down) = ui.input(|i| {
         (
             i.key_pressed(egui::Key::ArrowUp),
             i.key_pressed(egui::Key::ArrowDown),
-            i.key_pressed(egui::Key::Tab) && !i.modifiers.shift,
-            i.key_pressed(egui::Key::Tab) && i.modifiers.shift,
         )
     });
-    if arrows && (up || down || tab || shift_tab) {
+    if arrows && (up || down) {
         let len: usize = sections.iter().map(|(_, roles)| roles.len()).sum();
         if len > 0 {
             let cur = editor.role_kbd.unwrap_or(usize::MAX);
-            editor.role_kbd = Some(if down || tab {
+            editor.role_kbd = Some(if down {
                 if cur == usize::MAX {
                     0
                 } else {
@@ -4428,6 +4417,98 @@ mod tests {
         assert_eq!(app.draft.theme, app.theme_editor.catalog[0].id);
         // Leave the shared context on the fallback theme so later tests see
         // the same palette they would with no preview installed.
+        crate::ui::theme::install(
+            &ctx,
+            &crate::ui::theme::resolve_configured(crate::theme::THEME_SYSTEM),
+        );
+        drop(_guard);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Tab must stay FOCUS navigation and never move the list cursor
+    /// (user report 02.01.2027: «таб всегда было переключение по полям»):
+    /// ArrowDown moves the role cursor, Tab leaves it untouched and moves
+    /// the egui focus instead.
+    #[test]
+    fn role_cursor_moves_with_arrows_not_tab() {
+        let _lang = crate::ui::lang_test_guard();
+        let root = std::env::temp_dir().join(format!(
+            "basalt-manager-theme-tab-role-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let dir = root.join("themes");
+        std::fs::create_dir_all(&dir).unwrap();
+        let _guard = crate::theme::set_test_themes_dir(Some(dir.clone()));
+        let tokens = crate::theme::ThemeTokens::basalt_dark(crate::theme::Rgb(139, 92, 246));
+        let user_theme =
+            crate::theme::catalog::create_user_theme("tabs-demo", "Tabs demo", &tokens).unwrap();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let shared = crate::ui::new_context(
+            Config::default(),
+            crate::sudo::Sudo::new(""),
+            rt.handle().clone(),
+        );
+        let mut app = SettingsApp::new(shared.clone());
+        app.page_mode = true;
+        app.settings_tab = TAB_THEME;
+        app.draft.theme = user_theme.id.clone();
+        let ctx = crate::ui::measure_context();
+        let _mg = crate::ui::measure_guard();
+        let mk_input = |events: Vec<egui::Event>| {
+            let mut i = egui::RawInput::default();
+            i.screen_rect = Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(560.0, 400.0),
+            ));
+            i.viewports = std::iter::once((
+                egui::ViewportId::ROOT,
+                egui::ViewportInfo {
+                    inner_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(560.0, 400.0),
+                    )),
+                    ..Default::default()
+                },
+            ))
+            .collect();
+            i.events = events;
+            i
+        };
+        let key = |k: egui::Key| {
+            vec![egui::Event::Key {
+                key: k,
+                physical_key: Some(k),
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::default(),
+            }]
+        };
+        let mut out = ctx.run_ui(mk_input(vec![]), |ui| app.render(ui));
+        out.textures_delta.clear();
+        // ArrowDown pages the role cursor.
+        let mut out = ctx.run_ui(mk_input(key(egui::Key::ArrowDown)), |ui| app.render(ui));
+        out.textures_delta.clear();
+        assert_eq!(app.theme_editor.role_kbd, Some(0));
+        let mut out = ctx.run_ui(mk_input(key(egui::Key::ArrowDown)), |ui| app.render(ui));
+        out.textures_delta.clear();
+        assert_eq!(app.theme_editor.role_kbd, Some(1));
+        // Tab moves the egui FOCUS, not the list cursor.
+        let mut out = ctx.run_ui(mk_input(key(egui::Key::Tab)), |ui| {
+            ui.memory_mut(|m| {
+                let _ = m;
+            });
+            app.render(ui);
+        });
+        out.textures_delta.clear();
+        assert_eq!(
+            app.theme_editor.role_kbd,
+            Some(1),
+            "Tab must not move the list cursor"
+        );
         crate::ui::theme::install(
             &ctx,
             &crate::ui::theme::resolve_configured(crate::theme::THEME_SYSTEM),
