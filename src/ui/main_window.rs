@@ -1902,9 +1902,15 @@ impl HomePage {
         // A live SSE snapshot proves the engine is serving even before the
         // async probe thread reports back on its first pass.
         let active = self.engine_probe.active || dashboard.is_some();
+        // «Loading» status of any /v1/models row = the model is being
+        // loaded right now (user choice 31.12.2026: часы во время загрузки).
+        let model_loading_now = self
+            .server_models
+            .iter()
+            .any(|r| crate::engine::normalize_server_state(&r.status).contains("loading"));
         let board_present = dashboard
             .as_ref()
-            .is_some_and(|d| !d.engine.model.trim().is_empty());
+            .is_some_and(|d| !d.engine.model.trim().is_empty() || model_loading_now);
         let hot_live = dashboard.as_ref().is_some_and(home_live_hot);
         let inner = page.shrink(12.0);
         // The donation card belongs to About now; Overview uses the full
@@ -1921,7 +1927,15 @@ impl HomePage {
                 ui.add_space(8.0);
                 if board_present {
                     if let Some(d) = &dashboard {
-                        self.board.render(ui, d);
+                        // The heartbeat keys off the UI truth («no model
+                        // loaded» = empty `loaded_model_id` from
+                        // /v1/models), not the stale SSE `engine.model`
+                        // (user hit 31.12.2026: selector empty but the
+                        // hourglass ran instead of the heart).
+                        let model_loaded =
+                            loaded_model_id(&self.server_models, &Some(d.clone())).is_some();
+                        self.board
+                            .render(ui, d, model_loaded, model_loading_now && !model_loaded);
                     }
                 } else {
                     // Calm idle placeholder (user choice: «заглушка idle»).

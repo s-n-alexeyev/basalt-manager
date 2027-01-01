@@ -1017,11 +1017,23 @@ impl BoardView {
     /// Draw the hero + the borderless tab pane filling the rest of the page,
     /// with a draggable splitter band between them (user request 27.12.2026:
     /// both blocks grow with the window and the split is user-adjustable).
-    pub fn render(&mut self, ui: &mut Ui, d: &EngineDashboard) {
-        self.render_impl(ui, d);
+    pub fn render(
+        &mut self,
+        ui: &mut Ui,
+        d: &EngineDashboard,
+        model_loaded: bool,
+        model_loading: bool,
+    ) {
+        self.render_impl(ui, d, model_loaded, model_loading);
     }
 
-    fn render_impl(&mut self, ui: &mut Ui, d: &EngineDashboard) {
+    fn render_impl(
+        &mut self,
+        ui: &mut Ui,
+        d: &EngineDashboard,
+        model_loaded: bool,
+        model_loading: bool,
+    ) {
         self.animating = false;
         self.update_heat(d);
         let area = ui.available_rect_before_wrap();
@@ -1031,7 +1043,7 @@ impl BoardView {
         let [dec_rect, pre_rect, exp_rect] = hero_column_rects(hero_rect);
         self.paint_decode(ui, dec_rect, d);
         self.paint_prefill(ui, pre_rect, d);
-        self.paint_experts(ui, exp_rect, d);
+        self.paint_experts(ui, exp_rect, d, model_loaded, model_loading);
         // The splitter band: reserved space between the hero and the tab pane.
         // The cursor jumps to the computed band rect (no item spacing between
         // the blocks), so the painted grip and the drag math agree exactly.
@@ -1546,7 +1558,14 @@ impl BoardView {
         self.animating = on || self.heat.iter().any(|h| *h > 0.01);
     }
 
-    fn paint_experts(&mut self, ui: &Ui, rect: Rect, d: &EngineDashboard) {
+    fn paint_experts(
+        &mut self,
+        ui: &Ui,
+        rect: Rect,
+        d: &EngineDashboard,
+        model_loaded: bool,
+        model_loading: bool,
+    ) {
         let pal = palette(ui);
         let p = ui.painter().with_clip_rect(rect);
         let map = &d.experts_map;
@@ -1719,7 +1738,26 @@ impl BoardView {
         // No model loaded: the heartbeat placeholder runs over a neutral hex
         // field (user task 31.12.2026: «использовать эту анимацию когда нет
         // загруженной модели», оттенки акцента).
-        if d.engine.model.is_empty() && plain_matrix && !prefill_phase {
+        if model_loading {
+            // While the model loads: the hourglass runs over the neutral hex
+            // field (user choice 31.12.2026: часы во время загрузки модели);
+            // map data may not exist yet, so the placeholder grid stands in.
+            let cells = centered_hex_count(7);
+            let layout = map_layout(cells, map_rect);
+            if !layout.centers.is_empty() {
+                let blank: Vec<Option<usize>> = vec![None; cells];
+                paint_flat_cells(&p, &layout, &blank, 0.85, &pal);
+                self.spiral_reset();
+                self.heart_reset();
+                self.hg_tick();
+                paint_hourglass(&p, &layout, self.hg_clock, &pal);
+                ui.ctx()
+                    .request_repaint_after(Duration::from_millis(SPIRAL_REPAINT_MS));
+                return;
+            }
+            self.hg_reset();
+        }
+        if !model_loaded && plain_matrix && !prefill_phase {
             let cells = centered_hex_count(7);
             let layout = map_layout(cells, map_rect);
             if !layout.centers.is_empty() {
@@ -2457,7 +2495,10 @@ fn paint_weights_sweep(p: &Painter, layout: &MapLayout, heat: &[f32], pal: &Boar
 /// 180°, then the cycle repeats seamlessly (the flipped drained state equals
 /// the upright full state because the hourglass is 180°-symmetric).
 const HG_FLOW_DUR: f32 = 3.0;
-const HG_PAUSE_DUR: f32 = 0.45;
+/// Minimal still pause in the cycle (user request 31.12.2026:
+/// Minimal still pause in the cycle (user request 31.12.2026:
+/// «паузы … должны быть минимальные везде»).
+const HG_PAUSE_DUR: f32 = 0.1;
 const HG_FLIP_DUR: f32 = 0.85;
 const HG_CYCLE: f32 = HG_FLOW_DUR + HG_PAUSE_DUR + HG_FLIP_DUR;
 
@@ -2877,16 +2918,19 @@ fn heart_phase(clock: f32) -> (f32, f32) {
         let u = u.clamp(0.0, 1.0);
         a + (b - a) * (u * u * (3.0 - 2.0 * u))
     };
-    if t < 0.30 {
+    // Minimal still holds everywhere (user request 31.12.2026: «паузы
+    // минимальные везде»): the diastole plateau is a short rest, the rest
+    // of the cycle is motion.
+    if t < 0.10 {
         (0.88, 0.30)
-    } else if t < 0.45 {
-        let u = (t - 0.30) / 0.15;
+    } else if t < 0.30 {
+        let u = (t - 0.10) / 0.20;
         (smooth(0.88, 1.00, u), smooth(0.30, 0.65, u))
-    } else if t < 0.62 {
-        let u = (t - 0.45) / 0.17;
+    } else if t < 0.50 {
+        let u = (t - 0.30) / 0.20;
         (smooth(1.00, 1.08, u), smooth(0.65, 1.00, u))
     } else {
-        let u = (t - 0.62) / 0.38;
+        let u = (t - 0.50) / 0.50;
         (smooth(1.08, 0.88, u), smooth(1.00, 0.30, u))
     }
 }
@@ -4022,7 +4066,7 @@ mod tests {
         let hy = handle_rect.center().y;
         let mut input = headless_board_input(size, None);
         // Frame 1 registers the widgets (band geometry).
-        let mut out = ctx.run_ui(input.clone(), |ui| board.render(ui, &d));
+        let mut out = ctx.run_ui(input.clone(), |ui| board.render(ui, &d, true, false));
         out.textures_delta.clear();
         // Frame 2: press on the handle.
         input
@@ -4034,13 +4078,13 @@ mod tests {
             pressed: true,
             modifiers: egui::Modifiers::default(),
         });
-        let mut out = ctx.run_ui(input.clone(), |ui| board.render(ui, &d));
+        let mut out = ctx.run_ui(input.clone(), |ui| board.render(ui, &d, true, false));
         out.textures_delta.clear();
         // Frame 3: drag, then release.
         input
             .events
             .push(egui::Event::PointerMoved(egui::pos2(hx, hy + dy)));
-        let mut out = ctx.run_ui(input.clone(), |ui| board.render(ui, &d));
+        let mut out = ctx.run_ui(input.clone(), |ui| board.render(ui, &d, true, false));
         out.textures_delta.clear();
         input.events.push(egui::Event::PointerButton {
             pos: egui::pos2(hx, hy + dy),
@@ -4048,7 +4092,7 @@ mod tests {
             pressed: false,
             modifiers: egui::Modifiers::default(),
         });
-        let mut out = ctx.run_ui(input, |ui| board.render(ui, &d));
+        let mut out = ctx.run_ui(input, |ui| board.render(ui, &d, true, false));
         out.textures_delta.clear();
     }
 
@@ -4095,7 +4139,7 @@ mod tests {
         let ctx = egui::Context::default();
         let mut frame = |size: egui::Vec2| -> egui::FullOutput {
             let mut out = ctx.run_ui(headless_board_input(size, None), |ui| {
-                board.render(ui, &d);
+                board.render(ui, &d, true, false);
             });
             out.textures_delta.clear();
             out
@@ -4203,7 +4247,7 @@ mod tests {
         let size = vec2(1280.0, 900.0);
         let mut frame = |d: &EngineDashboard, at: Option<Pos2>| -> String {
             let mut out = ctx.run_ui(headless_board_input(size, at), |ui| {
-                board.render(ui, d);
+                board.render(ui, d, true, false);
             });
             out.textures_delta.clear();
             headless_texts(&out).join("\n")
@@ -4310,7 +4354,7 @@ mod tests {
         let mut board = BoardView::default();
         let mut frame = |d: &EngineDashboard| -> egui::FullOutput {
             let mut out = ctx.run_ui(headless_board_input(size, None), |ui| {
-                board.render(ui, d);
+                board.render(ui, d, true, false);
             });
             out.textures_delta.clear();
             out
@@ -4453,7 +4497,7 @@ mod tests {
         let size = vec2(1280.0, 620.0);
         let mut board = BoardView::default();
         let mut frame = |input: egui::RawInput| -> egui::FullOutput {
-            let mut out = ctx.run_ui(input, |ui| board.render(ui, &d));
+            let mut out = ctx.run_ui(input, |ui| board.render(ui, &d, true, false));
             out.textures_delta.clear();
             out
         };
@@ -4639,7 +4683,7 @@ mod tests {
         let mut board = BoardView::default();
         let ctx = egui::Context::default();
         let mut out = ctx.run_ui(headless_board_input(vec2(1280.0, 900.0), None), |ui| {
-            board.render(ui, &d)
+            board.render(ui, &d, true, false)
         });
         out.textures_delta.clear();
         // Collect the hex cell centres by average vertex position.
@@ -4728,21 +4772,28 @@ mod tests {
         let mut d = test_board_dashboard();
         let ctx = egui::Context::default();
         let size = egui::vec2(1280.0, 820.0);
-        let render = |board: &mut BoardView, d: &EngineDashboard| -> (egui::FullOutput, Color32) {
-            let mut accent = Color32::TRANSPARENT;
-            let mut out = ctx.run_ui(headless_board_input(size, None), |ui| {
-                accent = palette(ui).accent;
-                board.render(ui, d);
-            });
-            out.textures_delta.clear();
-            (out, accent)
+        let render = |board: &mut BoardView,
+                      d: &EngineDashboard,
+                      model_loaded: bool|
+         -> (egui::FullOutput, Color32) {
+            {
+                let mut accent = Color32::TRANSPARENT;
+                let mut out = ctx.run_ui(headless_board_input(size, None), |ui| {
+                    accent = palette(ui).accent;
+                    board.render(ui, d, model_loaded, false);
+                });
+                out.textures_delta.clear();
+                (out, accent)
+            }
         };
-        // No model loaded: heartbeat over a neutral hex field.
-        d.engine.model = String::new();
+        // No model loaded per /v1/models (UI truth): heartbeat over a
+        // neutral hex field EVEN when the stale SSE `engine.model` still
+        // names a model (user hit 31.12.2026).
+        d.engine.model = "Stale".to_string();
         d.live.state = "idle".to_string();
         d.slots.clear();
         let mut board = BoardView::default();
-        let (out, accent) = render(&mut board, &d);
+        let (out, accent) = render(&mut board, &d, false);
         assert!(
             board.heartbeat_active(),
             "heartbeat must run without a model"
@@ -4762,11 +4813,33 @@ mod tests {
         // Model loaded: hourglass back, heartbeat off.
         d.engine.model = "Model".to_string();
         let mut board2 = BoardView::default();
-        let (_out2, _a2) = render(&mut board2, &d);
+        let (_out2, _a2) = render(&mut board2, &d, true);
         assert!(!board2.heartbeat_active());
         assert!(
             board2.hourglass_active(),
             "idle hourglass returns with a model"
+        );
+    }
+
+    /// While the model loads, the hourglass runs (user choice
+    /// 31.12.2026: «часы во время загрузки модели»).
+    #[test]
+    fn hourglass_runs_while_model_loading() {
+        let mut d = test_board_dashboard();
+        d.engine.model = String::new();
+        d.live.state = "idle".to_string();
+        d.slots.clear();
+        let ctx = egui::Context::default();
+        let mut board = BoardView::default();
+        let mut out = ctx.run_ui(
+            headless_board_input(egui::vec2(1280.0, 820.0), None),
+            |ui| board.render(ui, &d, false, true),
+        );
+        out.textures_delta.clear();
+        assert!(board.hourglass_active(), "hourglass runs while loading");
+        assert!(
+            !board.heartbeat_active(),
+            "heartbeat stays away while loading"
         );
     }
 
@@ -4776,7 +4849,7 @@ mod tests {
     fn heart_phase_keyframes_and_mask() {
         let (s0, g0) = heart_phase(0.0);
         assert!((s0 - 0.88).abs() < 1e-3 && (g0 - 0.30).abs() < 1e-3);
-        let (_, gp) = heart_phase(1.6 * 0.62);
+        let (_, gp) = heart_phase(1.6 * 0.50 - 1e-6);
         assert!(gp > 0.95, "peak systole glow: {gp}");
         let (sr, gr) = heart_phase(1.6 - 1e-3);
         assert!(sr < 1.0 && gr < 0.4, "relaxation returns: {sr} {gr}");
@@ -4912,7 +4985,7 @@ mod tests {
         let ctx = egui::Context::default();
         let size = vec2(1280.0, 900.0);
         let mut out = ctx.run_ui(headless_board_input(size, None), |ui| {
-            board.render(ui, &d);
+            board.render(ui, &d, true, false);
         });
         out.textures_delta.clear();
         assert!(
@@ -4953,7 +5026,7 @@ mod tests {
         let ctx = egui::Context::default();
         let size = vec2(1280.0, 900.0);
         let mut out = ctx.run_ui(headless_board_input(size, None), |ui| {
-            board.render(ui, &d);
+            board.render(ui, &d, true, false);
         });
         out.textures_delta.clear();
         let accent = ctx.global_style().visuals.selection.bg_fill;
@@ -5005,7 +5078,7 @@ mod tests {
         let ctx = egui::Context::default();
         let size = vec2(1280.0, 900.0);
         let mut out = ctx.run_ui(headless_board_input(size, None), |ui| {
-            board.render(ui, &d);
+            board.render(ui, &d, true, false);
         });
         out.textures_delta.clear();
         assert!(
@@ -5030,7 +5103,7 @@ mod tests {
         let mut board = BoardView::default();
         let ctx = egui::Context::default();
         let mut out = ctx.run_ui(headless_board_input(vec2(1280.0, 900.0), None), |ui| {
-            board.render(ui, &d);
+            board.render(ui, &d, true, false);
         });
         out.textures_delta.clear();
         assert!(
@@ -5061,7 +5134,7 @@ mod tests {
         let mut board = BoardView::default();
         let ctx = egui::Context::default();
         let mut out = ctx.run_ui(headless_board_input(vec2(1280.0, 900.0), None), |ui| {
-            board.render(ui, &d);
+            board.render(ui, &d, true, false);
         });
         out.textures_delta.clear();
         assert!(
@@ -5099,7 +5172,7 @@ mod tests {
         let mut board = BoardView::default();
         let ctx = egui::Context::default();
         let mut out = ctx.run_ui(headless_board_input(vec2(1280.0, 900.0), None), |ui| {
-            board.render(ui, &d);
+            board.render(ui, &d, true, false);
         });
         out.textures_delta.clear();
         assert!(
@@ -5292,7 +5365,7 @@ mod tests {
         let mut board = BoardView::default();
         let ctx = egui::Context::default();
         let mut out = ctx.run_ui(headless_board_input(vec2(1280.0, 900.0), None), |ui| {
-            board.render(ui, &d);
+            board.render(ui, &d, true, false);
         });
         out.textures_delta.clear();
         let accent = ctx.global_style().visuals.selection.bg_fill;
@@ -5669,7 +5742,7 @@ mod tests {
         let mut board = BoardView::default();
         let ctx = egui::Context::default();
         let mut out = ctx.run_ui(headless_board_input(vec2(1280.0, 900.0), None), |ui| {
-            board.render(ui, &d)
+            board.render(ui, &d, true, false)
         });
         out.textures_delta.clear();
         use egui::epaint::{ColorMode, PathStroke};
@@ -5835,7 +5908,7 @@ mod tests {
         let size = vec2(1280.0, 900.0);
         let mut frame = |at: Option<Pos2>| -> egui::FullOutput {
             let mut out = ctx.run_ui(headless_board_input(size, at), |ui| {
-                board.render(ui, &d);
+                board.render(ui, &d, true, false);
             });
             out.textures_delta.clear();
             out
@@ -5920,7 +5993,7 @@ mod tests {
         let size = vec2(1280.0, 900.0);
         let mut frame = |at: Option<Pos2>| -> egui::FullOutput {
             let mut out = ctx.run_ui(headless_board_input(size, at), |ui| {
-                board.render(ui, &d);
+                board.render(ui, &d, true, false);
             });
             out.textures_delta.clear();
             out
@@ -5962,7 +6035,7 @@ mod tests {
         let size = vec2(1280.0, 900.0);
         let mut frame = |at: Option<Pos2>| -> egui::FullOutput {
             let mut out = ctx.run_ui(headless_board_input(size, at), |ui| {
-                board.render(ui, &d);
+                board.render(ui, &d, true, false);
             });
             out.textures_delta.clear();
             out
