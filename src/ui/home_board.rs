@@ -2968,6 +2968,51 @@ fn heart_depth(x: f32, y: f32) -> f32 {
     -f / g
 }
 
+/// Brightness floor of the heart's rim cells. Kept strictly above the halo
+/// peak ([`HEART_HALO`]), so the silhouette border reads as a bright edge
+/// against the glow and the dark grid (user complaint 31.12.2026: «не видно
+/// границ сердца» — the heart's border was invisible).
+const HEART_RIM: f32 = 0.40;
+/// Halo peak right outside the border (at glow = 1); decays with distance.
+const HEART_HALO: f32 = 0.15;
+/// Halo decay length in heart-local units (≈3-4 cells).
+const HEART_HALO_DECAY: f32 = 0.35;
+/// Centring offset: the curve spans y ∈ [−1, ≈1.2367], so its bounding-box
+/// centre sits at +0.1183; adding this to a cell's screen-up coordinate
+/// lands the heart centred on the matrix (user request 31.12.2026: «сделай
+/// сердце по центру матрицы»).
+const HEART_Y_MID: f32 = 0.1183;
+/// Horizontal fill: curve half-width 1.139 × 0.80 × peak scale 1.08 = 0.984
+/// of the matrix half-width — fits with a hair to spare.
+const HEART_X_FILL: f32 = 0.80;
+/// Vertical fill: centred curve half-height 1.118 × 0.78 × 1.08 = 0.943 of
+/// the matrix half-height — the peak lobes stay inside the grid.
+const HEART_Y_FILL: f32 = 0.78;
+
+/// Heartbeat tone at an approximate signed boundary distance `depth`
+/// (positive inside, negative outside): the heart body keeps a bright rim
+/// ([`HEART_RIM`]) and a pulsing core; outside, a dim halo ([`HEART_HALO`],
+/// always below the rim) hugs the border and decays to nothing with
+/// distance — the border reads as a crisp edge, not a washed-out flood.
+fn heart_tone(depth: f32, glow: f32) -> f32 {
+    if depth > 0.0 {
+        let core = (depth / 0.5).clamp(0.0, 1.0);
+        HEART_RIM + (1.0 - HEART_RIM) * core * (0.55 + 0.45 * glow)
+    } else {
+        HEART_HALO * glow * (depth / HEART_HALO_DECAY).exp()
+    }
+}
+
+/// Heart-local coordinates (x right, y up — the same space as
+/// [`heart_inside`]) of a cell centre. The curve's bounding-box centre
+/// ([`HEART_Y_MID`]) is added to the screen-up coordinate, so the heart
+/// lands centred on the matrix at any pulse scale.
+fn heart_cell_xy(c: Pos2, cx: f32, cy: f32, hw: f32, hh: f32, scale: f32) -> (f32, f32) {
+    let x = (c.x - cx) / (hw * HEART_X_FILL * scale);
+    let y = (cy - c.y) / (hh * HEART_Y_FILL * scale) + HEART_Y_MID;
+    (x, y)
+}
+
 /// Halftone ramp for the heartbeat placeholder: 16 discrete shades from a
 /// dim accent spill through the pure system accent to a bright
 /// accent/white core highlight. Every cell stays a flat accent shade, so the
@@ -2998,9 +3043,9 @@ fn heart_tone_paint(t: f32, pal: &BoardPalette) -> Option<(Color32, u8)> {
 }
 
 /// Heartbeat placeholder over the hex grid: a smooth halftone tone field in
-/// accent shades — the heart brightens towards its core with the pulse, and
-/// a soft per-cell halo fades outside the silhouette. Nothing spills outside
-/// its own hex cell.
+/// accent shades, centred on the matrix — a bright rim outlines the heart,
+/// the core brightens with the pulse, and a dim halo fades outside the
+/// silhouette. Nothing spills outside its own hex cell.
 fn paint_experts_heartbeat(p: &Painter, layout: &MapLayout, clock: f32, pal: &BoardPalette) {
     if layout.centers.is_empty() {
         return;
@@ -3017,17 +3062,9 @@ fn paint_experts_heartbeat(p: &Painter, layout: &MapLayout, clock: f32, pal: &Bo
     let cy = (min_y + max_y) / 2.0;
     let hw = ((max_x - min_x) / 2.0).max(1.0);
     let hh = ((max_y - min_y) / 2.0).max(1.0);
-    let pulse = 0.55 + 0.45 * glow;
     for c in &layout.centers {
-        let x = (c.x - cx) / (hw * 0.8 * scale);
-        let y = (cy - c.y) / (hh * 0.9 * scale);
-        let depth = heart_depth(x, y);
-        let tone = if depth > 0.0 {
-            let core = (depth / 0.5).clamp(0.0, 1.0);
-            0.20 + 0.80 * core * pulse
-        } else {
-            0.62 * glow * (-depth / 0.35).exp()
-        };
+        let (x, y) = heart_cell_xy(*c, cx, cy, hw, hh, scale);
+        let tone = heart_tone(heart_depth(x, y), glow);
         if let Some((col, a)) = heart_tone_paint(tone, pal) {
             p.add(egui::Shape::Path(PathShape::convex_polygon(
                 hex_points(c.x, c.y, layout.radius),
@@ -4891,7 +4928,7 @@ mod tests {
         );
         assert_eq!(rows.len(), 29, "placeholder matrix keeps 29 hex rows");
         assert!(
-            shades.len() >= 8,
+            shades.len() >= 6,
             "heart halftone has multiple accent shades: {}",
             shades.len()
         );
@@ -4966,6 +5003,160 @@ mod tests {
         assert!(!heart_inside(0.0, 1.1));
     }
 
+    /// The heart border reads (rim brighter than any halo cell at every
+    /// glow), the halo decays to nothing far away, [`HEART_Y_MID`] is the
+    /// curve's bounding-box centre (centred on the matrix), and at the peak
+    /// pulse scale the heart fits inside the matrix half-extents (user
+    /// request 31.12.2026: «не видно границ сердца, и сделай сердце по
+    /// центру матрицы»).
+    #[test]
+    fn heart_border_contrast_centring_and_peak_fit() {
+        // Border contrast: the rim cell stays brighter than any halo cell.
+        for glow in [0.30, 0.65, 1.00] {
+            let rim = heart_tone(heart_depth(0.0, -0.80), glow);
+            let halo_near = heart_tone(heart_depth(0.0, -1.05), glow);
+            assert!(rim >= HEART_RIM - 1e-4, "rim floor at glow {glow}: {rim}");
+            assert!(halo_near <= HEART_HALO + 1e-4, "halo peak {halo_near}");
+            assert!(rim > halo_near, "border reads at glow {glow}");
+        }
+        // Halo decays monotonically and vanishes far away (dark cells).
+        let d1 = heart_tone(heart_depth(0.0, -1.05), 1.0);
+        let d2 = heart_tone(heart_depth(0.0, -1.60), 1.0);
+        let d3 = heart_tone(heart_depth(0.0, -4.00), 1.0);
+        assert!(d1 > d2 && d2 > d3, "halo decays: {d1} {d2} {d3}");
+        assert!(d3 < 0.04, "far cells stay dark: {d3}");
+        // Centring: numeric scan of the curve's bounding box.
+        let (mut xmin, mut xmax, mut ymin, mut ymax) = (f32::MAX, f32::MIN, f32::MAX, f32::MIN);
+        for i in -600..=600 {
+            let x = i as f32 / 500.0;
+            for j in -600..=700 {
+                let y = j as f32 / 500.0;
+                if heart_inside(x, y) {
+                    xmin = xmin.min(x);
+                    xmax = xmax.max(x);
+                    ymin = ymin.min(y);
+                    ymax = ymax.max(y);
+                }
+            }
+        }
+        assert!((xmin + xmax).abs() < 0.01, "curve x-centred: {xmin} {xmax}");
+        assert!(
+            ((ymin + ymax) / 2.0 - HEART_Y_MID).abs() < 0.005,
+            "HEART_Y_MID is the bbox centre: {}",
+            (ymin + ymax) / 2.0
+        );
+        // Mapping: the matrix centre maps onto the curve's bbox centre.
+        let (mx, my) = heart_cell_xy(pos2(50.0, 40.0), 50.0, 40.0, 100.0, 80.0, 1.0);
+        assert!(mx.abs() < 1e-5, "matrix centre x: {mx}");
+        assert!((my - HEART_Y_MID).abs() < 1e-5, "matrix centre y: {my}");
+        // Peak fit: at scale 1.08 the heart stays inside the matrix.
+        let w = xmax;
+        let h = (ymax - ymin) / 2.0;
+        assert!(
+            w * HEART_X_FILL * 1.08 <= 1.0,
+            "peak width overflow: {}",
+            w * HEART_X_FILL * 1.08
+        );
+        assert!(
+            h * HEART_Y_FILL * 1.08 <= 1.0,
+            "peak height overflow: {}",
+            h * HEART_Y_FILL * 1.08
+        );
+    }
+
+    /// Rendered heartbeat at the peak systole frame: the heart is centred
+    /// on the matrix, fits inside the grid, and the far rows stay dark (the
+    /// halo decayed) — user request 31.12.2026.
+    #[test]
+    fn heart_render_is_centred_and_fits_at_peak() {
+        let mut d = test_board_dashboard();
+        d.engine.model = String::new();
+        d.live.state = "idle".to_string();
+        d.slots.clear();
+        d.experts_map = crate::engine_dashboard::DashExpertsMap::default();
+        let ctx = egui::Context::default();
+        let mut board = BoardView::default();
+        // Force the peak-systole frame (scale 1.08, glow 1.0): pin heart_last
+        // so the first tick does not rewind the clock to the beat onset.
+        board.heart_last = Some(Instant::now());
+        board.heart_clock = HEART_CYCLE * 0.62;
+        let mut out = ctx.run_ui(
+            headless_board_input(egui::vec2(1280.0, 820.0), None),
+            |ui| board.render(ui, &d, false, false),
+        );
+        out.textures_delta.clear();
+        // Grid outline cells (transparent fill) give the matrix centre and
+        // pitch; painted cells (fill alpha > 0) are the heart, bright ones
+        // (alpha ≥ 150) are the rim/core (the halo stays ≤ 100).
+        let (mut gmin_x, mut gmax_x, mut gmin_y, mut gmax_y) =
+            (f32::MAX, f32::MIN, f32::MAX, f32::MIN);
+        let mut grid_n = 0usize;
+        let mut heart_n = 0usize;
+        let mut bright: Vec<(f32, f32)> = Vec::new();
+        for sh in &out.shapes {
+            if let egui::epaint::Shape::Path(p) = &sh.shape {
+                if p.points.len() != 6 {
+                    continue;
+                }
+                let cx = p.points.iter().map(|q| q.x).sum::<f32>() / 6.0;
+                let cy = p.points.iter().map(|q| q.y).sum::<f32>() / 6.0;
+                if cy < CHART_TOP {
+                    continue;
+                }
+                if p.fill.a() == 0 {
+                    grid_n += 1;
+                    gmin_x = gmin_x.min(cx);
+                    gmax_x = gmax_x.max(cx);
+                    gmin_y = gmin_y.min(cy);
+                    gmax_y = gmax_y.max(cy);
+                } else {
+                    heart_n += 1;
+                    if p.fill.a() >= 150 {
+                        bright.push((cx, cy));
+                    }
+                }
+            }
+        }
+        assert_eq!(grid_n, SPLIT_CELLS, "grid outlines under the heart");
+        assert!(heart_n > 50, "heart cells painted: {heart_n}");
+        assert!(!bright.is_empty(), "bright rim/core cells exist");
+        let gcx = (gmin_x + gmax_x) / 2.0;
+        let gcy = (gmin_y + gmax_y) / 2.0;
+        let pitch_x = (gmax_x - gmin_x) / 28.0;
+        let pitch_y = (gmax_y - gmin_y) / 28.0;
+        let (mut bmin_x, mut bmax_x, mut bmin_y, mut bmax_y) =
+            (f32::MAX, f32::MIN, f32::MAX, f32::MIN);
+        for &(x, y) in &bright {
+            bmin_x = bmin_x.min(x);
+            bmax_x = bmax_x.max(x);
+            bmin_y = bmin_y.min(y);
+            bmax_y = bmax_y.max(y);
+        }
+        // Centred on the matrix (the old uncentred mapping was off by ~1.6
+        // row pitches at the peak).
+        let bcx = (bmin_x + bmax_x) / 2.0;
+        let bcy = (bmin_y + bmax_y) / 2.0;
+        assert!((bcx - gcx).abs() <= pitch_x, "centred x: {bcx} vs {gcx}");
+        assert!((bcy - gcy).abs() <= pitch_y, "centred y: {bcy} vs {gcy}");
+        // Peak fit: no bright cell leaves the grid bounding box.
+        assert!(bmin_x >= gmin_x && bmax_x <= gmax_x, "peak width fits");
+        assert!(bmin_y >= gmin_y && bmax_y <= gmax_y, "peak height fits");
+        // Halo decay: the extreme top/bottom rows stay dark.
+        let edge = pitch_y * 0.5;
+        assert!(
+            bright.iter().all(|&(_, y)| y > gmin_y + edge),
+            "top row stays dark at peak"
+        );
+        assert!(
+            bright.iter().all(|&(_, y)| y < gmax_y - edge),
+            "bottom row stays dark at peak"
+        );
+    }
+
+    /// The hourglass frame timeline: flow → pause → flip → seamless wrap.
+    /// (Orphaned by the 41534c4 heartbeat insertion — attribute restored
+    /// 31.12.2026.)
+    #[test]
     fn hourglass_frame_runs_flow_pause_flip_and_wraps_seamlessly() {
         // Early flow: upright, top bulb full, sand falling.
         let f = hourglass_frame(0.0);
