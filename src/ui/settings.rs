@@ -38,6 +38,14 @@ const MIN_FIELD_W: f32 = 96.0;
 const PATH_BTN_W: f32 = 34.0;
 const PATH_BTN_GAP: f32 = 4.0;
 
+/// Settings tab indices. User request 01.01.2027 («давай тему перенесем в
+/// отдельную вкладку, кнопки разместим в тулбаре»): the theme moved out of
+/// «Interface» into its own tab (order Engine | Interface | Theme |
+/// Torrents) and its action buttons live in the page toolbar.
+const TAB_INTERFACE: usize = 1;
+const TAB_THEME: usize = 2;
+const TAB_TORRENTS: usize = 3;
+
 /// Which field a pending file-picker result should fill.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PickerTarget {
@@ -47,9 +55,12 @@ enum PickerTarget {
     Theme,
 }
 
-/// Local state of the theme editor in Settings → Interface. The selected
-/// theme is previewed live in this process; only the normal Settings Save
-/// commits `config.theme`, while «Save theme» writes a user `.colors` file.
+/// Local state of the theme editor in the Settings → Theme tab. The
+/// selected theme is previewed live in this process; only the normal
+/// Settings Save commits `config.theme`, while «Save theme» writes a user
+/// `.colors` file. Deletion is armed by the toolbar button and executed
+/// only after the inline confirmation (`confirm_delete`, user request
+/// 01.01.2027: «спрашивать подтверждение»).
 struct ThemeEditorState {
     catalog: Vec<crate::theme::catalog::ThemeEntry>,
     selected: Option<crate::theme::Theme>,
@@ -58,6 +69,8 @@ struct ThemeEditorState {
     expanded: bool,
     new_name: String,
     message: Option<String>,
+    /// Name of the theme whose deletion is pending confirmation.
+    confirm_delete: Option<String>,
 }
 
 impl Default for ThemeEditorState {
@@ -70,6 +83,7 @@ impl Default for ThemeEditorState {
             expanded: false,
             new_name: String::new(),
             message: None,
+            confirm_delete: None,
         }
     }
 }
@@ -97,6 +111,8 @@ impl ThemeEditorState {
         self.tokens = Some(theme.tokens);
         self.selected = Some(theme);
         self.dirty = false;
+        // A theme switch cancels any pending deletion confirmation.
+        self.confirm_delete = None;
         self.preview(shared);
     }
 
@@ -165,6 +181,9 @@ impl ThemeEditorState {
         let Some(theme) = self.selected.clone() else {
             return;
         };
+        // The confirmation is consumed by the attempt: a failed delete does
+        // not leave a stale armed state around.
+        self.confirm_delete = None;
         match crate::theme::catalog::delete_user_theme(&theme) {
             Ok(()) => {
                 self.catalog = crate::theme::catalog::list();
@@ -174,6 +193,26 @@ impl ThemeEditorState {
             }
             Err(error) => self.message = Some(error),
         }
+    }
+
+    /// Arm the deletion confirmation (toolbar «Delete»). No file is touched
+    /// until the user confirms in the inline prompt (user request
+    /// 01.01.2027).
+    fn request_delete(&mut self) {
+        self.confirm_delete = self.selected.as_ref().map(|t| t.name.clone());
+    }
+
+    /// Disarm the deletion confirmation.
+    fn cancel_delete(&mut self) {
+        self.confirm_delete = None;
+    }
+
+    /// Execute the armed deletion. A no-op when nothing is armed.
+    fn confirm_delete_selected(&mut self, shared: &super::Shared, draft: &mut Config) {
+        if self.confirm_delete.is_none() {
+            return;
+        }
+        self.delete_selected(shared, draft);
     }
 }
 
@@ -475,6 +514,104 @@ impl SettingsApp {
             {
                 wizard_clicked = true;
             }
+            // Theme actions (user request 01.01.2027: «кнопки разместим в
+            // тулбаре»): right of the global buttons, only on the Theme tab.
+            // The editor is (re)loaded here so the buttons know the selected
+            // theme and its editability before the body renders.
+            if self.settings_tab == TAB_THEME {
+                self.theme_editor
+                    .ensure_for(&self.shared, &self.draft.theme);
+                let editable = self
+                    .theme_editor
+                    .selected
+                    .as_ref()
+                    .map(|t| t.editable())
+                    .unwrap_or(false);
+                ui.separator();
+                if crate::ui::widgets::tool_button(
+                    ui,
+                    VectorIcon::Plus,
+                    &i18n::tr("Create from current"),
+                    true,
+                )
+                .on_hover_text(i18n::wrap_tip(
+                    &i18n::tr(
+                        "Create an editable user theme from the currently previewed colors.",
+                    ),
+                    50,
+                ))
+                .clicked()
+                {
+                    self.theme_editor.create_from_current(&self.shared, &mut self.draft);
+                }
+                if crate::ui::widgets::tool_button(
+                    ui,
+                    VectorIcon::Save,
+                    &i18n::tr("Save theme"),
+                    editable,
+                )
+                .on_hover_text(i18n::wrap_tip(
+                    &i18n::tr("Write the edited user theme to its .colors file."),
+                    50,
+                ))
+                .clicked()
+                {
+                    self.theme_editor.save_theme(&self.shared);
+                }
+                if crate::ui::widgets::tool_button(
+                    ui,
+                    VectorIcon::Refresh,
+                    &i18n::tr("Reload"),
+                    true,
+                )
+                .on_hover_text(i18n::wrap_tip(
+                    &i18n::tr("Rescan user and KDE themes and reread the selected file."),
+                    50,
+                ))
+                .clicked()
+                {
+                    self.theme_editor.reload(&self.shared, &self.draft.theme);
+                }
+                if crate::ui::widgets::tool_button(
+                    ui,
+                    VectorIcon::Folder,
+                    &i18n::tr("Import KDE…"),
+                    true,
+                )
+                .on_hover_text(i18n::wrap_tip(
+                    &i18n::tr(
+                        "Copy an arbitrary KDE .colors file into the application theme directory.",
+                    ),
+                    50,
+                ))
+                .clicked()
+                {
+                    let (tx, rx) = std::sync::mpsc::channel();
+                    self.picker = Some((PickerTarget::Theme, rx));
+                    super::native_file_dialog::open(
+                        false,
+                        &i18n::tr("Import KDE theme…"),
+                        &crate::theme::themes_dir().to_string_lossy(),
+                        tx,
+                    );
+                }
+                if crate::ui::widgets::tool_button(
+                    ui,
+                    VectorIcon::Trash,
+                    &i18n::tr("Delete"),
+                    editable,
+                )
+                .on_hover_text(i18n::wrap_tip(
+                    &i18n::tr("Delete the selected user theme file."),
+                    50,
+                ))
+                .clicked()
+                {
+                    // Confirmation first (user decision 01.01.2027): the
+                    // file is only removed after the inline «Delete» confirm.
+                    self.theme_editor.request_delete();
+                }
+            }
         });
         if save_clicked {
             self.accept_settings();
@@ -548,6 +685,7 @@ impl SettingsApp {
                 let tab_specs: Vec<crate::ui::widgets::TabSpec> = [
                     i18n::tr("Engine"),
                     i18n::tr("Interface"),
+                    i18n::tr("Theme"),
                     i18n::tr("Torrents"),
                 ]
                 .iter()
@@ -563,7 +701,7 @@ impl SettingsApp {
                     tab_sel,
                 );
                 if let Some(i) = bar.clicked {
-                    tab_sel = i.min(2);
+                    tab_sel = i.min(TAB_TORRENTS);
                 }
                 let tab = tab_sel;
                 crate::ui::widgets::tab_pane(ui, &bar, |ui| {
@@ -572,20 +710,11 @@ impl SettingsApp {
                         .min(FIELD_MAX_W)
                         .max(40.0);
                     match tab {
-                        // Tab order: Engine, Interface, Torrents (user
-                        // request 26.12.2026: «интерфейс и торренты поменяй
-                        // местами»).
-                        1 => {
-                    render_theme_section(
-                        ui,
-                        theme_editor,
-                        draft,
-                        shared,
-                        picker,
-                        label_w,
-                        field_w,
-                    );
-
+                        // Tab order: Engine, Interface, Theme, Torrents (user
+                        // request 01.01.2027: the theme moved out of the
+                        // interface tab into its own one; before that —
+                        // 26.12.2026: «интерфейс и торренты поменяй местами»).
+                        TAB_INTERFACE => {
                     // 15. tray icon style
                     form_row(
                         ui,
@@ -741,7 +870,13 @@ impl SettingsApp {
                         },
                     );
                         }
-                        2 => {
+                        TAB_THEME => {
+                    // Theme picker + inline deletion confirmation; the action
+                    // buttons live in the page toolbar (see
+                    // `render_toolbar_cells`).
+                    render_theme_tab(ui, theme_editor, draft, shared, label_w, field_w);
+                        }
+                        TAB_TORRENTS => {
                     form_row(
                         ui,
                         label_w,
@@ -1385,16 +1520,43 @@ fn theme_token_groups() -> &'static [(&'static str, &'static [(&'static str, &'s
     ]
 }
 
-fn render_theme_section(
+/// The Settings → Theme tab body (user request 01.01.2027): theme picker,
+/// new-theme name and the collapsible color editor. The action buttons
+/// (create / save / reload / import / delete) live in the page toolbar —
+/// `render_toolbar_cells`.
+fn render_theme_tab(
     ui: &mut Ui,
     editor: &mut ThemeEditorState,
     draft: &mut Config,
     shared: &super::Shared,
-    picker: &mut Option<(PickerTarget, std::sync::mpsc::Receiver<String>)>,
     label_w: f32,
     field_w: f32,
 ) {
     editor.ensure_for(shared, &draft.theme);
+
+    // Inline deletion confirmation armed by the toolbar «Delete» button
+    // (user decision 01.01.2027): the file is removed only here.
+    if let Some(name) = editor.confirm_delete.clone() {
+        let warning = crate::ui::theme::current(ui).tokens.warning;
+        ui.group(|ui| {
+            ui.colored_label(
+                warning,
+                i18n::tr_f(
+                    "Delete the theme {name}? Its .colors file will be removed.",
+                    &[("name", &name)],
+                ),
+            );
+            ui.horizontal(|ui| {
+                if ui.add(egui::Button::new(i18n::tr("Delete"))).clicked() {
+                    editor.confirm_delete_selected(shared, draft);
+                }
+                if ui.add(egui::Button::new(i18n::tr("Cancel"))).clicked() {
+                    editor.cancel_delete();
+                }
+            });
+        });
+    }
+
     let old_id = draft.theme.clone();
     let selected_name = editor
         .selected
@@ -1454,73 +1616,6 @@ fn render_theme_section(
         },
     );
 
-    ui.horizontal_wrapped(|ui| {
-        ui.add_space(label_w + LABEL_FIELD_GAP);
-        let editable = editor
-            .selected
-            .as_ref()
-            .map(|t| t.editable())
-            .unwrap_or(false);
-        if ui
-            .add_enabled(editable, egui::Button::new(i18n::tr("Save theme")))
-            .on_hover_text(i18n::wrap_tip(
-                &i18n::tr("Write the edited user theme to its .colors file."),
-                50,
-            ))
-            .clicked()
-        {
-            editor.save_theme(shared);
-        }
-        if ui
-            .add(egui::Button::new(i18n::tr("Create from current")))
-            .on_hover_text(i18n::wrap_tip(
-                &i18n::tr("Create an editable user theme from the currently previewed colors."),
-                50,
-            ))
-            .clicked()
-        {
-            editor.create_from_current(shared, draft);
-        }
-        if ui
-            .add(egui::Button::new(i18n::tr("Reload")))
-            .on_hover_text(i18n::wrap_tip(
-                &i18n::tr("Rescan user and KDE themes and reread the selected file."),
-                50,
-            ))
-            .clicked()
-        {
-            editor.reload(shared, &draft.theme);
-        }
-        if ui
-            .add(egui::Button::new(i18n::tr("Import KDE…")))
-            .on_hover_text(i18n::wrap_tip(
-                &i18n::tr(
-                    "Copy an arbitrary KDE .colors file into the application theme directory.",
-                ),
-                50,
-            ))
-            .clicked()
-        {
-            let (tx, rx) = std::sync::mpsc::channel();
-            *picker = Some((PickerTarget::Theme, rx));
-            super::native_file_dialog::open(
-                false,
-                &i18n::tr("Import KDE theme…"),
-                &crate::theme::themes_dir().to_string_lossy(),
-                tx,
-            );
-        }
-        if ui
-            .add_enabled(editable, egui::Button::new(i18n::tr("Delete")))
-            .on_hover_text(i18n::wrap_tip(
-                &i18n::tr("Delete the selected user theme file."),
-                50,
-            ))
-            .clicked()
-        {
-            editor.delete_selected(shared, draft);
-        }
-    });
     if let Some(message) = editor.message.take() {
         ui.colored_label(crate::ui::theme::current(ui).tokens.text, message);
     }
@@ -1948,7 +2043,7 @@ mod tests {
         cfg.lang = "ru".into();
         let shared = crate::ui::new_context(cfg, crate::sudo::Sudo::new(""), rt.handle().clone());
         let mut app = SettingsApp::new(shared);
-        // Interface tab (Движок → Интерфейс → Торренты).
+        // Interface tab (Движок → Интерфейс → Тема → Торренты).
         app.settings_tab = 1;
         let ctx = egui::Context::default();
         let size = egui::vec2(SETTINGS_WIDTH, 1200.0);
@@ -2180,13 +2275,22 @@ mod tests {
             i
         };
         let texts = |out: &egui::FullOutput| -> Vec<String> {
-            out.shapes
-                .iter()
-                .filter_map(|sh| match &sh.shape {
-                    egui::epaint::Shape::Text(t) => Some(t.galley.text().to_string()),
-                    _ => None,
-                })
-                .collect()
+            let mut v = Vec::new();
+            fn walk(shape: &egui::Shape, v: &mut Vec<String>) {
+                match shape {
+                    egui::epaint::Shape::Text(t) => v.push(t.galley.text().to_string()),
+                    egui::epaint::Shape::Vec(inner) => {
+                        for s in inner {
+                            walk(s, v);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            for sh in &out.shapes {
+                walk(&sh.shape, &mut v);
+            }
+            v
         };
         let mut out = ctx.run_ui(input(), |ui| app.render(ui));
         out.textures_delta.clear();
@@ -2211,9 +2315,10 @@ mod tests {
             _ => false,
         });
         assert!(pane, "tab pane fill card missing");
-        // The three groups live as tabs.
+        // The four groups live as tabs (user request 01.01.2027: the theme
+        // moved out of «Interface» into its own tab).
         let t = texts(&out);
-        for key in ["Engine", "Torrents", "Interface"] {
+        for key in ["Engine", "Torrents", "Interface", "Theme"] {
             assert!(t.iter().any(|x| x == &i18n::tr(key)), "tab {key} missing");
         }
         // No Cancel button any more (user request 26.12.2026).
@@ -2254,8 +2359,8 @@ mod tests {
             w0 <= FIELD_MAX_W + 2.0,
             "engine tab field stretched to {w0} (cap {FIELD_MAX_W})"
         );
-        // Tab 1 is the interface tab now (order Engine/Interface/Torrents).
-        app.settings_tab = 1;
+        // Tab 1 is the interface tab (order Engine/Interface/Theme/Torrents).
+        app.settings_tab = TAB_INTERFACE;
         let mut out = ctx.run_ui(input(), |ui| app.render(ui));
         out.textures_delta.clear();
         let w2 = widest(&out);
@@ -2264,19 +2369,41 @@ mod tests {
             w2 <= FIELD_MAX_W + 2.0,
             "interface tab field stretched to {w2} (cap {FIELD_MAX_W})"
         );
-        // Tab order: Engine, Interface, Torrents — tab 1 shows the
-        // interface rows, tab 2 the torrent ones.
-        app.settings_tab = 1;
+        let t = texts(&out);
+        assert!(
+            t.iter().any(|x| x == &i18n::tr("Tray icon style:")),
+            "interface rows missing on tab {TAB_INTERFACE}"
+        );
+        // The theme lives on its own tab now: neither the picker nor the
+        // editor nor the theme toolbar buttons belong on «Interface».
+        assert!(
+            !t.iter().any(|x| x == &i18n::tr("Color theme:")),
+            "theme picker must not show on the interface tab"
+        );
+        assert!(
+            !t.iter().any(|x| x == &i18n::tr("Edit theme colors")),
+            "theme editor must not show on the interface tab"
+        );
+        // Toolbar captions wrap onto several lines, so the negative check
+        // runs against the line-joined text (a wrap only splits at spaces).
+        let joined = t.join(" ");
+        assert!(
+            !joined.contains(&i18n::tr("Save theme")),
+            "theme toolbar buttons must not show on the interface tab"
+        );
+        assert!(
+            !t.iter().any(|x| x == &i18n::tr("Seeding port:")),
+            "torrent rows must not show on the interface tab"
+        );
+        // Tab 2 is the theme tab: picker, collapsed editor and the toolbar
+        // action buttons (user request 01.01.2027: «кнопки разместим в тулбаре»).
+        app.settings_tab = TAB_THEME;
         let mut out = ctx.run_ui(input(), |ui| app.render(ui));
         out.textures_delta.clear();
         let t = texts(&out);
         assert!(
-            t.iter().any(|x| x == &i18n::tr("Tray icon style:")),
-            "interface rows missing on tab 1"
-        );
-        assert!(
             t.iter().any(|x| x == &i18n::tr("Color theme:")),
-            "theme picker missing on the interface tab"
+            "theme picker missing on the theme tab"
         );
         assert!(
             t.iter().any(|x| x == &i18n::tr("Edit theme colors")),
@@ -2286,6 +2413,21 @@ mod tests {
             !t.iter().any(|x| x == &i18n::tr("Page")),
             "theme token rows must stay collapsed by default"
         );
+        // Toolbar action buttons (user request 01.01.2027: «кнопки разместим в
+        // тулбаре»). Captions wrap onto several lines — check the joined text.
+        let joined = t.join(" ");
+        for key in [
+            "Create from current",
+            "Save theme",
+            "Reload",
+            "Import KDE…",
+            "Delete",
+        ] {
+            assert!(
+                joined.contains(&i18n::tr(key)),
+                "theme toolbar button {key} missing on the theme tab"
+            );
+        }
         app.theme_editor.expanded = true;
         // Fresh context: the previous frames registered the header as closed,
         // and `default_open` intentionally does not fight an existing memory.
@@ -2302,18 +2444,131 @@ mod tests {
         // The remaining groups are inside the editor's 260px scroll area; their
         // existence and token coverage are pinned by `theme_stem_and_token_groups_are_sane`.
         app.theme_editor.expanded = false;
-        assert!(
-            !t.iter().any(|x| x == &i18n::tr("Seeding port:")),
-            "torrent rows must not show on the interface tab"
-        );
-        app.settings_tab = 2;
+        // Tab 3 is the torrents tab now.
+        app.settings_tab = TAB_TORRENTS;
         let mut out = ctx.run_ui(input(), |ui| app.render(ui));
         out.textures_delta.clear();
         let t = texts(&out);
         assert!(
             t.iter().any(|x| x == &i18n::tr("Seeding port:")),
-            "torrent rows missing on tab 2"
+            "torrent rows missing on tab {TAB_TORRENTS}"
         );
+    }
+
+    /// Theme deletion asks for confirmation first (user decision
+    /// 01.01.2027): the toolbar button only arms the inline prompt, the
+    /// file is removed only by the confirmed «Delete», and Cancel keeps it.
+    #[test]
+    fn theme_delete_requires_confirmation() {
+        let _lang = crate::ui::lang_test_guard();
+        let root = std::env::temp_dir().join(format!(
+            "basalt-manager-theme-confirm-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let dir = root.join("themes");
+        let _guard = crate::theme::set_test_themes_dir(Some(dir.clone()));
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let shared = crate::ui::new_context(
+            Config::default(),
+            crate::sudo::Sudo::new(""),
+            rt.handle().clone(),
+        );
+        let mut app = SettingsApp::new(shared);
+        app.page_mode = true;
+        app.settings_tab = TAB_THEME;
+
+        // A user theme becomes the selected one (draft and editor together,
+        // like the picker row does).
+        let tokens = crate::theme::ThemeTokens::basalt_dark(crate::theme::Rgb(139, 92, 246));
+        let theme =
+            crate::theme::catalog::create_user_theme("confirm-demo", "Confirm demo", &tokens)
+                .unwrap();
+        let file = dir.join("confirm-demo.colors");
+        assert!(file.is_file());
+        app.draft.theme = theme.id.clone();
+        app.theme_editor
+            .load_selected(&app.shared, &app.draft.theme);
+        assert!(app.theme_editor.confirm_delete.is_none());
+
+        // Nothing armed: a confirm click is a no-op, the file stays.
+        app.theme_editor
+            .confirm_delete_selected(&app.shared, &mut app.draft);
+        assert!(file.is_file(), "unarmed confirm must not delete");
+
+        // Arming (the toolbar «Delete» path) shows the prompt but keeps the
+        // file; the prompt text renders inside the theme tab.
+        app.theme_editor.request_delete();
+        assert_eq!(
+            app.theme_editor.confirm_delete.as_deref(),
+            Some("Confirm demo")
+        );
+        assert!(file.is_file(), "arming must not delete the file");
+        let ctx = egui::Context::default();
+        let size = egui::vec2(1000.0, 1600.0);
+        let input = || {
+            let mut i = egui::RawInput::default();
+            i.screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size));
+            i.viewports = std::iter::once((
+                egui::ViewportId::ROOT,
+                egui::ViewportInfo {
+                    inner_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                    ..Default::default()
+                },
+            ))
+            .collect();
+            i
+        };
+        let texts = |out: &egui::FullOutput| -> Vec<String> {
+            let mut v = Vec::new();
+            fn walk(shape: &egui::Shape, v: &mut Vec<String>) {
+                match shape {
+                    egui::epaint::Shape::Text(t) => v.push(t.galley.text().to_string()),
+                    egui::epaint::Shape::Vec(inner) => {
+                        for s in inner {
+                            walk(s, v);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            for sh in &out.shapes {
+                walk(&sh.shape, &mut v);
+            }
+            v
+        };
+        let mut out = ctx.run_ui(input(), |ui| app.render(ui));
+        out.textures_delta.clear();
+        let expected = i18n::tr_f(
+            "Delete the theme {name}? Its .colors file will be removed.",
+            &[("name", "Confirm demo")],
+        );
+        assert!(
+            texts(&out).iter().any(|x| x == &expected),
+            "armed deletion prompt missing"
+        );
+
+        // Cancel disarms and keeps the file.
+        app.theme_editor.cancel_delete();
+        assert!(app.theme_editor.confirm_delete.is_none());
+        assert!(file.is_file(), "cancel must keep the file");
+
+        // Armed again, the confirm click removes the file and falls back to
+        // the system theme.
+        app.theme_editor.request_delete();
+        app.theme_editor
+            .confirm_delete_selected(&app.shared, &mut app.draft);
+        assert!(!file.exists(), "confirmed delete must remove the file");
+        assert_eq!(app.draft.theme, crate::theme::THEME_SYSTEM);
+        assert!(app.theme_editor.confirm_delete.is_none());
+
+        drop(_guard);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
