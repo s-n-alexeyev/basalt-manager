@@ -2989,23 +2989,39 @@ const HEART_Y_MID: f32 = 0.1183;
 /// its wide upper lobes occupy the matrix's widest middle rows and the tip
 /// stays inside the narrowing bottom (user request 31.12.2026: «опустить
 /// сердце ниже, чтобы края анимации не выходили за края матрицы»).
-const HEART_Y_SHIFT: f32 = 0.22;
+const HEART_Y_SHIFT: f32 = 0.20;
 /// Isotropic fill: ONE screen-unit-per-heart-unit scale for BOTH axes (the
 /// old separate x/y fills stretched the silhouette ~19% wide). Peak pulse
-/// scale 1.08 × 0.68 keeps every lit cell at least one full ring inside the
-/// hexagon border at every phase of the beat.
-const HEART_FILL: f32 = 0.68;
+/// scale 1.08 × 0.62 leaves room for the dim outer fringe (see
+/// [`HEART_EDGE_SOFT`]) without painting the grid's border cells.
+const HEART_FILL: f32 = 0.62;
+/// Width of the dim halftone fringe just OUTSIDE the silhouette (heart-local
+/// units). The old hard silhouette edge read as a jagged hex staircase
+/// (user 01.01.2027: «по краям сделай немного полутона, чтобы сердце
+/// выглядело сглаженным»): cells whose centre is within this distance of the
+/// contour get a tone that fades quadratically to zero, softening the edge.
+const HEART_EDGE_SOFT: f32 = 0.07;
+/// Peak tone of that fringe, at the contour itself. Kept well below
+/// [`HEART_RIM`], so the fringe never outshines the bright rim inside the
+/// heart and the dark background stays dark beyond it.
+const HEART_EDGE_TONE: f32 = 0.26;
 
 /// Heartbeat tone at an approximate signed boundary distance `depth`
 /// (positive inside): the heart body keeps a bright rim ([`HEART_RIM`]) and
-/// a core that flashes with each beat. Outside the silhouette the tone is
-/// zero — the background is NEVER painted (user request 01.01.2027: «фон не
-/// надо закрашивать … в #282f3b такие цвета»): only heart cells light up,
-/// the rest of the matrix stays the neutral grid.
+/// a core that flashes with each beat. Just outside the contour a narrow
+/// halftone fringe fades from [`HEART_EDGE_TONE`] to zero over
+/// [`HEART_EDGE_SOFT`], smoothing the silhouette (user 01.01.2027: «по
+/// краям сделай немного полутона»). Beyond the fringe the tone is zero —
+/// the background is NEVER painted (user request 01.01.2027: «фон не надо
+/// закрашивать … в #282f3b такие цвета»): only heart cells light up, the
+/// rest of the matrix stays the neutral grid.
 fn heart_tone(depth: f32, glow: f32) -> f32 {
     if depth > 0.0 {
         let core = (depth / 0.5).clamp(0.0, 1.0);
         HEART_RIM + (1.0 - HEART_RIM) * core * (0.45 + 0.55 * glow)
+    } else if depth > -HEART_EDGE_SOFT {
+        let u = 1.0 + depth / HEART_EDGE_SOFT;
+        HEART_EDGE_TONE * u * u
     } else {
         0.0
     }
@@ -3048,10 +3064,11 @@ fn heart_tone_paint(t: f32, pal: &BoardPalette) -> Option<(Color32, u8)> {
 
 /// Heartbeat placeholder over the hex grid: the heart silhouette painted in
 /// halftone accent shades — a bright rim outlines it, the core flashes with
-/// each beat, and the surrounding matrix is left DARK (only heart cells are
-/// painted). The heart sits below the matrix centre and is scaled so that at
-/// the peak of the beat no lit cell reaches the grid border. Nothing spills
-/// outside its own hex cell.
+/// each beat, and a narrow dim fringe fades just outside the contour so the
+/// edge reads smooth instead of a hex staircase. The surrounding matrix stays
+/// DARK: only heart cells and that fringe are painted. The heart sits below
+/// the matrix centre and is scaled so that at the peak of the beat no lit
+/// cell reaches the grid border. Nothing spills outside its own hex cell.
 fn paint_experts_heartbeat(p: &Painter, layout: &MapLayout, clock: f32, pal: &BoardPalette) {
     if layout.centers.is_empty() {
         return;
@@ -5032,24 +5049,57 @@ mod tests {
         assert!(!heart_inside(0.0, 1.1));
     }
 
-    /// The background is NEVER painted (tone outside the silhouette is zero,
-    /// no bg-mixed shades), the rim keeps its bright floor at every glow, the
+    /// Beyond the narrow halftone fringe the background is NEVER painted
+    /// (tone zero, no bg-mixed shades), the fringe fades outward and stays
+    /// dimmer than the rim, the rim keeps its bright floor at every glow, the
     /// mapping is isotropic, the heart sits BELOW the matrix centre
-    /// ([`HEART_Y_SHIFT`]), and at the peak beat scale the whole silhouette
-    /// stays inside the matrix (user requests 01.01.2027: «фон не надо
-    /// закрашивать», «опустить сердце ниже чтобы края анимации не выходили
-    /// за края матрицы»).
+    /// ([`HEART_Y_SHIFT`]), and at the peak beat scale the silhouette PLUS
+    /// its fringe stays inside the matrix (user requests 01.01.2027: «фон не
+    /// надо закрашивать», «опустить сердце ниже чтобы края анимации не
+    /// выходили за края матрицы», «по краям сделай немного полутона»).
     #[test]
     fn heart_border_contrast_centring_and_peak_fit() {
-        // Outside the silhouette the tone is zero: the background cells are
-        // left to the neutral grid, never washed in accent/bg mixes.
+        // Outside the silhouette (beyond the fringe band) the tone is zero:
+        // the background cells are left to the neutral grid, never washed in
+        // accent/bg mixes. (0, -1.05) is NOT used here: it sits only ≈0.016
+        // below the tip, inside [`HEART_EDGE_SOFT`], so it belongs to the
+        // fringe — see the fringe checks below.
         for glow in [0.30, 0.65, 1.00] {
-            assert_eq!(heart_tone(heart_depth(0.0, -1.05), glow), 0.0);
+            assert_eq!(heart_tone(heart_depth(0.0, -1.30), glow), 0.0);
+            assert_eq!(heart_tone(heart_depth(2.0, 0.0), glow), 0.0);
             assert_eq!(heart_tone(heart_depth(0.0, -4.00), glow), 0.0);
             // The rim keeps its bright floor at every glow.
             let rim = heart_tone(heart_depth(0.0, -0.80), glow);
             assert!(rim >= HEART_RIM - 1e-4, "rim floor at glow {glow}: {rim}");
         }
+        // The halftone fringe: just outside the contour the tone fades from
+        // HEART_EDGE_TONE to zero over HEART_EDGE_SOFT — monotonic, strictly
+        // dimmer than the rim, and independent of the beat glow (the fringe
+        // is a static anti-aliasing band, not part of the pulse).
+        assert!(
+            HEART_EDGE_TONE < HEART_RIM,
+            "fringe dimmer than the rim: {} vs {}",
+            HEART_EDGE_TONE,
+            HEART_RIM
+        );
+        let near = heart_tone(-0.001, 1.0);
+        let mid = heart_tone(-0.035, 1.0);
+        let far = heart_tone(-0.065, 1.0);
+        assert!(
+            near > mid && mid > far && far > 0.0,
+            "fringe fades outward: {near} {mid} {far}"
+        );
+        assert!(near <= HEART_EDGE_TONE + 1e-4, "fringe peak tone: {near}");
+        assert_eq!(
+            heart_tone(-HEART_EDGE_SOFT, 1.0),
+            0.0,
+            "fringe ends at HEART_EDGE_SOFT"
+        );
+        assert_eq!(
+            heart_tone(-0.035, 0.30),
+            heart_tone(-0.035, 1.0),
+            "fringe is glow-independent"
+        );
         // The core flashes with the beat.
         let core_rest = heart_tone(heart_depth(0.0, 0.0), 0.30);
         let core_beat = heart_tone(heart_depth(0.0, 0.0), 1.00);
@@ -5112,20 +5162,28 @@ mod tests {
         let hw = (mxx - mnx) / 2.0;
         let hh = (mxy - mny) / 2.0;
         let unit_peak = hh * HEART_FILL * 1.08;
-        assert!(xmax * unit_peak <= hw, "peak width fits");
+        // The fringe may reach HEART_EDGE_SOFT past the contour, so the
+        // silhouette bbox grows by that much on every side.
         assert!(
-            (ymax - (HEART_Y_MID + HEART_Y_SHIFT)) * unit_peak <= hh,
+            (xmax + HEART_EDGE_SOFT) * unit_peak <= hw,
+            "peak width fits"
+        );
+        assert!(
+            (ymax - (HEART_Y_MID + HEART_Y_SHIFT) + HEART_EDGE_SOFT) * unit_peak <= hh,
             "peak top fits"
         );
         assert!(
-            (HEART_Y_MID + HEART_Y_SHIFT - ymin) * unit_peak <= hh,
+            (HEART_Y_MID + HEART_Y_SHIFT - ymin + HEART_EDGE_SOFT) * unit_peak <= hh,
             "peak bottom fits"
         );
     }
 
     /// Rendered heartbeat at the FIRST beat peak: the background stays dark
-    /// (only heart cells painted), the heart sits below the matrix centre,
-    /// and no lit cell touches the grid border — user requests 01.01.2027.
+    /// (only heart cells and the narrow dim fringe painted), the dim
+    /// halftone fringe hugs the contour, the heart sits below the matrix
+    /// centre, and no lit cell touches the grid border — user requests
+    /// 01.01.2027 («по краям сделай немного полутона» + «края анимации не
+    /// выходили за края матрицы»).
     #[test]
     fn heart_render_is_centred_and_fits_at_peak() {
         let mut d = test_board_dashboard();
@@ -5135,6 +5193,15 @@ mod tests {
         d.experts_map = crate::engine_dashboard::DashExpertsMap::default();
         let ctx = egui::Context::default();
         let mut board = BoardView::default();
+        // Warm the context up (fonts, textures, allocator) so the pinned
+        // clock below does not drift while the first real frame loads:
+        // heart_tick advances the clock by the REAL elapsed time since
+        // heart_last, clamped to 0.1 s.
+        let mut warm = ctx.run_ui(
+            headless_board_input(egui::vec2(1280.0, 820.0), None),
+            |_| {},
+        );
+        warm.textures_delta.clear();
         // Force the first-beat peak frame (scale 1.08, glow 1.0): pin
         // heart_last so the first tick does not rewind the clock.
         board.heart_last = Some(Instant::now());
@@ -5146,11 +5213,15 @@ mod tests {
         out.textures_delta.clear();
         // Grid outline cells (transparent fill) give the matrix centre and
         // pitch; painted cells (fill alpha > 0) are the heart ONLY — the
-        // background must stay unpainted.
+        // background must stay unpainted. The painted cells split into the
+        // bright body (rim alpha >= 169 by construction) and the dim
+        // halftone fringe (alpha <= 145): 155 separates the two bands.
         let (mut gmin_x, mut gmax_x, mut gmin_y, mut gmax_y) =
             (f32::MAX, f32::MIN, f32::MAX, f32::MIN);
         let mut grid_n = 0usize;
         let mut heart_n = 0usize;
+        let mut body_n = 0usize;
+        let mut fringe_n = 0usize;
         let mut painted: Vec<(f32, f32)> = Vec::new();
         for sh in &out.shapes {
             if let egui::epaint::Shape::Path(p) = &sh.shape {
@@ -5171,6 +5242,11 @@ mod tests {
                 } else {
                     heart_n += 1;
                     painted.push((cx, cy));
+                    if p.fill.a() < 155 {
+                        fringe_n += 1;
+                    } else {
+                        body_n += 1;
+                    }
                 }
             }
         }
@@ -5182,6 +5258,11 @@ mod tests {
             heart_n < SPLIT_CELLS - 100,
             "background stays dark: painted {heart_n} of {SPLIT_CELLS}"
         );
+        // The halftone fringe is really there and really dim: at every beat
+        // phase the fringe carries >= 19 cells (measured over the whole
+        // cycle), the body >= 196, and the two alpha bands never mix.
+        assert!(body_n >= 100, "heart body cells: {body_n}");
+        assert!(fringe_n >= 15, "halftone fringe cells: {fringe_n}");
         let gcx = (gmin_x + gmax_x) / 2.0;
         let gcy = (gmin_y + gmax_y) / 2.0;
         let hw = (gmax_x - gmin_x) / 2.0;
@@ -5208,6 +5289,93 @@ mod tests {
         );
         assert!(bmin_y > gmin_y + 1.5 * pitch_y, "top rows stay dark");
         assert!(bmax_y < gmax_y - 0.5 * pitch_y, "bottom row stays dark");
+    }
+
+    /// The halftone fringe smooths the silhouette WITHOUT ever painting the
+    /// grid border: over the whole beat cycle no border cell lights up, the
+    /// fringe is present at every phase with several halftone steps, and it
+    /// stays clearly dimmer than the bright rim inside the heart (user
+    /// 01.01.2027: «по краям сделай немного полутона, чтобы сердце выглядело
+    /// сглаженным» + «края анимации не выходили за края матрицы»).
+    #[test]
+    fn heart_fringe_never_paints_the_grid_border() {
+        let layout = map_layout(
+            SPLIT_CELLS,
+            Rect::from_min_size(pos2(0.0, 0.0), vec2(372.0, 620.0)),
+        );
+        let (mut min_x, mut min_y, mut max_x, mut max_y) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
+        for c in &layout.centers {
+            min_x = min_x.min(c.x);
+            max_x = max_x.max(c.x);
+            min_y = min_y.min(c.y);
+            max_y = max_y.max(c.y);
+        }
+        let cx = (min_x + max_x) / 2.0;
+        let cy = (min_y + max_y) / 2.0;
+        let hh = ((max_y - min_y) / 2.0).max(1.0);
+        // Border cells: every cell of the first/last row plus the first and
+        // last cell of each middle row — the hexagon outline.
+        let mut border = vec![false; layout.centers.len()];
+        for (row, cells) in layout.row_cells.iter().enumerate() {
+            if row == 0 || row + 1 == layout.row_cells.len() {
+                for &i in cells {
+                    border[i] = true;
+                }
+            } else {
+                border[cells[0]] = true;
+                border[*cells.last().unwrap()] = true;
+            }
+        }
+        let pal = hg_test_palette();
+        // Scan the whole cycle in 5 ms steps (201 phases). The peak scale
+        // (t = 0.08) is the worst case for the border margin: the silhouette
+        // (+ fringe) is largest exactly there.
+        let mut peak_body = 0usize;
+        let mut peak_fringe = 0usize;
+        let mut peak_fringe_alphas: Vec<u8> = Vec::new();
+        for step in 0..=200 {
+            let clock = HEART_CYCLE * step as f32 / 200.0;
+            let (scale, glow) = heart_phase(clock);
+            let at_peak = (clock - HEART_CYCLE * 0.08).abs() < 1e-4;
+            for (i, &c) in layout.centers.iter().enumerate() {
+                let (x, y) = heart_cell_xy(c, cx, cy, hh, scale);
+                let depth = heart_depth(x, y);
+                let tone = heart_tone(depth, glow);
+                let painted = heart_tone_paint(tone, &pal);
+                assert!(
+                    !(border[i] && painted.is_some()),
+                    "border cell painted at clock {clock} (scale {scale}, tone {tone})"
+                );
+                if at_peak {
+                    if let Some((_, a)) = painted {
+                        if depth > 0.0 {
+                            peak_body += 1;
+                        } else {
+                            peak_fringe += 1;
+                            peak_fringe_alphas.push(a);
+                        }
+                    }
+                }
+            }
+        }
+        // At the peak frame the fringe is substantial and multi-toned: the
+        // eye must read a smooth gradient of dim steps, not one flat halo.
+        assert!(peak_body >= 100, "peak body cells: {peak_body}");
+        assert!(peak_fringe >= 15, "peak fringe cells: {peak_fringe}");
+        let distinct: Vec<u8> = {
+            let mut v = peak_fringe_alphas.clone();
+            v.sort_unstable();
+            v.dedup();
+            v
+        };
+        assert!(
+            distinct.len() >= 2,
+            "fringe halftone steps: {distinct:?} (alphas {peak_fringe_alphas:?})"
+        );
+        assert!(
+            distinct.iter().all(|&a| a < 155),
+            "fringe stays dimmer than the body rim: {distinct:?}"
+        );
     }
 
     /// The hourglass frame timeline: flow → pause → flip → seamless wrap.
