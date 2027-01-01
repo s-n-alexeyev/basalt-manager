@@ -2108,6 +2108,9 @@ impl eframe::App for HostApp {
             if let Some(state) = self.dialog_main.as_mut() {
                 let close = state.should_close();
                 state.render(ui);
+                // Keyboard focus outline on top of the dialog content
+                // (user request 02.01.2027: «делай фокус обводкой объекта»).
+                super::widgets::paint_focus_outline(ui);
                 if close {
                     ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
                 }

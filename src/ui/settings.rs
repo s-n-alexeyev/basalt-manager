@@ -2906,51 +2906,48 @@ fn render_theme_role_list(
     let kbd_target = editor.role_kbd;
     let mut row_rects: Vec<egui::Rect> = Vec::new();
     let mut kbd_idx = 0usize;
-    // Keyboard-focusable region (Tab reach + accent underline when focused).
-    let (_, _kbd_region) = crate::ui::widgets::keyboard_region(ui, "theme_roles_kbd", |ui| {
-        egui::ScrollArea::vertical()
-            .id_salt("theme_colors_scroll")
-            .max_height(300.0)
-            .show(ui, |ui| {
-                let mut any = false;
-                for (group, roles) in sections {
-                    if !search.is_empty() {
-                        ui.add_space(4.0);
-                        ui.colored_label(
-                            crate::ui::theme::current(ui).tokens.strong_text,
-                            i18n::tr(group),
-                        );
-                    }
-                    for (section, key, label) in roles {
-                        any = true;
-                        let left = ui.cursor().min.x;
-                        let top = ui.cursor().min.y;
-                        let width = ui.available_width();
-                        let is_kbd = kbd_target == Some(kbd_idx);
-                        kbd_idx += 1;
-                        theme_role_row(ui, editor, shared, section, key, &i18n::tr(label), is_kbd);
-                        row_rects.push(egui::Rect::from_min_size(
-                            egui::pos2(left, top),
-                            egui::vec2(width, 28.0),
-                        ));
-                    }
-                }
-                if !any {
+    egui::ScrollArea::vertical()
+        .id_salt("theme_colors_scroll")
+        .max_height(300.0)
+        .show(ui, |ui| {
+            let mut any = false;
+            for (group, roles) in sections {
+                if !search.is_empty() {
+                    ui.add_space(4.0);
                     ui.colored_label(
-                        crate::ui::theme::current(ui).tokens.weak_text,
-                        i18n::tr_f(
-                            "No colors match «{query}»",
-                            &[("query", &editor.search)],
-                        ),
+                        crate::ui::theme::current(ui).tokens.strong_text,
+                        i18n::tr(group),
                     );
                 }
-                // Scroll-follow INSIDE the scroll area: the outer ui is not
-                // inside it, so scroll_to_rect there would miss the area.
-                if let Some(rect) = kbd_target.and_then(|k| row_rects.get(k)) {
-                    ui.scroll_to_rect(*rect, Some(egui::Align::Center));
+                for (section, key, label) in roles {
+                    any = true;
+                    let left = ui.cursor().min.x;
+                    let top = ui.cursor().min.y;
+                    let width = ui.available_width();
+                    let is_kbd = kbd_target == Some(kbd_idx);
+                    kbd_idx += 1;
+                    theme_role_row(ui, editor, shared, section, key, &i18n::tr(label), is_kbd);
+                    row_rects.push(egui::Rect::from_min_size(
+                        egui::pos2(left, top),
+                        egui::vec2(width, 28.0),
+                    ));
                 }
-            });
-    });
+            }
+            if !any {
+                ui.colored_label(
+                    crate::ui::theme::current(ui).tokens.weak_text,
+                    i18n::tr_f(
+                        "No colors match «{query}»",
+                        &[("query", &editor.search)],
+                    ),
+                );
+            }
+            // Scroll-follow INSIDE the scroll area: the outer ui is not
+            // inside it, so scroll_to_rect there would miss the area.
+            if let Some(rect) = kbd_target.and_then(|k| row_rects.get(k)) {
+                ui.scroll_to_rect(*rect, Some(egui::Align::Center));
+            }
+        });
 }
 
 /// One KDE role row: swatch (opens the picker popup with quick palette),
@@ -4425,6 +4422,189 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    /// Focus outline (user request 02.01.2027: «делай фокус обводкой
+    /// объекта» + «совершенно не понятно где находится фокус»): once Tab
+    /// has given focus to a widget, the root ui's outline pass wraps it in
+    /// an accent stroke; without focus there is no outline. egui moves the
+    /// focus at the END of the Tab frame (`Memory::end_pass`), so the
+    /// outline is checked in the following frame.
+    #[test]
+    fn focus_outline_drawn_on_focused_widget() {
+        let _lang = crate::ui::lang_test_guard();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let shared = crate::ui::new_context(
+            Config::default(),
+            crate::sudo::Sudo::new(""),
+            rt.handle().clone(),
+        );
+        let mut app = SettingsApp::new(shared.clone());
+        app.page_mode = true;
+        app.settings_tab = TAB_INTERFACE;
+        let ctx = crate::ui::measure_context();
+        let _mg = crate::ui::measure_guard();
+        let mk_input = |events: Vec<egui::Event>| {
+            let mut i = egui::RawInput::default();
+            i.screen_rect = Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(560.0, 400.0),
+            ));
+            i.viewports = std::iter::once((
+                egui::ViewportId::ROOT,
+                egui::ViewportInfo {
+                    inner_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(560.0, 400.0),
+                    )),
+                    ..Default::default()
+                },
+            ))
+            .collect();
+            i.events = events;
+            i
+        };
+        let tab = vec![egui::Event::Key {
+            key: egui::Key::Tab,
+            physical_key: Some(egui::Key::Tab),
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::default(),
+        }];
+        // The shared measure context can leak focus from earlier tests —
+        // clear it so the "no focus" frame truly has none.
+        ctx.memory_mut(|m| {
+            if let Some(id) = m.focused() {
+                m.surrender_focus(id);
+            }
+        });
+        let accent_stroke = |out: &egui::FullOutput, accent: egui::Color32| {
+            out.shapes.iter().any(|sh| match &sh.shape {
+                egui::epaint::Shape::Rect(r) => {
+                    r.fill == egui::Color32::TRANSPARENT
+                        && r.stroke.width >= 1.9
+                        && r.stroke.color == accent
+                }
+                _ => false,
+            })
+        };
+        // Unfocused frame: no outline; capture the live accent.
+        let accent = {
+            let mut accent = egui::Color32::TRANSPARENT;
+            let mut out = ctx.run_ui(mk_input(vec![]), |ui| {
+                app.render(ui);
+                accent = crate::ui::theme::current(ui).tokens.accent.into();
+                crate::ui::widgets::paint_focus_outline(ui);
+            });
+            out.textures_delta.clear();
+            assert!(!accent_stroke(&out, accent), "no outline without focus");
+            accent
+        };
+        // Tab frame: focus is taken (end of frame)...
+        let mut out = ctx.run_ui(mk_input(tab), |ui| {
+            app.render(ui);
+            crate::ui::widgets::paint_focus_outline(ui);
+        });
+        out.textures_delta.clear();
+        // ...so the next frame paints the accent outline around it.
+        let mut out = ctx.run_ui(mk_input(vec![]), |ui| {
+            app.render(ui);
+            crate::ui::widgets::paint_focus_outline(ui);
+        });
+        out.textures_delta.clear();
+        assert!(
+            ctx.memory(|m| m.focused()).is_some(),
+            "Tab must take focus"
+        );
+        assert!(
+            accent_stroke(&out, accent),
+            "the focused widget must be wrapped in an accent outline"
+        );
+        // Leave the shared context clean for later tests.
+        ctx.memory_mut(|m| {
+            if let Some(id) = m.focused() {
+                m.surrender_focus(id);
+            }
+        });
+        crate::ui::theme::install(
+            &ctx,
+            &crate::ui::theme::resolve_configured(crate::theme::THEME_SYSTEM),
+        );
+    }
+
+    /// Tab moves the egui focus between fields (user report 02.01.2027:
+    /// «таб всегда было переключение по полям»): first Tab takes focus,
+    /// the second moves it further.
+    #[test]
+    fn tab_moves_focus_between_fields() {
+        let _lang = crate::ui::lang_test_guard();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let shared = crate::ui::new_context(
+            Config::default(),
+            crate::sudo::Sudo::new(""),
+            rt.handle().clone(),
+        );
+        let mut app = SettingsApp::new(shared.clone());
+        app.page_mode = true;
+        app.settings_tab = TAB_INTERFACE;
+        let ctx = crate::ui::measure_context();
+        let _mg = crate::ui::measure_guard();
+        // Deterministic focus state: the shared measure context can leak
+        // focus from earlier tests.
+        ctx.memory_mut(|m| {
+            if let Some(id) = m.focused() {
+                m.surrender_focus(id);
+            }
+        });
+        let mk_input = |events: Vec<egui::Event>| {
+            let mut i = egui::RawInput::default();
+            i.screen_rect = Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(560.0, 400.0),
+            ));
+            i.viewports = std::iter::once((
+                egui::ViewportId::ROOT,
+                egui::ViewportInfo {
+                    inner_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(560.0, 400.0),
+                    )),
+                    ..Default::default()
+                },
+            ))
+            .collect();
+            i.events = events;
+            i
+        };
+        let key = |k: egui::Key, shift: bool| {
+            vec![egui::Event::Key {
+                key: k,
+                physical_key: Some(k),
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers {
+                    shift,
+                    ..Default::default()
+                },
+            }]
+        };
+        let mut out = ctx.run_ui(mk_input(vec![]), |ui| app.render(ui));
+        out.textures_delta.clear();
+        let focus = |ctx: &egui::Context| ctx.memory(|m| m.focused());
+        let f0 = focus(&ctx);
+        let mut out = ctx.run_ui(mk_input(key(egui::Key::Tab, false)), |ui| app.render(ui));
+        out.textures_delta.clear();
+        let f1 = focus(&ctx);
+        let mut out = ctx.run_ui(mk_input(key(egui::Key::Tab, false)), |ui| app.render(ui));
+        out.textures_delta.clear();
+        let f2 = focus(&ctx);
+        println!("focus seq: {f0:?} -> {f1:?} -> {f2:?}");
+        assert!(f1.is_some(), "first Tab must take focus");
+        assert_ne!(f1, f2, "second Tab must move focus further");
+        crate::ui::theme::install(
+            &ctx,
+            &crate::ui::theme::resolve_configured(crate::theme::THEME_SYSTEM),
+        );
+    }
+
     /// Tab must stay FOCUS navigation and never move the list cursor
     /// (user report 02.01.2027: «таб всегда было переключение по полям»):
     /// ArrowDown moves the role cursor, Tab leaves it untouched and moves
@@ -4458,6 +4638,13 @@ mod tests {
         app.draft.theme = user_theme.id.clone();
         let ctx = crate::ui::measure_context();
         let _mg = crate::ui::measure_guard();
+        // Deterministic focus state: the shared measure context can leak
+        // focus from earlier tests, and the arrow gate requires "no focus".
+        ctx.memory_mut(|m| {
+            if let Some(id) = m.focused() {
+                m.surrender_focus(id);
+            }
+        });
         let mk_input = |events: Vec<egui::Event>| {
             let mut i = egui::RawInput::default();
             i.screen_rect = Some(egui::Rect::from_min_size(
@@ -4509,89 +4696,6 @@ mod tests {
             Some(1),
             "Tab must not move the list cursor"
         );
-        crate::ui::theme::install(
-            &ctx,
-            &crate::ui::theme::resolve_configured(crate::theme::THEME_SYSTEM),
-        );
-        drop(_guard);
-        let _ = std::fs::remove_dir_all(&root);
-    }
-
-    /// The keyboard-focusable region shows an accent underline while it
-    /// holds focus (user request 02.01.2027: «всё с клавиатуры» — the
-    /// focused list/table must be VISIBLE, not just operable).
-    #[test]
-    fn keyboard_region_underline_when_focused() {
-        let _lang = crate::ui::lang_test_guard();
-        let root = std::env::temp_dir().join(format!(
-            "basalt-manager-theme-kbd-region-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        let dir = root.join("themes");
-        std::fs::create_dir_all(&dir).unwrap();
-        let _guard = crate::theme::set_test_themes_dir(Some(dir.clone()));
-        let tokens = crate::theme::ThemeTokens::basalt_dark(crate::theme::Rgb(139, 92, 246));
-        let user_theme =
-            crate::theme::catalog::create_user_theme("tabs-demo", "Tabs demo", &tokens).unwrap();
-        let rt = tokio::runtime::Runtime::new().unwrap();
-        let shared = crate::ui::new_context(
-            Config::default(),
-            crate::sudo::Sudo::new(""),
-            rt.handle().clone(),
-        );
-        let mut app = SettingsApp::new(shared.clone());
-        app.page_mode = true;
-        app.settings_tab = TAB_THEME;
-        app.draft.theme = user_theme.id.clone();
-        let ctx = crate::ui::measure_context();
-        let _mg = crate::ui::measure_guard();
-        let mk_input = || {
-            let mut i = egui::RawInput::default();
-            i.screen_rect = Some(egui::Rect::from_min_size(
-                egui::Pos2::ZERO,
-                egui::vec2(560.0, 400.0),
-            ));
-            i.viewports = std::iter::once((
-                egui::ViewportId::ROOT,
-                egui::ViewportInfo {
-                    inner_rect: Some(egui::Rect::from_min_size(
-                        egui::Pos2::ZERO,
-                        egui::vec2(560.0, 400.0),
-                    )),
-                    ..Default::default()
-                },
-            ))
-            .collect();
-            i
-        };
-        // The underline paints the live preview accent (the user theme as
-        // resolved, system accent mode included).
-        let theme = crate::theme::catalog::load(&user_theme.id);
-        let accent =
-            egui::Color32::from_rgb(theme.tokens.accent.0, theme.tokens.accent.1, theme.tokens.accent.2);
-        let underline = |out: &egui::FullOutput| {
-            out.shapes.iter().any(|sh| match &sh.shape {
-                egui::epaint::Shape::Rect(r) => {
-                    r.fill == accent && r.rect.height() <= 2.5 && r.rect.width() > 100.0
-                }
-                _ => false,
-            })
-        };
-        // Unfocused: no underline.
-        let mut out = ctx.run_ui(mk_input(), |ui| app.render(ui));
-        out.textures_delta.clear();
-        assert!(!underline(&out), "no underline without focus");
-        // Focus the role region: the accent underline appears.
-        let mut out = ctx.run_ui(mk_input(), |ui| {
-            ui.memory_mut(|m| m.request_focus(egui::Id::new("theme_roles_kbd")));
-            app.render(ui);
-        });
-        out.textures_delta.clear();
-        assert!(underline(&out), "focused region must show the accent underline");
         crate::ui::theme::install(
             &ctx,
             &crate::ui::theme::resolve_configured(crate::theme::THEME_SYSTEM),

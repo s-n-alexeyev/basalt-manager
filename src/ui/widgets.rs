@@ -2156,36 +2156,43 @@ fn natural_col_width(ui: &Ui, cfg: &TableConfig<'_>, col: usize) -> f32 {
     (w + 2.0 * CELL_PAD_X + 4.0).max(cfg.min_col_w)
 }
 
+/// Keyboard focus outline (user request 02.01.2027: «делай фокус обводкой
+/// объекта» + «совершенно не понятно где находится фокус»): egui 0.38 paints
+/// no focus ring of its own, so this draws an accent outline around the
+/// widget that currently holds keyboard focus. Call it at the END of a
+/// window's root ui (main window + every dialog window) so the outline sits
+/// on top of the content.
+///
+/// The rect comes from the public widget registry (`Context::viewport` →
+/// `this_pass.widgets`) and is painted on the widget's OWN layer in
+/// layer-local coordinates (popups/menus get outlined too; no layer
+/// transform needed). A widget not rendered this frame is absent from the
+/// registry → nothing is painted.
+pub fn paint_focus_outline(ui: &mut Ui) {
+    let Some(id) = ui.memory(|m| m.focused()) else {
+        return;
+    };
+    let ctx = ui.ctx().clone();
+    let Some(wr) = ctx.viewport(|v| v.this_pass.widgets.get(id).copied()) else {
+        return;
+    };
+    if !wr.visible {
+        return;
+    }
+    let accent: Color32 = crate::ui::theme::current(ui).tokens.accent.into();
+    let painter = egui::Painter::new(ctx, wr.layer_id, egui::Rect::EVERYTHING);
+    painter.rect_stroke(
+        wr.interact_rect.expand(2.0),
+        CornerRadius::same(6),
+        egui::Stroke::new(2.0, accent),
+        egui::epaint::StrokeKind::Outside,
+    );
+}
+
 /// Shared QTableWidget-style grid table: frames, header, row-number header,
 /// both grid lines, hover/selection, sort arrows, resizable columns (drag the
 /// separator; double-click fits the column to its content) and a stretch
 /// column. Widths survive across frames in `state`.
-/// Keyboard-focusable region wrapper (user request 02.01.2027: «всё с
-/// клавиатуры»): allocates an invisible click-sense interact rect over the
-/// whole region BEFORE the content, so Tab/Shift+Tab can reach the region
-/// (content widgets hit-test above it and keep their clicks), and paints an
-/// accent underline at the region top while it holds focus — the visible
-/// keyboard marker for lists and tables. Returns the content result plus
-/// whether the region currently holds focus.
-pub fn keyboard_region<R>(ui: &mut Ui, id_salt: &str, add: impl FnOnce(&mut Ui) -> R) -> (R, bool) {
-    // Global (scope-independent) id so callers/tests can reference the same
-    // region regardless of the ui scope it is rendered in.
-    let id = egui::Id::new(id_salt);
-    let rect = ui.available_rect_before_wrap();
-    ui.interact(rect, id, Sense::click());
-    let focused = ui.memory(|m| m.focused() == Some(id));
-    let out = add(ui);
-    if focused {
-        let accent: Color32 = crate::ui::theme::current(ui).tokens.accent.into();
-        ui.painter().rect_filled(
-            Rect::from_min_max(rect.min, Pos2::new(rect.max.x, rect.min.y + 2.0)),
-            0,
-            accent,
-        );
-    }
-    (out, focused)
-}
-
 pub fn table(ui: &mut Ui, state: &mut TableState, cfg: TableConfig<'_>) -> TableOutcome {
     let ncols = cfg.headers.len();
     if ncols == 0 {

@@ -2066,6 +2066,9 @@ impl HomePage {
             },
         );
         self.page_finish(ui);
+        // Keyboard focus outline on top of everything (user request
+        // 02.01.2027: «делай фокус обводкой объекта»).
+        widgets::paint_focus_outline(ui);
     }
 }
 

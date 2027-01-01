@@ -1356,11 +1356,10 @@ impl BenchApp {
                 ui.label(RichText::new(i18n::tr("No history yet.")).weak());
                 return;
             }
-            let (outcome, _kbd_region) = widgets::keyboard_region(ui, "bench_history_kbd", |ui| {
-                widgets::table(
-                    ui,
-                    &mut self.history_table,
-                    TableConfig::new("bench_history", &labels, &ui_rows)
+            let outcome = widgets::table(
+                ui,
+                &mut self.history_table,
+                TableConfig::new("bench_history", &labels, &ui_rows)
                     .selected(selected_idx)
                     .sort(sort_col.map(|c| (c, sort_desc)))
                     .sortable(true)
@@ -1378,8 +1377,7 @@ impl BenchApp {
                     // page background.
                     .corner_bg(widgets::pane_fill(ui))
                     .context(&ctx_actions),
-                )
-            });
+            );
             // Keyboard navigation (user request 02.01.2027): arrows page the
             // selected run, scrolled into view; Tab stays focus navigation.
             let (up, down) = ui.input(|i| {
