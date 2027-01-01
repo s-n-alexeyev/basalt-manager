@@ -169,10 +169,9 @@ impl KdeScheme {
         self.set_view("Colors:View", view);
         self.set_button("Colors:Button", button);
         // Roles the resolver reads but `set_button` does not cover: the active
-        // foreground drives info/JSON literals, the hover decoration drives the
-        // pane/window frame. Writing them keeps a save/load round-trip faithful.
+        // foreground drives info/JSON literals. Writing it keeps a save/load
+        // round-trip faithful.
         self.set("Colors:Button", "ForegroundActive", tokens.info.to_string());
-        self.set("Colors:Button", "DecorationHover", tokens.pane_border.to_string());
         self.set_header("Colors:Header", header);
         self.set_selection("Colors:Selection", selection);
         self.set_tooltip("Colors:Tooltip", tooltip);
@@ -352,12 +351,12 @@ pub fn resolve_with_accent(scheme: &KdeScheme, accent_override: Option<Rgb>) -> 
         },
     );
     let border = default_rgb(scheme, "Colors:Button", "BackgroundNormal", header);
-    let pane_border = default_rgb(
-        scheme,
-        "Colors:Button",
-        "DecorationHover",
-        mix(text, pane, 0.42),
-    );
+    // Global borders/separators are a computed neutral tone: KDE's
+    // `DecorationFocus`/`DecorationHover` roles belong to control focus/hover
+    // frames, not to the application frame (user decision 01.01.2027: «WM +
+    // Decoration по назначению»). The window frame itself comes from the WM
+    // section below.
+    let pane_border = mix(pane, text, 0.35);
     let light = page.is_light();
     let mut tokens = if light {
         ThemeTokens::basalt_light(accent)
@@ -413,7 +412,9 @@ pub fn resolve_with_accent(scheme: &KdeScheme, accent_override: Option<Rgb>) -> 
     tokens.tooltip = default_rgb(scheme, "Colors:Tooltip", "BackgroundNormal", tokens.pane);
     tokens.border = border;
     tokens.pane_border = pane_border;
-    tokens.window_frame = pane_border;
+    // The application window frame is the WM section's blend color (the KDE
+    // titlebar/frame role), not a control-decoration role.
+    tokens.window_frame = default_rgb(scheme, "WM", "activeBlend", pane_border);
     tokens.text = text;
     tokens.strong_text = text;
     tokens.weak_text = weak_text;
@@ -601,8 +602,8 @@ ForegroundNormal=161,169,177
             Some(tokens.accent)
         );
         assert_eq!(
-            parsed.get_rgb("Colors:Button", "DecorationHover"),
-            Some(tokens.pane_border)
+            parsed.get_rgb("WM", "activeBlend"),
+            Some(tokens.window_frame)
         );
         assert_eq!(
             parsed.get_rgb("Colors:Button", "ForegroundActive"),

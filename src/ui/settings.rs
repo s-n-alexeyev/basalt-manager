@@ -1678,7 +1678,6 @@ fn theme_kde_roles() -> &'static [(&'static str, &'static [(&'static str, &'stat
                 ("Colors:Button", "ForegroundPositive", "Positive text"),
                 ("Colors:Button", "ForegroundNegative", "Negative text"),
                 ("Colors:Button", "ForegroundNeutral", "Neutral text"),
-                ("Colors:Button", "DecorationHover", "Decoration hover"),
             ],
         ),
         (
@@ -1703,6 +1702,12 @@ fn theme_kde_roles() -> &'static [(&'static str, &'static [(&'static str, &'stat
                 "BackgroundNormal",
                 "Tooltip background",
             )],
+        ),
+        // The WM section owns the application window frame (user decision
+        // 01.01.2027: «WM + Decoration по назначению»).
+        (
+            "WM",
+            &[("WM", "activeBlend", "Window frame")],
         ),
     ]
 }
@@ -2598,7 +2603,7 @@ mod tests {
                     "duplicate KDE role {section}/{key}"
                 );
                 assert!(
-                    section.starts_with("Colors:"),
+                    section.starts_with("Colors:") || section == "WM",
                     "unexpected KDE section `{section}`"
                 );
                 assert!(!key.is_empty() && !label.is_empty());
