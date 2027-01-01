@@ -968,11 +968,12 @@ impl TorrentSearchApp {
             // ignored while the query field owns the keyboard.
             if !self.field_focused {
                 let rows_len = rows_ref.len();
-                let (up, down, enter) = ui.input(|i| {
+                let (up, down, enter, space) = ui.input(|i| {
                     (
                         i.key_pressed(egui::Key::ArrowUp),
                         i.key_pressed(egui::Key::ArrowDown),
                         i.key_pressed(egui::Key::Enter),
+                        i.key_pressed(egui::Key::Space),
                     )
                 });
                 if (up || down) && rows_len > 0 {
@@ -994,7 +995,7 @@ impl TorrentSearchApp {
                         ui.scroll_to_rect(*rect, Some(egui::Align::Center));
                     }
                 }
-                if enter {
+                if enter || space {
                     if let Some(ri) = self.selected {
                         row_action = Some((ri, RowAction::Download));
                     }

@@ -113,6 +113,19 @@ struct ThemeEditorState {
     preview_key: Option<(String, crate::theme::ThemeTokens)>,
     /// Keyboard cursor over the theme combo entries while its popup is open.
     theme_combo_kbd: Option<usize>,
+    /// The cursor index the popup list was scrolled to on the previous frame:
+    /// the list follows the cursor (`Ui::scroll_to_rect`) only on the frame
+    /// the cursor changed or the list re-opened, so mouse-wheel scrolling is
+    /// never fought over.
+    theme_combo_kbd_shown: Option<usize>,
+    /// Keyboard cursor over the theme editor role list rows (arrows move it,
+    /// the list scrolls to follow) and whether the pointer was over the list
+    /// on the previous frame (the arrow gate).
+    role_kbd: Option<usize>,
+    role_hover: bool,
+    /// Role id waiting for its hex field to take focus (Space/Enter on the
+    /// cursor row), consumed by the row render.
+    role_activate: Option<String>,
     /// Whether the theme combo popup was open on the previous frame: the
     /// arrow-key gate is «popup open OR the combo button has keyboard
     /// focus», and the previous frame's open state is the only way to know
@@ -148,6 +161,10 @@ impl Default for ThemeEditorState {
             theme_name_pending: None,
             preview_key: None,
             theme_combo_kbd: None,
+            theme_combo_kbd_shown: None,
+            role_kbd: None,
+            role_hover: false,
+            role_activate: None,
             theme_combo_open: false,
             hover_preview: None,
             message: None,
@@ -2026,6 +2043,12 @@ fn render_theme_tab(
                 editor.theme_combo_kbd = Some(combo_kbd_move(editor.theme_combo_kbd, -1, len));
             }
             let mut mouse_hover: Option<String> = None;
+            // The list follows the keyboard cursor (user request 02.01.2027:
+            // «список должен скроллиться вслед за курсором»): scroll only on
+            // the frame the cursor changed or the list re-opened, so the
+            // mouse wheel is never fought over.
+            let kbd_changed = !editor.theme_combo_open
+                || editor.theme_combo_kbd != editor.theme_combo_kbd_shown;
             let combo_ir = egui::ComboBox::from_id_salt("color_theme")
                 .selected_text(selected_name)
                 .width(field_w)
@@ -2046,9 +2069,18 @@ fn render_theme_tab(
                                 0,
                                 c32(accent),
                             );
+                            if kbd_changed {
+                                // Centre the cursor entry in the popup viewport.
+                                ui.scroll_to_rect(resp.rect, Some(egui::Align::Center));
+                            }
                         }
                     }
-                    if ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                    editor.theme_combo_kbd_shown = editor.theme_combo_kbd;
+                    // Enter OR Space commits the cursor entry (standard
+                    // list controls).
+                    if ui.input(|i| {
+                        i.key_pressed(egui::Key::Enter) || i.key_pressed(egui::Key::Space)
+                    }) {
                         if let Some(k) = editor.theme_combo_kbd {
                             if let Some((id, _)) = entries.get(k) {
                                 picked = Some(id.clone());
@@ -2821,6 +2853,59 @@ fn render_theme_role_list(
 ) {
     let search = editor.search.trim().to_lowercase();
     let sections = theme_visible_sections(editor.category, &search);
+    // Keyboard cursor over the role rows (user request 02.01.2027: arrows
+    // page through ANY list, the container scrolling to follow): the gate is
+    // the previous frame's pointer hover over the list; the target rect is
+    // collected while the rows render and scrolled to in the same frame.
+    let arrows = editor.role_hover;
+    editor.role_hover = false;
+    let (up, down) = ui.input(|i| {
+        (
+            i.key_pressed(egui::Key::ArrowUp),
+            i.key_pressed(egui::Key::ArrowDown),
+        )
+    });
+    if arrows && (up || down) {
+        let len: usize = sections.iter().map(|(_, roles)| roles.len()).sum();
+        if len > 0 {
+            let cur = editor.role_kbd.unwrap_or(usize::MAX);
+            editor.role_kbd = Some(if down {
+                if cur == usize::MAX {
+                    0
+                } else {
+                    (cur + 1).min(len - 1)
+                }
+            } else if cur == usize::MAX {
+                len - 1
+            } else {
+                cur.saturating_sub(1)
+            });
+        }
+    }
+    // Space/Enter on the cursor row activates it: the hex field takes focus
+    // (standard list controls: arrows move, space/enter activate).
+    if arrows {
+        let (enter, space) = ui.input(|i| {
+            (
+                i.key_pressed(egui::Key::Enter),
+                i.key_pressed(egui::Key::Space),
+            )
+        });
+        if (enter || space) && editor.role_kbd.is_some() {
+            let mut idx = 0usize;
+            for (_, roles) in &sections {
+                for (section, key, _) in roles.iter() {
+                    if editor.role_kbd == Some(idx) {
+                        editor.role_activate = Some(format!("{section}/{key}"));
+                    }
+                    idx += 1;
+                }
+            }
+        }
+    }
+    let kbd_target = editor.role_kbd;
+    let mut row_rects: Vec<egui::Rect> = Vec::new();
+    let mut kbd_idx = 0usize;
     egui::ScrollArea::vertical()
         .id_salt("theme_colors_scroll")
         .max_height(300.0)
@@ -2836,7 +2921,16 @@ fn render_theme_role_list(
                 }
                 for (section, key, label) in roles {
                     any = true;
-                    theme_role_row(ui, editor, shared, section, key, &i18n::tr(label));
+                    let left = ui.cursor().min.x;
+                    let top = ui.cursor().min.y;
+                    let width = ui.available_width();
+                    let is_kbd = kbd_target == Some(kbd_idx);
+                    kbd_idx += 1;
+                    theme_role_row(ui, editor, shared, section, key, &i18n::tr(label), is_kbd);
+                    row_rects.push(egui::Rect::from_min_size(
+                        egui::pos2(left, top),
+                        egui::vec2(width, 28.0),
+                    ));
                 }
             }
             if !any {
@@ -2849,6 +2943,9 @@ fn render_theme_role_list(
                 );
             }
         });
+    if let Some(rect) = kbd_target.and_then(|k| row_rects.get(k)) {
+        ui.scroll_to_rect(*rect, Some(egui::Align::Center));
+    }
 }
 
 /// One KDE role row: swatch (opens the picker popup with quick palette),
@@ -2861,6 +2958,7 @@ fn theme_role_row(
     section: &'static str,
     key: &'static str,
     label: &str,
+    kbd: bool,
 ) {
     let Some(value) = editor.scheme.as_ref().and_then(|s| s.get_rgb(section, key)) else {
         return;
@@ -2880,10 +2978,24 @@ fn theme_role_row(
     let row_id = ui.advance_cursor_after_rect(rect);
     let hover = ui.interact(rect, row_id, egui::Sense::hover());
     if hover.hovered() {
+        // Pointer over the list: the arrow gate for the NEXT frame.
+        editor.role_hover = true;
         ui.painter().rect_filled(
             rect,
             egui::CornerRadius::same(4),
             c32(tokens.table_hover),
+        );
+    }
+    if kbd {
+        // Keyboard cursor: accent underline under the row (same visual as
+        // the combo popup cursor).
+        ui.painter().rect_filled(
+            egui::Rect::from_min_max(
+                egui::pos2(rect.left() + 3.0, rect.bottom() - 2.0),
+                egui::pos2(rect.right() - 3.0, rect.bottom()),
+            ),
+            0,
+            c32(tokens.accent),
         );
     }
     ui.scope_builder(
@@ -3002,6 +3114,15 @@ fn theme_role_row(
                 ))));
             }
             let hex_resp = ui.add(hex_edit);
+            if editor
+                .role_activate
+                .as_deref()
+                .is_some_and(|id| id == role_id.as_str())
+            {
+                // Space/Enter on the cursor row focuses its hex field.
+                hex_resp.request_focus();
+                editor.role_activate = None;
+            }
             if hex_resp.lost_focus() {
                 if let Some(parsed) = crate::theme::Rgb::from_hex(&buf) {
                     apply_theme_role(
@@ -4291,6 +4412,129 @@ mod tests {
         assert_eq!(app.draft.theme, app.theme_editor.catalog[0].id);
         // Leave the shared context on the fallback theme so later tests see
         // the same palette they would with no preview installed.
+        crate::ui::theme::install(
+            &ctx,
+            &crate::ui::theme::resolve_configured(crate::theme::THEME_SYSTEM),
+        );
+        drop(_guard);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// The popup list follows the keyboard cursor (user request
+    /// 02.01.2027: «список должен скроллиться вслед за курсором, а не
+    /// уходить невидимым за край»): with an overflowing list, pressing
+    /// ArrowDown past the visible area keeps paging (and scrolling) without
+    /// panics and without selecting anything.
+    #[test]
+    fn theme_combo_list_follows_the_cursor() {
+        let _lang = crate::ui::lang_test_guard();
+        let root = std::env::temp_dir().join(format!(
+            "basalt-manager-theme-scroll-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let dir = root.join("themes");
+        std::fs::create_dir_all(&dir).unwrap();
+        let _guard = crate::theme::set_test_themes_dir(Some(dir.clone()));
+        let tokens = crate::theme::ThemeTokens::basalt_dark(crate::theme::Rgb(139, 92, 246));
+        // 15 user themes: the popup list overflows any reasonable viewport.
+        let mut first = None;
+        for i in 0..15 {
+            let theme = crate::theme::catalog::create_user_theme(
+                &format!("scroll-{i}"),
+                &format!("Scroll {i}"),
+                &tokens,
+            )
+            .unwrap();
+            if first.is_none() {
+                first = Some(theme);
+            }
+        }
+        let first = first.unwrap();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let shared = crate::ui::new_context(
+            Config::default(),
+            crate::sudo::Sudo::new(""),
+            rt.handle().clone(),
+        );
+        let mut app = SettingsApp::new(shared.clone());
+        app.page_mode = true;
+        app.settings_tab = TAB_THEME;
+        app.draft.theme = first.id.clone();
+        let ctx = crate::ui::measure_context();
+        let _mg = crate::ui::measure_guard();
+        let base_input = |events: Vec<egui::Event>| {
+            let mut i = egui::RawInput::default();
+            // Short screen: the popup cannot show the whole list.
+            i.screen_rect = Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(560.0, 300.0),
+            ));
+            i.viewports = std::iter::once((
+                egui::ViewportId::ROOT,
+                egui::ViewportInfo {
+                    inner_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(560.0, 300.0),
+                    )),
+                    ..Default::default()
+                },
+            ))
+            .collect();
+            i.events = events;
+            i
+        };
+        // Frame 1: locate the combo button.
+        let mut out = ctx.run_ui(base_input(vec![]), |ui| app.render(ui));
+        out.textures_delta.clear();
+        let center = out
+            .shapes
+            .iter()
+            .find_map(|sh| match &sh.shape {
+                egui::epaint::Shape::Text(t) if t.galley.text() == "Scroll 0" => {
+                    Some(egui::Rect::from_min_size(t.pos, t.galley.size()).center())
+                }
+                _ => None,
+            })
+            .expect("combo selected text");
+        for ev in [
+            vec![egui::Event::PointerMoved(center)],
+            vec![egui::Event::PointerButton {
+                pos: center,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::default(),
+            }],
+            vec![egui::Event::PointerButton {
+                pos: center,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::default(),
+            }],
+        ] {
+            let mut out = ctx.run_ui(base_input(ev), |ui| app.render(ui));
+            out.textures_delta.clear();
+        }
+        // Page past the visible area: the list follows, nothing is selected.
+        for _ in 0..12 {
+            let mut out = ctx.run_ui(
+                base_input(vec![egui::Event::Key {
+                    key: egui::Key::ArrowDown,
+                    physical_key: Some(egui::Key::ArrowDown),
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::default(),
+                }]),
+                |ui| app.render(ui),
+            );
+            out.textures_delta.clear();
+        }
+        // 12 presses from «no cursor» land on index 11 (first press = 0).
+        assert_eq!(app.theme_editor.theme_combo_kbd, Some(11));
+        assert_eq!(app.draft.theme, first.id, "paging must not select");
         crate::ui::theme::install(
             &ctx,
             &crate::ui::theme::resolve_configured(crate::theme::THEME_SYSTEM),

@@ -2946,6 +2946,40 @@ impl ModelsApp {
                     .overlay_phase(phase)
                     .row_context(&row_ctx),
             );
+            // Keyboard navigation (user request 02.01.2027: arrows page
+            // through lists AND tables, the container scrolling so the
+            // cursor stays visible): arrows move the display-row selection,
+            // mapped back to the model row; the page has no competing text
+            // field, and the same pattern as the torrent search table.
+            let (up, down) = ui.input(|i| {
+                (
+                    i.key_pressed(egui::Key::ArrowUp),
+                    i.key_pressed(egui::Key::ArrowDown),
+                )
+            });
+            if (up || down) && !ui_rows.is_empty() {
+                let cur_disp = self
+                    .selected
+                    .and_then(|mi| model_to_disp.get(mi).copied())
+                    .filter(|&d| d != usize::MAX);
+                let next = if down {
+                    match cur_disp {
+                        None => 0,
+                        Some(d) => (d + 1).min(ui_rows.len() - 1),
+                    }
+                } else {
+                    match cur_disp {
+                        None => ui_rows.len() - 1,
+                        Some(d) => d.saturating_sub(1),
+                    }
+                };
+                if let Some(&mi) = disp_to_model.get(next) {
+                    self.selected = Some(mi);
+                }
+                if let Some(rect) = outcome.row_rects.get(next) {
+                    ui.scroll_to_rect(*rect, Some(egui::Align::Center));
+                }
+            }
             if let Some(ri) = outcome.right_clicked_row {
                 if let Some(&mi) = disp_to_model.get(ri) {
                     self.selected = Some(mi);
