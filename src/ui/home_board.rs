@@ -2992,39 +2992,51 @@ const HEART_Y_MID: f32 = 0.1183;
 const HEART_Y_SHIFT: f32 = 0.20;
 /// Isotropic fill: ONE screen-unit-per-heart-unit scale for BOTH axes (the
 /// old separate x/y fills stretched the silhouette ~19% wide). Peak pulse
-/// scale 1.08 × 0.62 leaves room for the dim outer fringe (see
-/// [`HEART_EDGE_SOFT`]) without painting the grid's border cells.
+/// scale 1.08 × 0.62 leaves room for the anti-aliasing ramp (see
+/// [`HEART_AA_SPAN`]) without painting the grid's border cells.
 const HEART_FILL: f32 = 0.62;
-/// Width of the dim halftone fringe just OUTSIDE the silhouette (heart-local
-/// units). The old hard silhouette edge read as a jagged hex staircase
-/// (user 01.01.2027: «по краям сделай немного полутона, чтобы сердце
-/// выглядело сглаженным»): cells whose centre is within this distance of the
-/// contour get a tone that fades quadratically to zero, softening the edge.
-const HEART_EDGE_SOFT: f32 = 0.07;
-/// Peak tone of that fringe, at the contour itself. Kept well below
-/// [`HEART_RIM`], so the fringe never outshines the bright rim inside the
-/// heart and the dark background stays dark beyond it.
-const HEART_EDGE_TONE: f32 = 0.26;
+/// Half-width of the anti-aliasing ramp, in hex-cell radii on each side of
+/// the contour (converted to heart-local units at render time). The old
+/// hard silhouette edge read as a jagged hex staircase (user 01.01.2027:
+/// «по краям сделай немного полутона, чтобы сердце выглядело сглаженным»,
+/// then «надо лучше сгладить края сердца»): every cell straddling the
+/// contour now gets a tone proportional to its coverage instead of being
+/// painted full or dropped.
+const HEART_AA_SPAN: f32 = 0.9;
+/// Floor of the dim half-tone alpha ramp below the rim tone: tone 0 maps to
+/// [`HEART_AA_MIN_ALPHA`], tone [`HEART_RIM`] maps to the rim alpha (169),
+/// so the edge cells form ~5 evenly spaced dim steps (48/72/96/121/145)
+/// instead of the old hard full-alpha fringe.
+const HEART_AA_MIN_ALPHA: f32 = 24.0;
 
-/// Heartbeat tone at an approximate signed boundary distance `depth`
-/// (positive inside): the heart body keeps a bright rim ([`HEART_RIM`]) and
-/// a core that flashes with each beat. Just outside the contour a narrow
-/// halftone fringe fades from [`HEART_EDGE_TONE`] to zero over
-/// [`HEART_EDGE_SOFT`], smoothing the silhouette (user 01.01.2027: «по
-/// краям сделай немного полутона»). Beyond the fringe the tone is zero —
-/// the background is NEVER painted (user request 01.01.2027: «фон не надо
-/// закрашивать … в #282f3b такие цвета»): only heart cells light up, the
+/// Fraction of a hex cell covered by the heart silhouette: 1 fully inside,
+/// 0 fully outside, linear ramp over ±[`HEART_AA_SPAN`] cell radii centred
+/// on the contour (`cell_r` is the hex radius in heart-local units). The
+/// signed-depth fringe alone could not soften the edge: full-alpha cells
+/// jumped straight to the background. Coverage makes boundary cells
+/// semi-transparent, which is what reads as a smooth edge on a hex grid.
+fn heart_coverage(depth: f32, cell_r: f32) -> f32 {
+    if cell_r <= 0.0 {
+        return if depth > 0.0 { 1.0 } else { 0.0 };
+    }
+    (0.5 + depth / (2.0 * HEART_AA_SPAN * cell_r)).clamp(0.0, 1.0)
+}
+
+/// Heartbeat tone of a cell centred at signed boundary distance `depth`
+/// (positive inside): the body tone — bright rim ([`HEART_RIM`]) plus a core
+/// that flashes with each beat — faded by the cell's coverage of the
+/// silhouette. Beyond the anti-aliasing band the tone is zero: the
+/// background is NEVER painted (user request 01.01.2027: «фон не надо
+/// закрашивать … в #282f3b такие цвета») — only heart cells light up, the
 /// rest of the matrix stays the neutral grid.
-fn heart_tone(depth: f32, glow: f32) -> f32 {
-    if depth > 0.0 {
+fn heart_tone(depth: f32, glow: f32, cell_r: f32) -> f32 {
+    let body = if depth > 0.0 {
         let core = (depth / 0.5).clamp(0.0, 1.0);
         HEART_RIM + (1.0 - HEART_RIM) * core * (0.45 + 0.55 * glow)
-    } else if depth > -HEART_EDGE_SOFT {
-        let u = 1.0 + depth / HEART_EDGE_SOFT;
-        HEART_EDGE_TONE * u * u
     } else {
-        0.0
-    }
+        HEART_RIM
+    };
+    body * heart_coverage(depth, cell_r)
 }
 
 /// Heart-local coordinates (x right, y up — the same space as
@@ -3040,16 +3052,28 @@ fn heart_cell_xy(c: Pos2, cx: f32, cy: f32, hh: f32, scale: f32) -> (f32, f32) {
 }
 
 /// Halftone ramp for the heartbeat placeholder: 16 discrete shades from the
-/// pure system accent to a bright accent/white core. No background mixing —
-/// every painted cell is an accent shade, so the dim matrix around the heart
-/// never turns into the washed #282f3b tone (user request 01.01.2027).
+/// pure system accent to a bright accent/white core, plus a dim half-tone
+/// band below the rim tone for the anti-aliased edge cells. No background
+/// mixing — every painted cell is an accent shade, so the dim matrix around
+/// the heart never turns into the washed #282f3b tone (user request
+/// 01.01.2027).
 fn heart_tone_paint(t: f32, pal: &BoardPalette) -> Option<(Color32, u8)> {
     if t < 0.04 {
         return None;
     }
     let q = (t.clamp(0.0, 1.0) * 15.0).round() / 15.0;
     let base = pal.accent;
-    let (col, alpha) = if q < 0.62 {
+    let (col, alpha) = if q < HEART_RIM {
+        // Anti-aliased edge cells (coverage < 1): a dim ramp from
+        // HEART_AA_MIN_ALPHA up to the rim alpha, continuous with the band
+        // below at q == HEART_RIM.
+        let rim_alpha = 96.0 + 114.0 * (HEART_RIM / 0.62);
+        let u = q / HEART_RIM;
+        (
+            base,
+            HEART_AA_MIN_ALPHA + (rim_alpha - HEART_AA_MIN_ALPHA) * u,
+        )
+    } else if q < 0.62 {
         let u = q / 0.62;
         (base, 96.0 + 114.0 * u)
     } else {
@@ -3064,11 +3088,12 @@ fn heart_tone_paint(t: f32, pal: &BoardPalette) -> Option<(Color32, u8)> {
 
 /// Heartbeat placeholder over the hex grid: the heart silhouette painted in
 /// halftone accent shades — a bright rim outlines it, the core flashes with
-/// each beat, and a narrow dim fringe fades just outside the contour so the
-/// edge reads smooth instead of a hex staircase. The surrounding matrix stays
-/// DARK: only heart cells and that fringe are painted. The heart sits below
-/// the matrix centre and is scaled so that at the peak of the beat no lit
-/// cell reaches the grid border. Nothing spills outside its own hex cell.
+/// each beat, and every cell straddling the contour is painted with a tone
+/// proportional to its coverage, so the edge reads smooth instead of a hex
+/// staircase. The surrounding matrix stays DARK: only heart cells are
+/// painted. The heart sits below the matrix centre and is scaled so that at
+/// the peak of the beat no lit cell reaches the grid border. Nothing spills
+/// outside its own hex cell.
 fn paint_experts_heartbeat(p: &Painter, layout: &MapLayout, clock: f32, pal: &BoardPalette) {
     if layout.centers.is_empty() {
         return;
@@ -3084,9 +3109,12 @@ fn paint_experts_heartbeat(p: &Painter, layout: &MapLayout, clock: f32, pal: &Bo
     let cx = (min_x + max_x) / 2.0;
     let cy = (min_y + max_y) / 2.0;
     let hh = ((max_y - min_y) / 2.0).max(1.0);
+    // Hex radius in heart-local units: the anti-aliasing ramp spans
+    // ±HEART_AA_SPAN of it around the contour (same unit as heart_cell_xy).
+    let cell_r = layout.radius / (hh * HEART_FILL * scale);
     for c in &layout.centers {
         let (x, y) = heart_cell_xy(*c, cx, cy, hh, scale);
-        let tone = heart_tone(heart_depth(x, y), glow);
+        let tone = heart_tone(heart_depth(x, y), glow, cell_r);
         if let Some((col, a)) = heart_tone_paint(tone, pal) {
             p.add(egui::Shape::Path(PathShape::convex_polygon(
                 hex_points(c.x, c.y, layout.radius),
@@ -5049,60 +5077,64 @@ mod tests {
         assert!(!heart_inside(0.0, 1.1));
     }
 
-    /// Beyond the narrow halftone fringe the background is NEVER painted
-    /// (tone zero, no bg-mixed shades), the fringe fades outward and stays
-    /// dimmer than the rim, the rim keeps its bright floor at every glow, the
-    /// mapping is isotropic, the heart sits BELOW the matrix centre
-    /// ([`HEART_Y_SHIFT`]), and at the peak beat scale the silhouette PLUS
-    /// its fringe stays inside the matrix (user requests 01.01.2027: «фон не
-    /// надо закрашивать», «опустить сердце ниже чтобы края анимации не
-    /// выходили за края матрицы», «по краям сделай немного полутона»).
+    /// Typical hex radius in heart-local units for the boundary checks:
+    /// measured 0.060–0.073 across the beat cycle on both the 372×620 test
+    /// rect and the real 1280×820 window.
+    const TEST_CELL_R: f32 = 0.065;
+
+    /// Beyond the anti-aliasing band the background is NEVER painted (tone
+    /// zero, no bg-mixed shades), coverage ramps 0→1 across the contour, the
+    /// rim keeps its bright floor at every glow, the mapping is isotropic,
+    /// the heart sits BELOW the matrix centre ([`HEART_Y_SHIFT`]), and at
+    /// the peak beat scale the silhouette PLUS its coverage ramp stays
+    /// inside the matrix (user requests 01.01.2027: «фон не надо
+    /// закрашивать», «опустить сердце ниже чтобы края анимации не выходили
+    /// за края матрицы», «по краям сделай немного полутона», «надо лучше
+    /// сгладить края сердца»).
     #[test]
     fn heart_border_contrast_centring_and_peak_fit() {
-        // Outside the silhouette (beyond the fringe band) the tone is zero:
-        // the background cells are left to the neutral grid, never washed in
-        // accent/bg mixes. (0, -1.05) is NOT used here: it sits only ≈0.016
-        // below the tip, inside [`HEART_EDGE_SOFT`], so it belongs to the
-        // fringe — see the fringe checks below.
+        // Outside the silhouette (beyond the coverage band) the tone is
+        // zero: the background cells are left to the neutral grid, never
+        // washed in accent/bg mixes.
         for glow in [0.30, 0.65, 1.00] {
-            assert_eq!(heart_tone(heart_depth(0.0, -1.30), glow), 0.0);
-            assert_eq!(heart_tone(heart_depth(2.0, 0.0), glow), 0.0);
-            assert_eq!(heart_tone(heart_depth(0.0, -4.00), glow), 0.0);
+            assert_eq!(heart_tone(heart_depth(0.0, -1.30), glow, TEST_CELL_R), 0.0);
+            assert_eq!(heart_tone(heart_depth(2.0, 0.0), glow, TEST_CELL_R), 0.0);
+            assert_eq!(heart_tone(heart_depth(0.0, -4.00), glow, TEST_CELL_R), 0.0);
+            assert_eq!(heart_tone(-2.0 * TEST_CELL_R, glow, TEST_CELL_R), 0.0);
             // The rim keeps its bright floor at every glow.
-            let rim = heart_tone(heart_depth(0.0, -0.80), glow);
+            let rim = heart_tone(heart_depth(0.0, -0.80), glow, TEST_CELL_R);
             assert!(rim >= HEART_RIM - 1e-4, "rim floor at glow {glow}: {rim}");
         }
-        // The halftone fringe: just outside the contour the tone fades from
-        // HEART_EDGE_TONE to zero over HEART_EDGE_SOFT — monotonic, strictly
-        // dimmer than the rim, and independent of the beat glow (the fringe
-        // is a static anti-aliasing band, not part of the pulse).
-        assert!(
-            HEART_EDGE_TONE < HEART_RIM,
-            "fringe dimmer than the rim: {} vs {}",
-            HEART_EDGE_TONE,
-            HEART_RIM
-        );
-        let near = heart_tone(-0.001, 1.0);
-        let mid = heart_tone(-0.035, 1.0);
-        let far = heart_tone(-0.065, 1.0);
-        assert!(
-            near > mid && mid > far && far > 0.0,
-            "fringe fades outward: {near} {mid} {far}"
-        );
-        assert!(near <= HEART_EDGE_TONE + 1e-4, "fringe peak tone: {near}");
+        // Coverage anti-aliasing: the ramp is 0 outside, 1 inside, 0.5
+        // exactly on the contour, monotonic across the band — and OUTSIDE
+        // the contour the tone is the rim floor × coverage, independent of
+        // the beat glow (the edge is static, not part of the pulse).
         assert_eq!(
-            heart_tone(-HEART_EDGE_SOFT, 1.0),
+            heart_coverage(-HEART_AA_SPAN * TEST_CELL_R, TEST_CELL_R),
             0.0,
-            "fringe ends at HEART_EDGE_SOFT"
+            "coverage ends HEART_AA_SPAN cell radii outside"
         );
         assert_eq!(
-            heart_tone(-0.035, 0.30),
-            heart_tone(-0.035, 1.0),
-            "fringe is glow-independent"
+            heart_coverage(HEART_AA_SPAN * TEST_CELL_R, TEST_CELL_R),
+            1.0,
+            "coverage completes HEART_AA_SPAN cell radii inside"
         );
-        // The core flashes with the beat.
-        let core_rest = heart_tone(heart_depth(0.0, 0.0), 0.30);
-        let core_beat = heart_tone(heart_depth(0.0, 0.0), 1.00);
+        assert_eq!(heart_coverage(0.0, TEST_CELL_R), 0.5, "half on the contour");
+        let near = heart_tone(-0.5 * TEST_CELL_R, 1.0, TEST_CELL_R);
+        let mid = heart_tone(0.0, 1.0, TEST_CELL_R);
+        let far = heart_tone(0.5 * TEST_CELL_R, 1.0, TEST_CELL_R);
+        assert!(
+            near < mid && mid < far,
+            "coverage fades across the contour: {near} {mid} {far}"
+        );
+        assert_eq!(
+            heart_tone(-0.5 * TEST_CELL_R, 0.30, TEST_CELL_R),
+            heart_tone(-0.5 * TEST_CELL_R, 1.00, TEST_CELL_R),
+            "edge tone is glow-independent outside the contour"
+        );
+        // The core flashes with the beat (deep inside, coverage = 1).
+        let core_rest = heart_tone(heart_depth(0.0, 0.0), 0.30, TEST_CELL_R);
+        let core_beat = heart_tone(heart_depth(0.0, 0.0), 1.00, TEST_CELL_R);
         assert!(
             core_beat > core_rest,
             "core flash: {core_rest} -> {core_beat}"
@@ -5162,18 +5194,17 @@ mod tests {
         let hw = (mxx - mnx) / 2.0;
         let hh = (mxy - mny) / 2.0;
         let unit_peak = hh * HEART_FILL * 1.08;
-        // The fringe may reach HEART_EDGE_SOFT past the contour, so the
-        // silhouette bbox grows by that much on every side.
+        // The coverage ramp may reach HEART_AA_SPAN cell radii past the
+        // contour, so the painted bbox grows by that much on every side (in
+        // depth units; the discrete scans check the real painted cells).
+        let reach = HEART_AA_SPAN * (layout.radius / unit_peak);
+        assert!((xmax + reach) * unit_peak <= hw, "peak width fits");
         assert!(
-            (xmax + HEART_EDGE_SOFT) * unit_peak <= hw,
-            "peak width fits"
-        );
-        assert!(
-            (ymax - (HEART_Y_MID + HEART_Y_SHIFT) + HEART_EDGE_SOFT) * unit_peak <= hh,
+            (ymax - (HEART_Y_MID + HEART_Y_SHIFT) + reach) * unit_peak <= hh,
             "peak top fits"
         );
         assert!(
-            (HEART_Y_MID + HEART_Y_SHIFT - ymin + HEART_EDGE_SOFT) * unit_peak <= hh,
+            (HEART_Y_MID + HEART_Y_SHIFT - ymin + reach) * unit_peak <= hh,
             "peak bottom fits"
         );
     }
@@ -5214,8 +5245,8 @@ mod tests {
         // Grid outline cells (transparent fill) give the matrix centre and
         // pitch; painted cells (fill alpha > 0) are the heart ONLY — the
         // background must stay unpainted. The painted cells split into the
-        // bright body (rim alpha >= 169 by construction) and the dim
-        // halftone fringe (alpha <= 145): 155 separates the two bands.
+        // bright body (alpha >= 169 by construction: rim and core) and the
+        // dim anti-aliased edge (alpha <= 145): 155 separates the bands.
         let (mut gmin_x, mut gmax_x, mut gmin_y, mut gmax_y) =
             (f32::MAX, f32::MIN, f32::MAX, f32::MIN);
         let mut grid_n = 0usize;
@@ -5258,11 +5289,11 @@ mod tests {
             heart_n < SPLIT_CELLS - 100,
             "background stays dark: painted {heart_n} of {SPLIT_CELLS}"
         );
-        // The halftone fringe is really there and really dim: at every beat
-        // phase the fringe carries >= 19 cells (measured over the whole
-        // cycle), the body >= 196, and the two alpha bands never mix.
-        assert!(body_n >= 100, "heart body cells: {body_n}");
-        assert!(fringe_n >= 15, "halftone fringe cells: {fringe_n}");
+        // The anti-aliased edge is really there and really dim: at the peak
+        // frame it carries >= 40 cells (measured 44–62 over the whole cycle)
+        // and the body >= 150 (measured 173–258).
+        assert!(body_n >= 150, "heart body cells: {body_n}");
+        assert!(fringe_n >= 40, "anti-aliased edge cells: {fringe_n}");
         let gcx = (gmin_x + gmax_x) / 2.0;
         let gcy = (gmin_y + gmax_y) / 2.0;
         let hw = (gmax_x - gmin_x) / 2.0;
@@ -5291,12 +5322,13 @@ mod tests {
         assert!(bmax_y < gmax_y - 0.5 * pitch_y, "bottom row stays dark");
     }
 
-    /// The halftone fringe smooths the silhouette WITHOUT ever painting the
-    /// grid border: over the whole beat cycle no border cell lights up, the
-    /// fringe is present at every phase with several halftone steps, and it
-    /// stays clearly dimmer than the bright rim inside the heart (user
-    /// 01.01.2027: «по краям сделай немного полутона, чтобы сердце выглядело
-    /// сглаженным» + «края анимации не выходили за края матрицы»).
+    /// The coverage anti-aliasing smooths the silhouette WITHOUT ever
+    /// painting the grid border: over the whole beat cycle no border cell
+    /// lights up, the edge is present at every phase with several half-tone
+    /// steps, and it stays clearly dimmer than the bright rim inside the
+    /// heart (user 01.01.2027: «по краям сделай немного полутона, чтобы
+    /// сердце выглядело сглаженным» + «края анимации не выходили за края
+    /// матрицы» + «надо лучше сгладить края сердца»).
     #[test]
     fn heart_fringe_never_paints_the_grid_border() {
         let layout = map_layout(
@@ -5329,7 +5361,7 @@ mod tests {
         let pal = hg_test_palette();
         // Scan the whole cycle in 5 ms steps (201 phases). The peak scale
         // (t = 0.08) is the worst case for the border margin: the silhouette
-        // (+ fringe) is largest exactly there.
+        // (+ coverage ramp) is largest exactly there.
         let mut peak_body = 0usize;
         let mut peak_fringe = 0usize;
         let mut peak_fringe_alphas: Vec<u8> = Vec::new();
@@ -5337,10 +5369,11 @@ mod tests {
             let clock = HEART_CYCLE * step as f32 / 200.0;
             let (scale, glow) = heart_phase(clock);
             let at_peak = (clock - HEART_CYCLE * 0.08).abs() < 1e-4;
+            let cell_r = layout.radius / (hh * HEART_FILL * scale);
             for (i, &c) in layout.centers.iter().enumerate() {
                 let (x, y) = heart_cell_xy(c, cx, cy, hh, scale);
                 let depth = heart_depth(x, y);
-                let tone = heart_tone(depth, glow);
+                let tone = heart_tone(depth, glow, cell_r);
                 let painted = heart_tone_paint(tone, &pal);
                 assert!(
                     !(border[i] && painted.is_some()),
@@ -5348,7 +5381,9 @@ mod tests {
                 );
                 if at_peak {
                     if let Some((_, a)) = painted {
-                        if depth > 0.0 {
+                        // Split by ALPHA, not by depth: cells straddling the
+                        // contour from inside are anti-aliased too.
+                        if a >= 155 {
                             peak_body += 1;
                         } else {
                             peak_fringe += 1;
@@ -5358,10 +5393,11 @@ mod tests {
                 }
             }
         }
-        // At the peak frame the fringe is substantial and multi-toned: the
-        // eye must read a smooth gradient of dim steps, not one flat halo.
-        assert!(peak_body >= 100, "peak body cells: {peak_body}");
-        assert!(peak_fringe >= 15, "peak fringe cells: {peak_fringe}");
+        // At the peak frame the anti-aliased edge is substantial and
+        // multi-toned: the eye must read a smooth gradient of dim steps, not
+        // one flat halo (measured: 5 steps 48/72/96/121/145).
+        assert!(peak_body >= 150, "peak body cells: {peak_body}");
+        assert!(peak_fringe >= 40, "peak edge cells: {peak_fringe}");
         let distinct: Vec<u8> = {
             let mut v = peak_fringe_alphas.clone();
             v.sort_unstable();
@@ -5369,12 +5405,12 @@ mod tests {
             v
         };
         assert!(
-            distinct.len() >= 2,
-            "fringe halftone steps: {distinct:?} (alphas {peak_fringe_alphas:?})"
+            distinct.len() >= 3,
+            "edge halftone steps: {distinct:?} (alphas {peak_fringe_alphas:?})"
         );
         assert!(
             distinct.iter().all(|&a| a < 155),
-            "fringe stays dimmer than the body rim: {distinct:?}"
+            "edge stays dimmer than the body rim: {distinct:?}"
         );
     }
 
