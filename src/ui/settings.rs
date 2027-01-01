@@ -2603,7 +2603,7 @@ mod tests {
                     "duplicate KDE role {section}/{key}"
                 );
                 assert!(
-                    section.starts_with("Colors:") || section == "WM",
+                    section.starts_with("Colors:") || *section == "WM",
                     "unexpected KDE section `{section}`"
                 );
                 assert!(!key.is_empty() && !label.is_empty());
