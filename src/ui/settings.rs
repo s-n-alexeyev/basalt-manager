@@ -2002,12 +2002,16 @@ fn render_theme_tab(
                             }
                         }
                     });
-                // Swatch + picker popup with preset accents.
-                let current = draft
-                    .theme_accent
-                    .as_deref()
-                    .and_then(crate::theme::Rgb::from_hex)
-                    .unwrap_or(crate::theme::Rgb(139, 92, 246));
+                // Swatch + picker popup with preset accents. The swatch shows
+                // the EFFECTIVE accent (user report 01.01.2027: «авто
+                // показывает неправильный акцентный цвет» — a hard-coded
+                // violet fallback used to be painted in `auto` mode instead
+                // of the applied accent, e.g. the system one for `System`).
+                let current = accent_swatch_color(
+                    &draft.theme_accent_source,
+                    draft.theme_accent.as_deref(),
+                    editor.tokens.as_ref(),
+                );
                 let (srect, _) =
                     ui.allocate_exact_size(egui::vec2(24.0, 20.0), egui::Sense::hover());
                 let sresp = ui.interact(
@@ -2103,6 +2107,27 @@ fn contrast(c: crate::theme::Rgb) -> crate::theme::Rgb {
 fn demo_galley(ui: &Ui, font: &egui::FontId, text: String) -> std::sync::Arc<egui::Galley> {
     ui.ctx()
         .fonts_mut(|f| f.layout_no_wrap(text, font.clone(), egui::Color32::WHITE))
+}
+
+/// The color the accent swatch shows: the saved custom color in `custom`
+/// mode, otherwise the effective accent of the live preview tokens (the
+/// applied accent of the selected theme with the accent mode applied —
+/// system accent for `System`, kdeglobals for a ready-made KDE scheme in
+/// `auto`, the scheme's own otherwise). The violet fallback only applies
+/// when nothing is known yet.
+fn accent_swatch_color(
+    mode: &str,
+    draft_hex: Option<&str>,
+    tokens: Option<&crate::theme::ThemeTokens>,
+) -> crate::theme::Rgb {
+    if mode == "custom" {
+        if let Some(hex) = draft_hex.and_then(crate::theme::Rgb::from_hex) {
+            return hex;
+        }
+    }
+    tokens
+        .map(|t| t.accent)
+        .unwrap_or(crate::theme::Rgb(139, 92, 246))
 }
 
 /// The editor card: header (title + modified counter + revert), search, the
@@ -3665,6 +3690,23 @@ mod tests {
             !t.iter().any(|x| x == &i18n::tr("Theme colors")),
             "editor card must not show for a built-in theme"
         );
+        // The accent swatch shows the EFFECTIVE accent, not a hard-coded
+        // fallback (user report 01.01.2027: «авто показывает неправильный
+        // акцентный цвет»).
+        let effective = crate::ui::theme::resolve_configured(crate::theme::THEME_SYSTEM)
+            .tokens
+            .accent;
+        let effective = egui::Color32::from_rgb(effective.0, effective.1, effective.2);
+        assert!(
+            out.shapes.iter().any(|sh| matches!(
+                &sh.shape,
+                egui::epaint::Shape::Rect(r)
+                    if r.fill == effective
+                        && (r.rect.width() - 24.0).abs() < 1.0
+                        && (r.rect.height() - 20.0).abs() < 1.0
+            )),
+            "accent swatch must paint the effective accent ({effective:?})"
+        );
         drop(_themes);
         let _ = std::fs::remove_dir_all(&root);
         // Tab 3 is the torrents tab now.
@@ -3789,6 +3831,35 @@ mod tests {
 
         drop(_guard);
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// The accent swatch shows the effective accent (user report
+    /// 01.01.2027: «авто показывает неправильный акцентный цвет»): the saved
+    /// custom color in `custom` mode, the live preview accent otherwise —
+    /// never a hard-coded violet when a theme accent is known.
+    #[test]
+    fn accent_swatch_shows_effective_accent() {
+        let tokens = crate::theme::ThemeTokens::basalt_dark(crate::theme::Rgb(30, 90, 175));
+        assert_eq!(
+            accent_swatch_color("auto", None, Some(&tokens)),
+            crate::theme::Rgb(30, 90, 175)
+        );
+        assert_eq!(
+            accent_swatch_color("theme", None, Some(&tokens)),
+            crate::theme::Rgb(30, 90, 175)
+        );
+        assert_eq!(
+            accent_swatch_color("custom", Some("#10C83C"), Some(&tokens)),
+            crate::theme::Rgb(16, 200, 60)
+        );
+        assert_eq!(
+            accent_swatch_color("custom", None, Some(&tokens)),
+            crate::theme::Rgb(30, 90, 175)
+        );
+        assert_eq!(
+            accent_swatch_color("auto", None, None),
+            crate::theme::Rgb(139, 92, 246)
+        );
     }
 
     /// The theme name is asked in a modal window, not a form field (user
