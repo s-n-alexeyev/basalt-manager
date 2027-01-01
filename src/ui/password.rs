@@ -89,11 +89,7 @@ fn password_body(
     } else {
         egui::Color32::from_gray(26)
     };
-    let badge_fill = if light {
-        (120, 120, 120)
-    } else {
-        (82, 84, 90)
-    };
+    let badge_fill = if light { (120, 120, 120) } else { (82, 84, 90) };
 
     const BADGE: f32 = PWD_BADGE;
     const FIELD_H: f32 = 34.0;
@@ -111,157 +107,159 @@ fn password_body(
     // the panel bottom) is what the headless measurement needs.
     let mut bottom = 0.0;
     egui::CentralPanel::default()
-        .frame(
-            egui::Frame::new()
-                .inner_margin(egui::Margin::same(PWD_MARGIN as i8)),
-        )
+        .frame(egui::Frame::new().inner_margin(egui::Margin::same(PWD_MARGIN as i8)))
         .show(ui, |ui| {
             ui.horizontal_top(|ui| {
-        // Zero horizontal item spacing: the badge gap is the explicit
-        // add_space below, so the column width stays exactly the
-        // remaining width and the right margin equals the left one.
-        ui.spacing_mut().item_spacing.x = 0.0;
-        // Grey padlock badge (the system dialog's lock mark).
-        let rgba =
-            crate::icon::cached_lock_circle_icon(BADGE as u32, badge_fill, (255, 255, 255));
-        let img = egui::ColorImage::from_rgba_unmultiplied(
-            [BADGE as usize, BADGE as usize],
-            &rgba,
-        );
-        let tex = ui.ctx().load_texture_cached(
-            "dlg_lock_icon",
-            egui::Id::unique(("dlg_lock", light)),
-            img,
-            egui::TextureOptions::LINEAR,
-        );
-        ui.add(
-            egui::Image::from_texture(&tex)
-                .max_size(egui::vec2(BADGE, BADGE)),
-        );
-        ui.add_space(PWD_GAP);
-        ui.vertical(|ui| {
-            ui.add(egui::Label::new(
-                egui::RichText::new(prompt).size(15.5).strong().color(strong),
-            ));
-            if !subline.is_empty() {
-                ui.add(egui::Label::new(
-                    egui::RichText::new(subline).size(12.0).color(weak),
-                ));
-            }
-            ui.add_space(8.0);
-
-            // Field + in-field eye toggle: the field takes the column's
-            // available width clamped to the derived constant, so a narrower
-            // window can never push the field past the right margin.
-            let focused = ui.memory(|m| m.has_focus(egui::Id::unique(FIELD_ID)));
-            let stroke_col = if !v.error.is_empty() {
-                egui::Color32::RED
-            } else if focused {
-                accent
-            } else {
-                border
-            };
-            let col_w = ui.available_width().min(COL_W);
-            let ed = egui::TextEdit::singleline(&mut v.input)
-                .align(egui::Align2::new(egui::Align::Min, egui::Align::Center))
-                .id(egui::Id::unique(FIELD_ID))
-                .password(!v.show_password)
-                .hint_text(i18n::tr("Enter password…"))
-                .frame(
-                    egui::Frame::new()
-                        .fill(field_bg)
-                        .stroke(egui::Stroke::new(1.5, stroke_col))
-                        .inner_margin(egui::Margin::ZERO)
-                        .corner_radius(4.0),
-                )
-                .margin(egui::Margin {
-                    left: 8,
-                    right: 28,
-                    top: 0,
-                    bottom: 0,
-                });
-            let ed_resp = ui.add_sized(egui::vec2(col_w, FIELD_H), ed);
-            let eye_rgba = crate::icon::cached_mono_icon_with_color(
-                if v.show_password { "eye_off" } else { "eye" },
-                18,
-                (strong.r(), strong.g(), strong.b()),
-            );
-            let eye_img = egui::ColorImage::from_rgba_unmultiplied([18, 18], &eye_rgba);
-            let eye_tex = ui.ctx().load_texture_cached(
-                format!("dlg_eye_{}", v.show_password as u8),
-                egui::Id::unique((
-                    "dlg_eye",
-                    v.show_password,
-                    (strong.r(), strong.g(), strong.b()),
-                )),
-                eye_img,
-                egui::TextureOptions::LINEAR,
-            );
-            let eye_rect = egui::Rect::from_center_size(
-                egui::pos2(ed_resp.rect.right() - 18.0, ed_resp.rect.center().y),
-                egui::vec2(18.0, 18.0),
-            );
-            ui.painter().image(
-                eye_tex.id(),
-                eye_rect,
-                egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
-                egui::Color32::WHITE,
-            );
-            let eye_resp =
-                ui.interact(eye_rect, egui::Id::unique("pwd_eye"), egui::Sense::click());
-            if eye_resp.hovered() {
-                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-            }
-            if eye_resp.clicked() {
-                v.show_password = !v.show_password;
-                // Keep the caret in the field after the toggle.
-                ed_resp.request_focus();
-            }
-
-            if !v.focus_done {
-                // Open with the caret in the field (reference dialog).
-                ui.memory_mut(|m| m.request_focus(egui::Id::unique(FIELD_ID)));
-                v.focus_done = true;
-            }
-
-            // Reserved error row (stable layout; empty when no error).
-            let (err_rect, _) = ui.allocate_exact_size(
-                egui::vec2(ui.available_width(), ERR_H),
-                egui::Sense::hover(),
-            );
-            if !v.error.is_empty() {
-                ui.painter().text(
-                    err_rect.min,
-                    egui::Align2::LEFT_TOP,
-                    &v.error,
-                    egui::FontId::proportional(12.0),
-                    egui::Color32::RED,
+                // Zero horizontal item spacing: the badge gap is the explicit
+                // add_space below, so the column width stays exactly the
+                // remaining width and the right margin equals the left one.
+                ui.spacing_mut().item_spacing.x = 0.0;
+                // Grey padlock badge (the system dialog's lock mark).
+                let rgba =
+                    crate::icon::cached_lock_circle_icon(BADGE as u32, badge_fill, (255, 255, 255));
+                let img = egui::ColorImage::from_rgba_unmultiplied(
+                    [BADGE as usize, BADGE as usize],
+                    &rgba,
                 );
-            }
-            ui.add_space(4.0);
-            // Reference order on screen: OK left, Cancel right; the
-            // focused (default) button carries the accent ring. The row is
-            // allocated at the FIELD width, so its right edge (Cancel) stays
-            // flush with the field's right edge instead of the panel edge
-            // (user report 23.12.2026), with a wider gap between buttons.
-            ui.allocate_ui_with_layout(
-                egui::vec2(col_w, super::widgets::CTRL_H),
-                egui::Layout::right_to_left(egui::Align::Center),
-                |ui| {
-                    ui.spacing_mut().item_spacing.x = 12.0;
-                    let cancel =
-                        super::prompt::dialog_button(ui, "prohibit", i18n::tr("Cancel"), false)
-                            .clicked();
-                    let ok = super::prompt::dialog_button(ui, "check", i18n::tr("OK"), true)
-                        .clicked();
-                    if ok || ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                        outcome = BodyOutcome::Ok(std::mem::take(&mut v.input));
-                    } else if cancel {
-                        outcome = BodyOutcome::Cancel;
+                let tex = ui.ctx().load_texture_cached(
+                    "dlg_lock_icon",
+                    egui::Id::unique(("dlg_lock", light)),
+                    img,
+                    egui::TextureOptions::LINEAR,
+                );
+                ui.add(egui::Image::from_texture(&tex).max_size(egui::vec2(BADGE, BADGE)));
+                ui.add_space(PWD_GAP);
+                ui.vertical(|ui| {
+                    ui.add(egui::Label::new(
+                        egui::RichText::new(prompt)
+                            .size(15.5)
+                            .strong()
+                            .color(strong),
+                    ));
+                    if !subline.is_empty() {
+                        ui.add(egui::Label::new(
+                            egui::RichText::new(subline).size(12.0).color(weak),
+                        ));
                     }
-                },
-            );
-        });
+                    ui.add_space(8.0);
+
+                    // Field + in-field eye toggle: the field takes the column's
+                    // available width clamped to the derived constant, so a narrower
+                    // window can never push the field past the right margin.
+                    let focused = ui.memory(|m| m.has_focus(egui::Id::unique(FIELD_ID)));
+                    let stroke_col = if !v.error.is_empty() {
+                        egui::Color32::RED
+                    } else if focused {
+                        accent
+                    } else {
+                        border
+                    };
+                    let col_w = ui.available_width().min(COL_W);
+                    let ed = egui::TextEdit::singleline(&mut v.input)
+                        .align(egui::Align2::new(egui::Align::Min, egui::Align::Center))
+                        .id(egui::Id::unique(FIELD_ID))
+                        .password(!v.show_password)
+                        .hint_text(i18n::tr("Enter password…"))
+                        .frame(
+                            egui::Frame::new()
+                                .fill(field_bg)
+                                .stroke(egui::Stroke::new(1.5, stroke_col))
+                                .inner_margin(egui::Margin::ZERO)
+                                .corner_radius(4.0),
+                        )
+                        .margin(egui::Margin {
+                            left: 8,
+                            right: 28,
+                            top: 0,
+                            bottom: 0,
+                        });
+                    let ed_resp = ui.add_sized(egui::vec2(col_w, FIELD_H), ed);
+                    let eye_rgba = crate::icon::cached_mono_icon_with_color(
+                        if v.show_password { "eye_off" } else { "eye" },
+                        18,
+                        (strong.r(), strong.g(), strong.b()),
+                    );
+                    let eye_img = egui::ColorImage::from_rgba_unmultiplied([18, 18], &eye_rgba);
+                    let eye_tex = ui.ctx().load_texture_cached(
+                        format!("dlg_eye_{}", v.show_password as u8),
+                        egui::Id::unique((
+                            "dlg_eye",
+                            v.show_password,
+                            (strong.r(), strong.g(), strong.b()),
+                        )),
+                        eye_img,
+                        egui::TextureOptions::LINEAR,
+                    );
+                    let eye_rect = egui::Rect::from_center_size(
+                        egui::pos2(ed_resp.rect.right() - 18.0, ed_resp.rect.center().y),
+                        egui::vec2(18.0, 18.0),
+                    );
+                    ui.painter().image(
+                        eye_tex.id(),
+                        eye_rect,
+                        egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+                        egui::Color32::WHITE,
+                    );
+                    let eye_resp =
+                        ui.interact(eye_rect, egui::Id::unique("pwd_eye"), egui::Sense::click());
+                    if eye_resp.hovered() {
+                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                    }
+                    if eye_resp.clicked() {
+                        v.show_password = !v.show_password;
+                        // Keep the caret in the field after the toggle.
+                        ed_resp.request_focus();
+                    }
+
+                    if !v.focus_done {
+                        // Open with the caret in the field (reference dialog).
+                        ui.memory_mut(|m| m.request_focus(egui::Id::unique(FIELD_ID)));
+                        v.focus_done = true;
+                    }
+
+                    // Reserved error row (stable layout; empty when no error).
+                    let (err_rect, _) = ui.allocate_exact_size(
+                        egui::vec2(ui.available_width(), ERR_H),
+                        egui::Sense::hover(),
+                    );
+                    if !v.error.is_empty() {
+                        ui.painter().text(
+                            err_rect.min,
+                            egui::Align2::LEFT_TOP,
+                            &v.error,
+                            egui::FontId::proportional(12.0),
+                            egui::Color32::RED,
+                        );
+                    }
+                    ui.add_space(4.0);
+                    // Reference order on screen: OK left, Cancel right; the
+                    // focused (default) button carries the accent ring. The row is
+                    // allocated at the FIELD width, so its right edge (Cancel) stays
+                    // flush with the field's right edge instead of the panel edge
+                    // (user report 23.12.2026), with a wider gap between buttons.
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(col_w, super::widgets::CTRL_H),
+                        egui::Layout::right_to_left(egui::Align::Center),
+                        |ui| {
+                            ui.spacing_mut().item_spacing.x = 12.0;
+                            let cancel = super::prompt::dialog_button(
+                                ui,
+                                "prohibit",
+                                i18n::tr("Cancel"),
+                                false,
+                            )
+                            .clicked();
+                            let ok =
+                                super::prompt::dialog_button(ui, "check", i18n::tr("OK"), true)
+                                    .clicked();
+                            if ok || ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                                outcome = BodyOutcome::Ok(std::mem::take(&mut v.input));
+                            } else if cancel {
+                                outcome = BodyOutcome::Cancel;
+                            }
+                        },
+                    );
+                });
             });
             bottom = ui.cursor().min.y;
         });
@@ -289,10 +287,7 @@ pub fn password_content_size() -> [f32; 2] {
         .collect();
         let mut v = PasswordVisual::default();
         let prompt = i18n::tr("Enter the sudo password (the saved one):");
-        let subline = i18n::tr_f(
-            "Authentication of user {user}",
-            &[("user", "user")],
-        );
+        let subline = i18n::tr_f("Authentication of user {user}", &[("user", "user")]);
         let mut bottom = 0.0;
         // `password_body` owns its framed panel; it returns the content
         // bottom (the panel itself fills the probe window, so measuring the
@@ -326,9 +321,9 @@ impl PasswordState {
             self.visual.error = i18n::tr("Please enter the password.");
             return PasswordOutcome::Continue;
         }
-        let (stored_hash, stored_salt) = self.shared.with_config(|c| {
-            (c.sudo_pass_hash.clone(), c.sudo_pass_salt.clone())
-        });
+        let (stored_hash, stored_salt) = self
+            .shared
+            .with_config(|c| (c.sudo_pass_hash.clone(), c.sudo_pass_salt.clone()));
 
         // Compare against the stored hash if present.
         if !stored_hash.is_empty() && !stored_salt.is_empty() {
@@ -394,8 +389,7 @@ impl PasswordState {
         } else {
             i18n::tr_f("Authentication of user {user}", &[("user", user.as_str())])
         };
-        let (body_outcome, _bottom) =
-            password_body(ui, &mut self.visual, &prompt, &subline);
+        let (body_outcome, _bottom) = password_body(ui, &mut self.visual, &prompt, &subline);
         match body_outcome {
             BodyOutcome::Ok(raw) => self.submit(raw),
             BodyOutcome::Continue => PasswordOutcome::Continue,
@@ -467,7 +461,10 @@ mod tests {
         let size = password_content_size();
         assert!(size[1] > 160.0, "content-fit height too small: {size:?}");
         render_headless(&mut state, size[0], size[1]);
-        assert!(state.visual.focus_done, "field grabs focus on the first frame");
+        assert!(
+            state.visual.focus_done,
+            "field grabs focus on the first frame"
+        );
         assert!(!state.visual.show_password);
         // The eye toggle flips the mask state.
         state.visual.show_password = true;
@@ -536,10 +533,9 @@ mod tests {
         // shape on the same rect) with every stroke colour seen on it.
         let mut uniq: Vec<(egui::Rect, Vec<egui::Color32>)> = Vec::new();
         for (rect, stroke) in buttons {
-            match uniq
-                .iter_mut()
-                .find(|(u, _)| (u.left() - rect.left()).abs() < 1.0 && (u.top() - rect.top()).abs() < 1.0)
-            {
+            match uniq.iter_mut().find(|(u, _)| {
+                (u.left() - rect.left()).abs() < 1.0 && (u.top() - rect.top()).abs() < 1.0
+            }) {
                 Some((_, strokes)) => strokes.push(stroke),
                 None => uniq.push((rect, vec![stroke])),
             }

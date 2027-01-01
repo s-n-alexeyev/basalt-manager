@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use crate::engine_update;
 use crate::paths;
-use crate::ui::{install, Shared};
+use crate::ui::{Shared, install};
 
 #[derive(Debug, Default)]
 pub struct UpdateScheduler {
@@ -81,10 +81,18 @@ pub fn update_check_decision(
         None
     };
     if !ok || !engine_update::is_newer_version(remote, local) {
-        return CheckDecision { new_local, offered: None, prompted: None };
+        return CheckDecision {
+            new_local,
+            offered: None,
+            prompted: None,
+        };
     }
     if remote == prompted {
-        return CheckDecision { new_local, offered: None, prompted: None };
+        return CheckDecision {
+            new_local,
+            offered: None,
+            prompted: None,
+        };
     }
     CheckDecision {
         new_local,
@@ -156,7 +164,11 @@ fn spawn_warm(shared: &Shared) -> Receiver<String> {
     let (tx, rx) = std::sync::mpsc::channel();
     let service = {
         let s = shared.with_config(|c| c.service.trim().to_string());
-        if s.is_empty() { paths::DEFAULT_SERVICE.to_string() } else { s }
+        if s.is_empty() {
+            paths::DEFAULT_SERVICE.to_string()
+        } else {
+            s
+        }
     };
     let sh = shared.clone();
     let rt = shared.rt.clone();
@@ -176,7 +188,11 @@ fn spawn_check(shared: &Shared) -> Receiver<CheckResult> {
     let (tx, rx) = std::sync::mpsc::channel();
     let service = {
         let s = shared.with_config(|c| c.service.trim().to_string());
-        if s.is_empty() { paths::DEFAULT_SERVICE.to_string() } else { s }
+        if s.is_empty() {
+            paths::DEFAULT_SERVICE.to_string()
+        } else {
+            s
+        }
     };
     let sh = shared.clone();
     let rt = shared.rt.clone();
@@ -258,13 +274,23 @@ pub fn tick(shared: &Shared, wizard_open: bool, transfer_busy: bool) {
         }
 
         // 2. In-flight update check finished.
-        let current = shared.engine_version.lock().map(|v| v.clone()).unwrap_or_default();
+        let current = shared
+            .engine_version
+            .lock()
+            .map(|v| v.clone())
+            .unwrap_or_default();
         if let Some(rx) = st.check_rx.as_ref() {
             if let Ok(res) = rx.try_recv() {
                 st.check_rx = None;
                 st.in_flight = false;
-                let decision =
-                    update_check_decision(res.ok, &res.local, &res.remote, &res.url, &current, &st.prompted_version);
+                let decision = update_check_decision(
+                    res.ok,
+                    &res.local,
+                    &res.remote,
+                    &res.url,
+                    &current,
+                    &st.prompted_version,
+                );
                 if let Some(v) = decision.new_local {
                     local_update = Some(v);
                 }
@@ -272,7 +298,9 @@ pub fn tick(shared: &Shared, wizard_open: bool, transfer_busy: bool) {
                     st.prompted_version = p;
                 }
                 if let Some((remote, url, local)) = decision.offered {
-                    if transfer_busy || shared.transfers.load(std::sync::atomic::Ordering::SeqCst) > 0 {
+                    if transfer_busy
+                        || shared.transfers.load(std::sync::atomic::Ordering::SeqCst) > 0
+                    {
                         st.pending_offer = Some((remote, url, local));
                     } else {
                         actions.push(CheckAction::Offer(remote, url, local));
@@ -308,7 +336,8 @@ pub fn tick(shared: &Shared, wizard_open: bool, transfer_busy: bool) {
         }
         if let Some(due) = st.next_recurring_at {
             if now >= due {
-                st.next_recurring_at = Some(now + Duration::from_secs((st.interval_h.max(1) as u64) * 3600));
+                st.next_recurring_at =
+                    Some(now + Duration::from_secs((st.interval_h.max(1) as u64) * 3600));
                 actions.push(CheckAction::Check);
             }
         }
@@ -367,9 +396,18 @@ mod tests {
         assert_eq!(loc.new_local.as_deref(), Some("1.0"));
         assert_eq!(loc.offered, None);
         // Failed check or non-newer remote → nothing.
-        assert_eq!(update_check_decision(false, "1.0", "9.9", "u", "", "").offered, None);
-        assert_eq!(update_check_decision(true, "1.2", "1.1", "u", "", "").offered, None);
-        assert_eq!(update_check_decision(true, "1.1", "1.1", "u", "", "").offered, None);
+        assert_eq!(
+            update_check_decision(false, "1.0", "9.9", "u", "", "").offered,
+            None
+        );
+        assert_eq!(
+            update_check_decision(true, "1.2", "1.1", "u", "", "").offered,
+            None
+        );
+        assert_eq!(
+            update_check_decision(true, "1.1", "1.1", "u", "", "").offered,
+            None
+        );
     }
 
     #[test]

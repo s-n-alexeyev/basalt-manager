@@ -198,10 +198,7 @@ fn torrent_body(ui: &mut Ui, done: usize, total: usize, cancelled: &mut bool) {
     } else {
         i18n::tr_f(
             "Creating torrent: {done} / {total} pieces",
-            &[
-                ("done", &done.to_string()),
-                ("total", &total.to_string()),
-            ],
+            &[("done", &done.to_string()), ("total", &total.to_string())],
         )
     };
     ui.label(egui::RichText::new(label).strong());

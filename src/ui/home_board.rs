@@ -740,6 +740,13 @@ impl BoardView {
             .heart_last
             .map(|l| now.duration_since(l).as_secs_f32().clamp(0.0, 0.1))
             .unwrap_or(0.0);
+        if self.heart_last.is_none() {
+            // First tick after a reset: skip the still diastole hold so the
+            // beat starts immediately when the placeholder is accepted
+            // (user request 31.12.2026: pauses minimal BETWEEN accepting the
+            // animation; the cycle shape itself stays untouched).
+            self.heart_clock = HEART_CYCLE * 0.30;
+        }
         self.heart_last = Some(now);
         self.heart_clock += dt;
         self.heart_active = true;
@@ -2496,9 +2503,7 @@ fn paint_weights_sweep(p: &Painter, layout: &MapLayout, heat: &[f32], pal: &Boar
 /// the upright full state because the hourglass is 180°-symmetric).
 const HG_FLOW_DUR: f32 = 3.0;
 /// Minimal still pause in the cycle (user request 31.12.2026:
-/// Minimal still pause in the cycle (user request 31.12.2026:
-/// «паузы … должны быть минимальные везде»).
-const HG_PAUSE_DUR: f32 = 0.1;
+const HG_PAUSE_DUR: f32 = 0.45;
 const HG_FLIP_DUR: f32 = 0.85;
 const HG_CYCLE: f32 = HG_FLOW_DUR + HG_PAUSE_DUR + HG_FLIP_DUR;
 
@@ -2911,26 +2916,25 @@ fn spiral_tone(ux: f32, uy: f32, clock: f32) -> f32 {
 /// Heartbeat phases (user reference 31.12.2026: diastole → onset → peak
 /// systole → relaxation): (scale, glow) keyframes over the cycle,
 /// smoothstep-eased between them.
+/// Heartbeat cycle length (seconds).
+const HEART_CYCLE: f32 = 1.6;
+
 fn heart_phase(clock: f32) -> (f32, f32) {
-    const T: f32 = 1.6;
-    let t = (clock % T) / T;
+    let t = clock.rem_euclid(HEART_CYCLE) / HEART_CYCLE;
     let smooth = |a: f32, b: f32, u: f32| {
         let u = u.clamp(0.0, 1.0);
         a + (b - a) * (u * u * (3.0 - 2.0 * u))
     };
-    // Minimal still holds everywhere (user request 31.12.2026: «паузы
-    // минимальные везде»): the diastole plateau is a short rest, the rest
-    // of the cycle is motion.
-    if t < 0.10 {
+    if t < 0.30 {
         (0.88, 0.30)
-    } else if t < 0.30 {
-        let u = (t - 0.10) / 0.20;
+    } else if t < 0.45 {
+        let u = (t - 0.30) / 0.15;
         (smooth(0.88, 1.00, u), smooth(0.30, 0.65, u))
-    } else if t < 0.50 {
-        let u = (t - 0.30) / 0.20;
+    } else if t < 0.62 {
+        let u = (t - 0.45) / 0.17;
         (smooth(1.00, 1.08, u), smooth(0.65, 1.00, u))
     } else {
-        let u = (t - 0.50) / 0.50;
+        let u = (t - 0.62) / 0.38;
         (smooth(1.08, 0.88, u), smooth(1.00, 0.30, u))
     }
 }
@@ -4849,7 +4853,7 @@ mod tests {
     fn heart_phase_keyframes_and_mask() {
         let (s0, g0) = heart_phase(0.0);
         assert!((s0 - 0.88).abs() < 1e-3 && (g0 - 0.30).abs() < 1e-3);
-        let (_, gp) = heart_phase(1.6 * 0.50 - 1e-6);
+        let (_, gp) = heart_phase(1.6 * 0.62);
         assert!(gp > 0.95, "peak systole glow: {gp}");
         let (sr, gr) = heart_phase(1.6 - 1e-3);
         assert!(sr < 1.0 && gr < 0.4, "relaxation returns: {sr} {gr}");

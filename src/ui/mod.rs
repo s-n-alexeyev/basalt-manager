@@ -188,6 +188,12 @@ pub struct Context {
     /// Full SSE dashboard snapshot (requests, slots, totals, hardware, expert
     /// map) for the Overview Console page; kept in-process, not on IPC.
     pub engine_dashboard: Arc<Mutex<Option<crate::engine_dashboard::EngineDashboard>>>,
+    /// Wake-up slot for background threads: filled on the first UI frame,
+    /// `request_repaint` after each dashboard snapshot / models poll result
+    /// so a status change (placeholder animations, loading hourglass) shows
+    /// on the NEXT frame instead of the next idle tick (user request
+    /// 31.12.2026: the pause before an animation must be gone everywhere).
+    pub ui_wake: Arc<Mutex<Option<egui::Context>>>,
     /// Current engine version for the dynamic menu item (original
     /// `_engine_menu_text`): warm-read at startup and set after installs.
     pub engine_version: Mutex<String>,
@@ -244,6 +250,7 @@ pub fn new_context(cfg: Config, sudo: Sudo, rt: Handle) -> Shared {
         transfer_details: Arc::new(Mutex::new(Vec::new())),
         engine_activity: Arc::new(Mutex::new(None)),
         engine_dashboard: Arc::new(Mutex::new(None)),
+        ui_wake: Arc::new(Mutex::new(None)),
         engine_version: Mutex::new(String::new()),
         install_requests: Mutex::new(Vec::new()),
         wizard_requests: Mutex::new(Vec::new()),

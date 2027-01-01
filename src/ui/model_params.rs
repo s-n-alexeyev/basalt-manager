@@ -26,9 +26,17 @@ struct Combo {
 }
 
 impl Combo {
-    fn new(options: Vec<String>, values: Vec<Option<Value>>, initial: Option<&Value>, enabled: bool) -> Self {
+    fn new(
+        options: Vec<String>,
+        values: Vec<Option<Value>>,
+        initial: Option<&Value>,
+        enabled: bool,
+    ) -> Self {
         let sel = match initial {
-            Some(iv) => values.iter().position(|v| v.as_ref() == Some(iv)).unwrap_or(0),
+            Some(iv) => values
+                .iter()
+                .position(|v| v.as_ref() == Some(iv))
+                .unwrap_or(0),
             None => 0,
         };
         Self {
@@ -127,7 +135,9 @@ impl ModelParamsApp {
         let meta = gguf::read_basalt_pack_meta(&model_path);
         let summary = gguf::gguf_summary(&meta);
         let hw = gguf::ensure_hardware();
-        let pack_size = std::fs::metadata(&model_path).map(|m| m.len() as i64).unwrap_or(0);
+        let pack_size = std::fs::metadata(&model_path)
+            .map(|m| m.len() as i64)
+            .unwrap_or(0);
         let arch = summary.arch.clone();
         let known = gguf::arch_known(&arch);
         let initial = gguf::suggest_model_entry(&arch, &summary, &hw, pack_size);
@@ -141,7 +151,9 @@ impl ModelParamsApp {
                     .and_then(|v| v.as_array())
                     .map(|arr| {
                         arr.iter()
-                            .filter_map(|e| e.get("alias").and_then(|v| v.as_str()).map(str::to_string))
+                            .filter_map(|e| {
+                                e.get("alias").and_then(|v| v.as_str()).map(str::to_string)
+                            })
                             .collect()
                     })
                     .unwrap_or_default()
@@ -155,27 +167,49 @@ impl ModelParamsApp {
 
         // kv options from arch spec.
         let kv_opts = gguf::arch_kv_options(&arch);
-        let kv_values: Vec<Option<Value>> = kv_opts.iter().map(|s| Some(Value::from(s.clone()))).collect();
+        let kv_values: Vec<Option<Value>> = kv_opts
+            .iter()
+            .map(|s| Some(Value::from(s.clone())))
+            .collect();
         let kv = Combo::new(kv_opts, kv_values, get("kv"), known);
 
         // context steps up to the cap.
-        let cap = if known { 262144 } else { if summary.context > 0 { summary.context as i64 } else { 1048576 } };
+        let cap = if known {
+            262144
+        } else {
+            if summary.context > 0 {
+                summary.context as i64
+            } else {
+                1048576
+            }
+        };
         let mut ctx_steps: Vec<i64> = CTX_STEPS.iter().cloned().filter(|s| *s <= cap).collect();
         if ctx_steps.is_empty() {
             ctx_steps = vec![cap];
         }
         let ctx_opts: Vec<String> = ctx_steps.iter().map(|s| s.to_string()).collect();
-        let ctx_values: Vec<Option<Value>> = ctx_steps.iter().map(|s| Some(Value::from(*s))).collect();
+        let ctx_values: Vec<Option<Value>> =
+            ctx_steps.iter().map(|s| Some(Value::from(*s))).collect();
         let ctx = Combo::new(ctx_opts, ctx_values, get("max-context"), true);
 
         let mode = Combo::new(
-            vec!["(default)".into(), "peer".into(), "split".into(), "pool".into()],
+            vec![
+                "(default)".into(),
+                "peer".into(),
+                "split".into(),
+                "pool".into(),
+            ],
             vec![None, str_val("peer"), str_val("split"), str_val("pool")],
             get("gpu-mode"),
             known,
         );
         let vision = Combo::new(
-            vec!["(default)".into(), "dynamic".into(), "cpu".into(), "off".into()],
+            vec![
+                "(default)".into(),
+                "dynamic".into(),
+                "cpu".into(),
+                "off".into(),
+            ],
             vec![None, str_val("dynamic"), str_val("cpu"), str_val("off")],
             get("vision"),
             known,
@@ -189,8 +223,13 @@ impl ModelParamsApp {
         let spec = Combo::new(spec_opts.clone(), spec_values.clone(), get("spec"), known);
         let suffix = Combo::new(spec_opts, spec_values, get("suffix-draft"), known);
 
-        let prior_opts: Vec<String> =
-            vec!["Engine default".into(), "true".into(), "0.5".into(), "1".into(), "2".into()];
+        let prior_opts: Vec<String> = vec![
+            "Engine default".into(),
+            "true".into(),
+            "0.5".into(),
+            "1".into(),
+            "2".into(),
+        ];
         let prior_values: Vec<Option<Value>> = vec![
             None,
             Some(Value::from(true)),
@@ -199,8 +238,13 @@ impl ModelParamsApp {
             Some(Value::from(2)),
         ];
         let prior = Combo::new(prior_opts, prior_values, get("route-prior"), known);
-        let tail_opts: Vec<String> =
-            vec!["Engine default".into(), "true".into(), "1".into(), "2".into(), "3".into()];
+        let tail_opts: Vec<String> = vec![
+            "Engine default".into(),
+            "true".into(),
+            "1".into(),
+            "2".into(),
+            "3".into(),
+        ];
         let tail_values: Vec<Option<Value>> = vec![
             None,
             Some(Value::from(true)),
@@ -210,7 +254,10 @@ impl ModelParamsApp {
         ];
         let tail = Combo::new(tail_opts, tail_values, get("route-tail-skip"), known);
 
-        let gpu = get("gpu").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        let gpu = get("gpu")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
         let vram_reserve = get_i64("vram-reserve-mib").unwrap_or(500);
         let reserve_touched = get("vram-reserve-mib").is_some();
 
@@ -218,7 +265,9 @@ impl ModelParamsApp {
         let profile = gguf::hardware_profile(&hw);
         let mut hints = Vec::new();
         if profile.low_vram {
-            hints.push(i18n::tr("Low-VRAM card: a smaller KV cache and context were chosen."));
+            hints.push(i18n::tr(
+                "Low-VRAM card: a smaller KV cache and context were chosen.",
+            ));
         }
         if !known {
             hints.push(i18n::tr(
@@ -299,11 +348,14 @@ impl ModelParamsApp {
             Some(&params),
         ) {
             Ok((cfg_path, alias)) => {
-                self.status = i18n::tr_f("Registered {name} as {alias} in {cfg}", &[
-                    ("name", &self.model_name),
-                    ("alias", &alias),
-                    ("cfg", &cfg_path),
-                ]);
+                self.status = i18n::tr_f(
+                    "Registered {name} as {alias} in {cfg}",
+                    &[
+                        ("name", &self.model_name),
+                        ("alias", &alias),
+                        ("cfg", &cfg_path),
+                    ],
+                );
                 self.done = true;
             }
             Err(e) => {
@@ -399,4 +451,3 @@ impl ModelParamsApp {
         }
     }
 }
-

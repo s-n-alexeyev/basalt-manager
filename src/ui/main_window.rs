@@ -1719,8 +1719,13 @@ impl HomePage {
                             .collect();
                         super::apply_server_model_states(&self.shared, &states);
                         self.server_models = rows;
+                        // Repaint now so a `loading` status (the hourglass
+                        // placeholder) shows without waiting for the next
+                        // idle tick (user request 31.12.2026).
+                        ctx.request_repaint();
                     } else {
                         self.server_models.clear();
+                        ctx.request_repaint();
                     }
                 }
                 Err(std::sync::mpsc::TryRecvError::Empty) => {}
@@ -1864,6 +1869,10 @@ impl HomePage {
         if let Some((id, verb)) = model_pick {
             super::post_model_action(shared, &id, verb);
             self.last_models_poll = Instant::now() - Duration::from_secs(2);
+            // Poll /v1/models on the next frame so the `loading` status
+            // (hourglass placeholder) appears without waiting for the idle
+            // tick (user request 31.12.2026: no pause before an animation).
+            ui.ctx().request_repaint();
         }
         if let Some((e, _)) = &self.engine_card.last_error {
             ui.add_space(2.0);

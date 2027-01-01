@@ -117,11 +117,8 @@ pub fn apply_smaller_memory(shared: &Shared) -> Result<(), String> {
 /// the new port and restarts the engine.
 pub fn offer_port_busy_start(shared: Shared, port: u16) {
     std::thread::spawn(move || {
-        let failure = startfail::explain_failure(
-            &["bind: address already in use".to_string()],
-            1,
-            port,
-        );
+        let failure =
+            startfail::explain_failure(&["bind: address already in use".to_string()], 1, port);
         handle_failure(&shared, failure);
     });
 }
@@ -281,11 +278,7 @@ pub fn spawn_start_watch(
             // Another program was already listening on this port when we
             // launched; the new process exits without binding. The engine may
             // not print the bind error, so force the port conflict remedy.
-            startfail::explain_failure(
-                &["bind: address already in use".to_string()],
-                1,
-                port,
-            )
+            startfail::explain_failure(&["bind: address already in use".to_string()], 1, port)
         } else {
             startfail::explain_failure(&lines, 1, port)
         };
