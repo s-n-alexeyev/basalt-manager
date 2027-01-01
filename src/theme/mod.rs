@@ -1,11 +1,13 @@
 //! Application color theme: semantic tokens, KDE Color Scheme compatibility
 //! and the theme catalog.
 //!
-//! The on-disk format is KDE's `.colors` INI format. Standard KDE sections map
-//! to the core UI roles; Basalt-specific tokens that KDE has no role for
-//! (tab surfaces, Overview tiers, heat ramp, JSON syntax, …) live in the
-//! optional `[Basalt:Palette]` section. External KDE schemes without that
-//! extension remain usable: their missing tokens are derived from the scheme.
+//! The on-disk format is KDE's `.colors` INI format and a theme is a real KDE
+//! scheme: only standard KDE roles are stored (user decision 01.01.2027, «в теме
+//! KDE нет таких параметров — не надо изобретать новые цвета параметров»). Every
+//! other application color (tab surfaces, Overview tiers, heat ramp, JSON
+//! syntax, …) is derived from those roles plus the accent — see
+//! [`kde::resolve`]. A legacy `[Basalt:Palette]` extension is ignored on read
+//! and dropped on write.
 
 pub mod catalog;
 pub mod kde;
@@ -125,7 +127,6 @@ pub struct ThemeTokens {
     pub header: Rgb,
     pub field: Rgb,
     pub table_hover: Rgb,
-    pub bench_page: Rgb,
     pub tooltip: Rgb,
     pub border: Rgb,
     pub pane_border: Rgb,
@@ -199,7 +200,6 @@ impl ThemeTokens {
             header,
             field: Rgb(0x22, 0x26, 0x2A),
             table_hover: Rgb(43, 46, 53),
-            bench_page: Rgb(0x17, 0x19, 0x1A),
             tooltip: pane,
             border,
             pane_border,
@@ -267,7 +267,6 @@ impl ThemeTokens {
             header,
             field: Rgb(0xF4, 0xF5, 0xF7),
             table_hover: Rgb(237, 241, 247),
-            bench_page: Rgb(0xE9, 0xEB, 0xEF),
             tooltip: pane,
             border,
             pane_border,
@@ -339,7 +338,6 @@ impl ThemeTokens {
             "header" => self.header,
             "field" => self.field,
             "table_hover" => self.table_hover,
-            "bench_page" => self.bench_page,
             "tooltip" => self.tooltip,
             "border" => self.border,
             "pane_border" => self.pane_border,
@@ -402,7 +400,6 @@ impl ThemeTokens {
             "header" => self.header = value,
             "field" => self.field = value,
             "table_hover" => self.table_hover = value,
-            "bench_page" => self.bench_page = value,
             "tooltip" => self.tooltip = value,
             "border" => self.border = value,
             "pane_border" => self.pane_border = value,

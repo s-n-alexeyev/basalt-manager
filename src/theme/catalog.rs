@@ -101,9 +101,20 @@ fn builtin(id: &str) -> Theme {
     let source = if dark { BUILTIN_DARK } else { BUILTIN_LIGHT };
     match KdeScheme::parse(source) {
         Ok(scheme) => {
-            let tokens = super::kde::resolve(&scheme);
-            let accent = tokens.accent;
-            let _ = accent;
+            // The embedded Basalt schemes carry their canonical look in the
+            // `basalt_dark`/`basalt_light` recipe (the same one the System
+            // theme uses); only the accent is read from the scheme's
+            // `Colors:Selection` role. Deriving the built-in surfaces from the
+            // generic KDE resolver instead would shift approved tones (tab /
+            // hover / info / row colors) away from the System theme.
+            let accent = scheme
+                .get_rgb("Colors:Selection", "BackgroundNormal")
+                .unwrap_or_else(|| fallback_accent(!dark));
+            let tokens = if dark {
+                ThemeTokens::basalt_dark(accent)
+            } else {
+                ThemeTokens::basalt_light(accent)
+            };
             Theme {
                 id: id.to_string(),
                 name: scheme.name().unwrap_or_else(|| {
@@ -155,7 +166,13 @@ fn load_user(stem: &str) -> Result<Theme, String> {
 
 fn load_kde_file(path: &Path) -> Result<Theme, String> {
     let scheme = load_scheme_file(path)?;
-    let tokens = super::kde::resolve(&scheme);
+    // Ready-made KDE schemes honor the KDE *global* accent (`kdeglobals`
+    // `[General]/AccentColor`, chosen from the wallpaper or by hand) exactly
+    // like Plasma re-tints an applied scheme; without it the scheme keeps its
+    // own `Colors:Selection` accent (user request 01.01.2027).
+    let accent_override = crate::config::detect_kde_global_accent()
+        .map(|a| super::Rgb(a[0], a[1], a[2]));
+    let tokens = super::kde::resolve_with_accent(&scheme, accent_override);
     let name = scheme.name().unwrap_or_else(|| {
         path.file_stem()
             .map(|x| x.to_string_lossy().to_string())
@@ -324,9 +341,11 @@ pub fn create_user_theme(stem: &str, name: &str, tokens: &ThemeTokens) -> Result
     load_user(&final_stem)
 }
 
-/// Save an existing user theme, preserving unknown keys from its original
-/// file when a scheme is supplied.
-pub fn save_user_theme(theme: &Theme, tokens: &ThemeTokens) -> Result<PathBuf, String> {
+/// Save an existing user theme by writing its (edited) KDE scheme. The scheme
+/// is stored as-is — every standard KDE role and any unknown key round-trips —
+/// with the legacy `[Basalt:Palette]` extension dropped and `General` names
+/// refreshed. The source of truth is the scheme, not a token list.
+pub fn save_user_scheme(theme: &Theme, scheme: &KdeScheme) -> Result<PathBuf, String> {
     let path = theme
         .path
         .clone()
@@ -334,14 +353,6 @@ pub fn save_user_theme(theme: &Theme, tokens: &ThemeTokens) -> Result<PathBuf, S
     if !path.starts_with(themes_dir()) {
         return Err("refusing to write outside the application theme directory".to_string());
     }
-    let mut scheme = theme.scheme.clone().unwrap_or_else(|| {
-        KdeScheme::parse(if theme.light {
-            BUILTIN_LIGHT
-        } else {
-            BUILTIN_DARK
-        })
-        .unwrap()
-    });
     let stem = path
         .file_stem()
         .map(|x| x.to_string_lossy().to_string())
@@ -351,13 +362,19 @@ pub fn save_user_theme(theme: &Theme, tokens: &ThemeTokens) -> Result<PathBuf, S
     } else {
         theme.name.clone()
     };
-    let text = scheme.write(&name, &stem, tokens);
+    let mut out = scheme.clone();
+    out.remove_section("Basalt:Palette");
+    out.set("General", "ColorScheme", &stem);
+    out.set("General", "Name", &name);
+    let text = out.render();
     atomic_write(&path, &text)?;
     Ok(path)
 }
 
 /// Import an external KDE scheme into the application catalog as an editable
-/// user theme. The source file is not modified.
+/// user theme. The source file is not modified. The scheme is copied as-is
+/// (only the legacy `[Basalt:Palette]` extension is dropped and `General`
+/// names refreshed), so every KDE role of the source survives the import.
 pub fn import_kde_scheme(source: &Path) -> Result<Theme, String> {
     let scheme = load_scheme_file(source)?;
     let stem = source
@@ -369,11 +386,12 @@ pub fn import_kde_scheme(source: &Path) -> Result<Theme, String> {
     std::fs::create_dir_all(themes_dir())
         .map_err(|error| format!("cannot create theme directory: {error}"))?;
     let final_stem = unique_stem(stem)?;
-    let tokens = super::kde::resolve(&scheme);
     let mut target = scheme;
-    let text = target.write(&name, &final_stem, &tokens);
+    target.remove_section("Basalt:Palette");
+    target.set("General", "ColorScheme", &final_stem);
+    target.set("General", "Name", &name);
     let path = themes_dir().join(format!("{final_stem}.colors"));
-    atomic_write(&path, &text)?;
+    atomic_write(&path, &target.render())?;
     load_user(&final_stem)
 }
 
@@ -476,10 +494,17 @@ mod tests {
         assert!(dir.join("demo.colors").is_file());
 
         let reloaded = load(&theme.id);
-        assert_eq!(reloaded.tokens, tokens);
-        let mut changed = tokens;
-        changed.set("page", Rgb(12, 34, 56));
-        save_user_theme(&reloaded, &changed).unwrap();
+        // Primary KDE roles round-trip exactly; the derived colors (tabs, heat,
+        // JSON, …) are recomputed from the scheme, not stored.
+        assert_eq!(reloaded.tokens.page, tokens.page);
+        assert_eq!(reloaded.tokens.pane, tokens.pane);
+        assert_eq!(reloaded.tokens.accent, tokens.accent);
+        assert_eq!(reloaded.tokens.text, tokens.text);
+
+        // Edit a role through the scheme and save it back.
+        let mut scheme = reloaded.scheme.clone().unwrap();
+        scheme.set("Colors:Window", "BackgroundNormal", "12,34,56");
+        save_user_scheme(&reloaded, &scheme).unwrap();
         let reloaded = load(&theme.id);
         assert_eq!(reloaded.tokens.page, Rgb(12, 34, 56));
         assert_eq!(reloaded.tokens.pane, tokens.pane);
@@ -492,6 +517,9 @@ mod tests {
 
     #[test]
     fn external_kde_scheme_is_readable_without_copying() {
+        // Force «no global accent» so the assertion does not depend on the
+        // host's kdeglobals; the scheme keeps its own accent.
+        let _accent = crate::config::set_test_global_accent(None);
         let root = temp_root("external");
         let path = root.join("External.colors");
         std::fs::write(
@@ -505,6 +533,31 @@ mod tests {
         assert_eq!(theme.tokens.page, Rgb(10, 20, 30));
         assert_eq!(theme.tokens.pane, Rgb(20, 30, 40));
         assert_eq!(theme.tokens.accent, Rgb(80, 120, 200));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A ready-made KDE scheme honors the KDE global accent (`kdeglobals`
+    /// `[General]/AccentColor`, e.g. picked from the wallpaper) over its own
+    /// `Colors:Selection` accent (user request 01.01.2027).
+    #[test]
+    fn kde_theme_uses_global_accent_over_scheme_accent() {
+        let _accent = crate::config::set_test_global_accent(Some([200, 30, 90]));
+        let root = temp_root("external-accent");
+        let path = root.join("ExternalAccents.colors");
+        std::fs::write(
+            &path,
+            "[General]\nName=Ext\n\n[Colors:Window]\nBackgroundNormal=10,20,30\nForegroundNormal=240,240,240\n\n[Colors:Selection]\nBackgroundNormal=80,120,200\nForegroundNormal=255,255,255\n",
+        )
+        .unwrap();
+        let theme = load(&super::kde_theme_id(&path));
+        assert_eq!(theme.source, super::ThemeSource::Kde);
+        // The global accent replaces the scheme's own selection accent, and the
+        // whole accent family (link, heat midpoint) follows it.
+        assert_eq!(theme.tokens.accent, Rgb(200, 30, 90));
+        assert_eq!(theme.tokens.link, Rgb(200, 30, 90));
+        assert_eq!(theme.tokens.heat_3, Rgb(200, 30, 90));
+        // Surfaces still come from the scheme.
+        assert_eq!(theme.tokens.page, Rgb(10, 20, 30));
         let _ = std::fs::remove_dir_all(&root);
     }
 }

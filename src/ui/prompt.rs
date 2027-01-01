@@ -580,12 +580,18 @@ fn prompt_body(
             }
             ui.add_space(8.0);
             let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
-            // Reference order: affirmative left, negative right.
+            // Reference order: affirmative left, negative right. The answer is
+            // the checkbox state ONLY when a checkbox is present; without one
+            // the affirmative button means plain «yes» (a 0-valued `input_value`
+            // must not turn «Delete» into a refusal — that silently cancelled
+            // every confirmation without a checkbox, e.g. theme deletion).
+            let has_checkbox = checkbox.is_some();
             super::widgets::right_in_row(ui, |ui| {
                 let cancel = dialog_button(ui, "prohibit", negative.clone(), false).clicked();
                 let ok = dialog_button(ui, "check", affirmative.clone(), true).clicked();
                 if ok || enter {
-                    *finish = Some(PromptAnswer::Confirm(Some(*input_value != 0)));
+                    let checked = !has_checkbox || *input_value != 0;
+                    *finish = Some(PromptAnswer::Confirm(Some(checked)));
                 } else if cancel {
                     *finish = Some(PromptAnswer::Confirm(None));
                 }
@@ -915,6 +921,145 @@ mod tests {
         );
         assert!(joined.contains("Remove torrent"), "affirmative: {joined}");
         assert!(joined.contains("Cancel"), "negative: {joined}");
+    }
+
+    /// A Confirm WITHOUT a checkbox answers `Some(true)` on the affirmative
+    /// button. Regression for user report 01.01.2027 («удаление созданной темы
+    /// не работает»): the 0-valued input buffer used to turn «Delete» into
+    /// `Some(false)`, so every confirmation without a checkbox (theme delete,
+    /// the uv install offer) was silently treated as a refusal. With a checkbox
+    /// present the answer is still the checkbox state (untouched = `false`).
+    #[test]
+    fn confirm_affirmative_follows_checkbox_only_when_present() {
+        let ctx = measure_context();
+        let _guard = measure_guard();
+        let input = |ev: Vec<egui::Event>| {
+            let mut i = egui::RawInput::default();
+            i.screen_rect = Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(560.0, 400.0),
+            ));
+            i.viewports = std::iter::once((
+                egui::ViewportId::ROOT,
+                egui::ViewportInfo {
+                    inner_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(560.0, 400.0),
+                    )),
+                    ..Default::default()
+                },
+            ))
+            .collect();
+            i.events = ev;
+            i
+        };
+        // --- no checkbox: affirmative = Some(true) ---
+        let spec = PromptSpec::Confirm {
+            title: "Delete theme".into(),
+            text: "Delete the theme?".into(),
+            checkbox: None,
+            affirmative: "Delete".into(),
+            negative: "Cancel".into(),
+        };
+        let mut finish: Option<PromptAnswer> = None;
+        let mut iv = 0i32;
+        let mut it = String::new();
+        let mut out = ctx.run_ui(input(vec![]), |ui| {
+            modal_frame(ui, |ui| {
+                prompt_body(ui, &spec, &mut iv, &mut it, &mut finish);
+            });
+        });
+        out.textures_delta.clear();
+        let rect = out
+            .shapes
+            .iter()
+            .find_map(|sh| match &sh.shape {
+                egui::epaint::Shape::Text(t) if t.galley.text() == "Delete" => {
+                    Some(egui::Rect::from_min_size(t.pos, t.galley.size()))
+                }
+                _ => None,
+            })
+            .expect("Delete button rendered");
+        for ev in [
+            vec![egui::Event::PointerMoved(rect.center())],
+            vec![egui::Event::PointerButton {
+                pos: rect.center(),
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::default(),
+            }],
+            vec![egui::Event::PointerButton {
+                pos: rect.center(),
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::default(),
+            }],
+        ] {
+            let _out = ctx.run_ui(input(ev), |ui| {
+                modal_frame(ui, |ui| {
+                    prompt_body(ui, &spec, &mut iv, &mut it, &mut finish);
+                });
+            });
+        }
+        assert_eq!(
+            finish,
+            Some(PromptAnswer::Confirm(Some(true))),
+            "affirmative without a checkbox must be a plain «yes»"
+        );
+
+        // --- with a checkbox, untouched: affirmative = Some(false) ---
+        let spec_cb = PromptSpec::Confirm {
+            title: "Remove".into(),
+            text: "Sure?".into(),
+            checkbox: Some("Also delete files".into()),
+            affirmative: "Remove".into(),
+            negative: "Cancel".into(),
+        };
+        let mut finish_cb: Option<PromptAnswer> = None;
+        let mut iv2 = 0i32;
+        let mut it2 = String::new();
+        let mut out2 = ctx.run_ui(input(vec![]), |ui| {
+            modal_frame(ui, |ui| {
+                prompt_body(ui, &spec_cb, &mut iv2, &mut it2, &mut finish_cb);
+            });
+        });
+        out2.textures_delta.clear();
+        let rect2 = out2
+            .shapes
+            .iter()
+            .find_map(|sh| match &sh.shape {
+                egui::epaint::Shape::Text(t) if t.galley.text() == "Remove" => {
+                    Some(egui::Rect::from_min_size(t.pos, t.galley.size()))
+                }
+                _ => None,
+            })
+            .expect("Remove button rendered");
+        for ev in [
+            vec![egui::Event::PointerMoved(rect2.center())],
+            vec![egui::Event::PointerButton {
+                pos: rect2.center(),
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::default(),
+            }],
+            vec![egui::Event::PointerButton {
+                pos: rect2.center(),
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::default(),
+            }],
+        ] {
+            let _out = ctx.run_ui(input(ev), |ui| {
+                modal_frame(ui, |ui| {
+                    prompt_body(ui, &spec_cb, &mut iv2, &mut it2, &mut finish_cb);
+                });
+            });
+        }
+        assert_eq!(
+            finish_cb,
+            Some(PromptAnswer::Confirm(Some(false))),
+            "with an unchecked checkbox the affirmative carries the checkbox state"
+        );
     }
 
     /// When the window is shorter than the real content (Windows

@@ -1121,20 +1121,17 @@ impl BenchApp {
             });
         };
         if embedded {
-            // Framed card with padding around the embedded Benchmark body
-            // (user request 31.12.2026: «с отступом … и рамками, чтобы не
-            // сливались с фоном»): the card fill/outline separate it from
-            // the surrounding tab pane.
             // Overview-like page area (user request 31.12.2026: «делай как
             // в Обзор», «не надо рамка в рамке в рамке»): a flat page-coloured
             // backdrop WITHOUT its own rounded frame, so the legacy tab row
             // and the single tab_pane card read exactly like the Overview
             // page (selected chip and pane card stay visible against it).
+            // User request 01.01.2027 («зачем цвета для отдельной страницы?!
+            // все должно быть унифицированно!»): the backdrop is the SAME
+            // page tone every other page sits on — no Benchmark-specific
+            // color token.
             let area = ui.available_rect_before_wrap();
-            // Flat area tone specified by the user (31.12.2026: «не на
-            // чёрном фоне а #17191a»): between the page and pane tones so
-            // the tab row and the single tab_pane card read like Overview.
-            let bench_bg: egui::Color32 = crate::ui::theme::current(ui).tokens.bench_page.into();
+            let bench_bg: egui::Color32 = crate::ui::widgets::page_fill(ui);
             ui.painter().rect_filled(area, 0, bench_bg);
             // No wrapper margin: the tab row and the tab_pane card span the
             // full width like the Overview tab panes (user request
@@ -1589,11 +1586,11 @@ mod tests {
                 _ => None,
             })
             .collect();
-        // The embedded body sits in a padded card whose fill differs from
-        // the tab pane (no outline, no light band — user request
-        // 31.12.2026: «у нас в стиле такого нет»); the inner tab row uses
-        // the Overview execution: legacy chips, no strip band.
-        let page_dark = egui::Color32::from_rgb(0x17, 0x19, 0x1A);
+        // The embedded body sits on the SAME page tone every other page uses
+        // (user request 01.01.2027: «все должно быть унифицированно» — no
+        // Benchmark-specific backdrop color); the inner tab row uses the
+        // Overview execution: legacy chips, no strip band.
+        let page_dark = egui::Color32::from_rgb(0x0F, 0x10, 0x12);
         let strip_dark = egui::Color32::from_rgb(0x14, 0x16, 0x1A);
         let legacy_chip_dark = egui::Color32::from_rgb(47, 50, 57);
         assert!(

@@ -1,23 +1,23 @@
 //! KDE Color Scheme (`.colors`) parser, resolver and writer.
 //!
 //! The parser is deliberately small: KDE scheme files are INI with `r,g,b`
-//! color values. Localized keys such as `Name[ru]` are ignored. Standard KDE
-//! roles become core UI roles; Basalt-specific tokens may be read from and
-//! written to `[Basalt:Palette]`. External schemes may omit it entirely.
+//! color values. Localized keys such as `Name[ru]` are ignored. Only standard
+//! KDE roles are read and written (user decision 01.01.2027: a theme is a real
+//! KDE scheme with no invented parameters); every other application color is
+//! derived from those roles. A legacy `[Basalt:Palette]` extension is ignored
+//! on read and dropped on write.
 
 use super::{Rgb, ThemeTokens, mix};
 
-const PALETTE_SECTION: &str = "Basalt:Palette";
-
 /// One ordered section of a KDE scheme file.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct KdeSection {
     pub name: String,
     pub values: Vec<(String, String)>,
 }
 
 /// A parsed KDE color scheme.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct KdeScheme {
     pub sections: Vec<KdeSection>,
 }
@@ -119,11 +119,25 @@ impl KdeScheme {
         });
     }
 
+    /// Drop a section by exact name. Used to clean the legacy
+    /// `[Basalt:Palette]` extension out of older files on save.
+    pub fn remove_section(&mut self, name: &str) {
+        self.sections.retain(|s| s.name != name);
+    }
+
+    /// Drop a single `key` from a section (used when a role is reset to a
+    /// state where the saved file did not define it).
+    pub fn remove_value(&mut self, section: &str, key: &str) {
+        if let Some(index) = self.sections.iter().position(|s| s.name == section) {
+            self.sections[index].values.retain(|(k, _)| k != key);
+        }
+    }
+
     /// Write a deterministic scheme. Existing unknown sections and keys are
-    /// preserved; known KDE roles and `[Basalt:Palette]` are rewritten from
-    /// `tokens`.
+    /// preserved; the standard KDE roles are rewritten from `tokens` and the
+    /// legacy `[Basalt:Palette]` extension is dropped.
     pub fn write(&mut self, name: &str, scheme_id: &str, tokens: &ThemeTokens) -> String {
-        let dark = !tokens.page.is_light();
+        self.remove_section("Basalt:Palette");
         self.set("General", "ColorScheme", scheme_id);
         self.set("General", "Name", name);
 
@@ -154,67 +168,16 @@ impl KdeScheme {
         self.set_window("Colors:Window", window);
         self.set_view("Colors:View", view);
         self.set_button("Colors:Button", button);
+        // Roles the resolver reads but `set_button` does not cover: the active
+        // foreground drives info/JSON literals, the hover decoration drives the
+        // pane/window frame. Writing them keeps a save/load round-trip faithful.
+        self.set("Colors:Button", "ForegroundActive", tokens.info.to_string());
+        self.set("Colors:Button", "DecorationHover", tokens.pane_border.to_string());
         self.set_header("Colors:Header", header);
         self.set_selection("Colors:Selection", selection);
         self.set_tooltip("Colors:Tooltip", tooltip);
         self.set_wm("WM", wm);
 
-        self.set(PALETTE_SECTION, "Version", "1");
-        let keys = [
-            "tab_pane",
-            "tab_strip",
-            "tab_inactive",
-            "tab_hover",
-            "tab_disabled",
-            "legacy_tab_inactive",
-            "legacy_tab_hover",
-            "legacy_tab_disabled",
-            "field",
-            "table_hover",
-            "bench_page",
-            "border",
-            "pane_border",
-            "window_frame",
-            "strong_text",
-            "disabled_text",
-            "on_accent",
-            "accent_hover",
-            "accent_pressed",
-            "success",
-            "warning",
-            "error",
-            "info",
-            "danger_hover",
-            "danger_hover_text",
-            "toggle_track_off",
-            "row_update",
-            "row_dup_hash",
-            "row_downloading",
-            "row_partial",
-            "tier_vram",
-            "tier_peer",
-            "tier_cpu",
-            "ssd_fill",
-            "ssd_outline",
-            "heat_0",
-            "heat_1",
-            "heat_2",
-            "heat_3",
-            "heat_4",
-            "heat_5",
-            "json_key",
-            "json_string",
-            "json_number",
-            "json_literal",
-            "json_punctuation",
-            "json_text",
-        ];
-        for key in keys {
-            if let Some(color) = tokens.get(key) {
-                self.set(PALETTE_SECTION, key, color.to_string());
-            }
-        }
-        let _ = dark;
         self.render()
     }
 
@@ -297,10 +260,29 @@ fn default_rgb(scheme: &KdeScheme, section: &str, key: &str, fallback: Rgb) -> R
     scheme.get_rgb(section, key).unwrap_or(fallback)
 }
 
-/// Resolve a KDE scheme to application tokens. Roles absent from the scheme
-/// are derived from its colors; a Basalt-specific extension overrides the
-/// result, making a copied scheme editable without changing KDE's format.
+/// Readable text color on top of an accent (black on light, white on dark).
+fn on_accent_for(accent: Rgb) -> Rgb {
+    if accent.is_light() {
+        Rgb(0, 0, 0)
+    } else {
+        Rgb(255, 255, 255)
+    }
+}
+
+/// Resolve a KDE scheme to application tokens. Only standard KDE roles are
+/// read; every other application color is derived from them (user decision
+/// 01.01.2027: a theme is a real KDE scheme, with no invented parameters).
 pub fn resolve(scheme: &KdeScheme) -> ThemeTokens {
+    resolve_with_accent(scheme, None)
+}
+
+/// [`resolve`] with an optional KDE *global* accent override. `accent_override`
+/// is `~/.config/kdeglobals` `[General]/AccentColor` — the accent Plasma picked
+/// from the wallpaper or by hand. When present it replaces the scheme's own
+/// `Colors:Selection` accent (and the link color Plasma re-tints with it),
+/// exactly like applying a scheme with a global accent; `None` keeps the
+/// scheme's own accent.
+pub fn resolve_with_accent(scheme: &KdeScheme, accent_override: Option<Rgb>) -> ThemeTokens {
     let page = default_rgb(
         scheme,
         "Colors:Window",
@@ -325,7 +307,7 @@ pub fn resolve(scheme: &KdeScheme) -> ThemeTokens {
         "ForegroundInactive",
         mix(text, page, 0.35),
     );
-    let accent = default_rgb(
+    let scheme_accent = default_rgb(
         scheme,
         "Colors:Selection",
         "BackgroundNormal",
@@ -335,17 +317,23 @@ pub fn resolve(scheme: &KdeScheme) -> ThemeTokens {
             Rgb(0x8B, 0x5C, 0xF6)
         },
     );
-    let on_accent = default_rgb(
-        scheme,
-        "Colors:Selection",
-        "ForegroundNormal",
-        if accent.is_light() {
-            Rgb(0, 0, 0)
-        } else {
-            Rgb(255, 255, 255)
-        },
-    );
-    let link = default_rgb(scheme, "Colors:Button", "ForegroundLink", accent);
+    let accent = accent_override.unwrap_or(scheme_accent);
+    // The scheme's Selection foreground belongs to its OWN accent; with a
+    // global override the readable color is recomputed from the override.
+    let on_accent = match accent_override {
+        Some(_) => on_accent_for(accent),
+        None => default_rgb(
+            scheme,
+            "Colors:Selection",
+            "ForegroundNormal",
+            on_accent_for(scheme_accent),
+        ),
+    };
+    // Plasma paints the global accent over the link role too.
+    let link = match accent_override {
+        Some(a) => a,
+        None => default_rgb(scheme, "Colors:Button", "ForegroundLink", accent),
+    };
     let success = default_rgb(
         scheme,
         "Colors:Button",
@@ -480,6 +468,9 @@ pub fn resolve(scheme: &KdeScheme) -> ThemeTokens {
     tokens.tier_vram = tier_vram;
     tokens.tier_peer = tier_peer;
     tokens.tier_cpu = tier_cpu;
+    // The SSD cell sits on the page tone (the base constructor's value tracks
+    // the hard-coded Basalt page, not this scheme's).
+    tokens.ssd_fill = page;
     tokens.ssd_outline = pane_border;
     tokens.heat_0 = heat_0;
     tokens.heat_1 = heat_1;
@@ -524,64 +515,6 @@ pub fn resolve(scheme: &KdeScheme) -> ThemeTokens {
     };
     tokens.json_punctuation = weak_text;
     tokens.json_text = text;
-
-    for key in [
-        "tab_pane",
-        "tab_strip",
-        "tab_inactive",
-        "tab_hover",
-        "tab_disabled",
-        "legacy_tab_inactive",
-        "legacy_tab_hover",
-        "legacy_tab_disabled",
-        "field",
-        "table_hover",
-        "bench_page",
-        "border",
-        "pane_border",
-        "window_frame",
-        "text",
-        "strong_text",
-        "weak_text",
-        "disabled_text",
-        "on_accent",
-        "link",
-        "accent",
-        "accent_hover",
-        "accent_pressed",
-        "success",
-        "warning",
-        "error",
-        "info",
-        "danger_hover",
-        "danger_hover_text",
-        "toggle_track_off",
-        "row_update",
-        "row_dup_hash",
-        "row_downloading",
-        "row_partial",
-        "tier_vram",
-        "tier_peer",
-        "tier_cpu",
-        "ssd_fill",
-        "ssd_outline",
-        "heat_0",
-        "heat_1",
-        "heat_2",
-        "heat_3",
-        "heat_4",
-        "heat_5",
-        "json_key",
-        "json_string",
-        "json_number",
-        "json_literal",
-        "json_punctuation",
-        "json_text",
-    ] {
-        if let Some(color) = scheme.get_rgb(PALETTE_SECTION, key) {
-            tokens.set(key, color);
-        }
-    }
     tokens
 }
 
@@ -655,23 +588,70 @@ ForegroundNormal=161,169,177
     }
 
     #[test]
-    fn writes_kde_sections_and_basalt_extension() {
+    fn writes_standard_kde_sections_without_basalt_extension() {
         let mut scheme = KdeScheme::parse(BREEZE_DARK).unwrap();
-        let mut tokens = resolve(&scheme);
-        tokens.set("tier_peer", Rgb(1, 2, 3));
+        let tokens = resolve(&scheme);
         let text = scheme.write("Test", "Test", &tokens);
+        // A theme is a real KDE scheme: no invented `[Basalt:Palette]` section.
+        assert!(
+            !text.contains("[Basalt:Palette]"),
+            "the writer must not emit the legacy extension: {text}"
+        );
         let parsed = KdeScheme::parse(&text).unwrap();
         assert_eq!(
             parsed.get_rgb("Colors:Window", "BackgroundNormal"),
             Some(tokens.page)
         );
         assert_eq!(
-            parsed.get_rgb("Basalt:Palette", "tier_peer"),
-            Some(Rgb(1, 2, 3))
+            parsed.get_rgb("Colors:Selection", "BackgroundNormal"),
+            Some(tokens.accent)
         );
-        assert!(text.contains("[Colors:Selection]"));
+        assert_eq!(
+            parsed.get_rgb("Colors:Button", "DecorationHover"),
+            Some(tokens.pane_border)
+        );
+        assert_eq!(
+            parsed.get_rgb("Colors:Button", "ForegroundActive"),
+            Some(tokens.info)
+        );
+        // Round-trip: re-resolving the written scheme reproduces the roles.
         let resolved = resolve(&parsed);
-        assert_eq!(resolved.tier_peer, Rgb(1, 2, 3));
+        assert_eq!(resolved.page, tokens.page);
+        assert_eq!(resolved.accent, tokens.accent);
+        assert_eq!(resolved.pane_border, tokens.pane_border);
+        assert_eq!(resolved.info, tokens.info);
+    }
+
+    #[test]
+    fn legacy_palette_section_is_dropped_on_write() {
+        let mut scheme = KdeScheme::parse(BREEZE_DARK).unwrap();
+        scheme.set("Basalt:Palette", "tier_peer", "1,2,3");
+        let tokens = resolve(&scheme);
+        let text = scheme.write("Test", "Test", &tokens);
+        assert!(
+            !text.contains("Basalt:Palette"),
+            "the legacy section must be cleaned on save: {text}"
+        );
+        assert!(!text.contains("tier_peer"));
+    }
+
+    #[test]
+    fn global_accent_override_replaces_scheme_accent() {
+        let scheme = KdeScheme::parse(BREEZE_DARK).unwrap();
+        // BreezeDark's own accent is Selection.BackgroundNormal = 61,174,233.
+        let override_accent = Rgb(200, 30, 90);
+        let t = resolve_with_accent(&scheme, Some(override_accent));
+        assert_eq!(t.accent, override_accent);
+        // Plasma paints the global accent over the link role too.
+        assert_eq!(t.link, override_accent);
+        // The readable on-accent colour is recomputed from the override
+        // (a dark accent gets white text), not taken from the scheme.
+        assert_eq!(t.on_accent, Rgb(255, 255, 255));
+        // The whole accent family (heat ramp midpoint, tiers) follows it.
+        assert_eq!(t.heat_3, override_accent);
+        // Without an override the scheme keeps its own accent.
+        let plain = resolve(&scheme);
+        assert_eq!(plain.accent, Rgb(61, 174, 233));
     }
 
     #[test]

@@ -76,27 +76,31 @@ struct ThemeMessage {
 /// action replaces it.
 const THEME_MESSAGE_SECS: f64 = 4.0;
 
-/// Local state of the theme editor in the Settings → Theme tab. The selected
-/// theme is previewed live in this process; only the normal Settings Save
-/// commits `config.theme`, while «Save theme» writes a user `.colors` file.
-/// Deletion goes through the toolbar and a modal confirmation owned by
-/// `SettingsApp` (user request 01.01.2027: «подтверждение модальным
-/// диалогом»). The editor card (user request 01.01.2027: «нормально оформи
-/// редактор темы») adds category chips, a cross-group search, a contextual
-/// mini-preview and per-token reset on top of the token list.
+/// Local state of the theme editor in the Settings → Theme tab. A theme is a
+/// real KDE scheme (user decision 01.01.2027: «в теме KDE нет таких параметров
+/// — не надо изобретать новые цвета параметров»), so the editor holds the
+/// selected user theme's `KdeScheme` and edits its standard KDE roles; every
+/// other application color is derived from them by `crate::theme::kde::
+/// resolve`. The selected theme is previewed live in this process; only the
+/// normal Settings Save commits `config.theme`, while «Save theme» writes the
+/// edited `.colors` file. Deletion goes through the toolbar and a modal
+/// confirmation owned by `SettingsApp`.
 struct ThemeEditorState {
     catalog: Vec<crate::theme::catalog::ThemeEntry>,
     selected: Option<crate::theme::Theme>,
+    /// The editable KDE scheme of the selected user theme.
+    scheme: Option<crate::theme::kde::KdeScheme>,
+    /// The scheme as loaded/saved — the baseline for the modified counter and
+    /// the per-role / all resets.
+    saved_scheme: Option<crate::theme::kde::KdeScheme>,
+    /// Tokens resolved from `scheme` (live preview); recomputed on every edit.
     tokens: Option<crate::theme::ThemeTokens>,
-    /// Tokens as loaded/saved from the file — the baseline for the modified
-    /// counter and for the per-token / all resets.
-    saved_tokens: Option<crate::theme::ThemeTokens>,
-    /// Selected category chip (index into [`theme_token_groups`]).
+    /// Selected KDE-section tab (index into [`theme_kde_roles`]).
     category: usize,
-    /// Search string; non-empty searches every group.
+    /// Search string; non-empty searches every section.
     search: String,
-    /// The hex field being edited (token key + typed buffer): partial input
-    /// is kept while focused instead of being overwritten every frame.
+    /// The hex field being edited (`"Section/Key"` + typed buffer): partial
+    /// input is kept while focused instead of being overwritten every frame.
     hex_edit: Option<(String, String)>,
     new_name: String,
     message: Option<ThemeMessage>,
@@ -107,8 +111,9 @@ impl Default for ThemeEditorState {
         Self {
             catalog: Vec::new(),
             selected: None,
+            scheme: None,
+            saved_scheme: None,
             tokens: None,
-            saved_tokens: None,
             category: 0,
             search: String::new(),
             hex_edit: None,
@@ -138,11 +143,24 @@ impl ThemeEditorState {
 
     fn load_selected(&mut self, shared: &super::Shared, selected_id: &str) {
         let theme = super::theme::resolve_configured(selected_id);
-        self.saved_tokens = Some(theme.tokens);
+        // A user theme edits its KDE scheme directly; drop any legacy
+        // `[Basalt:Palette]` extension so it never comes back on save.
+        let mut scheme = theme.scheme.clone().unwrap_or_default();
+        scheme.remove_section("Basalt:Palette");
+        self.saved_scheme = Some(scheme.clone());
+        self.scheme = Some(scheme);
+        // The preview tokens are the fully resolved theme (a ready-made KDE
+        // scheme may carry the global accent override); role edits below
+        // recompute them from the scheme via [`Self::refresh_tokens`].
         self.tokens = Some(theme.tokens);
         self.selected = Some(theme);
         self.hex_edit = None;
         self.preview(shared);
+    }
+
+    /// Re-derive the preview tokens from the edited scheme.
+    fn refresh_tokens(&mut self) {
+        self.tokens = self.scheme.as_ref().map(crate::theme::kde::resolve);
     }
 
     fn preview(&self, shared: &super::Shared) {
@@ -183,45 +201,50 @@ impl ThemeEditorState {
             .unwrap_or(false)
     }
 
-    /// Number of tokens differing from the saved file (card header counter).
+    /// Number of KDE roles differing from the saved file (card header counter).
     fn modified_count(&self) -> usize {
-        let (Some(cur), Some(saved)) = (self.tokens.as_ref(), self.saved_tokens.as_ref()) else {
+        let (Some(cur), Some(saved)) = (self.scheme.as_ref(), self.saved_scheme.as_ref()) else {
             return 0;
         };
-        theme_token_groups()
+        theme_kde_roles()
             .iter()
-            .flat_map(|(_, entries)| entries.iter())
-            .filter(|(key, _)| cur.get(key) != saved.get(key))
+            .flat_map(|(_, roles)| roles.iter())
+            .filter(|(section, key, _)| {
+                cur.get_rgb(section, key) != saved.get_rgb(section, key)
+            })
             .count()
     }
 
-    /// Restore one token to its saved value.
-    fn reset_token(&mut self, shared: &super::Shared, key: &str) {
-        let Some(saved) = self.saved_tokens else {
+    /// Restore one KDE role to its saved value.
+    fn reset_role(&mut self, shared: &super::Shared, section: &str, key: &str) {
+        let Some(saved) = self.saved_scheme.clone() else {
             return;
         };
-        if let Some(cur) = self.tokens.as_mut() {
-            if let Some(value) = saved.get(key) {
-                cur.set(key, value);
-                self.preview(shared);
+        if let Some(cur) = self.scheme.as_mut() {
+            match saved.get_rgb(section, key) {
+                Some(value) => cur.set(section, key, value.to_string()),
+                None => cur.remove_value(section, key),
             }
+            self.refresh_tokens();
+            self.preview(shared);
         }
     }
 
-    /// Restore every token to the saved file (card header «Revert changes»).
+    /// Restore every role to the saved file (card header «Revert changes»).
     fn revert_all(&mut self, shared: &super::Shared) {
-        if let Some(saved) = self.saved_tokens {
-            self.tokens = Some(saved);
+        if let Some(saved) = self.saved_scheme.clone() {
+            self.scheme = Some(saved);
             self.hex_edit = None;
+            self.refresh_tokens();
             self.preview(shared);
         }
     }
 
     fn save_theme(&mut self, shared: &super::Shared) -> bool {
-        let Some((theme, tokens)) = self.selected.as_ref().zip(self.tokens) else {
+        let Some((theme, scheme)) = self.selected.as_ref().zip(self.scheme.as_ref()) else {
             return false;
         };
-        match crate::theme::catalog::save_user_theme(theme, &tokens) {
+        match crate::theme::catalog::save_user_scheme(theme, scheme) {
             Ok(path) => {
                 super::theme::invalidate();
                 let id = theme.id.clone();
@@ -253,12 +276,10 @@ impl ThemeEditorState {
             Ok(theme) => {
                 self.catalog = crate::theme::catalog::list();
                 draft.theme = theme.id.clone();
-                self.selected = Some(theme);
-                self.tokens = Some(tokens);
-                self.saved_tokens = Some(tokens);
-                self.hex_edit = None;
                 self.new_name.clear();
-                self.preview(shared);
+                // Load the fresh theme so its scheme/tokens become the edit
+                // baseline (instead of hand-copying the source tokens).
+                self.load_selected(shared, &theme.id);
                 self.set_message(ThemeMessageKind::Success, i18n::tr("Theme created."));
             }
             Err(error) => self.set_message(ThemeMessageKind::Error, error),
@@ -557,11 +578,9 @@ impl SettingsApp {
                             Ok(theme) => {
                                 editor.catalog = crate::theme::catalog::list();
                                 draft.theme = theme.id.clone();
-                                editor.selected = Some(theme);
-                                editor.tokens = editor.selected.as_ref().map(|t| t.tokens);
-                                editor.saved_tokens = editor.tokens;
-                                editor.hex_edit = None;
-                                editor.preview(&shared);
+                                // Load the imported theme so its scheme becomes
+                                // the edit baseline.
+                                editor.load_selected(&shared, &theme.id);
                                 editor.set_message(
                                     ThemeMessageKind::Info,
                                     i18n::tr("KDE theme imported."),
@@ -1589,99 +1608,93 @@ fn row_labels() -> Vec<String> {
     out
 }
 
-/// Canonical theme token editor metadata: `(group, [(key, English label)])`.
-/// The group and label are translation keys; unknown languages fall back to
-/// the English label.
-fn theme_token_groups() -> &'static [(&'static str, &'static [(&'static str, &'static str)])] {
+/// Editable KDE roles, grouped by the KDE section that owns them (user
+/// decision 01.01.2027: the editor edits a real KDE scheme's roles — «в теме
+/// KDE нет таких параметров» — not invented application tokens). Each entry is
+/// `(section tab translation key, [(KDE section, KDE key, role label translation
+/// key)])`; the labels fall back to English in unknown languages. Only the
+/// roles [`crate::theme::kde::resolve`] actually reads are listed, so every
+/// edit has a visible effect.
+fn theme_kde_roles() -> &'static [(&'static str, &'static [(&'static str, &'static str, &'static str)])]
+{
     &[
         (
-            "Surfaces",
+            "Window",
             &[
-                ("page", "Page"),
-                ("pane", "Pane"),
-                ("tab_pane", "Tab pane"),
-                ("tab_strip", "Tab strip"),
-                ("tab_inactive", "Inactive tab"),
-                ("tab_hover", "Tab hover"),
-                ("tab_disabled", "Disabled tab"),
-                ("legacy_tab_inactive", "Legacy inactive tab"),
-                ("legacy_tab_hover", "Legacy tab hover"),
-                ("legacy_tab_disabled", "Legacy disabled tab"),
-                ("header", "Header"),
-                ("field", "Field"),
-                ("table_hover", "Table row hover"),
-                ("bench_page", "Benchmark page"),
-                ("tooltip", "Tooltip"),
-                ("border", "Border"),
-                ("pane_border", "Pane border"),
-                ("window_frame", "Window frame"),
+                ("Colors:Window", "BackgroundNormal", "Window background"),
+                ("Colors:Window", "ForegroundNormal", "Window text"),
             ],
         ),
         (
-            "Text",
+            "View",
             &[
-                ("text", "Text"),
-                ("strong_text", "Strong text"),
-                ("weak_text", "Weak text"),
-                ("disabled_text", "Disabled text"),
-                ("on_accent", "Text on accent"),
-                ("link", "Link"),
+                ("Colors:View", "BackgroundNormal", "View background"),
+                (
+                    "Colors:View",
+                    "BackgroundAlternate",
+                    "View alternate background",
+                ),
             ],
         ),
         (
-            "Accent and status",
+            "Button",
             &[
-                ("accent", "Accent"),
-                ("accent_hover", "Accent hover"),
-                ("accent_pressed", "Accent pressed"),
-                ("success", "Success"),
-                ("warning", "Warning"),
-                ("error", "Error"),
-                ("info", "Info"),
-                ("danger_hover", "Danger hover"),
-                ("danger_hover_text", "Danger hover text"),
-                ("toggle_track_off", "Toggle track (off)"),
-                ("row_update", "Update available"),
-                ("row_dup_hash", "Duplicate hash"),
-                ("row_downloading", "Downloading"),
-                ("row_partial", "Partial file"),
+                ("Colors:Button", "BackgroundNormal", "Button background"),
+                ("Colors:Button", "ForegroundInactive", "Inactive text"),
+                ("Colors:Button", "ForegroundActive", "Active text"),
+                ("Colors:Button", "ForegroundLink", "Link"),
+                ("Colors:Button", "ForegroundPositive", "Positive text"),
+                ("Colors:Button", "ForegroundNegative", "Negative text"),
+                ("Colors:Button", "ForegroundNeutral", "Neutral text"),
+                ("Colors:Button", "DecorationHover", "Decoration hover"),
             ],
         ),
         (
-            "Overview",
+            "Selection",
             &[
-                ("tier_vram", "VRAM tier"),
-                ("tier_peer", "Peer / PCIe tier"),
-                ("tier_cpu", "CPU tier"),
-                ("ssd_fill", "SSD cell fill"),
-                ("ssd_outline", "SSD cell outline"),
-                ("heat_0", "Heat 0%"),
-                ("heat_1", "Heat 30%"),
-                ("heat_2", "Heat 48%"),
-                ("heat_3", "Heat 64%"),
-                ("heat_4", "Heat 82%"),
-                ("heat_5", "Heat 100%"),
+                (
+                    "Colors:Selection",
+                    "BackgroundNormal",
+                    "Selection background",
+                ),
+                ("Colors:Selection", "ForegroundNormal", "Selection text"),
             ],
         ),
         (
-            "JSON syntax",
-            &[
-                ("json_key", "Key"),
-                ("json_string", "String"),
-                ("json_number", "Number"),
-                ("json_literal", "Literal"),
-                ("json_punctuation", "Punctuation"),
-                ("json_text", "Default text"),
-            ],
+            "Header",
+            &[("Colors:Header", "BackgroundNormal", "Header background")],
+        ),
+        (
+            "Tooltip",
+            &[(
+                "Colors:Tooltip",
+                "BackgroundNormal",
+                "Tooltip background",
+            )],
         ),
     ]
 }
 
+/// Quick-palette roles shown inside the swatch picker popup (user request
+/// 01.01.2027): the theme's own main KDE roles as one-click swatches.
+const THEME_QUICK_ROLES: [(&str, &str); 9] = [
+    ("Colors:Window", "BackgroundNormal"),
+    ("Colors:View", "BackgroundNormal"),
+    ("Colors:View", "BackgroundAlternate"),
+    ("Colors:Window", "ForegroundNormal"),
+    ("Colors:Selection", "BackgroundNormal"),
+    ("Colors:Button", "BackgroundNormal"),
+    ("Colors:Button", "ForegroundPositive"),
+    ("Colors:Button", "ForegroundNeutral"),
+    ("Colors:Button", "ForegroundNegative"),
+];
+
 /// The Settings → Theme tab body (user request 01.01.2027: «нормально
-/// оформи редактор темы»): theme picker, status line, new-theme name, and
-/// either the editor card (user themes) or a read-only hint (built-in/KDE
-/// themes). The action buttons (create / save / reload / import / delete)
-/// live in the page toolbar — `render_toolbar_cells`.
+/// оформи редактор темы»): theme picker, new-theme name, and the editor card
+/// for user themes. Built-in/KDE themes are simply not editable (no status
+/// line, no hint plate — user decision 01.01.2027: «только просмотр … она
+/// вообще не нужна»). The action buttons (create / save / reload / import /
+/// delete) live in the page toolbar — `render_toolbar_cells`.
 fn render_theme_tab(
     ui: &mut Ui,
     editor: &mut ThemeEditorState,
@@ -1751,42 +1764,14 @@ fn render_theme_tab(
         },
     );
 
-    // Status line under the picker row (user decision 01.01.2027): whether
-    // the selected theme is editable or read-only.
-    let editable = editor.editable();
-    ui.horizontal(|ui| {
-        ui.add_space(label_w + LABEL_FIELD_GAP);
-        ui.colored_label(
-            crate::ui::theme::current(ui).tokens.weak_text,
-            if editable {
-                i18n::tr("User theme")
-            } else {
-                i18n::tr("Read-only theme")
-            },
-        );
-    });
-
-    if editable {
+    // No status line / read-only plate (user decision 01.01.2027: «только
+    // просмотр … она вообще не нужна»). Built-in/KDE themes are simply not
+    // editable; the editor card only shows for user themes.
+    if editor.editable() {
         render_theme_editor_card(ui, editor, shared);
-    } else {
-        render_theme_readonly_hint(ui);
     }
     render_theme_message(ui, editor);
 }
-
-/// Quick-palette keys shown inside the swatch picker popup (user request
-/// 01.01.2027): the theme's own main colors as one-click swatches.
-const THEME_QUICK_KEYS: [&str; 9] = [
-    "page",
-    "pane",
-    "field",
-    "text",
-    "accent",
-    "border",
-    "success",
-    "warning",
-    "error",
-];
 
 /// Concrete [`egui::Color32`] from a theme token (the `From` impl makes the
 /// bare `.into()` ambiguous at generic `impl Into<Color32>` call sites).
@@ -1804,9 +1789,9 @@ fn contrast(c: crate::theme::Rgb) -> crate::theme::Rgb {
 }
 
 /// The editor card: header (title + modified counter + revert), filter
-/// (search + category chips), contextual mini-preview and the token list.
-/// Rounded page-toned card on the tab pane, matching the app's card style
-/// (user request 01.01.2027).
+/// (search + KDE-section tabs), a live mini-preview and the role list. Rounded
+/// page-toned card on the tab pane, matching the app's card style (user
+/// request 01.01.2027).
 fn render_theme_editor_card(
     ui: &mut Ui,
     editor: &mut ThemeEditorState,
@@ -1825,9 +1810,9 @@ fn render_theme_editor_card(
         render_theme_editor_header(ui, editor, shared);
         render_theme_editor_filter(ui, editor);
         if let Some(tokens) = editor.tokens {
-            theme_preview_strip(ui, editor.category, &tokens);
+            theme_preview_strip(ui, &tokens);
         }
-        render_theme_token_list(ui, editor, shared);
+        render_theme_role_list(ui, editor, shared);
     });
 }
 
@@ -1887,9 +1872,10 @@ fn render_theme_editor_filter(ui: &mut Ui, editor: &mut ThemeEditorState) {
     }
     // Inner categories are drawn as the app's shared tab row (user request
     // 01.01.2027: «если есть внутренние табы, то и оформляй их как табы!»).
-    let specs: Vec<crate::ui::widgets::TabSpec> = theme_token_groups()
+    // The tabs are the KDE sections of the scheme.
+    let specs: Vec<crate::ui::widgets::TabSpec> = theme_kde_roles()
         .iter()
-        .map(|(group, _)| crate::ui::widgets::TabSpec::new(i18n::tr(group)))
+        .map(|(section, _)| crate::ui::widgets::TabSpec::new(i18n::tr(section)))
         .collect();
     let bar = crate::ui::widgets::tab_bar_on_backdrop(
         ui,
@@ -1902,142 +1888,66 @@ fn render_theme_editor_filter(ui: &mut Ui, editor: &mut ThemeEditorState) {
     }
 }
 
-/// Contextual mini-preview (user decision 01.01.2027): a band sampling the
-/// selected category's colors so tokens that are not visible on the settings
-/// page (heat cells, JSON syntax, status chips) can still be judged live.
-/// Painted straight from the editor tokens, so dragging the picker updates
-/// it immediately.
-fn theme_preview_strip(ui: &mut Ui, category: usize, t: &crate::theme::ThemeTokens) {
-    // Fill-only band (no outline, matching the app's card style).
+/// Live mini-preview (user decision 01.01.2027): a fill-only band sampling the
+/// resolved colors so the effect of a role edit is visible immediately. No
+/// outlines anywhere (user request 01.01.2027: «тонкие обводные рамки нигде не
+/// используются») — surfaces are separated by tone alone.
+fn theme_preview_strip(ui: &mut Ui, t: &crate::theme::ThemeTokens) {
     let frame = egui::Frame::new()
         .fill(c32(t.pane))
         .corner_radius(egui::CornerRadius::same(8))
         .inner_margin(egui::Margin::symmetric(8, 6));
     frame.show(ui, |ui| {
-        let width = ui.available_width();
-        match category {
-            0 => theme_preview_surfaces(ui, width, t),
-            1 => theme_preview_text(ui, t),
-            2 => theme_preview_accent(ui, t),
-            3 => theme_preview_overview(ui, t),
-            _ => theme_preview_json(ui, t),
-        }
-    });
-}
-
-/// Surfaces: mini window (page + pane card + border), tab strip mock and
-/// field mock.
-fn theme_preview_surfaces(ui: &mut Ui, width: f32, t: &crate::theme::ThemeTokens) {
-    let cell = (width - 16.0) / 3.0;
-    let font = egui::TextStyle::Small.resolve(ui.style());
-    // Window mock.
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(cell, 32.0), egui::Sense::hover());
-    ui.painter().rect(
-        rect,
-        egui::CornerRadius::same(4),
-        c32(t.page),
-        egui::Stroke::new(1.0, t.border),
-        egui::StrokeKind::Inside,
-    );
-    let card =
-        egui::Rect::from_center_size(rect.center(), egui::vec2((cell - 12.0).max(8.0), 16.0));
-    ui.painter().rect(
-        card,
-        egui::CornerRadius::same(3),
-        c32(t.pane),
-        egui::Stroke::new(1.0, t.pane_border),
-        egui::StrokeKind::Inside,
-    );
-    let galley = ui.ctx().fonts_mut(|f| f.layout_no_wrap(i18n::tr("Text"), font.clone(), egui::Color32::WHITE));
-    ui.painter().galley(
-        card.center() - galley.size() / 2.0,
-        galley,
-        c32(t.text),
-    );
-    ui.add_space(8.0);
-    // Tab strip mock.
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(cell, 32.0), egui::Sense::hover());
-    ui.painter().rect_filled(rect, egui::CornerRadius::same(4), c32(t.tab_strip));
-    let chip_w = ((cell - 12.0) / 2.0).max(8.0);
-    let sel = egui::Rect::from_min_size(
-        egui::pos2(rect.left() + 4.0, rect.center().y - 9.0),
-        egui::vec2(chip_w, 18.0),
-    );
-    ui.painter().rect_filled(sel, egui::CornerRadius::same(4), c32(t.tab_pane));
-    let idle = egui::Rect::from_min_size(
-        egui::pos2(rect.right() - 4.0 - chip_w, rect.center().y - 9.0),
-        egui::vec2(chip_w, 18.0),
-    );
-    ui.painter().rect_filled(idle, egui::CornerRadius::same(4), c32(t.tab_inactive));
-    ui.add_space(8.0);
-    // Field mock.
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(cell, 32.0), egui::Sense::hover());
-    ui.painter().rect(
-        rect,
-        egui::CornerRadius::same(4),
-        c32(t.field),
-        egui::Stroke::new(1.0, t.border),
-        egui::StrokeKind::Inside,
-    );
-    let galley =
-        ui.ctx().fonts_mut(|f| f.layout_no_wrap(i18n::tr("Field"), font.clone(), egui::Color32::WHITE));
-    ui.painter().galley(
-        egui::pos2(rect.left() + 6.0, rect.center().y - galley.size().y / 2.0),
-        galley,
-        c32(t.weak_text),
-    );
-}
-
-/// Text: one row per text role plus an on-accent chip.
-fn theme_preview_text(ui: &mut Ui, t: &crate::theme::ThemeTokens) {
-    ui.horizontal(|ui| {
-        ui.colored_label(t.text, i18n::tr("Text"));
-        ui.colored_label(t.strong_text, i18n::tr("Strong"));
-        ui.colored_label(t.weak_text, i18n::tr("Weak"));
-        ui.colored_label(t.disabled_text, i18n::tr("Disabled"));
-    });
-    ui.horizontal(|ui| {
-        ui.colored_label(t.link, i18n::tr("Link"));
-        ui.colored_label(t.on_accent, "Aa");
-        let (rect, _) = ui.allocate_exact_size(egui::vec2(26.0, 16.0), egui::Sense::hover());
-        ui.painter().rect_filled(rect, egui::CornerRadius::same(4), c32(t.accent));
-    });
-}
-
-/// Accent & status: accent / hover / pressed buttons and semantic chips.
-fn theme_preview_accent(ui: &mut Ui, t: &crate::theme::ThemeTokens) {
-    let on = |c: crate::theme::Rgb| c32(c);
-    ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing.x = 6.0;
-        theme_preview_chip(ui, &i18n::tr("Button"), on(t.accent), on(t.on_accent), t);
-        theme_preview_chip(ui, &i18n::tr("Hover"), on(t.accent_hover), on(t.on_accent), t);
-        theme_preview_chip(
-            ui,
-            &i18n::tr("Pressed"),
-            on(t.accent_pressed),
-            on(t.on_accent),
-            t,
+        // Window mock: page background with a pane card and text (no border).
+        let (rect, _) = ui.allocate_exact_size(
+            egui::vec2(ui.available_width(), 30.0),
+            egui::Sense::hover(),
         );
-        theme_preview_chip(ui, &i18n::tr("Success"), on(t.success), on(contrast(t.success)), t);
-        theme_preview_chip(ui, &i18n::tr("Warning"), on(t.warning), on(contrast(t.warning)), t);
-        theme_preview_chip(ui, &i18n::tr("Error"), on(t.error), on(contrast(t.error)), t);
-        theme_preview_chip(
-            ui,
-            &i18n::tr("Track off"),
-            on(t.toggle_track_off),
-            on(t.weak_text),
-            t,
+        ui.painter().rect_filled(rect, egui::CornerRadius::same(4), c32(t.page));
+        let card = egui::Rect::from_center_size(
+            rect.center(),
+            egui::vec2((rect.width() - 24.0).max(8.0), 16.0),
         );
+        ui.painter().rect_filled(card, egui::CornerRadius::same(3), c32(t.pane));
+        let font = egui::TextStyle::Small.resolve(ui.style());
+        let galley = ui.ctx().fonts_mut(|f| {
+            f.layout_no_wrap(
+                i18n::tr("Text"),
+                font.clone(),
+                egui::Color32::WHITE,
+            )
+        });
+        ui.painter().galley(
+            card.center() - galley.size() / 2.0,
+            galley,
+            c32(t.text),
+        );
+
+        // Accent button + semantic chips + link.
+        ui.add_space(6.0);
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            theme_preview_chip(ui, &i18n::tr("Button"), c32(t.accent), c32(t.on_accent));
+            theme_preview_chip(
+                ui,
+                &i18n::tr("Success"),
+                c32(t.success),
+                c32(contrast(t.success)),
+            );
+            theme_preview_chip(
+                ui,
+                &i18n::tr("Warning"),
+                c32(t.warning),
+                c32(contrast(t.warning)),
+            );
+            theme_preview_chip(ui, &i18n::tr("Error"), c32(t.error), c32(contrast(t.error)));
+            ui.colored_label(t.link, i18n::tr("Link"));
+        });
     });
 }
 
-fn theme_preview_chip(
-    ui: &mut Ui,
-    label: &str,
-    fill: egui::Color32,
-    text: egui::Color32,
-    _t: &crate::theme::ThemeTokens,
-) {
+/// A small fill-only label chip (no outline, matching the app's card style).
+fn theme_preview_chip(ui: &mut Ui, label: &str, fill: egui::Color32, text: egui::Color32) {
     let font = egui::TextStyle::Small.resolve(ui.style());
     let galley = ui.ctx().fonts_mut(|f| {
         f.layout_no_wrap(label.to_string(), font, egui::Color32::WHITE)
@@ -2051,79 +1961,25 @@ fn theme_preview_chip(
         .galley(rect.center() - galley.size() / 2.0, galley, text);
 }
 
-/// Overview: tier chips, SSD cell and the heat ramp.
-fn theme_preview_overview(ui: &mut Ui, t: &crate::theme::ThemeTokens) {
-    let on = |c: crate::theme::Rgb| c32(c);
-    ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing.x = 6.0;
-        theme_preview_chip(ui, &i18n::tr("VRAM"), on(t.tier_vram), on(contrast(t.tier_vram)), t);
-        theme_preview_chip(ui, &i18n::tr("Peer"), on(t.tier_peer), on(contrast(t.tier_peer)), t);
-        theme_preview_chip(ui, &i18n::tr("CPU"), on(t.tier_cpu), on(contrast(t.tier_cpu)), t);
-        let (rect, _) = ui.allocate_exact_size(egui::vec2(26.0, 16.0), egui::Sense::hover());
-        ui.painter().rect(
-            rect,
-            egui::CornerRadius::same(3),
-            c32(t.ssd_fill),
-            egui::Stroke::new(1.0, t.ssd_outline),
-            egui::StrokeKind::Inside,
-        );
-        for heat in [t.heat_0, t.heat_1, t.heat_2, t.heat_3, t.heat_4, t.heat_5] {
-            let (rect, _) = ui.allocate_exact_size(egui::vec2(14.0, 14.0), egui::Sense::hover());
-            ui.painter().rect_filled(rect, egui::CornerRadius::same(3), c32(heat));
-        }
-    });
-}
-
-/// JSON syntax: a small code sample on a field-toned background.
-fn theme_preview_json(ui: &mut Ui, t: &crate::theme::ThemeTokens) {
-    let frame = egui::Frame::new()
-        .fill(c32(t.field))
-        .corner_radius(egui::CornerRadius::same(4))
-        .inner_margin(egui::Margin::symmetric(6, 3));
-    frame.show(ui, |ui| {
-        ui.horizontal_wrapped(|ui| {
-            let font = egui::TextStyle::Small.resolve(ui.style());
-            let parts = [
-                (t.json_punctuation, "{ "),
-                (t.json_key, "\"model\""),
-                (t.json_punctuation, ": "),
-                (t.json_string, "\"qwen3\""),
-                (t.json_punctuation, ", "),
-                (t.json_key, "\"layers\""),
-                (t.json_punctuation, ": "),
-                (t.json_number, "32"),
-                (t.json_punctuation, ", "),
-                (t.json_key, "\"ready\""),
-                (t.json_punctuation, ": "),
-                (t.json_literal, "true"),
-                (t.json_punctuation, " }"),
-            ];
-            for (color, text) in parts {
-                ui.label(egui::RichText::new(text).font(font.clone()).color(color));
-            }
-        });
-    });
-}
-
-/// Sections shown by the list: the selected category when the search is
-/// empty, otherwise every group with matches (grouped under a header).
+/// Roles shown by the list: the selected KDE section when the search is empty,
+/// otherwise every section with matches (grouped under a header).
 fn theme_visible_sections(
     category: usize,
     query: &str,
-) -> Vec<(&'static str, Vec<(&'static str, &'static str)>)> {
-    let groups = theme_token_groups();
+) -> Vec<(&'static str, Vec<(&'static str, &'static str, &'static str)>)> {
+    let groups = theme_kde_roles();
     if query.is_empty() {
-        let (label, entries) = groups[category.min(groups.len() - 1)];
-        return vec![(label, entries.to_vec())];
+        let (label, roles) = groups[category.min(groups.len() - 1)];
+        return vec![(label, roles.to_vec())];
     }
     groups
         .iter()
         .copied()
-        .filter_map(|(label, entries)| {
-            let kept: Vec<_> = entries
+        .filter_map(|(label, roles)| {
+            let kept: Vec<_> = roles
                 .iter()
                 .copied()
-                .filter(|(key, name)| theme_matches(key, name, query))
+                .filter(|(section, key, name)| theme_matches(section, key, name, query))
                 .collect();
             if kept.is_empty() {
                 None
@@ -2134,17 +1990,19 @@ fn theme_visible_sections(
         .collect()
 }
 
-/// Search hits the token key, the English label and the translated label.
-fn theme_matches(key: &str, label: &str, query: &str) -> bool {
+/// Search hits the KDE section, the KDE key, the English label and the
+/// translated label.
+fn theme_matches(section: &str, key: &str, label: &str, query: &str) -> bool {
     let q = query.to_lowercase();
-    key.to_lowercase().contains(&q)
+    section.to_lowercase().contains(&q)
+        || key.to_lowercase().contains(&q)
         || label.to_lowercase().contains(&q)
         || i18n::tr(label).to_lowercase().contains(&q)
 }
 
-/// The token list: one bounded scroll area (no nested page-jump), group
+/// The role list: one bounded scroll area (no nested page-jump), section
 /// headers while searching, empty-state message when nothing matches.
-fn render_theme_token_list(
+fn render_theme_role_list(
     ui: &mut Ui,
     editor: &mut ThemeEditorState,
     shared: &super::Shared,
@@ -2156,7 +2014,7 @@ fn render_theme_token_list(
         .max_height(300.0)
         .show(ui, |ui| {
             let mut any = false;
-            for (group, entries) in sections {
+            for (group, roles) in sections {
                 if !search.is_empty() {
                     ui.add_space(4.0);
                     ui.colored_label(
@@ -2164,9 +2022,9 @@ fn render_theme_token_list(
                         i18n::tr(group),
                     );
                 }
-                for (key, label) in entries {
+                for (section, key, label) in roles {
                     any = true;
-                    theme_token_row(ui, editor, shared, key, &i18n::tr(label));
+                    theme_role_row(ui, editor, shared, section, key, &i18n::tr(label));
                 }
             }
             if !any {
@@ -2181,19 +2039,25 @@ fn render_theme_token_list(
         });
 }
 
-/// One token row: swatch (opens the picker popup with quick palette), name,
-/// hex field with a typed buffer, per-token reset for modified tokens.
-fn theme_token_row(
+/// One KDE role row: swatch (opens the picker popup with quick palette),
+/// name, hex field with a typed buffer, per-role reset for modified roles.
+/// Fill-only — no outlines anywhere (user request 01.01.2027).
+fn theme_role_row(
     ui: &mut Ui,
     editor: &mut ThemeEditorState,
     shared: &super::Shared,
+    section: &'static str,
     key: &'static str,
     label: &str,
 ) {
-    let Some(value) = editor.tokens.as_ref().and_then(|t| t.get(key)) else {
+    let Some(value) = editor.scheme.as_ref().and_then(|s| s.get_rgb(section, key)) else {
         return;
     };
-    let saved = editor.saved_tokens.as_ref().and_then(|t| t.get(key));
+    let role_id = format!("{section}/{key}");
+    let saved = editor
+        .saved_scheme
+        .as_ref()
+        .and_then(|s| s.get_rgb(section, key));
     let changed = saved.is_some_and(|s| s != value);
     let tokens = crate::ui::theme::current(ui).tokens;
     let height = 28.0;
@@ -2204,12 +2068,10 @@ fn theme_token_row(
     let row_id = ui.advance_cursor_after_rect(rect);
     let hover = ui.interact(rect, row_id, egui::Sense::hover());
     if hover.hovered() {
-        ui.painter().rect(
+        ui.painter().rect_filled(
             rect,
             egui::CornerRadius::same(4),
             c32(tokens.table_hover),
-            egui::Stroke::NONE,
-            egui::StrokeKind::Inside,
         );
     }
     ui.scope_builder(
@@ -2225,24 +2087,20 @@ fn theme_token_row(
             );
             let sresp = ui.interact(
                 srect,
-                ui.scope_id().with("theme_swatch").with(key),
+                ui.scope_id().with("theme_swatch").with(role_id.as_str()),
                 egui::Sense::click(),
             );
-            // Fill-only swatch (no outline, user request 01.01.2027).
+            // Fill-only swatch (no outline, no hover ring — the row itself is
+            // already highlighted, user request 01.01.2027).
             ui.painter().rect_filled(
                 srect,
                 egui::CornerRadius::same(4),
                 egui::Color32::from(value),
             );
-            if sresp.hovered() {
-                ui.painter().rect_stroke(
-                    srect,
-                    egui::CornerRadius::same(4),
-                    egui::Stroke::new(1.5, c32(tokens.accent)),
-                    egui::StrokeKind::Inside,
-                );
-            }
-            let popup_id = ui.scope_id().with("theme_swatch_popup").with(key);
+            let popup_id = ui
+                .scope_id()
+                .with("theme_swatch_popup")
+                .with(role_id.as_str());
             egui::Popup::menu(&sresp)
                 .id(popup_id)
                 .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
@@ -2255,16 +2113,16 @@ fn theme_token_row(
                         &mut picked,
                         egui::color_picker::Alpha::Opaque,
                     ) {
-                        apply_theme_color(editor, shared, key, picked);
+                        apply_theme_role(editor, shared, section, key, picked);
                     }
                     ui.add_space(6.0);
                     ui.horizontal_wrapped(|ui| {
                         ui.spacing_mut().item_spacing.x = 4.0;
-                        for quick_key in THEME_QUICK_KEYS {
+                        for (qsection, qkey) in THEME_QUICK_ROLES {
                             let Some(qc) = editor
-                                .tokens
+                                .scheme
                                 .as_ref()
-                                .and_then(|t| t.get(quick_key))
+                                .and_then(|s| s.get_rgb(qsection, qkey))
                             else {
                                 continue;
                             };
@@ -2272,15 +2130,20 @@ fn theme_token_row(
                                 egui::vec2(18.0, 18.0),
                                 egui::Sense::click(),
                             );
-                            ui.painter().rect(
+                            // Fill-only quick swatch (no outline).
+                            ui.painter().rect_filled(
                                 qrect,
                                 egui::CornerRadius::same(4),
                                 egui::Color32::from(qc),
-                                egui::Stroke::new(1.0, tokens.border),
-                                egui::StrokeKind::Inside,
                             );
                             if qresp.clicked() {
-                                apply_theme_color(editor, shared, key, egui::Color32::from(qc));
+                                apply_theme_role(
+                                    editor,
+                                    shared,
+                                    section,
+                                    key,
+                                    egui::Color32::from(qc),
+                                );
                                 egui::Popup::close_id(ui.ctx(), popup_id);
                             }
                         }
@@ -2297,13 +2160,13 @@ fn theme_token_row(
                     |ui| ui.add(egui::Label::new(label).truncate()),
                 )
                 .inner;
-            label_resp.on_hover_text(format!("{label} · {key}"));
+            label_resp.on_hover_text(format!("{label} · {section} · {key}"));
             // Hex field with a typed buffer (user request 01.01.2027).
             ui.add_space(8.0);
             let focused = editor
                 .hex_edit
                 .as_ref()
-                .is_some_and(|(k, _)| k == key);
+                .is_some_and(|(k, _)| k == &role_id);
             let mut buf = if focused {
                 editor
                     .hex_edit
@@ -2316,30 +2179,44 @@ fn theme_token_row(
             let invalid = focused && crate::theme::Rgb::from_hex(&buf).is_none();
             let mut hex_edit = egui::TextEdit::singleline(&mut buf)
                 .desired_width(78.0)
-                .id_salt(("theme_hex", key));
+                .id_salt(("theme_hex", role_id.as_str()));
             if invalid {
-                hex_edit = hex_edit.frame(
-                    egui::Frame::new()
-                        .fill(c32(tokens.field))
-                        .stroke(egui::Stroke::new(1.5, tokens.error)),
-                );
+                // Fill-only invalid feedback (no red outline, user request
+                // 01.01.2027): a faint error-tinted background.
+                hex_edit = hex_edit.frame(egui::Frame::new().fill(c32(crate::theme::mix(
+                    tokens.field,
+                    tokens.error,
+                    0.25,
+                ))));
             }
             let hex_resp = ui.add(hex_edit);
             if hex_resp.lost_focus() {
                 if let Some(parsed) = crate::theme::Rgb::from_hex(&buf) {
-                    apply_theme_color(editor, shared, key, egui::Color32::from(parsed));
+                    apply_theme_role(
+                        editor,
+                        shared,
+                        section,
+                        key,
+                        egui::Color32::from(parsed),
+                    );
                 }
                 editor.hex_edit = None;
             } else if hex_resp.has_focus() {
-                editor.hex_edit = Some((key.to_string(), buf.clone()));
+                editor.hex_edit = Some((role_id.clone(), buf.clone()));
                 if let Some(parsed) = crate::theme::Rgb::from_hex(&buf) {
                     if parsed != value {
-                        apply_theme_color(editor, shared, key, egui::Color32::from(parsed));
+                        apply_theme_role(
+                            editor,
+                            shared,
+                            section,
+                            key,
+                            egui::Color32::from(parsed),
+                        );
                     }
                 }
             }
-            // Per-token reset (modified rows only; the cell keeps its space
-            // so columns never jump).
+            // Per-role reset (modified rows only; the cell keeps its space so
+            // columns never jump).
             ui.add_space(6.0);
             let (rrect, _) = ui.allocate_exact_size(
                 egui::vec2(22.0, 22.0),
@@ -2348,7 +2225,7 @@ fn theme_token_row(
             if changed {
                 let rresp = ui.interact(
                     rrect,
-                    ui.scope_id().with("theme_reset").with(key),
+                    ui.scope_id().with("theme_reset").with(role_id.as_str()),
                     egui::Sense::click(),
                 );
                 crate::ui::vector_icons::paint_icon(
@@ -2359,48 +2236,32 @@ fn theme_token_row(
                 );
                 let rresp = rresp.on_hover_text(i18n::tr("Reset to the saved color"));
                 if rresp.clicked() {
-                    editor.reset_token(shared, key);
+                    editor.reset_role(shared, section, key);
                 }
             }
         },
     );
 }
 
-/// Write a picked color into the editor tokens and refresh the live preview.
-fn apply_theme_color(
+/// Write a picked color into the edited scheme's KDE role and refresh the live
+/// preview.
+fn apply_theme_role(
     editor: &mut ThemeEditorState,
     shared: &super::Shared,
+    section: &str,
     key: &str,
     color: egui::Color32,
 ) {
-    if let Some(tokens) = editor.tokens.as_mut() {
-        tokens.set(key, crate::theme::Rgb(color.r(), color.g(), color.b()));
+    if let Some(scheme) = editor.scheme.as_mut() {
+        scheme.set(
+            section,
+            key,
+            crate::theme::Rgb(color.r(), color.g(), color.b()).to_string(),
+        );
     }
     editor.hex_edit = None;
+    editor.refresh_tokens();
     editor.preview(shared);
-}
-
-/// Read-only hint for built-in/System/KDE themes (user decision
-/// 01.01.2027): a compact note instead of fifty disabled rows.
-fn render_theme_readonly_hint(ui: &mut Ui) {
-    let tokens = crate::ui::theme::current(ui).tokens;
-    let frame = egui::Frame::new()
-        .fill(crate::ui::widgets::page_fill(ui))
-        .corner_radius(egui::CornerRadius::same(
-            crate::ui::widgets::CORNER_R as u8,
-        ))
-        .inner_margin(egui::Margin::same(10));
-    frame.show(ui, |ui| {
-        ui.horizontal_wrapped(|ui| {
-            ui.colored_label(
-                tokens.weak_text,
-                i18n::tr_f(
-                    "Read-only theme. Create an editable copy with the «{button}» button in the toolbar.",
-                    &[("button", &i18n::tr("Create from current"))],
-                ),
-            );
-        });
-    });
 }
 
 /// Status line (created / saved / reloaded / error): Info and Success auto-
@@ -2687,27 +2548,31 @@ fn sudo_label_width(avail: f32, set_w: f32, forget_w: f32) -> f32 {
 mod tests {
     use super::*;
 
-    /// The interface-language popup must list English (the base language)
-    /// like any other language (user report 29.12.2026: «в выборе языка его
-    /// нет!»): the helper keeps every entry, and the opened combo really
-    /// paints the English item.
+    /// The theme stem helper and the KDE role table: every editable role is a
+    /// real `Colors:*` KDE role, unique, and the tabs are the KDE sections
+    /// (user decision 01.01.2027: the editor edits a real KDE scheme, no
+    /// invented parameters).
     #[test]
-    fn theme_stem_and_token_groups_are_sane() {
+    fn theme_stem_and_kde_roles_are_sane() {
         assert_eq!(theme_stem("My Night Theme"), "my-night-theme");
         assert_eq!(theme_stem("///"), "theme");
-        let groups = theme_token_groups();
-        let mut keys = std::collections::HashSet::new();
-        for (_, entries) in groups {
-            for (key, _) in entries.iter() {
-                assert!(keys.insert(*key), "duplicate theme token `{key}`");
+        let groups = theme_kde_roles();
+        let mut seen = std::collections::HashSet::new();
+        for (section_tab, roles) in groups {
+            assert!(!section_tab.is_empty(), "every tab needs a label key");
+            for (section, key, label) in roles.iter() {
                 assert!(
-                    crate::theme::ThemeTokens::basalt_dark(crate::theme::Rgb(1, 2, 3))
-                        .get(key)
-                        .is_some()
+                    seen.insert((*section, *key)),
+                    "duplicate KDE role {section}/{key}"
                 );
+                assert!(
+                    section.starts_with("Colors:"),
+                    "unexpected KDE section `{section}`"
+                );
+                assert!(!key.is_empty() && !label.is_empty());
             }
         }
-        assert!(keys.len() >= 45);
+        assert!(seen.len() >= 12, "the role table covers the KDE sections");
     }
 
     #[test]
@@ -3100,10 +2965,10 @@ mod tests {
             !t.iter().any(|x| x == &i18n::tr("Seeding port:")),
             "torrent rows must not show on the interface tab"
         );
-        // Tab 2 is the theme tab: picker, status line and the editor card for
-        // a user theme (or the read-only hint for built-in ones), plus the
-        // toolbar action buttons (user request 01.01.2027: «кнопки разместим в
-        // тулбаре» and «нормально оформи редактор темы»).
+        // Tab 2 is the theme tab: picker, new-theme name and the editor card
+        // for a user theme (built-in/KDE themes are simply not editable), plus
+        // the toolbar action buttons (user request 01.01.2027: «кнопки
+        // разместим в тулбаре» and «нормально оформи редактор темы»).
         let root = std::env::temp_dir().join(format!(
             "basalt-manager-theme-tabs-{}-{}",
             std::process::id(),
@@ -3144,8 +3009,8 @@ mod tests {
                 "theme toolbar button {key} missing on the theme tab"
             );
         }
-        // User theme: the editor card with header, search, category chips and
-        // token rows.
+        // User theme: the editor card with header, search, the KDE-section
+        // tabs and the role rows.
         assert!(
             t.iter().any(|x| x == &i18n::tr("Theme colors")),
             "editor card header missing for a user theme"
@@ -3154,20 +3019,21 @@ mod tests {
             t.iter().any(|x| x == &i18n::tr("Search colors…")),
             "theme search missing for a user theme"
         );
-        for key in ["Surfaces", "Text", "Page"] {
+        for key in ["Window", "Button", "Selection"] {
             assert!(
                 t.iter().any(|x| x == &i18n::tr(key)),
-                "theme editor is missing {key} for a user theme"
+                "theme editor is missing the {key} tab for a user theme"
             );
         }
-        // Built-in theme: read-only hint instead of the disabled list.
+        // Built-in theme: no editor card AND no read-only status/hint plate
+        // (user decision 01.01.2027: «только просмотр … она вообще не нужна»).
         app.draft.theme = crate::theme::THEME_SYSTEM.to_string();
         let mut out = ctx.run_ui(input(), |ui| app.render(ui));
         out.textures_delta.clear();
         let t = texts(&out);
         assert!(
-            t.iter().any(|x| x == &i18n::tr("Read-only theme")),
-            "read-only status missing for a built-in theme"
+            !t.iter().any(|x| x == &i18n::tr("Read-only theme")),
+            "the read-only status line must be gone"
         );
         assert!(
             !t.iter().any(|x| x == &i18n::tr("Theme colors")),
@@ -3299,43 +3165,58 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    /// The editor card's pure helpers: category/search filtering and the
-    /// modified counter + resets (user request 01.01.2027: «нормально
-    /// оформи редактор темы»).
+    /// The editor card's pure helpers: KDE-section/search filtering and the
+    /// modified counter + resets against the saved scheme (user request
+    /// 01.01.2027: «нормально оформи редактор темы»).
     #[test]
     fn theme_editor_sections_and_resets() {
         let _lang = crate::ui::lang_test_guard();
-        // Empty search shows exactly the selected category.
+        // Empty search shows exactly the selected KDE section.
         let sections = theme_visible_sections(0, "");
         assert_eq!(sections.len(), 1);
-        assert_eq!(sections[0].0, "Surfaces");
-        assert!(sections[0].1.iter().any(|(k, _)| *k == "page"));
-        // A search hits every group (key, English or translated label).
-        let sections = theme_visible_sections(0, "accent");
-        assert!(sections.iter().flat_map(|(_, e)| e).any(|(k, _)| *k == "accent"));
-        assert!(sections.iter().flat_map(|(_, e)| e).any(|(k, _)| *k == "on_accent"));
+        assert_eq!(sections[0].0, "Window");
+        assert!(sections[0].1.iter().any(|(section, key, _)| {
+            *section == "Colors:Window" && *key == "BackgroundNormal"
+        }));
+        // A search hits every section (KDE section, key, English or translated
+        // label).
+        let sections = theme_visible_sections(0, "selection");
+        assert!(sections
+            .iter()
+            .flat_map(|(_, r)| r)
+            .any(|(section, key, _)| {
+                *section == "Colors:Selection" && *key == "BackgroundNormal"
+            }));
         // A search that matches nothing yields no sections.
-        assert!(theme_visible_sections(0, "zzz-no-such-token").is_empty());
+        assert!(theme_visible_sections(0, "zzz-no-such-role").is_empty());
 
-        // Modified counter + single/all reset against the saved baseline.
-        let tokens = crate::theme::ThemeTokens::basalt_dark(crate::theme::Rgb(139, 92, 246));
-        let saved = tokens;
+        // Modified counter + single/all reset against the saved scheme.
+        let scheme = crate::theme::kde::KdeScheme::parse(
+            "[Colors:Window]\nBackgroundNormal=10,20,30\nForegroundNormal=200,200,200\n\n[Colors:Selection]\nBackgroundNormal=80,120,200\nForegroundNormal=255,255,255\n",
+        )
+        .unwrap();
         let mut editor = ThemeEditorState {
-            saved_tokens: Some(saved),
-            tokens: Some(saved),
+            saved_scheme: Some(scheme.clone()),
+            scheme: Some(scheme.clone()),
             ..Default::default()
         };
         assert_eq!(editor.modified_count(), 0);
-        let mut changed = saved;
-        changed.set("page", crate::theme::Rgb(1, 2, 3));
-        changed.set("accent", crate::theme::Rgb(4, 5, 6));
-        editor.tokens = Some(changed);
+        editor
+            .scheme
+            .as_mut()
+            .unwrap()
+            .set("Colors:Window", "BackgroundNormal", "1,2,3");
+        editor
+            .scheme
+            .as_mut()
+            .unwrap()
+            .set("Colors:Selection", "BackgroundNormal", "4,5,6");
         assert_eq!(editor.modified_count(), 2);
-        editor.reset_token(&shared_for_test(), "page");
+        editor.reset_role(&shared_for_test(), "Colors:Window", "BackgroundNormal");
         assert_eq!(editor.modified_count(), 1);
         editor.revert_all(&shared_for_test());
         assert_eq!(editor.modified_count(), 0);
-        assert_eq!(editor.tokens, Some(saved));
+        assert_eq!(editor.scheme, Some(scheme));
     }
 
     fn shared_for_test() -> crate::ui::Shared {
