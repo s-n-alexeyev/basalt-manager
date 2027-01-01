@@ -2918,10 +2918,11 @@ impl ModelsApp {
                     let sha_here = sha_busy_local && sha_row == info.base;
                     items.append(&mut models_row_menu_items(info, dl, sha_here));
                 };
-            let outcome = widgets::table(
-                ui,
-                &mut self.main_table,
-                TableConfig::new("models_main", &headers, &ui_rows)
+            let (outcome, _kbd_region) = widgets::keyboard_region(ui, "models_main_kbd", |ui| {
+                widgets::table(
+                    ui,
+                    &mut self.main_table,
+                    TableConfig::new("models_main", &headers, &ui_rows)
                     .flush_top(strip)
                     // Headers: downloads and likes stay WORDS (user request
                     // 27.12.2026: «скачивания верни текстом», «лайки тоже
@@ -2949,8 +2950,9 @@ impl ModelsApp {
                     .header_height(26.0)
                     .row_overlay(&overlay)
                     .overlay_phase(phase)
-                    .row_context(&row_ctx),
-            );
+                        .row_context(&row_ctx),
+                )
+            });
             // Keyboard navigation (user request 02.01.2027: arrows page
             // through lists AND tables, the container scrolling so the
             // cursor stays visible): arrows move the display-row selection,
@@ -4075,10 +4077,11 @@ impl ModelsApp {
                 ])
             })
             .collect();
-        let outcome = widgets::table(
-            ui,
-            &mut self.sections_table,
-            TableConfig::new("model_sections", &headers, &ui_rows)
+        let (outcome, _kbd_region) = widgets::keyboard_region(ui, "models_sections_kbd", |ui| {
+            widgets::table(
+                ui,
+                &mut self.sections_table,
+                TableConfig::new("model_sections", &headers, &ui_rows)
                 .sort(Some((sort.0, sort.1)))
                 .sortable(true)
                 // Original: col 0 Stretch, cols 1-2 ResizeToContents (manual
@@ -4092,7 +4095,8 @@ impl ModelsApp {
                 .selected(self.sections_cursor)
                 .row_height(24.0)
                 .header_height(26.0),
-        );
+            )
+        });
         // Keyboard navigation (user request 02.01.2027): arrows / Tab page
         // the section cursor, scrolled into view.
         let (up, down, tab, shift_tab) = ui.input(|i| {

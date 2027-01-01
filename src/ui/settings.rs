@@ -2917,46 +2917,51 @@ fn render_theme_role_list(
     let kbd_target = editor.role_kbd;
     let mut row_rects: Vec<egui::Rect> = Vec::new();
     let mut kbd_idx = 0usize;
-    egui::ScrollArea::vertical()
-        .id_salt("theme_colors_scroll")
-        .max_height(300.0)
-        .show(ui, |ui| {
-            let mut any = false;
-            for (group, roles) in sections {
-                if !search.is_empty() {
-                    ui.add_space(4.0);
+    // Keyboard-focusable region (Tab reach + accent underline when focused).
+    let (_, _kbd_region) = crate::ui::widgets::keyboard_region(ui, "theme_roles_kbd", |ui| {
+        egui::ScrollArea::vertical()
+            .id_salt("theme_colors_scroll")
+            .max_height(300.0)
+            .show(ui, |ui| {
+                let mut any = false;
+                for (group, roles) in sections {
+                    if !search.is_empty() {
+                        ui.add_space(4.0);
+                        ui.colored_label(
+                            crate::ui::theme::current(ui).tokens.strong_text,
+                            i18n::tr(group),
+                        );
+                    }
+                    for (section, key, label) in roles {
+                        any = true;
+                        let left = ui.cursor().min.x;
+                        let top = ui.cursor().min.y;
+                        let width = ui.available_width();
+                        let is_kbd = kbd_target == Some(kbd_idx);
+                        kbd_idx += 1;
+                        theme_role_row(ui, editor, shared, section, key, &i18n::tr(label), is_kbd);
+                        row_rects.push(egui::Rect::from_min_size(
+                            egui::pos2(left, top),
+                            egui::vec2(width, 28.0),
+                        ));
+                    }
+                }
+                if !any {
                     ui.colored_label(
-                        crate::ui::theme::current(ui).tokens.strong_text,
-                        i18n::tr(group),
+                        crate::ui::theme::current(ui).tokens.weak_text,
+                        i18n::tr_f(
+                            "No colors match «{query}»",
+                            &[("query", &editor.search)],
+                        ),
                     );
                 }
-                for (section, key, label) in roles {
-                    any = true;
-                    let left = ui.cursor().min.x;
-                    let top = ui.cursor().min.y;
-                    let width = ui.available_width();
-                    let is_kbd = kbd_target == Some(kbd_idx);
-                    kbd_idx += 1;
-                    theme_role_row(ui, editor, shared, section, key, &i18n::tr(label), is_kbd);
-                    row_rects.push(egui::Rect::from_min_size(
-                        egui::pos2(left, top),
-                        egui::vec2(width, 28.0),
-                    ));
+                // Scroll-follow INSIDE the scroll area: the outer ui is not
+                // inside it, so scroll_to_rect there would miss the area.
+                if let Some(rect) = kbd_target.and_then(|k| row_rects.get(k)) {
+                    ui.scroll_to_rect(*rect, Some(egui::Align::Center));
                 }
-            }
-            if !any {
-                ui.colored_label(
-                    crate::ui::theme::current(ui).tokens.weak_text,
-                    i18n::tr_f(
-                        "No colors match «{query}»",
-                        &[("query", &editor.search)],
-                    ),
-                );
-            }
-        });
-    if let Some(rect) = kbd_target.and_then(|k| row_rects.get(k)) {
-        ui.scroll_to_rect(*rect, Some(egui::Align::Center));
-    }
+            });
+    });
 }
 
 /// One KDE role row: swatch (opens the picker popup with quick palette),
@@ -4423,6 +4428,89 @@ mod tests {
         assert_eq!(app.draft.theme, app.theme_editor.catalog[0].id);
         // Leave the shared context on the fallback theme so later tests see
         // the same palette they would with no preview installed.
+        crate::ui::theme::install(
+            &ctx,
+            &crate::ui::theme::resolve_configured(crate::theme::THEME_SYSTEM),
+        );
+        drop(_guard);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// The keyboard-focusable region shows an accent underline while it
+    /// holds focus (user request 02.01.2027: «всё с клавиатуры» — the
+    /// focused list/table must be VISIBLE, not just operable).
+    #[test]
+    fn keyboard_region_underline_when_focused() {
+        let _lang = crate::ui::lang_test_guard();
+        let root = std::env::temp_dir().join(format!(
+            "basalt-manager-theme-kbd-region-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let dir = root.join("themes");
+        std::fs::create_dir_all(&dir).unwrap();
+        let _guard = crate::theme::set_test_themes_dir(Some(dir.clone()));
+        let tokens = crate::theme::ThemeTokens::basalt_dark(crate::theme::Rgb(139, 92, 246));
+        let user_theme =
+            crate::theme::catalog::create_user_theme("tabs-demo", "Tabs demo", &tokens).unwrap();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let shared = crate::ui::new_context(
+            Config::default(),
+            crate::sudo::Sudo::new(""),
+            rt.handle().clone(),
+        );
+        let mut app = SettingsApp::new(shared.clone());
+        app.page_mode = true;
+        app.settings_tab = TAB_THEME;
+        app.draft.theme = user_theme.id.clone();
+        let ctx = crate::ui::measure_context();
+        let _mg = crate::ui::measure_guard();
+        let mk_input = || {
+            let mut i = egui::RawInput::default();
+            i.screen_rect = Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(560.0, 400.0),
+            ));
+            i.viewports = std::iter::once((
+                egui::ViewportId::ROOT,
+                egui::ViewportInfo {
+                    inner_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(560.0, 400.0),
+                    )),
+                    ..Default::default()
+                },
+            ))
+            .collect();
+            i
+        };
+        // The underline paints the live preview accent (the user theme as
+        // resolved, system accent mode included).
+        let theme = crate::theme::catalog::load(&user_theme.id);
+        let accent =
+            egui::Color32::from_rgb(theme.tokens.accent.0, theme.tokens.accent.1, theme.tokens.accent.2);
+        let underline = |out: &egui::FullOutput| {
+            out.shapes.iter().any(|sh| match &sh.shape {
+                egui::epaint::Shape::Rect(r) => {
+                    r.fill == accent && r.rect.height() <= 2.5 && r.rect.width() > 100.0
+                }
+                _ => false,
+            })
+        };
+        // Unfocused: no underline.
+        let mut out = ctx.run_ui(mk_input(), |ui| app.render(ui));
+        out.textures_delta.clear();
+        assert!(!underline(&out), "no underline without focus");
+        // Focus the role region: the accent underline appears.
+        let mut out = ctx.run_ui(mk_input(), |ui| {
+            ui.memory_mut(|m| m.request_focus(egui::Id::new("theme_roles_kbd")));
+            app.render(ui);
+        });
+        out.textures_delta.clear();
+        assert!(underline(&out), "focused region must show the accent underline");
         crate::ui::theme::install(
             &ctx,
             &crate::ui::theme::resolve_configured(crate::theme::THEME_SYSTEM),

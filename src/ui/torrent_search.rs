@@ -881,9 +881,10 @@ impl TorrentSearchApp {
                 i18n::tr("Source"),
             ];
             let sort = self.sort_col.map(|c| (c, !self.sort_desc));
-            let outcome = crate::ui::widgets::table(
+            let (outcome, _kbd_region) = crate::ui::widgets::keyboard_region(
                 ui,
-                &mut self.table_state,
+                "torrent_search_kbd",
+                |ui| crate::ui::widgets::table(ui, &mut self.table_state,
                 TableConfig::new("torrent_search", &headers, &table_rows)
                     // The table sits inside the tab pane card: blend its
                     // card into the pane instead of a framed card inside it
@@ -934,6 +935,7 @@ impl TorrentSearchApp {
                     })
                     .row_height(24.0)
                     .header_height(26.0),
+                ),
             );
             if let Some(col) = outcome.sort_click {
                 if self.sort_col == Some(col) {
