@@ -62,6 +62,24 @@ impl Rgb {
     }
 }
 
+/// WCAG 2.1 contrast ratio between two sRGB colors (1.0..=21.0). Unlike the
+/// simple perceptual `luminance()` above, this linearizes the sRGB channels
+/// first, as the WCAG formula requires.
+pub fn contrast_ratio(a: Rgb, b: Rgb) -> f32 {
+    fn lin(c: u8) -> f32 {
+        let c = c as f32 / 255.0;
+        if c <= 0.039_28 {
+            c / 12.92
+        } else {
+            ((c + 0.055) / 1.055).powf(2.4)
+        }
+    }
+    let lum = |c: Rgb| 0.2126 * lin(c.0) + 0.7152 * lin(c.1) + 0.0722 * lin(c.2);
+    let (la, lb) = (lum(a), lum(b));
+    let (hi, lo) = if la >= lb { (la, lb) } else { (lb, la) };
+    (hi + 0.05) / (lo + 0.05)
+}
+
 impl fmt::Display for Rgb {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{},{},{}", self.0, self.1, self.2)
@@ -610,6 +628,23 @@ mod tests {
         assert_eq!(Rgb::from_hex("123456"), Some(c));
         assert!(Rgb::new(255, 255, 255).is_light());
         assert!(!Rgb::new(0, 0, 0).is_light());
+    }
+
+    /// WCAG contrast ratio helper (preview's honest «Контрастность» line):
+    /// black on white is 21:1, order-independent, equal colors are 1:1, and
+    /// the default dark Window pair clears AA.
+    #[test]
+    fn contrast_ratio_matches_wcag() {
+        assert!(
+            (contrast_ratio(Rgb(0, 0, 0), Rgb(255, 255, 255)) - 21.0).abs() < 0.01
+        );
+        assert!(
+            (contrast_ratio(Rgb(255, 255, 255), Rgb(0, 0, 0)) - 21.0).abs() < 0.01
+        );
+        assert!(
+            (contrast_ratio(Rgb(120, 120, 120), Rgb(120, 120, 120)) - 1.0).abs() < 0.001
+        );
+        assert!(contrast_ratio(Rgb(0xEF, 0xF0, 0xF1), Rgb(0x0F, 0x10, 0x12)) > 4.5);
     }
 
     /// The field background must stand out from every surface it is placed

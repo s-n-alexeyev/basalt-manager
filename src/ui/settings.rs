@@ -85,33 +85,61 @@ const THEME_MESSAGE_SECS: f64 = 4.0;
 /// normal Settings Save commits `config.theme`, while «Save theme» writes the
 /// edited `.colors` file. Deletion goes through the toolbar and a modal
 /// confirmation owned by `SettingsApp`.
-/// Which entry of the editor's vertical menu is selected (user request
-/// 02.01.2027: the theme editor becomes a three-column workspace —
-/// menu → role list → live preview).
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum ThemeMenuView {
-    /// Curated key roles across all KDE sections (KDE «Common Colors»).
-    Common,
-    /// One KDE section (index into [`theme_kde_roles`]).
-    Section(usize),
-    /// Every role that differs from the saved file.
-    Modified,
-}
+/// Number of accordion groups in the palette editor (mockup reference).
+const THEME_GROUP_COUNT: usize = 4;
 
-/// Curated «common colors» shown under the menu's first entry (the KDE color
-/// editor's «Common Colors» idea): the roles a user touches first when
-/// re-skinning a whole scheme.
-const THEME_COMMON_ROLES: [(&str, &str); 9] = [
-    ("Colors:Window", "BackgroundNormal"),
-    ("Colors:Window", "ForegroundNormal"),
-    ("Colors:View", "BackgroundNormal"),
-    ("Colors:Button", "BackgroundNormal"),
-    ("Colors:Selection", "BackgroundNormal"),
-    ("Colors:Selection", "ForegroundNormal"),
-    ("Colors:Header", "BackgroundNormal"),
-    ("Colors:Tooltip", "BackgroundNormal"),
-    ("WM", "activeBlend"),
-];
+/// The four palette-editor groups of the reference mockup, built ONLY from
+/// real KDE roles (user decision 02.01.2027: «KDE-группы вместо них» — the
+/// mockup's font/radius/border/blur sliders are not KDE scheme roles):
+/// `(group label key, [(KDE section, KDE key)], grid columns)`.
+fn theme_palette_groups() -> &'static [(
+    &'static str,
+    &'static [(&'static str, &'static str)],
+    usize,
+)] {
+    &[
+        (
+            "Main colors",
+            &[
+                ("Colors:Window", "BackgroundNormal"),
+                ("Colors:View", "BackgroundNormal"),
+                ("Colors:View", "BackgroundAlternate"),
+            ],
+            3,
+        ),
+        (
+            "Accents and statuses",
+            &[
+                ("Colors:Selection", "BackgroundNormal"),
+                ("Colors:Selection", "ForegroundNormal"),
+                ("Colors:Button", "ForegroundPositive"),
+                ("Colors:Button", "ForegroundNeutral"),
+                ("Colors:Button", "ForegroundNegative"),
+            ],
+            4,
+        ),
+        (
+            "Text",
+            &[
+                ("Colors:Window", "ForegroundNormal"),
+                ("Colors:Button", "ForegroundInactive"),
+                ("Colors:Button", "ForegroundActive"),
+                ("Colors:Button", "ForegroundLink"),
+            ],
+            3,
+        ),
+        (
+            "Title, tooltip, frame",
+            &[
+                ("Colors:Button", "BackgroundNormal"),
+                ("Colors:Header", "BackgroundNormal"),
+                ("Colors:Tooltip", "BackgroundNormal"),
+                ("WM", "activeBlend"),
+            ],
+            3,
+        ),
+    ]
+}
 
 /// Translated label of a KDE role (falls back to the section/key).
 fn theme_role_label(section: &str, key: &str) -> &'static str {
@@ -123,12 +151,43 @@ fn theme_role_label(section: &str, key: &str) -> &'static str {
         .unwrap_or("")
 }
 
-/// The common-colors roles as `(section, key, label)`.
-fn theme_common_roles() -> Vec<(&'static str, &'static str, &'static str)> {
-    THEME_COMMON_ROLES
-        .iter()
-        .map(|(s, k)| (*s, *k, theme_role_label(s, k)))
-        .collect()
+/// One card of the «ready-made themes and palettes» gallery: resolved swatch
+/// previews cached per catalog entry.
+#[derive(Clone)]
+struct ThemeGalleryCard {
+    id: String,
+    name: String,
+    /// i18n key of the subtitle (kept as a key so a language switch
+    /// re-translates the gallery).
+    subtitle_key: String,
+    swatches: [egui::Color32; 5],
+}
+
+fn theme_gallery_swatches(tokens: &crate::theme::ThemeTokens) -> [egui::Color32; 5] {
+    let c = |rgb: crate::theme::Rgb| -> egui::Color32 {
+        egui::Color32::from_rgb(rgb.0, rgb.1, rgb.2)
+    };
+    [
+        c(tokens.accent),
+        c(tokens.page),
+        c(tokens.pane),
+        c(tokens.success),
+        c(tokens.error),
+    ]
+}
+
+fn theme_gallery_subtitle_key(id: &str, source: &crate::theme::ThemeSource) -> &'static str {
+    use crate::theme::ThemeSource;
+    match source {
+        ThemeSource::System => "System theme",
+        ThemeSource::User => "User theme",
+        ThemeSource::Kde => "KDE theme",
+        ThemeSource::Builtin => match id {
+            crate::theme::THEME_BASALT_DARK => "Dark base",
+            crate::theme::THEME_BASALT_LIGHT => "Light base",
+            _ => "Built-in theme",
+        },
+    }
 }
 
 struct ThemeEditorState {
@@ -141,24 +200,12 @@ struct ThemeEditorState {
     saved_scheme: Option<crate::theme::kde::KdeScheme>,
     /// Tokens resolved from `scheme` (live preview); recomputed on every edit.
     tokens: Option<crate::theme::ThemeTokens>,
-    /// Selected vertical-menu entry.
-    view: ThemeMenuView,
-    /// Search string; non-empty searches every section.
-    search: String,
-    /// Whether the live-preview column is shown; `None` = auto (open on wide
-    /// windows, collapsed on narrow), `Some` = the user's explicit toggle.
-    preview_open: Option<bool>,
-    /// Whether the secondary «full sample» demo block is expanded.
-    preview_full: bool,
+    /// Collapse state of the four palette-editor accordion groups.
+    group_folded: [bool; THEME_GROUP_COUNT],
+    /// Cached resolved swatch previews of the catalog gallery cards.
+    gallery: Vec<ThemeGalleryCard>,
     /// The role whose swatch picker popup is open (`"Section/Key"`).
     picker_open: Option<String>,
-    /// The role whose row the pointer hovers this frame (drives the inverse
-    /// preview highlight).
-    role_hover_id: Option<String>,
-    /// Per-section collapse state of the search result groups.
-    search_folded: Vec<bool>,
-    /// The search string the fold state was last auto-expanded for.
-    fold_query: String,
     /// The hex field being edited (`"Section/Key"` + typed buffer): partial
     /// input is kept while focused instead of being overwritten every frame.
     hex_edit: Option<(String, String)>,
@@ -178,14 +225,6 @@ struct ThemeEditorState {
     /// the cursor changed or the list re-opened, so mouse-wheel scrolling is
     /// never fought over.
     theme_combo_kbd_shown: Option<usize>,
-    /// Keyboard cursor over the theme editor role list rows (arrows move it,
-    /// the list scrolls to follow) and whether the pointer was over the list
-    /// on the previous frame (the arrow gate).
-    role_kbd: Option<usize>,
-    role_hover: bool,
-    /// Role id waiting for its hex field to take focus (Space/Enter on the
-    /// cursor row), consumed by the row render.
-    role_activate: Option<String>,
     /// Whether the theme combo popup was open on the previous frame: the
     /// arrow-key gate is «popup open OR the combo button has keyboard
     /// focus», and the previous frame's open state is the only way to know
@@ -214,23 +253,15 @@ impl Default for ThemeEditorState {
             scheme: None,
             saved_scheme: None,
             tokens: None,
-            view: ThemeMenuView::Common,
-            search: String::new(),
-            preview_open: None,
-            preview_full: false,
+            group_folded: [false; THEME_GROUP_COUNT],
+            gallery: Vec::new(),
             picker_open: None,
-            role_hover_id: None,
-            search_folded: Vec::new(),
-            fold_query: String::new(),
             hex_edit: None,
             theme_name_rx: None,
             theme_name_pending: None,
             preview_key: None,
             theme_combo_kbd: None,
             theme_combo_kbd_shown: None,
-            role_kbd: None,
-            role_hover: false,
-            role_activate: None,
             theme_combo_open: false,
             hover_preview: None,
             message: None,
@@ -273,6 +304,34 @@ impl ThemeEditorState {
                 i18n::tr("Selected theme is missing — fallback theme enabled."),
             );
         }
+    }
+
+    /// Keep the gallery cards in sync with the catalog: rebuild resolved
+    /// swatch previews only when the catalog entries changed (reload /
+    /// create / delete).
+    fn sync_gallery(&mut self) {
+        let same = self.gallery.len() == self.catalog.len()
+            && self
+                .gallery
+                .iter()
+                .zip(&self.catalog)
+                .all(|(g, e)| g.id == e.id && g.name == e.name);
+        if same {
+            return;
+        }
+        self.gallery = self
+            .catalog
+            .iter()
+            .map(|e| {
+                let tokens = super::theme::resolve_configured(&e.id).tokens;
+                ThemeGalleryCard {
+                    id: e.id.clone(),
+                    name: e.name.clone(),
+                    subtitle_key: theme_gallery_subtitle_key(&e.id, &e.source).to_string(),
+                    swatches: theme_gallery_swatches(&tokens),
+                }
+            })
+            .collect();
     }
 
     fn load_selected(&mut self, shared: &super::Shared, selected_id: &str) {
@@ -2052,11 +2111,10 @@ const THEME_QUICK_ROLES: [(&str, &str); 9] = [
 ];
 
 /// The Settings → Theme tab body (user request 01.01.2027: «нормально
-/// оформи редактор темы»): theme picker, new-theme name, and the editor card
-/// for user themes. Built-in/KDE themes are simply not editable (no status
-/// line, no hint plate — user decision 01.01.2027: «только просмотр … она
-/// вообще не нужна»). The action buttons (create / save / reload / import /
-/// delete) live in the page toolbar — `render_toolbar_cells`.
+/// The Settings → Theme tab body (reference mockup 02.01.2027): header row
+/// (title + current theme + accent), then the two-column body — left: gallery
+/// of ready-made themes + palette editor; right: interactive preview. Theme
+/// action buttons live in the page toolbar (`render_toolbar_cells`).
 fn render_theme_tab(
     ui: &mut Ui,
     editor: &mut ThemeEditorState,
@@ -2066,24 +2124,19 @@ fn render_theme_tab(
     _field_w: f32,
 ) {
     editor.ensure_for(shared, draft);
-    render_theme_context_bar(ui, editor, draft, shared);
-    // No status line / read-only plate (user decision 01.01.2027: «только
-    // просмотр … она вообще не нужна»). Built-in/KDE themes are simply not
-    // editable; the editor workspace only shows for user themes.
-    if editor.editable() {
-        render_theme_workspace(ui, editor, shared);
-    }
+    editor.sync_gallery();
+    render_theme_header(ui, editor, draft, shared);
+    render_theme_body(ui, editor, draft, shared);
     render_theme_message(ui, editor);
     // Same-frame preview application (theme pick, accent pick, toolbar
     // actions, stale-theme fallback all funnel through this one call).
     editor.install_preview_now(ui);
 }
 
-/// Compact theme context bar (user request 02.01.2027: the theme editor stops
-/// being a «мешанина»): the theme picker and the accent picker sit on ONE
-/// wrapped row instead of two full-width form rows. The try-on preview, the
-/// keyboard cursor and the accent presets behave exactly as before.
-fn render_theme_context_bar(
+/// Header row of the editor mockup: «Theme editor» title, the current-theme
+/// combo (try-on hover/keyboard preview preserved unchanged) and the accent
+/// control (source combo + effective-accent swatch).
+fn render_theme_header(
     ui: &mut Ui,
     editor: &mut ThemeEditorState,
     draft: &mut Config,
@@ -2100,11 +2153,17 @@ fn render_theme_context_bar(
     let tokens = crate::ui::theme::current(ui).tokens;
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing.x = 8.0;
-        ui.colored_label(tokens.strong_text, i18n::tr("Color theme:"));
-        // Try-on preview while hovering or navigating with the keyboard
-        // (user request 02.01.2027): egui's ComboBox has no built-in arrow
-        // navigation, so the entries implement it here; hovering previews
-        // without selecting, click/Enter commits.
+        ui.label(
+            egui::RichText::new(i18n::tr("Theme editor"))
+                .strong()
+                .color(tokens.strong_text),
+        );
+        ui.add_space(8.0);
+        ui.colored_label(tokens.strong_text, i18n::tr("Current theme:"));
+        // Try-on preview while hovering or navigating with the keyboard:
+        // egui's ComboBox has no built-in arrow navigation, so the entries
+        // implement it here; hovering previews without selecting,
+        // click/Enter commits.
         let entries: Vec<(String, String)> = editor
             .catalog
             .iter()
@@ -2125,7 +2184,7 @@ fn render_theme_context_bar(
             !editor.theme_combo_open || editor.theme_combo_kbd != editor.theme_combo_kbd_shown;
         let combo_ir = egui::ComboBox::from_id_salt("color_theme")
             .selected_text(selected_name)
-            .width(300.0)
+            .width(280.0)
             .show_ui(ui, |ui| {
                 // Tab / Shift+Tab stay FOCUS navigation; arrows move the cursor.
                 for (idx, (id, name)) in entries.iter().enumerate() {
@@ -2330,11 +2389,57 @@ fn accent_swatch_color(
         .unwrap_or(crate::theme::Rgb(139, 92, 246))
 }
 
-/// The editor workspace (user request 02.01.2027: «продумай ux/ui для редактора
-/// тем … это не редактор, а сплошная мешанина»): a three-column layout —
-/// vertical section menu → search + role list → collapsible live preview —
-/// with natural heights (the page scrolls as a whole, no giant empty boxes).
-fn render_theme_workspace(ui: &mut Ui, editor: &mut ThemeEditorState, shared: &super::Shared) {
+/// Two-column editor body of the mockup: left column = gallery card + palette
+/// editor card (editable themes only), right column = interactive preview.
+/// Natural heights (vertical children of a horizontal row with pinned
+/// widths) — the settings page scrolls as a whole. No nested
+/// `allocate_ui_with_layout` inside loops (that bug produced the huge gaps).
+fn render_theme_body(
+    ui: &mut Ui,
+    editor: &mut ThemeEditorState,
+    draft: &mut Config,
+    shared: &super::Shared,
+) {
+    let gap = 12.0;
+    let avail = ui.available_width();
+    let wide = avail >= 900.0;
+    let preview_w = (avail * 0.36).clamp(300.0, 420.0);
+    if wide {
+        let left_w = (avail - preview_w - gap).max(360.0);
+        ui.horizontal(|ui| {
+            ui.vertical(|ui| {
+                ui.set_width(left_w);
+                render_theme_gallery_card(ui, editor, draft, shared);
+                if editor.editable() {
+                    ui.add_space(8.0);
+                    render_theme_palette_card(ui, editor, shared);
+                }
+            });
+            ui.add_space(gap);
+            ui.vertical(|ui| {
+                ui.set_width(preview_w);
+                render_theme_preview_card(ui, editor);
+            });
+        });
+    } else {
+        render_theme_gallery_card(ui, editor, draft, shared);
+        if editor.editable() {
+            ui.add_space(8.0);
+            render_theme_palette_card(ui, editor, shared);
+        }
+        ui.add_space(8.0);
+        render_theme_preview_card(ui, editor);
+    }
+}
+
+/// «Ready-made themes and palettes» card: the catalog as a 3-column grid of
+/// cards (name, subtitle, five resolved swatches), plus «+ Create new theme».
+fn render_theme_gallery_card(
+    ui: &mut Ui,
+    editor: &mut ThemeEditorState,
+    draft: &mut Config,
+    shared: &super::Shared,
+) {
     let frame = egui::Frame::new()
         .fill(crate::ui::widgets::page_fill(ui))
         .corner_radius(egui::CornerRadius::same(
@@ -2343,629 +2448,259 @@ fn render_theme_workspace(ui: &mut Ui, editor: &mut ThemeEditorState, shared: &s
         .inner_margin(egui::Margin::same(12));
     frame.show(ui, |ui| {
         ui.spacing_mut().item_spacing.y = 8.0;
-        render_theme_editor_header(ui, editor, shared);
-        // The inverse-highlight source resets every frame; the role list
-        // re-arms it while the pointer is over a row.
-        editor.role_hover_id = None;
-        let avail_w = ui.available_width();
-        let wide = avail_w >= 980.0;
-        // The live preview is on by default (the demo window must be visible);
-        // the header toggle collapses it. On narrow windows it stacks below
-        // the menu + list instead of forming a third column.
-        let preview_open = editor.preview_open.unwrap_or(true);
-        let gap = 12.0;
-        let sidebar_w = 208.0;
-        let preview_w = 380.0;
-        let entries = theme_menu_entries(editor);
-        if wide {
-            let center_w = (avail_w - sidebar_w - gap - preview_w - gap).max(240.0);
-            let row_h = theme_workspace_row_height(editor, entries.len(), preview_open);
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = gap;
-                ui.allocate_ui_with_layout(
-                    egui::vec2(sidebar_w, row_h),
-                    egui::Layout::top_down(egui::Align::Min),
-                    |ui| render_theme_menu(ui, editor, &entries),
-                );
-                ui.allocate_ui_with_layout(
-                    egui::vec2(center_w, row_h),
-                    egui::Layout::top_down(egui::Align::Min),
-                    |ui| render_theme_center(ui, editor, shared, center_w),
-                );
-                if preview_open {
-                    ui.allocate_ui_with_layout(
-                        egui::vec2(preview_w, row_h),
-                        egui::Layout::top_down(egui::Align::Min),
-                        |ui| render_theme_preview_column(ui, editor, shared, preview_w),
-                    );
-                }
-            });
-        } else {
-            let center_w = (avail_w - sidebar_w - gap).max(200.0);
-            let row_h = theme_workspace_row_height(editor, entries.len(), false);
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = gap;
-                ui.allocate_ui_with_layout(
-                    egui::vec2(sidebar_w, row_h),
-                    egui::Layout::top_down(egui::Align::Min),
-                    |ui| render_theme_menu(ui, editor, &entries),
-                );
-                ui.allocate_ui_with_layout(
-                    egui::vec2(center_w, row_h),
-                    egui::Layout::top_down(egui::Align::Min),
-                    |ui| render_theme_center(ui, editor, shared, center_w),
-                );
-            });
-            if preview_open {
-                ui.add_space(8.0);
-                render_theme_preview_column(ui, editor, shared, avail_w);
-            }
-        }
-    });
-}
-
-/// Analytic height of the workspace row: the tallest of menu / center /
-/// preview, so side-by-side columns never overflow into each other.
-fn theme_workspace_row_height(
-    editor: &ThemeEditorState,
-    menu_items: usize,
-    preview_open: bool,
-) -> f32 {
-    let menu_h = menu_items as f32 * 30.0 + 8.0;
-    let groups = theme_visible_groups(editor);
-    let mut center_h = 26.0 + 6.0 + 20.0 + 6.0; // search + title
-    for (idx, (_, roles)) in groups.iter().enumerate() {
-        if !editor.search.trim().is_empty() {
-            let _ = idx;
-            center_h += 22.0;
-        }
-        center_h += roles.len() as f32 * 32.0;
-    }
-    center_h += 8.0;
-    let preview_h = if preview_open {
-        260.0 + if editor.preview_full { 120.0 } else { 24.0 }
-    } else {
-        0.0
-    };
-    menu_h.max(center_h).max(preview_h)
-}
-
-/// The vertical menu entries: `(label, view, role count, has-modified)`.
-fn theme_menu_entries(
-    editor: &ThemeEditorState,
-) -> Vec<(String, ThemeMenuView, usize, bool)> {
-    let mut out: Vec<(String, ThemeMenuView, usize, bool)> = Vec::new();
-    let common = theme_common_roles();
-    out.push((
-        i18n::tr("Common colors"),
-        ThemeMenuView::Common,
-        common.len(),
-        theme_roles_modified(editor, &common),
-    ));
-    for (i, (label, roles)) in theme_kde_roles().iter().enumerate() {
-        out.push((
-            i18n::tr(label),
-            ThemeMenuView::Section(i),
-            roles.len(),
-            theme_roles_modified(editor, roles),
-        ));
-    }
-    let total = editor.modified_count();
-    if total > 0 {
-        out.push((
-            i18n::tr("Modified colors"),
-            ThemeMenuView::Modified,
-            total,
-            true,
-        ));
-    }
-    out
-}
-
-fn theme_roles_modified(
-    editor: &ThemeEditorState,
-    roles: &[(&'static str, &'static str, &'static str)],
-) -> bool {
-    let (Some(cur), Some(saved)) = (editor.scheme.as_ref(), editor.saved_scheme.as_ref()) else {
-        return false;
-    };
-    roles
-        .iter()
-        .any(|(s, k, _)| cur.get_rgb(s, k) != saved.get_rgb(s, k))
-}
-
-fn theme_move_view(editor: &mut ThemeEditorState, dir: i32) {
-    let entries = theme_menu_entries(editor);
-    if entries.is_empty() {
-        return;
-    }
-    let cur = entries
-        .iter()
-        .position(|e| e.1 == editor.view)
-        .unwrap_or(0);
-    let next = (cur as i32 + dir).clamp(0, entries.len() as i32 - 1) as usize;
-    editor.view = entries[next].1;
-    editor.role_kbd = None;
-}
-
-/// The vertical menu column: one Tab stop (the global focus outline makes it
-/// visible), arrows switch the section, clicks select.
-fn render_theme_menu(ui: &mut Ui, editor: &mut ThemeEditorState, entries: &[(String, ThemeMenuView, usize, bool)]) {
-    let region_id = egui::Id::NULL.with("theme_menu_region");
-    let rect = ui.available_rect_before_wrap();
-    let resp = ui.interact(rect, region_id, egui::Sense::click());
-    let focused = ui.memory(|m| m.focused() == Some(region_id));
-    let hovered = resp.hovered();
-    if focused || hovered {
-        if ui.input(|i| i.key_pressed(egui::Key::ArrowDown)) {
-            theme_move_view(editor, 1);
-        }
-        if ui.input(|i| i.key_pressed(egui::Key::ArrowUp)) {
-            theme_move_view(editor, -1);
-        }
-    }
-    let tokens = crate::ui::theme::current(ui).tokens;
-    let clicked_pos = ui.input(|i| {
-        if i.pointer.primary_clicked() {
-            i.pointer.interact_pos()
-        } else {
-            None
-        }
-    });
-    for (idx, (label, view, count, modified)) in entries.iter().enumerate() {
-        let (rrect, _) = ui.allocate_exact_size(
-            egui::vec2(ui.available_width(), 30.0),
-            egui::Sense::hover(),
-        );
-        let hresp = ui.interact(
-            rrect,
-            ui.scope_id().with("theme_menu_item").with(idx),
-            egui::Sense::hover(),
-        );
-        let selected = editor.view == *view;
-        if selected {
-            ui.painter()
-                .rect_filled(rrect, egui::CornerRadius::same(6), c32(tokens.tab_pane));
-            ui.painter().rect_filled(
-                egui::Rect::from_min_max(
-                    rrect.min,
-                    egui::pos2(rrect.min.x + 2.0, rrect.max.y),
-                ),
-                0,
-                c32(tokens.accent),
-            );
-        } else if hresp.hovered() {
-            ui.painter()
-                .rect_filled(rrect, egui::CornerRadius::same(6), c32(tokens.table_hover));
-        }
-        if let Some(pos) = clicked_pos {
-            if rrect.contains(pos) && editor.view != *view {
-                editor.view = *view;
-                editor.role_kbd = None;
-            }
-        }
-        ui.allocate_ui_with_layout(
-            rrect.shrink2(egui::vec2(8.0, 0.0)).size(),
-            egui::Layout::left_to_right(egui::Align::Center),
-            |ui| {
-                ui.label(
-                    egui::RichText::new(label.clone())
-                        .color(if selected { tokens.strong_text } else { tokens.text }),
-                );
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if *modified {
-                        let (drect, _) = ui.allocate_exact_size(egui::vec2(6.0, 6.0), egui::Sense::hover());
-                        ui.painter().circle_filled(drect.center(), 3.0, c32(tokens.accent));
-                    }
-                    ui.label(
-                        egui::RichText::new(count.to_string())
-                            .weak()
-                            .color(tokens.weak_text),
-                    );
-                });
-            });
-    }
-}
-
-/// The center column: search + title + role list (one Tab stop, arrows move
-/// the cursor, the list scrolls to follow).
-fn render_theme_center(
-    ui: &mut Ui,
-    editor: &mut ThemeEditorState,
-    shared: &super::Shared,
-    width: f32,
-) {
-    render_theme_editor_search(ui, editor, width);
-    let groups = theme_visible_groups(editor);
-    let title = if editor.search.trim().is_empty() {
-        match editor.view {
-            ThemeMenuView::Common => i18n::tr("Common colors"),
-            ThemeMenuView::Section(i) => i18n::tr(theme_kde_roles()[i.min(theme_kde_roles().len() - 1)].0),
-            ThemeMenuView::Modified => i18n::tr("Modified colors"),
-        }
-    } else {
-        i18n::tr("Search results")
-    };
-    let tokens = crate::ui::theme::current(ui).tokens;
-    let total: usize = groups.iter().map(|(_, r)| r.len()).sum();
-    ui.horizontal(|ui| {
+        let tokens = crate::ui::theme::current(ui).tokens;
         ui.label(
-            egui::RichText::new(format!("{title} · {total}"))
+            egui::RichText::new(i18n::tr("Ready-made themes and palettes"))
                 .strong()
                 .color(tokens.strong_text),
         );
-    });
-    ui.add_space(4.0);
-    let region_id = egui::Id::NULL.with("theme_role_list_region");
-    let rect = ui.available_rect_before_wrap();
-    let resp = ui.interact(rect, region_id, egui::Sense::click());
-    let focused = ui.memory(|m| m.focused() == Some(region_id));
-    let hovered = resp.hovered();
-    // Arrow gate: region focused/hovered, OR no egui focus at all (keyboard
-    // users; a focused text field keeps its own arrows).
-    let no_focus = ui.memory(|m| m.focused().is_none());
-    let arrows = focused || hovered || (no_focus && !editor.theme_combo_open);
-    render_theme_role_list(ui, editor, shared, arrows);
-}
-
-/// Card header: title left, modified counter + revert + preview toggle right.
-fn render_theme_editor_header(
-    ui: &mut Ui,
-    editor: &mut ThemeEditorState,
-    shared: &super::Shared,
-) {
-    let _ = shared;
-    let tokens = crate::ui::theme::current(ui).tokens;
-    let modified = editor.modified_count();
-    ui.horizontal(|ui| {
-        ui.label(
-            egui::RichText::new(i18n::tr("Theme colors")).strong().color(tokens.strong_text),
-        );
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let open = editor.preview_open.unwrap_or(true);
-            if crate::ui::widgets::tool_button(
-                ui,
-                crate::ui::vector_icons::VectorIcon::Eye,
-                &i18n::tr(if open { "Hide preview" } else { "Show preview" }),
-                true,
-            )
-            .on_hover_text(i18n::wrap_tip(
-                &i18n::tr(if open {
-                    "Collapse the live preview column."
-                } else {
-                    "Show the live preview column."
-                }),
-                50,
-            ))
-            .clicked()
-            {
-                editor.preview_open = Some(!open);
-            }
-            if modified > 0 {
-                if crate::ui::widgets::tool_button(
-                    ui,
-                    crate::ui::vector_icons::VectorIcon::Restart,
-                    &i18n::tr("Revert changes"),
-                    true,
-                )
-                .on_hover_text(i18n::wrap_tip(
-                    &i18n::tr("Restore every color to the saved file."),
-                    50,
-                ))
-                .clicked()
-                {
-                    editor.revert_all(shared);
-                }
-                ui.colored_label(
-                    tokens.accent,
-                    i18n::tr_f("Modified: {count}", &[("count", &modified.to_string())]),
-                );
-            }
-        });
-    });
-}
-
-/// Search row (cross-section) with a clear «×».
-fn render_theme_editor_search(ui: &mut Ui, editor: &mut ThemeEditorState, width: f32) {
-    let search_resp = ui.add(
-        egui::TextEdit::singleline(&mut editor.search)
-            .desired_width(width.min(320.0))
-            .hint_text(i18n::tr("Search colors…")),
-    );
-    if crate::ui::widgets::field_clear_button(
-        ui,
-        search_resp.rect,
-        !editor.search.is_empty(),
-        &i18n::tr("Clear search"),
-    ) {
-        editor.search.clear();
-    }
-    // Auto-expand the search groups whenever the query changes; remember the
-    // query so a manual fold inside the same query is not fought over.
-    if editor.search != editor.fold_query {
-        editor.fold_query = editor.search.clone();
-        editor.search_folded = vec![false; theme_kde_roles().len()];
-    }
-}
-
-/// The role list for the current view / search, with keyboard cursor and
-/// scroll-follow. `arrows` is the arrow gate (region focused or hovered).
-fn render_theme_role_list(
-    ui: &mut Ui,
-    editor: &mut ThemeEditorState,
-    shared: &super::Shared,
-    arrows: bool,
-) {
-    let search = editor.search.trim().to_lowercase();
-    let groups = theme_visible_groups(editor);
-    let (up, down) = ui.input(|i| {
-        (
-            i.key_pressed(egui::Key::ArrowUp),
-            i.key_pressed(egui::Key::ArrowDown),
-        )
-    });
-    if arrows && (up || down) {
-        let len: usize = groups.iter().map(|(_, roles)| roles.len()).sum();
-        if len > 0 {
-            let cur = editor.role_kbd.unwrap_or(usize::MAX);
-            editor.role_kbd = Some(if down {
-                if cur == usize::MAX { 0 } else { (cur + 1).min(len - 1) }
-            } else if cur == usize::MAX {
-                len - 1
-            } else {
-                cur.saturating_sub(1)
-            });
-        }
-    }
-    if arrows {
-        let (enter, space) = ui.input(|i| {
-            (
-                i.key_pressed(egui::Key::Enter),
-                i.key_pressed(egui::Key::Space),
-            )
-        });
-        if (enter || space) && editor.role_kbd.is_some() {
-            let mut idx = 0usize;
-            for (_, roles) in &groups {
-                for (section, key, _) in roles.iter() {
-                    if editor.role_kbd == Some(idx) {
-                        editor.role_activate = Some(format!("{section}/{key}"));
-                    }
-                    idx += 1;
-                }
-            }
-        }
-    }
-    let kbd_target = editor.role_kbd;
-    let mut row_rects: Vec<egui::Rect> = Vec::new();
-    let mut kbd_idx = 0usize;
-    egui::ScrollArea::vertical()
-        .id_salt("theme_colors_scroll")
-        .show(ui, |ui| {
-            let mut any = false;
-            for (group_idx, (group, roles)) in groups.iter().enumerate() {
-                let folded = !search.is_empty()
-                    && editor
-                        .search_folded
-                        .get(group_idx)
-                        .copied()
-                        .unwrap_or(false);
-                if !search.is_empty() {
-                    // Collapsible group header.
-                    let (href, _) = ui.allocate_exact_size(
-                        egui::vec2(ui.available_width(), 22.0),
-                        egui::Sense::hover(),
-                    );
-                    let hresp = ui.interact(
-                        href,
-                        ui.scope_id().with("theme_group").with(group_idx),
+        let cols = 3usize;
+        let gap = 8.0;
+        let card_w = ((ui.available_width() - gap * (cols - 1) as f32) / cols as f32).max(130.0);
+        let card_h = 86.0;
+        let cards = editor.gallery.clone();
+        let body_font = egui::TextStyle::Body.resolve(ui.style());
+        let small_font = egui::TextStyle::Small.resolve(ui.style());
+        let mut picked: Option<String> = None;
+        for chunk in cards.chunks(cols) {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = gap;
+                for card in chunk {
+                    let (rect, _) =
+                        ui.allocate_exact_size(egui::vec2(card_w, card_h), egui::Sense::hover());
+                    let resp = ui.interact(
+                        rect,
+                        ui.scope_id()
+                            .with("theme_gallery_card")
+                            .with(card.id.as_str()),
                         egui::Sense::click(),
                     );
-                    if hresp.clicked() {
-                        if let Some(f) = editor.search_folded.get_mut(group_idx) {
-                            *f = !*f;
-                        }
+                    let selected = draft.theme == card.id;
+                    let fill = if selected {
+                        tokens.tab_pane
+                    } else if resp.hovered() {
+                        tokens.table_hover
+                    } else {
+                        tokens.field
+                    };
+                    ui.painter().rect_filled(rect, egui::CornerRadius::same(8), c32(fill));
+                    if selected {
+                        // Selected card speaks the app tab language: accent
+                        // underline along the bottom edge.
+                        ui.painter().rect_filled(
+                            egui::Rect::from_min_max(
+                                egui::pos2(rect.left() + 8.0, rect.bottom() - 2.0),
+                                egui::pos2(rect.right() - 8.0, rect.bottom()),
+                            ),
+                            0,
+                            c32(tokens.accent),
+                        );
                     }
-                    let tokens = crate::ui::theme::current(ui).tokens;
-                    ui.put(
-                        href,
-                        egui::Label::new(
-                            egui::RichText::new(format!(
-                                "{} {} · {}",
-                                if folded { "▸" } else { "▾" },
-                                i18n::tr(group),
-                                roles.len()
-                            ))
-                            .strong()
-                            .color(tokens.strong_text),
-                        ),
+                    ui.painter().text(
+                        egui::pos2(rect.min.x + 10.0, rect.min.y + 8.0),
+                        egui::Align2::LEFT_TOP,
+                        &card.name,
+                        body_font.clone(),
+                        c32(tokens.strong_text),
                     );
-                    if folded {
-                        continue;
+                    ui.painter().text(
+                        egui::pos2(rect.min.x + 10.0, rect.min.y + 26.0),
+                        egui::Align2::LEFT_TOP,
+                        i18n::tr(&card.subtitle_key),
+                        small_font.clone(),
+                        c32(tokens.weak_text),
+                    );
+                    let mut x = rect.min.x + 10.0;
+                    for sw in card.swatches {
+                        let r = egui::Rect::from_min_size(
+                            egui::pos2(x, rect.max.y - 18.0),
+                            egui::vec2(16.0, 8.0),
+                        );
+                        ui.painter().rect_filled(r, egui::CornerRadius::same(2), sw);
+                        x += 19.0;
+                    }
+                    let key_act = resp.has_focus()
+                        && ui.input(|i| {
+                            i.key_pressed(egui::Key::Enter) || i.key_pressed(egui::Key::Space)
+                        });
+                    if resp.clicked() || key_act {
+                        picked = Some(card.id.clone());
+                    }
+                    if resp.hovered() {
+                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                     }
                 }
-                for (section, key, label) in roles.iter() {
-                    any = true;
-                    let left = ui.cursor().min.x;
-                    let top = ui.cursor().min.y;
-                    let width = ui.available_width();
-                    let is_kbd = kbd_target == Some(kbd_idx);
-                    kbd_idx += 1;
-                    theme_role_row(ui, editor, shared, section, key, &i18n::tr(label), is_kbd);
-                    row_rects.push(egui::Rect::from_min_size(
-                        egui::pos2(left, top),
-                        egui::vec2(width, 32.0),
-                    ));
-                }
+            });
+        }
+        if let Some(id) = picked {
+            if draft.theme != id {
+                draft.theme = id;
+                editor.load_selected(shared, &draft.theme);
             }
-            if !any {
-                let tokens = crate::ui::theme::current(ui).tokens;
-                ui.colored_label(
-                    tokens.weak_text,
-                    i18n::tr_f(
-                        "No colors match «{query}»",
-                        &[(("query", &editor.search))],
-                    ),
-                );
-            }
-            if let Some(rect) = kbd_target.and_then(|k| row_rects.get(k)) {
-                ui.scroll_to_rect(*rect, Some(egui::Align::Center));
-            }
-        });
-}
-
-/// Live preview column (collapsible): the compact demo plus an optional
-/// «full sample» block; records role→rect hits for the inspector.
-fn render_theme_preview_column(
-    ui: &mut Ui,
-    editor: &mut ThemeEditorState,
-    shared: &super::Shared,
-    width: f32,
-) {
-    let _ = shared;
-    let tokens = crate::ui::theme::current(ui).tokens;
-    let mut hits: Vec<(Vec<String>, egui::Rect)> = Vec::new();
-    egui::ScrollArea::vertical()
-        .id_salt("theme_preview_scroll")
-        .show(ui, |ui| {
-            theme_demo_panel(ui, editor.tokens.as_ref(), editor.preview_full, &mut hits);
-            // «Full sample» collapse toggle.
-            let (srect, _) = ui.allocate_exact_size(
-                egui::vec2(ui.available_width(), 24.0),
-                egui::Sense::click(),
-            );
-            let sresp = ui.interact(
-                srect,
-                ui.scope_id().with("theme_full_toggle"),
-                egui::Sense::click(),
-            );
-            if sresp.clicked() {
-                editor.preview_full = !editor.preview_full;
-            }
-            ui.label(
-                egui::RichText::new(format!(
-                    "{} {}",
-                    if editor.preview_full { "▾" } else { "▸" },
-                    i18n::tr("Whole sample")
-                ))
-                .weak()
-                .color(tokens.weak_text),
-            );
-        });
-    // Inspector: hover highlight + click-to-jump, resolved against the hits.
-    let tokens = crate::ui::theme::current(ui).tokens;
-    let hover_pos = ui.input(|i| i.pointer.hover_pos());
-    let click_pos = ui.input(|i| {
-        if i.pointer.primary_clicked() {
-            i.pointer.interact_pos()
+        }
+        // «+ Create new theme» button.
+        let (brect, _) = ui.allocate_exact_size(egui::vec2(190.0, 28.0), egui::Sense::hover());
+        let bresp = ui.interact(
+            brect,
+            ui.scope_id().with("theme_create_btn"),
+            egui::Sense::click(),
+        );
+        let bfill = if bresp.hovered() {
+            tokens.table_hover
         } else {
-            None
+            tokens.field
+        };
+        ui.painter()
+            .rect_filled(brect, egui::CornerRadius::same(6), c32(bfill));
+        crate::ui::vector_icons::paint_icon(
+            ui,
+            egui::Rect::from_center_size(
+                egui::pos2(brect.left() + 16.0, brect.center().y),
+                egui::vec2(14.0, 14.0),
+            ),
+            crate::ui::vector_icons::VectorIcon::Plus,
+            c32(tokens.accent),
+        );
+        ui.painter().text(
+            egui::pos2(brect.left() + 30.0, brect.center().y),
+            egui::Align2::LEFT_CENTER,
+            i18n::tr("Create new theme"),
+            body_font.clone(),
+            c32(tokens.text),
+        );
+        let act = bresp.clicked()
+            || (bresp.has_focus()
+                && ui.input(|i| {
+                    i.key_pressed(egui::Key::Enter) || i.key_pressed(egui::Key::Space)
+                }));
+        if act {
+            editor.request_theme_create(shared);
+        }
+        if bresp.hovered() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
         }
     });
-    if let Some(pos) = hover_pos {
-        if let Some((roles, rect)) = hits.iter().find(|(_, r)| r.contains(pos)) {
-            ui.painter().rect_stroke(
-                rect.expand(1.5),
-                egui::CornerRadius::same(4),
-                egui::Stroke::new(2.0, c32(tokens.accent)),
-                egui::epaint::StrokeKind::Outside,
+}
+
+/// «Palette editing» card: four collapsible accordion groups with the 16 real
+/// KDE roles laid out as label + hex-pill grids (3–4 columns, like the
+/// mockup). `Modified: N` + `Revert changes` sit in the card header.
+fn render_theme_palette_card(ui: &mut Ui, editor: &mut ThemeEditorState, shared: &super::Shared) {
+    let frame = egui::Frame::new()
+        .fill(crate::ui::widgets::page_fill(ui))
+        .corner_radius(egui::CornerRadius::same(
+            crate::ui::widgets::CORNER_R as u8,
+        ))
+        .inner_margin(egui::Margin::same(12));
+    frame.show(ui, |ui| {
+        ui.spacing_mut().item_spacing.y = 6.0;
+        let tokens = crate::ui::theme::current(ui).tokens;
+        let modified = editor.modified_count();
+        ui.horizontal(|ui| {
+            ui.label(
+                egui::RichText::new(i18n::tr("Palette editing"))
+                    .strong()
+                    .color(tokens.strong_text),
             );
-            let _ = roles;
-        }
-    }
-    if let Some(pos) = click_pos {
-        if let Some((roles, _rect)) = hits.iter().find(|(_, r)| r.contains(pos)) {
-            if let Some(first) = roles.first() {
-                jump_to_role(editor, first);
-            }
-        }
-    }
-    // Inverse highlight: the hovered role row outlines its preview elements.
-    if let Some(hover_role) = editor.role_hover_id.as_deref() {
-        for (roles, rect) in &hits {
-            if roles.iter().any(|r| r == hover_role) {
-                ui.painter().rect_stroke(
-                    rect.expand(1.5),
-                    egui::CornerRadius::same(4),
-                    egui::Stroke::new(1.5, c32(tokens.accent)),
-                    egui::epaint::StrokeKind::Outside,
-                );
-            }
-        }
-    }
-    let _ = width;
-}
-
-/// Switch the menu to the section owning a role and move the list cursor onto
-/// it (preview inspector click).
-fn jump_to_role(editor: &mut ThemeEditorState, role_id: &str) {
-    let (section, key) = role_id.split_once('/').unwrap_or((role_id, ""));
-    // Choose a view that contains the role.
-    if theme_common_roles().iter().any(|(s, k, _)| *s == section && *k == key) {
-        editor.view = ThemeMenuView::Common;
-    } else if let Some(i) = theme_kde_roles()
-        .iter()
-        .position(|(_, roles)| roles.iter().any(|(s, k, _)| *s == section && *k == key))
-    {
-        editor.view = ThemeMenuView::Section(i);
-    }
-    let groups = theme_visible_groups(editor);
-    let mut idx = 0usize;
-    for (_, roles) in &groups {
-        for (s, k, _) in roles.iter() {
-            if *s == section && *k == key {
-                editor.role_kbd = Some(idx);
-                return;
-            }
-            idx += 1;
-        }
-    }
-}
-
-/// The visible role groups for the current view / search.
-fn theme_visible_groups(
-    editor: &ThemeEditorState,
-) -> Vec<(&'static str, Vec<(&'static str, &'static str, &'static str)>)> {
-    let search = editor.search.trim().to_lowercase();
-    if !search.is_empty() {
-        return theme_visible_sections(usize::MAX, &search);
-    }
-    match editor.view {
-        ThemeMenuView::Common => vec![("Common colors", theme_common_roles())],
-        ThemeMenuView::Section(i) => {
-            let (label, roles) = theme_kde_roles()[i.min(theme_kde_roles().len() - 1)];
-            vec![(label, roles.to_vec())]
-        }
-        ThemeMenuView::Modified => {
-            let mut out = Vec::new();
-            if let (Some(cur), Some(saved)) = (editor.scheme.as_ref(), editor.saved_scheme.as_ref())
-            {
-                for (label, roles) in theme_kde_roles().iter().copied() {
-                    let kept: Vec<_> = roles
-                        .iter()
-                        .copied()
-                        .filter(|(s, k, _)| cur.get_rgb(s, k) != saved.get_rgb(s, k))
-                        .collect();
-                    if !kept.is_empty() {
-                        out.push((label, kept));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if modified > 0 {
+                    if crate::ui::widgets::tool_button(
+                        ui,
+                        crate::ui::vector_icons::VectorIcon::Restart,
+                        &i18n::tr("Revert changes"),
+                        true,
+                    )
+                    .on_hover_text(i18n::wrap_tip(
+                        &i18n::tr("Restore every color to the saved file."),
+                        50,
+                    ))
+                    .clicked()
+                    {
+                        editor.revert_all(shared);
                     }
+                    ui.colored_label(
+                        tokens.accent,
+                        i18n::tr_f("Modified: {count}", &[("count", &modified.to_string())]),
+                    );
                 }
+            });
+        });
+        let strong_font = egui::TextStyle::Body.resolve(ui.style());
+        let groups = theme_palette_groups();
+        for gi in 0..groups.len() {
+            let (gkey, roles, cols) = groups[gi];
+            let (hrect, _) =
+                ui.allocate_exact_size(egui::vec2(ui.available_width(), 26.0), egui::Sense::hover());
+            let hresp = ui.interact(
+                hrect,
+                ui.scope_id().with("theme_group_header").with(gi),
+                egui::Sense::click(),
+            );
+            let folded = editor.group_folded[gi];
+            let text = format!("{} {}", if folded { "▸" } else { "▾" }, i18n::tr(gkey));
+            ui.painter().text(
+                egui::pos2(hrect.left() + 2.0, hrect.center().y),
+                egui::Align2::LEFT_CENTER,
+                text,
+                strong_font.clone(),
+                c32(tokens.strong_text),
+            );
+            let toggle = hresp.clicked()
+                || (hresp.has_focus()
+                    && ui.input(|i| {
+                        i.key_pressed(egui::Key::Enter) || i.key_pressed(egui::Key::Space)
+                    }));
+            if toggle {
+                editor.group_folded[gi] = !folded;
             }
-            out
+            if hresp.hovered() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            }
+            if editor.group_folded[gi] {
+                continue;
+            }
+            let gap = 8.0;
+            let cols_f = cols as f32;
+            let cell_w = ((ui.available_width() - gap * (cols_f - 1.0)) / cols_f).max(96.0);
+            let items: Vec<(&'static str, &'static str)> = roles.to_vec();
+            for chunk in items.chunks(cols) {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = gap;
+                    for (section, key) in chunk {
+                        ui.allocate_ui_with_layout(
+                            egui::vec2(cell_w, 52.0),
+                            egui::Layout::top_down(egui::Align::Min),
+                            |ui| {
+                                ui.spacing_mut().item_spacing.y = 2.0;
+                                theme_field(
+                                    ui,
+                                    editor,
+                                    shared,
+                                    section,
+                                    key,
+                                    &i18n::tr(theme_role_label(section, key)),
+                                );
+                            },
+                        );
+                    }
+                });
+            }
+            ui.add_space(2.0);
         }
-    }
+    });
 }
 
-/// One KDE role row: modified dot, swatch (picker + quick palette), name with
-/// KDE-key tooltip, right-aligned monospace hex field, per-role reset.
-fn theme_role_row(
+/// One palette field: caption above, then a pill with the swatch dot (opens
+/// the picker popup with the quick palette) and the monospace hex buffer.
+/// The dot is clicked manually (not a Tab stop) so Tab walks the hex fields
+/// only. Modified roles get an accent dot by the caption and a ↺ button.
+fn theme_field(
     ui: &mut Ui,
     editor: &mut ThemeEditorState,
     shared: &super::Shared,
     section: &'static str,
     key: &'static str,
     label: &str,
-    kbd: bool,
 ) {
     let Some(value) = editor.scheme.as_ref().and_then(|s| s.get_rgb(section, key)) else {
         return;
@@ -2977,396 +2712,432 @@ fn theme_role_row(
         .and_then(|s| s.get_rgb(section, key));
     let changed = saved.is_some_and(|s| s != value);
     let tokens = crate::ui::theme::current(ui).tokens;
-    let height = 32.0;
-    let rect = egui::Rect::from_min_size(
-        ui.next_widget_position(),
-        egui::vec2(ui.available_width(), height),
+    // Caption row with the modified accent dot.
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 4.0;
+        if changed {
+            let (d, _) = ui.allocate_exact_size(egui::vec2(5.0, 5.0), egui::Sense::hover());
+            ui.painter().circle_filled(d.center(), 2.5, c32(tokens.accent));
+        }
+        ui.add(
+            egui::Label::new(
+                egui::RichText::new(label)
+                    .small()
+                    .color(tokens.weak_text),
+            )
+            .truncate(),
+        );
+    });
+    // Pill background.
+    let (prect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 28.0), egui::Sense::hover());
+    ui.painter()
+        .rect_filled(prect, egui::CornerRadius::same(6), c32(tokens.field));
+    // Swatch dot (manual click — not a Tab stop).
+    let drect = egui::Rect::from_center_size(
+        egui::pos2(prect.left() + 13.0, prect.center().y),
+        egui::vec2(18.0, 18.0),
     );
-    let row_id = ui.advance_cursor_after_rect(rect);
-    let hover = ui.interact(rect, row_id, egui::Sense::hover());
-    if hover.hovered() {
-        editor.role_hover = true;
-        editor.role_hover_id = Some(role_id.clone());
-        ui.painter()
-            .rect_filled(rect, egui::CornerRadius::same(4), c32(tokens.table_hover));
+    let sresp = ui.interact(
+        drect,
+        ui.scope_id().with("theme_dot").with(role_id.as_str()),
+        egui::Sense::hover(),
+    );
+    ui.painter()
+        .circle_filled(drect.center(), 7.0, egui::Color32::from(value));
+    let popup_id = ui.scope_id().with("theme_dot_popup").with(role_id.as_str());
+    let click_pos = ui.input(|i| {
+        if i.pointer.primary_clicked() {
+            i.pointer.interact_pos()
+        } else {
+            None
+        }
+    });
+    let mut open = editor.picker_open.as_deref() == Some(role_id.as_str());
+    if let Some(p) = click_pos {
+        if drect.contains(p) {
+            open = true;
+        }
     }
+    // Quick-palette swatches close the popup from INSIDE `show`, where the
+    // `open` bool cannot be touched (it is borrowed by `open_bool`) — a cell
+    // flag records that explicit close.
+    let closed_in_popup = std::cell::Cell::new(false);
+    egui::Popup::menu(&sresp)
+        .id(popup_id)
+        .open_bool(&mut open)
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .show(|ui| {
+            ui.set_width(240.0);
+            ui.spacing_mut().slider_width = 224.0;
+            let mut picked = egui::Color32::from(value);
+            if egui::color_picker::color_picker_color32(
+                ui,
+                &mut picked,
+                egui::color_picker::Alpha::Opaque,
+            ) {
+                apply_theme_role(editor, shared, section, key, picked);
+            }
+            ui.add_space(6.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                for (qsection, qkey) in THEME_QUICK_ROLES {
+                    let Some(qc) = editor
+                        .scheme
+                        .as_ref()
+                        .and_then(|s| s.get_rgb(qsection, qkey))
+                    else {
+                        continue;
+                    };
+                    let (qrect, qresp) = ui.allocate_exact_size(
+                        egui::vec2(18.0, 18.0),
+                        egui::Sense::click(),
+                    );
+                    ui.painter()
+                        .rect_filled(qrect, egui::CornerRadius::same(4), egui::Color32::from(qc));
+                    if qresp.clicked() {
+                        apply_theme_role(editor, shared, section, key, egui::Color32::from(qc));
+                        egui::Popup::close_id(ui.ctx(), popup_id);
+                        closed_in_popup.set(true);
+                    }
+                }
+            });
+        });
+    if closed_in_popup.get() {
+        editor.picker_open = None;
+    } else if open {
+        editor.picker_open = Some(role_id.clone());
+    } else if editor.picker_open.as_deref() == Some(role_id.as_str()) {
+        editor.picker_open = None;
+    }
+    // Hex field inside the pill (right side, making room for ↺ if modified).
+    let reset_w = if changed { 22.0 } else { 0.0 };
+    let hex_rect = egui::Rect::from_min_max(
+        egui::pos2(prect.left() + 26.0, prect.top() + 3.0),
+        egui::pos2(prect.right() - 4.0 - reset_w, prect.bottom() - 3.0),
+    );
+    let focused = editor
+        .hex_edit
+        .as_ref()
+        .is_some_and(|(k, _)| k == &role_id);
+    let mut buf = if focused {
+        editor
+            .hex_edit
+            .as_ref()
+            .map(|(_, v)| v.clone())
+            .unwrap_or_else(|| value.to_hex())
+    } else {
+        value.to_hex()
+    };
+    let invalid = focused && crate::theme::Rgb::from_hex(&buf).is_none();
+    let frame_fill = if invalid {
+        c32(crate::theme::mix(tokens.field, tokens.error, 0.25))
+    } else {
+        egui::Color32::TRANSPARENT
+    };
+    let hex_edit = egui::TextEdit::singleline(&mut buf)
+        .desired_width(hex_rect.width().max(40.0))
+        .font(egui::FontId::monospace(12.0))
+        .id_salt(("theme_hex", role_id.as_str()))
+        .frame(egui::Frame::new().fill(frame_fill));
+    let hex_resp = ui.put(hex_rect, hex_edit);
+    if hex_resp.lost_focus() {
+        if let Some(parsed) = crate::theme::Rgb::from_hex(&buf) {
+            apply_theme_role(editor, shared, section, key, egui::Color32::from(parsed));
+        }
+        editor.hex_edit = None;
+    } else if hex_resp.has_focus() {
+        editor.hex_edit = Some((role_id.clone(), buf.clone()));
+        if let Some(parsed) = crate::theme::Rgb::from_hex(&buf) {
+            if parsed != value {
+                apply_theme_role(editor, shared, section, key, egui::Color32::from(parsed));
+            }
+        }
+    }
+    // Per-role reset (modified roles only).
     if changed {
-        ui.painter().circle_filled(
-            egui::pos2(rect.min.x + 6.0, rect.center().y),
-            3.0,
-            c32(tokens.accent),
+        let rrect = egui::Rect::from_center_size(
+            egui::pos2(prect.right() - 12.0, prect.center().y),
+            egui::vec2(18.0, 18.0),
         );
+        let rresp = ui.interact(
+            rrect,
+            ui.scope_id().with("theme_reset").with(role_id.as_str()),
+            egui::Sense::click(),
+        );
+        crate::ui::vector_icons::paint_icon(
+            ui,
+            rrect,
+            crate::ui::vector_icons::VectorIcon::Restart,
+            c32(tokens.weak_text),
+        );
+        let rresp = rresp.on_hover_text(i18n::tr("Reset to the saved color"));
+        let key_act = rresp.has_focus()
+            && ui.input(|i| {
+                i.key_pressed(egui::Key::Enter) || i.key_pressed(egui::Key::Space)
+            });
+        if rresp.clicked() || key_act {
+            editor.reset_role(shared, section, key);
+        }
     }
-    if kbd {
+}
+
+/// «Interactive preview» card: the mockup's miniature app painted from the
+/// live tokens — window frame (WM), title bar, toolbar icons, model card with
+/// a VRAM bar, status chips, sample sentence, view tabs and an honest WCAG
+/// contrast line for the Window text-on-background pair.
+fn render_theme_preview_card(ui: &mut Ui, editor: &ThemeEditorState) {
+    let frame = egui::Frame::new()
+        .fill(crate::ui::widgets::page_fill(ui))
+        .corner_radius(egui::CornerRadius::same(
+            crate::ui::widgets::CORNER_R as u8,
+        ))
+        .inner_margin(egui::Margin::same(12));
+    frame.show(ui, |ui| {
+        ui.spacing_mut().item_spacing.y = 8.0;
+        let tokens = crate::ui::theme::current(ui).tokens;
+        ui.label(
+            egui::RichText::new(i18n::tr("Interactive preview"))
+                .strong()
+                .color(tokens.strong_text),
+        );
+        if let Some(t) = editor.tokens.as_ref() {
+            theme_preview_mock(ui, t);
+        }
+    });
+}
+
+fn theme_preview_mock(ui: &mut Ui, t: &crate::theme::ThemeTokens) {
+    let small_font = egui::TextStyle::Small.resolve(ui.style());
+    let body_font = egui::TextStyle::Body.resolve(ui.style());
+    let w = ui.available_width();
+    let h = 292.0;
+    let (win, _) = ui.allocate_exact_size(egui::vec2(w, h), egui::Sense::hover());
+    // Window frame (WM role) + window background (Window role).
+    ui.painter()
+        .rect_filled(win, egui::CornerRadius::same(6), c32(t.window_frame));
+    let body = win.shrink(3.0);
+    ui.painter()
+        .rect_filled(body, egui::CornerRadius::same(5), c32(t.page));
+    // Title bar (Header role).
+    let tb = egui::Rect::from_min_size(body.min, egui::vec2(body.width(), 22.0));
+    ui.painter().rect_filled(
+        tb,
+        egui::CornerRadius {
+            nw: 5,
+            ne: 5,
+            sw: 0,
+            se: 0,
+        },
+        c32(t.header),
+    );
+    let title = demo_galley(ui, &small_font, i18n::tr("Basalt Manager"));
+    ui.painter()
+        .galley(tb.center() - title.size() / 2.0, title, c32(t.strong_text));
+    // Window buttons.
+    for i in 0..3 {
+        let r = egui::Rect::from_min_size(
+            egui::pos2(tb.right() - 10.0 - (i as f32) * 12.0 - 8.0, tb.center().y - 4.0),
+            egui::vec2(8.0, 8.0),
+        );
         ui.painter().rect_filled(
-            egui::Rect::from_min_max(
-                egui::pos2(rect.left() + 3.0, rect.bottom() - 2.0),
-                egui::pos2(rect.right() - 3.0, rect.bottom()),
-            ),
-            0,
-            c32(tokens.accent),
+            r,
+            egui::CornerRadius::same(2),
+            c32(if i == 0 {
+                t.tab_strip
+            } else if i == 1 {
+                t.pane_border
+            } else {
+                t.tab_pane
+            }),
         );
     }
+    let content = egui::Rect::from_min_max(
+        egui::pos2(body.left() + 8.0, tb.bottom() + 6.0),
+        egui::pos2(body.right() - 8.0, body.bottom() - 8.0),
+    );
     ui.scope_builder(
         egui::UiBuilder::new()
-            .max_rect(rect)
-            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+            .max_rect(content)
+            .layout(egui::Layout::top_down(egui::Align::Min)),
         |ui| {
-            ui.add_space(14.0);
-            // Swatch + picker popup.
-            let (srect, _) = ui.allocate_exact_size(egui::vec2(38.0, 22.0), egui::Sense::hover());
-            let sresp = ui.interact(
-                srect,
-                ui.scope_id().with("theme_swatch").with(role_id.as_str()),
-                egui::Sense::click(),
+            ui.spacing_mut().item_spacing.y = 6.0;
+            // Mini toolbar icons.
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                for icon in [
+                    crate::ui::vector_icons::VectorIcon::Home,
+                    crate::ui::vector_icons::VectorIcon::Models,
+                    crate::ui::vector_icons::VectorIcon::Gauge,
+                    crate::ui::vector_icons::VectorIcon::Torrents,
+                    crate::ui::vector_icons::VectorIcon::Settings,
+                ] {
+                    let (r, _) =
+                        ui.allocate_exact_size(egui::vec2(24.0, 18.0), egui::Sense::hover());
+                    ui.painter()
+                        .rect_filled(r, egui::CornerRadius::same(4), c32(t.tab_pane));
+                    crate::ui::vector_icons::paint_icon(ui, r.shrink(4.0), icon, c32(t.weak_text));
+                }
+            });
+            // Model card: title, GPU, VRAM bar, load, engine button.
+            let (card, _) =
+                ui.allocate_exact_size(egui::vec2(ui.available_width(), 92.0), egui::Sense::hover());
+            ui.painter()
+                .rect_filled(card, egui::CornerRadius::same(6), c32(t.pane));
+            ui.painter().text(
+                egui::pos2(card.left() + 8.0, card.top() + 6.0),
+                egui::Align2::LEFT_TOP,
+                "RTX 5070 Ti",
+                body_font.clone(),
+                c32(t.strong_text),
+            );
+            ui.painter().text(
+                egui::pos2(card.right() - 8.0, card.top() + 8.0),
+                egui::Align2::RIGHT_TOP,
+                "GPU 0",
+                small_font.clone(),
+                c32(t.weak_text),
+            );
+            ui.painter().text(
+                egui::pos2(card.left() + 8.0, card.top() + 28.0),
+                egui::Align2::LEFT_TOP,
+                "VRAM",
+                small_font.clone(),
+                c32(t.weak_text),
+            );
+            ui.painter().text(
+                egui::pos2(card.right() - 8.0, card.top() + 28.0),
+                egui::Align2::RIGHT_TOP,
+                "12.1 / 16 GB",
+                small_font.clone(),
+                c32(t.text),
+            );
+            let bar = egui::Rect::from_min_max(
+                egui::pos2(card.left() + 8.0, card.top() + 44.0),
+                egui::pos2(card.right() - 8.0, card.top() + 50.0),
             );
             ui.painter()
-                .rect_filled(srect, egui::CornerRadius::same(5), egui::Color32::from(value));
-            let popup_id = ui
-                .scope_id()
-                .with("theme_swatch_popup")
-                .with(role_id.as_str());
-            let open = editor.picker_open.as_deref() == Some(role_id.as_str());
-            let mut open = open;
-            egui::Popup::menu(&sresp)
-                .id(popup_id)
-                .open_bool(&mut open)
-                .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-                .show(|ui| {
-                    ui.set_width(240.0);
-                    ui.spacing_mut().slider_width = 224.0;
-                    let mut picked = egui::Color32::from(value);
-                    if egui::color_picker::color_picker_color32(
+                .rect_filled(bar, egui::CornerRadius::same(3), c32(t.field));
+            ui.painter().rect_filled(
+                egui::Rect::from_min_max(
+                    bar.min,
+                    egui::pos2(bar.left() + bar.width() * 0.75, bar.bottom()),
+                ),
+                egui::CornerRadius::same(3),
+                c32(t.accent),
+            );
+            ui.painter().text(
+                egui::pos2(card.left() + 8.0, card.top() + 56.0),
+                egui::Align2::LEFT_TOP,
+                i18n::tr_f("{percent}% load", &[("percent", "10")]),
+                small_font.clone(),
+                c32(t.weak_text),
+            );
+            let brect = egui::Rect::from_min_size(
+                egui::pos2(card.left() + 8.0, card.top() + 70.0),
+                egui::vec2(72.0, 18.0),
+            );
+            ui.painter()
+                .rect_filled(brect, egui::CornerRadius::same(4), c32(t.field));
+            crate::ui::vector_icons::paint_icon(
+                ui,
+                egui::Rect::from_center_size(
+                    egui::pos2(brect.left() + 12.0, brect.center().y),
+                    egui::vec2(10.0, 10.0),
+                ),
+                crate::ui::vector_icons::VectorIcon::Gauge,
+                c32(t.accent),
+            );
+            ui.painter().text(
+                egui::pos2(brect.left() + 22.0, brect.center().y),
+                egui::Align2::LEFT_CENTER,
+                i18n::tr("Engine"),
+                small_font.clone(),
+                c32(t.text),
+            );
+            // Status chips.
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                for (fill, label_key) in [
+                    (t.success, "Success"),
+                    (t.warning, "Warning"),
+                    (t.error, "Error"),
+                ] {
+                    let (r, _) =
+                        ui.allocate_exact_size(egui::vec2(56.0, 16.0), egui::Sense::hover());
+                    ui.painter()
+                        .rect_filled(r, egui::CornerRadius::same(4), c32(fill));
+                    let txt = demo_galley(ui, &small_font, i18n::tr(label_key));
+                    ui.painter()
+                        .galley(r.center() - txt.size() / 2.0, txt, c32(contrast(fill)));
+                }
+            });
+            // Sample sentence.
+            ui.label(
+                egui::RichText::new(i18n::tr("The selected model is ready to run."))
+                    .small()
+                    .color(c32(t.text)),
+            );
+            // Mini view tabs.
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                for (i, key) in ["Overview", "Models", "Engine"].iter().enumerate() {
+                    let (r, _) =
+                        ui.allocate_exact_size(egui::vec2(86.0, 16.0), egui::Sense::hover());
+                    ui.painter().rect_filled(
+                        r,
+                        egui::CornerRadius::same(3),
+                        c32(if i == 0 { t.tab_pane } else { t.field }),
+                    );
+                    let g = demo_galley(
                         ui,
-                        &mut picked,
-                        egui::color_picker::Alpha::Opaque,
-                    ) {
-                        apply_theme_role(editor, shared, section, key, picked);
-                    }
-                    ui.add_space(6.0);
-                    ui.horizontal_wrapped(|ui| {
-                        ui.spacing_mut().item_spacing.x = 4.0;
-                        for (qsection, qkey) in THEME_QUICK_ROLES {
-                            let Some(qc) = editor
-                                .scheme
-                                .as_ref()
-                                .and_then(|s| s.get_rgb(qsection, qkey))
-                            else {
-                                continue;
-                            };
-                            let (qrect, qresp) = ui.allocate_exact_size(
-                                egui::vec2(18.0, 18.0),
-                                egui::Sense::click(),
-                            );
-                            ui.painter()
-                                .rect_filled(qrect, egui::CornerRadius::same(4), egui::Color32::from(qc));
-                            if qresp.clicked() {
-                                apply_theme_role(
-                                    editor,
-                                    shared,
-                                    section,
-                                    key,
-                                    egui::Color32::from(qc),
-                                );
-                                egui::Popup::close_id(ui.ctx(), popup_id);
-                            }
-                        }
-                    });
-                });
-            editor.picker_open = if open { Some(role_id.clone()) } else { None };
-            // Name.
-            ui.add_space(8.0);
-            let fixed = 38.0 + 8.0 + 92.0 + 6.0 + 22.0 + 8.0 + 4.0;
-            let label_w = (rect.width() - fixed).max(60.0);
-            let label_resp = ui
-                .allocate_ui_with_layout(
-                    egui::vec2(label_w, height),
-                    egui::Layout::left_to_right(egui::Align::Center),
-                    |ui| ui.add(egui::Label::new(label).truncate()),
-                )
-                .inner;
-            label_resp.on_hover_text(format!("{label} · {section} · {key}"));
-            // Hex field (right-aligned, monospace) with a typed buffer.
-            ui.add_space(8.0);
-            let focused = editor
-                .hex_edit
-                .as_ref()
-                .is_some_and(|(k, _)| k == &role_id);
-            let mut buf = if focused {
-                editor
-                    .hex_edit
-                    .as_ref()
-                    .map(|(_, v)| v.clone())
-                    .unwrap_or_else(|| value.to_hex())
-            } else {
-                value.to_hex()
-            };
-            let invalid = focused && crate::theme::Rgb::from_hex(&buf).is_none();
-            let mut hex_edit = egui::TextEdit::singleline(&mut buf)
-                .desired_width(92.0)
-                .font(egui::FontId::monospace(12.0))
-                .id_salt(("theme_hex", role_id.as_str()));
-            if invalid {
-                hex_edit = hex_edit.frame(egui::Frame::new().fill(c32(crate::theme::mix(
-                    tokens.field,
-                    tokens.error,
-                    0.25,
-                ))));
-            }
-            let hex_resp = ui.add(hex_edit);
-            if editor
-                .role_activate
-                .as_deref()
-                .is_some_and(|id| id == role_id.as_str())
-            {
-                hex_resp.request_focus();
-                editor.role_activate = None;
-            }
-            if hex_resp.lost_focus() {
-                if let Some(parsed) = crate::theme::Rgb::from_hex(&buf) {
-                    apply_theme_role(
-                        editor,
-                        shared,
-                        section,
-                        key,
-                        egui::Color32::from(parsed),
+                        &small_font,
+                        format!("{} {}", i18n::tr("View:"), i18n::tr(key)),
+                    );
+                    ui.painter().galley(
+                        r.center() - g.size() / 2.0,
+                        g,
+                        c32(if i == 0 { t.text } else { t.weak_text }),
                     );
                 }
-                editor.hex_edit = None;
-            } else if hex_resp.has_focus() {
-                editor.hex_edit = Some((role_id.clone(), buf.clone()));
-                if let Some(parsed) = crate::theme::Rgb::from_hex(&buf) {
-                    if parsed != value {
-                        apply_theme_role(
-                            editor,
-                            shared,
-                            section,
-                            key,
-                            egui::Color32::from(parsed),
-                        );
-                    }
-                }
-            }
-            // Per-role reset (modified rows only).
-            ui.add_space(6.0);
-            let (rrect, _) = ui.allocate_exact_size(egui::vec2(22.0, 22.0), egui::Sense::hover());
-            if changed {
-                let rresp = ui.interact(
-                    rrect,
-                    ui.scope_id().with("theme_reset").with(role_id.as_str()),
-                    egui::Sense::click(),
+            });
+            // Contrast line: honest WCAG ratio of Window text on Window bg.
+            let ratio = crate::theme::contrast_ratio(t.text, t.page);
+            let (grade, ok) = if ratio >= 7.0 {
+                ("AAA", true)
+            } else if ratio >= 4.5 {
+                ("AA", true)
+            } else if ratio >= 3.0 {
+                ("AA Large", true)
+            } else {
+                ("—", false)
+            };
+            let ratio_s = format!("{ratio:.1}");
+            let line = if ok {
+                i18n::tr_f(
+                    "Contrast: {ratio}:1 ({grade}) — meets the standards",
+                    &[("ratio", ratio_s.as_str()), ("grade", grade)],
+                )
+            } else {
+                i18n::tr_f(
+                    "Contrast: {ratio}:1 ({grade}) — below AA",
+                    &[("ratio", ratio_s.as_str()), ("grade", grade)],
+                )
+            };
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                let (dot, _) = ui.allocate_exact_size(egui::vec2(8.0, 8.0), egui::Sense::hover());
+                ui.painter()
+                    .circle_filled(dot.center(), 3.0, c32(if ok { t.success } else { t.error }));
+                ui.label(
+                    egui::RichText::new(line)
+                        .small()
+                        .color(c32(if ok { t.weak_text } else { t.error })),
                 );
-                crate::ui::vector_icons::paint_icon(
-                    ui,
-                    rrect,
-                    crate::ui::vector_icons::VectorIcon::Restart,
-                    c32(tokens.weak_text),
-                );
-                let rresp = rresp.on_hover_text(i18n::tr("Reset to the saved color"));
-                let key_act = rresp.has_focus()
-                    && ui.input(|i| {
-                        i.key_pressed(egui::Key::Enter) || i.key_pressed(egui::Key::Space)
-                    });
-                if rresp.clicked() || key_act {
-                    editor.reset_role(shared, section, key);
-                }
-            }
+            });
         },
     );
 }
 
-/// Live demo window painted straight from the edited tokens. `full` expands
-/// the secondary sample; `hits` records role→rect for the inspector.
-fn theme_demo_panel(
-    ui: &mut Ui,
-    t: Option<&crate::theme::ThemeTokens>,
-    full: bool,
-    hits: &mut Vec<(Vec<String>, egui::Rect)>,
-) {
-    let Some(t) = t else {
-        return;
-    };
-    let font = egui::TextStyle::Small.resolve(ui.style());
-    let frame_role = "WM/activeBlend".to_string();
-    // 0. Window frame band (WM role) around the whole sample.
-    let outer = ui.available_rect_before_wrap();
-    ui.painter().rect_filled(
-        outer,
-        egui::CornerRadius::same(6),
-        c32(t.window_frame),
-    );
-    hits.push((vec![frame_role.clone()], outer));
-    let body = outer.shrink(3.0);
-    // 1. Header band.
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(body.width(), 22.0), egui::Sense::hover());
-    ui.painter().rect_filled(rect, egui::CornerRadius::same(4), c32(t.header));
-    hits.push((
-        vec!["Colors:Header/BackgroundNormal".to_string()],
-        rect,
-    ));
-    let title = demo_galley(ui, &font, i18n::tr("Basalt Manager"));
-    ui.painter().galley(rect.center() - title.size() / 2.0, title, c32(t.strong_text));
-    // 2. Tab row.
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(body.width(), 20.0), egui::Sense::hover());
-    let chip = egui::CornerRadius { nw: 4, ne: 4, sw: 0, se: 0 };
-    let idle = egui::Rect::from_min_size(rect.min, egui::vec2(70.0, 20.0));
-    ui.painter().rect_filled(idle, chip, c32(t.tab_inactive));
-    let sel = egui::Rect::from_min_size(egui::pos2(rect.min.x + 76.0, rect.min.y), egui::vec2(86.0, 20.0));
-    ui.painter().rect_filled(sel, chip, c32(t.tab_pane));
-    ui.painter().rect_filled(
-        egui::Rect::from_min_max(egui::pos2(sel.left() + 3.0, sel.bottom() - 2.0), egui::pos2(sel.right() - 3.0, sel.bottom())),
-        0,
-        c32(t.accent),
-    );
-    hits.push((
-        vec!["Colors:View/BackgroundAlternate".to_string(), "Colors:Selection/BackgroundNormal".to_string()],
-        rect,
-    ));
-    // 3. Buttons.
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(body.width(), 24.0), egui::Sense::hover());
-    let mut bx = rect.min.x;
-    for (fill, _txt) in [
-        (t.accent, t.on_accent),
-        (t.field, t.text),
-        (t.error, contrast(t.error)),
-        (t.tab_disabled, t.disabled_text),
-    ] {
-        let b = egui::Rect::from_min_size(egui::pos2(bx, rect.center().y - 9.0), egui::vec2(56.0, 18.0));
-        ui.painter().rect_filled(b, egui::CornerRadius::same(4), c32(fill));
-        bx += 62.0;
-    }
-    hits.push((vec!["Colors:Button/BackgroundNormal".to_string()], rect));
-    // 4. Controls row.
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(body.width(), 22.0), egui::Sense::hover());
-    let field = egui::Rect::from_min_size(rect.min, egui::vec2((rect.width() * 0.35).max(60.0), 20.0));
-    ui.painter().rect_filled(field, egui::CornerRadius::same(4), c32(t.field));
-    hits.push((vec!["Colors:View/BackgroundNormal".to_string()], field));
-    // 5. Mini table with separators.
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(body.width(), 3.0 * 18.0 + 18.0), egui::Sense::hover());
-    let head = egui::Rect::from_min_size(rect.min, egui::vec2(rect.width(), 18.0));
-    ui.painter().rect_filled(head, egui::CornerRadius::same(3), c32(t.header));
-    for i in 0..3 {
-        let row = egui::Rect::from_min_size(egui::pos2(rect.min.x, head.max.y + i as f32 * 18.0), egui::vec2(rect.width(), 18.0));
-        ui.painter().rect_filled(row, 0, c32(if i % 2 == 0 { t.page } else { t.field }));
-        ui.painter().rect_filled(
-            egui::Rect::from_min_max(egui::pos2(row.left(), row.max.y - 1.0), egui::pos2(row.right(), row.max.y)),
-            0,
-            c32(t.border),
-        );
-    }
-    hits.push((
-        vec!["Colors:Window/BackgroundNormal".to_string(), "Colors:Button/BackgroundNormal".to_string()],
-        rect,
-    ));
-    // 6. Status chips.
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(body.width(), 22.0), egui::Sense::hover());
-    let mut cx = rect.min.x;
-    for fill in [t.success, t.warning, t.info] {
-        let c = egui::Rect::from_min_size(egui::pos2(cx, rect.center().y - 8.0), egui::vec2(56.0, 16.0));
-        ui.painter().rect_filled(c, egui::CornerRadius::same(4), c32(fill));
-        cx += 62.0;
-    }
-    hits.push((
-        vec!["Colors:Button/ForegroundPositive".to_string(), "Colors:Button/ForegroundNeutral".to_string(), "Colors:Button/ForegroundActive".to_string()],
-        rect,
-    ));
-    // 7. Text roles + selection + tooltip.
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(body.width(), 20.0), egui::Sense::hover());
-    let tip = egui::Rect::from_min_size(egui::pos2(rect.max.x - 52.0, rect.center().y - 8.0), egui::vec2(50.0, 16.0));
-    ui.painter().rect_filled(tip, egui::CornerRadius::same(4), c32(t.tooltip));
-    hits.push((vec!["Colors:Tooltip/BackgroundNormal".to_string()], tip));
-    if full {
-        // Text roles + selection + tiers/SSD/heat + JSON: the secondary
-        // «whole sample» the header toggle expands.
-        let (rect, _) = ui.allocate_exact_size(egui::vec2(body.width(), 20.0), egui::Sense::hover());
-        let mut tx = rect.min.x;
-        for (color, text) in [
-            (t.text, i18n::tr("Text")),
-            (t.weak_text, i18n::tr("Weak text")),
-            (t.disabled_text, i18n::tr("Disabled text")),
-            (t.link, i18n::tr("Link")),
-        ] {
-            let g = demo_galley(ui, &font, text.to_string());
-            let gw = g.size().x;
-            ui.painter().galley(egui::pos2(tx, rect.center().y - g.size().y / 2.0), g, c32(color));
-            tx += gw + 8.0;
-        }
-        let sel = egui::Rect::from_min_size(egui::pos2(rect.max.x - 26.0, rect.center().y - 8.0), egui::vec2(26.0, 16.0));
-        ui.painter().rect_filled(sel, egui::CornerRadius::same(4), c32(t.accent));
-        let aa = demo_galley(ui, &font, "Aa".to_string());
-        ui.painter().galley(sel.center() - aa.size() / 2.0, aa, c32(t.on_accent));
-        hits.push((
-            vec!["Colors:Button/ForegroundLink".to_string(), "Colors:Selection/BackgroundNormal".to_string()],
-            rect,
-        ));
-        let (rect, _) = ui.allocate_exact_size(egui::vec2(body.width(), 20.0), egui::Sense::hover());
-        let mut hx = rect.min.x;
-        for fill in [t.tier_vram, t.tier_peer, t.tier_cpu] {
-            let c = egui::Rect::from_min_size(egui::pos2(hx, rect.center().y - 7.0), egui::vec2(30.0, 14.0));
-            ui.painter().rect_filled(c, egui::CornerRadius::same(3), c32(fill));
-            hx += 34.0;
-        }
-        for heat in [t.heat_0, t.heat_1, t.heat_2, t.heat_3, t.heat_4, t.heat_5] {
-            let c = egui::Rect::from_min_size(egui::pos2(hx, rect.center().y - 7.0), egui::vec2(14.0, 14.0));
-            ui.painter().rect_filled(c, egui::CornerRadius::same(3), c32(heat));
-            hx += 16.0;
-        }
-        let (rect, _) = ui.allocate_exact_size(egui::vec2(body.width(), 40.0), egui::Sense::hover());
-        ui.painter().rect_filled(rect, egui::CornerRadius::same(4), c32(t.page));
-        let mut jx = rect.min.x + 6.0;
-        for (color, text) in [
-            (t.json_punctuation, "{ "),
-            (t.json_key, "\"model\""),
-            (t.json_string, "\"qwen3\""),
-            (t.json_number, "32"),
-            (t.json_literal, "true"),
-        ] {
-            let g = demo_galley(ui, &font, text.to_string());
-            let gw = g.size().x;
-            ui.painter().galley(egui::pos2(jx, rect.center().y - g.size().y / 2.0), g, c32(color));
-            jx += gw + 4.0;
-        }
-    }
-}
-
-/// Visible sections for a category + query (kept for tests): category `usize`
-/// is ignored when a query is present (search spans every section).
-fn theme_visible_sections(
-    category: usize,
-    query: &str,
-) -> Vec<(&'static str, Vec<(&'static str, &'static str, &'static str)>)> {
-    let groups = theme_kde_roles();
-    if query.is_empty() {
-        let (label, roles) = groups[category.min(groups.len() - 1)];
-        return vec![(label, roles.to_vec())];
-    }
-    groups
-        .iter()
-        .copied()
-        .filter_map(|(label, roles)| {
-            let kept: Vec<_> = roles
-                .iter()
-                .copied()
-                .filter(|(section, key, name)| theme_matches(section, key, name, query))
-                .collect();
-            if kept.is_empty() {
-                None
-            } else {
-                Some((label, kept))
-            }
-        })
-        .collect()
-}
-
-/// Search hits the KDE section, the KDE key, the English label and the
-/// translated label.
-fn theme_matches(section: &str, key: &str, label: &str, query: &str) -> bool {
-    let q = query.to_lowercase();
-    section.to_lowercase().contains(&q)
-        || key.to_lowercase().contains(&q)
-        || label.to_lowercase().contains(&q)
-        || i18n::tr(label).to_lowercase().contains(&q)
-}
 /// Write a picked color into the edited scheme's KDE role and refresh the live
 /// preview.
 fn apply_theme_role(
@@ -4071,11 +3842,11 @@ mod tests {
         // The theme lives on its own tab now: neither the picker nor the
         // editor nor the theme toolbar buttons belong on «Interface».
         assert!(
-            !t.iter().any(|x| x == &i18n::tr("Color theme:")),
+            !t.iter().any(|x| x == &i18n::tr("Current theme:")),
             "theme picker must not show on the interface tab"
         );
         assert!(
-            !t.iter().any(|x| x == &i18n::tr("Theme colors")),
+            !t.iter().any(|x| x == &i18n::tr("Theme editor")),
             "theme editor must not show on the interface tab"
         );
         // Toolbar captions wrap onto several lines, so the negative check
@@ -4115,7 +3886,7 @@ mod tests {
         out.textures_delta.clear();
         let t = texts(&out);
         assert!(
-            t.iter().any(|x| x == &i18n::tr("Color theme:")),
+            t.iter().any(|x| x == &i18n::tr("Current theme:")),
             "theme picker missing on the theme tab"
         );
         // Toolbar action buttons (user request 01.01.2027: «кнопки разместим в
@@ -4138,12 +3909,16 @@ mod tests {
         // tabs, the demo window and the role rows. The theme name is NOT a
         // form field anymore (user request 01.01.2027: a modal asks it).
         assert!(
-            t.iter().any(|x| x == &i18n::tr("Theme colors")),
-            "editor card header missing for a user theme"
+            t.iter().any(|x| x == &i18n::tr("Theme editor")),
+            "editor header missing for a user theme"
         );
         assert!(
-            t.iter().any(|x| x == &i18n::tr("Search colors…")),
-            "theme search missing for a user theme"
+            t.iter().any(|x| x == &i18n::tr("Ready-made themes and palettes")),
+            "theme gallery missing for a user theme"
+        );
+        assert!(
+            t.iter().any(|x| x == &i18n::tr("Palette editing")),
+            "palette editor missing for a user theme"
         );
         assert!(
             !t.iter().any(|x| x == &i18n::tr("New theme name:")),
@@ -4153,10 +3928,11 @@ mod tests {
             t.iter().any(|x| x == &i18n::tr("Accent color:")),
             "accent source row missing on the theme tab"
         );
-        for key in ["Window", "Button", "Selection"] {
+        let joined = t.join(" ");
+        for key in ["Main colors", "Accents and statuses", "Text", "Title, tooltip, frame"] {
             assert!(
-                t.iter().any(|x| x == &i18n::tr(key)),
-                "theme editor is missing the {key} tab for a user theme"
+                joined.contains(&i18n::tr(key)),
+                "theme editor is missing the {key} group for a user theme"
             );
         }
         // The demo window shows a miniature of the app (user request
@@ -4165,42 +3941,9 @@ mod tests {
             t.iter().any(|x| x == &i18n::tr("Basalt Manager")),
             "demo window missing for a user theme"
         );
-        // Seam geometry (user report 02.01.2027: «табы все еще оторваны от
-        // содержимого»): the content card top must coincide with the tab row
-        // bottom — the selected tab and the card are one surface.
-        let pane = {
-            let tokens = app.theme_editor.tokens.as_ref().unwrap();
-            egui::Color32::from_rgb(tokens.tab_pane.0, tokens.tab_pane.1, tokens.tab_pane.2)
-        };
-        let card = out
-            .shapes
-            .iter()
-            .find_map(|sh| match &sh.shape {
-                egui::epaint::Shape::Rect(r) if r.fill == pane && r.rect.height() > 400.0 => {
-                    Some(r.rect)
-                }
-                _ => None,
-            })
-            .expect("content card rect");
-        let chip = out
-            .shapes
-            .iter()
-            .find_map(|sh| match &sh.shape {
-                egui::epaint::Shape::Rect(r)
-                    if r.fill == pane
-                        && (r.rect.height() - crate::ui::widgets::TAB_H).abs() < 1.0 =>
-                {
-                    Some(r.rect)
-                }
-                _ => None,
-            })
-            .expect("selected tab chip rect");
-        assert!(
-            (card.top() - chip.bottom()).abs() < 0.5,
-            "tab row bottom {} must meet the card top {}",
-            chip.bottom(),
-            card.top()
-        );
+        // The mockup's cards are separate page_fill cards under the settings
+        // tabs (the old fused tab-pane seam card is gone, user mockup
+        // 02.01.2027).
         // Built-in theme: no editor card AND no read-only status/hint plate
         // (user decision 01.01.2027: «только просмотр … она вообще не нужна»).
         app.draft.theme = crate::theme::THEME_SYSTEM.to_string();
@@ -4212,8 +3955,8 @@ mod tests {
             "the read-only status line must be gone"
         );
         assert!(
-            !t.iter().any(|x| x == &i18n::tr("Theme colors")),
-            "editor card must not show for a built-in theme"
+            !t.iter().any(|x| x == &i18n::tr("Palette editing")),
+            "palette editor must not show for a built-in theme"
         );
         // The accent swatch shows the EFFECTIVE accent, not a hard-coded
         // fallback (user report 01.01.2027: «авто показывает неправильный
@@ -4794,105 +4537,6 @@ mod tests {
         );
     }
 
-    /// Tab must stay FOCUS navigation and never move the list cursor
-    /// (user report 02.01.2027: «таб всегда было переключение по полям»):
-    /// ArrowDown moves the role cursor, Tab leaves it untouched and moves
-    /// the egui focus instead.
-    #[test]
-    fn role_cursor_moves_with_arrows_not_tab() {
-        let _lang = crate::ui::lang_test_guard();
-        let root = std::env::temp_dir().join(format!(
-            "basalt-manager-theme-tab-role-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        let dir = root.join("themes");
-        std::fs::create_dir_all(&dir).unwrap();
-        let _guard = crate::theme::set_test_themes_dir(Some(dir.clone()));
-        let tokens = crate::theme::ThemeTokens::basalt_dark(crate::theme::Rgb(139, 92, 246));
-        let user_theme =
-            crate::theme::catalog::create_user_theme("tabs-demo", "Tabs demo", &tokens).unwrap();
-        let rt = tokio::runtime::Runtime::new().unwrap();
-        let shared = crate::ui::new_context(
-            Config::default(),
-            crate::sudo::Sudo::new(""),
-            rt.handle().clone(),
-        );
-        let mut app = SettingsApp::new(shared.clone());
-        app.page_mode = true;
-        app.settings_tab = TAB_THEME;
-        app.draft.theme = user_theme.id.clone();
-        let ctx = crate::ui::measure_context();
-        let _mg = crate::ui::measure_guard();
-        // Deterministic focus state: the shared measure context can leak
-        // focus from earlier tests, and the arrow gate requires "no focus".
-        ctx.memory_mut(|m| {
-            if let Some(id) = m.focused() {
-                m.surrender_focus(id);
-            }
-        });
-        let mk_input = |events: Vec<egui::Event>| {
-            let mut i = egui::RawInput::default();
-            i.screen_rect = Some(egui::Rect::from_min_size(
-                egui::Pos2::ZERO,
-                egui::vec2(560.0, 400.0),
-            ));
-            i.viewports = std::iter::once((
-                egui::ViewportId::ROOT,
-                egui::ViewportInfo {
-                    inner_rect: Some(egui::Rect::from_min_size(
-                        egui::Pos2::ZERO,
-                        egui::vec2(560.0, 400.0),
-                    )),
-                    ..Default::default()
-                },
-            ))
-            .collect();
-            i.events = events;
-            i
-        };
-        let key = |k: egui::Key| {
-            vec![egui::Event::Key {
-                key: k,
-                physical_key: Some(k),
-                pressed: true,
-                repeat: false,
-                modifiers: egui::Modifiers::default(),
-            }]
-        };
-        let mut out = ctx.run_ui(mk_input(vec![]), |ui| app.render(ui));
-        out.textures_delta.clear();
-        // ArrowDown pages the role cursor.
-        let mut out = ctx.run_ui(mk_input(key(egui::Key::ArrowDown)), |ui| app.render(ui));
-        out.textures_delta.clear();
-        assert_eq!(app.theme_editor.role_kbd, Some(0));
-        let mut out = ctx.run_ui(mk_input(key(egui::Key::ArrowDown)), |ui| app.render(ui));
-        out.textures_delta.clear();
-        assert_eq!(app.theme_editor.role_kbd, Some(1));
-        // Tab moves the egui FOCUS, not the list cursor.
-        let mut out = ctx.run_ui(mk_input(key(egui::Key::Tab)), |ui| {
-            ui.memory_mut(|m| {
-                let _ = m;
-            });
-            app.render(ui);
-        });
-        out.textures_delta.clear();
-        assert_eq!(
-            app.theme_editor.role_kbd,
-            Some(1),
-            "Tab must not move the list cursor"
-        );
-        crate::ui::theme::install(
-            &ctx,
-            &crate::ui::theme::resolve_configured(crate::theme::THEME_SYSTEM),
-        );
-        drop(_guard);
-        let _ = std::fs::remove_dir_all(&root);
-    }
-
     /// The popup list follows the keyboard cursor (user request
     /// 02.01.2027: «список должен скроллиться вслед за курсором, а не
     /// уходить невидимым за край»): with an overflowing list, pressing
@@ -5143,24 +4787,26 @@ mod tests {
     #[test]
     fn theme_editor_sections_and_resets() {
         let _lang = crate::ui::lang_test_guard();
-        // Empty search shows exactly the selected KDE section.
-        let sections = theme_visible_sections(0, "");
-        assert_eq!(sections.len(), 1);
-        assert_eq!(sections[0].0, "Window");
-        assert!(sections[0].1.iter().any(|(section, key, _)| {
-            *section == "Colors:Window" && *key == "BackgroundNormal"
-        }));
-        // A search hits every section (KDE section, key, English or translated
-        // label).
-        let sections = theme_visible_sections(0, "selection");
-        assert!(sections
+        // The four accordion groups cover every editable KDE role exactly once.
+        let mut seen = std::collections::HashSet::new();
+        for (_, roles, cols) in theme_palette_groups() {
+            assert!((3..=4).contains(cols), "3-4 columns per group");
+            for (section, key) in roles.iter() {
+                assert!(
+                    seen.insert((*section, *key)),
+                    "duplicate role {section}/{key} in the palette groups"
+                );
+                assert!(!theme_role_label(section, key).is_empty());
+            }
+        }
+        let all: Vec<_> = theme_kde_roles()
             .iter()
-            .flat_map(|(_, r)| r)
-            .any(|(section, key, _)| {
-                *section == "Colors:Selection" && *key == "BackgroundNormal"
-            }));
-        // A search that matches nothing yields no sections.
-        assert!(theme_visible_sections(0, "zzz-no-such-role").is_empty());
+            .flat_map(|(_, roles)| roles.iter().map(|(s, k, _)| (*s, *k)))
+            .collect();
+        assert_eq!(seen.len(), all.len(), "every KDE role must be editable");
+        for role in all {
+            assert!(seen.contains(&role), "missing role {role:?}");
+        }
 
         // Modified counter + single/all reset against the saved scheme.
         let scheme = crate::theme::kde::KdeScheme::parse(
@@ -5205,54 +4851,48 @@ mod tests {
         assert_eq!(row_labels().len(), 24);
     }
 
-    /// The vertical menu defaults to the common-colors set and the preview
-    /// inspector jump selects the owning KDE section + list cursor (user
-    /// request 02.01.2027: three-column editor with a preview inspector).
+    /// The gallery cards mirror the catalog with resolved swatches (user
+    /// decision 02.01.2027: the whole catalog as cards).
     #[test]
-    fn theme_menu_common_and_inspector_jump() {
-        let _lang = crate::ui::lang_test_guard();
-        let scheme = crate::theme::kde::KdeScheme::parse(
-            "[Colors:Window]\nBackgroundNormal=10,20,30\n\n[Colors:Button]\nBackgroundNormal=40,40,40\n",
-        )
-        .unwrap();
-        let mut editor = ThemeEditorState {
-            saved_scheme: Some(scheme.clone()),
-            scheme: Some(scheme),
-            ..Default::default()
-        };
-        assert_eq!(editor.view, ThemeMenuView::Common);
-        let groups = theme_visible_groups(&editor);
-        assert_eq!(groups.len(), 1);
-        assert_eq!(groups[0].0, "Common colors");
-        assert_eq!(groups[0].1.len(), 9);
-        // A role that is NOT in the common set jumps to its KDE section.
-        jump_to_role(&mut editor, "Colors:Button/ForegroundLink");
-        assert_eq!(editor.view, ThemeMenuView::Section(2));
-        assert!(editor.role_kbd.is_some());
-        // A common role keeps the Common view.
-        jump_to_role(&mut editor, "Colors:Window/BackgroundNormal");
-        assert_eq!(editor.view, ThemeMenuView::Common);
-    }
-
-    /// A search spans every section and groups the hits.
-    #[test]
-    fn theme_search_groups_span_sections() {
-        let _lang = crate::ui::lang_test_guard();
-        let mut editor = ThemeEditorState::default();
-        editor.search = "background".to_string();
-        editor.fold_query = editor.search.clone();
-        let groups = theme_visible_groups(&editor);
-        assert!(groups.len() >= 3, "search must hit several sections");
-        assert!(groups.iter().all(|(_, r)| !r.is_empty()));
-    }
-
-    /// A wide window renders the three columns: menu, list and the live
-    /// preview demo (user request 02.01.2027).
-    #[test]
-    fn theme_workspace_renders_three_columns_wide() {
+    fn theme_gallery_lists_the_catalog() {
         let _lang = crate::ui::lang_test_guard();
         let root = std::env::temp_dir().join(format!(
-            "basalt-manager-theme-three-col-{}-{}",
+            "basalt-manager-theme-gallery-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let dir = root.join("themes");
+        std::fs::create_dir_all(&dir).unwrap();
+        let _guard = crate::theme::set_test_themes_dir(Some(dir.clone()));
+        let mut editor = ThemeEditorState::default();
+        editor.catalog = crate::theme::catalog::list();
+        editor.sync_gallery();
+        assert_eq!(editor.gallery.len(), editor.catalog.len());
+        assert!(editor.gallery.len() >= 2, "built-in themes must be listed");
+        assert!(editor
+            .gallery
+            .iter()
+            .any(|g| g.id == crate::theme::THEME_BASALT_DARK && g.subtitle_key == "Dark base"));
+        assert!(editor
+            .gallery
+            .iter()
+            .any(|g| g.id == crate::theme::THEME_BASALT_LIGHT && g.subtitle_key == "Light base"));
+        assert!(editor.gallery.iter().all(|g| g.swatches.len() == 5));
+        drop(_guard);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A wide window renders the mockup cards (gallery, palette groups,
+    /// interactive preview); folding a group hides its fields; a built-in
+    /// theme hides the palette editor.
+    #[test]
+    fn theme_workspace_renders_mockup_cards() {
+        let _lang = crate::ui::lang_test_guard();
+        let root = std::env::temp_dir().join(format!(
+            "basalt-manager-theme-mockup-{}-{}",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -5264,7 +4904,8 @@ mod tests {
         let _guard = crate::theme::set_test_themes_dir(Some(dir.clone()));
         let tokens = crate::theme::ThemeTokens::basalt_dark(crate::theme::Rgb(139, 92, 246));
         let user_theme =
-            crate::theme::catalog::create_user_theme("three-col", "Three col", &tokens).unwrap();
+            crate::theme::catalog::create_user_theme("mockup-demo", "Mockup demo", &tokens)
+                .unwrap();
         let rt = tokio::runtime::Runtime::new().unwrap();
         let shared = crate::ui::new_context(
             Config::default(),
@@ -5277,46 +4918,140 @@ mod tests {
         app.draft.theme = user_theme.id.clone();
         let ctx = crate::ui::measure_context();
         let _mg = crate::ui::measure_guard();
-        let mut i = egui::RawInput::default();
-        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 900.0));
-        i.screen_rect = Some(screen);
-        i.viewports = std::iter::once((
-            egui::ViewportId::ROOT,
-            egui::ViewportInfo {
-                inner_rect: Some(screen),
-                ..Default::default()
-            },
-        ))
-        .collect();
-        let mut out = ctx.run_ui(i, |ui| app.render(ui));
-        out.textures_delta.clear();
-        fn walk(shape: &egui::Shape, v: &mut Vec<String>) {
-            match shape {
-                egui::epaint::Shape::Text(t) => v.push(t.galley.text().to_string()),
-                egui::epaint::Shape::Vec(inner) => {
-                    for s in inner {
-                        walk(s, v);
+        fn texts(out: &egui::FullOutput) -> Vec<String> {
+            let mut v = Vec::new();
+            fn walk(shape: &egui::Shape, v: &mut Vec<String>) {
+                match shape {
+                    egui::epaint::Shape::Text(t) => v.push(t.galley.text().to_string()),
+                    egui::epaint::Shape::Vec(inner) => {
+                        for s in inner {
+                            walk(s, v);
+                        }
                     }
+                    _ => {}
                 }
-                _ => {}
             }
+            for sh in &out.shapes {
+                walk(&sh.shape, &mut v);
+            }
+            v
         }
-        let mut texts = Vec::new();
-        for sh in &out.shapes {
-            walk(&sh.shape, &mut texts);
+        let input = || {
+            let mut i = egui::RawInput::default();
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 1600.0));
+            i.screen_rect = Some(screen);
+            i.viewports = std::iter::once((
+                egui::ViewportId::ROOT,
+                egui::ViewportInfo {
+                    inner_rect: Some(screen),
+                    ..Default::default()
+                },
+            ))
+            .collect();
+            i
+        };
+        let mut out = ctx.run_ui(input(), |ui| app.render(ui));
+        out.textures_delta.clear();
+        let t = texts(&out);
+        let joined = t.join(" ");
+        for key in [
+            "Theme editor",
+            "Current theme:",
+            "Ready-made themes and palettes",
+            "Palette editing",
+            "Interactive preview",
+            "Basalt Manager",
+            "Main colors",
+            "Accents and statuses",
+            "Title, tooltip, frame",
+        ] {
+            assert!(
+                joined.contains(&i18n::tr(key)),
+                "mockup card/header «{key}» missing"
+            );
         }
-        let joined = texts.join(" ");
         assert!(
-            joined.contains(&i18n::tr("Common colors")),
-            "menu must be visible on a wide window"
+            joined.contains(&i18n::tr("Window background")),
+            "palette group fields missing"
+        );
+        // Layout geometry: the gallery card and the preview card must sit
+        // SIDE BY SIDE at the same top (the old broken version stacked the
+        // menu with giant gaps and pushed the preview into a corner).
+        let page_fill = {
+            let p = crate::ui::theme::current_ctx(&ctx).tokens.page;
+            egui::Color32::from_rgb(p.0, p.1, p.2)
+        };
+        let card_rects: Vec<egui::Rect> = out
+            .shapes
+            .iter()
+            .filter_map(|sh| match &sh.shape {
+                egui::epaint::Shape::Rect(r)
+                    if r.fill == page_fill
+                        && r.corner_radius
+                            == egui::CornerRadius::same(crate::ui::widgets::CORNER_R as u8)
+                        && r.rect.width() > 300.0 =>
+                {
+                    Some(r.rect)
+                }
+                _ => None,
+            })
+            .collect();
+        assert!(
+            card_rects.len() >= 3,
+            "gallery, palette and preview cards must all render ({} found)",
+            card_rects.len()
+        );
+        let top = card_rects
+            .iter()
+            .map(|r| r.top())
+            .fold(f32::INFINITY, f32::min);
+        let on_top: Vec<&egui::Rect> = card_rects
+            .iter()
+            .filter(|r| (r.top() - top).abs() < 1.0)
+            .collect();
+        assert!(
+            on_top.len() >= 2,
+            "gallery and preview cards must share the row top"
+        );
+        let left_card = on_top.iter().min_by(|a, b| a.left().partial_cmp(&b.left()).unwrap()).unwrap();
+        let right_card = on_top.iter().max_by(|a, b| a.left().partial_cmp(&b.left()).unwrap()).unwrap();
+        assert!(
+            right_card.left() >= left_card.right() - 2.0,
+            "preview card ({:?}) must sit right of the gallery card ({:?})",
+            right_card,
+            left_card
+        );
+        // Folding «Main colors» hides its fields.
+        app.theme_editor.group_folded[0] = true;
+        let mut out = ctx.run_ui(input(), |ui| app.render(ui));
+        out.textures_delta.clear();
+        let joined = texts(&out).join(" ");
+        assert!(
+            !joined.contains(&i18n::tr("Window background")),
+            "folded group must hide its fields"
         );
         assert!(
-            joined.contains(&i18n::tr("Basalt Manager")),
-            "the live preview demo must be visible on a wide window"
+            joined.contains(&i18n::tr("Selection background")),
+            "other groups stay visible"
         );
+        app.theme_editor.group_folded[0] = false;
+        let mut out = ctx.run_ui(input(), |ui| app.render(ui));
+        out.textures_delta.clear();
+        let joined = texts(&out).join(" ");
         assert!(
-            joined.contains(&i18n::tr("Whole sample")),
-            "the full-sample toggle must be visible"
+            joined.contains(&i18n::tr("Window background")),
+            "unfolded group must show its fields again"
+        );
+        // Built-in theme: gallery + preview stay, palette editor hides.
+        app.draft.theme = crate::theme::THEME_SYSTEM.to_string();
+        let mut out = ctx.run_ui(input(), |ui| app.render(ui));
+        out.textures_delta.clear();
+        let joined = texts(&out).join(" ");
+        assert!(joined.contains(&i18n::tr("Ready-made themes and palettes")));
+        assert!(joined.contains(&i18n::tr("Interactive preview")));
+        assert!(
+            !joined.contains(&i18n::tr("Palette editing")),
+            "palette editor must hide for built-in themes"
         );
         crate::ui::theme::install(
             &ctx,
@@ -5325,4 +5060,5 @@ mod tests {
         drop(_guard);
         let _ = std::fs::remove_dir_all(&root);
     }
+
 }
