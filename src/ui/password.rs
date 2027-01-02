@@ -498,6 +498,14 @@ mod tests {
         let [size_w, size_h] = password_content_size();
         let size = egui::vec2(size_w, size_h);
         let ctx = egui::Context::default();
+        // Deterministic theme: the widgets paint `theme::current(ui)`'s
+        // accent, so install an explicit theme and assert against its
+        // tokens instead of the order-dependent fallback cache.
+        let theme = std::sync::Arc::new(
+            crate::theme::catalog::load(crate::theme::THEME_BASALT_DARK),
+        );
+        crate::ui::theme::install(&ctx, &theme);
+        let accent: egui::Color32 = theme.tokens.accent.into();
         let mut input = egui::RawInput::default();
         input.screen_rect = Some(egui::Rect::from_min_size(egui::pos2(0.0, 0.0), size));
         input.viewports = std::iter::once((
@@ -556,10 +564,6 @@ mod tests {
             field.right()
         );
         // The active (OK) button carries the accent ring, Cancel does not.
-        let light = crate::config::detect_system_theme_cached() == "light";
-        // The app paints the adjusted system accent (`ui::accent_color`),
-        // which validates contrast against the page background.
-        let accent = super::super::accent_color(light);
         assert!(
             ok_strokes.contains(&accent),
             "active button must have accent ring: {ok_strokes:?}"

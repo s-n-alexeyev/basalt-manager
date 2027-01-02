@@ -4587,6 +4587,14 @@ mod tests {
     fn radio_button_hovers_with_accent_stroke() {
         let _guard = crate::ui::measure_guard();
         let ctx = egui::Context::default();
+        // Deterministic theme: the widgets paint `theme::current(ui)`'s
+        // accent, so install an explicit theme and assert against its
+        // tokens instead of the order-dependent fallback cache.
+        let theme = std::sync::Arc::new(
+            crate::theme::catalog::load(crate::theme::THEME_BASALT_DARK),
+        );
+        crate::ui::theme::install(&ctx, &theme);
+        let accent: egui::Color32 = theme.tokens.accent.into();
         let size = egui::vec2(400.0, 100.0);
         let input = |events: Vec<egui::Event>| {
             let mut i = egui::RawInput::default();
@@ -4617,7 +4625,6 @@ mod tests {
             rect = resp.rect;
         });
         idle.textures_delta.clear();
-        let accent = crate::ui::accent_color(false);
         let idle_strokes = circle_strokes(&idle);
         assert!(!idle_strokes.is_empty(), "radio circle painted");
         assert!(
@@ -5720,6 +5727,14 @@ mod tests {
     fn selected_tab_accent_highlight_is_on_the_bottom_edge() {
         let ctx = egui::Context::default();
         ctx.set_visuals(egui::Visuals::dark());
+        // Deterministic theme: the widgets paint `theme::current(ui)`'s
+        // accent, so install an explicit theme and assert against its
+        // tokens instead of the order-dependent fallback cache.
+        let theme = std::sync::Arc::new(
+            crate::theme::catalog::load(crate::theme::THEME_BASALT_DARK),
+        );
+        crate::ui::theme::install(&ctx, &theme);
+        let accent: egui::Color32 = theme.tokens.accent.into();
         let tabs = vec![
             TabSpec::new("One".to_string()),
             TabSpec::new("Two".to_string()),
@@ -5741,7 +5756,6 @@ mod tests {
             },
         );
         out.textures_delta.clear();
-        let accent = crate::ui::accent_color(false);
         let highlights: Vec<egui::Rect> = out
             .shapes
             .iter()

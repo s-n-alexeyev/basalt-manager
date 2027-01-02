@@ -218,6 +218,17 @@ pub fn invalidate() {
     *CACHE.lock().unwrap() = None;
 }
 
+/// Test helper: drop the thread-local fallback theme cache. The cache lives
+/// on the runner thread and is shared by every test of a single-threaded run,
+/// so a test that asserts against the resolved theme (accent strokes, …)
+/// must reset it first and resolve under its own accent-mode guard.
+#[cfg(test)]
+pub fn reset_fallback_for_test() {
+    FALLBACK.with(|cell| {
+        *cell.lock().unwrap() = None;
+    });
+}
+
 type CacheKey = (String, u64, Option<(String, Option<[u8; 3]>)>, Option<u64>);
 static CACHE: Mutex<Option<(CacheKey, Arc<Theme>)>> = Mutex::new(None);
 

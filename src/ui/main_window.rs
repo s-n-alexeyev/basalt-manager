@@ -2461,8 +2461,12 @@ impl PageView for SettingsView {
         // Settings as a sidebar page never closes the window: Save/Cancel/Esc
         // restart the form from the persisted config (accepted values on
         // Save, rolled-back values on Cancel) and stay on the Settings page.
-        // The wizard path leaves the page to the shell's subpage navigation.
+        // The tab is carried over so Save/Cancel do not jump back to Engine
+        // (user request 02.01.2027). The wizard path leaves the page to the
+        // shell's subpage navigation.
+        let tab = self.app.current_tab();
         self.app = SettingsView::new(self.shared.clone()).app;
+        self.app.set_current_tab(tab);
         wizard.then_some(Subpage::SetupWizard)
     }
 }
@@ -5889,6 +5893,31 @@ mod tests {
         // Wizard button: Settings is gone while the wizard subpage takes over.
         app.reset_settings_page(true);
         assert_eq!(app.settings_page_mode(), None);
+    }
+
+    /// Save/Cancel restarts the form from the persisted config but must not
+    /// jump the user back to the Engine tab (user request 02.01.2027:
+    /// «нажимаю сохранить переключается вкладка на engine»).
+    #[test]
+    fn settings_finish_preserves_current_tab() {
+        let (_rt, shared) = shared();
+        let mut view = SettingsView::new(shared);
+        view.app.set_current_tab(2);
+        view.app.should_close = true;
+        let ctx = egui::Context::default();
+        let mut input = egui::RawInput::default();
+        input.screen_rect = Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(800.0, 600.0),
+        ));
+        let mut sub = None;
+        let mut out = ctx.run_ui(input, |ui| {
+            sub = view.finish(ui);
+        });
+        out.textures_delta.clear();
+        assert!(sub.is_none(), "no wizard was requested");
+        assert_eq!(view.app.current_tab(), 2, "the tab must survive the restart");
+        assert!(!view.app.should_close, "the fresh form starts open");
     }
 
     /// Regression (bug report 27.12.2026: «если щёлкнуть по заголовку,

@@ -42,6 +42,7 @@ const PATH_BTN_GAP: f32 = 4.0;
 /// отдельную вкладку, кнопки разместим в тулбаре»): the theme moved out of
 /// «Interface» into its own tab (order Engine | Interface | Theme |
 /// Torrents) and its action buttons live in the page toolbar.
+const TAB_ENGINE: usize = 0;
 const TAB_INTERFACE: usize = 1;
 const TAB_THEME: usize = 2;
 const TAB_TORRENTS: usize = 3;
@@ -571,10 +572,25 @@ impl ThemeEditorState {
                 }
             }
             "theme" => {
-                // The scheme's own accent: recompute from the (possibly
-                // edited) scheme instead of keeping the committed override.
+                // The scheme's own accent (user request 02.01.2027): for an
+                // editable user theme the scheme is the source of every role,
+                // so recompute fully; for built-in/System themes the surfaces
+                // stay on the Basalt recipe and only the accent family comes
+                // from the scheme's `Colors:Selection` — the same rule
+                // `catalog::apply_accent_mode` applies after Save, so the
+                // preview matches the committed state.
                 if let Some(scheme) = self.scheme.as_ref() {
-                    tokens = crate::theme::kde::resolve(scheme);
+                    let editable = self
+                        .selected
+                        .as_ref()
+                        .map(|t| t.editable())
+                        .unwrap_or(false);
+                    if editable {
+                        tokens = crate::theme::kde::resolve(scheme);
+                    } else if let Some(a) = scheme.get_rgb("Colors:Selection", "BackgroundNormal")
+                    {
+                        crate::theme::apply_accent_override(&mut tokens, a);
+                    }
                 }
             }
             _ => {
@@ -688,7 +704,7 @@ pub struct SettingsApp {
     /// Hosted as a main-window page: forms scroll inside the page and the
     /// host stays open after save/cancel.
     pub page_mode: bool,
-    /// Active settings tab (0 engine, 1 torrents, 2 interface).
+    /// Active settings tab (0 engine, 1 interface, 2 theme, 3 torrents).
     settings_tab: usize,
 }
 
@@ -944,6 +960,16 @@ impl SettingsApp {
     /// Phase 1 of the unified page contract. `true` means the frame is
     /// already completed (Escape closed/cancelled the page) and the menu and
     /// body must not run.
+    /// Current settings tab. The host carries it across the Save/Cancel form
+    /// restart so the page stays where the user was (user request
+    /// 02.01.2027: «нажимаю сохранить переключается вкладка на engine»).
+    pub(crate) fn current_tab(&self) -> usize {
+        self.settings_tab
+    }
+    pub(crate) fn set_current_tab(&mut self, tab: usize) {
+        self.settings_tab = tab.min(TAB_TORRENTS);
+    }
+
     pub(crate) fn prepare_frame(&mut self, ui: &Ui) -> bool {
         // Escape closes the dialog (Qt QDialog reject parity), rolling the
         // live language preview back like the original's reject().
@@ -982,21 +1008,26 @@ impl SettingsApp {
             {
                 save_clicked = true;
             }
-            if crate::ui::widgets::tool_button(
-                ui,
-                VectorIcon::Wand,
-                &i18n::tr("Engine setup wizard…"),
-                true,
-            )
-            .on_hover_text(i18n::wrap_tip(
-                &i18n::tr(
-                    "Re-run the setup wizard: engine directory, launch mode, config file, models directory and global engine parameters.",
-                ),
-                50,
-            ))
-            .clicked()
-            {
-                wizard_clicked = true;
+            // The wizard belongs to the Engine tab (user request 02.01.2027:
+            // «вкладке engine должен принадлежать wizard»); the global Save
+            // stays on every tab.
+            if self.settings_tab == TAB_ENGINE {
+                if crate::ui::widgets::tool_button(
+                    ui,
+                    VectorIcon::Wand,
+                    &i18n::tr("Engine setup wizard…"),
+                    true,
+                )
+                .on_hover_text(i18n::wrap_tip(
+                    &i18n::tr(
+                        "Re-run the setup wizard: engine directory, launch mode, config file, models directory and global engine parameters.",
+                    ),
+                    50,
+                ))
+                .clicked()
+                {
+                    wizard_clicked = true;
+                }
             }
             // Theme actions (user request 01.01.2027: «кнопки разместим в
             // тулбаре»): right of the global buttons, only on the Theme tab.
@@ -4330,6 +4361,12 @@ mod tests {
             w0 <= FIELD_MAX_W + 2.0,
             "engine tab field stretched to {w0} (cap {FIELD_MAX_W})"
         );
+        // The wizard belongs to the Engine tab (user request 02.01.2027).
+        let joined_engine = texts(&out).join(" ");
+        assert!(
+            joined_engine.contains(&i18n::tr("Engine setup wizard…")),
+            "the wizard button must show on the engine tab"
+        );
         // Tab 1 is the interface tab (order Engine/Interface/Theme/Torrents).
         app.settings_tab = TAB_INTERFACE;
         let mut out = ctx.run_ui(input(), |ui| app.render(ui));
@@ -4357,6 +4394,10 @@ mod tests {
         assert!(
             !joined.contains(&i18n::tr("Save theme")),
             "theme toolbar buttons must not show on the interface tab"
+        );
+        assert!(
+            !joined.contains(&i18n::tr("Engine setup wizard…")),
+            "the wizard button must not show off the engine tab"
         );
         assert!(
             !t.iter().any(|x| x == &i18n::tr("Seeding port:")),
@@ -4412,6 +4453,10 @@ mod tests {
                 "theme toolbar button {key} missing on the theme tab"
             );
         }
+        assert!(
+            !joined.contains(&i18n::tr("Engine setup wizard…")),
+            "the wizard button must not show on the theme tab"
+        );
         // User theme: the palette card with the role rows and the preview.
         // The «Theme editor» heading is gone (user request 02.01.2027).
         assert!(

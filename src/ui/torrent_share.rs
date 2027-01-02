@@ -3517,6 +3517,14 @@ mod tests {
         app.snapshots = vec![s];
         app.selected_key = Some("k".into());
         let ctx = egui::Context::default();
+        // Deterministic theme: the widgets paint `theme::current(ui)`'s
+        // accent, so install an explicit theme and assert against its
+        // tokens instead of the order-dependent fallback cache.
+        let theme = std::sync::Arc::new(
+            crate::theme::catalog::load(crate::theme::THEME_BASALT_DARK),
+        );
+        crate::ui::theme::install(&ctx, &theme);
+        let accent: egui::Color32 = theme.tokens.accent.into();
         let size = egui::vec2(1200.0, 800.0);
         let mut i = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
@@ -3532,8 +3540,6 @@ mod tests {
         .collect();
         let mut out = ctx.run_ui(i, |ui| app.render_body(ui));
         out.textures_delta.clear();
-        let dark = ctx.global_style().visuals.dark_mode;
-        let accent = crate::ui::accent_color(!dark);
         let segs = out
             .shapes
             .iter()

@@ -794,7 +794,7 @@ mod tests {
     /// doctor-mapped ones (user request 02.01.2027).
     #[test]
     fn issues_from_report_puts_manager_issues_first() {
-        use crate::engine_diag::{DoctorCheck, DoctorReport, ManagerChecks, PreflightReport};
+        use crate::engine_diag::{DoctorCheck, DoctorReport, PreflightReport};
         let mut rep = PreflightReport::default();
         rep.manager.engine_installed = false;
         rep.manager.uv = None;

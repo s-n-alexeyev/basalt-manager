@@ -1803,6 +1803,14 @@ mod tests {
             rt.handle().clone(),
         );
         let ctx = egui::Context::default();
+        // Deterministic theme: the widgets paint `theme::current(ui)`'s
+        // accent, so install an explicit theme and assert against its
+        // tokens instead of the order-dependent fallback cache.
+        let theme = std::sync::Arc::new(
+            crate::theme::catalog::load(crate::theme::THEME_BASALT_DARK),
+        );
+        crate::ui::theme::install(&ctx, &theme);
+        let accent: egui::Color32 = theme.tokens.accent.into();
         let size = egui::vec2(1200.0, 400.0);
         let input = || {
             let mut i = egui::RawInput {
@@ -1830,7 +1838,6 @@ mod tests {
         // The busy ring is a 2 px accent-coloured path over the icon; the
         // idle toolbar has no such shape.
         let ring = |out: &egui::FullOutput| -> bool {
-            let accent = crate::ui::accent_color(false);
             out.shapes.iter().any(|sh| match &sh.shape {
                 egui::epaint::Shape::Path(p) => {
                     p.stroke.width == 2.0

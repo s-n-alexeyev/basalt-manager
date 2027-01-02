@@ -57,7 +57,20 @@ fn apply_accent_mode(theme: &mut Theme) {
                 super::apply_accent_override(&mut theme.tokens, super::Rgb(a[0], a[1], a[2]));
             }
         }
-        "theme" => {}
+        "theme" => {
+            // The scheme's own accent (user report 02.01.2027: «выбираю
+            // акцент из темы … акцент остаётся из системы»): the System
+            // theme's tokens are built around the LIVE system accent, so the
+            // mode must take the theme's designed accent from its scheme's
+            // `Colors:Selection` instead of keeping the system one. For
+            // user/KDE/builtin themes the tokens already carry that accent,
+            // so the override is a no-op there.
+            if let Some(scheme) = &theme.scheme {
+                if let Some(a) = scheme.get_rgb("Colors:Selection", "BackgroundNormal") {
+                    super::apply_accent_override(&mut theme.tokens, a);
+                }
+            }
+        }
         _ => {
             if let Some(a) = crate::config::detect_accent_color() {
                 super::apply_accent_override(&mut theme.tokens, super::Rgb(a[0], a[1], a[2]));
@@ -565,6 +578,29 @@ mod tests {
         assert_eq!(theme.tokens.pane, Rgb(20, 30, 40));
         assert_eq!(theme.tokens.accent, Rgb(80, 120, 200));
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// User report 02.01.2027: on the System theme «From theme» must give the
+    /// scheme's own accent (the built-in Basalt scheme), not the live system
+    /// accent — otherwise the mode looks like «the system accent stays» after
+    /// Save.
+    #[test]
+    fn system_theme_theme_mode_takes_scheme_accent() {
+        let _s = crate::config::set_test_system_accent(Some([200, 30, 90]));
+        let _m = crate::config::set_test_theme_accent(Some(("theme".to_string(), None)));
+        let theme = load(super::THEME_SYSTEM);
+        let expected = if theme.light {
+            Rgb(109, 40, 217)
+        } else {
+            Rgb(139, 92, 246)
+        };
+        assert_eq!(theme.tokens.accent, expected);
+        // «auto» still takes the live system accent.
+        let _m2 = crate::config::set_test_theme_accent(Some(("auto".to_string(), None)));
+        assert_eq!(load(super::THEME_SYSTEM).tokens.accent, Rgb(200, 30, 90));
+        drop(_m2);
+        drop(_m);
+        drop(_s);
     }
 
     /// The accent source config (user request 01.01.2027: «акцентный цвет
