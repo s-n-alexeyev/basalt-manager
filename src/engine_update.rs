@@ -986,6 +986,41 @@ fn uv_missing(sudo: &Sudo, target_dir: &Path) -> bool {
         .success()
 }
 
+/// winget command line for the uv install (user report 02.01.2027:
+/// «winget install --id=astral-sh.uv -e это команда для установки»).
+#[cfg(windows)]
+fn winget_uv_command() -> Vec<String> {
+    vec![
+        "install".to_string(),
+        "--id=astral-sh.uv".to_string(),
+        "-e".to_string(),
+    ]
+}
+
+/// Install uv via winget in a SEPARATE non-modal console window: the user
+/// asked to SEE the install progress (user report 02.01.2027: «надо
+/// показывать прогресс во время установки, возможно немольное окно
+/// терминала»). `cmd /c` keeps the window for the whole winget run
+/// (including its source-agreement prompts) and closes it on exit; the
+/// output streams to that window instead of into our pipes.
+#[cfg(windows)]
+fn install_uv_winget() -> Result<(), String> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NEW_CONSOLE: u32 = 0x0000_0010;
+    let mut cmd = std::process::Command::new("cmd")
+        .arg("/c")
+        .args(winget_uv_command())
+        .creation_flags(CREATE_NEW_CONSOLE)
+        .spawn()
+        .map_err(|e| format!("winget: {e}"))?;
+    let status = cmd.wait().map_err(|e| format!("winget: {e}"))?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(format!("winget exit {}", status))
+    }
+}
+
 /// Make sure `uv` is resolvable before a required `uv sync`: probe, and when
 /// it is missing offer the automatic install (one simple dialog, Windows) or
 /// install silently (`shared == None`, e.g. the hidden UAC worker). Without
@@ -1012,8 +1047,9 @@ pub fn ensure_uv_installed(
         });
         // Refusal (or a closed dialog) aborts with the manual link; the
         // silent path (shared == None, hidden UAC worker) installs.
+        let mut winget_first = false;
         match offer {
-            Some(Some(true)) => {}
+            Some(Some(true)) => winget_first = true,
             Some(Some(false)) | Some(None) => {
                 return Err(
                     "uv is not installed; manual install: https://github.com/astral-sh/uv"
@@ -1022,7 +1058,17 @@ pub fn ensure_uv_installed(
             }
             None => {}
         }
-        install_uv_auto()?;
+        // Interactive install: winget first, in a visible terminal window so
+        // the progress is seen (user report 02.01.2027); when winget is
+        // missing or fails, fall back to the silent zip distribution. The
+        // hidden UAC worker keeps the silent zip path.
+        if winget_first {
+            if install_uv_winget().is_err() {
+                install_uv_auto()?;
+            }
+        } else {
+            install_uv_auto()?;
+        }
         if uv_missing(sudo, target_dir) {
             return Err("uv installed but still not resolvable".to_string());
         }
@@ -2135,6 +2181,22 @@ fn _unused() {
 
 #[cfg(test)]
 mod tests {
+    /// The winget command line matches the user-specified command
+    /// (user report 02.01.2027: «winget install --id=astral-sh.uv -e это
+    /// команда для установки»).
+    #[cfg(windows)]
+    #[test]
+    fn winget_uv_command_matches_the_user_spec() {
+        assert_eq!(
+            super::winget_uv_command(),
+            vec![
+                "install".to_string(),
+                "--id=astral-sh.uv".to_string(),
+                "-e".to_string(),
+            ]
+        );
+    }
+
     #[test]
     fn uv_install_from_zip_extracts_binaries() {
         // Fake release zip: dummy uv.exe/uvx.exe + an unrelated entry.

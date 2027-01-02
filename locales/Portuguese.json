@@ -1,8 +1,8 @@
 {
-  "uv not found. Download and install automatically?": "uv não encontrado. Baixar e instalar automaticamente?",
   "code": "pt",
   "name": "Português",
   "strings": {
+    "uv not found. Download and install automatically?": "uv não encontrado. Baixar e instalar automaticamente?",
     "Waiting for data — the matrix fills in with the first request.": "Aguardando dados — a matriz preenche com o primeiro pedido.",
     "Translate": "Tradução",
     "Off": "Desativado",

@@ -1,8 +1,8 @@
 {
-  "uv not found. Download and install automatically?": "未找到 uv。下载并自动安装吗？",
   "code": "zh",
   "name": "中文",
   "strings": {
+    "uv not found. Download and install automatically?": "未找到 uv。下载并自动安装吗？",
     "Waiting for data — the matrix fills in with the first request.": "等待数据 — 矩阵将在第一个请求后填充。",
     "Translate": "翻译",
     "Off": "关",

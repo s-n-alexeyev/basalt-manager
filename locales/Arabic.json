@@ -1,8 +1,8 @@
 {
-  "uv not found. Download and install automatically?": "uv غير موجود. هل تنزيل وتثبيت تلقائيًا؟",
   "code": "ar",
   "name": "العربية",
   "strings": {
+    "uv not found. Download and install automatically?": "uv غير موجود. هل تنزيل وتثبيت تلقائيًا؟",
     "Waiting for data — the matrix fills in with the first request.": "في انتظار البيانات — تمتلئ المصفوفة مع أول طلب.",
     "Translate": "ترجمة",
     "Off": "إيقاف",

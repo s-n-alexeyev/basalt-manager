@@ -527,6 +527,27 @@ mod tests {
     }
 
     #[test]
+    fn uv_offer_key_lives_inside_strings_in_every_locale() {
+        // The catalog loader deserializes ONLY `strings`; a key that landed
+        // on the top level of the JSON silently falls back to English
+        // (user report 02.01.2027: «диалог не переведен» — the buttons were
+        // translated, the uv-offer text was not).
+        let key = "uv not found. Download and install automatically?";
+        for (_stem, json) in BUILTIN_LOCALES {
+            let v: serde_json::Value = serde_json::from_str(json).unwrap();
+            let strings = v
+                .get("strings")
+                .and_then(|s| s.as_object())
+                .unwrap_or_else(|| panic!("{_stem}: no strings object"));
+            assert!(
+                strings.contains_key(key),
+                "{_stem} missing {key} inside strings"
+            );
+            assert!(v.get(key).is_none(), "{_stem} keeps a top-level stray {key}");
+        }
+    }
+
+    #[test]
     fn qbittorrent_general_keys_present_in_every_locale() {
         // The qBittorrent-style «General» details tab (user request
         // 29.12.2026: «вкладку главное оформи как в qbittorrent, только стиль

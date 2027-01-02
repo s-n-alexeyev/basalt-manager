@@ -3260,7 +3260,7 @@ fn paint_experts_heartbeat(p: &Painter, layout: &MapLayout, clock: f32, pal: &Bo
     let hh = ((max_y - min_y) / 2.0).max(1.0);
     // Hex radius in heart-local units: the inner coverage fade spans
     // ±HEART_AA_SPAN of it around the contour (same unit as heart_cell_xy).
-    let cell_r = layout.radius / (hh * heart_morph(scale).1 * scale);
+    let cell_r = layout.radius / (hh * fill * scale);
     for c in &layout.centers {
         let (x, y) = heart_cell_xy(*c, cx, cy, hh, scale);
         let tone = heart_tone(heart_distance(x, y), glow, cell_r);

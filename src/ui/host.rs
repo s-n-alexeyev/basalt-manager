@@ -523,13 +523,22 @@ pub fn build_tray(
     let tooltip = super::tray_tooltip(shared, active);
     // The SNI Title doubles as the Plasma tooltip header; clearing it removed
     // the whole tooltip (user hit 25.12.2026), so keep the app name here.
-    TrayIconBuilder::new()
+    let mut builder = TrayIconBuilder::new()
         .with_icon(tray_icon)
         .with_menu(Box::new(menu))
         .with_tooltip(tooltip)
-        .with_title(paths::APP_NAME)
-        .build()
-        .map_err(|e| format!("tray: {e}"))
+        .with_title(paths::APP_NAME);
+    #[cfg(windows)]
+    {
+        // Windows: the tray-icon crate shows the attached menu on BOTH
+        // clicks by default (`menu_on_left_click = true`, crate lib.rs); the
+        // user wants the menu on RIGHT click only (user report 02.01.2027:
+        // «по нажатию левой кнопки мыши вылазит меню, хотя должно только по
+        // правой»). Left click keeps toggling the manager window through the
+        // Click{Left,Up} event (Linux parity).
+        builder = builder.with_menu_on_left_click(false);
+    }
+    builder.build().map_err(|e| format!("tray: {e}"))
 }
 
 fn tray_service(shared: &Shared) -> String {

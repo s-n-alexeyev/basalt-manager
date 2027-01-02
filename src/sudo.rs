@@ -439,6 +439,35 @@ impl Sudo {
                     .join("uv")
                     .join("uv.exe"),
             );
+            // winget locations (user report 02.01.2027: after
+            // `winget install --id=astral-sh.uv -e` the app kept offering
+            // the install — WinGet\Links and the package dir were not
+            // probed, and the bare-name fallback runs with the stale PATH
+            // snapshot of the app process, so a fresh winget install stayed
+            // invisible until a restart).
+            let winget_dir = std::path::Path::new(&local)
+                .join("Microsoft")
+                .join("WinGet");
+            candidates.push(winget_dir.join("Links").join("uv.exe"));
+            if let Ok(pkgs) = std::fs::read_dir(winget_dir.join("Packages")) {
+                'outer: for pkg in pkgs.flatten() {
+                    let direct = pkg.path().join("uv.exe");
+                    if direct.is_file() {
+                        candidates.push(direct);
+                        break 'outer;
+                    }
+                    if let Ok(inner) = std::fs::read_dir(pkg.path()) {
+                        if let Some(hit) = inner
+                            .flatten()
+                            .map(|e| e.path().join("uv.exe"))
+                            .find(|p| p.is_file())
+                        {
+                            candidates.push(hit);
+                            break 'outer;
+                        }
+                    }
+                }
+            }
         }
         if let Ok(profile) = std::env::var("USERPROFILE") {
             let p = std::path::Path::new(&profile);
@@ -659,6 +688,38 @@ fn json_equal_unordered(a: &serde_json::Value, b: &serde_json::Value) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The WinGet install locations are probed before the bare-name
+    /// fallback (user report 02.01.2027: after
+    /// `winget install --id=astral-sh.uv -e` the app kept offering the
+    /// install — WinGet\Links was not in the probe list and the bare name
+    /// runs with the stale PATH snapshot of the app process).
+    #[cfg(windows)]
+    #[test]
+    fn uv_program_windows_finds_winget_links() {
+        let tmp = std::env::temp_dir().join(format!("bm-winget-probe-{}", std::process::id()));
+        let links = tmp.join("Microsoft").join("WinGet").join("Links");
+        std::fs::create_dir_all(&links).unwrap();
+        std::fs::write(links.join("uv.exe"), b"x").unwrap();
+        let old_local = std::env::var("LOCALAPPDATA").ok();
+        let old_profile = std::env::var("USERPROFILE").ok();
+        unsafe {
+            std::env::set_var("LOCALAPPDATA", &tmp);
+            std::env::set_var("USERPROFILE", &tmp);
+        }
+        let p = Sudo::new("").uv_program();
+        match old_local {
+            Some(v) => unsafe { std::env::set_var("LOCALAPPDATA", v) },
+            None => unsafe { std::env::remove_var("LOCALAPPDATA") },
+        }
+        match old_profile {
+            Some(v) => unsafe { std::env::set_var("USERPROFILE", v) },
+            None => unsafe { std::env::remove_var("USERPROFILE") },
+        }
+        std::fs::remove_dir_all(&tmp).ok();
+        assert!(p.contains("WinGet"), "winget links probed: {p}");
+        assert!(p.ends_with("uv.exe"));
+    }
 
     #[test]
     #[cfg(unix)]
