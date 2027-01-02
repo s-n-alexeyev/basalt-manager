@@ -1567,7 +1567,6 @@ impl BoardView {
         let map = &d.experts_map;
         let is_wmap = map.kind == "weights";
         let dense = is_wmap || d.engine.host_weight_bytes.is_some();
-        let map_open = (is_wmap || !dense) && !map.tier.is_empty();
         let title_key = if dense { "Weights" } else { "Experts" };
         let mut quals: Vec<String> = Vec::new();
         if !dense && d.requests.first().is_some() {
@@ -1589,9 +1588,14 @@ impl BoardView {
         if tiers.is_empty() {
             return;
         }
-        // The legend is derived from the same base-cell calculation as the hex
-        // map below (not from a second, independently hardcoded palette).
-        let legend_visuals = legend_cell_visuals(d, &tiers, dense, map_open, &pal);
+        // The legend swatches come from the SAME tier→hexagon decision the
+        // map painters apply to each cell (see [`legend_tier_visual`]) — not
+        // from sampling whatever colour happens to be on the canvas right
+        // now (user request 02.01.2027).
+        let legend_visuals: Vec<CellVisual> = tiers
+            .iter()
+            .map(|spec| legend_tier_visual(spec.tier, &pal))
+            .collect();
         let first = &tiers[0];
         let val_str = if first.missing || first.value.is_none() {
             "-".to_string()
@@ -2251,122 +2255,17 @@ fn flat_cell_style(tier: usize, opacity: f64, pal: &BoardPalette) -> CellVisual 
     }
 }
 
-/// Alpha-composite a translucent map color over the surface behind the hex
-/// matrix. The legend stores this opaque result, so its color is the color
-/// actually produced by the visualization rather than another palette entry.
-fn composite_over(color: Color32, bg: Color32) -> Color32 {
-    let c = color.to_srgba_unmultiplied();
-    let a = c[3] as f32 / 255.0;
-    let mix = |fg: u8, back: u8| (back as f32 * (1.0 - a) + fg as f32 * a).round() as u8;
-    Color32::from_rgb(mix(c[0], bg.r()), mix(c[1], bg.g()), mix(c[2], bg.b()))
-}
-
-fn median_color(colors: &[Color32]) -> Color32 {
-    let mut channel = [Vec::new(), Vec::new(), Vec::new()];
-    for c in colors {
-        let rgb = c.to_srgba_unmultiplied();
-        channel[0].push(rgb[0]);
-        channel[1].push(rgb[1]);
-        channel[2].push(rgb[2]);
-    }
-    let mut out = [0u8; 3];
-    for (i, values) in channel.iter_mut().enumerate() {
-        values.sort_unstable();
-        out[i] = values[values.len() / 2];
-    }
-    Color32::from_rgb(out[0], out[1], out[2])
-}
-
-/// Legend colors derived from the BASE cells of the currently computed hex
-/// visualization. Experts use their actual `recent` distribution and the
-/// stone-pass alpha; dense weights use the flat 0.16 base pass; a split
-/// fallback uses its 0.85 pass. Live heat, sparks and ripples are excluded by
-/// design (user choice 01.01.2027: base cells without flashes).
-fn legend_cell_visuals(
-    d: &EngineDashboard,
-    tiers: &[TierSpec],
-    dense: bool,
-    map_open: bool,
-    pal: &BoardPalette,
-) -> Vec<CellVisual> {
-    let map = &d.experts_map;
-    let mut fills: Vec<Vec<Color32>> = vec![Vec::new(); tiers.len()];
-    let mut strokes: Vec<Vec<Color32>> = vec![Vec::new(); tiers.len()];
-    let mut default_opacity = 0.85;
-
-    if map_open {
-        if dense || map.kind == "weights" {
-            default_opacity = 0.16;
-            for (i, tier) in map.tier.iter().enumerate() {
-                let tier = (*tier).clamp(0, 3) as usize;
-                if let Some(slot) = tiers.iter().position(|x| x.tier == tier) {
-                    let visual = flat_cell_style(tier, default_opacity, pal);
-                    fills[slot].push(composite_over(visual.fill, pal.bg));
-                    if let Some(stroke) = visual.stroke {
-                        strokes[slot].push(composite_over(stroke.color, pal.bg));
-                    }
-                }
-                let _ = i;
-            }
-        } else {
-            let med = stone_median(&map.recent);
-            default_opacity = stone_opacity(med, med);
-            for (i, tier) in map.tier.iter().enumerate() {
-                let tier = (*tier).clamp(0, 3) as usize;
-                if let Some(slot) = tiers.iter().position(|x| x.tier == tier) {
-                    let value = map.recent.get(i).copied().unwrap_or(0.0);
-                    let visual = base_cell_style(tier, stone_opacity(value, med), pal);
-                    fills[slot].push(composite_over(visual.fill, pal.bg));
-                    if let Some(stroke) = visual.stroke {
-                        strokes[slot].push(composite_over(stroke.color, pal.bg));
-                    }
-                }
-            }
-        }
-    } else {
-        let classes = split_classes(tiers, SPLIT_CELLS);
-        for (i, class) in classes.iter().enumerate() {
-            let Some(tier) = *class else { continue };
-            let tier = tier.clamp(0, 3) as usize;
-            if let Some(slot) = tiers.iter().position(|x| x.tier == tier) {
-                let visual = flat_cell_style(tier, default_opacity, pal);
-                fills[slot].push(composite_over(visual.fill, pal.bg));
-                if let Some(stroke) = visual.stroke {
-                    strokes[slot].push(composite_over(stroke.color, pal.bg));
-                }
-            }
-            let _ = i;
-        }
-    }
-
-    let flat_mode = !map_open || dense || map.kind == "weights";
-    tiers
-        .iter()
-        .enumerate()
-        .map(|(slot, spec)| {
-            let visual = if fills[slot].is_empty() {
-                if flat_mode {
-                    flat_cell_style(spec.tier, default_opacity, pal)
-                } else {
-                    base_cell_style(spec.tier, default_opacity, pal)
-                }
-            } else {
-                CellVisual {
-                    fill: median_color(&fills[slot]),
-                    stroke: (!strokes[slot].is_empty())
-                        .then(|| Stroke::new(1.0, median_color(&strokes[slot]))),
-                }
-            };
-            // The map already chose its surface; make the swatch opaque so the
-            // legend itself does not introduce another alpha layer.
-            CellVisual {
-                fill: composite_over(visual.fill, pal.bg),
-                stroke: visual
-                    .stroke
-                    .map(|s| Stroke::new(s.width, composite_over(s.color, pal.bg))),
-            }
-        })
-        .collect()
+/// Legend swatch for one tier: the SAME style decision the hex-map painters
+/// apply to that tier's cells ([`base_cell_style`]), taken at full strength —
+/// the tier's own theme colour, without the stone/flat pass alpha, without
+/// compositing over the background and without any median over live cells.
+/// Tiers 0-2 are the pure tier token colour; tier 3 (SSD) keeps the map's
+/// neutral outlined cell. The legend therefore follows the code that decides
+/// WHICH hexagon a tier is drawn as, not the colour currently on the canvas
+/// (user request 02.01.2027: «легенда зависит от кода, который решает, какой
+/// шестиугольник рисовать, а не от того, какой цвет сейчас на визуализаторе»).
+fn legend_tier_visual(tier: usize, pal: &BoardPalette) -> CellVisual {
+    base_cell_style(tier, 1.0, pal)
 }
 
 fn hex_points(cx: f32, cy: f32, r: f32) -> Vec<Pos2> {
@@ -3206,16 +3105,20 @@ const HEART_RIM: f32 = 0.40;
 /// lands the heart centred on the matrix (user request 31.12.2026: «сделай
 /// сердце по центру матрицы»).
 const HEART_Y_MID: f32 = 0.1183;
-/// The heart sits this far BELOW the matrix centre (heart-local units), so
-/// its wide upper lobes occupy the matrix's widest middle rows and the tip
-/// stays inside the narrowing bottom (user request 31.12.2026: «опустить
-/// сердце ниже, чтобы края анимации не выходили за края матрицы»).
-const HEART_Y_SHIFT: f32 = 0.20;
+/// Vertical offset of the heart from the matrix centre (heart-local units).
+/// 0 centres it: the matrix centre maps onto the curve's bounding-box centre
+/// ([`HEART_Y_MID`]), so the heart sits symmetrically on the matrix (user
+/// request 02.01.2027: «сделай побольше, чтобы доставало до краёв
+/// визуализации» — the old downward shift is gone).
+const HEART_Y_SHIFT: f32 = 0.0;
 /// Isotropic fill: ONE screen-unit-per-heart-unit scale for BOTH axes (the
-/// old separate x/y fills stretched the silhouette ~19% wide). Peak pulse
-/// scale 1.08 × 0.62 leaves room for the anti-aliasing ramp (see
-/// [`HEART_AA_SPAN`]) without painting the grid's border cells.
-const HEART_FILL: f32 = 0.62;
+/// old separate x/y fills stretched the silhouette ~19% wide). 0.85 × the
+/// peak pulse scale 1.08 makes the silhouette's vertical extent reach the
+/// matrix's top/bottom edge rows at the peak beat (user request 02.01.2027:
+/// «побольше, чтобы доставало до краёв визуализации»); the anti-aliasing
+/// ramp ([`HEART_AA_SPAN`]) still fades the boundary cells inward, so no
+/// protruding hex appears outside the contour.
+const HEART_FILL: f32 = 0.85;
 /// Half-width of the anti-aliased inner fade, in hex-cell radii (converted
 /// to heart-local units at render time): an inside cell whose centre is
 /// farther than this from the contour keeps the full body tone, while one
@@ -3258,7 +3161,7 @@ fn heart_tone(distance: f32, glow: f32, cell_r: f32) -> f32 {
 /// [`heart_inside`]) of a cell centre. ONE isotropic scale (`hh *
 /// HEART_FILL * scale`) drives BOTH axes, so the silhouette keeps its
 /// natural proportions; [`HEART_Y_MID`] centres it on the matrix and
-/// [`HEART_Y_SHIFT`] lowers it below the centre.
+/// [`HEART_Y_SHIFT`] (0) keeps it centred rather than lowered.
 fn heart_cell_xy(c: Pos2, cx: f32, cy: f32, hh: f32, scale: f32) -> (f32, f32) {
     let unit = hh * HEART_FILL * scale;
     let x = (c.x - cx) / unit;
@@ -3305,9 +3208,10 @@ fn heart_tone_paint(t: f32, pal: &BoardPalette) -> Option<(Color32, u8)> {
 /// edge reads smooth instead of a hex staircase. Only cells whose centre is
 /// INSIDE the silhouette are painted: the surrounding matrix stays DARK and
 /// no protruding hex appears outside the contour at any phase (user
-/// 01.01.2027). The heart sits below the matrix centre and is scaled so
-/// that at the peak of the beat no lit cell reaches the grid border.
-/// Nothing spills outside its own hex cell.
+/// 01.01.2027). The heart is centred on the matrix and scaled so that at the
+/// peak of the beat it reaches the grid's edge rows (user 02.01.2027:
+/// «побольше, чтобы доставало до краёв визуализации»). Nothing spills
+/// outside its own hex cell.
 fn paint_experts_heartbeat(p: &Painter, layout: &MapLayout, clock: f32, pal: &BoardPalette) {
     if layout.centers.is_empty() {
         return;
@@ -5301,13 +5205,13 @@ mod tests {
     /// contour are dropped entirely, so no protruding hex bumps), coverage
     /// dims the boundary cells INSIDE the contour, the rim keeps its bright
     /// floor at every glow, the geometric distance is uniform around the
-    /// silhouette, the mapping is isotropic, the heart sits BELOW the matrix
-    /// centre ([`HEART_Y_SHIFT`]), and at the peak beat scale the silhouette
-    /// stays inside the matrix (user requests 01.01.2027: «фон не надо
-    /// закрашивать», «опустить сердце ниже чтобы края анимации не выходили
-    /// за края матрицы», «по краям сделай немного полутона», «надо лучше
-    /// сгладить края сердца», «убрать эти торчащие хексагоны … сердце
-    /// смотрится рваным»).
+    /// silhouette, the mapping is isotropic, the heart is CENTRED on the
+    /// matrix ([`HEART_Y_SHIFT`] = 0), and at the peak beat scale its
+    /// vertical extent reaches the matrix's edge rows (user requests
+    /// 01.01.2027: «фон не надо закрашивать», «по краям сделай немного
+    /// полутона», «надо лучше сгладить края сердца», «убрать эти торчащие
+    /// хексагоны … сердце смотрится рваным»; 02.01.2027: «сделай побольше,
+    /// чтобы доставало до краёв визуализации»).
     #[test]
     fn heart_border_contrast_centring_and_peak_fit() {
         // Outside the silhouette the tone is zero at every glow: the
@@ -5418,15 +5322,18 @@ mod tests {
             (y1 - HEART_Y_MID - HEART_Y_SHIFT - 10.0 / unit).abs() < 1e-4,
             "isotropic y: {y1}"
         );
-        // The matrix centre maps BELOW the curve's bbox centre: the heart is
-        // lowered onto the matrix (its wide lobes cover the widest rows).
+        // The matrix centre maps ONTO the curve's bbox centre: the heart is
+        // centred on the matrix (the old downward shift is gone).
         let (mx, my) = heart_cell_xy(pos2(50.0, 40.0), 50.0, 40.0, 80.0, 1.0);
         assert!(mx.abs() < 1e-5, "matrix centre x: {mx}");
         assert!(
             (my - (HEART_Y_MID + HEART_Y_SHIFT)).abs() < 1e-5,
             "matrix centre y: {my}"
         );
-        assert!(HEART_Y_SHIFT > 0.0, "heart sits below the matrix centre");
+        assert!(
+            (HEART_Y_SHIFT).abs() < 1e-6,
+            "heart centred on the matrix (no downward shift)"
+        );
         // Centring reference: numeric scan of the curve's bounding box.
         let (mut xmin, mut xmax, mut ymin, mut ymax) = (f32::MAX, f32::MIN, f32::MAX, f32::MIN);
         for i in -600..=600 {
@@ -5447,9 +5354,10 @@ mod tests {
             "HEART_Y_MID is the bbox centre: {}",
             (ymin + ymax) / 2.0
         );
-        // Peak fit: at scale 1.08 the silhouette stays inside the real hex
-        // matrix half-extents (centres-based; the discrete render test below
-        // checks the painted cells themselves).
+        // Peak reach: at scale 1.08 the silhouette's vertical extent reaches
+        // the matrix's edge rows (the heart fills the matrix top-to-bottom),
+        // while its width stays inside the widest row — a heart is narrower
+        // than the grid's middle, so the side margin is inherent.
         let layout = map_layout(
             SPLIT_CELLS,
             Rect::from_min_size(pos2(0.0, 0.0), vec2(372.0, 620.0)),
@@ -5466,25 +5374,25 @@ mod tests {
         let unit_peak = hh * HEART_FILL * 1.08;
         // Only cells with their centre INSIDE the silhouette are painted, so
         // the painted bbox can never grow past the contour; the discrete
-        // scans below check the real painted cells and the border margin.
-        assert!(xmax * unit_peak <= hw, "peak width fits");
+        // scans below check the real painted cells and the border reach.
+        assert!(xmax * unit_peak <= hw, "peak width stays inside");
         assert!(
-            (ymax - (HEART_Y_MID + HEART_Y_SHIFT)) * unit_peak <= hh,
-            "peak top fits"
+            (ymax - (HEART_Y_MID + HEART_Y_SHIFT)) * unit_peak >= hh * 0.98,
+            "peak top reaches the edge rows"
         );
         assert!(
-            (HEART_Y_MID + HEART_Y_SHIFT - ymin) * unit_peak <= hh,
-            "peak bottom fits"
+            (HEART_Y_MID + HEART_Y_SHIFT - ymin) * unit_peak >= hh * 0.98,
+            "peak bottom reaches the edge rows"
         );
     }
 
     /// Rendered heartbeat at the FIRST beat peak: the background stays dark
     /// (only heart cells painted), the dim inward edge hugs the contour from
-    /// inside (no protruding hex outside it), the heart sits below the matrix
-    /// centre, and no lit cell touches the grid border — user requests
-    /// 01.01.2027 («по краям сделай немного полутона» + «края анимации не
-    /// выходили за края матрицы» + «убрать эти торчащие хексагоны … сердце
-    /// смотрится рваным»).
+    /// inside (no protruding hex outside it), the heart is centred on the
+    /// matrix and reaches its edge rows at the peak — user requests
+    /// 01.01.2027 («по краям сделай немного полутона» + «убрать эти торчащие
+    /// хексагоны … сердце смотрится рваным») and 02.01.2027 («сделай
+    /// побольше, чтобы доставало до краёв визуализации»).
     #[test]
     fn heart_render_is_centred_and_fits_at_peak() {
         let mut d = test_board_dashboard();
@@ -5577,31 +5485,37 @@ mod tests {
                 .all(|&(x, _)| (x - gcx).abs() <= hw - 0.5 * pitch_x),
             "heart stays inside the matrix width at peak"
         );
-        // Lowered: the painted bounding-box centre sits BELOW the matrix
-        // centre (the area centroid is pulled up by the wide top lobes, so
-        // the bbox is the honest measure), and the extreme grid rows stay
-        // dark.
+        // Centred and reaching the edges: the painted bounding-box centre
+        // sits on the matrix centre, and the extreme painted rows come within
+        // a pitch of the grid's top/bottom edge rows (the heart fills the
+        // matrix top-to-bottom at the peak beat).
         let bmin_y = painted.iter().map(|&(_, y)| y).fold(f32::MAX, f32::min);
         let bmax_y = painted.iter().map(|&(_, y)| y).fold(f32::MIN, f32::max);
         let bbox_cy = (bmin_y + bmax_y) / 2.0;
         assert!(
-            bbox_cy > gcy + 0.5 * pitch_y,
-            "heart lowered: {bbox_cy} vs {gcy}"
+            (bbox_cy - gcy).abs() <= 1.0 * pitch_y,
+            "heart centred: {bbox_cy} vs {gcy}"
         );
-        assert!(bmin_y > gmin_y + 1.5 * pitch_y, "top rows stay dark");
-        assert!(bmax_y < gmax_y - 0.5 * pitch_y, "bottom row stays dark");
+        assert!(
+            bmin_y <= gmin_y + 1.0 * pitch_y,
+            "heart reaches the top rows: {bmin_y} vs {gmin_y}"
+        );
+        assert!(
+            bmax_y >= gmax_y - 1.0 * pitch_y,
+            "heart reaches the bottom rows: {bmax_y} vs {gmax_y}"
+        );
     }
 
     /// The coverage anti-aliasing smooths the silhouette WITHOUT painting
-    /// anything outside it and WITHOUT ever painting the grid border: over
-    /// the whole beat cycle no painted cell has its centre outside the heart
-    /// (no protruding hex bumps at any phase — user 01.01.2027: «убрать эти
-    /// торчащие хексагоны … сердце смотрится рваным; в последующих
-    /// анимациях их тоже не должно быть»), no border cell lights up, and the
-    /// inward edge is present at the peak with three dim steps, clearly
-    /// dimmer than the bright rim inside.
+    /// anything outside it: over the whole beat cycle no painted cell has its
+    /// centre outside the heart (no protruding hex bumps at any phase — user
+    /// 01.01.2027: «убрать эти торчащие хексагоны … сердце смотрится рваным;
+    /// в последующих анимациях их тоже не должно быть»). At the peak the
+    /// heart reaches the grid border (user 02.01.2027: «доставало до краёв
+    /// визуализации»), and the inward edge is present with three dim steps,
+    /// clearly dimmer than the bright rim inside.
     #[test]
-    fn heart_fringe_never_paints_the_grid_border() {
+    fn heart_fringe_inside_contour_and_reaches_border() {
         let layout = map_layout(
             SPLIT_CELLS,
             Rect::from_min_size(pos2(0.0, 0.0), vec2(372.0, 620.0)),
@@ -5636,6 +5550,7 @@ mod tests {
         let mut peak_body = 0usize;
         let mut peak_fringe = 0usize;
         let mut peak_fringe_alphas: Vec<u8> = Vec::new();
+        let mut peak_border = 0usize;
         for step in 0..=200 {
             let clock = HEART_CYCLE * step as f32 / 200.0;
             let (scale, glow) = heart_phase(clock);
@@ -5646,10 +5561,6 @@ mod tests {
                 let dist = heart_distance(x, y);
                 let tone = heart_tone(dist, glow, cell_r);
                 let painted = heart_tone_paint(tone, &pal);
-                assert!(
-                    !(border[i] && painted.is_some()),
-                    "border cell painted at clock {clock} (scale {scale}, tone {tone})"
-                );
                 // No protruding hex: only cells whose centre is INSIDE the
                 // silhouette may be painted, at every phase of the cycle.
                 assert!(
@@ -5658,6 +5569,9 @@ mod tests {
                 );
                 if at_peak {
                     if let Some((_, a)) = painted {
+                        if border[i] {
+                            peak_border += 1;
+                        }
                         if a >= 155 {
                             peak_body += 1;
                         } else {
@@ -5668,6 +5582,9 @@ mod tests {
                 }
             }
         }
+        // The heart reaches the grid border at the peak (user 02.01.2027:
+        // «доставало до краёв визуализации») — edge-row cells are painted.
+        assert!(peak_border > 0, "heart reaches the grid border at peak");
         // At the peak frame the inward anti-aliased edge is substantial and
         // multi-toned: 3 dim steps 96/120/145 (measured 21 cells at peak,
         // 10–29 across the cycle), dimmer than the body rim.
@@ -6569,12 +6486,13 @@ mod tests {
         assert!((ratio0 - 20.0 / 25.5).abs() < 0.01);
     }
 
-    /// The legend is derived from the computed BASE cells of the current hex
-    /// visualization, not from a second hardcoded palette and not from the
-    /// transient heat overlay. SSD remains a neutral outlined cell; CPU stays
-    /// a filled tier cell.
+    /// The legend swatches follow the tier→hexagon DECISION (the same style
+    /// function the map cells use, [`legend_tier_visual`]), at full strength —
+    /// not a sample of the colours currently painted on the canvas (user
+    /// request 02.01.2027). SSD stays a neutral outlined cell; CPU stays a
+    /// filled tier cell.
     #[test]
-    fn expert_legend_uses_computed_base_cell_colors() {
+    fn expert_legend_follows_the_tier_style_decision() {
         let mut d = EngineDashboard::default();
         d.live.state = "generating".into();
         d.live.tok_s = 10.0;
@@ -6623,7 +6541,10 @@ mod tests {
         });
         palette_out.textures_delta.clear();
         let tiers = expert_tiers(&d, &pal);
-        let expected = legend_cell_visuals(&d, &tiers, false, true, &pal);
+        let expected: Vec<CellVisual> = tiers
+            .iter()
+            .map(|spec| legend_tier_visual(spec.tier, &pal))
+            .collect();
 
         use egui::epaint::{ColorMode, PathStroke};
         let stroke_color = |s: &PathStroke| -> Color32 {
@@ -6651,9 +6572,9 @@ mod tests {
         for (i, (fill, stroke)) in legend.iter().enumerate() {
             assert_eq!(
                 *fill, expected[i].fill,
-                "legend swatch {i} must equal the computed base-cell composite"
+                "legend swatch {i} must be the tier's own colour, full strength"
             );
-            assert_eq!(fill.a(), 255, "legend swatches are opaque composites");
+            assert_eq!(fill.a(), 255, "legend swatches are opaque");
             let expected_stroke = expected[i].stroke.map(|s| s.width);
             assert_eq!(
                 if stroke.width == 0.0 {
@@ -6669,7 +6590,9 @@ mod tests {
             }
         }
 
-        // The actual map cells composite to exactly those legend colors.
+        // The map paints each tier with the SAME base colour the legend shows:
+        // a cell's unmultiplied fill equals its tier's legend swatch (the pass
+        // alpha only modulates opacity, not the hue).
         let rgb3 = |c: Color32| -> [u8; 3] {
             let u = c.to_srgba_unmultiplied();
             [u[0], u[1], u[2]]
@@ -6679,17 +6602,17 @@ mod tests {
         };
         assert!(
             map.iter().any(|(f, st)| st.width == 0.0
-                && near(composite_over(*f, pal.bg), rgb3(expected[2].fill))),
-            "CPU map cells must composite to the CPU legend swatch"
+                && near(*f, rgb3(expected[2].fill))),
+            "CPU map cells must carry the CPU legend colour"
         );
         assert!(
             map.iter().any(|(f, st)| st.width > 0.0
-                && near(composite_over(*f, pal.bg), rgb3(expected[3].fill))
+                && near(*f, rgb3(expected[3].fill))
                 && near(
-                    composite_over(stroke_color(st), pal.bg),
+                    stroke_color(st),
                     rgb3(expected[3].stroke.unwrap().color)
                 )),
-            "SSD map cells must composite to the SSD legend swatch and outline"
+            "SSD map cells must carry the SSD legend fill and outline"
         );
 
         // No invented amber fill in either surface.
@@ -6699,8 +6622,13 @@ mod tests {
         assert!(pal.tiers.iter().all(|c| !near(*c, invented_amber)));
     }
 
+    /// The legend depends ONLY on the tier→style decision and the theme
+    /// palette — never on the live heat ramp or the `recent` lookup rates
+    /// (user request 02.01.2027: «легенда зависит от кода, который решает,
+    /// какой шестиугольник рисовать, а не от того, какой цвет сейчас на
+    /// визуализаторе»).
     #[test]
-    fn legend_base_cells_ignore_heat_overlay_but_track_recent_data() {
+    fn legend_ignores_heat_and_recent_data() {
         let mut d = EngineDashboard::default();
         d.live.state = "generating".into();
         d.engine.model = "M".into();
@@ -6729,11 +6657,16 @@ mod tests {
             tiers: [Color32::RED, Color32::GREEN, Color32::BLUE, Color32::YELLOW],
             heat: [Color32::WHITE; 6],
         };
+        let legend_of = |tiers: &[TierSpec], pal: &BoardPalette| -> Vec<CellVisual> {
+            tiers
+                .iter()
+                .map(|spec| legend_tier_visual(spec.tier, pal))
+                .collect()
+        };
         let tiers = expert_tiers(&d, &pal);
-        let calm = legend_cell_visuals(&d, &tiers, false, true, &pal);
-        // Heat is not an input to the base-cell legend calculation; changing
-        // the palette's heat ramp must not alter it.
-        let mut hot_pal = BoardPalette {
+        let calm = legend_of(&tiers, &pal);
+        // The heat ramp is not an input to the legend.
+        let hot_pal = BoardPalette {
             accent: pal.accent,
             weak: pal.weak,
             text: pal.text,
@@ -6744,14 +6677,29 @@ mod tests {
             tiers: pal.tiers,
             heat: [Color32::BLACK; 6],
         };
-        hot_pal.heat = [Color32::BLACK; 6];
-        let hot = legend_cell_visuals(&d, &tiers, false, true, &hot_pal);
-        assert_eq!(calm, hot);
-        // A higher lookup rate changes the stone-pass alpha, so the legend
-        // follows the computed visualization rather than a fixed 0.18 alpha.
+        assert_eq!(calm, legend_of(&tiers, &hot_pal));
+        // The live `recent` rates are not an input either: the legend does not
+        // track the stone-pass alpha of whatever is on the canvas.
         d.experts_map.recent = vec![8.0, 8.0, 8.0];
-        let busy = legend_cell_visuals(&d, &tiers, false, true, &pal);
-        assert_ne!(calm[0].fill, busy[0].fill);
+        let busy_tiers = expert_tiers(&d, &pal);
+        assert_eq!(calm, legend_of(&busy_tiers, &pal));
+        // But the theme palette drives it — no hard-coded colours.
+        let other_pal = BoardPalette {
+            accent: pal.accent,
+            weak: pal.weak,
+            text: pal.text,
+            strong: pal.strong,
+            bg: pal.bg,
+            page_bg: pal.page_bg,
+            outline: pal.outline,
+            tiers: [Color32::GREEN, Color32::RED, Color32::BLUE, Color32::YELLOW],
+            heat: pal.heat,
+        };
+        let other = legend_of(&tiers, &other_pal);
+        assert_ne!(
+            calm[0].fill, other[0].fill,
+            "the tier palette drives the swatch"
+        );
     }
 
     fn test_board_dashboard() -> EngineDashboard {

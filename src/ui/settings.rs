@@ -1004,15 +1004,6 @@ impl SettingsApp {
             // theme and its editability before the body renders.
             if self.settings_tab == TAB_THEME {
                 self.theme_editor.ensure_for(&self.shared, &mut self.draft);
-                // Theme + accent selection moved onto the toolbar (user
-                // request 02.01.2027: «выбор темы и акцента надо вынести на
-                // тулбар»). Rendered inline, before the action buttons.
-                {
-                    let editor = &mut self.theme_editor;
-                    let draft = &mut self.draft;
-                    let shared = &self.shared;
-                    render_theme_toolbar_selection(ui, editor, draft, shared);
-                }
                 let editable = self
                     .theme_editor
                     .selected
@@ -1025,6 +1016,17 @@ impl SettingsApp {
                 let modal_busy =
                     self.theme_delete_rx.is_some() || self.theme_editor.theme_name_rx.is_some();
                 ui.separator();
+                // Theme + accent selection cells live AFTER the separator,
+                // grouped with the theme action buttons (user request
+                // 02.01.2027: «тема и акцент — в тулбар где редактируется
+                // тема»; confirmed: the theme group reads
+                // | [Тема] [Акцент] [Создать из текущей] [Сохранить тему] …).
+                {
+                    let editor = &mut self.theme_editor;
+                    let draft = &mut self.draft;
+                    let shared = &self.shared;
+                    render_theme_toolbar_selection(ui, editor, draft, shared);
+                }
                 if crate::ui::widgets::tool_button(
                     ui,
                     VectorIcon::Plus,
@@ -2690,7 +2692,11 @@ fn theme_field(
     let (prect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 24.0), egui::Sense::hover());
     ui.painter()
         .rect_filled(prect, egui::CornerRadius::same(6), c32(tokens.field));
-    // Swatch dot (manual click — not a Tab stop).
+    // Swatch hexagon (manual click — not a Tab stop). Pointy-top like the
+    // app's other hexagons, fill-only (no stroke — project rule), and a
+    // pointing-hand cursor while hovered (user request 02.01.2027: «вместо
+    // кружка стилизуй под шестиугольник и меняй на курсор указатель клика
+    // когда hover»).
     let drect = egui::Rect::from_center_size(
         egui::pos2(prect.left() + 13.0, prect.center().y),
         egui::vec2(18.0, 18.0),
@@ -2700,8 +2706,22 @@ fn theme_field(
         ui.scope_id().with("theme_dot").with(role_id.as_str()),
         egui::Sense::hover(),
     );
-    ui.painter()
-        .circle_filled(drect.center(), 7.0, egui::Color32::from(value));
+    if sresp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    let hex_c = drect.center();
+    let hex_r = 8.0;
+    let hex_pts: Vec<egui::Pos2> = (0..6)
+        .map(|k| {
+            let a = std::f32::consts::FRAC_PI_3 * k as f32 - std::f32::consts::FRAC_PI_2;
+            egui::pos2(hex_c.x + a.cos() * hex_r, hex_c.y + a.sin() * hex_r)
+        })
+        .collect();
+    ui.painter().add(egui::Shape::convex_polygon(
+        hex_pts,
+        egui::Color32::from(value),
+        egui::Stroke::NONE,
+    ));
     let popup_id = ui.scope_id().with("theme_dot_popup").with(role_id.as_str());
     let click_pos = ui.input(|i| {
         if i.pointer.primary_clicked() {
