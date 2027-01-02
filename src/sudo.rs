@@ -449,6 +449,15 @@ impl Sudo {
                 .join("Microsoft")
                 .join("WinGet");
             candidates.push(winget_dir.join("Links").join("uv.exe"));
+            // MSIX / AppX execution alias (user report 02.01.2027: uv 0.14.0
+            // shows in Windows «Apps» yet the app kept offering the install
+            // — the MSIX alias dir was not probed).
+            candidates.push(
+                std::path::Path::new(&local)
+                    .join("Microsoft")
+                    .join("WindowsApps")
+                    .join("uv.exe"),
+            );
             if let Ok(pkgs) = std::fs::read_dir(winget_dir.join("Packages")) {
                 'outer: for pkg in pkgs.flatten() {
                     let direct = pkg.path().join("uv.exe");
@@ -477,12 +486,72 @@ impl Sudo {
         }
         candidates
             .push(std::path::Path::new(r"C:\ProgramData\chocolatey\bin\uv.exe").to_path_buf());
+        // MSI installs usually land in Program Files and add a machine PATH
+        // entry (stale in this process right after the install).
+        for var in ["ProgramFiles", "ProgramFiles(x86)"] {
+            if let Ok(pf) = std::env::var(var) {
+                candidates.push(std::path::Path::new(&pf).join("uv").join("uv.exe"));
+            }
+        }
+        // Registry PATH (machine + user): the process PATH snapshot is stale
+        // after a fresh install while the registry already carries the new
+        // entry (user report 02.01.2027: «приложение упорно не видит uv»).
+        for dir in Self::env_path_dirs_from_registry() {
+            candidates.push(dir.join("uv.exe"));
+        }
         for cand in &candidates {
             if cand.is_file() {
                 return cand.to_string_lossy().into_owned();
             }
         }
         "uv".to_string()
+    }
+
+    /// Parse one `reg query <key> /v Path` output line into its value.
+    /// Format: `<spaces>Path<spaces>REG_SZ|REG_EXPAND_SZ<spaces><value>`;
+    /// the value may contain spaces, so only the first two fields are split
+    /// off and the rest is kept verbatim.
+    #[cfg(windows)]
+    fn parse_reg_path_line(line: &str) -> Option<String> {
+        let t = line.trim_start();
+        let (name, rest) = t.split_once(char::is_whitespace)?;
+        if !name.eq_ignore_ascii_case("Path") {
+            return None;
+        }
+        let (typ, rest2) = rest.trim_start().split_once(char::is_whitespace)?;
+        let _ = typ;
+        let value = rest2.trim();
+        (!value.is_empty()).then(|| value.to_string())
+    }
+
+    /// Directories from the machine + user `Path` values read out of the
+    /// registry. Best effort: any `reg` hiccup just yields fewer candidates.
+    #[cfg(windows)]
+    fn env_path_dirs_from_registry() -> Vec<std::path::PathBuf> {
+        let mut dirs = Vec::new();
+        for key in [
+            r"HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Environment",
+            r"HKCU\Environment",
+        ] {
+            let Ok(out) = std::process::Command::new("reg")
+                .args(["query", key, "/v", "Path"])
+                .output()
+            else {
+                continue;
+            };
+            let text = String::from_utf8_lossy(&out.stdout);
+            for line in text.lines() {
+                if let Some(value) = Self::parse_reg_path_line(line) {
+                    for dir in value.split(';') {
+                        let dir = dir.trim();
+                        if !dir.is_empty() {
+                            dirs.push(std::path::PathBuf::from(dir));
+                        }
+                    }
+                }
+            }
+        }
+        dirs
     }
 
     /// `cd <dir> && sudo uv sync` on Unix, plain `uv sync` in `<dir>` on
@@ -719,6 +788,55 @@ mod tests {
         std::fs::remove_dir_all(&tmp).ok();
         assert!(p.contains("WinGet"), "winget links probed: {p}");
         assert!(p.ends_with("uv.exe"));
+    }
+
+    /// The MSIX / AppX execution alias dir is probed too (user report
+    /// 02.01.2027: uv 0.14.0 shows in Windows «Apps» yet the app kept
+    /// offering the install).
+    #[cfg(windows)]
+    #[test]
+    fn uv_program_windows_finds_msix_alias() {
+        let tmp = std::env::temp_dir().join(format!("bm-msix-probe-{}", std::process::id()));
+        let alias = tmp.join("Microsoft").join("WindowsApps");
+        std::fs::create_dir_all(&alias).unwrap();
+        std::fs::write(alias.join("uv.exe"), b"x").unwrap();
+        let old_local = std::env::var("LOCALAPPDATA").ok();
+        let old_profile = std::env::var("USERPROFILE").ok();
+        unsafe {
+            std::env::set_var("LOCALAPPDATA", &tmp);
+            std::env::set_var("USERPROFILE", &tmp);
+        }
+        let p = Sudo::new("").uv_program();
+        match old_local {
+            Some(v) => unsafe { std::env::set_var("LOCALAPPDATA", v) },
+            None => unsafe { std::env::remove_var("LOCALAPPDATA") },
+        }
+        match old_profile {
+            Some(v) => unsafe { std::env::set_var("USERPROFILE", v) },
+            None => unsafe { std::env::remove_var("USERPROFILE") },
+        }
+        std::fs::remove_dir_all(&tmp).ok();
+        assert!(p.contains("WindowsApps"), "msix alias probed: {p}");
+    }
+
+    /// `reg query <key> /v Path` line parsing: the value may contain
+    /// spaces, only the name and type fields are split off.
+    #[cfg(windows)]
+    #[test]
+    fn parse_reg_path_line_splits_name_and_type_only() {
+        assert_eq!(
+            Sudo::parse_reg_path_line(
+                "    Path    REG_EXPAND_SZ    C:\\Windows\\system32;C:\\Users\\x\\AppData\\Local\\Microsoft\\WindowsApps"
+            )
+            .as_deref(),
+            Some("C:\\Windows\\system32;C:\\Users\\x\\AppData\\Local\\Microsoft\\WindowsApps")
+        );
+        assert_eq!(
+            Sudo::parse_reg_path_line("    Path    REG_SZ    C:\\a b\\bin").as_deref(),
+            Some("C:\\a b\\bin")
+        );
+        assert_eq!(Sudo::parse_reg_path_line("    Other    REG_SZ    x"), None);
+        assert_eq!(Sudo::parse_reg_path_line("    Path    REG_SZ"), None);
     }
 
     #[test]

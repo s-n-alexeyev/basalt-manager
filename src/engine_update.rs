@@ -1022,6 +1022,10 @@ fn uv_log(line: &str) {
     }
 }
 
+/// No-op on non-Windows: the uv offer/install flow is Windows-only.
+#[cfg(not(windows))]
+fn uv_log(_line: &str) {}
+
 /// Install uv via winget in a SEPARATE non-modal console window: the user
 /// asked to SEE the install progress (user report 02.01.2027: «надо
 /// показывать прогресс во время установки, возможно немольное окно
@@ -1070,7 +1074,12 @@ pub fn ensure_uv_installed(
     sudo: &Sudo,
     target_dir: &Path,
 ) -> Result<(), String> {
-    if !uv_missing(sudo, target_dir) {
+    let missing = uv_missing(sudo, target_dir);
+    uv_log(&format!(
+        "uv probe: missing={missing} resolved={}",
+        sudo.uv_program()
+    ));
+    if !missing {
         return Ok(());
     }
     #[cfg(windows)]
