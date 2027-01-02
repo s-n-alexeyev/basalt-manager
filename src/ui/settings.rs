@@ -1004,17 +1004,6 @@ impl SettingsApp {
             // theme and its editability before the body renders.
             if self.settings_tab == TAB_THEME {
                 self.theme_editor.ensure_for(&self.shared, &mut self.draft);
-                let editable = self
-                    .theme_editor
-                    .selected
-                    .as_ref()
-                    .map(|t| t.editable())
-                    .unwrap_or(false);
-                // Only one modal prompt at a time: while the delete
-                // confirmation or a name prompt is open, the theme buttons
-                // stay disabled.
-                let modal_busy =
-                    self.theme_delete_rx.is_some() || self.theme_editor.theme_name_rx.is_some();
                 ui.separator();
                 // Theme + accent selection cells live AFTER the separator,
                 // grouped with the theme action buttons (user request
@@ -1027,6 +1016,20 @@ impl SettingsApp {
                     let shared = &self.shared;
                     render_theme_toolbar_selection(ui, editor, draft, shared);
                 }
+                // Editability / modal-busy are read AFTER the selector so a
+                // same-frame theme commit refreshes them (the selector may
+                // call load_selected on commit).
+                let editable = self
+                    .theme_editor
+                    .selected
+                    .as_ref()
+                    .map(|t| t.editable())
+                    .unwrap_or(false);
+                // Only one modal prompt at a time: while the delete
+                // confirmation or a name prompt is open, the theme buttons
+                // stay disabled.
+                let modal_busy =
+                    self.theme_delete_rx.is_some() || self.theme_editor.theme_name_rx.is_some();
                 if crate::ui::widgets::tool_button(
                     ui,
                     VectorIcon::Plus,
