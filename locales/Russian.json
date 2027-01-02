@@ -338,6 +338,7 @@
     "Palette editing": "Редактирование палитры",
     "Interactive preview": "Интерактивный предпросмотр",
     "Create new theme": "Создать новую тему",
+    "The palette is editable for user themes only. Pick a user theme or create one from the current colors.": "Палитра редактируется только у пользовательских тем. Выберите пользовательскую тему или создайте её из текущих цветов.",
     "Main colors": "Основные цвета",
     "Accents and statuses": "Акценты и статусы",
     "Title, tooltip, frame": "Заголовок, подсказка, рамка",

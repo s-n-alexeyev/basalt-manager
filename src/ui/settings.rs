@@ -105,7 +105,7 @@ fn theme_palette_groups() -> &'static [(
                 ("Colors:View", "BackgroundNormal"),
                 ("Colors:View", "BackgroundAlternate"),
             ],
-            3,
+            4,
         ),
         (
             "Accents and statuses",
@@ -126,7 +126,7 @@ fn theme_palette_groups() -> &'static [(
                 ("Colors:Button", "ForegroundActive"),
                 ("Colors:Button", "ForegroundLink"),
             ],
-            3,
+            4,
         ),
         (
             "Title, tooltip, frame",
@@ -136,7 +136,7 @@ fn theme_palette_groups() -> &'static [(
                 ("Colors:Tooltip", "BackgroundNormal"),
                 ("WM", "activeBlend"),
             ],
-            3,
+            4,
         ),
     ]
 }
@@ -151,45 +151,6 @@ fn theme_role_label(section: &str, key: &str) -> &'static str {
         .unwrap_or("")
 }
 
-/// One card of the «ready-made themes and palettes» gallery: resolved swatch
-/// previews cached per catalog entry.
-#[derive(Clone)]
-struct ThemeGalleryCard {
-    id: String,
-    name: String,
-    /// i18n key of the subtitle (kept as a key so a language switch
-    /// re-translates the gallery).
-    subtitle_key: String,
-    swatches: [egui::Color32; 5],
-}
-
-fn theme_gallery_swatches(tokens: &crate::theme::ThemeTokens) -> [egui::Color32; 5] {
-    let c = |rgb: crate::theme::Rgb| -> egui::Color32 {
-        egui::Color32::from_rgb(rgb.0, rgb.1, rgb.2)
-    };
-    [
-        c(tokens.accent),
-        c(tokens.page),
-        c(tokens.pane),
-        c(tokens.success),
-        c(tokens.error),
-    ]
-}
-
-fn theme_gallery_subtitle_key(id: &str, source: &crate::theme::ThemeSource) -> &'static str {
-    use crate::theme::ThemeSource;
-    match source {
-        ThemeSource::System => "System theme",
-        ThemeSource::User => "User theme",
-        ThemeSource::Kde => "KDE theme",
-        ThemeSource::Builtin => match id {
-            crate::theme::THEME_BASALT_DARK => "Dark base",
-            crate::theme::THEME_BASALT_LIGHT => "Light base",
-            _ => "Built-in theme",
-        },
-    }
-}
-
 struct ThemeEditorState {
     catalog: Vec<crate::theme::catalog::ThemeEntry>,
     selected: Option<crate::theme::Theme>,
@@ -202,8 +163,10 @@ struct ThemeEditorState {
     tokens: Option<crate::theme::ThemeTokens>,
     /// Collapse state of the four palette-editor accordion groups.
     group_folded: [bool; THEME_GROUP_COUNT],
-    /// Cached resolved swatch previews of the catalog gallery cards.
-    gallery: Vec<ThemeGalleryCard>,
+    /// Active view tab of the interactive preview (0 = Overview, 1 = Models,
+    /// 2 = Engine): the mockup's «Вид: Главная / Модели / Движок» row under
+    /// the mini window switches the previewed screen live.
+    preview_tab: usize,
     /// The role whose swatch picker popup is open (`"Section/Key"`).
     picker_open: Option<String>,
     /// The hex field being edited (`"Section/Key"` + typed buffer): partial
@@ -254,7 +217,7 @@ impl Default for ThemeEditorState {
             saved_scheme: None,
             tokens: None,
             group_folded: [false; THEME_GROUP_COUNT],
-            gallery: Vec::new(),
+            preview_tab: 0,
             picker_open: None,
             hex_edit: None,
             theme_name_rx: None,
@@ -304,34 +267,6 @@ impl ThemeEditorState {
                 i18n::tr("Selected theme is missing — fallback theme enabled."),
             );
         }
-    }
-
-    /// Keep the gallery cards in sync with the catalog: rebuild resolved
-    /// swatch previews only when the catalog entries changed (reload /
-    /// create / delete).
-    fn sync_gallery(&mut self) {
-        let same = self.gallery.len() == self.catalog.len()
-            && self
-                .gallery
-                .iter()
-                .zip(&self.catalog)
-                .all(|(g, e)| g.id == e.id && g.name == e.name);
-        if same {
-            return;
-        }
-        self.gallery = self
-            .catalog
-            .iter()
-            .map(|e| {
-                let tokens = super::theme::resolve_configured(&e.id).tokens;
-                ThemeGalleryCard {
-                    id: e.id.clone(),
-                    name: e.name.clone(),
-                    subtitle_key: theme_gallery_subtitle_key(&e.id, &e.source).to_string(),
-                    swatches: theme_gallery_swatches(&tokens),
-                }
-            })
-            .collect();
     }
 
     fn load_selected(&mut self, shared: &super::Shared, selected_id: &str) {
@@ -1064,6 +999,15 @@ impl SettingsApp {
             // theme and its editability before the body renders.
             if self.settings_tab == TAB_THEME {
                 self.theme_editor.ensure_for(&self.shared, &mut self.draft);
+                // Theme + accent selection moved onto the toolbar (user
+                // request 02.01.2027: «выбор темы и акцента надо вынести на
+                // тулбар»). Rendered inline, before the action buttons.
+                {
+                    let editor = &mut self.theme_editor;
+                    let draft = &mut self.draft;
+                    let shared = &self.shared;
+                    render_theme_toolbar_selection(ui, editor, draft, shared);
+                }
                 let editable = self
                     .theme_editor
                     .selected
@@ -2110,11 +2054,12 @@ const THEME_QUICK_ROLES: [(&str, &str); 9] = [
     ("Colors:Button", "ForegroundNegative"),
 ];
 
-/// The Settings → Theme tab body (user request 01.01.2027: «нормально
-/// The Settings → Theme tab body (reference mockup 02.01.2027): header row
-/// (title + current theme + accent), then the two-column body — left: gallery
-/// of ready-made themes + palette editor; right: interactive preview. Theme
-/// action buttons live in the page toolbar (`render_toolbar_cells`).
+/// The Settings → Theme tab body (user request 02.01.2027: «редактор тем
+/// должен быть поделен на редактирование палитры … и окошко превью»): the
+/// two-column body — left: palette editor (or a hint for built-in themes);
+/// right: interactive preview with live view tabs. Theme/accent selection
+/// and the action buttons live in the page toolbar
+/// (`render_toolbar_cells`).
 fn render_theme_tab(
     ui: &mut Ui,
     editor: &mut ThemeEditorState,
@@ -2124,8 +2069,6 @@ fn render_theme_tab(
     _field_w: f32,
 ) {
     editor.ensure_for(shared, draft);
-    editor.sync_gallery();
-    render_theme_header(ui, editor, draft, shared);
     render_theme_body(ui, editor, draft, shared);
     render_theme_message(ui, editor);
     // Same-frame preview application (theme pick, accent pick, toolbar
@@ -2133,10 +2076,12 @@ fn render_theme_tab(
     editor.install_preview_now(ui);
 }
 
-/// Header row of the editor mockup: «Theme editor» title, the current-theme
-/// combo (try-on hover/keyboard preview preserved unchanged) and the accent
-/// control (source combo + effective-accent swatch).
-fn render_theme_header(
+/// Toolbar selection row of the theme tab (user request 02.01.2027: «выбор
+/// темы и акцента надо вынести на тулбар»): «Theme editor» title, the
+/// current-theme combo (try-on hover/keyboard preview preserved unchanged)
+/// and the accent control (source combo + effective-accent swatch). Rendered
+/// inline into the page toolbar; the caller owns the surrounding row.
+fn render_theme_toolbar_selection(
     ui: &mut Ui,
     editor: &mut ThemeEditorState,
     draft: &mut Config,
@@ -2151,8 +2096,7 @@ fn render_theme_header(
     let mut picked: Option<String> = None;
     let mut accent_changed = false;
     let tokens = crate::ui::theme::current(ui).tokens;
-    ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing.x = 8.0;
+    {
         ui.label(
             egui::RichText::new(i18n::tr("Theme editor"))
                 .strong()
@@ -2311,7 +2255,7 @@ fn render_theme_header(
                     }
                 });
             });
-    });
+    }
     if let Some(warning) = editor.selected.as_ref().and_then(|t| t.warning.as_ref()) {
         ui.colored_label(
             tokens.warning,
@@ -2325,6 +2269,10 @@ fn render_theme_header(
             .and_then(crate::theme::Rgb::from_hex);
         editor.refresh_accent(shared, &draft.theme_accent_source, custom);
     }
+    // Same-frame application: the toolbar renders before the body, so a pick
+    // made here must repaint the whole window (sidebar included) in THIS
+    // frame, not one tick later.
+    editor.install_preview_now(ui);
 }
 
 /// Concrete [`egui::Color32`] from a theme token (the `From` impl makes the
@@ -2389,15 +2337,15 @@ fn accent_swatch_color(
         .unwrap_or(crate::theme::Rgb(139, 92, 246))
 }
 
-/// Two-column editor body of the mockup: left column = gallery card + palette
-/// editor card (editable themes only), right column = interactive preview.
-/// Natural heights (vertical children of a horizontal row with pinned
-/// widths) — the settings page scrolls as a whole. No nested
+/// Two-column editor body (user request 02.01.2027): left column = palette
+/// editor card for a user theme or a hint card for built-in/KDE themes;
+/// right column = interactive preview with live view tabs. Natural heights
+/// (vertical children of a horizontal row with pinned widths). No nested
 /// `allocate_ui_with_layout` inside loops (that bug produced the huge gaps).
 fn render_theme_body(
     ui: &mut Ui,
     editor: &mut ThemeEditorState,
-    draft: &mut Config,
+    _draft: &mut Config,
     shared: &super::Shared,
 ) {
     let gap = 12.0;
@@ -2409,10 +2357,10 @@ fn render_theme_body(
         ui.horizontal(|ui| {
             ui.vertical(|ui| {
                 ui.set_width(left_w);
-                render_theme_gallery_card(ui, editor, draft, shared);
                 if editor.editable() {
-                    ui.add_space(8.0);
                     render_theme_palette_card(ui, editor, shared);
+                } else {
+                    render_theme_builtin_hint(ui, editor, shared);
                 }
             });
             ui.add_space(gap);
@@ -2422,22 +2370,23 @@ fn render_theme_body(
             });
         });
     } else {
-        render_theme_gallery_card(ui, editor, draft, shared);
         if editor.editable() {
-            ui.add_space(8.0);
             render_theme_palette_card(ui, editor, shared);
+        } else {
+            render_theme_builtin_hint(ui, editor, shared);
         }
         ui.add_space(8.0);
         render_theme_preview_card(ui, editor);
     }
 }
 
-/// «Ready-made themes and palettes» card: the catalog as a 3-column grid of
-/// cards (name, subtitle, five resolved swatches), plus «+ Create new theme».
-fn render_theme_gallery_card(
+/// Hint card shown in the palette column when the selected theme is not a
+/// user theme (user decision 02.01.2027): the palette is editable only for
+/// user themes, so offer a one-click «Create from current» instead of a
+/// read-only plate.
+fn render_theme_builtin_hint(
     ui: &mut Ui,
     editor: &mut ThemeEditorState,
-    draft: &mut Config,
     shared: &super::Shared,
 ) {
     let frame = egui::Frame::new()
@@ -2450,134 +2399,20 @@ fn render_theme_gallery_card(
         ui.spacing_mut().item_spacing.y = 8.0;
         let tokens = crate::ui::theme::current(ui).tokens;
         ui.label(
-            egui::RichText::new(i18n::tr("Ready-made themes and palettes"))
-                .strong()
-                .color(tokens.strong_text),
+            egui::RichText::new(i18n::tr(
+                "The palette is editable for user themes only. Pick a user theme or create one from the current colors.",
+            ))
+            .color(c32(tokens.text)),
         );
-        let cols = 3usize;
-        let gap = 8.0;
-        let card_w = ((ui.available_width() - gap * (cols - 1) as f32) / cols as f32).max(130.0);
-        let card_h = 86.0;
-        let cards = editor.gallery.clone();
-        let body_font = egui::TextStyle::Body.resolve(ui.style());
-        let small_font = egui::TextStyle::Small.resolve(ui.style());
-        let mut picked: Option<String> = None;
-        for chunk in cards.chunks(cols) {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = gap;
-                for card in chunk {
-                    let (rect, _) =
-                        ui.allocate_exact_size(egui::vec2(card_w, card_h), egui::Sense::hover());
-                    let resp = ui.interact(
-                        rect,
-                        ui.scope_id()
-                            .with("theme_gallery_card")
-                            .with(card.id.as_str()),
-                        egui::Sense::click(),
-                    );
-                    let selected = draft.theme == card.id;
-                    let fill = if selected {
-                        tokens.tab_pane
-                    } else if resp.hovered() {
-                        tokens.table_hover
-                    } else {
-                        tokens.field
-                    };
-                    ui.painter().rect_filled(rect, egui::CornerRadius::same(8), c32(fill));
-                    if selected {
-                        // Selected card speaks the app tab language: accent
-                        // underline along the bottom edge.
-                        ui.painter().rect_filled(
-                            egui::Rect::from_min_max(
-                                egui::pos2(rect.left() + 8.0, rect.bottom() - 2.0),
-                                egui::pos2(rect.right() - 8.0, rect.bottom()),
-                            ),
-                            0,
-                            c32(tokens.accent),
-                        );
-                    }
-                    ui.painter().text(
-                        egui::pos2(rect.min.x + 10.0, rect.min.y + 8.0),
-                        egui::Align2::LEFT_TOP,
-                        &card.name,
-                        body_font.clone(),
-                        c32(tokens.strong_text),
-                    );
-                    ui.painter().text(
-                        egui::pos2(rect.min.x + 10.0, rect.min.y + 26.0),
-                        egui::Align2::LEFT_TOP,
-                        i18n::tr(&card.subtitle_key),
-                        small_font.clone(),
-                        c32(tokens.weak_text),
-                    );
-                    let mut x = rect.min.x + 10.0;
-                    for sw in card.swatches {
-                        let r = egui::Rect::from_min_size(
-                            egui::pos2(x, rect.max.y - 18.0),
-                            egui::vec2(16.0, 8.0),
-                        );
-                        ui.painter().rect_filled(r, egui::CornerRadius::same(2), sw);
-                        x += 19.0;
-                    }
-                    let key_act = resp.has_focus()
-                        && ui.input(|i| {
-                            i.key_pressed(egui::Key::Enter) || i.key_pressed(egui::Key::Space)
-                        });
-                    if resp.clicked() || key_act {
-                        picked = Some(card.id.clone());
-                    }
-                    if resp.hovered() {
-                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                    }
-                }
-            });
-        }
-        if let Some(id) = picked {
-            if draft.theme != id {
-                draft.theme = id;
-                editor.load_selected(shared, &draft.theme);
-            }
-        }
-        // «+ Create new theme» button.
-        let (brect, _) = ui.allocate_exact_size(egui::vec2(190.0, 28.0), egui::Sense::hover());
-        let bresp = ui.interact(
-            brect,
-            ui.scope_id().with("theme_create_btn"),
-            egui::Sense::click(),
-        );
-        let bfill = if bresp.hovered() {
-            tokens.table_hover
-        } else {
-            tokens.field
-        };
-        ui.painter()
-            .rect_filled(brect, egui::CornerRadius::same(6), c32(bfill));
-        crate::ui::vector_icons::paint_icon(
+        if crate::ui::widgets::tool_button(
             ui,
-            egui::Rect::from_center_size(
-                egui::pos2(brect.left() + 16.0, brect.center().y),
-                egui::vec2(14.0, 14.0),
-            ),
             crate::ui::vector_icons::VectorIcon::Plus,
-            c32(tokens.accent),
-        );
-        ui.painter().text(
-            egui::pos2(brect.left() + 30.0, brect.center().y),
-            egui::Align2::LEFT_CENTER,
-            i18n::tr("Create new theme"),
-            body_font.clone(),
-            c32(tokens.text),
-        );
-        let act = bresp.clicked()
-            || (bresp.has_focus()
-                && ui.input(|i| {
-                    i.key_pressed(egui::Key::Enter) || i.key_pressed(egui::Key::Space)
-                }));
-        if act {
+            &i18n::tr("Create from current"),
+            true,
+        )
+        .clicked()
+        {
             editor.request_theme_create(shared);
-        }
-        if bresp.hovered() {
-            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
         }
     });
 }
@@ -2593,7 +2428,7 @@ fn render_theme_palette_card(ui: &mut Ui, editor: &mut ThemeEditorState, shared:
         ))
         .inner_margin(egui::Margin::same(12));
     frame.show(ui, |ui| {
-        ui.spacing_mut().item_spacing.y = 6.0;
+        ui.spacing_mut().item_spacing.y = 4.0;
         let tokens = crate::ui::theme::current(ui).tokens;
         let modified = editor.modified_count();
         ui.horizontal(|ui| {
@@ -2630,7 +2465,7 @@ fn render_theme_palette_card(ui: &mut Ui, editor: &mut ThemeEditorState, shared:
         for gi in 0..groups.len() {
             let (gkey, roles, cols) = groups[gi];
             let (hrect, _) =
-                ui.allocate_exact_size(egui::vec2(ui.available_width(), 26.0), egui::Sense::hover());
+                ui.allocate_exact_size(egui::vec2(ui.available_width(), 22.0), egui::Sense::hover());
             let hresp = ui.interact(
                 hrect,
                 ui.scope_id().with("theme_group_header").with(gi),
@@ -2668,10 +2503,10 @@ fn render_theme_palette_card(ui: &mut Ui, editor: &mut ThemeEditorState, shared:
                     ui.spacing_mut().item_spacing.x = gap;
                     for (section, key) in chunk {
                         ui.allocate_ui_with_layout(
-                            egui::vec2(cell_w, 52.0),
+                            egui::vec2(cell_w, 46.0),
                             egui::Layout::top_down(egui::Align::Min),
                             |ui| {
-                                ui.spacing_mut().item_spacing.y = 2.0;
+                                ui.spacing_mut().item_spacing.y = 1.0;
                                 theme_field(
                                     ui,
                                     editor,
@@ -2719,7 +2554,7 @@ fn theme_field(
             let (d, _) = ui.allocate_exact_size(egui::vec2(5.0, 5.0), egui::Sense::hover());
             ui.painter().circle_filled(d.center(), 2.5, c32(tokens.accent));
         }
-        ui.add(
+        let lresp = ui.add(
             egui::Label::new(
                 egui::RichText::new(label)
                     .small()
@@ -2727,9 +2562,11 @@ fn theme_field(
             )
             .truncate(),
         );
+        // Truncated captions keep the full role name in a hover tooltip.
+        lresp.on_hover_text(label);
     });
     // Pill background.
-    let (prect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 28.0), egui::Sense::hover());
+    let (prect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 24.0), egui::Sense::hover());
     ui.painter()
         .rect_filled(prect, egui::CornerRadius::same(6), c32(tokens.field));
     // Swatch dot (manual click — not a Tab stop).
@@ -2881,11 +2718,11 @@ fn theme_field(
     }
 }
 
-/// «Interactive preview» card: the mockup's miniature app painted from the
-/// live tokens — window frame (WM), title bar, toolbar icons, model card with
-/// a VRAM bar, status chips, sample sentence, view tabs and an honest WCAG
-/// contrast line for the Window text-on-background pair.
-fn render_theme_preview_card(ui: &mut Ui, editor: &ThemeEditorState) {
+/// «Interactive preview» card (user request 02.01.2027: «окошко превью с
+/// вкладками»): the mockup's miniature app painted from the live tokens, a
+/// LIVE view-tab row under the mini window (Главная / Модели / Движок switch
+/// the previewed screen) and the honest WCAG contrast line at the bottom.
+fn render_theme_preview_card(ui: &mut Ui, editor: &mut ThemeEditorState) {
     let frame = egui::Frame::new()
         .fill(crate::ui::widgets::page_fill(ui))
         .corner_radius(egui::CornerRadius::same(
@@ -2900,17 +2737,76 @@ fn render_theme_preview_card(ui: &mut Ui, editor: &ThemeEditorState) {
                 .strong()
                 .color(tokens.strong_text),
         );
+        if let Some(t) = editor.tokens.clone() {
+            theme_preview_mock(ui, &t, editor.preview_tab);
+        }
+        // Live view tabs under the mini window.
+        let mut picked_tab: Option<usize> = None;
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            for (i, key) in ["Overview", "Models", "Engine"].iter().enumerate() {
+                let active = editor.preview_tab == i;
+                let (r, _) = ui.allocate_exact_size(egui::vec2(96.0, 20.0), egui::Sense::hover());
+                let resp = ui.interact(
+                    r,
+                    ui.scope_id().with("theme_preview_tab").with(i),
+                    egui::Sense::click(),
+                );
+                ui.painter().rect_filled(
+                    r,
+                    egui::CornerRadius::same(4),
+                    c32(if active { tokens.tab_pane } else { tokens.field }),
+                );
+                if active {
+                    ui.painter().rect_filled(
+                        egui::Rect::from_min_max(
+                            egui::pos2(r.left() + 6.0, r.bottom() - 2.0),
+                            egui::pos2(r.right() - 6.0, r.bottom()),
+                        ),
+                        0,
+                        c32(tokens.accent),
+                    );
+                }
+                let g = demo_galley(
+                    ui,
+                    &egui::TextStyle::Small.resolve(ui.style()),
+                    format!("{} {}", i18n::tr("View:"), i18n::tr(key)),
+                );
+                ui.painter().galley(
+                    r.center() - g.size() / 2.0,
+                    g,
+                    c32(if active { tokens.text } else { tokens.weak_text }),
+                );
+                if resp.clicked()
+                    || (resp.has_focus()
+                        && ui.input(|i| {
+                            i.key_pressed(egui::Key::Enter) || i.key_pressed(egui::Key::Space)
+                        }))
+                {
+                    picked_tab = Some(i);
+                }
+                if resp.hovered() {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                }
+            }
+        });
+        if let Some(i) = picked_tab {
+            editor.preview_tab = i;
+        }
+        // Honest WCAG contrast line for the Window text-on-background pair.
         if let Some(t) = editor.tokens.as_ref() {
-            theme_preview_mock(ui, t);
+            theme_preview_contrast_line(ui, t);
         }
     });
 }
 
-fn theme_preview_mock(ui: &mut Ui, t: &crate::theme::ThemeTokens) {
+/// The mini window frame + chrome (WM frame, title bar, window buttons,
+/// toolbar icons) with the content of the selected preview tab painted inside.
+fn theme_preview_mock(ui: &mut Ui, t: &crate::theme::ThemeTokens, tab: usize) {
     let small_font = egui::TextStyle::Small.resolve(ui.style());
     let body_font = egui::TextStyle::Body.resolve(ui.style());
     let w = ui.available_width();
-    let h = 292.0;
+    let h = 250.0;
     let (win, _) = ui.allocate_exact_size(egui::vec2(w, h), egui::Sense::hover());
     // Window frame (WM role) + window background (Window role).
     ui.painter()
@@ -2961,7 +2857,7 @@ fn theme_preview_mock(ui: &mut Ui, t: &crate::theme::ThemeTokens) {
             .layout(egui::Layout::top_down(egui::Align::Min)),
         |ui| {
             ui.spacing_mut().item_spacing.y = 6.0;
-            // Mini toolbar icons.
+            // Mini toolbar icons (shared chrome for every tab).
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
                 for icon in [
@@ -2978,164 +2874,262 @@ fn theme_preview_mock(ui: &mut Ui, t: &crate::theme::ThemeTokens) {
                     crate::ui::vector_icons::paint_icon(ui, r.shrink(4.0), icon, c32(t.weak_text));
                 }
             });
-            // Model card: title, GPU, VRAM bar, load, engine button.
-            let (card, _) =
-                ui.allocate_exact_size(egui::vec2(ui.available_width(), 92.0), egui::Sense::hover());
-            ui.painter()
-                .rect_filled(card, egui::CornerRadius::same(6), c32(t.pane));
-            ui.painter().text(
-                egui::pos2(card.left() + 8.0, card.top() + 6.0),
-                egui::Align2::LEFT_TOP,
-                "RTX 5070 Ti",
-                body_font.clone(),
-                c32(t.strong_text),
-            );
-            ui.painter().text(
-                egui::pos2(card.right() - 8.0, card.top() + 8.0),
-                egui::Align2::RIGHT_TOP,
-                "GPU 0",
-                small_font.clone(),
-                c32(t.weak_text),
-            );
-            ui.painter().text(
-                egui::pos2(card.left() + 8.0, card.top() + 28.0),
-                egui::Align2::LEFT_TOP,
-                "VRAM",
-                small_font.clone(),
-                c32(t.weak_text),
-            );
-            ui.painter().text(
-                egui::pos2(card.right() - 8.0, card.top() + 28.0),
-                egui::Align2::RIGHT_TOP,
-                "12.1 / 16 GB",
-                small_font.clone(),
-                c32(t.text),
-            );
-            let bar = egui::Rect::from_min_max(
-                egui::pos2(card.left() + 8.0, card.top() + 44.0),
-                egui::pos2(card.right() - 8.0, card.top() + 50.0),
-            );
-            ui.painter()
-                .rect_filled(bar, egui::CornerRadius::same(3), c32(t.field));
-            ui.painter().rect_filled(
-                egui::Rect::from_min_max(
-                    bar.min,
-                    egui::pos2(bar.left() + bar.width() * 0.75, bar.bottom()),
-                ),
-                egui::CornerRadius::same(3),
-                c32(t.accent),
-            );
-            ui.painter().text(
-                egui::pos2(card.left() + 8.0, card.top() + 56.0),
-                egui::Align2::LEFT_TOP,
-                i18n::tr_f("{percent}% load", &[("percent", "10")]),
-                small_font.clone(),
-                c32(t.weak_text),
-            );
-            let brect = egui::Rect::from_min_size(
-                egui::pos2(card.left() + 8.0, card.top() + 70.0),
-                egui::vec2(72.0, 18.0),
-            );
-            ui.painter()
-                .rect_filled(brect, egui::CornerRadius::same(4), c32(t.field));
-            crate::ui::vector_icons::paint_icon(
-                ui,
-                egui::Rect::from_center_size(
-                    egui::pos2(brect.left() + 12.0, brect.center().y),
-                    egui::vec2(10.0, 10.0),
-                ),
-                crate::ui::vector_icons::VectorIcon::Gauge,
-                c32(t.accent),
-            );
-            ui.painter().text(
-                egui::pos2(brect.left() + 22.0, brect.center().y),
-                egui::Align2::LEFT_CENTER,
-                i18n::tr("Engine"),
-                small_font.clone(),
-                c32(t.text),
-            );
-            // Status chips.
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 6.0;
-                for (fill, label_key) in [
-                    (t.success, "Success"),
-                    (t.warning, "Warning"),
-                    (t.error, "Error"),
-                ] {
-                    let (r, _) =
-                        ui.allocate_exact_size(egui::vec2(56.0, 16.0), egui::Sense::hover());
-                    ui.painter()
-                        .rect_filled(r, egui::CornerRadius::same(4), c32(fill));
-                    let txt = demo_galley(ui, &small_font, i18n::tr(label_key));
-                    ui.painter()
-                        .galley(r.center() - txt.size() / 2.0, txt, c32(contrast(fill)));
-                }
-            });
-            // Sample sentence.
-            ui.label(
-                egui::RichText::new(i18n::tr("The selected model is ready to run."))
-                    .small()
-                    .color(c32(t.text)),
-            );
-            // Mini view tabs.
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 4.0;
-                for (i, key) in ["Overview", "Models", "Engine"].iter().enumerate() {
-                    let (r, _) =
-                        ui.allocate_exact_size(egui::vec2(86.0, 16.0), egui::Sense::hover());
-                    ui.painter().rect_filled(
-                        r,
-                        egui::CornerRadius::same(3),
-                        c32(if i == 0 { t.tab_pane } else { t.field }),
-                    );
-                    let g = demo_galley(
-                        ui,
-                        &small_font,
-                        format!("{} {}", i18n::tr("View:"), i18n::tr(key)),
-                    );
-                    ui.painter().galley(
-                        r.center() - g.size() / 2.0,
-                        g,
-                        c32(if i == 0 { t.text } else { t.weak_text }),
-                    );
-                }
-            });
-            // Contrast line: honest WCAG ratio of Window text on Window bg.
-            let ratio = crate::theme::contrast_ratio(t.text, t.page);
-            let (grade, ok) = if ratio >= 7.0 {
-                ("AAA", true)
-            } else if ratio >= 4.5 {
-                ("AA", true)
-            } else if ratio >= 3.0 {
-                ("AA Large", true)
-            } else {
-                ("—", false)
-            };
-            let ratio_s = format!("{ratio:.1}");
-            let line = if ok {
-                i18n::tr_f(
-                    "Contrast: {ratio}:1 ({grade}) — meets the standards",
-                    &[("ratio", ratio_s.as_str()), ("grade", grade)],
-                )
-            } else {
-                i18n::tr_f(
-                    "Contrast: {ratio}:1 ({grade}) — below AA",
-                    &[("ratio", ratio_s.as_str()), ("grade", grade)],
-                )
-            };
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 6.0;
-                let (dot, _) = ui.allocate_exact_size(egui::vec2(8.0, 8.0), egui::Sense::hover());
-                ui.painter()
-                    .circle_filled(dot.center(), 3.0, c32(if ok { t.success } else { t.error }));
-                ui.label(
-                    egui::RichText::new(line)
-                        .small()
-                        .color(c32(if ok { t.weak_text } else { t.error })),
-                );
-            });
+            match tab {
+                1 => preview_models_tab(ui, t, &body_font, &small_font),
+                2 => preview_engine_tab(ui, t, &body_font, &small_font),
+                _ => preview_overview_tab(ui, t, &body_font, &small_font),
+            }
         },
     );
+}
+
+/// «Главная» preview tab: model card with a VRAM bar, status chips and a
+/// sample sentence.
+fn preview_overview_tab(ui: &mut Ui, t: &crate::theme::ThemeTokens, body_font: &egui::FontId, small_font: &egui::FontId) {
+    // Model card.
+    let (card, _) =
+        ui.allocate_exact_size(egui::vec2(ui.available_width(), 86.0), egui::Sense::hover());
+    ui.painter()
+        .rect_filled(card, egui::CornerRadius::same(6), c32(t.pane));
+    ui.painter().text(
+        egui::pos2(card.left() + 8.0, card.top() + 6.0),
+        egui::Align2::LEFT_TOP,
+        "RTX 5070 Ti",
+        body_font.clone(),
+        c32(t.strong_text),
+    );
+    ui.painter().text(
+        egui::pos2(card.right() - 8.0, card.top() + 8.0),
+        egui::Align2::RIGHT_TOP,
+        "GPU 0",
+        small_font.clone(),
+        c32(t.weak_text),
+    );
+    ui.painter().text(
+        egui::pos2(card.left() + 8.0, card.top() + 26.0),
+        egui::Align2::LEFT_TOP,
+        "VRAM",
+        small_font.clone(),
+        c32(t.weak_text),
+    );
+    ui.painter().text(
+        egui::pos2(card.right() - 8.0, card.top() + 26.0),
+        egui::Align2::RIGHT_TOP,
+        "12.1 / 16 GB",
+        small_font.clone(),
+        c32(t.text),
+    );
+    let bar = egui::Rect::from_min_max(
+        egui::pos2(card.left() + 8.0, card.top() + 42.0),
+        egui::pos2(card.right() - 8.0, card.top() + 48.0),
+    );
+    ui.painter()
+        .rect_filled(bar, egui::CornerRadius::same(3), c32(t.field));
+    ui.painter().rect_filled(
+        egui::Rect::from_min_max(bar.min, egui::pos2(bar.left() + bar.width() * 0.75, bar.bottom())),
+        egui::CornerRadius::same(3),
+        c32(t.accent),
+    );
+    ui.painter().text(
+        egui::pos2(card.left() + 8.0, card.top() + 54.0),
+        egui::Align2::LEFT_TOP,
+        i18n::tr_f("{percent}% load", &[("percent", "10")]),
+        small_font.clone(),
+        c32(t.weak_text),
+    );
+    let brect = egui::Rect::from_min_size(
+        egui::pos2(card.left() + 8.0, card.top() + 64.0),
+        egui::vec2(72.0, 16.0),
+    );
+    ui.painter()
+        .rect_filled(brect, egui::CornerRadius::same(4), c32(t.field));
+    crate::ui::vector_icons::paint_icon(
+        ui,
+        egui::Rect::from_center_size(
+            egui::pos2(brect.left() + 12.0, brect.center().y),
+            egui::vec2(10.0, 10.0),
+        ),
+        crate::ui::vector_icons::VectorIcon::Gauge,
+        c32(t.accent),
+    );
+    ui.painter().text(
+        egui::pos2(brect.left() + 22.0, brect.center().y),
+        egui::Align2::LEFT_CENTER,
+        i18n::tr("Engine"),
+        small_font.clone(),
+        c32(t.text),
+    );
+    // Status chips.
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        for (fill, label_key) in [
+            (t.success, "Success"),
+            (t.warning, "Warning"),
+            (t.error, "Error"),
+        ] {
+            let (r, _) = ui.allocate_exact_size(egui::vec2(56.0, 16.0), egui::Sense::hover());
+            ui.painter()
+                .rect_filled(r, egui::CornerRadius::same(4), c32(fill));
+            let txt = demo_galley(ui, small_font, i18n::tr(label_key));
+            ui.painter()
+                .galley(r.center() - txt.size() / 2.0, txt, c32(contrast(fill)));
+        }
+    });
+    // Sample sentence.
+    ui.label(
+        egui::RichText::new(i18n::tr("The selected model is ready to run."))
+            .small()
+            .color(c32(t.text)),
+    );
+}
+
+/// «Модели» preview tab: a small model list with statuses.
+fn preview_models_tab(ui: &mut Ui, t: &crate::theme::ThemeTokens, body_font: &egui::FontId, small_font: &egui::FontId) {
+    for (idx, (name, size, status, fill)) in [
+        ("qwen3-coder-30b", "18.2 GB", "Success", t.success),
+        ("llama-3.1-8b", "4.9 GB", "Warning", t.warning),
+        ("mistral-7b", "—", "Error", t.error),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let (row, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 30.0), egui::Sense::hover());
+        ui.painter().rect_filled(
+            row,
+            egui::CornerRadius::same(5),
+            c32(if idx == 0 { t.tab_pane } else { t.pane }),
+        );
+        if idx == 0 {
+            ui.painter().rect_filled(
+                egui::Rect::from_min_max(
+                    egui::pos2(row.left(), row.top() + 4.0),
+                    egui::pos2(row.left() + 2.0, row.bottom() - 4.0),
+                ),
+                0,
+                c32(t.accent),
+            );
+        }
+        ui.painter().text(
+            egui::pos2(row.left() + 8.0, row.center().y),
+            egui::Align2::LEFT_CENTER,
+            *name,
+            body_font.clone(),
+            c32(t.strong_text),
+        );
+        ui.painter().text(
+            egui::pos2(row.right() - 8.0 - 56.0, row.center().y),
+            egui::Align2::RIGHT_CENTER,
+            *size,
+            small_font.clone(),
+            c32(t.weak_text),
+        );
+        let chip_rect = egui::Rect::from_min_max(
+            egui::pos2(row.right() - 58.0, row.center().y - 7.0),
+            egui::pos2(row.right() - 8.0, row.center().y + 7.0),
+        );
+        ui.painter()
+            .rect_filled(chip_rect, egui::CornerRadius::same(4), c32(*fill));
+        let st = demo_galley(ui, small_font, i18n::tr(status));
+        ui.painter()
+            .galley(chip_rect.center() - st.size() / 2.0, st, c32(contrast(*fill)));
+    }
+    // A sample sentence so the text role stays visible.
+    ui.label(
+        egui::RichText::new(i18n::tr("The selected model is ready to run."))
+            .small()
+            .color(c32(t.text)),
+    );
+}
+
+/// «Движок» preview tab: engine status card.
+fn preview_engine_tab(ui: &mut Ui, t: &crate::theme::ThemeTokens, body_font: &egui::FontId, small_font: &egui::FontId) {
+    let (card, _) =
+        ui.allocate_exact_size(egui::vec2(ui.available_width(), 96.0), egui::Sense::hover());
+    ui.painter()
+        .rect_filled(card, egui::CornerRadius::same(6), c32(t.pane));
+    ui.painter().text(
+        egui::pos2(card.left() + 8.0, card.top() + 6.0),
+        egui::Align2::LEFT_TOP,
+        i18n::tr("Engine"),
+        body_font.clone(),
+        c32(t.strong_text),
+    );
+    // Running chip (success).
+    let chip = egui::Rect::from_min_max(
+        egui::pos2(card.right() - 66.0, card.top() + 6.0),
+        egui::pos2(card.right() - 8.0, card.top() + 22.0),
+    );
+    ui.painter()
+        .rect_filled(chip, egui::CornerRadius::same(4), c32(t.success));
+    let txt = demo_galley(ui, small_font, i18n::tr("Success"));
+    ui.painter()
+        .galley(chip.center() - txt.size() / 2.0, txt, c32(contrast(t.success)));
+    for (i, (label, value)) in [
+        ("GPU 0", "Demo GPU"),
+        ("VRAM", "12.1 / 16 GB"),
+        ("Load", "10%"),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let y = card.top() + 32.0 + (i as f32) * 16.0;
+        ui.painter().text(
+            egui::pos2(card.left() + 8.0, y),
+            egui::Align2::LEFT_TOP,
+            *label,
+            small_font.clone(),
+            c32(t.weak_text),
+        );
+        ui.painter().text(
+            egui::pos2(card.left() + 64.0, y),
+            egui::Align2::LEFT_TOP,
+            *value,
+            small_font.clone(),
+            c32(t.text),
+        );
+    }
+    ui.label(
+        egui::RichText::new(i18n::tr("The selected model is ready to run."))
+            .small()
+            .color(c32(t.text)),
+    );
+}
+
+/// The honest WCAG contrast line under the preview tabs.
+fn theme_preview_contrast_line(ui: &mut Ui, t: &crate::theme::ThemeTokens) {
+    let ratio = crate::theme::contrast_ratio(t.text, t.page);
+    let (grade, ok) = if ratio >= 7.0 {
+        ("AAA", true)
+    } else if ratio >= 4.5 {
+        ("AA", true)
+    } else if ratio >= 3.0 {
+        ("AA Large", true)
+    } else {
+        ("—", false)
+    };
+    let ratio_s = format!("{ratio:.1}");
+    let line = if ok {
+        i18n::tr_f(
+            "Contrast: {ratio}:1 ({grade}) — meets the standards",
+            &[("ratio", ratio_s.as_str()), ("grade", grade)],
+        )
+    } else {
+        i18n::tr_f(
+            "Contrast: {ratio}:1 ({grade}) — below AA",
+            &[("ratio", ratio_s.as_str()), ("grade", grade)],
+        )
+    };
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        let (dot, _) = ui.allocate_exact_size(egui::vec2(8.0, 8.0), egui::Sense::hover());
+        ui.painter()
+            .circle_filled(dot.center(), 3.0, c32(if ok { t.success } else { t.error }));
+        ui.label(
+            egui::RichText::new(line)
+                .small()
+                .color(c32(if ok { t.weak_text } else { t.error })),
+        );
+    });
 }
 
 /// Write a picked color into the edited scheme's KDE role and refresh the live
@@ -3912,9 +3906,10 @@ mod tests {
             t.iter().any(|x| x == &i18n::tr("Theme editor")),
             "editor header missing for a user theme"
         );
+        let joined = t.join(" ");
         assert!(
-            t.iter().any(|x| x == &i18n::tr("Ready-made themes and palettes")),
-            "theme gallery missing for a user theme"
+            !joined.contains(&i18n::tr("Ready-made themes and palettes")),
+            "the ready-made gallery must be gone from the main window"
         );
         assert!(
             t.iter().any(|x| x == &i18n::tr("Palette editing")),
@@ -4851,43 +4846,10 @@ mod tests {
         assert_eq!(row_labels().len(), 24);
     }
 
-    /// The gallery cards mirror the catalog with resolved swatches (user
-    /// decision 02.01.2027: the whole catalog as cards).
-    #[test]
-    fn theme_gallery_lists_the_catalog() {
-        let _lang = crate::ui::lang_test_guard();
-        let root = std::env::temp_dir().join(format!(
-            "basalt-manager-theme-gallery-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        let dir = root.join("themes");
-        std::fs::create_dir_all(&dir).unwrap();
-        let _guard = crate::theme::set_test_themes_dir(Some(dir.clone()));
-        let mut editor = ThemeEditorState::default();
-        editor.catalog = crate::theme::catalog::list();
-        editor.sync_gallery();
-        assert_eq!(editor.gallery.len(), editor.catalog.len());
-        assert!(editor.gallery.len() >= 2, "built-in themes must be listed");
-        assert!(editor
-            .gallery
-            .iter()
-            .any(|g| g.id == crate::theme::THEME_BASALT_DARK && g.subtitle_key == "Dark base"));
-        assert!(editor
-            .gallery
-            .iter()
-            .any(|g| g.id == crate::theme::THEME_BASALT_LIGHT && g.subtitle_key == "Light base"));
-        assert!(editor.gallery.iter().all(|g| g.swatches.len() == 5));
-        drop(_guard);
-        let _ = std::fs::remove_dir_all(&root);
-    }
-
-    /// A wide window renders the mockup cards (gallery, palette groups,
-    /// interactive preview); folding a group hides its fields; a built-in
-    /// theme hides the palette editor.
+    /// A wide window renders the palette card + interactive preview side by
+    /// side (the ready-made gallery is gone, user request 02.01.2027);
+    /// folding a group hides its fields; a built-in theme shows the hint
+    /// card instead of the palette editor.
     #[test]
     fn theme_workspace_renders_mockup_cards() {
         let _lang = crate::ui::lang_test_guard();
@@ -4936,9 +4898,9 @@ mod tests {
             }
             v
         }
-        let input = || {
+        let input = |w: f32, h: f32| {
             let mut i = egui::RawInput::default();
-            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 1600.0));
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(w, h));
             i.screen_rect = Some(screen);
             i.viewports = std::iter::once((
                 egui::ViewportId::ROOT,
@@ -4950,14 +4912,32 @@ mod tests {
             .collect();
             i
         };
-        let mut out = ctx.run_ui(input(), |ui| app.render(ui));
+        let page_fill = {
+            let p = crate::ui::theme::current_ctx(&ctx).tokens.page;
+            egui::Color32::from_rgb(p.0, p.1, p.2)
+        };
+        let card_rects = |out: &egui::FullOutput| -> Vec<egui::Rect> {
+            out.shapes
+                .iter()
+                .filter_map(|sh| match &sh.shape {
+                    egui::epaint::Shape::Rect(r)
+                        if r.fill == page_fill
+                            && r.corner_radius
+                                == egui::CornerRadius::same(crate::ui::widgets::CORNER_R as u8)
+                            && r.rect.width() > 300.0 =>
+                    {
+                        Some(r.rect)
+                    }
+                    _ => None,
+                })
+                .collect()
+        };
+        let mut out = ctx.run_ui(input(1400.0, 1600.0), |ui| app.render(ui));
         out.textures_delta.clear();
-        let t = texts(&out);
-        let joined = t.join(" ");
+        let joined = texts(&out).join(" ");
         for key in [
             "Theme editor",
             "Current theme:",
-            "Ready-made themes and palettes",
             "Palette editing",
             "Interactive preview",
             "Basalt Manager",
@@ -4971,17 +4951,115 @@ mod tests {
             );
         }
         assert!(
+            !joined.contains(&i18n::tr("Ready-made themes and palettes")),
+            "the ready-made gallery must be gone from the main window"
+        );
+        assert!(
             joined.contains(&i18n::tr("Window background")),
             "palette group fields missing"
         );
-        // Layout geometry: the gallery card and the preview card must sit
-        // SIDE BY SIDE at the same top (the old broken version stacked the
-        // menu with giant gaps and pushed the preview into a corner).
+        // Layout geometry: palette card and preview card side by side.
+        let cards = card_rects(&out);
+        assert!(
+            cards.len() >= 2,
+            "palette and preview cards must render ({} found)",
+            cards.len()
+        );
+        let top = cards.iter().map(|r| r.top()).fold(f32::INFINITY, f32::min);
+        let on_top: Vec<&egui::Rect> = cards.iter().filter(|r| (r.top() - top).abs() < 1.0).collect();
+        assert!(on_top.len() >= 2, "palette and preview share the row top");
+        let left_card = on_top.iter().min_by(|a, b| a.left().partial_cmp(&b.left()).unwrap()).unwrap();
+        let right_card = on_top.iter().max_by(|a, b| a.left().partial_cmp(&b.left()).unwrap()).unwrap();
+        assert!(
+            right_card.left() >= left_card.right() - 2.0,
+            "preview card ({:?}) must sit right of the palette card ({:?})",
+            right_card,
+            left_card
+        );
+        // Folding «Main colors» hides its fields.
+        app.theme_editor.group_folded[0] = true;
+        let mut out = ctx.run_ui(input(1400.0, 1600.0), |ui| app.render(ui));
+        out.textures_delta.clear();
+        let joined = texts(&out).join(" ");
+        assert!(
+            !joined.contains(&i18n::tr("Window background")),
+            "folded group must hide its fields"
+        );
+        assert!(
+            joined.contains(&i18n::tr("Selection background")),
+            "other groups stay visible"
+        );
+        app.theme_editor.group_folded[0] = false;
+        // Built-in theme: hint card + preview stay, palette editor hides.
+        app.draft.theme = crate::theme::THEME_SYSTEM.to_string();
+        let mut out = ctx.run_ui(input(1400.0, 1600.0), |ui| app.render(ui));
+        out.textures_delta.clear();
+        let joined = texts(&out).join(" ");
+        assert!(joined.contains(&i18n::tr("Interactive preview")));
+        assert!(joined.contains(&i18n::tr("Create from current")));
+        assert!(
+            !joined.contains(&i18n::tr("Window background")),
+            "palette editor must hide for built-in themes"
+        );
+        crate::ui::theme::install(
+            &ctx,
+            &crate::ui::theme::resolve_configured(crate::theme::THEME_SYSTEM),
+        );
+        drop(_guard);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// The palette editor is guaranteed to fit the minimum window (user
+    /// request 02.01.2027: «редактирование палитры, которое гарантированно
+    /// помещается в окне»): at 1040×680 every role field and both cards stay
+    /// inside the viewport (no clipping, no page scroll needed).
+    #[test]
+    fn theme_palette_fits_min_window() {
+        let _lang = crate::ui::lang_test_guard();
+        let root = std::env::temp_dir().join(format!(
+            "basalt-manager-theme-fit-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let dir = root.join("themes");
+        std::fs::create_dir_all(&dir).unwrap();
+        let _guard = crate::theme::set_test_themes_dir(Some(dir.clone()));
+        let tokens = crate::theme::ThemeTokens::basalt_dark(crate::theme::Rgb(139, 92, 246));
+        let user_theme =
+            crate::theme::catalog::create_user_theme("fit-demo", "Fit demo", &tokens).unwrap();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let shared = crate::ui::new_context(
+            Config::default(),
+            crate::sudo::Sudo::new(""),
+            rt.handle().clone(),
+        );
+        let mut app = SettingsApp::new(shared.clone());
+        app.page_mode = true;
+        app.settings_tab = TAB_THEME;
+        app.draft.theme = user_theme.id.clone();
+        let ctx = crate::ui::measure_context();
+        let _mg = crate::ui::measure_guard();
+        let mut i = egui::RawInput::default();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1040.0, 680.0));
+        i.screen_rect = Some(screen);
+        i.viewports = std::iter::once((
+            egui::ViewportId::ROOT,
+            egui::ViewportInfo {
+                inner_rect: Some(screen),
+                ..Default::default()
+            },
+        ))
+        .collect();
+        let mut out = ctx.run_ui(i, |ui| app.render(ui));
+        out.textures_delta.clear();
         let page_fill = {
             let p = crate::ui::theme::current_ctx(&ctx).tokens.page;
             egui::Color32::from_rgb(p.0, p.1, p.2)
         };
-        let card_rects: Vec<egui::Rect> = out
+        let cards: Vec<egui::Rect> = out
             .shapes
             .iter()
             .filter_map(|sh| match &sh.shape {
@@ -4996,63 +5074,130 @@ mod tests {
                 _ => None,
             })
             .collect();
+        assert!(cards.len() >= 2, "palette + preview cards must render");
+        let bottom = cards.iter().map(|r| r.bottom()).fold(0.0, f32::max);
         assert!(
-            card_rects.len() >= 3,
-            "gallery, palette and preview cards must all render ({} found)",
-            card_rects.len()
+            bottom <= 680.0,
+            "palette/preview must fit the 680-px window (bottom {bottom})"
         );
-        let top = card_rects
-            .iter()
-            .map(|r| r.top())
-            .fold(f32::INFINITY, f32::min);
-        let on_top: Vec<&egui::Rect> = card_rects
-            .iter()
-            .filter(|r| (r.top() - top).abs() < 1.0)
+        // All 16 role captions are on screen.
+        let mut texts = Vec::new();
+        fn walk(shape: &egui::Shape, v: &mut Vec<String>) {
+            match shape {
+                egui::epaint::Shape::Text(t) => v.push(t.galley.text().to_string()),
+                egui::epaint::Shape::Vec(inner) => {
+                    for s in inner {
+                        walk(s, v);
+                    }
+                }
+                _ => {}
+            }
+        }
+        for sh in &out.shapes {
+            walk(&sh.shape, &mut texts);
+        }
+        let joined = texts.join(" ");
+        for (_, roles, _) in theme_palette_groups() {
+            for (section, key) in roles.iter() {
+                assert!(
+                    joined.contains(&i18n::tr(theme_role_label(section, key))),
+                    "role label {:?}/{:?} missing at min window",
+                    section,
+                    key
+                );
+            }
+        }
+        crate::ui::theme::install(
+            &ctx,
+            &crate::ui::theme::resolve_configured(crate::theme::THEME_SYSTEM),
+        );
+        drop(_guard);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// The preview view tabs switch the mini-window content live (user
+    /// request 02.01.2027: «окошко превью с вкладками»).
+    #[test]
+    fn theme_preview_tabs_switch_views() {
+        let _lang = crate::ui::lang_test_guard();
+        let root = std::env::temp_dir().join(format!(
+            "basalt-manager-theme-tabs-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let dir = root.join("themes");
+        std::fs::create_dir_all(&dir).unwrap();
+        let _guard = crate::theme::set_test_themes_dir(Some(dir.clone()));
+        let tokens = crate::theme::ThemeTokens::basalt_dark(crate::theme::Rgb(139, 92, 246));
+        let user_theme =
+            crate::theme::catalog::create_user_theme("ptabs-demo", "Ptabs demo", &tokens).unwrap();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let shared = crate::ui::new_context(
+            Config::default(),
+            crate::sudo::Sudo::new(""),
+            rt.handle().clone(),
+        );
+        let mut app = SettingsApp::new(shared.clone());
+        app.page_mode = true;
+        app.settings_tab = TAB_THEME;
+        app.draft.theme = user_theme.id.clone();
+        let ctx = crate::ui::measure_context();
+        let _mg = crate::ui::measure_guard();
+        fn texts(out: &egui::FullOutput) -> Vec<String> {
+            let mut v = Vec::new();
+            fn walk(shape: &egui::Shape, v: &mut Vec<String>) {
+                match shape {
+                    egui::epaint::Shape::Text(t) => v.push(t.galley.text().to_string()),
+                    egui::epaint::Shape::Vec(inner) => {
+                        for s in inner {
+                            walk(s, v);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            for sh in &out.shapes {
+                walk(&sh.shape, &mut v);
+            }
+            v
+        }
+        let input = || {
+            let mut i = egui::RawInput::default();
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 900.0));
+            i.screen_rect = Some(screen);
+            i.viewports = std::iter::once((
+                egui::ViewportId::ROOT,
+                egui::ViewportInfo {
+                    inner_rect: Some(screen),
+                    ..Default::default()
+                },
+            ))
             .collect();
-        assert!(
-            on_top.len() >= 2,
-            "gallery and preview cards must share the row top"
-        );
-        let left_card = on_top.iter().min_by(|a, b| a.left().partial_cmp(&b.left()).unwrap()).unwrap();
-        let right_card = on_top.iter().max_by(|a, b| a.left().partial_cmp(&b.left()).unwrap()).unwrap();
-        assert!(
-            right_card.left() >= left_card.right() - 2.0,
-            "preview card ({:?}) must sit right of the gallery card ({:?})",
-            right_card,
-            left_card
-        );
-        // Folding «Main colors» hides its fields.
-        app.theme_editor.group_folded[0] = true;
+            i
+        };
+        app.theme_editor.preview_tab = 0;
         let mut out = ctx.run_ui(input(), |ui| app.render(ui));
         out.textures_delta.clear();
         let joined = texts(&out).join(" ");
-        assert!(
-            !joined.contains(&i18n::tr("Window background")),
-            "folded group must hide its fields"
-        );
-        assert!(
-            joined.contains(&i18n::tr("Selection background")),
-            "other groups stay visible"
-        );
-        app.theme_editor.group_folded[0] = false;
+        assert!(joined.contains("RTX 5070 Ti"), "overview tab content missing");
+        assert!(!joined.contains("qwen3-coder-30b"), "models content leaked into overview");
+        assert!(!joined.contains("Demo GPU"), "engine content leaked into overview");
+        app.theme_editor.preview_tab = 1;
         let mut out = ctx.run_ui(input(), |ui| app.render(ui));
         out.textures_delta.clear();
         let joined = texts(&out).join(" ");
-        assert!(
-            joined.contains(&i18n::tr("Window background")),
-            "unfolded group must show its fields again"
-        );
-        // Built-in theme: gallery + preview stay, palette editor hides.
-        app.draft.theme = crate::theme::THEME_SYSTEM.to_string();
+        assert!(joined.contains("qwen3-coder-30b"), "models tab content missing");
+        app.theme_editor.preview_tab = 2;
         let mut out = ctx.run_ui(input(), |ui| app.render(ui));
         out.textures_delta.clear();
         let joined = texts(&out).join(" ");
-        assert!(joined.contains(&i18n::tr("Ready-made themes and palettes")));
+        assert!(joined.contains("Demo GPU"), "engine tab content missing");
+        // The tab labels and the contrast line are always present.
         assert!(joined.contains(&i18n::tr("Interactive preview")));
-        assert!(
-            !joined.contains(&i18n::tr("Palette editing")),
-            "palette editor must hide for built-in themes"
-        );
+        assert!(joined.contains(&i18n::tr("Contrast:")), "contrast line missing");
         crate::ui::theme::install(
             &ctx,
             &crate::ui::theme::resolve_configured(crate::theme::THEME_SYSTEM),
