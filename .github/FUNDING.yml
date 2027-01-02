@@ -1,0 +1,4 @@
+# GitHub renders the sidebar «Sponsor this project» block from this file
+# (same mechanism as the ko-fi/paypal links in the reference repository).
+custom:
+  - "https://paypal.me/acenotass"
