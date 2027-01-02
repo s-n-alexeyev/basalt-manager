@@ -1,9 +1,4 @@
-<table>
-  <tr>
-    <td valign="middle"><img src="pics/app-icon.png" alt="basalt-manager app icon" width="48"></td>
-    <td valign="middle"><h1>basalt-manager</h1></td>
-  </tr>
-</table>
+# <img src="pics/app-icon.png" alt="basalt-manager app icon" width="48"> basalt-manager
 
 [![Release](https://img.shields.io/github/v/release/s-n-alexeyev/basalt-manager?label=release&color=blue)](https://github.com/s-n-alexeyev/basalt-manager/releases/latest)
 ![Rust](https://img.shields.io/badge/rust-2024_edition-orange)
