@@ -12,10 +12,12 @@ use crate::ui::{DialogKind, Shared};
 /// Fixed window width — parity with the original's
 /// `setFixedSize(520, sizeHint().height())` (`SettingsDialog` + `_SettingsSizeGuard`).
 pub const SETTINGS_WIDTH: f32 = 520.0;
-/// Central-panel frame margin: zero — the content aligns with the other
-/// pages' margins (user request 26.12.2026: no empty bands between the tab
-/// card and the window edges, like on Monitoring).
-const FORM_MARGIN: f32 = 0.0;
+/// Central-panel frame margin: the standard page content margin (12 px —
+/// the same inset the Overview pane and the card backings use), so the
+/// settings content keeps a small visual field from the pane edges instead
+/// of being glued to them (user request 02.01.2027: «посмотри какие у нас
+/// стандартные отступы, применяй везде их»).
+const FORM_MARGIN: f32 = 12.0;
 /// Gap between the label column and the field column (QGridLayout spacing).
 const LABEL_FIELD_GAP: f32 = 10.0;
 /// Height of one form row (original Qt rows are ~25-26 px tall).
@@ -1438,7 +1440,7 @@ impl SettingsApp {
                     // Theme picker + inline deletion confirmation; the action
                     // buttons live in the page toolbar (see
                     // `render_toolbar_cells`).
-                    render_theme_tab(ui, theme_editor, draft, shared, label_w, field_w, inner_w);
+                    render_theme_tab(ui, theme_editor, draft, shared, label_w, field_w);
                         }
                         TAB_TORRENTS => {
                     form_row(
@@ -2108,10 +2110,9 @@ fn render_theme_tab(
     shared: &super::Shared,
     _label_w: f32,
     _field_w: f32,
-    content_w: f32,
 ) {
     editor.ensure_for(shared, draft);
-    render_theme_body(ui, editor, draft, shared, content_w);
+    render_theme_body(ui, editor, draft, shared);
     render_theme_message(ui, editor);
     // Same-frame preview application (theme pick, accent pick, toolbar
     // actions, stale-theme fallback all funnel through this one call).
@@ -2503,16 +2504,14 @@ fn render_theme_body(
     editor: &mut ThemeEditorState,
     _draft: &mut Config,
     shared: &super::Shared,
-    content_w: f32,
 ) {
     let gap = 12.0;
-    // The two-column layout decides on the PANE width, while the columns
-    // themselves keep the standard settings content width (user request
-    // 02.01.2027: «отодвинь карточку влево, чтобы было стандартное
-    // пространство») instead of stretching to the pane edge.
-    let pane_w = ui.available_width();
-    let wide = pane_w >= 900.0;
-    let avail = content_w.min(pane_w);
+    // The columns span the full (inset) content width: the standard 12 px
+    // perimeter comes from `FORM_MARGIN`, so the cards keep a small visual
+    // field from the pane edges without becoming a narrow column (user
+    // request 02.01.2027).
+    let avail = ui.available_width();
+    let wide = avail >= 900.0;
     let preview_w = (avail * 0.55).clamp(340.0, 720.0);
     // The mini window grows with the page instead of the old 250 px stub.
     let mock_h = (ui.available_height() - 130.0).clamp(300.0, 640.0);
@@ -4223,9 +4222,9 @@ mod tests {
     #[test]
     fn settings_columns_fill_fixed_width() {
         let inner = SETTINGS_WIDTH - FORM_MARGIN * 2.0;
-        // FORM_MARGIN is 0 now (content aligns with the other pages), so the
-        // inner width equals the fixed window width.
-        assert!((inner - 520.0).abs() < 1e-3);
+        // FORM_MARGIN is the standard 12 px perimeter (user request
+        // 02.01.2027), so the columns fill 520 - 2*12.
+        assert!((inner - 496.0).abs() < 1e-3);
 
         // Short labels (English/Russian): fields get the wide remainder.
         let (l, f) = column_widths(inner, 200.0);
@@ -5539,12 +5538,12 @@ mod tests {
             right_card,
             left_card
         );
-        // The preview card keeps the standard settings content width
-        // instead of stretching to the pane edge (user request 02.01.2027:
-        // «отодвинь карточку влево, чтобы было стандартное пространство»).
+        // The preview card keeps a small visual field from the window edge
+        // (user request 02.01.2027: «чтобы карточка не была прилеплена к
+        // краю»): at least the shell-standard 8 px inset.
         assert!(
-            right_card.width() < 500.0,
-            "preview card must stay inside the standard content width: {right_card:?}"
+            right_card.right() <= 1400.0 - 8.0,
+            "preview card must keep a margin from the edge: {right_card:?}"
         );
         // Folding «Main colors» hides its fields.
         app.theme_editor.group_folded[0] = true;
