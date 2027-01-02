@@ -1,3 +1,5 @@
+<img src="pics/app-icon.png" alt="basalt-manager app icon" width="64" align="left">
+
 # basalt-manager
 
 [![Release](https://img.shields.io/github/v/release/s-n-alexeyev/basalt-manager?label=release&color=blue)](https://github.com/s-n-alexeyev/basalt-manager/releases/latest)
