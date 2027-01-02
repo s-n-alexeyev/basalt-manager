@@ -1126,6 +1126,7 @@
     "The engine is not installed. Install it on the Versions tab first.": "Движок не установлен. Сначала установите его на вкладке «Версии».",
     "The engine was not started: required components are missing.": "Движок не запущен: отсутствуют необходимые компоненты.",
     "Copy endpoint URL": "Копировать адрес эндпоинта",
-    "Engine endpoint copied.": "Адрес эндпоинта движка скопирован."
+    "Engine endpoint copied.": "Адрес эндпоинта движка скопирован.",
+    "Copied to clipboard": "Скопировано в буфер обмена"
   }
 }

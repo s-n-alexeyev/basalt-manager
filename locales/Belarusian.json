@@ -964,6 +964,7 @@
     "The engine is not installed. Install it on the Versions tab first.": "Рухавік не ўсталяваны. Спачатку ўсталявайце яго на ўкладцы «Версіі».",
     "The engine was not started: required components are missing.": "Рухавік не запускаецца: адсутнічаюць неабходныя кампаненты.",
     "Copy endpoint URL": "Капіяваць URL эндпойнта",
-    "Engine endpoint copied.": "URL эндпойнта скапіяваны."
+    "Engine endpoint copied.": "URL эндпойнта скапіяваны.",
+    "Copied to clipboard": "Скапіявана ў буфер абмену"
   }
 }

@@ -980,6 +980,7 @@
     "The engine is not installed. Install it on the Versions tab first.": "المحرك غير مثبت. ثبّته أولاً في علامة «الإصدارات».",
     "The engine was not started: required components are missing.": "لم يبدأ المحرك: المكونات المطلوبة مفقودة.",
     "Copy endpoint URL": "انسخ عنوان نقطة النهاية",
-    "Engine endpoint copied.": "تم نسخ عنوان المحرك."
+    "Engine endpoint copied.": "تم نسخ عنوان المحرك.",
+    "Copied to clipboard": "تم النسخ إلى الحافظة"
   }
 }

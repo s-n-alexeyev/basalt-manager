@@ -964,6 +964,7 @@
     "The engine is not installed. Install it on the Versions tab first.": "Рушій не встановлено. Спочатку встановіть його на вкладці «Версії».",
     "The engine was not started: required components are missing.": "Рушій не запущено: відсутні необхідні компоненти.",
     "Copy endpoint URL": "Копіювати URL ендпойнта",
-    "Engine endpoint copied.": "URL ендпойнта рушія скопійовано."
+    "Engine endpoint copied.": "URL ендпойнта рушія скопійовано.",
+    "Copied to clipboard": "Скопійовано в буфер обміну"
   }
 }

@@ -980,6 +980,7 @@ mod tests {
             // Header endpoint link (user request 02.01.2027).
             "Copy endpoint URL",
             "Engine endpoint copied.",
+            "Copied to clipboard",
             "all slots",
             "last 2 s",
             "last request",

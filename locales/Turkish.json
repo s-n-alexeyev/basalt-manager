@@ -931,6 +931,7 @@
     "The engine is not installed. Install it on the Versions tab first.": "Motor yüklü değil. Önce «Sürümler» sekmesinden yükleyin.",
     "The engine was not started: required components are missing.": "Motor başlatılamadı: gerekli bileşenler eksik.",
     "Copy endpoint URL": "Uç nokta URL'sini kopyala",
-    "Engine endpoint copied.": "Motor uç nokta URL'si kopyalandı."
+    "Engine endpoint copied.": "Motor uç nokta URL'si kopyalandı.",
+    "Copied to clipboard": "Panoya kopyalandı"
   }
 }

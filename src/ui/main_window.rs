@@ -1706,6 +1706,9 @@ pub struct HomePage {
     frame_model_loading_now: bool,
     frame_board_present: bool,
     frame_hot_live: bool,
+    /// Endpoint-copy flash (user request 02.01.2027): while fresh, the
+    /// header endpoint cell shows «Copied to clipboard» instead of the URL.
+    endpoint_copied_at: Option<Instant>,
 }
 
 /// True while the live snapshot is hot: generating / reading or a slot works.
@@ -1734,6 +1737,7 @@ impl HomePage {
             frame_model_loading_now: false,
             frame_board_present: false,
             frame_hot_live: false,
+            endpoint_copied_at: None,
         }
     }
 
@@ -1854,6 +1858,12 @@ impl HomePage {
         let mut menu_open = self.model_menu_open;
         let mut model_pick: Option<(String, &'static str)> = None;
         let mut requested: Option<EngineAction> = None;
+        let mut copy_clicked = false;
+        // The copy flash (user request 02.01.2027): «Copied to clipboard»
+        // replaces the endpoint URL for two seconds after a click.
+        let flash = self
+            .endpoint_copied_at
+            .is_some_and(|t| t.elapsed() < Duration::from_secs(2));
 
         ui.horizontal(|ui| {
             let avail = ui.available_width();
@@ -1917,14 +1927,22 @@ impl HomePage {
                 let endpoint =
                     crate::engine::resolve_monitor_url(&shared.config(), &shared.sudo);
                 let accent: Color32 = crate::ui::theme::current(ui).tokens.accent.into();
+                let (text, color) = if flash {
+                    (
+                        i18n::tr("Copied to clipboard"),
+                        success_color(ui),
+                    )
+                } else {
+                    (endpoint.clone(), accent)
+                };
                 // Explicit allocate + paint: in a `right_to_left` layout
                 // `ui.label()` plus a separate `ui.interact()` ended up with
                 // the hit rect and the painted galley at different positions.
-                let galley = ui.ctx().fonts_mut(|f| {
-                    f.layout_no_wrap(endpoint.clone(), FontId::proportional(12.0), accent)
-                });
+                let galley =
+                    ui.ctx()
+                        .fonts_mut(|f| f.layout_no_wrap(text, FontId::proportional(12.0), color));
                 let (rect, resp) = ui.allocate_exact_size(galley.size(), egui::Sense::click());
-                ui.painter().galley(rect.left_top(), galley, accent);
+                ui.painter().galley(rect.left_top(), galley, color);
                 // Link underline under the galley.
                 ui.painter().rect_filled(
                     egui::Rect::from_min_size(
@@ -1932,7 +1950,7 @@ impl HomePage {
                         egui::vec2(rect.width(), 1.0),
                     ),
                     0.0,
-                    accent,
+                    color,
                 );
                 let ep_resp = resp.on_hover_text(i18n::tr("Copy endpoint URL"));
                 if ep_resp.hovered() {
@@ -1940,10 +1958,21 @@ impl HomePage {
                 }
                 if ep_resp.clicked() {
                     ui.ctx().copy_text(endpoint.clone());
-                    crate::ui::install::notify(shared, &i18n::tr("Engine endpoint copied."));
+                    copy_clicked = true;
                 }
             });
         });
+        if copy_clicked {
+            self.endpoint_copied_at = Some(Instant::now());
+        }
+        // Keep repainting until the flash has faded so the header returns to
+        // the URL on its own (user request 02.01.2027).
+        if self
+            .endpoint_copied_at
+            .is_some_and(|t| t.elapsed() < Duration::from_millis(2500))
+        {
+            ui.ctx().request_repaint_after(Duration::from_millis(200));
+        }
         self.model_menu_open = if model_pick.is_some() {
             false
         } else {
@@ -4774,6 +4803,27 @@ mod tests {
             _ => None,
         });
         assert_eq!(copied.as_deref(), Some(endpoint.as_str()));
+        // The flash appears on the NEXT frame (the click frame still paints
+        // the URL): «Copied to clipboard» replaces it for two seconds
+        // (user request 02.01.2027).
+        let mut out3 = ctx.run_ui(raw_input_with_pointer(size, None), |ui| {
+            let _ = home.render(ui);
+        });
+        out3.textures_delta.clear();
+        let joined3: Vec<String> = out3
+            .shapes
+            .iter()
+            .filter_map(|sh| match &sh.shape {
+                egui::Shape::Text(t) => Some(t.galley.text().to_string()),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            joined3
+                .iter()
+                .any(|t| t == &i18n::tr("Copied to clipboard")),
+            "the copy flash must show after the click: {joined3:?}"
+        );
     }
 
     /// The model strip names the current engine action after the model

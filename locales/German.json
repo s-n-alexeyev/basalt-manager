@@ -955,6 +955,7 @@
     "The engine is not installed. Install it on the Versions tab first.": "Die Engine ist nicht installiert. Installieren Sie sie zuerst im Tab „Versionen“.",
     "The engine was not started: required components are missing.": "Engine wurde nicht gestartet: erforderliche Komponenten fehlen.",
     "Copy endpoint URL": "Endpunkt-URL kopieren",
-    "Engine endpoint copied.": "Endpunkt-URL der Engine kopiert."
+    "Engine endpoint copied.": "Endpunkt-URL der Engine kopiert.",
+    "Copied to clipboard": "In die Zwischenablage kopiert"
   }
 }

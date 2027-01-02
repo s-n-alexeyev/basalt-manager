@@ -931,6 +931,7 @@
     "The engine is not installed. Install it on the Versions tab first.": "Қозғалтқыш орнатылмаған. Алдымен «Нұсқалар» қойындысынан орнатыңыз.",
     "The engine was not started: required components are missing.": "Қозғалтқыш іске қосылмады: қажетті компоненттер жоқ.",
     "Copy endpoint URL": "Эндпоинт URL-індіні көшіру",
-    "Engine endpoint copied.": "Қозғалтқыш эндпоинт URL-і көшірілді."
+    "Engine endpoint copied.": "Қозғалтқыш эндпоинт URL-і көшірілді.",
+    "Copied to clipboard": "Алмасу буферыне көшірілді"
   }
 }
