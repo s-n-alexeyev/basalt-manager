@@ -242,7 +242,19 @@ GPL-3.0-or-later — see [LICENSE](LICENSE).
 Support the development of basalt-manager:
 
 - **PayPal**: [paypal.me/acenotass](https://paypal.me/acenotass)
-- **Bitcoin (BTC)**: `bc1qgv99594a4yrnsm6lhmej228rf0avygz73zjjy`
-- **Ethereum (ETH)**: `0x73A79e93900Ca6526783dD70cd435e2644c9C8C5`
+- **Bitcoin (BTC)** — the copy button on the block puts the address in the
+  clipboard; or open it in a wallet: [bitcoin:…](bitcoin:bc1qgv99594a4yrnsm6lhmej228rf0avygz73zjjy)
 
-(The same links live in the app: About → Donate.)
+```
+bc1qgv99594a4yrnsm6lhmej228rf0avygz73zjjy
+```
+
+- **Ethereum (ETH)** — the copy button on the block puts the address in the
+  clipboard; or open it in a wallet: [ethereum:…](ethereum:0x73A79e93900Ca6526783dD70cd435e2644c9C8C5)
+
+```
+0x73A79e93900Ca6526783dD70cd435e2644c9C8C5
+```
+
+(The same links live in the app: About → Donate — each tile has its own copy
+button with a «Copied» flash.)
