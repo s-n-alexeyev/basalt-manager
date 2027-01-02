@@ -1,4 +1,4 @@
-# basalt-manager
+# <img src="pics/app-icon.png" width="24" alt="basalt-manager"> basalt-manager
 
 [![Release](https://img.shields.io/github/v/release/s-n-alexeyev/basalt-manager?label=release&color=blue)](https://github.com/s-n-alexeyev/basalt-manager/releases/latest)
 ![Rust](https://img.shields.io/badge/rust-2024_edition-orange)
