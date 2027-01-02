@@ -1,24 +1,21 @@
 #!/usr/bin/env python3
-"""Windows distribution packager: the app exe + the bundled uv binaries.
+"""Windows distribution packager: the app exe only.
 
-Builds `x86_64-pc-windows-gnu` release, then downloads the latest uv release
-zip and copies `uv.exe`/`uvx.exe` next to the exe into `target/windows-dist`
-(so the shipped app carries uv itself — no download offer at runtime unless
-the bundled copy is missing). Usage: python3 scripts/package_windows.py
+Builds the `x86_64-pc-windows-gnu` release and copies `basalt-manager.exe`
+into `target/windows-dist`. The uv binaries are NOT shipped with the release
+(user request 02.01.2027: «uv.exe и uvx.exe публиковать не надо») — at runtime
+the app probes for uv in the known install locations and, when missing, offers
+the automatic install (winget terminal / release zip); stale uv.exe/uvx.exe
+left in the dist dir from older runs are removed so they never get published.
+
+Usage: python3 scripts/package_windows.py
 """
-import io
 import pathlib
 import subprocess
 import sys
-import urllib.request
-import zipfile
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 OUT = ROOT / "target" / "windows-dist"
-UV_URL = (
-    "https://github.com/astral-sh/uv/releases/latest/download/"
-    "uv-x86_64-pc-windows-msvc.zip"
-)
 
 
 def main() -> int:
@@ -30,12 +27,9 @@ def main() -> int:
     )
     exe = ROOT / "target/x86_64-pc-windows-gnu/release/basalt-manager.exe"
     (OUT / "basalt-manager.exe").write_bytes(exe.read_bytes())
-    with urllib.request.urlopen(UV_URL) as resp:
-        blob = resp.read()
-    with zipfile.ZipFile(io.BytesIO(blob)) as z:
-        for name in ("uv.exe", "uvx.exe"):
-            (OUT / name).write_bytes(z.read(name))
-    print(f"dist ready: {OUT} (basalt-manager.exe + uv.exe + uvx.exe)")
+    for stale in ("uv.exe", "uvx.exe"):
+        (OUT / stale).unlink(missing_ok=True)
+    print(f"dist ready: {OUT} (basalt-manager.exe only)")
     return 0
 
 

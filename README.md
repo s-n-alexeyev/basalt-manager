@@ -201,7 +201,8 @@ cargo build --release
 cargo build --release          # Linux binary
 cargo test --lib               # the test suite
 ./target/release/basalt-manager --self-test
-python3 scripts/package_windows.py   # Windows dist: exe + bundled uv/uvx into target/windows-dist/
+python3 scripts/package_windows.py   # Windows dist: exe only (uv is not shipped;
+                                     #  the app offers the automatic install)
 ```
 
 ## Configuration
