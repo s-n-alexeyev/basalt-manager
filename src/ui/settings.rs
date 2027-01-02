@@ -1438,7 +1438,7 @@ impl SettingsApp {
                     // Theme picker + inline deletion confirmation; the action
                     // buttons live in the page toolbar (see
                     // `render_toolbar_cells`).
-                    render_theme_tab(ui, theme_editor, draft, shared, label_w, field_w);
+                    render_theme_tab(ui, theme_editor, draft, shared, label_w, field_w, inner_w);
                         }
                         TAB_TORRENTS => {
                     form_row(
@@ -2108,9 +2108,10 @@ fn render_theme_tab(
     shared: &super::Shared,
     _label_w: f32,
     _field_w: f32,
+    content_w: f32,
 ) {
     editor.ensure_for(shared, draft);
-    render_theme_body(ui, editor, draft, shared);
+    render_theme_body(ui, editor, draft, shared, content_w);
     render_theme_message(ui, editor);
     // Same-frame preview application (theme pick, accent pick, toolbar
     // actions, stale-theme fallback all funnel through this one call).
@@ -2502,10 +2503,16 @@ fn render_theme_body(
     editor: &mut ThemeEditorState,
     _draft: &mut Config,
     shared: &super::Shared,
+    content_w: f32,
 ) {
     let gap = 12.0;
-    let avail = ui.available_width();
-    let wide = avail >= 900.0;
+    // The two-column layout decides on the PANE width, while the columns
+    // themselves keep the standard settings content width (user request
+    // 02.01.2027: «отодвинь карточку влево, чтобы было стандартное
+    // пространство») instead of stretching to the pane edge.
+    let pane_w = ui.available_width();
+    let wide = pane_w >= 900.0;
+    let avail = content_w.min(pane_w);
     let preview_w = (avail * 0.55).clamp(340.0, 720.0);
     // The mini window grows with the page instead of the old 250 px stub.
     let mock_h = (ui.available_height() - 130.0).clamp(300.0, 640.0);
@@ -5531,6 +5538,13 @@ mod tests {
             "preview card ({:?}) must sit right of the palette card ({:?})",
             right_card,
             left_card
+        );
+        // The preview card keeps the standard settings content width
+        // instead of stretching to the pane edge (user request 02.01.2027:
+        // «отодвинь карточку влево, чтобы было стандартное пространство»).
+        assert!(
+            right_card.width() < 500.0,
+            "preview card must stay inside the standard content width: {right_card:?}"
         );
         // Folding «Main colors» hides its fields.
         app.theme_editor.group_folded[0] = true;
