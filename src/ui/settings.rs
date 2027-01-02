@@ -2539,7 +2539,10 @@ fn render_theme_body(
         } else {
             render_theme_builtin_hint(ui, editor, shared);
         }
-        ui.add_space(8.0);
+        // The vertical gap above the preview card equals the side inset of
+        // the tab pane (6 px), so the card's top and left gaps match
+        // (user request 02.01.2027: «порядок не менять, выровнять зазор»).
+        ui.add_space(6.0);
         render_theme_preview_card(ui, editor, mock_h);
     }
 }
@@ -5570,6 +5573,23 @@ mod tests {
         assert!(
             !joined.contains(&i18n::tr("Window background")),
             "palette editor must hide for built-in themes"
+        );
+        // Narrow window: the preview card aligns left with the card above
+        // and the vertical gap above it equals the pane side inset
+        // (user request 02.01.2027: «порядок не менять, выровнять зазор»).
+        let mut out_n = ctx.run_ui(input(620.0, 900.0), |ui| app.render(ui));
+        out_n.textures_delta.clear();
+        let mut cards_n = card_rects(&out_n);
+        assert!(cards_n.len() >= 2, "hint and preview cards must render");
+        cards_n.sort_by(|a, b| a.top().partial_cmp(&b.top()).unwrap());
+        let (top_card, preview) = (cards_n[0], cards_n[1]);
+        assert!(
+            (preview.left() - top_card.left()).abs() < 1.0,
+            "preview must align left with the card above: {top_card:?} {preview:?}"
+        );
+        assert!(
+            (preview.top() - top_card.bottom() - 6.0).abs() < 1.0,
+            "vertical gap above the preview must equal the side inset: {top_card:?} {preview:?}"
         );
         crate::ui::theme::install(
             &ctx,
