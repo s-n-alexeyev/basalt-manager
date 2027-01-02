@@ -2534,16 +2534,28 @@ fn render_theme_body(
             });
         });
     } else {
-        if editor.editable() {
-            render_theme_palette_card(ui, editor, shared);
-        } else {
-            render_theme_builtin_hint(ui, editor, shared);
-        }
-        // The vertical gap above the preview card equals the side inset of
-        // the tab pane (6 px), so the card's top and left gaps match
-        // (user request 02.01.2027: «порядок не менять, выровнять зазор»).
-        ui.add_space(6.0);
-        render_theme_preview_card(ui, editor, mock_h);
+        // Side gaps equal the top one (8 px): the tab pane inset is 6 px, so
+        // add 2 px on each side around the stacked cards (user request
+        // 02.01.2027: «порядок не менять, выровнять зазор» — the top gap of
+        // 8 px is the reference, the side gap matches it).
+        let side = 2.0;
+        ui.scope_builder(
+            egui::UiBuilder::new()
+                .max_rect(egui::Rect::from_min_max(
+                    ui.cursor().min + egui::vec2(side, 0.0),
+                    ui.available_rect_before_wrap().right_top() - egui::vec2(side, 0.0),
+                ))
+                .layout(egui::Layout::top_down(egui::Align::Min)),
+            |ui| {
+                if editor.editable() {
+                    render_theme_palette_card(ui, editor, shared);
+                } else {
+                    render_theme_builtin_hint(ui, editor, shared);
+                }
+                ui.add_space(8.0);
+                render_theme_preview_card(ui, editor, mock_h);
+            },
+        );
     }
 }
 
@@ -5588,8 +5600,12 @@ mod tests {
             "preview must align left with the card above: {top_card:?} {preview:?}"
         );
         assert!(
-            (preview.top() - top_card.bottom() - 6.0).abs() < 1.0,
-            "vertical gap above the preview must equal the side inset: {top_card:?} {preview:?}"
+            (preview.top() - top_card.bottom() - 8.0).abs() < 1.0,
+            "vertical gap above the preview must equal the side inset (8 px): {top_card:?} {preview:?}"
+        );
+        assert!(
+            (preview.left() - 8.0).abs() < 1.0,
+            "preview card side gap must be 8 px (pane inset 6 + 2): {preview:?}"
         );
         crate::ui::theme::install(
             &ctx,
