@@ -2,6 +2,7 @@
   "code": "zh",
   "name": "中文",
   "strings": {
+    "Installing uv…": "正在安装 uv…",
     "uv not found. Download and install automatically?": "未找到 uv。下载并自动安装吗？",
     "Waiting for data — the matrix fills in with the first request.": "等待数据 — 矩阵将在第一个请求后填充。",
     "Translate": "翻译",

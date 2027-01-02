@@ -2,6 +2,7 @@
   "code": "ko",
   "name": "한국어",
   "strings": {
+    "Installing uv…": "uv 설치 중…",
     "uv not found. Download and install automatically?": "uv를 찾을 수 없습니다. 다운로드하여 자동으로 설치할까요?",
     "Waiting for data — the matrix fills in with the first request.": "데이터 대기 중 — 첫 번째 요청 후 매트릭스가 채워집니다.",
     "Translate": "번역",

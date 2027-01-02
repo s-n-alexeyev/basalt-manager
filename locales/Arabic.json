@@ -2,6 +2,7 @@
   "code": "ar",
   "name": "العربية",
   "strings": {
+    "Installing uv…": "جارٍ تثبيت uv…",
     "uv not found. Download and install automatically?": "uv غير موجود. هل تنزيل وتثبيت تلقائيًا؟",
     "Waiting for data — the matrix fills in with the first request.": "في انتظار البيانات — تمتلئ المصفوفة مع أول طلب.",
     "Translate": "ترجمة",

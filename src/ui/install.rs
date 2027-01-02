@@ -284,7 +284,7 @@ fn service_name(shared: &Shared) -> String {
     }
 }
 
-fn notify(shared: &Shared, text: &str) {
+pub(crate) fn notify(shared: &Shared, text: &str) {
     crate::notify::notify(&service_name(shared), text);
 }
 

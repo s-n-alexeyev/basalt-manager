@@ -2,6 +2,7 @@
   "code": "tr",
   "name": "Türkçe",
   "strings": {
+    "Installing uv…": "uv yükleniyor…",
     "uv not found. Download and install automatically?": "uv bulunamadı. İndirilir ve otomatik kurulur mu?",
     "Waiting for data — the matrix fills in with the first request.": "Veri bekleniyor — matris ilk istekle dolar.",
     "Translate": "Çeviri",

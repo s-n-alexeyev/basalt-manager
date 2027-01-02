@@ -2,6 +2,7 @@
   "code": "uk",
   "name": "Українська",
   "strings": {
+    "Installing uv…": "Встановлюється uv…",
     "uv not found. Download and install automatically?": "uv не знайдено. Завантажити та встановити автоматично?",
     "Waiting for data — the matrix fills in with the first request.": "Очікування даних — матриця заповнюється після першого запиту.",
     "Translate": "Переклад",

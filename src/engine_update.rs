@@ -975,9 +975,16 @@ fn uv_bin_dir() -> Result<PathBuf, String> {
 pub fn install_uv_auto() -> Result<(), String> {
     const URL: &str =
         "https://github.com/astral-sh/uv/releases/latest/download/uv-x86_64-pc-windows-msvc.zip";
+    uv_log(&format!("zip fallback: downloading {URL}"));
     let rt = tokio::runtime::Runtime::new().map_err(|e| e.to_string())?;
     let bytes = rt.block_on(download_bytes(URL))?;
-    uv_install_from_zip(&bytes, &uv_bin_dir()?)
+    uv_log(&format!("zip fallback: downloaded {} bytes", bytes.len()));
+    let res = uv_install_from_zip(&bytes, &uv_bin_dir()?);
+    match &res {
+        Ok(()) => uv_log("zip fallback: uv.exe/uvx.exe extracted"),
+        Err(e) => uv_log(&format!("zip fallback: extract failed: {e}")),
+    }
+    res
 }
 
 fn uv_missing(sudo: &Sudo, target_dir: &Path) -> bool {
@@ -997,27 +1004,60 @@ fn winget_uv_command() -> Vec<String> {
     ]
 }
 
+/// One diagnostic line in `<config_dir>/uv_install.log`: the uv install path
+/// used to be completely silent («ничего не происходит» on the Windows
+/// machine, user report 02.01.2027), so every step now lands here. Best
+/// effort — the log never breaks the install flow.
+#[cfg(windows)]
+fn uv_log(line: &str) {
+    let stamp = chrono::Local::now().format("%Y-%m-%d %H:%M:%S");
+    let path = crate::paths::config_dir().join("uv_install.log");
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+    {
+        use std::io::Write;
+        let _ = writeln!(f, "{stamp} {line}");
+    }
+}
+
 /// Install uv via winget in a SEPARATE non-modal console window: the user
 /// asked to SEE the install progress (user report 02.01.2027: «надо
 /// показывать прогресс во время установки, возможно немольное окно
-/// терминала»). `cmd /c` keeps the window for the whole winget run
-/// (including its source-agreement prompts) and closes it on exit; the
-/// output streams to that window instead of into our pipes.
+/// терминала»; «это должно быть видно, чтобы видеть прогресс и ошибки»).
+/// One command line: winget streams its progress into the new console; on
+/// failure the window STAYS open with the error (`pause`) instead of
+/// vanishing. `cmd /c` closes it on success.
 #[cfg(windows)]
 fn install_uv_winget() -> Result<(), String> {
     use std::os::windows::process::CommandExt;
     const CREATE_NEW_CONSOLE: u32 = 0x0000_0010;
+    let mut line = String::from("winget");
+    for arg in winget_uv_command() {
+        line.push(' ');
+        line.push_str(&arg);
+    }
+    line.push_str(" || (echo winget failed & pause)");
+    uv_log(&format!("winget terminal: cmd /c \"{line}\""));
     let mut cmd = std::process::Command::new("cmd")
         .arg("/c")
-        .args(winget_uv_command())
+        .arg(&line)
         .creation_flags(CREATE_NEW_CONSOLE)
-        .spawn()
+        .spawn();
+    match &cmd {
+        Ok(_) => uv_log("winget terminal spawned"),
+        Err(e) => uv_log(&format!("winget spawn failed: {e}")),
+    }
+    let status = cmd
+        .map_err(|e| format!("winget: {e}"))?
+        .wait()
         .map_err(|e| format!("winget: {e}"))?;
-    let status = cmd.wait().map_err(|e| format!("winget: {e}"))?;
+    uv_log(&format!("winget exit {status}"));
     if status.success() {
         Ok(())
     } else {
-        Err(format!("winget exit {}", status))
+        Err(format!("winget exit {status}"))
     }
 }
 
@@ -1035,16 +1075,28 @@ pub fn ensure_uv_installed(
     }
     #[cfg(windows)]
     {
+        let text = i18n::tr("uv not found. Download and install automatically?");
+        uv_log(&format!(
+            "uv missing; offer lang={} translated={}",
+            i18n::current_lang(),
+            text != "uv not found. Download and install automatically?"
+        ));
         let offer = shared.map(|sh| {
             crate::ui::install::ask_confirm(
                 sh,
                 crate::paths::APP_NAME,
-                &i18n::tr("uv not found. Download and install automatically?"),
+                &text,
                 None,
                 &i18n::tr("Install"),
                 &i18n::tr("Cancel"),
             )
         });
+        match offer {
+            None => uv_log("silent path (hidden UAC worker)"),
+            Some(None) => uv_log("dialog closed without answer"),
+            Some(Some(true)) => uv_log("user accepted the offer"),
+            Some(Some(false)) => uv_log("user refused the offer"),
+        }
         // Refusal (or a closed dialog) aborts with the manual link; the
         // silent path (shared == None, hidden UAC worker) installs.
         let mut winget_first = false;
@@ -1062,14 +1114,29 @@ pub fn ensure_uv_installed(
         // the progress is seen (user report 02.01.2027); when winget is
         // missing or fails, fall back to the silent zip distribution. The
         // hidden UAC worker keeps the silent zip path.
-        if winget_first {
-            if install_uv_winget().is_err() {
-                install_uv_auto()?;
+        if let Some(sh) = shared {
+            crate::ui::install::notify(sh, &i18n::tr("Installing uv…"));
+        }
+        let install = if winget_first {
+            match install_uv_winget() {
+                Ok(()) => Ok(()),
+                Err(e) => {
+                    uv_log(&format!("{e}; falling back to the zip distribution"));
+                    install_uv_auto()
+                }
             }
         } else {
-            install_uv_auto()?;
+            install_uv_auto()
+        };
+        if let Err(e) = install {
+            uv_log(&format!("uv install failed: {e}"));
+            return Err(format!(
+                "uv install failed ({e}); manual install: https://github.com/astral-sh/uv"
+            ));
         }
-        if uv_missing(sudo, target_dir) {
+        let missing = uv_missing(sudo, target_dir);
+        uv_log(&format!("final probe uv_missing={missing}"));
+        if missing {
             return Err("uv installed but still not resolvable".to_string());
         }
         return Ok(());

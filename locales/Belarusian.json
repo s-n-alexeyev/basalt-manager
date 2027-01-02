@@ -2,6 +2,7 @@
   "code": "be",
   "name": "Беларуская",
   "strings": {
+    "Installing uv…": "Усталёўваецца uv…",
     "uv not found. Download and install automatically?": "uv не знойдзены. Спампаваць і ўсталяваць аўтаматычна?",
     "Waiting for data — the matrix fills in with the first request.": "Чаканне дадзеных — матрыца поўніцца пасля першага запыту.",
     "Translate": "Пераклад",

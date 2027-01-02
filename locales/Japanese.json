@@ -2,6 +2,7 @@
   "code": "ja",
   "name": "日本語",
   "strings": {
+    "Installing uv…": "uv をインストール中…",
     "uv not found. Download and install automatically?": "uv が見つかりません。ダウンロードして自動インストールしますか？",
     "Waiting for data — the matrix fills in with the first request.": "データを待っています — 最初のリクエストでマトリクスが埋まります。",
     "Translate": "翻訳",

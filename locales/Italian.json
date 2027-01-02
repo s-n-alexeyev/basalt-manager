@@ -2,6 +2,7 @@
   "code": "it",
   "name": "Italiano",
   "strings": {
+    "Installing uv…": "Installazione di uv…",
     "uv not found. Download and install automatically?": "uv non trovato. Scaricare e installare automaticamente?",
     "Waiting for data — the matrix fills in with the first request.": "In attesa di dati — la matrice si riempie con la prima richiesta.",
     "Translate": "Traduzione",

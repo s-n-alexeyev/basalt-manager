@@ -2,6 +2,7 @@
   "code": "ru",
   "name": "Русский",
   "strings": {
+    "Installing uv…": "Устанавливается uv…",
     "uv not found. Download and install automatically?": "uv не найден. Скачать и установить автоматически?",
     "Waiting for data — the matrix fills in with the first request.": "Ожидание данных — матрица заполнится после первого запроса.",
     "Translate": "Перевод",

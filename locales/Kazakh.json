@@ -2,6 +2,7 @@
   "code": "kk",
   "name": "Қазақша",
   "strings": {
+    "Installing uv…": "uv орнатылуда…",
     "uv not found. Download and install automatically?": "uv табылмады. Жүктеп, автоматты түрде орнату?",
     "Waiting for data — the matrix fills in with the first request.": "Дерек күтуде — матрица бірінші сұраныстан кейін толдырады.",
     "Translate": "Аударма",
