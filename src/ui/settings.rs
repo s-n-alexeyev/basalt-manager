@@ -1438,7 +1438,7 @@ impl SettingsApp {
                     // Theme picker + inline deletion confirmation; the action
                     // buttons live in the page toolbar (see
                     // `render_toolbar_cells`).
-                    render_theme_tab(ui, theme_editor, draft, shared, label_w, field_w, inner_w);
+                    render_theme_tab(ui, theme_editor, draft, shared, label_w, field_w);
                         }
                         TAB_TORRENTS => {
                     form_row(
@@ -2108,10 +2108,9 @@ fn render_theme_tab(
     shared: &super::Shared,
     _label_w: f32,
     _field_w: f32,
-    content_w: f32,
 ) {
     editor.ensure_for(shared, draft);
-    render_theme_body(ui, editor, draft, shared, content_w);
+    render_theme_body(ui, editor, draft, shared);
     render_theme_message(ui, editor);
     // Same-frame preview application (theme pick, accent pick, toolbar
     // actions, stale-theme fallback all funnel through this one call).
@@ -2503,50 +2502,51 @@ fn render_theme_body(
     editor: &mut ThemeEditorState,
     _draft: &mut Config,
     shared: &super::Shared,
-    content_w: f32,
 ) {
     let gap = 12.0;
-    // The two-column layout decides on the PANE width, while the columns
-    // themselves keep the standard settings content width (user request
-    // 02.01.2027: «отодвинь карточку влево, чтобы было стандартное
-    // пространство») instead of stretching to the pane edge.
+    // The workspace spans the FULL content width again: the old 760 px cap
+    // pushed the preview card into the middle of the window with empty space
+    // on the right (user request 02.01.2027: «ты ее мне задвинул в центр
+    // ТУПИЦА»). A standard 12 px side inset keeps a visual field from the
+    // pane edges so the cards are not glued to them («отодвинуть, чтобы был
+    // зазор»).
+    let inset = 12.0;
     let pane_w = ui.available_width();
+    let avail = pane_w - inset * 2.0;
     let wide = pane_w >= 900.0;
-    let avail = content_w.min(pane_w);
-    let preview_w = (avail * 0.55).clamp(340.0, 720.0);
+    let preview_w = ((avail - 24.0) * 0.55).clamp(320.0, 720.0);
     // The mini window grows with the page instead of the old 250 px stub.
     let mock_h = (ui.available_height() - 130.0).clamp(300.0, 640.0);
-    if wide {
-        let left_w = (avail - preview_w - gap).max(320.0);
-        ui.horizontal(|ui| {
-            ui.vertical(|ui| {
-                ui.set_width(left_w);
-                if editor.editable() {
-                    render_theme_palette_card(ui, editor, shared);
-                } else {
-                    render_theme_builtin_hint(ui, editor, shared);
-                }
-            });
-            ui.add_space(gap);
-            ui.vertical(|ui| {
-                ui.set_width(preview_w);
-                render_theme_preview_card(ui, editor, mock_h);
-            });
-        });
-    } else {
-        // Side gaps equal the top one (8 px): the tab pane inset is 6 px, so
-        // add 2 px on each side around the stacked cards (user request
-        // 02.01.2027: «порядок не менять, выровнять зазор» — the top gap of
-        // 8 px is the reference, the side gap matches it).
-        let side = 2.0;
-        ui.scope_builder(
-            egui::UiBuilder::new()
-                .max_rect(egui::Rect::from_min_max(
-                    ui.cursor().min + egui::vec2(side, 0.0),
-                    ui.available_rect_before_wrap().right_top() - egui::vec2(side, 0.0),
-                ))
-                .layout(egui::Layout::top_down(egui::Align::Min)),
-            |ui| {
+    ui.scope_builder(
+        egui::UiBuilder::new()
+            .max_rect(egui::Rect::from_min_max(
+                ui.cursor().min + egui::vec2(inset, 0.0),
+                ui.available_rect_before_wrap().right_top() - egui::vec2(inset, 0.0),
+            ))
+            .layout(egui::Layout::top_down(egui::Align::Min)),
+        |ui| {
+            if wide {
+                // Reserve 24 px so the preview card keeps a visible gap from
+                // the window edge even when the layout engine over-allocates
+                // the palette column's min-width (user request 02.01.2027:
+                // «отодвинуть, чтобы был зазор», but not into the middle).
+                let left_w = (avail - preview_w - gap - 24.0).max(320.0);
+                ui.horizontal(|ui| {
+                    ui.vertical(|ui| {
+                        ui.set_width(left_w);
+                        if editor.editable() {
+                            render_theme_palette_card(ui, editor, shared);
+                        } else {
+                            render_theme_builtin_hint(ui, editor, shared);
+                        }
+                    });
+                    ui.add_space(gap);
+                    ui.vertical(|ui| {
+                        ui.set_width(preview_w);
+                        render_theme_preview_card(ui, editor, mock_h);
+                    });
+                });
+            } else {
                 if editor.editable() {
                     render_theme_palette_card(ui, editor, shared);
                 } else {
@@ -2554,9 +2554,9 @@ fn render_theme_body(
                 }
                 ui.add_space(8.0);
                 render_theme_preview_card(ui, editor, mock_h);
-            },
-        );
-    }
+            }
+        },
+    );
 }
 
 /// Hint card shown in the palette column when the selected theme is not a
@@ -5554,12 +5554,17 @@ mod tests {
             right_card,
             left_card
         );
-        // The preview card keeps the standard settings content width
-        // instead of stretching to the pane edge (user request 02.01.2027:
-        // «отодвинь карточку влево, чтобы было стандартное пространство»).
+        // The preview card keeps the standard 12 px workspace inset from the
+        // pane edges (user request 02.01.2027: «отодвинуть, чтобы был зазор»)
+        // and stays on the RIGHT side: the old 760 px cap pushed it into the
+        // middle of the window («ты ее мне задвинул в центр ТУПИЦА»).
         assert!(
-            right_card.width() < 500.0,
-            "preview card must stay inside the standard content width: {right_card:?}"
+            right_card.right() <= 1400.0 - 16.0 && right_card.right() > 700.0,
+            "preview card must keep an edge gap on the right side: {right_card:?}"
+        );
+        assert!(
+            left_card.left() >= 16.0,
+            "palette card must keep an edge gap on the left side: {left_card:?}"
         );
         // Folding «Main colors» hides its fields.
         app.theme_editor.group_folded[0] = true;
@@ -5604,8 +5609,8 @@ mod tests {
             "vertical gap above the preview must equal the side inset (8 px): {top_card:?} {preview:?}"
         );
         assert!(
-            (preview.left() - 8.0).abs() < 1.0,
-            "preview card side gap must be 8 px (pane inset 6 + 2): {preview:?}"
+            (preview.left() - 18.0).abs() < 1.0 && (620.0 - preview.right() - 18.0).abs() < 1.0,
+            "stacked cards keep the 12 px workspace inset: {preview:?}"
         );
         crate::ui::theme::install(
             &ctx,
