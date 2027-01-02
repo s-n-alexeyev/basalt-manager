@@ -163,9 +163,10 @@ struct ThemeEditorState {
     tokens: Option<crate::theme::ThemeTokens>,
     /// Collapse state of the four palette-editor accordion groups.
     group_folded: [bool; THEME_GROUP_COUNT],
-    /// Active view tab of the interactive preview (0 = Overview, 1 = Models,
-    /// 2 = Engine): the mockup's «Вид: Главная / Модели / Движок» row under
-    /// the mini window switches the previewed screen live.
+    /// Active page tab of the interactive preview (0 = Overview, 1 = Models,
+    /// 2 = Engine, 3 = Torrents, 4 = Settings): the five-icon switcher
+    /// INSIDE the mini window (user decision 02.01.2027) switches the
+    /// previewed screen live.
     preview_tab: usize,
     /// The role whose swatch picker popup is open (`"Section/Key"`).
     picker_open: Option<String>,
@@ -193,6 +194,9 @@ struct ThemeEditorState {
     /// focus», and the previous frame's open state is the only way to know
     /// it before `show_ui` runs.
     theme_combo_open: bool,
+    /// Whether the accent picker popup is open on the previous frame (the
+    /// toolbar accent cell toggles it).
+    accent_menu_open: bool,
     /// Live «try-on» preview theme while the pointer (or the keyboard
     /// cursor) hovers a theme combo entry: hovering previews without
     /// selecting; leaving reverts to the selected theme.
@@ -226,6 +230,7 @@ impl Default for ThemeEditorState {
             theme_combo_kbd: None,
             theme_combo_kbd_shown: None,
             theme_combo_open: false,
+            accent_menu_open: false,
             hover_preview: None,
             message: None,
         }
@@ -2076,11 +2081,13 @@ fn render_theme_tab(
     editor.install_preview_now(ui);
 }
 
-/// Toolbar selection row of the theme tab (user request 02.01.2027: «выбор
-/// темы и акцента надо вынести на тулбар»): «Theme editor» title, the
-/// current-theme combo (try-on hover/keyboard preview preserved unchanged)
-/// and the accent control (source combo + effective-accent swatch). Rendered
-/// inline into the page toolbar; the caller owns the surrounding row.
+/// Toolbar selection cells of the theme tab (user requests 02.01.2027:
+/// «выбор темы и акцента надо вынести на тулбар» и «селектор тем и акцентный
+/// цвет сделай как остальные кнопки»): two ribbon cells in [`tool_selector`]
+/// style — «Theme» (palette icon + current name, popup list with swatches)
+/// and «Accent» (effective-accent swatch + mode, popup with modes, picker and
+/// presets). Try-on hover/keyboard preview and same-frame application are
+/// preserved. Rendered inline into the page toolbar.
 fn render_theme_toolbar_selection(
     ui: &mut Ui,
     editor: &mut ThemeEditorState,
@@ -2093,169 +2100,279 @@ fn render_theme_toolbar_selection(
         .as_ref()
         .map(|t| t.name.clone())
         .unwrap_or_else(|| crate::theme::theme_label(&old_id));
-    let mut picked: Option<String> = None;
     let mut accent_changed = false;
     let tokens = crate::ui::theme::current(ui).tokens;
-    {
-        ui.label(
-            egui::RichText::new(i18n::tr("Theme editor"))
-                .strong()
-                .color(tokens.strong_text),
-        );
-        ui.add_space(8.0);
-        ui.colored_label(tokens.strong_text, i18n::tr("Current theme:"));
-        // Try-on preview while hovering or navigating with the keyboard:
-        // egui's ComboBox has no built-in arrow navigation, so the entries
-        // implement it here; hovering previews without selecting,
-        // click/Enter commits.
-        let entries: Vec<(String, String)> = editor
-            .catalog
-            .iter()
-            .map(|e| (e.id.clone(), e.name.clone()))
-            .collect();
-        let len = entries.len();
-        let button_id = ui.make_persistent_id("color_theme");
-        let combo_focused = ui.memory(|m| m.focused() == Some(button_id));
-        let arrows_active = editor.theme_combo_open || combo_focused;
-        if arrows_active && ui.input(|i| i.key_pressed(egui::Key::ArrowDown)) {
-            editor.theme_combo_kbd = Some(combo_kbd_move(editor.theme_combo_kbd, 1, len));
-        }
-        if arrows_active && ui.input(|i| i.key_pressed(egui::Key::ArrowUp)) {
-            editor.theme_combo_kbd = Some(combo_kbd_move(editor.theme_combo_kbd, -1, len));
-        }
-        let mut mouse_hover: Option<String> = None;
-        let kbd_changed =
-            !editor.theme_combo_open || editor.theme_combo_kbd != editor.theme_combo_kbd_shown;
-        let combo_ir = egui::ComboBox::from_id_salt("color_theme")
-            .selected_text(selected_name)
-            .width(280.0)
-            .show_ui(ui, |ui| {
-                // Tab / Shift+Tab stay FOCUS navigation; arrows move the cursor.
+
+    // --- theme selector cell (user request 02.01.2027: «селектор тем ...
+    // как остальные кнопки») -------------------------------------------
+    let theme_cell_id = egui::Id::NULL.with("theme_selector_cell");
+    let theme_resp = crate::ui::widgets::tool_selector(
+        ui,
+        theme_cell_id,
+        Some(crate::ui::vector_icons::VectorIcon::Palette),
+        None,
+        &i18n::tr("Theme"),
+        &selected_name,
+        true,
+        editor.theme_combo_open,
+    );
+    let theme_clicked = theme_resp.clicked();
+    let popup_resp = theme_resp.clone();
+    theme_resp.on_hover_text(selected_name);
+    let theme_cell_focused = ui.memory(|m| m.focused() == Some(theme_cell_id));
+
+    let entries: Vec<(String, String)> = editor
+        .catalog
+        .iter()
+        .map(|e| (e.id.clone(), e.name.clone()))
+        .collect();
+    let len = entries.len();
+
+    let mut open = editor.theme_combo_open;
+    if theme_clicked {
+        open = !open;
+    }
+    // Arrow keys drive the cursor while the popup is open OR while the cell
+    // itself holds keyboard focus (the first ArrowDown also opens it).
+    let arrows_active = open || theme_cell_focused;
+    if arrows_active && ui.input(|i| i.key_pressed(egui::Key::ArrowDown)) {
+        editor.theme_combo_kbd = Some(if open {
+            combo_kbd_move(editor.theme_combo_kbd, 1, len)
+        } else {
+            combo_kbd_move(None, 1, len)
+        });
+        open = true;
+    }
+    if arrows_active && ui.input(|i| i.key_pressed(egui::Key::ArrowUp)) {
+        editor.theme_combo_kbd = Some(combo_kbd_move(editor.theme_combo_kbd, -1, len));
+        open = true;
+    }
+    if open && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+        open = false;
+    }
+
+    let mut mouse_hover: Option<String> = None;
+    let mut picked: Option<String> = None;
+    let mut kbd_commit: Option<String> = None;
+    let kbd_changed = !editor.theme_combo_open || editor.theme_combo_kbd != editor.theme_combo_kbd_shown;
+    let popup_id = egui::Id::NULL.with("theme_selector_popup");
+    let popup = egui::Popup::from_response(&popup_resp)
+        .kind(egui::PopupKind::Popup)
+        .id(popup_id)
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .open_bool(&mut open);
+    let visuals = ui.visuals().clone();
+    popup.show(|ui| {
+        ui.set_width(240.0);
+        egui::ScrollArea::vertical()
+            .id_salt("theme_selector_list")
+            .max_height(260.0)
+            .show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 2.0;
                 for (idx, (id, name)) in entries.iter().enumerate() {
-                    let resp = ui.selectable_value(&mut picked, Some(id.clone()), name);
+                    let (rect, resp) =
+                        ui.allocate_at_least(egui::vec2(ui.available_width(), 26.0), egui::Sense::click());
+                    let active = id == &draft.theme;
+                    let row_fill = if resp.hovered() {
+                        Some(visuals.widgets.hovered.bg_fill)
+                    } else if active {
+                        Some(visuals.selection.bg_fill)
+                    } else {
+                        None
+                    };
+                    if let Some(f) = row_fill {
+                        ui.painter().rect(
+                            rect,
+                            egui::CornerRadius::same(crate::ui::widgets::CORNER_R as u8),
+                            f,
+                            egui::Stroke::NONE,
+                            egui::StrokeKind::Inside,
+                        );
+                    }
+                    // Five resolved swatches of the theme.
+                    let sw_tokens = super::theme::resolve_configured(id).tokens;
+                    let swatches = [
+                        sw_tokens.accent,
+                        sw_tokens.page,
+                        sw_tokens.pane,
+                        sw_tokens.success,
+                        sw_tokens.error,
+                    ];
+                    let mut sx = rect.left() + 8.0;
+                    for sw in swatches {
+                        let r = egui::Rect::from_min_size(
+                            egui::pos2(sx, rect.center().y - 5.0),
+                            egui::vec2(10.0, 10.0),
+                        );
+                        ui.painter()
+                            .rect_filled(r, egui::CornerRadius::same(2), c32(sw));
+                        sx += 12.0;
+                    }
+                    let g = demo_galley(
+                        ui,
+                        &egui::TextStyle::Body.resolve(ui.style()),
+                        name.clone(),
+                    );
+                    ui.painter().galley(
+                        egui::pos2(sx + 6.0, rect.center().y - g.size().y / 2.0),
+                        g,
+                        c32(tokens.text),
+                    );
+                    if active {
+                        let g = demo_galley(
+                            ui,
+                            &egui::TextStyle::Body.resolve(ui.style()),
+                            "✓".to_string(),
+                        );
+                        ui.painter().galley(
+                            egui::pos2(rect.right() - 6.0 - g.size().x, rect.center().y - g.size().y / 2.0),
+                            g,
+                            c32(tokens.accent),
+                        );
+                    }
                     if resp.hovered() {
                         mouse_hover = Some(id.clone());
                     }
                     if editor.theme_combo_kbd == Some(idx) && kbd_changed {
-                        ui.scroll_to_rect(resp.rect, Some(egui::Align::Center));
+                        ui.scroll_to_rect(rect, Some(egui::Align::Center));
                     }
-                }
-                editor.theme_combo_kbd_shown = editor.theme_combo_kbd;
-                if ui.input(|i| {
-                    i.key_pressed(egui::Key::Enter) || i.key_pressed(egui::Key::Space)
-                }) {
-                    if let Some(k) = editor.theme_combo_kbd {
-                        if let Some((id, _)) = entries.get(k) {
-                            picked = Some(id.clone());
-                            egui::Popup::close_all(ui.ctx());
-                        }
+                    if resp.clicked() {
+                        picked = Some(id.clone());
                     }
                 }
             });
-        let kbd_hover = editor
-            .theme_combo_kbd
-            .and_then(|k| entries.get(k).map(|e| e.0.clone()));
-        let hovered = mouse_hover.or(kbd_hover);
-        editor.theme_combo_open = combo_ir.inner.is_some();
-        if !editor.theme_combo_open && !combo_focused {
-            editor.theme_combo_kbd = None;
-        }
-        if editor.hover_preview.as_ref().map(|t| t.id.as_str()) != hovered.as_deref() {
-            editor.hover_preview = hovered
-                .as_deref()
-                .map(|id| super::theme::resolve_configured(id));
-            match &editor.hover_preview {
-                Some(theme) => super::theme::set_preview(shared, Some(theme.clone())),
-                None => editor.preview(shared),
+        editor.theme_combo_kbd_shown = editor.theme_combo_kbd;
+        if ui.input(|i| {
+            i.key_pressed(egui::Key::Enter) || i.key_pressed(egui::Key::Space)
+        }) {
+            if let Some(k) = editor.theme_combo_kbd {
+                if let Some((id, _)) = entries.get(k) {
+                    kbd_commit = Some(id.clone());
+                }
             }
         }
-        if let Some(id) = picked {
-            draft.theme = id;
-            editor.hover_preview = None;
-            editor.load_selected(shared, &draft.theme);
+    });
+
+    // Try-on preview: hovering (or the keyboard cursor) previews a theme
+    // WITHOUT selecting it; leaving reverts to the selected one.
+    let kbd_hover = editor
+        .theme_combo_kbd
+        .and_then(|k| entries.get(k).map(|e| e.0.clone()));
+    let hovered = if open { mouse_hover.or(kbd_hover) } else { None };
+    if editor.hover_preview.as_ref().map(|t| t.id.as_str()) != hovered.as_deref() {
+        editor.hover_preview = hovered
+            .as_deref()
+            .map(|id| super::theme::resolve_configured(id));
+        match &editor.hover_preview {
+            Some(theme) => super::theme::set_preview(shared, Some(theme.clone())),
+            None => editor.preview(shared),
         }
-        ui.add_space(12.0);
-        ui.colored_label(tokens.strong_text, i18n::tr("Accent color:"));
-        let mut source = draft.theme_accent_source.clone();
-        egui::ComboBox::from_id_salt("theme_accent_source")
-            .selected_text(match source.as_str() {
-                "theme" => i18n::tr("From theme"),
-                "custom" => i18n::tr("Custom color"),
-                _ => i18n::tr("System accent"),
-            })
-            .width(170.0)
-            .show_ui(ui, |ui| {
-                for (value, label) in [
-                    ("auto", i18n::tr("System accent")),
-                    ("theme", i18n::tr("From theme")),
-                    ("custom", i18n::tr("Custom color")),
-                ] {
-                    if ui
-                        .selectable_value(&mut source, value.to_string(), label)
-                        .changed()
-                    {
-                        draft.theme_accent_source = source.clone();
+    }
+    let commit = picked.or(kbd_commit);
+    if let Some(id) = commit {
+        draft.theme = id;
+        editor.hover_preview = None;
+        editor.load_selected(shared, &draft.theme);
+        open = false;
+    }
+    editor.theme_combo_open = open;
+    if !open && !theme_cell_focused {
+        editor.theme_combo_kbd = None;
+    }
+
+    // --- accent selector cell: swatch of the EFFECTIVE accent -----------
+    let current = accent_swatch_color(
+        &draft.theme_accent_source,
+        draft.theme_accent.as_deref(),
+        editor.tokens.as_ref(),
+    );
+    let mode_label = match draft.theme_accent_source.as_str() {
+        "theme" => i18n::tr("From theme"),
+        "custom" => i18n::tr("Custom color"),
+        _ => i18n::tr("System accent"),
+    };
+    let accent_cell_id = egui::Id::NULL.with("accent_selector_cell");
+    let accent_resp = crate::ui::widgets::tool_selector(
+        ui,
+        accent_cell_id,
+        None,
+        Some(c32(current)),
+        &i18n::tr("Accent"),
+        &mode_label,
+        true,
+        editor.accent_menu_open,
+    );
+    let accent_clicked = accent_resp.clicked();
+    let popup_resp = accent_resp.clone();
+    accent_resp.on_hover_text(mode_label);
+    let mut aopen = editor.accent_menu_open;
+    if accent_clicked {
+        aopen = !aopen;
+    }
+    if aopen && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+        aopen = false;
+    }
+    let mut source = draft.theme_accent_source.clone();
+    let accent_popup_id = egui::Id::NULL.with("accent_selector_popup");
+    egui::Popup::from_response(&popup_resp)
+        .kind(egui::PopupKind::Popup)
+        .id(accent_popup_id)
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .open_bool(&mut aopen)
+        .show(|ui| {
+            ui.set_width(240.0);
+            ui.spacing_mut().slider_width = 224.0;
+            for (value, label) in [
+                ("auto", i18n::tr("System accent")),
+                ("theme", i18n::tr("From theme")),
+                ("custom", i18n::tr("Custom color")),
+            ] {
+                if ui
+                    .selectable_value(&mut source, value.to_string(), label)
+                    .changed()
+                {
+                    draft.theme_accent_source = source.clone();
+                    accent_changed = true;
+                }
+            }
+            ui.add_space(6.0);
+            let mut picked_color = egui::Color32::from(current);
+            if egui::color_picker::color_picker_color32(
+                ui,
+                &mut picked_color,
+                egui::color_picker::Alpha::Opaque,
+            ) {
+                draft.theme_accent = Some(
+                    crate::theme::Rgb(picked_color.r(), picked_color.g(), picked_color.b())
+                        .to_hex(),
+                );
+                draft.theme_accent_source = "custom".to_string();
+                accent_changed = true;
+            }
+            ui.add_space(6.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                for preset in THEME_ACCENT_PRESETS {
+                    let (prect, presp) = ui.allocate_exact_size(
+                        egui::vec2(18.0, 18.0),
+                        egui::Sense::click(),
+                    );
+                    ui.painter().rect_filled(
+                        prect,
+                        egui::CornerRadius::same(4),
+                        egui::Color32::from_rgb(preset.0, preset.1, preset.2),
+                    );
+                    if presp.clicked() {
+                        draft.theme_accent =
+                            Some(crate::theme::Rgb(preset.0, preset.1, preset.2).to_hex());
+                        draft.theme_accent_source = "custom".to_string();
                         accent_changed = true;
                     }
                 }
             });
-        // Swatch shows the EFFECTIVE accent.
-        let current = accent_swatch_color(
-            &draft.theme_accent_source,
-            draft.theme_accent.as_deref(),
-            editor.tokens.as_ref(),
-        );
-        let (srect, _) = ui.allocate_exact_size(egui::vec2(24.0, 20.0), egui::Sense::hover());
-        let sresp = ui.interact(
-            srect,
-            ui.scope_id().with("theme_accent_swatch"),
-            egui::Sense::click(),
-        );
-        ui.painter()
-            .rect_filled(srect, egui::CornerRadius::same(4), c32(current));
-        let popup_id = ui.scope_id().with("theme_accent_popup");
-        egui::Popup::menu(&sresp)
-            .id(popup_id)
-            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-            .show(|ui| {
-                ui.set_width(240.0);
-                ui.spacing_mut().slider_width = 224.0;
-                let mut picked_color = egui::Color32::from(current);
-                if egui::color_picker::color_picker_color32(
-                    ui,
-                    &mut picked_color,
-                    egui::color_picker::Alpha::Opaque,
-                ) {
-                    draft.theme_accent = Some(
-                        crate::theme::Rgb(picked_color.r(), picked_color.g(), picked_color.b())
-                            .to_hex(),
-                    );
-                    draft.theme_accent_source = "custom".to_string();
-                    accent_changed = true;
-                }
-                ui.add_space(6.0);
-                ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing.x = 4.0;
-                    for preset in THEME_ACCENT_PRESETS {
-                        let (prect, presp) = ui.allocate_exact_size(
-                            egui::vec2(18.0, 18.0),
-                            egui::Sense::click(),
-                        );
-                        ui.painter().rect_filled(
-                            prect,
-                            egui::CornerRadius::same(4),
-                            egui::Color32::from_rgb(preset.0, preset.1, preset.2),
-                        );
-                        if presp.clicked() {
-                            draft.theme_accent =
-                                Some(crate::theme::Rgb(preset.0, preset.1, preset.2).to_hex());
-                            draft.theme_accent_source = "custom".to_string();
-                            accent_changed = true;
-                        }
-                    }
-                });
-            });
-    }
+        });
+    editor.accent_menu_open = aopen;
+
     if let Some(warning) = editor.selected.as_ref().and_then(|t| t.warning.as_ref()) {
         ui.colored_label(
             tokens.warning,
@@ -2339,7 +2456,9 @@ fn accent_swatch_color(
 
 /// Two-column editor body (user request 02.01.2027): left column = palette
 /// editor card for a user theme or a hint card for built-in/KDE themes;
-/// right column = interactive preview with live view tabs. Natural heights
+/// right column = the interactive preview. The preview column takes ~55% of
+/// the width and its mini window fills the available page height
+/// (user request 02.01.2027: «окно превью сделай побольше»). Natural heights
 /// (vertical children of a horizontal row with pinned widths). No nested
 /// `allocate_ui_with_layout` inside loops (that bug produced the huge gaps).
 fn render_theme_body(
@@ -2351,9 +2470,11 @@ fn render_theme_body(
     let gap = 12.0;
     let avail = ui.available_width();
     let wide = avail >= 900.0;
-    let preview_w = (avail * 0.36).clamp(300.0, 420.0);
+    let preview_w = (avail * 0.55).clamp(340.0, 720.0);
+    // The mini window grows with the page instead of the old 250 px stub.
+    let mock_h = (ui.available_height() - 130.0).clamp(300.0, 640.0);
     if wide {
-        let left_w = (avail - preview_w - gap).max(360.0);
+        let left_w = (avail - preview_w - gap).max(320.0);
         ui.horizontal(|ui| {
             ui.vertical(|ui| {
                 ui.set_width(left_w);
@@ -2366,7 +2487,7 @@ fn render_theme_body(
             ui.add_space(gap);
             ui.vertical(|ui| {
                 ui.set_width(preview_w);
-                render_theme_preview_card(ui, editor);
+                render_theme_preview_card(ui, editor, mock_h);
             });
         });
     } else {
@@ -2376,7 +2497,7 @@ fn render_theme_body(
             render_theme_builtin_hint(ui, editor, shared);
         }
         ui.add_space(8.0);
-        render_theme_preview_card(ui, editor);
+        render_theme_preview_card(ui, editor, mock_h);
     }
 }
 
@@ -2719,10 +2840,12 @@ fn theme_field(
 }
 
 /// «Interactive preview» card (user request 02.01.2027: «окошко превью с
-/// вкладками»): the mockup's miniature app painted from the live tokens, a
-/// LIVE view-tab row under the mini window (Главная / Модели / Движок switch
-/// the previewed screen) and the honest WCAG contrast line at the bottom.
-fn render_theme_preview_card(ui: &mut Ui, editor: &mut ThemeEditorState) {
+/// вкладками» и «окно превью сделай побольше, а содержание разнообразней»):
+/// the mockup's miniature app painted from the live tokens. The page
+/// switcher is the row of five icons INSIDE the mini window (user
+/// decision 02.01.2027: «5 иконок — вкладки, нижний ряд убрать»); the
+/// honest WCAG contrast line stays at the bottom.
+fn render_theme_preview_card(ui: &mut Ui, editor: &mut ThemeEditorState, mock_h: f32) {
     let frame = egui::Frame::new()
         .fill(crate::ui::widgets::page_fill(ui))
         .corner_radius(egui::CornerRadius::same(
@@ -2738,60 +2861,7 @@ fn render_theme_preview_card(ui: &mut Ui, editor: &mut ThemeEditorState) {
                 .color(tokens.strong_text),
         );
         if let Some(t) = editor.tokens.clone() {
-            theme_preview_mock(ui, &t, editor.preview_tab);
-        }
-        // Live view tabs under the mini window.
-        let mut picked_tab: Option<usize> = None;
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 4.0;
-            for (i, key) in ["Overview", "Models", "Engine"].iter().enumerate() {
-                let active = editor.preview_tab == i;
-                let (r, _) = ui.allocate_exact_size(egui::vec2(96.0, 20.0), egui::Sense::hover());
-                let resp = ui.interact(
-                    r,
-                    ui.scope_id().with("theme_preview_tab").with(i),
-                    egui::Sense::click(),
-                );
-                ui.painter().rect_filled(
-                    r,
-                    egui::CornerRadius::same(4),
-                    c32(if active { tokens.tab_pane } else { tokens.field }),
-                );
-                if active {
-                    ui.painter().rect_filled(
-                        egui::Rect::from_min_max(
-                            egui::pos2(r.left() + 6.0, r.bottom() - 2.0),
-                            egui::pos2(r.right() - 6.0, r.bottom()),
-                        ),
-                        0,
-                        c32(tokens.accent),
-                    );
-                }
-                let g = demo_galley(
-                    ui,
-                    &egui::TextStyle::Small.resolve(ui.style()),
-                    format!("{} {}", i18n::tr("View:"), i18n::tr(key)),
-                );
-                ui.painter().galley(
-                    r.center() - g.size() / 2.0,
-                    g,
-                    c32(if active { tokens.text } else { tokens.weak_text }),
-                );
-                if resp.clicked()
-                    || (resp.has_focus()
-                        && ui.input(|i| {
-                            i.key_pressed(egui::Key::Enter) || i.key_pressed(egui::Key::Space)
-                        }))
-                {
-                    picked_tab = Some(i);
-                }
-                if resp.hovered() {
-                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                }
-            }
-        });
-        if let Some(i) = picked_tab {
-            editor.preview_tab = i;
+            theme_preview_mock(ui, editor, &t, mock_h);
         }
         // Honest WCAG contrast line for the Window text-on-background pair.
         if let Some(t) = editor.tokens.as_ref() {
@@ -2800,14 +2870,20 @@ fn render_theme_preview_card(ui: &mut Ui, editor: &mut ThemeEditorState) {
     });
 }
 
-/// The mini window frame + chrome (WM frame, title bar, window buttons,
-/// toolbar icons) with the content of the selected preview tab painted inside.
-fn theme_preview_mock(ui: &mut Ui, t: &crate::theme::ThemeTokens, tab: usize) {
+/// The mini window frame + chrome (WM frame, title bar, window buttons) with
+/// the five-icon page switcher and the content of the selected tab painted
+/// inside. `mock_h` is the requested window height (the preview column
+/// grows it with the page).
+fn theme_preview_mock(
+    ui: &mut Ui,
+    editor: &mut ThemeEditorState,
+    t: &crate::theme::ThemeTokens,
+    mock_h: f32,
+) {
     let small_font = egui::TextStyle::Small.resolve(ui.style());
     let body_font = egui::TextStyle::Body.resolve(ui.style());
     let w = ui.available_width();
-    let h = 250.0;
-    let (win, _) = ui.allocate_exact_size(egui::vec2(w, h), egui::Sense::hover());
+    let (win, _) = ui.allocate_exact_size(egui::vec2(w, mock_h), egui::Sense::hover());
     // Window frame (WM role) + window background (Window role).
     ui.painter()
         .rect_filled(win, egui::CornerRadius::same(6), c32(t.window_frame));
@@ -2857,40 +2933,119 @@ fn theme_preview_mock(ui: &mut Ui, t: &crate::theme::ThemeTokens, tab: usize) {
             .layout(egui::Layout::top_down(egui::Align::Min)),
         |ui| {
             ui.spacing_mut().item_spacing.y = 6.0;
-            // Mini toolbar icons (shared chrome for every tab).
+            // Five-icon page switcher INSIDE the mini window (the arrows in
+            // the customer's screenshot): Home / Models / Engine / Torrents /
+            // Settings, click + Enter/Space, active tab gets the accent.
+            let mut picked_tab: Option<usize> = None;
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
-                for icon in [
-                    crate::ui::vector_icons::VectorIcon::Home,
-                    crate::ui::vector_icons::VectorIcon::Models,
-                    crate::ui::vector_icons::VectorIcon::Gauge,
-                    crate::ui::vector_icons::VectorIcon::Torrents,
-                    crate::ui::vector_icons::VectorIcon::Settings,
-                ] {
-                    let (r, _) =
-                        ui.allocate_exact_size(egui::vec2(24.0, 18.0), egui::Sense::hover());
-                    ui.painter()
-                        .rect_filled(r, egui::CornerRadius::same(4), c32(t.tab_pane));
-                    crate::ui::vector_icons::paint_icon(ui, r.shrink(4.0), icon, c32(t.weak_text));
+                let icons = [
+                    (crate::ui::vector_icons::VectorIcon::Home, "Overview"),
+                    (crate::ui::vector_icons::VectorIcon::Models, "Models"),
+                    (crate::ui::vector_icons::VectorIcon::Gauge, "Engine"),
+                    (crate::ui::vector_icons::VectorIcon::Torrents, "Torrents"),
+                    (crate::ui::vector_icons::VectorIcon::Settings, "Settings"),
+                ];
+                for (i, (icon, key)) in icons.iter().enumerate() {
+                    let active = editor.preview_tab == i;
+                    let (r, _) = ui.allocate_exact_size(egui::vec2(26.0, 22.0), egui::Sense::hover());
+                    let resp = ui.interact(
+                        r,
+                        egui::Id::NULL.with("theme_preview_tab").with(i),
+                        egui::Sense::click(),
+                    );
+                    ui.painter().rect_filled(
+                        r,
+                        egui::CornerRadius::same(4),
+                        c32(if active { t.tab_pane } else { t.field }),
+                    );
+                    crate::ui::vector_icons::paint_icon(
+                        ui,
+                        r.shrink(5.0),
+                        *icon,
+                        c32(if active { t.accent } else { t.weak_text }),
+                    );
+                    if active {
+                        ui.painter().rect_filled(
+                            egui::Rect::from_min_max(
+                                egui::pos2(r.left() + 4.0, r.bottom() - 2.0),
+                                egui::pos2(r.right() - 4.0, r.bottom()),
+                            ),
+                            0,
+                            c32(t.accent),
+                        );
+                    }
+                    let tab_clicked = resp.clicked();
+                    let tab_hovered = resp.hovered();
+                    let tab_key = resp.has_focus()
+                        && ui.input(|i| {
+                            i.key_pressed(egui::Key::Enter) || i.key_pressed(egui::Key::Space)
+                        });
+                    resp.on_hover_text(i18n::tr(key));
+                    if tab_clicked || tab_key {
+                        picked_tab = Some(i);
+                    }
+                    if tab_hovered {
+                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                    }
                 }
             });
-            match tab {
+            if let Some(i) = picked_tab {
+                editor.preview_tab = i;
+            }
+            match editor.preview_tab.min(4) {
                 1 => preview_models_tab(ui, t, &body_font, &small_font),
                 2 => preview_engine_tab(ui, t, &body_font, &small_font),
+                3 => preview_torrents_tab(ui, t, &small_font),
+                4 => preview_settings_tab(ui, t, &small_font),
                 _ => preview_overview_tab(ui, t, &body_font, &small_font),
             }
         },
     );
 }
 
-/// «Главная» preview tab: model card with a VRAM bar, status chips and a
-/// sample sentence.
-fn preview_overview_tab(ui: &mut Ui, t: &crate::theme::ThemeTokens, body_font: &egui::FontId, small_font: &egui::FontId) {
-    // Model card.
+/// Shared chrome of the preview pages: a rounded pane card of the given
+/// height inside the mini window.
+fn preview_card(ui: &mut Ui, t: &crate::theme::ThemeTokens, h: f32) -> egui::Rect {
     let (card, _) =
-        ui.allocate_exact_size(egui::vec2(ui.available_width(), 86.0), egui::Sense::hover());
+        ui.allocate_exact_size(egui::vec2(ui.available_width(), h), egui::Sense::hover());
     ui.painter()
         .rect_filled(card, egui::CornerRadius::same(6), c32(t.pane));
+    card
+}
+
+/// Status chip (rounded pill with contrasting label), like the app's status
+/// chips.
+fn preview_chip(ui: &mut Ui, fill: crate::theme::Rgb, label: String) {
+    let small = egui::TextStyle::Small.resolve(ui.style());
+    let g = demo_galley(ui, &small, label);
+    let (r, _) = ui.allocate_exact_size(
+        egui::vec2(g.size().x + 12.0, 16.0),
+        egui::Sense::hover(),
+    );
+    ui.painter()
+        .rect_filled(r, egui::CornerRadius::same(4), c32(fill));
+    ui.painter()
+        .galley(r.center() - g.size() / 2.0, g, c32(contrast(fill)));
+}
+
+/// «Обзор» preview tab: engine status card, GPU/VRAM card, request lines,
+/// status chips and a sample sentence — a miniature of the real Overview
+/// page in the live theme colors.
+fn preview_overview_tab(
+    ui: &mut Ui,
+    t: &crate::theme::ThemeTokens,
+    body_font: &egui::FontId,
+    small_font: &egui::FontId,
+) {
+    // Status strip: engine + GPU chips.
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        preview_chip(ui, t.success, i18n::tr("Success"));
+        preview_chip(ui, t.field, "GPU 0".to_string());
+    });
+    // GPU / VRAM card.
+    let card = preview_card(ui, t, 86.0);
     ui.painter().text(
         egui::pos2(card.left() + 8.0, card.top() + 6.0),
         egui::Align2::LEFT_TOP,
@@ -2901,7 +3056,7 @@ fn preview_overview_tab(ui: &mut Ui, t: &crate::theme::ThemeTokens, body_font: &
     ui.painter().text(
         egui::pos2(card.right() - 8.0, card.top() + 8.0),
         egui::Align2::RIGHT_TOP,
-        "GPU 0",
+        i18n::tr("Hardware"),
         small_font.clone(),
         c32(t.weak_text),
     );
@@ -2959,21 +3114,38 @@ fn preview_overview_tab(ui: &mut Ui, t: &crate::theme::ThemeTokens, body_font: &
         small_font.clone(),
         c32(t.text),
     );
+    // Active requests card.
+    let card = preview_card(ui, t, 52.0);
+    let stopped = i18n::tr("Stopped");
+    for (i, (name, value, strong)) in [
+        ("qwen3-coder-30b", "12 tok/s", true),
+        ("llama-3.1-8b", stopped.as_str(), false),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let y = card.top() + 8.0 + (i as f32) * 18.0;
+        ui.painter().text(
+            egui::pos2(card.left() + 8.0, y),
+            egui::Align2::LEFT_TOP,
+            *name,
+            small_font.clone(),
+            c32(if *strong { t.strong_text } else { t.weak_text }),
+        );
+        ui.painter().text(
+            egui::pos2(card.right() - 8.0, y),
+            egui::Align2::RIGHT_TOP,
+            *value,
+            small_font.clone(),
+            c32(if *strong { t.accent } else { t.weak_text }),
+        );
+    }
     // Status chips.
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 6.0;
-        for (fill, label_key) in [
-            (t.success, "Success"),
-            (t.warning, "Warning"),
-            (t.error, "Error"),
-        ] {
-            let (r, _) = ui.allocate_exact_size(egui::vec2(56.0, 16.0), egui::Sense::hover());
-            ui.painter()
-                .rect_filled(r, egui::CornerRadius::same(4), c32(fill));
-            let txt = demo_galley(ui, small_font, i18n::tr(label_key));
-            ui.painter()
-                .galley(r.center() - txt.size() / 2.0, txt, c32(contrast(fill)));
-        }
+        preview_chip(ui, t.success, i18n::tr("Success"));
+        preview_chip(ui, t.warning, i18n::tr("Warning"));
+        preview_chip(ui, t.error, i18n::tr("Error"));
     });
     // Sample sentence.
     ui.label(
@@ -2983,8 +3155,55 @@ fn preview_overview_tab(ui: &mut Ui, t: &crate::theme::ThemeTokens, body_font: &
     );
 }
 
-/// «Модели» preview tab: a small model list with statuses.
-fn preview_models_tab(ui: &mut Ui, t: &crate::theme::ThemeTokens, body_font: &egui::FontId, small_font: &egui::FontId) {
+/// «Модели» preview tab: search pill, table header and three model rows
+/// with statuses (the first one selected), like the real Models page.
+fn preview_models_tab(
+    ui: &mut Ui,
+    t: &crate::theme::ThemeTokens,
+    body_font: &egui::FontId,
+    small_font: &egui::FontId,
+) {
+    // Search pill.
+    let (srect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 22.0), egui::Sense::hover());
+    ui.painter()
+        .rect_filled(srect, egui::CornerRadius::same(5), c32(t.field));
+    crate::ui::vector_icons::paint_icon(
+        ui,
+        egui::Rect::from_center_size(
+            egui::pos2(srect.left() + 12.0, srect.center().y),
+            egui::vec2(10.0, 10.0),
+        ),
+        crate::ui::vector_icons::VectorIcon::Search,
+        c32(t.weak_text),
+    );
+    ui.painter().text(
+        egui::pos2(srect.left() + 22.0, srect.center().y),
+        egui::Align2::LEFT_CENTER,
+        i18n::tr("Search"),
+        small_font.clone(),
+        c32(t.weak_text),
+    );
+    // Table header.
+    let (hrect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 16.0), egui::Sense::hover());
+    for (x, label) in [
+        (8.0, i18n::tr("Model")),
+        (55.0, i18n::tr("Size")),
+        (0.0, i18n::tr("Status")),
+    ] {
+        let pos = if x == 0.0 {
+            egui::pos2(hrect.right() - 8.0, hrect.center().y)
+        } else {
+            egui::pos2(hrect.left() + x, hrect.center().y)
+        };
+        let align = if x == 0.0 {
+            egui::Align2::RIGHT_CENTER
+        } else {
+            egui::Align2::LEFT_CENTER
+        };
+        ui.painter()
+            .text(pos, align, label, small_font.clone(), c32(t.weak_text));
+    }
+    // Rows.
     for (idx, (name, size, status, fill)) in [
         ("qwen3-coder-30b", "18.2 GB", "Success", t.success),
         ("llama-3.1-8b", "4.9 GB", "Warning", t.warning),
@@ -2993,7 +3212,10 @@ fn preview_models_tab(ui: &mut Ui, t: &crate::theme::ThemeTokens, body_font: &eg
     .iter()
     .enumerate()
     {
-        let (row, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 30.0), egui::Sense::hover());
+        let (row, _) = ui.allocate_exact_size(
+            egui::vec2(ui.available_width(), 26.0),
+            egui::Sense::hover(),
+        );
         ui.painter().rect_filled(
             row,
             egui::CornerRadius::same(5),
@@ -3017,85 +3239,352 @@ fn preview_models_tab(ui: &mut Ui, t: &crate::theme::ThemeTokens, body_font: &eg
             c32(t.strong_text),
         );
         ui.painter().text(
-            egui::pos2(row.right() - 8.0 - 56.0, row.center().y),
-            egui::Align2::RIGHT_CENTER,
+            egui::pos2(row.left() + 110.0, row.center().y),
+            egui::Align2::LEFT_CENTER,
             *size,
             small_font.clone(),
             c32(t.weak_text),
         );
-        let chip_rect = egui::Rect::from_min_max(
-            egui::pos2(row.right() - 58.0, row.center().y - 7.0),
-            egui::pos2(row.right() - 8.0, row.center().y + 7.0),
+        let chip = demo_galley(ui, small_font, i18n::tr(status));
+        let chip_rect = egui::Rect::from_center_size(
+            egui::pos2(row.right() - 8.0 - chip.size().x / 2.0 - 6.0, row.center().y),
+            egui::vec2(chip.size().x + 12.0, 16.0),
         );
         ui.painter()
             .rect_filled(chip_rect, egui::CornerRadius::same(4), c32(*fill));
-        let st = demo_galley(ui, small_font, i18n::tr(status));
-        ui.painter()
-            .galley(chip_rect.center() - st.size() / 2.0, st, c32(contrast(*fill)));
+        ui.painter().galley(
+            chip_rect.center() - chip.size() / 2.0,
+            chip,
+            c32(contrast(*fill)),
+        );
     }
-    // A sample sentence so the text role stays visible.
-    ui.label(
-        egui::RichText::new(i18n::tr("The selected model is ready to run."))
-            .small()
-            .color(c32(t.text)),
-    );
 }
 
-/// «Движок» preview tab: engine status card.
-fn preview_engine_tab(ui: &mut Ui, t: &crate::theme::ThemeTokens, body_font: &egui::FontId, small_font: &egui::FontId) {
-    let (card, _) =
-        ui.allocate_exact_size(egui::vec2(ui.available_width(), 96.0), egui::Sense::hover());
-    ui.painter()
-        .rect_filled(card, egui::CornerRadius::same(6), c32(t.pane));
+/// «Движок» preview tab: toolbar pills, page tabs (Hardware active), a GPU
+/// card with the VRAM bar and a couple of monospace log lines.
+fn preview_engine_tab(
+    ui: &mut Ui,
+    t: &crate::theme::ThemeTokens,
+    body_font: &egui::FontId,
+    small_font: &egui::FontId,
+) {
+    let mono_font = egui::FontId::monospace(10.0);
+    // Toolbar: start/stop/browser icon pills.
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        for icon in [
+            crate::ui::vector_icons::VectorIcon::Play,
+            crate::ui::vector_icons::VectorIcon::Stop,
+            crate::ui::vector_icons::VectorIcon::Globe,
+        ] {
+            let (r, _) = ui.allocate_exact_size(egui::vec2(26.0, 20.0), egui::Sense::hover());
+            ui.painter()
+                .rect_filled(r, egui::CornerRadius::same(4), c32(t.field));
+            crate::ui::vector_icons::paint_icon(ui, r.shrink(5.0), icon, c32(t.strong_text));
+        }
+    });
+    // Page tabs.
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 4.0;
+        for (i, key) in [
+            "Hardware",
+            "Versions",
+            "Engine config",
+            "Log",
+        ]
+        .iter()
+        .enumerate()
+        {
+            let g = demo_galley(ui, small_font, i18n::tr(key));
+            let (r, _) = ui.allocate_exact_size(
+                egui::vec2(g.size().x + 12.0, 20.0),
+                egui::Sense::hover(),
+            );
+            ui.painter().rect_filled(
+                r,
+                egui::CornerRadius {
+                    nw: 4,
+                    ne: 4,
+                    sw: 0,
+                    se: 0,
+                },
+                c32(if i == 0 { t.tab_pane } else { t.field }),
+            );
+            ui.painter().galley(
+                r.center() - g.size() / 2.0,
+                g,
+                c32(if i == 0 { t.text } else { t.weak_text }),
+            );
+        }
+    });
+    // GPU card.
+    let card = preview_card(ui, t, 64.0);
+    crate::ui::vector_icons::paint_icon(
+        ui,
+        egui::Rect::from_min_size(
+            egui::pos2(card.left() + 8.0, card.top() + 8.0),
+            egui::vec2(14.0, 14.0),
+        ),
+        crate::ui::vector_icons::VectorIcon::Gpu,
+        c32(t.accent),
+    );
     ui.painter().text(
-        egui::pos2(card.left() + 8.0, card.top() + 6.0),
+        egui::pos2(card.left() + 28.0, card.top() + 8.0),
         egui::Align2::LEFT_TOP,
-        i18n::tr("Engine"),
+        "GPU 0 · RTX 5070 Ti",
         body_font.clone(),
         c32(t.strong_text),
     );
-    // Running chip (success).
-    let chip = egui::Rect::from_min_max(
-        egui::pos2(card.right() - 66.0, card.top() + 6.0),
-        egui::pos2(card.right() - 8.0, card.top() + 22.0),
+    let bar = egui::Rect::from_min_max(
+        egui::pos2(card.left() + 8.0, card.top() + 30.0),
+        egui::pos2(card.right() - 8.0, card.top() + 36.0),
     );
     ui.painter()
-        .rect_filled(chip, egui::CornerRadius::same(4), c32(t.success));
-    let txt = demo_galley(ui, small_font, i18n::tr("Success"));
-    ui.painter()
-        .galley(chip.center() - txt.size() / 2.0, txt, c32(contrast(t.success)));
-    for (i, (label, value)) in [
-        ("GPU 0", "Demo GPU"),
-        ("VRAM", "12.1 / 16 GB"),
-        ("Load", "10%"),
+        .rect_filled(bar, egui::CornerRadius::same(3), c32(t.field));
+    ui.painter().rect_filled(
+        egui::Rect::from_min_max(bar.min, egui::pos2(bar.left() + bar.width() * 0.75, bar.bottom())),
+        egui::CornerRadius::same(3),
+        c32(t.accent),
+    );
+    ui.painter().text(
+        egui::pos2(card.left() + 8.0, card.top() + 42.0),
+        egui::Align2::LEFT_TOP,
+        "VRAM 12.1 / 16 GB · 71 °C",
+        small_font.clone(),
+        c32(t.weak_text),
+    );
+    // Log snippet.
+    let card = preview_card(ui, t, 48.0);
+    for (i, (line, fill)) in [
+        ("[ok] engine ready on :8080", t.success),
+        ("[warn] vram 75%", t.warning),
     ]
     .iter()
     .enumerate()
     {
-        let y = card.top() + 32.0 + (i as f32) * 16.0;
         ui.painter().text(
-            egui::pos2(card.left() + 8.0, y),
+            egui::pos2(card.left() + 8.0, card.top() + 6.0 + (i as f32) * 16.0),
             egui::Align2::LEFT_TOP,
-            *label,
+            *line,
+            mono_font.clone(),
+            c32(*fill),
+        );
+    }
+}
+
+/// «Торренты» preview tab: toolbar pills, table header and three torrent
+/// rows with progress bars and statuses.
+fn preview_torrents_tab(ui: &mut Ui, t: &crate::theme::ThemeTokens, small_font: &egui::FontId) {
+    // Toolbar pills.
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        for icon in [
+            crate::ui::vector_icons::VectorIcon::Plus,
+            crate::ui::vector_icons::VectorIcon::Folder,
+            crate::ui::vector_icons::VectorIcon::Search,
+        ] {
+            let (r, _) = ui.allocate_exact_size(egui::vec2(26.0, 20.0), egui::Sense::hover());
+            ui.painter()
+                .rect_filled(r, egui::CornerRadius::same(4), c32(t.field));
+            crate::ui::vector_icons::paint_icon(ui, r.shrink(5.0), icon, c32(t.strong_text));
+        }
+    });
+    // Table header.
+    let (hrect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 16.0), egui::Sense::hover());
+    for label in [i18n::tr("Name"), i18n::tr("Progress"), i18n::tr("Status")] {
+        let pos = match label.as_str() {
+            l if l == i18n::tr("Progress") => egui::pos2(hrect.left() + 120.0, hrect.center().y),
+            l if l == i18n::tr("Status") => egui::pos2(hrect.right() - 8.0, hrect.center().y),
+            _ => egui::pos2(hrect.left() + 8.0, hrect.center().y),
+        };
+        let align = if label == i18n::tr("Status") {
+            egui::Align2::RIGHT_CENTER
+        } else {
+            egui::Align2::LEFT_CENTER
+        };
+        ui.painter()
+            .text(pos, align, label, small_font.clone(), c32(t.weak_text));
+    }
+    // Rows.
+    for (idx, (name, frac, status, fill)) in [
+        ("ubuntu-24.04.iso", 1.0, "Seeding", t.success),
+        ("debian-13-netinst.iso", 0.62, "Downloading", t.accent),
+        ("archlinux.iso", 0.0, "Stopped", t.weak_text),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let (row, _) = ui.allocate_exact_size(
+            egui::vec2(ui.available_width(), 28.0),
+            egui::Sense::hover(),
+        );
+        ui.painter().rect_filled(
+            row,
+            egui::CornerRadius::same(5),
+            c32(if idx == 0 { t.tab_pane } else { t.pane }),
+        );
+        ui.painter().text(
+            egui::pos2(row.left() + 8.0, row.top() + 5.0),
+            egui::Align2::LEFT_TOP,
+            *name,
+            small_font.clone(),
+            c32(t.strong_text),
+        );
+        let bar = egui::Rect::from_min_max(
+            egui::pos2(row.left() + 8.0, row.top() + 18.0),
+            egui::pos2(row.left() + 104.0, row.top() + 23.0),
+        );
+        ui.painter()
+            .rect_filled(bar, egui::CornerRadius::same(3), c32(t.field));
+        if *frac > 0.0 {
+            ui.painter().rect_filled(
+                egui::Rect::from_min_max(
+                    bar.min,
+                    egui::pos2(bar.left() + bar.width() * *frac, bar.bottom()),
+                ),
+                egui::CornerRadius::same(3),
+                c32(t.accent),
+            );
+        }
+        ui.painter().text(
+            egui::pos2(row.left() + 110.0, row.center().y),
+            egui::Align2::LEFT_CENTER,
+            i18n::tr_f("{percent}%", &[("percent", &(frac * 100.0).round().to_string())]),
             small_font.clone(),
             c32(t.weak_text),
         );
+        let chip = demo_galley(ui, small_font, i18n::tr(status));
+        let chip_rect = egui::Rect::from_center_size(
+            egui::pos2(row.right() - 8.0 - chip.size().x / 2.0 - 6.0, row.center().y),
+            egui::vec2(chip.size().x + 12.0, 16.0),
+        );
+        ui.painter()
+            .rect_filled(chip_rect, egui::CornerRadius::same(4), c32(*fill));
+        ui.painter().galley(
+            chip_rect.center() - chip.size() / 2.0,
+            chip,
+            c32(contrast(*fill)),
+        );
+    }
+}
+
+/// «Настройки» preview tab: the settings tab strip (Theme active) and a few
+/// form rows (combo pill, checkbox, switches, color pill) — a miniature of
+/// the real Settings page.
+fn preview_settings_tab(ui: &mut Ui, t: &crate::theme::ThemeTokens, small_font: &egui::FontId) {
+    // Tab strip.
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 4.0;
+        for (i, key) in ["Engine", "Interface", "Theme", "Torrents"]
+            .iter()
+            .enumerate()
+        {
+            let active = i == 2;
+            let g = demo_galley(ui, small_font, i18n::tr(key));
+            let (r, _) = ui.allocate_exact_size(
+                egui::vec2(g.size().x + 12.0, 20.0),
+                egui::Sense::hover(),
+            );
+            ui.painter().rect_filled(
+                r,
+                egui::CornerRadius {
+                    nw: 4,
+                    ne: 4,
+                    sw: 0,
+                    se: 0,
+                },
+                c32(if active { t.tab_pane } else { t.field }),
+            );
+            ui.painter().galley(
+                r.center() - g.size() / 2.0,
+                g,
+                c32(if active { t.text } else { t.weak_text }),
+            );
+            if active {
+                ui.painter().rect_filled(
+                    egui::Rect::from_min_max(
+                        egui::pos2(r.left() + 2.0, r.bottom() - 2.0),
+                        egui::pos2(r.right() - 2.0, r.bottom()),
+                    ),
+                    0,
+                    c32(t.accent),
+                );
+            }
+        }
+    });
+    let card = preview_card(ui, t, 108.0);
+    // Combo pill row.
+    ui.painter().text(
+        egui::pos2(card.left() + 8.0, card.top() + 8.0),
+        egui::Align2::LEFT_TOP,
+        i18n::tr("Tray icon style:"),
+        small_font.clone(),
+        c32(t.weak_text),
+    );
+    let combo = egui::Rect::from_min_size(
+        egui::pos2(card.left() + 8.0, card.top() + 22.0),
+        egui::vec2(120.0, 20.0),
+    );
+    ui.painter()
+        .rect_filled(combo, egui::CornerRadius::same(4), c32(t.field));
+    ui.painter().text(
+        egui::pos2(combo.left() + 6.0, combo.center().y),
+        egui::Align2::LEFT_CENTER,
+        "Inter UI",
+        small_font.clone(),
+        c32(t.text),
+    );
+    // Checkbox row.
+    let cb = egui::Rect::from_min_size(
+        egui::pos2(card.left() + 8.0, card.top() + 50.0),
+        egui::vec2(12.0, 12.0),
+    );
+    ui.painter()
+        .rect_filled(cb, egui::CornerRadius::same(3), c32(t.field));
+    ui.painter().text(
+        egui::pos2(cb.center().x, cb.center().y),
+        egui::Align2::CENTER_CENTER,
+        "✓",
+        small_font.clone(),
+        c32(t.accent),
+    );
+    ui.painter().text(
+        egui::pos2(cb.right() + 6.0, cb.center().y),
+        egui::Align2::LEFT_CENTER,
+        i18n::tr("Show menu item icons:"),
+        small_font.clone(),
+        c32(t.text),
+    );
+    // Switch rows (on / off).
+    for (i, on) in [true, false].iter().enumerate() {
+        let y = card.top() + 70.0 + (i as f32) * 20.0;
         ui.painter().text(
-            egui::pos2(card.left() + 64.0, y),
-            egui::Align2::LEFT_TOP,
-            *value,
+            egui::pos2(card.left() + 8.0, y + 7.0),
+            egui::Align2::LEFT_CENTER,
+            if *on {
+                i18n::tr("Icon animation:")
+            } else {
+                i18n::tr("Middle mouse button click:")
+            },
             small_font.clone(),
             c32(t.text),
         );
+        let track = egui::Rect::from_min_size(
+            egui::pos2(card.left() + 200.0, y),
+            egui::vec2(30.0, 14.0),
+        );
+        ui.painter().rect_filled(
+            track,
+            egui::CornerRadius::same(7),
+            c32(if *on { t.accent } else { t.field }),
+        );
+        ui.painter().circle_filled(
+            egui::pos2(if *on { track.right() - 7.0 } else { track.left() + 7.0 }, track.center().y),
+            5.0,
+            c32(if *on { t.page } else { t.weak_text }),
+        );
     }
-    ui.label(
-        egui::RichText::new(i18n::tr("The selected model is ready to run."))
-            .small()
-            .color(c32(t.text)),
-    );
-}
-
-/// The honest WCAG contrast line under the preview tabs.
+}/// The honest WCAG contrast line under the preview tabs.
 fn theme_preview_contrast_line(ui: &mut Ui, t: &crate::theme::ThemeTokens) {
     let ratio = crate::theme::contrast_ratio(t.text, t.page);
     let (grade, ok) = if ratio >= 7.0 {
@@ -3836,12 +4325,8 @@ mod tests {
         // The theme lives on its own tab now: neither the picker nor the
         // editor nor the theme toolbar buttons belong on «Interface».
         assert!(
-            !t.iter().any(|x| x == &i18n::tr("Current theme:")),
-            "theme picker must not show on the interface tab"
-        );
-        assert!(
-            !t.iter().any(|x| x == &i18n::tr("Theme editor")),
-            "theme editor must not show on the interface tab"
+            !t.iter().any(|x| x == &i18n::tr("Accent")),
+            "the theme/accent toolbar cells must not show on the interface tab"
         );
         // Toolbar captions wrap onto several lines, so the negative check
         // runs against the line-joined text (a wrap only splits at spaces).
@@ -3879,9 +4364,14 @@ mod tests {
         let mut out = ctx.run_ui(input(), |ui| app.render(ui));
         out.textures_delta.clear();
         let t = texts(&out);
+        // The pickers are toolbar ribbon cells: caption + current value.
         assert!(
-            t.iter().any(|x| x == &i18n::tr("Current theme:")),
-            "theme picker missing on the theme tab"
+            t.iter().any(|x| x == &i18n::tr("Accent")),
+            "accent selector cell missing on the theme tab"
+        );
+        assert!(
+            t.iter().any(|x| x == "Tabs demo"),
+            "theme selector cell must show the current theme name"
         );
         // Toolbar action buttons (user request 01.01.2027: «кнопки разместим в
         // тулбаре»). Captions wrap onto several lines — check the joined text.
@@ -3899,12 +4389,11 @@ mod tests {
                 "theme toolbar button {key} missing on the theme tab"
             );
         }
-        // User theme: the editor card with header, search, the KDE-section
-        // tabs, the demo window and the role rows. The theme name is NOT a
-        // form field anymore (user request 01.01.2027: a modal asks it).
+        // User theme: the palette card with the role rows and the preview.
+        // The «Theme editor» heading is gone (user request 02.01.2027).
         assert!(
-            t.iter().any(|x| x == &i18n::tr("Theme editor")),
-            "editor header missing for a user theme"
+            !t.iter().any(|x| x == &i18n::tr("Theme editor")),
+            "the toolbar heading must be gone"
         );
         let joined = t.join(" ");
         assert!(
@@ -3920,8 +4409,8 @@ mod tests {
             "the new-theme name field must be gone (modal prompt instead)"
         );
         assert!(
-            t.iter().any(|x| x == &i18n::tr("Accent color:")),
-            "accent source row missing on the theme tab"
+            t.iter().any(|x| x == &i18n::tr("System accent")),
+            "accent mode label missing on the theme tab"
         );
         let joined = t.join(" ");
         for key in ["Main colors", "Accents and statuses", "Text", "Title, tooltip, frame"] {
@@ -3965,8 +4454,8 @@ mod tests {
                 &sh.shape,
                 egui::epaint::Shape::Rect(r)
                     if r.fill == effective
-                        && (r.rect.width() - 24.0).abs() < 1.0
-                        && (r.rect.height() - 20.0).abs() < 1.0
+                        && (r.rect.width() - crate::ui::widgets::TOOL_ICON_PX).abs() < 1.0
+                        && (r.rect.height() - crate::ui::widgets::TOOL_ICON_PX).abs() < 1.0
             )),
             "accent swatch must paint the effective accent ({effective:?})"
         );
@@ -4936,8 +5425,7 @@ mod tests {
         out.textures_delta.clear();
         let joined = texts(&out).join(" ");
         for key in [
-            "Theme editor",
-            "Current theme:",
+            "Accent",
             "Palette editing",
             "Interactive preview",
             "Basalt Manager",
@@ -5178,24 +5666,67 @@ mod tests {
             .collect();
             i
         };
+        // Each of the five icon tabs paints its own miniature page.
+        let expected = [
+            ("12 tok/s", "overview"),
+            ("mistral-7b", "models"),
+            ("engine ready on :8080", "engine"),
+            ("ubuntu-24.04.iso", "torrents"),
+            ("Inter UI", "settings"),
+        ];
+        for (tab, (marker, name)) in expected.iter().enumerate() {
+            app.theme_editor.preview_tab = tab;
+            let mut out = ctx.run_ui(input(), |ui| app.render(ui));
+            out.textures_delta.clear();
+            let joined = texts(&out).join(" ");
+            assert!(
+                joined.contains(marker),
+                "{name} tab content missing ({marker})"
+            );
+        }
         app.theme_editor.preview_tab = 0;
         let mut out = ctx.run_ui(input(), |ui| app.render(ui));
         out.textures_delta.clear();
         let joined = texts(&out).join(" ");
-        assert!(joined.contains("RTX 5070 Ti"), "overview tab content missing");
-        assert!(!joined.contains("qwen3-coder-30b"), "models content leaked into overview");
-        assert!(!joined.contains("Demo GPU"), "engine content leaked into overview");
-        app.theme_editor.preview_tab = 1;
+        assert!(
+            !joined.contains("mistral-7b"),
+            "models content leaked into overview"
+        );
+        // The icon switcher inside the mini window is CLICKABLE (user
+        // request 02.01.2027: «я стрелками показал на переключатель разных
+        // превью»).
+        let icon_id = egui::Id::NULL.with("theme_preview_tab").with(3);
+        let icon_rect = ctx
+            .read_response(icon_id)
+            .expect("preview tab icon registered")
+            .interact_rect;
+        let center = icon_rect.center();
+        for ev in [
+            vec![egui::Event::PointerMoved(center)],
+            vec![egui::Event::PointerButton {
+                pos: center,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::default(),
+            }],
+            vec![egui::Event::PointerButton {
+                pos: center,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::default(),
+            }],
+        ] {
+            let mut i = input();
+            i.events = ev;
+            let mut out = ctx.run_ui(i, |ui| app.render(ui));
+            out.textures_delta.clear();
+        }
+        assert_eq!(app.theme_editor.preview_tab, 3, "icon click must switch tab");
         let mut out = ctx.run_ui(input(), |ui| app.render(ui));
         out.textures_delta.clear();
         let joined = texts(&out).join(" ");
-        assert!(joined.contains("qwen3-coder-30b"), "models tab content missing");
-        app.theme_editor.preview_tab = 2;
-        let mut out = ctx.run_ui(input(), |ui| app.render(ui));
-        out.textures_delta.clear();
-        let joined = texts(&out).join(" ");
-        assert!(joined.contains("Demo GPU"), "engine tab content missing");
-        // The tab labels and the contrast line are always present.
+        assert!(joined.contains("ubuntu-24.04.iso"), "torrents tab after click");
+        // The contrast line is always present.
         assert!(joined.contains(&i18n::tr("Interactive preview")));
         assert!(joined.contains(&i18n::tr("Contrast:")), "contrast line missing");
         crate::ui::theme::install(

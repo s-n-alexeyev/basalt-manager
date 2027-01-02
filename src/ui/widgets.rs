@@ -497,6 +497,26 @@ pub fn tool_button_sub(
     tool_button_state(ui, icon, label, Some(sub), enabled, false)
 }
 
+/// Toolbar cell that OPENS A DROPDOWN (user request 02.01.2027: «селектор
+/// тем и акцентный цвет сделай как остальные кнопки, чтобы не выбивалось из
+/// общего стиля»): identical ribbon-cell geometry to [`tool_button`] (same
+/// height, caption font, hover/active fills), but the glyph slot holds a
+/// colour swatch instead of a vector icon and a small ▾ chevron hints the
+/// popup. `id` is caller-chosen so tests and focus logic can reference the
+/// cell; `selected` paints the pressed/active fill while the popup is open.
+pub fn tool_selector(
+    ui: &mut Ui,
+    id: egui::Id,
+    icon: Option<VectorIcon>,
+    swatch: Option<Color32>,
+    label: &str,
+    sub: &str,
+    enabled: bool,
+    selected: bool,
+) -> Response {
+    tool_cell_state(ui, id, icon, swatch, label, Some(sub), enabled, selected, true)
+}
+
 fn tool_button_state(
     ui: &mut Ui,
     icon: VectorIcon,
@@ -504,6 +524,36 @@ fn tool_button_state(
     sub: Option<&str>,
     enabled: bool,
     selected: bool,
+) -> Response {
+    let id = ui.next_auto_id();
+    tool_cell_state(
+        ui,
+        id,
+        Some(icon),
+        None,
+        label,
+        sub,
+        enabled,
+        selected,
+        false,
+    )
+}
+
+/// Shared ribbon-cell painter behind [`tool_button`], [`tool_toggle`],
+/// [`tool_button_sub`] and [`tool_selector`]: icon-or-swatch glyph on top,
+/// wrapped caption lines centred below, theme hover/active fills, optional
+/// dropdown chevron. Keeps every toolbar cell on ONE geometry so pickers
+/// never «выбиваются из общего стиля» (user request 02.01.2027).
+fn tool_cell_state(
+    ui: &mut Ui,
+    id: egui::Id,
+    icon: Option<VectorIcon>,
+    swatch: Option<Color32>,
+    label: &str,
+    sub: Option<&str>,
+    enabled: bool,
+    selected: bool,
+    chevron: bool,
 ) -> Response {
     let visuals = ui.visuals().clone();
     let cap_font = FontId::proportional(TOOL_CAP_FONT_PX);
@@ -538,7 +588,11 @@ fn tool_button_state(
     } else {
         Sense::hover()
     };
-    let (rect, resp) = ui.allocate_at_least(vec2(cell_w, h), sense);
+    // Advance the layout cursor with the cell size, THEN register the
+    // interaction under the caller-chosen id (the auto id from
+    // `allocate_space` is unused).
+    let (_auto_id, rect) = ui.allocate_space(vec2(cell_w, h));
+    let resp = ui.interact(rect, id, sense);
     let hovered = enabled && (ui.rect_contains_pointer(rect) || resp.hovered());
     let pressed = enabled && resp.is_pointer_button_down_on();
     let fill = if selected {
@@ -564,15 +618,34 @@ fn tool_button_state(
     } else {
         visuals.weak_text_color()
     };
-    // Icon top-centred, caption lines centred below it (ribbon cell).
+    // Glyph top-centred, caption lines centred below it (ribbon cell).
     let ix = rect.center().x - TOOL_ICON_PX / 2.0;
     let iy = rect.top() + TOOL_CELL_PAD;
-    crate::ui::vector_icons::paint_icon(
-        ui,
-        Rect::from_min_size(pos2(ix, iy), vec2(TOOL_ICON_PX, TOOL_ICON_PX)),
-        icon,
-        color,
-    );
+    let glyph = Rect::from_min_size(pos2(ix, iy), vec2(TOOL_ICON_PX, TOOL_ICON_PX));
+    match swatch {
+        Some(c) => {
+            ui.painter()
+                .rect_filled(glyph, CornerRadius::same(4), c);
+        }
+        None => {
+            if let Some(icon) = icon {
+                crate::ui::vector_icons::paint_icon(ui, glyph, icon, color);
+            }
+        }
+    }
+    if chevron {
+        ui.painter().text(
+            rect.right_top() + vec2(-2.0, 1.0),
+            egui::Align2::RIGHT_TOP,
+            "▾",
+            FontId::proportional(8.0),
+            if enabled {
+                visuals.weak_text_color()
+            } else {
+                color
+            },
+        );
+    }
     let mut y = iy + TOOL_ICON_PX + TOOL_CAP_GAP;
     for l in lines.iter().chain(sub_lines.iter()) {
         ui.painter().text(

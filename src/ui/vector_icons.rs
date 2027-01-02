@@ -139,11 +139,15 @@ pub enum VectorIcon {
     TabPeers,
     TabWebseeds,
     TabFiles,
+    /// Artist palette: the theme picker toolbar cell (user request
+    /// 02.01.2027: «селектор тем и акцентный цвет сделай как остальные
+    /// кнопки»).
+    Palette,
 }
 
 impl VectorIcon {
     /// Every icon variant — used by tests and the asset rasteriser.
-    pub const ALL: [VectorIcon; 57] = [
+    pub const ALL: [VectorIcon; 58] = [
         VectorIcon::Home,
         VectorIcon::Models,
         VectorIcon::Monitoring,
@@ -201,6 +205,7 @@ impl VectorIcon {
         VectorIcon::TabPeers,
         VectorIcon::TabWebseeds,
         VectorIcon::TabFiles,
+        VectorIcon::Palette,
     ];
 
     pub fn page_icon(page: crate::ui::main_window::MainPage) -> Self {
@@ -284,6 +289,7 @@ impl VectorIcon {
             // 30.12.2026: «для файлов нужен значок папки»); the old
             // qBittorrent-style tab_files.svg is removed.
             VectorIcon::TabFiles => include_str!("../../assets/icons/folder.svg"),
+            VectorIcon::Palette => include_str!("../../assets/icons/palette.svg"),
         }
     }
 }
