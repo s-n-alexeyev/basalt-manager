@@ -1888,7 +1888,10 @@ impl HomePage {
                 .open_bool(&mut menu_open)
                 .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
                 .layout(egui::Layout::top_down_justified(Align::Min))
-                .width(menu_w)
+                // The list matches the selector cell width (user request
+                // 02.01.2027: «содержимое должно равняться по ширине самому
+                // селектору!»), not the old full menu width.
+                .width(strip_w)
                 .show(|ui| {
                     model_menu_rows(ui, &rows, &mut model_pick, action_idle);
                 });
