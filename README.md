@@ -1,4 +1,4 @@
-# <img src="pics/app-icon.png" width="24" alt="basalt-manager"> basalt-manager
+# basalt-manager
 
 [![Release](https://img.shields.io/github/v/release/s-n-alexeyev/basalt-manager?label=release&color=blue)](https://github.com/s-n-alexeyev/basalt-manager/releases/latest)
 ![Rust](https://img.shields.io/badge/rust-2024_edition-orange)
@@ -19,7 +19,6 @@ interactive preview, and Windows service (SCM) support.
 
 ## Contents
 
-- [Screenshots](#screenshots)
 - [Features](#features)
 - [Usage](#usage)
 - [Requirements](#requirements)
@@ -30,20 +29,6 @@ interactive preview, and Windows service (SCM) support.
 - [Repository layout](#repository-layout)
 - [License](#license)
 - [Donate](#donate)
-
-## Screenshots
-
-| Overview | Models |
-| --- | --- |
-| ![Overview](pics/overview.png) | ![Models](pics/models.png) |
-
-| Engine | Torrents |
-| --- | --- |
-| ![Engine](pics/engine.png) | ![Torrents](pics/torrents.png) |
-
-| Settings |
-| --- |
-| ![Settings](pics/settings.png) |
 
 ## Features
 
@@ -60,6 +45,8 @@ interactive preview, and Windows service (SCM) support.
 
 ### Overview dashboard (new)
 
+<img src="pics/overview.png" alt="Overview dashboard" width="760">
+
 - **Decode / Prefill throughput** graphs in tok/s over the last seconds, with the current
   decode rate and slot state («1 slot · busy», «Generating: N tok/s»).
 - **Experts hex map**: resident experts of the loaded MoE model coloured by residency
@@ -72,6 +59,8 @@ interactive preview, and Windows service (SCM) support.
   toggle with the «Basalt is running / stopped» state.
 
 ### Models manager
+
+<img src="pics/models.png" alt="Models manager" width="760">
 
 - Installed files and the Hugging Face catalog in one sortable table (model, size, downloads,
   likes); multi-part packs (`NAME-01.basalt`, …) appear as a single row with the summed size.
@@ -87,6 +76,8 @@ interactive preview, and Windows service (SCM) support.
 
 ### Torrents (new)
 
+<img src="pics/torrents.png" alt="Torrents page" width="760">
+
 - A full torrent manager in its own page: open / create / search torrents, magnet and info
   hash support, state filters (seeding / downloading / stopped / error) and per-tracker
   filters, per-row size / progress / status / seeds / peers / download / upload columns.
@@ -97,6 +88,8 @@ interactive preview, and Windows service (SCM) support.
   torrent client through its magnet link (or copies the magnet when none is registered).
 
 ### Engine page
+
+<img src="pics/engine.png" alt="Engine page" width="760">
 
 - **Hardware**: one card per GPU (VRAM usage meter, GPU load, power, temperature, «GB held by
   the engine») plus the system block (graphics driver / CUDA, CPU, memory, uptime, engine
@@ -128,6 +121,8 @@ interactive preview, and Windows service (SCM) support.
   `~/.local/bin`, `~/.cargo/bin`, PATH on Unix), so a fresh install is seen immediately.
 
 ### Settings
+
+<img src="pics/settings.png" alt="Settings" width="760">
 
 - Tabs **Engine / Interface / Theme / Torrents**. Engine: systemd service name, sudo password
   (salted hash only, asked lazily), launch mode (service or command) and command, autostart
@@ -244,10 +239,10 @@ GPL-3.0-or-later — see [LICENSE](LICENSE).
 
 ## Donate
 
-The app is free and open source; if it saves you time, you can support its development:
+Support the development the way the engine project does:
 
-- **PayPal**: [paypal.me/acenotass](https://paypal.me/acenotass)
-- **Bitcoin (BTC)**: `bc1qgv99594a4yrnsm6lhmej228rf0avygz73zjjy`
-- **Ethereum (ETH)**: `0x73A79e93900Ca6526783dD70cd435e2644c9C8C5`
+- **GitHub Sponsors**: [jesdga95](https://github.com/sponsors/jesdga95)
+- **Ko-fi**: [ko-fi.com/jesdga](https://ko-fi.com/jesdga)
+- **PayPal**: [paypal.me/jesdga](https://paypal.me/jesdga)
 
-(The same links live in the app: About → Donate.)
+(The same links live in the engine repository's sponsor block.)
