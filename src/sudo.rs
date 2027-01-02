@@ -543,6 +543,9 @@ impl Sudo {
             for line in text.lines() {
                 if let Some(value) = Self::parse_reg_path_line(line) {
                     for dir in value.split(';') {
+                        // REG_EXPAND_SZ keeps `%NAME%` unexpanded in `reg`
+                        // output; expand before probing.
+                        let dir = expand_percent_vars(dir.trim());
                         let dir = dir.trim();
                         if !dir.is_empty() {
                             dirs.push(std::path::PathBuf::from(dir));
@@ -711,6 +714,48 @@ impl Sudo {
     }
 }
 
+/// Expand `%NAME%` references in a registry PATH entry (`REG_EXPAND_SZ`
+/// keeps them unexpanded in `reg query` output). Unknown names and an
+/// unterminated `%` are kept verbatim. Matching is case-insensitive like
+/// environment names on Windows.
+fn expand_percent_vars(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    let mut rest = value;
+    while let Some(start) = rest.find('%') {
+        out.push_str(&rest[..start]);
+        let after = &rest[start + 1..];
+        match after.find('%') {
+            Some(end) => {
+                let name = &after[..end];
+                let found = if name.is_empty() {
+                    None
+                } else {
+                    std::env::var(name).ok().or_else(|| {
+                        std::env::vars()
+                            .find(|(k, _)| k.eq_ignore_ascii_case(name))
+                            .map(|(_, v)| v)
+                    })
+                };
+                match found {
+                    Some(val) => out.push_str(&val),
+                    None => {
+                        out.push('%');
+                        out.push_str(name);
+                        out.push('%');
+                    }
+                }
+                rest = &after[end + 1..];
+            }
+            None => {
+                out.push_str(&rest[start..]);
+                rest = "";
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
 /// `%Y%m%d-%H%M%S` in local time.
 fn timestamp_compact() -> String {
     let now = SystemTime::now()
@@ -817,6 +862,37 @@ mod tests {
         }
         std::fs::remove_dir_all(&tmp).ok();
         assert!(p.contains("WindowsApps"), "msix alias probed: {p}");
+    }
+
+    /// Regression for the uv probe bug (user report 02.01.2027): spawning
+    /// with a missing `current_dir` fails before the binary starts (Windows
+    /// error 267 / Unix ENOENT) — capturing that as code 127 made every
+    /// fresh-install uv check report «uv not found».
+    #[test]
+    fn run_plain_in_dir_missing_dir_fails_before_spawn() {
+        let tmp = std::env::temp_dir().join(format!("bm-missing-cwd-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let res = Sudo::new("").run_plain_in_dir(&["true".to_string()], &tmp);
+        assert!(!res.success(), "missing cwd must fail: {res:?}");
+        assert_eq!(res.code, 127);
+    }
+
+    /// REG_EXPAND_SZ PATH entries reference `%LOCALAPPDATA%` etc.; `reg`
+    /// prints them unexpanded, so the probe must expand them.
+    #[test]
+    fn expand_percent_vars_expands_known_names_only() {
+        unsafe { std::env::set_var("BM_EXPAND_TEST_DIR", r"C:\Users\x\AppData\Local") };
+        assert_eq!(
+            expand_percent_vars(r"%BM_EXPAND_TEST_DIR%\Microsoft\WinGet\Links"),
+            r"C:\Users\x\AppData\Local\Microsoft\WinGet\Links"
+        );
+        assert_eq!(
+            expand_percent_vars(r"C:\a;%BM_EXPAND_UNSET%\b"),
+            r"C:\a;%BM_EXPAND_UNSET%\b"
+        );
+        assert_eq!(expand_percent_vars("100% done"), "100% done");
+        assert_eq!(expand_percent_vars(r"C:\plain\path"), r"C:\plain\path");
+        unsafe { std::env::remove_var("BM_EXPAND_TEST_DIR") };
     }
 
     /// `reg query <key> /v Path` line parsing: the value may contain

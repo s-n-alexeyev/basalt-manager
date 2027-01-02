@@ -987,10 +987,29 @@ pub fn install_uv_auto() -> Result<(), String> {
     res
 }
 
-fn uv_missing(sudo: &Sudo, target_dir: &Path) -> bool {
-    !sudo
-        .run_plain_in_dir(&[sudo.uv_program(), "--version".to_string()], target_dir)
-        .success()
+/// Run `uv --version` through the resolved program and log the outcome.
+///
+/// Runs in the process's own working directory — NOT in `target_dir`: on a
+/// fresh install `target_dir` (`C:\Program Files\basalt`) does not exist yet
+/// when the check runs from `ui/install.rs` (before `install_engine`'s
+/// `mkdir`). `CreateProcess` with a missing current directory fails with
+/// error 267, so the probe reported uv as missing even when uv was already
+/// installed (user report 02.01.2027: «приложение всё равно не видит
+/// установленный пакет»). `uv --version` does not depend on the cwd.
+fn uv_probe(sudo: &Sudo) -> crate::sudo::CmdResult {
+    let program = sudo.uv_program();
+    let res = sudo.run_plain(&[program.clone(), "--version".to_string()]);
+    uv_log(&format!(
+        "uv probe: program={program} code={} stdout={:?} stderr={:?}",
+        res.code,
+        res.stdout.trim(),
+        res.stderr.trim()
+    ));
+    res
+}
+
+fn uv_missing(sudo: &Sudo) -> bool {
+    !uv_probe(sudo).success()
 }
 
 /// winget command line for the uv install (user report 02.01.2027:
@@ -1074,11 +1093,8 @@ pub fn ensure_uv_installed(
     sudo: &Sudo,
     target_dir: &Path,
 ) -> Result<(), String> {
-    let missing = uv_missing(sudo, target_dir);
-    uv_log(&format!(
-        "uv probe: missing={missing} resolved={}",
-        sudo.uv_program()
-    ));
+    let missing = uv_missing(sudo);
+    uv_log(&format!("uv check: missing={missing}"));
     if !missing {
         return Ok(());
     }
@@ -1126,25 +1142,34 @@ pub fn ensure_uv_installed(
         if let Some(sh) = shared {
             crate::ui::install::notify(sh, &i18n::tr("Installing uv…"));
         }
-        let install = if winget_first {
+        let mut install = Ok(());
+        if winget_first {
             match install_uv_winget() {
-                Ok(()) => Ok(()),
-                Err(e) => {
-                    uv_log(&format!("{e}; falling back to the zip distribution"));
-                    install_uv_auto()
-                }
+                Ok(()) => {}
+                Err(e) => uv_log(&format!("{e}; winget did not report success")),
+            }
+            // `winget install` exits non-zero when the package is already
+            // installed and no upgrade is available («Найден существующий
+            // установленный пакет… Доступные обновления не найдены»), so its
+            // exit code says nothing about whether uv is usable. Re-probe and
+            // only fall back to the zip when uv is still missing.
+            if uv_missing(sudo) {
+                uv_log("uv still missing after winget; falling back to the zip distribution");
+                install = install_uv_auto();
+            } else {
+                uv_log("uv resolvable after winget; zip fallback skipped");
             }
         } else {
-            install_uv_auto()
-        };
+            install = install_uv_auto();
+        }
         if let Err(e) = install {
             uv_log(&format!("uv install failed: {e}"));
             return Err(format!(
                 "uv install failed ({e}); manual install: https://github.com/astral-sh/uv"
             ));
         }
-        let missing = uv_missing(sudo, target_dir);
-        uv_log(&format!("final probe uv_missing={missing}"));
+        let missing = uv_missing(sudo);
+        uv_log(&format!("final probe missing={missing}"));
         if missing {
             return Err("uv installed but still not resolvable".to_string());
         }
@@ -2257,6 +2282,36 @@ fn _unused() {
 
 #[cfg(test)]
 mod tests {
+    /// Regression (user report 02.01.2027: «приложение всё равно не видит
+    /// установленный пакет»): the probe used to run `uv --version` with
+    /// `current_dir = target_dir`, which does not exist yet on a fresh
+    /// install (the offer check runs before `install_engine` creates it) —
+    /// spawn failed and uv was reported missing even when installed.
+    #[cfg(unix)]
+    #[test]
+    fn uv_probe_does_not_depend_on_missing_target_dir() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("bm-fake-uv-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let uv = dir.join("uv");
+        std::fs::write(&uv, "#!/bin/sh\necho 'uv 0.14.0'\n").unwrap();
+        std::fs::set_permissions(&uv, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let old_path = std::env::var_os("PATH");
+        let mut new_path = dir.clone().into_os_string();
+        if let Some(p) = &old_path {
+            new_path.push(":");
+            new_path.push(p);
+        }
+        unsafe { std::env::set_var("PATH", &new_path) };
+        let missing = super::uv_missing(&crate::sudo::Sudo::new(""));
+        match old_path {
+            Some(v) => unsafe { std::env::set_var("PATH", v) },
+            None => unsafe { std::env::remove_var("PATH") },
+        }
+        std::fs::remove_dir_all(&dir).ok();
+        assert!(!missing, "uv found via PATH with no target_dir involved");
+    }
+
     /// The winget command line matches the user-specified command
     /// (user report 02.01.2027: «winget install --id=astral-sh.uv -e это
     /// команда для установки»).
