@@ -977,6 +977,9 @@ mod tests {
     #[test]
     fn overview_hero_v2_keys_present_in_every_locale() {
         let keys = [
+            // Header endpoint link (user request 02.01.2027).
+            "Copy endpoint URL",
+            "Engine endpoint copied.",
             "all slots",
             "last 2 s",
             "last request",

@@ -1859,13 +1859,17 @@ impl HomePage {
             let avail = ui.available_width();
             let menu_w =
                 (avail - MODEL_STRIP_RIGHT_RESERVE).clamp(MODEL_MENU_MIN_W, MODEL_MENU_MAX_W);
+            // The selector cell is a third narrower than the model list
+            // (user request 02.01.2027: «селектор модели сделай на треть уже»);
+            // the popup keeps the full menu width.
+            let strip_w = menu_w * 2.0 / 3.0;
             let strip_enabled = active && !rows.is_empty();
             let strip_resp = model_strip(
                 ui,
                 loaded_model.as_deref(),
                 loaded_model.is_some(),
                 strip_enabled,
-                menu_w,
+                strip_w,
             );
             if strip_resp.clicked() {
                 menu_open = !menu_open;
@@ -1905,6 +1909,38 @@ impl HomePage {
                     } else {
                         EngineAction::Start
                     });
+                }
+                // Clickable engine endpoint to the LEFT of the start toggle
+                // (user request 02.01.2027): a click copies the URL to the
+                // clipboard.
+                ui.add_space(12.0);
+                let endpoint =
+                    crate::engine::resolve_monitor_url(&shared.config(), &shared.sudo);
+                let accent: Color32 = crate::ui::theme::current(ui).tokens.accent.into();
+                // Explicit allocate + paint: in a `right_to_left` layout
+                // `ui.label()` plus a separate `ui.interact()` ended up with
+                // the hit rect and the painted galley at different positions.
+                let galley = ui.ctx().fonts_mut(|f| {
+                    f.layout_no_wrap(endpoint.clone(), FontId::proportional(12.0), accent)
+                });
+                let (rect, resp) = ui.allocate_exact_size(galley.size(), egui::Sense::click());
+                ui.painter().galley(rect.left_top(), galley, accent);
+                // Link underline under the galley.
+                ui.painter().rect_filled(
+                    egui::Rect::from_min_size(
+                        egui::pos2(rect.left(), rect.bottom() - 1.0),
+                        egui::vec2(rect.width(), 1.0),
+                    ),
+                    0.0,
+                    accent,
+                );
+                let ep_resp = resp.on_hover_text(i18n::tr("Copy endpoint URL"));
+                if ep_resp.hovered() {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                }
+                if ep_resp.clicked() {
+                    ui.ctx().copy_text(endpoint.clone());
+                    crate::ui::install::notify(shared, &i18n::tr("Engine endpoint copied."));
                 }
             });
         });
@@ -4580,8 +4616,9 @@ mod tests {
             (track_rect.right() - (size.x - 12.0)).abs() < 1.5,
             "toggle block must sit at the right edge with the standard 12 px margin: {track_rect:?}"
         );
-        // Strip width equals the popup width constant (same menu_w passed to
-        // both); at 1280 px it reaches the shared 460 px maximum.
+        // The selector cell is two thirds of the shared menu width (user
+        // request 02.01.2027: «селектор модели сделай на треть уже»); at
+        // 1280 px the menu reaches the shared 460 px maximum.
         let strip_rect = out
             .shapes
             .iter()
@@ -4595,8 +4632,16 @@ mod tests {
             })
             .expect("Overview model strip rect");
         assert!(
-            (strip_rect.width() - MODEL_MENU_MAX_W).abs() < 1.5,
-            "strip width must match the shared list width: {strip_rect:?}"
+            (strip_rect.width() - MODEL_MENU_MAX_W * 2.0 / 3.0).abs() < 1.5,
+            "strip width must be two thirds of the menu width: {strip_rect:?}"
+        );
+        // The clickable engine endpoint sits in the header (left of the
+        // start toggle).
+        let endpoint = crate::engine::resolve_monitor_url(&shared.config(), &shared.sudo);
+        let joined = texts(&out).join(" ");
+        assert!(
+            joined.contains(&endpoint),
+            "endpoint must show in the header: {endpoint} not in {joined}"
         );
         // Plain downward triangle indicator (3-point path) instead of the
         // old eject glyph.
@@ -4674,6 +4719,61 @@ mod tests {
             )),
             "no green loaded dot when the strip shows Choose a model"
         );
+    }
+
+    /// Clicking the engine endpoint in the header copies its URL to the
+    /// clipboard (user request 02.01.2027: «добавь сюда кликабельный
+    /// эндпоинт движка»).
+    #[test]
+    fn overview_header_endpoint_click_copies_url() {
+        let _lang = crate::ui::lang_test_guard();
+        let _guard = crate::ui::measure_guard();
+        let (_rt, shared) = shared();
+        let mut home = HomePage::new(shared.clone());
+        home.engine_probe.active = true;
+        home.last_models_poll = Instant::now();
+        home.server_models = vec![];
+        let endpoint = crate::engine::resolve_monitor_url(&shared.config(), &shared.sudo);
+        let ctx = egui::Context::default();
+        let size = egui::vec2(1280.0, 820.0);
+        // First pass: locate the endpoint galley.
+        let mut out = ctx.run_ui(raw_input_with_pointer(size, None), |ui| {
+            let _ = home.render(ui);
+        });
+        out.textures_delta.clear();
+        let pos = out
+            .shapes
+            .iter()
+            .find_map(|sh| match &sh.shape {
+                egui::Shape::Text(t) if t.galley.text() == endpoint => {
+                    Some(t.pos + t.galley.size() * 0.5)
+                }
+                _ => None,
+            })
+            .expect("endpoint galley in the header");
+        // Second pass: click it.
+        let mut input = raw_input_with_pointer(size, Some(pos));
+        input.events.push(egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::default(),
+        });
+        input.events.push(egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::default(),
+        });
+        let mut out2 = ctx.run_ui(input, |ui| {
+            let _ = home.render(ui);
+        });
+        out2.textures_delta.clear();
+        let copied = out2.platform_output.commands.iter().find_map(|c| match c {
+            egui::OutputCommand::CopyText(t) => Some(t.clone()),
+            _ => None,
+        });
+        assert_eq!(copied.as_deref(), Some(endpoint.as_str()));
     }
 
     /// The model strip names the current engine action after the model

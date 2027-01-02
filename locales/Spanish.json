@@ -953,6 +953,8 @@
     "Engine dependencies install failed: {err}": "No se pudieron instalar las dependencias del motor: {err}",
     "uv not found": "uv no encontrado",
     "The engine is not installed. Install it on the Versions tab first.": "El motor no está instalado. Instálalo primero en la pestaña Versiones.",
-    "The engine was not started: required components are missing.": "El motor no se inició: faltan componentes necesarios."
+    "The engine was not started: required components are missing.": "El motor no se inició: faltan componentes necesarios.",
+    "Copy endpoint URL": "Copiar URL del endpoint",
+    "Engine endpoint copied.": "URL del endpoint del motor copiado."
   }
 }

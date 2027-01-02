@@ -962,6 +962,8 @@
     "Engine dependencies install failed: {err}": "Не ўдалося ўсталяваць залежнасці рухавіка: {err}",
     "uv not found": "uv не знойдзены",
     "The engine is not installed. Install it on the Versions tab first.": "Рухавік не ўсталяваны. Спачатку ўсталявайце яго на ўкладцы «Версіі».",
-    "The engine was not started: required components are missing.": "Рухавік не запускаецца: адсутнічаюць неабходныя кампаненты."
+    "The engine was not started: required components are missing.": "Рухавік не запускаецца: адсутнічаюць неабходныя кампаненты.",
+    "Copy endpoint URL": "Капіяваць URL эндпойнта",
+    "Engine endpoint copied.": "URL эндпойнта скапіяваны."
   }
 }

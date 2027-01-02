@@ -929,6 +929,8 @@
     "Engine dependencies install failed: {err}": "エンジンの依存関係をインストールできませんでした: {err}",
     "uv not found": "uv が見つかりません",
     "The engine is not installed. Install it on the Versions tab first.": "エンジンはインストールされていません。先に「バージョン」タブからインストールしてください。",
-    "The engine was not started: required components are missing.": "エンジンは起動しませんでした：必要なコンポーネントがありません。"
+    "The engine was not started: required components are missing.": "エンジンは起動しませんでした：必要なコンポーネントがありません。",
+    "Copy endpoint URL": "エンドポイント URL をコピー",
+    "Engine endpoint copied.": "エンジンのエンドポイント URL をコピーしました。"
   }
 }
