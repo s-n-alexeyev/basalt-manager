@@ -653,6 +653,11 @@ mod tests {
             "Installing missing engine dependencies…",
             "Engine dependencies installed.",
             "Engine dependencies install failed: {err}",
+            // Pre-start readiness gate (user request 02.01.2027).
+            "uv not found",
+            "Engine is not installed",
+            "The engine is not installed. Install it on the Versions tab first.",
+            "The engine was not started: required components are missing.",
         ];
         for (_stem, json) in BUILTIN_LOCALES {
             let v: serde_json::Value = serde_json::from_str(json).unwrap();

@@ -69,6 +69,18 @@ pub struct GpuPlanSummary {
     pub largest_context: BTreeMap<String, ContextLimit>,
 }
 
+/// Manager-side readiness checks (not the engine's own doctor): the pieces
+/// the manager installs/repairs before starting the engine (user request
+/// 02.01.2027: the start-check dialog must cover `uv` and the engine
+/// itself).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ManagerChecks {
+    /// Resolved `uv` (`path`, `--version` output) or `None` when no uv runs.
+    pub uv: Option<(PathBuf, String)>,
+    /// The engine binary was resolved (the engine is installed).
+    pub engine_installed: bool,
+}
+
 /// Result of running the diagnostic commands for one config text.
 #[derive(Debug, Clone, Default)]
 pub struct PreflightReport {
@@ -78,6 +90,9 @@ pub struct PreflightReport {
     pub doctor: Option<DoctorReport>,
     pub gpu: Option<GpuPlanSummary>,
     pub gpu_model: String,
+    /// Manager-side checks (uv, engine installed); filled by the caller that
+    /// has the `Shared`/`Sudo` context.
+    pub manager: ManagerChecks,
 }
 
 #[derive(Deserialize)]
@@ -388,10 +403,15 @@ pub async fn run_preflight(
     models_dir: Option<&Path>,
 ) -> PreflightReport {
     let mut report = PreflightReport::default();
+    // Manager-side readiness (user request 02.01.2027): filled here so every
+    // consumer (checks dialog, pre-start gate, post-failure diagnostics)
+    // sees the same uv / engine-installed state.
+    report.manager.uv = crate::engine_deps::uv_status();
     let Some(exe) = engine_bin.filter(|p| p.is_file()) else {
         return report;
     };
     report.available = true;
+    report.manager.engine_installed = true;
     if config_text.trim().is_empty() {
         return report;
     }
@@ -442,9 +462,13 @@ pub async fn run_preflight(
 }
 
 impl PreflightReport {
-    /// Any blocking problem (config errors, failed doctor checks, GPU plan
-    /// verdict other than ok/fits). Missing commands do not count as errors.
+    /// Any blocking problem (manager checks, config errors, failed doctor
+    /// checks, GPU plan verdict other than ok/fits). Missing commands do not
+    /// count as errors.
     pub fn has_problems(&self) -> bool {
+        if !self.manager.engine_installed || self.manager.uv.is_none() {
+            return true;
+        }
         if let Some(cc) = &self.config {
             if !cc.ok || !cc.errors.is_empty() {
                 return true;
@@ -470,9 +494,20 @@ impl PreflightReport {
 
     /// Human-readable lines for the Check Models / preflight dialog. Mostly
     /// technical engine wording (like the engine's own logs) with localized
-    /// headings.
+    /// headings. Manager-side readiness lines (uv, engine) come first.
     pub fn summary_lines(&self) -> Vec<String> {
         let mut lines: Vec<String> = Vec::new();
+        match &self.manager.uv {
+            Some((path, version)) => {
+                lines.push(format!("✓ {version} ({})", path.display()));
+            }
+            None => {
+                lines.push(format!("✗ {}", i18n::tr("uv not found")));
+            }
+        }
+        if !self.manager.engine_installed {
+            lines.push(format!("✗ {}", i18n::tr("Engine is not installed")));
+        }
         match &self.config {
             Some(cc) if cc.ok && cc.errors.is_empty() => {
                 lines.push(format!("✓ {}", i18n::tr("Config check passed")));
@@ -698,9 +733,37 @@ mod tests {
         assert!(lines.iter().any(|l| l.contains("experts: 60 in VRAM")));
         assert!(!lines.iter().any(|l| l.contains("No problems")));
 
-        let ok = PreflightReport::default();
+        let mut ok = PreflightReport::default();
+        ok.manager.engine_installed = true;
+        ok.manager.uv = Some((PathBuf::from("/usr/bin/uv"), "uv 0.14.0".into()));
         assert!(!ok.has_problems());
         assert!(ok.summary_lines().iter().any(|l| l.contains("No problems")));
+    }
+
+    /// Manager-side readiness feeds `has_problems` / `summary_lines`
+    /// (user request 02.01.2027: the start checks cover uv + engine).
+    #[test]
+    fn manager_checks_feed_problems_and_summary() {
+        let mut rep = PreflightReport::default();
+        rep.available = true;
+        rep.manager.engine_installed = true;
+        rep.manager.uv = Some((PathBuf::from("/usr/bin/uv"), "uv 0.14.0".into()));
+        assert!(!rep.has_problems());
+        assert!(rep
+            .summary_lines()
+            .iter()
+            .any(|l| l.starts_with('✓') && l.contains("uv 0.14.0")));
+        rep.manager.uv = None;
+        assert!(rep.has_problems());
+        assert!(rep
+            .summary_lines()
+            .iter()
+            .any(|l| l.starts_with('✗') && l.contains("uv not found")));
+        rep.manager.engine_installed = false;
+        assert!(rep
+            .summary_lines()
+            .iter()
+            .any(|l| l.contains("Engine is not installed")));
     }
 
     #[cfg(unix)]

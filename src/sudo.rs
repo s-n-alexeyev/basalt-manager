@@ -402,9 +402,11 @@ impl Sudo {
 
     /// Locate the `uv` executable. Windows: probe the known install
     /// locations before falling back to the bare name (PATH); other
-    /// platforms: the bare name (PATH). A uv installed outside
-    /// PATH (cargo bin, pip/pipx, scoop, chocolatey, LocalAppData) still
-    /// resolves (user report: «program not found» on Windows).
+    /// platforms: the manager tools dir, the standard uv installer
+    /// locations and PATH (the process PATH can be stale right after an
+    /// install). A uv installed outside PATH (cargo bin, pip/pipx, scoop,
+    /// chocolatey, LocalAppData) still resolves (user report: «program not
+    /// found» on Windows).
     pub fn uv_program(&self) -> String {
         #[cfg(windows)]
         {
@@ -412,8 +414,25 @@ impl Sudo {
         }
         #[cfg(not(windows))]
         {
-            "uv".to_string()
+            Self::uv_program_unix()
         }
+    }
+
+    /// Unix: the manager tools dir and the standard uv installer locations
+    /// first (the process PATH snapshot can be stale after an install), then
+    /// the bare name (PATH).
+    #[cfg(not(windows))]
+    fn uv_program_unix() -> String {
+        if let Ok(home) = std::env::var("HOME") {
+            let p = std::path::Path::new(&home);
+            for rel in [".basalt/bin/uv", ".local/bin/uv", ".cargo/bin/uv"] {
+                let c = p.join(rel);
+                if c.is_file() {
+                    return c.to_string_lossy().into_owned();
+                }
+            }
+        }
+        "uv".to_string()
     }
 
     /// Windows: locate the `uv` executable in the known install locations
@@ -484,6 +503,12 @@ impl Sudo {
             candidates.push(p.join(".local").join("bin").join("uv.exe"));
             candidates.push(p.join("scoop").join("shims").join("uv.exe"));
         }
+        // The manager's own tools dir (dep-repair / bundled-dist installs).
+        candidates.push(
+            crate::paths::engine_home_dir()
+                .join("bin")
+                .join("uv.exe"),
+        );
         candidates
             .push(std::path::Path::new(r"C:\ProgramData\chocolatey\bin\uv.exe").to_path_buf());
         // MSI installs usually land in Program Files and add a machine PATH
@@ -718,6 +743,7 @@ impl Sudo {
 /// keeps them unexpanded in `reg query` output). Unknown names and an
 /// unterminated `%` are kept verbatim. Matching is case-insensitive like
 /// environment names on Windows.
+#[cfg_attr(not(windows), allow(dead_code))]
 fn expand_percent_vars(value: &str) -> String {
     let mut out = String::with_capacity(value.len());
     let mut rest = value;
@@ -893,6 +919,29 @@ mod tests {
         assert_eq!(expand_percent_vars("100% done"), "100% done");
         assert_eq!(expand_percent_vars(r"C:\plain\path"), r"C:\plain\path");
         unsafe { std::env::remove_var("BM_EXPAND_TEST_DIR") };
+    }
+
+    /// Unix probe: the manager tools dir and the standard uv installer
+    /// locations come before the bare PATH name (user request 02.01.2027).
+    #[cfg(unix)]
+    #[test]
+    fn uv_program_unix_finds_local_bin_first() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = std::env::temp_dir().join(format!("bm-uv-probe-{}", std::process::id()));
+        let local = tmp.join(".local").join("bin");
+        std::fs::create_dir_all(&local).unwrap();
+        let uv = local.join("uv");
+        std::fs::write(&uv, b"#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&uv, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let old_home = std::env::var("HOME").ok();
+        unsafe { std::env::set_var("HOME", &tmp) };
+        let p = Sudo::new("").uv_program();
+        match old_home {
+            Some(v) => unsafe { std::env::set_var("HOME", v) },
+            None => unsafe { std::env::remove_var("HOME") },
+        }
+        std::fs::remove_dir_all(&tmp).ok();
+        assert_eq!(p, uv.to_string_lossy());
     }
 
     /// `reg query <key> /v Path` line parsing: the value may contain

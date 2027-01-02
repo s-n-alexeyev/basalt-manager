@@ -975,6 +975,9 @@
     "Engine dependencies": "اعتماديات المحرك",
     "Installing missing engine dependencies…": "جارٍ تثبيت اعتماديات المحرك الناقصة…",
     "Engine dependencies installed.": "تم تثبيت اعتماديات المحرك.",
-    "Engine dependencies install failed: {err}": "تعذّر تثبيت اعتماديات المحرك: {err}"
+    "Engine dependencies install failed: {err}": "تعذّر تثبيت اعتماديات المحرك: {err}",
+    "uv not found": "uv غير موجود",
+    "The engine is not installed. Install it on the Versions tab first.": "المحرك غير مثبت. ثبّته أولاً في علامة «الإصدارات».",
+    "The engine was not started: required components are missing.": "لم يبدأ المحرك: المكونات المطلوبة مفقودة."
   }
 }

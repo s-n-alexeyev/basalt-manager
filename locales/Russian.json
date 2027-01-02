@@ -1121,6 +1121,9 @@
     "Engine dependencies": "Зависимости движка",
     "Installing missing engine dependencies…": "Устанавливаю недостающие зависимости движка…",
     "Engine dependencies installed.": "Зависимости движка установлены.",
-    "Engine dependencies install failed: {err}": "Не удалось установить зависимости движка: {err}"
+    "Engine dependencies install failed: {err}": "Не удалось установить зависимости движка: {err}",
+    "uv not found": "uv не найден",
+    "The engine is not installed. Install it on the Versions tab first.": "Движок не установлен. Сначала установите его на вкладке «Версии».",
+    "The engine was not started: required components are missing.": "Движок не запущен: отсутствуют необходимые компоненты."
   }
 }

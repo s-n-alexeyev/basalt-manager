@@ -959,6 +959,9 @@
     "Engine dependencies": "Залежності рушія",
     "Installing missing engine dependencies…": "Встановлюю відсутні залежності рушія…",
     "Engine dependencies installed.": "Залежності рушія встановлено.",
-    "Engine dependencies install failed: {err}": "Не вдалося встановити залежності рушія: {err}"
+    "Engine dependencies install failed: {err}": "Не вдалося встановити залежності рушія: {err}",
+    "uv not found": "uv не знайдено",
+    "The engine is not installed. Install it on the Versions tab first.": "Рушій не встановлено. Спочатку встановіть його на вкладці «Версії».",
+    "The engine was not started: required components are missing.": "Рушій не запущено: відсутні необхідні компоненти."
   }
 }

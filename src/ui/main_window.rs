@@ -934,10 +934,24 @@ pub(crate) fn run_engine_action(shared: &Shared, action: EngineAction) -> Action
         })
     };
     let stop = || -> Result<(), String> { crate::ui::stop_backend_result_current(shared) };
+    // Pre-start readiness gate (user request 02.01.2027): a manual Start /
+    // Restart runs the engine checks first and shows the checks dialog when
+    // something is missing; the engine starts only once every check is
+    // green (closing the dialog cancels the start).
+    let gate = || -> Result<(), String> {
+        match crate::ui::start_check::gate_start(shared) {
+            crate::ui::start_check::StartGate::Start => Ok(()),
+            crate::ui::start_check::StartGate::OpenLog => {
+                shared.open_dialog(crate::ui::DialogKind::Logs);
+                Ok(())
+            }
+            crate::ui::start_check::StartGate::Cancel => Ok(()),
+        }
+    };
     let res = match action {
-        EngineAction::Start => start(),
+        EngineAction::Start => gate().and_then(|_| start()),
         EngineAction::Stop => stop(),
-        EngineAction::Restart => {
+        EngineAction::Restart => gate().and_then(|_| {
             let stop_res = stop();
             if let Err(e) = stop_res {
                 Err(e)
@@ -953,7 +967,7 @@ pub(crate) fn run_engine_action(shared: &Shared, action: EngineAction) -> Action
                     start()
                 }
             }
-        }
+        }),
     };
     ActionDone {
         action,
@@ -3464,6 +3478,19 @@ impl MainWindowApp {
             .rect(outer_rect, radius, bg, stroke, egui::StrokeKind::Inside);
         let actions = self.render_shell(ui, active_engine);
         self.apply_shell_actions(ui.ctx(), actions);
+        // Dependency-repair overlay (user request 02.01.2027: the uv install
+        // shows in the same window as cuBLAS/FFmpeg wherever the repair was
+        // started from — engine page, checks dialog, tray or overview).
+        let dep = self
+            .shared
+            .dep_repair
+            .lock()
+            .map(|s| (s.busy, s.lines.clone()))
+            .unwrap_or((false, Vec::new()));
+        if dep.0 {
+            crate::ui::engine_page::dep_repair_overlay(ui, dep.0, &dep.1);
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(250));
+        }
         // Edge/corner resize zones are registered on the root UI after all
         // content so they are the topmost hit target on the window border.
         self.render_resize_edges(ui, outer_rect);

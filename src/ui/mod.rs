@@ -21,6 +21,7 @@ pub mod password;
 pub mod prompt;
 pub mod settings;
 pub mod setup_wizard;
+pub mod start_check;
 pub mod start_remedy;
 pub mod theme;
 pub mod torrent_create;
@@ -229,6 +230,20 @@ pub struct Context {
     /// `config.json`; Save commits the selected theme id through the normal
     /// config path and Cancel clears this field.
     pub theme_preview: Mutex<Option<Arc<crate::theme::Theme>>>,
+    /// Live dependency-repair progress (user request 02.01.2027: the uv
+    /// install and every other repair step report into the SAME modal
+    /// overlay, drawn by the main window no matter where the repair was
+    /// started from — engine page, checks dialog, tray or overview card).
+    pub dep_repair: Mutex<DepRepairState>,
+}
+
+/// Live dependency-repair progress state, drawn by the main-window overlay.
+#[derive(Debug, Clone, Default)]
+pub struct DepRepairState {
+    /// A repair worker is running (overlay visible).
+    pub busy: bool,
+    /// Progress lines streamed by the worker (capped).
+    pub lines: Vec<String>,
 }
 
 pub type Shared = Arc<Context>;
@@ -270,6 +285,7 @@ pub fn new_context(cfg: Config, sudo: Sudo, rt: Handle) -> Shared {
                 .ok(),
         ),
         cfg_generation: Arc::new(AtomicU64::new(0)),
+        dep_repair: Mutex::new(DepRepairState::default()),
     })
 }
 
@@ -683,6 +699,28 @@ impl Context {
     pub fn with_config<R>(&self, f: impl FnOnce(&Config) -> R) -> R {
         let cfg = self.cfg.lock().unwrap();
         f(&cfg)
+    }
+    /// Begin a dependency-repair run (overlay visible, lines cleared).
+    pub fn dep_repair_begin(&self) {
+        if let Ok(mut s) = self.dep_repair.lock() {
+            s.busy = true;
+            s.lines.clear();
+        }
+    }
+    /// Append one progress line (capped at 500).
+    pub fn dep_repair_line(&self, line: String) {
+        if let Ok(mut s) = self.dep_repair.lock() {
+            if s.lines.len() >= 500 {
+                s.lines.remove(0);
+            }
+            s.lines.push(line);
+        }
+    }
+    /// Hide the overlay again (lines stay for the next run's clear).
+    pub fn dep_repair_end(&self) {
+        if let Ok(mut s) = self.dep_repair.lock() {
+            s.busy = false;
+        }
     }
     /// Install the host's dialog opener (called once at startup).
     pub fn install_dialog_opener(&self, opener: DialogOpener) {

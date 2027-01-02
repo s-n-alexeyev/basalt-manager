@@ -1,19 +1,36 @@
-//! Windows engine-dependency bootstrap (user request 31.12.2026: the startup
-//! engine checks report missing cuBLAS DLLs, missing FFmpeg libraries and a
-//! broken engine venv; the manager must detect these problems, propose the
-//! fix and download + install the missing pieces).
+//! Engine-dependency bootstrap (user request 31.12.2026: the startup engine
+//! checks report missing cuBLAS DLLs, missing FFmpeg libraries and a broken
+//! engine venv; the manager must detect these problems, propose the fix and
+//! download + install the missing pieces). User request 02.01.2027: the check
+//! dialog before a manual start must also cover `uv` (and the engine itself),
+//! and every install step — uv included — reports into the SAME modal overlay
+//! as cuBLAS/FFmpeg; the checks and the install are per-platform (Windows:
+//! redist zips beside `basalt.exe`, tools dir for uv; Linux: system package
+//! manager for cuBLAS/FFmpeg, release archive for uv).
 //!
 //! The pure helpers (issue detection, redist-zip selection, DLL selection,
-//! engine-root resolution) are platform-independent and unit-tested; the
-//! executor shells out to the system `curl.exe` (ships with Windows 10+),
-//! unpacks with the `zip` crate, writes the DLLs beside `basalt.exe` and
-//! recreates the engine venv with the bundled `uv.exe`.
+//! engine-root resolution, package-command tables) are platform-independent
+//! and unit-tested; the executors shell out to the system `curl.exe`
+//! (Windows 10+) / the package manager (Linux), unpack with the `zip` crate
+//! (or the system `tar`), write the DLLs beside `basalt.exe` and recreate
+//! the engine venv with `uv`.
 
 use std::path::{Path, PathBuf};
+
+use crate::sudo::Sudo;
 
 /// A missing engine dependency the manager knows how to install.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DepIssue {
+    /// `uv` is not resolvable (not bundled, not in any known location, not
+    /// in PATH). The manager installs it quietly into the tools dir; the
+    /// progress lines go to the dependency-repair overlay (user request
+    /// 02.01.2027: uv installs in the same window as cuBLAS/FFmpeg).
+    Uv,
+    /// The engine itself is not installed: `install_missing` cannot fix it
+    /// (it is a dialog-driven install flow); the caller handles this issue
+    /// separately.
+    Engine,
     /// cuBLAS 13 DLLs (`cublas64_13` / `cublasLt64_13`) missing beside the
     /// engine executable.
     Cublas,
@@ -53,10 +70,17 @@ pub enum DepEvent {
     Done(Result<(), String>),
 }
 
-/// The repairable problems a `basalt doctor` report contains, in check
-/// order and without duplicates.
+/// The repairable problems a preflight report contains, in check order and
+/// without duplicates. Manager-side readiness (engine installed, `uv`
+/// resolvable) comes first, then the doctor-mapped issues.
 pub fn issues_from_report(rep: &crate::engine_diag::PreflightReport) -> Vec<DepIssue> {
     let mut out: Vec<DepIssue> = Vec::new();
+    if !rep.manager.engine_installed {
+        out.push(DepIssue::Engine);
+    }
+    if rep.manager.uv.is_none() {
+        out.push(DepIssue::Uv);
+    }
     if let Some(doc) = &rep.doctor {
         for c in &doc.checks {
             if let Some(issue) = DepIssue::from_check(&c.id, &c.message) {
@@ -67,6 +91,22 @@ pub fn issues_from_report(rep: &crate::engine_diag::PreflightReport) -> Vec<DepI
         }
     }
     out
+}
+
+/// Resolve `uv` for this platform and verify it runs: `uv --version` in the
+/// manager's own working directory (never a not-yet-created engine dir — the
+/// 02.01.2027 Windows bug). `Sudo::uv_program()` already probes every known
+/// install location per platform (bundled dist, tools dir, WinGet links /
+/// MSIX alias / Program Files / registry PATH on Windows; `~/.basalt/bin`,
+/// `~/.local/bin`, `~/.cargo/bin`, PATH on Unix). Returns `(path, version)`.
+pub fn uv_status() -> Option<(PathBuf, String)> {
+    let sudo = Sudo::new("");
+    let program = sudo.uv_program();
+    let res = sudo.run_plain(&[program.clone(), "--version".to_string()]);
+    if res.code != 0 {
+        return None;
+    }
+    Some((PathBuf::from(program), res.stdout.trim().to_string()))
 }
 
 /// Directory listing of the NVIDIA cuBLAS redist for Windows x86_64.
@@ -135,26 +175,6 @@ pub fn tools_dir() -> PathBuf {
     crate::paths::engine_home_dir().join("bin")
 }
 
-/// The `uv.exe`: next to the manager executable (bundled dist), in the
-/// manager tools dir, else one from PATH.
-pub fn uv_exe() -> Option<PathBuf> {
-    if let Ok(exe) = std::env::current_exe() {
-        let near = exe.with_file_name("uv.exe");
-        if near.is_file() {
-            return Some(near);
-        }
-    }
-    let tools = tools_dir().join("uv.exe");
-    if tools.is_file() {
-        return Some(tools);
-    }
-    let path = std::env::var_os("PATH")?;
-    std::env::split_paths(&path).find_map(|d| {
-        let c = d.join("uv.exe");
-        c.is_file().then_some(c)
-    })
-}
-
 /// `uv.exe` / `uvx.exe` entries inside the astral-sh release zip.
 pub fn uv_zip_entry(name: &str) -> bool {
     let n = name.replace('\\', "/").to_lowercase();
@@ -188,15 +208,23 @@ pub fn resolve_engine_dir(configured: &str) -> PathBuf {
     crate::platform::engine_default_dir()
 }
 
-/// Download + install every missing dependency, reporting progress.
+/// Download + install every missing dependency, reporting progress. The
+/// `sudo` runner is used on Unix for the system package manager (cuBLAS /
+/// FFmpeg); Windows needs no elevation. `DepIssue::Engine` is never handled
+/// here — the engine install is a separate dialog-driven flow.
 #[cfg(windows)]
 pub fn install_missing(
     issues: &[DepIssue],
+    _sudo: &Sudo,
     engine_dir: &Path,
     progress: &dyn Fn(String),
 ) -> Result<(), String> {
     for issue in issues {
         match issue {
+            DepIssue::Engine => {
+                return Err("the engine install flow must run first".to_string())
+            }
+            DepIssue::Uv => install_uv(progress)?,
             DepIssue::Cublas => install_cublas(engine_dir, progress)?,
             DepIssue::Ffmpeg => install_ffmpeg(engine_dir, progress)?,
             DepIssue::Venv => install_venv(engine_dir, progress)?,
@@ -205,15 +233,28 @@ pub fn install_missing(
     Ok(())
 }
 
-/// Non-Windows hosts have no DLL bootstrap; the UI only offers the repair
-/// where it can actually run.
-#[cfg(not(windows))]
+/// Linux/Unix: uv from the release archive into the tools dir, venv via
+/// `uv sync`, cuBLAS / FFmpeg from the system package manager (user request
+/// 02.01.2027: «всё, включая cuBLAS/FFmpeg»; pacman/apt/dnf/zypper).
+#[cfg(unix)]
 pub fn install_missing(
-    _issues: &[DepIssue],
-    _engine_dir: &Path,
-    _progress: &dyn Fn(String),
+    issues: &[DepIssue],
+    sudo: &Sudo,
+    engine_dir: &Path,
+    progress: &dyn Fn(String),
 ) -> Result<(), String> {
-    Err("dependency install is Windows-only".to_string())
+    for issue in issues {
+        match issue {
+            DepIssue::Engine => {
+                return Err("the engine install flow must run first".to_string())
+            }
+            DepIssue::Uv => install_uv(progress)?,
+            DepIssue::Cublas => install_cublas_pkg(sudo, "cuBLAS", progress)?,
+            DepIssue::Ffmpeg => install_ffmpeg_pkg(sudo, progress)?,
+            DepIssue::Venv => install_venv(engine_dir, progress)?,
+        }
+    }
+    Ok(())
 }
 
 #[cfg(windows)]
@@ -261,13 +302,25 @@ fn install_ffmpeg(engine_dir: &Path, progress: &dyn Fn(String)) -> Result<(), St
     Ok(())
 }
 
-/// Find `uv.exe`, else download + unpack the astral-sh release zip into the
-/// manager tools dir.
+/// Resolve a usable `uv`: the existing one (any known location) if it runs,
+/// else download + unpack the platform release archive into the manager tools
+/// dir and verify again.
 #[cfg(windows)]
-fn ensure_uv(progress: &dyn Fn(String)) -> Result<PathBuf, String> {
-    if let Some(uv) = uv_exe() {
+fn uv_resolved(progress: &dyn Fn(String)) -> Result<PathBuf, String> {
+    if let Some((uv, _)) = uv_status() {
         return Ok(uv);
     }
+    install_uv(progress)?;
+    uv_status()
+        .map(|(uv, _)| uv)
+        .ok_or_else(|| "uv still not resolvable after install".to_string())
+}
+
+/// Quiet uv install into the tools dir (user request 02.01.2027: the uv
+/// install shows in the same modal overlay as cuBLAS/FFmpeg — no terminal
+/// window here; the winget terminal stays in the engine-install flow).
+#[cfg(windows)]
+fn install_uv(progress: &dyn Fn(String)) -> Result<(), String> {
     let dest = tools_dir();
     std::fs::create_dir_all(&dest).map_err(|e| format!("mkdir {}: {e}", dest.display()))?;
     let zip = std::env::temp_dir().join(format!("basalt-uv-{}.zip", std::process::id()));
@@ -282,7 +335,8 @@ fn ensure_uv(progress: &dyn Fn(String)) -> Result<PathBuf, String> {
     let _ = std::fs::remove_file(&zip);
     let uv = dest.join("uv.exe");
     if uv.is_file() {
-        Ok(uv)
+        progress(format!("uv: installed into {}", dest.display()));
+        Ok(())
     } else {
         Err(format!(
             "uv.exe missing after unpacking into {}",
@@ -291,6 +345,8 @@ fn ensure_uv(progress: &dyn Fn(String)) -> Result<PathBuf, String> {
     }
 }
 
+/// `uv sync` in the engine dir with the resolved uv (removing a broken venv
+/// first). Shared shape on both platforms.
 #[cfg(windows)]
 fn install_venv(engine_dir: &Path, progress: &dyn Fn(String)) -> Result<(), String> {
     let venv = engine_dir.join(".venv");
@@ -298,7 +354,7 @@ fn install_venv(engine_dir: &Path, progress: &dyn Fn(String)) -> Result<(), Stri
         progress("venv: removing the broken .venv".into());
         std::fs::remove_dir_all(&venv).map_err(|e| format!("remove .venv: {e}"))?;
     }
-    let uv = ensure_uv(progress)?;
+    let uv = uv_resolved(progress)?;
     progress(format!("venv: uv sync ({})", uv.display()));
     let out = crate::platform::hidden_command(&uv)
         .arg("sync")
@@ -309,6 +365,252 @@ fn install_venv(engine_dir: &Path, progress: &dyn Fn(String)) -> Result<(), Stri
         return Err(format!(
             "uv sync failed: {}",
             String::from_utf8_lossy(&out.stderr).trim()
+        ));
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Unix (Linux) implementation
+// ---------------------------------------------------------------------------
+
+/// astral-sh `uv` release archive for Linux x86_64.
+#[cfg(unix)]
+pub const UV_TAR_URL: &str =
+    "https://github.com/astral-sh/uv/releases/latest/download/uv-x86_64-unknown-linux-gnu.tar.gz";
+
+/// Resolve a usable `uv` on Unix: the existing one if it runs, else download
+/// the release archive and unpack `uv`/`uvx` into the tools dir.
+#[cfg(unix)]
+fn uv_resolved(progress: &dyn Fn(String)) -> Result<PathBuf, String> {
+    if let Some((uv, _)) = uv_status() {
+        return Ok(uv);
+    }
+    install_uv(progress)?;
+    uv_status()
+        .map(|(uv, _)| uv)
+        .ok_or_else(|| "uv still not resolvable after install".to_string())
+}
+
+/// Download the uv tar.gz and unpack `uv`/`uvx` into the tools dir (system
+/// `tar`; the archive layout may nest them in one directory).
+#[cfg(unix)]
+fn install_uv(progress: &dyn Fn(String)) -> Result<(), String> {
+    let dest = tools_dir();
+    std::fs::create_dir_all(&dest).map_err(|e| format!("mkdir {}: {e}", dest.display()))?;
+    let tar = std::env::temp_dir().join(format!("basalt-uv-{}.tar.gz", std::process::id()));
+    progress(format!("uv: downloading {UV_TAR_URL}"));
+    download_to_file(UV_TAR_URL, &tar)?;
+    progress("uv: unpacking".into());
+    let out = std::process::Command::new("tar")
+        .args(["-xzf", tar.to_str().ok_or("temp tar path")?, "-C"])
+        .arg(&dest)
+        .output()
+        .map_err(|e| format!("tar: {e}"))?;
+    let _ = std::fs::remove_file(&tar);
+    if !out.status.success() {
+        return Err(format!(
+            "tar: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
+    }
+    // The archive may keep `uv`/`uvx` at its root or in one nested dir.
+    for name in ["uv", "uvx"] {
+        let direct = dest.join(name);
+        if direct.is_file() {
+            continue;
+        }
+        if let Some(found) = find_file_recursively(&dest, name) {
+            std::fs::rename(&found, &direct)
+                .map_err(|e| format!("move {}: {e}", found.display()))?;
+        }
+    }
+    let uv = dest.join("uv");
+    if uv.is_file() {
+        progress(format!("uv: installed into {}", dest.display()));
+        Ok(())
+    } else {
+        Err(format!(
+            "uv missing after unpacking into {}",
+            dest.display()
+        ))
+    }
+}
+
+/// First file named `name` under `dir` (depth-first).
+#[cfg(unix)]
+fn find_file_recursively(dir: &Path, name: &str) -> Option<PathBuf> {
+    let entry = std::fs::read_dir(dir).ok()?;
+    for e in entry.flatten() {
+        let p = e.path();
+        if p.is_file() && p.file_name().is_some_and(|f| f == name) {
+            return Some(p);
+        }
+        if p.is_dir() {
+            if let Some(hit) = find_file_recursively(&p, name) {
+                return Some(hit);
+            }
+        }
+    }
+    None
+}
+
+/// Download `url` into `dest` with the async client (blocking here: the
+/// dependency worker runs on its own thread).
+#[cfg(unix)]
+fn download_to_file(url: &str, dest: &Path) -> Result<(), String> {
+    let rt = tokio::runtime::Runtime::new().map_err(|e| e.to_string())?;
+    rt.block_on(async {
+        let client = reqwest::Client::builder()
+            .user_agent("basalt-manager")
+            .build()
+            .map_err(|e| e.to_string())?;
+        let resp = client.get(url).send().await.map_err(|e| e.to_string())?;
+        if !resp.status().is_success() {
+            return Err(format!("download failed: HTTP {}", resp.status()));
+        }
+        let bytes = resp.bytes().await.map_err(|e| e.to_string())?;
+        std::fs::write(dest, &bytes).map_err(|e| e.to_string())
+    })
+}
+
+/// `uv sync` in the engine dir (same shape as Windows).
+#[cfg(unix)]
+fn install_venv(engine_dir: &Path, progress: &dyn Fn(String)) -> Result<(), String> {
+    let venv = engine_dir.join(".venv");
+    if venv.is_dir() {
+        progress("venv: removing the broken .venv".into());
+        std::fs::remove_dir_all(&venv).map_err(|e| format!("remove .venv: {e}"))?;
+    }
+    let uv = uv_resolved(progress)?;
+    progress(format!("venv: uv sync ({})", uv.display()));
+    let out = crate::platform::hidden_command(&uv)
+        .arg("sync")
+        .current_dir(engine_dir)
+        .output()
+        .map_err(|e| format!("uv sync: {e}"))?;
+    if !out.status.success() {
+        return Err(format!(
+            "uv sync failed: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
+    }
+    Ok(())
+}
+
+/// The system package manager present on this host.
+#[cfg(unix)]
+pub fn pkg_manager() -> Option<&'static str> {
+    for mgr in ["pacman", "apt-get", "dnf", "zypper"] {
+        let res = Sudo::new("").run_plain(&[mgr.to_string(), "--version".to_string()]);
+        if res.code == 0 {
+            return Some(mgr);
+        }
+    }
+    None
+}
+
+/// Install command for one issue under `mgr` (pure, unit-tested). `None` when
+/// the manager has no known package for the issue.
+#[cfg(unix)]
+pub fn pkg_install_cmd(mgr: &str, issue: DepIssue) -> Option<Vec<String>> {
+    let s = |v: &str| v.to_string();
+    match (mgr, issue) {
+        ("pacman", DepIssue::Cublas) => Some(vec![
+            s("pacman"),
+            s("-S"),
+            s("--needed"),
+            s("--noconfirm"),
+            s("cuda"),
+        ]),
+        ("pacman", DepIssue::Ffmpeg) => Some(vec![
+            s("pacman"),
+            s("-S"),
+            s("--needed"),
+            s("--noconfirm"),
+            s("ffmpeg"),
+        ]),
+        ("apt-get", DepIssue::Ffmpeg) => Some(vec![
+            s("apt-get"),
+            s("install"),
+            s("-y"),
+            s("ffmpeg"),
+        ]),
+        // Debian/Ubuntu: the CUDA 13 cuBLAS library package name varies by
+        // release; the candidates are tried in order by the caller.
+        ("apt-get", DepIssue::Cublas) => None,
+        ("dnf", DepIssue::Ffmpeg) => Some(vec![
+            s("dnf"),
+            s("install"),
+            s("-y"),
+            s("ffmpeg"),
+        ]),
+        ("zypper", DepIssue::Ffmpeg) => Some(vec![
+            s("zypper"),
+            s("--non-interactive"),
+            s("install"),
+            s("ffmpeg"),
+        ]),
+        _ => None,
+    }
+}
+
+/// cuBLAS package candidates for apt (tried in order; first present wins).
+#[cfg(unix)]
+pub const APT_CUBLAS_CANDIDATES: [&str; 3] = ["libcublas13", "libcublas-13-1", "nvidia-cuda-toolkit"];
+
+/// Install cuBLAS via the system package manager (sudo).
+#[cfg(unix)]
+fn install_cublas_pkg(sudo: &Sudo, label: &str, progress: &dyn Fn(String)) -> Result<(), String> {
+    let mgr = pkg_manager().ok_or_else(|| {
+        "no supported package manager (pacman/apt-get/dnf/zypper) found for cuBLAS".to_string()
+    })?;
+    progress(format!("{label}: installing via {mgr}"));
+    if mgr == "apt-get" {
+        for cand in APT_CUBLAS_CANDIDATES {
+            let probe = sudo.run_sudo(
+                &["apt-cache".to_string(), "show".to_string(), cand.to_string()],
+                None,
+            );
+            if probe.code == 0 {
+                let cmd = vec![
+                    "apt-get".to_string(),
+                    "install".to_string(),
+                    "-y".to_string(),
+                    cand.to_string(),
+                ];
+                return run_pkg(sudo, &cmd, progress);
+            }
+        }
+        return Err(
+            "no cuBLAS 13 package in the apt repositories; install CUDA 13 manually".to_string(),
+        );
+    }
+    let cmd = pkg_install_cmd(mgr, DepIssue::Cublas)
+        .ok_or_else(|| format!("{mgr} has no known cuBLAS package; install CUDA 13 manually"))?;
+    run_pkg(sudo, &cmd, progress)
+}
+
+/// Install FFmpeg via the system package manager (sudo).
+#[cfg(unix)]
+fn install_ffmpeg_pkg(sudo: &Sudo, progress: &dyn Fn(String)) -> Result<(), String> {
+    let mgr = pkg_manager().ok_or_else(|| {
+        "no supported package manager (pacman/apt-get/dnf/zypper) found for FFmpeg".to_string()
+    })?;
+    let cmd = pkg_install_cmd(mgr, DepIssue::Ffmpeg)
+        .ok_or_else(|| format!("{mgr} has no known FFmpeg package"))?;
+    run_pkg(sudo, &cmd, progress)
+}
+
+#[cfg(unix)]
+fn run_pkg(sudo: &Sudo, cmd: &[String], progress: &dyn Fn(String)) -> Result<(), String> {
+    progress(format!("{}: {}", cmd[0], cmd[1..].join(" ")));
+    let res = sudo.run_sudo(cmd, None);
+    if res.code != 0 {
+        return Err(format!(
+            "{}: {}",
+            cmd[0],
+            res.combined_output().trim()
         ));
     }
     Ok(())
@@ -469,5 +771,53 @@ mod tests {
         // answers (never panics, never empty).
         let d = resolve_engine_dir("");
         assert!(!d.as_os_str().is_empty());
+    }
+
+    /// Package-command table per manager (user request 02.01.2027: Linux
+    /// installs cuBLAS/FFmpeg from the system package manager).
+    #[cfg(unix)]
+    #[test]
+    fn pkg_install_cmd_covers_every_manager() {
+        assert!(pkg_install_cmd("pacman", DepIssue::Cublas).is_some());
+        assert!(pkg_install_cmd("pacman", DepIssue::Ffmpeg).is_some());
+        assert!(pkg_install_cmd("apt-get", DepIssue::Ffmpeg).is_some());
+        // apt cuBLAS goes through the candidate list, not a fixed command.
+        assert!(pkg_install_cmd("apt-get", DepIssue::Cublas).is_none());
+        assert!(pkg_install_cmd("dnf", DepIssue::Ffmpeg).is_some());
+        assert!(pkg_install_cmd("zypper", DepIssue::Ffmpeg).is_some());
+        assert!(pkg_install_cmd("pacman", DepIssue::Uv).is_none());
+        assert!(pkg_install_cmd("unknown-mgr", DepIssue::Ffmpeg).is_none());
+        assert!(APT_CUBLAS_CANDIDATES.contains(&"libcublas13"));
+    }
+
+    /// Manager-side readiness issues come first (engine, uv), then the
+    /// doctor-mapped ones (user request 02.01.2027).
+    #[test]
+    fn issues_from_report_puts_manager_issues_first() {
+        use crate::engine_diag::{DoctorCheck, DoctorReport, ManagerChecks, PreflightReport};
+        let mut rep = PreflightReport::default();
+        rep.manager.engine_installed = false;
+        rep.manager.uv = None;
+        rep.doctor = Some(DoctorReport {
+            schema: 1,
+            ok: false,
+            checks: vec![DoctorCheck {
+                id: "cublas".into(),
+                status: "fail".into(),
+                message: "cublas missing".into(),
+            }],
+        });
+        assert_eq!(
+            issues_from_report(&rep),
+            vec![
+                DepIssue::Engine,
+                DepIssue::Uv,
+                DepIssue::Cublas,
+            ]
+        );
+        let mut ok = PreflightReport::default();
+        ok.manager.engine_installed = true;
+        ok.manager.uv = Some((PathBuf::from("/usr/bin/uv"), "uv 0.14.0".into()));
+        assert!(issues_from_report(&ok).is_empty());
     }
 }

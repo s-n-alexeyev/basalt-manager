@@ -88,11 +88,11 @@ pub struct EnginePage {
     /// Checks dialog awaiting the user's choice.
     checks_dialog_rx: Option<Receiver<Option<CheckDialogAction>>>,
     checks_dialog_busy: bool,
-    /// Dependency-repair worker state (user request 31.12.2026): the modal
-    /// overlay shows the live action/progress lines while it runs.
-    dep_repair_busy: bool,
-    dep_repair_show: bool,
-    dep_repair_lines: Vec<String>,
+    /// Dependency-repair worker result channel (user request 31.12.2026).
+    /// The live progress lines live in `Shared::dep_repair` so the main
+    /// window can draw the same overlay wherever the repair was started
+    /// (user request 02.01.2027: uv installs in the same window as
+    /// cuBLAS/FFmpeg).
     dep_repair_rx: Option<Receiver<crate::engine_deps::DepEvent>>,
     /// Tab contents (lazily created; Config/Log reset on leave so they load
     /// the latest config / kill old log followers).
@@ -140,9 +140,6 @@ impl EnginePage {
             open_checks_dialog: false,
             checks_dialog_rx: None,
             checks_dialog_busy: false,
-            dep_repair_busy: false,
-            dep_repair_show: false,
-            dep_repair_lines: Vec::new(),
             dep_repair_rx: None,
             versions: None,
             config: None,
@@ -294,29 +291,22 @@ impl EnginePage {
             }
         }
         // Dependency-repair worker finished: re-run the checks and show the
-        // fresh result dialog.
+        // fresh result dialog. The progress lines were streamed straight
+        // into `Shared::dep_repair` by the worker (the main window draws
+        // the overlay from there).
         if let Some(rx) = &self.dep_repair_rx {
-            let mut events: Vec<crate::engine_deps::DepEvent> = Vec::new();
+            let mut done = false;
             while let Ok(ev) = rx.try_recv() {
-                events.push(ev);
-            }
-            for ev in events {
-                match ev {
-                    crate::engine_deps::DepEvent::Line(line) => {
-                        if self.dep_repair_lines.len() >= 500 {
-                            self.dep_repair_lines.remove(0);
-                        }
-                        self.dep_repair_lines.push(line);
-                    }
-                    crate::engine_deps::DepEvent::Done(_) => {
-                        self.dep_repair_rx = None;
-                        self.dep_repair_busy = false;
-                        self.dep_repair_show = false;
-                        // The fresh checks dialog shows the result.
-                        self.start_checks();
-                        self.open_checks_dialog = true;
-                    }
+                if matches!(ev, crate::engine_deps::DepEvent::Done(_)) {
+                    done = true;
                 }
+            }
+            if done {
+                self.dep_repair_rx = None;
+                self.shared.dep_repair_end();
+                // The fresh checks dialog shows the result.
+                self.start_checks();
+                self.open_checks_dialog = true;
             }
         }
         // Power action completion.
@@ -409,7 +399,12 @@ impl EnginePage {
         if self.action.is_some()
             || self.checks_rx.is_some()
             || self.checks_dialog_rx.is_some()
-            || self.dep_repair_busy
+            || self
+                .shared
+                .dep_repair
+                .lock()
+                .map(|s| s.busy)
+                .unwrap_or(false)
         {
             ctx.request_repaint_after(Duration::from_millis(80));
         }
@@ -417,10 +412,18 @@ impl EnginePage {
     }
 
     /// Download + install the missing engine dependencies the checks found
-    /// (user request 31.12.2026): progress goes to notifications and the
-    /// stderr log; the fresh checks dialog reopens when the worker is done.
+    /// (user request 31.12.2026): progress goes to the shared dep-repair
+    /// overlay (drawn by the main window) and the stderr log; the fresh
+    /// checks dialog reopens when the worker is done. A missing ENGINE is a
+    /// separate dialog-driven install flow (user request 02.01.2027).
     fn spawn_dep_repair(&mut self) {
-        if self.dep_repair_busy {
+        let busy = self
+            .shared
+            .dep_repair
+            .lock()
+            .map(|s| s.busy)
+            .unwrap_or(false);
+        if busy {
             return;
         }
         let Some(report) = self.checks.clone() else {
@@ -430,21 +433,34 @@ impl EnginePage {
         if issues.is_empty() {
             return;
         }
-        self.dep_repair_busy = true;
-        self.dep_repair_show = true;
-        self.dep_repair_lines.clear();
+        if issues.contains(&crate::engine_deps::DepIssue::Engine) {
+            crate::ui::install::message_box(
+                &self.shared,
+                crate::ui::MessageLevel::Info,
+                &i18n::tr("Engine checks"),
+                &i18n::tr(
+                    "The engine is not installed. Install it on the Versions tab first.",
+                ),
+            );
+            self.set_tab(EngineTab::Versions);
+            return;
+        }
+        self.shared.dep_repair_begin();
         let (tx, rx) = channel();
         self.dep_repair_rx = Some(rx);
         let shared = self.shared.clone();
         std::thread::spawn(move || {
-            let engine_dir = crate::engine_deps::resolve_engine_dir(
-                &shared.with_config(|c| c.engine_dir.clone()),
+            let engine_dir =
+                crate::engine_deps::resolve_engine_dir(&shared.with_config(|c| c.engine_dir.clone()));
+            let res = crate::engine_deps::install_missing(
+                &issues,
+                &shared.sudo,
+                &engine_dir,
+                &|msg| {
+                    crate::util::warn(&format!("[deps] {msg}"));
+                    shared.dep_repair_line(msg);
+                },
             );
-            let tx2 = tx.clone();
-            let res = crate::engine_deps::install_missing(&issues, &engine_dir, &|msg| {
-                crate::util::warn(&format!("[deps] {msg}"));
-                let _ = tx2.send(crate::engine_deps::DepEvent::Line(msg));
-            });
             if let Err(err) = &res {
                 crate::util::warn(&format!("[deps] {err}"));
             }
@@ -464,10 +480,11 @@ impl EnginePage {
         self.checks_dialog_busy = true;
         let shared = self.shared.clone();
         let lines = check_items(&report);
-        // The repair action appears only where it can run (Windows DLLs /
-        // venv) and only when the checks actually found a problem.
+        // The repair action appears whenever the checks actually found a
+        // problem; every platform can repair now (user request 02.01.2027:
+        // Linux installs uv/venv/cuBLAS/FFmpeg too).
         let issues = crate::engine_deps::issues_from_report(&report);
-        let tertiary = if cfg!(windows) && !issues.is_empty() {
+        let tertiary = if !issues.is_empty() {
             Some(i18n::tr("Install missing"))
         } else {
             None
@@ -631,9 +648,6 @@ impl EnginePage {
             }
         }
         widgets::tab_pane(ui, &out, |ui| self.render_tab_body(ui));
-        if self.dep_repair_show {
-            self.render_dep_repair_modal(ui);
-        }
     }
 
     /// Phase 4: page-local repaint cadence after the body.
@@ -906,42 +920,6 @@ impl EnginePage {
     /// (user request 31.12.2026: «открой модальное окно в котором будут
     /// видны действия и прогресс»): dimmed backdrop plus a centred card with
     /// the action lines streaming in.
-    fn render_dep_repair_modal(&mut self, ui: &mut Ui) {
-        let area = ui.max_rect();
-        ui.painter()
-            .rect_filled(area, 0, Color32::from_black_alpha(140));
-        let w = (area.width() * 0.62).clamp(380.0, 640.0);
-        let h = (area.height() * 0.55).clamp(220.0, 420.0);
-        let rect = Rect::from_center_size(area.center(), vec2(w, h));
-        ui.painter().rect(
-            rect,
-            CornerRadius::same(widgets::CORNER_R as u8),
-            widgets::tab_pane_fill(ui),
-            Stroke::NONE,
-            egui::epaint::StrokeKind::Inside,
-        );
-        let mut child = ui.new_child(
-            egui::UiBuilder::new()
-                .max_rect(rect.shrink(12.0))
-                .layout(egui::Layout::top_down(Align::Min)),
-        );
-        child.heading(RichText::new(i18n::tr("Engine dependencies")).strong());
-        child.horizontal(|ui| {
-            if self.dep_repair_busy {
-                ui.spinner();
-            }
-            ui.label(RichText::new(i18n::tr("Installing missing engine dependencies…")).weak());
-        });
-        egui::ScrollArea::vertical()
-            .id_salt("dep_repair_log")
-            .auto_shrink([false, false])
-            .show(&mut child, |ui| {
-                for line in &self.dep_repair_lines {
-                    ui.label(RichText::new(line).monospace().weak());
-                }
-            });
-    }
-
     fn render_tab_body(&mut self, ui: &mut Ui) {
         let avail = ui.available_rect_before_wrap();
         let mut child = ui.new_child(
@@ -1551,7 +1529,10 @@ fn system_uptime() -> String {
 // Checks / power drawing
 // ---------------------------------------------------------------------------
 
-fn compute_checks(shared: &Shared) -> PreflightReport {
+/// Full preflight: the engine's own `config check`/`doctor`/`--gpu-plan`
+/// plus the manager-side readiness checks (uv, engine installed — user
+/// request 02.01.2027). Used by the checks dialog and the pre-start gate.
+pub(crate) fn compute_checks(shared: &Shared) -> PreflightReport {
     let cfg = shared.config();
     let path = crate::engine::resolve_basalt_config_path(&cfg, &shared.sudo);
     let text = match &path {
@@ -1576,6 +1557,8 @@ fn compute_checks(shared: &Shared) -> PreflightReport {
         p.is_dir().then_some(p)
     };
     let rt = shared.rt.clone();
+    // `run_preflight` fills the manager-side readiness (uv, engine
+    // installed) itself (user request 02.01.2027).
     rt.block_on(crate::engine_diag::run_preflight(
         exe.as_deref(),
         wd.as_deref(),
@@ -1584,8 +1567,26 @@ fn compute_checks(shared: &Shared) -> PreflightReport {
     ))
 }
 
-fn check_items(rep: &PreflightReport) -> Vec<PromptCheckLine> {
+pub(crate) fn check_items(rep: &PreflightReport) -> Vec<PromptCheckLine> {
     let mut lines: Vec<PromptCheckLine> = Vec::new();
+    // Manager-side readiness rows first (user request 02.01.2027: the start
+    // checks cover uv and the engine itself).
+    match &rep.manager.uv {
+        Some((path, version)) => lines.push(PromptCheckLine {
+            state: PromptCheckState::Ok,
+            text: format!("{version} ({})", path.display()),
+        }),
+        None => lines.push(PromptCheckLine {
+            state: PromptCheckState::Fail,
+            text: i18n::tr("uv not found"),
+        }),
+    }
+    if !rep.manager.engine_installed {
+        lines.push(PromptCheckLine {
+            state: PromptCheckState::Fail,
+            text: i18n::tr("Engine is not installed"),
+        });
+    }
     if let Some(doc) = &rep.doctor {
         for c in &doc.checks {
             let state = if c.status.eq_ignore_ascii_case("ok") {
@@ -1635,6 +1636,47 @@ fn check_items(rep: &PreflightReport) -> Vec<PromptCheckLine> {
         });
     }
     lines
+}
+
+/// The dependency-repair modal overlay (user request 31.12.2026: dimmed
+/// backdrop plus a centred card with the action lines streaming in; user
+/// request 02.01.2027: the main window draws it from `Shared::dep_repair`,
+/// so the uv install shows in the same window as cuBLAS/FFmpeg wherever the
+/// repair was started from).
+pub(crate) fn dep_repair_overlay(ui: &mut Ui, busy: bool, lines: &[String]) {
+    let area = ui.max_rect();
+    ui.painter()
+        .rect_filled(area, 0, Color32::from_black_alpha(140));
+    let w = (area.width() * 0.62).clamp(380.0, 640.0);
+    let h = (area.height() * 0.55).clamp(220.0, 420.0);
+    let rect = Rect::from_center_size(area.center(), vec2(w, h));
+    ui.painter().rect(
+        rect,
+        CornerRadius::same(widgets::CORNER_R as u8),
+        widgets::tab_pane_fill(ui),
+        Stroke::NONE,
+        egui::epaint::StrokeKind::Inside,
+    );
+    let mut child = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(rect.shrink(12.0))
+            .layout(egui::Layout::top_down(Align::Min)),
+    );
+    child.heading(RichText::new(i18n::tr("Engine dependencies")).strong());
+    child.horizontal(|ui| {
+        if busy {
+            ui.spinner();
+        }
+        ui.label(RichText::new(i18n::tr("Installing missing engine dependencies…")).weak());
+    });
+    egui::ScrollArea::vertical()
+        .id_salt("dep_repair_log")
+        .auto_shrink([false, false])
+        .show(&mut child, |ui| {
+            for line in lines {
+                ui.label(RichText::new(line).monospace().weak());
+            }
+        });
 }
 
 fn paint_status_hex(p: &egui::Painter, center: egui::Pos2, r: f32, color: Color32) {
@@ -1805,24 +1847,13 @@ mod tests {
     }
 
     /// The dependency-repair modal shows the live action lines over a
-    /// dimmed page while the worker runs (user request 31.12.2026).
+    /// dimmed page while the worker runs (user request 31.12.2026); the
+    /// overlay is drawn by the main window from `Shared::dep_repair`
+    /// (user request 02.01.2027: the uv install shows in the same window).
     #[test]
     fn dep_repair_modal_shows_live_lines() {
         let _lang = crate::ui::lang_test_guard();
-        let rt = tokio::runtime::Runtime::new().unwrap();
-        let dir = std::env::temp_dir().join(format!("bm-engine-deps-{}", std::process::id()));
-        let mut cfg = crate::config::Config::default();
-        cfg.basalt_config = dir.join("no.json").to_string_lossy().into_owned();
-        cfg.launch_mode = crate::config::LAUNCH_MODE_COMMAND.to_string();
-        cfg.launch_command = String::new();
-        cfg.service = "bm-no-such-service".into();
-        cfg.monitor_url = "http://127.0.0.1:9".into();
-        cfg.models_dir = dir.to_string_lossy().into_owned();
-        let shared = crate::ui::new_context(cfg, crate::sudo::Sudo::new(""), rt.handle().clone());
-        let mut page = EnginePage::new(shared, EngineTab::Hardware);
-        page.dep_repair_show = true;
-        page.dep_repair_busy = true;
-        page.dep_repair_lines = vec!["cuBLAS: downloading libcublas".to_string()];
+        let lines = vec!["cuBLAS: downloading libcublas".to_string()];
         let ctx = egui::Context::default();
         let size = egui::vec2(900.0, 600.0);
         let mut input = egui::RawInput::default();
@@ -1835,7 +1866,7 @@ mod tests {
             },
         ))
         .collect();
-        let mut out = ctx.run_ui(input, |ui| page.render(ui));
+        let mut out = ctx.run_ui(input, |ui| dep_repair_overlay(ui, true, &lines));
         out.textures_delta.clear();
         let dim = Color32::from_black_alpha(140);
         assert!(
@@ -1864,10 +1895,19 @@ mod tests {
 
     #[test]
     fn check_items_use_one_structured_line_per_result() {
+        // Without manager-side readiness the rows are the two fails
+        // (uv not found, engine not installed) — user request 02.01.2027.
         let rep = PreflightReport::default();
         let lines = check_items(&rep);
-        assert!(!lines.is_empty());
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines[0].state, PromptCheckState::Fail);
+        assert_eq!(lines[1].state, PromptCheckState::Fail);
+        let green = crate::engine_diag::ManagerChecks {
+            uv: Some((std::path::PathBuf::from("/usr/bin/uv"), "uv 0.14.0".into())),
+            engine_installed: true,
+        };
         let doc = PreflightReport {
+            manager: green,
             doctor: Some(crate::engine_diag::DoctorReport {
                 schema: 1,
                 ok: false,
@@ -1887,11 +1927,13 @@ mod tests {
             ..Default::default()
         };
         let lines = check_items(&doc);
-        assert_eq!(lines.len(), 2);
-        assert_eq!(lines[0].state, PromptCheckState::Fail);
-        assert_eq!(lines[0].text, "No GPU");
-        assert_eq!(lines[1].state, PromptCheckState::Warn);
-        assert_eq!(lines[1].text, "Low RAM");
+        // uv row first, then the doctor rows.
+        assert_eq!(lines.len(), 3);
+        assert_eq!(lines[0].state, PromptCheckState::Ok);
+        assert_eq!(lines[1].state, PromptCheckState::Fail);
+        assert_eq!(lines[1].text, "No GPU");
+        assert_eq!(lines[2].state, PromptCheckState::Warn);
+        assert_eq!(lines[2].text, "Low RAM");
     }
 
     /// Headless Hardware tab renders desktop cards with correct GiB units,

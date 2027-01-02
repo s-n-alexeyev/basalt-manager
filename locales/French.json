@@ -947,6 +947,9 @@
     "Engine dependencies": "Dépendances du moteur",
     "Installing missing engine dependencies…": "Installation des dépendances manquantes du moteur…",
     "Engine dependencies installed.": "Dépendances du moteur installées.",
-    "Engine dependencies install failed: {err}": "Échec de l'installation des dépendances du moteur : {err}"
+    "Engine dependencies install failed: {err}": "Échec de l'installation des dépendances du moteur : {err}",
+    "uv not found": "uv introuvable",
+    "The engine is not installed. Install it on the Versions tab first.": "Le moteur n'est pas installé. Installez-le d'abord dans l'onglet Versions.",
+    "The engine was not started: required components are missing.": "Le moteur n'a pas démarré : composants requis manquants."
   }
 }

@@ -1262,9 +1262,22 @@ impl HostApp {
     fn execute(&mut self, action: PendingAction) {
         match action {
             PendingAction::Start => {
-                if let Err(e) = start_backend(&self.shared) {
-                    super::start_remedy::report_start_error(self.shared.clone(), e);
-                }
+                // Pre-start gate (user request 02.01.2027) on a worker
+                // thread: the checks dialog must not block the UI loop.
+                let shared = self.shared.clone();
+                std::thread::spawn(move || {
+                    match super::start_check::gate_start(&shared) {
+                        super::start_check::StartGate::Start => {
+                            if let Err(e) = start_backend(&shared) {
+                                super::start_remedy::report_start_error(shared.clone(), e);
+                            }
+                        }
+                        super::start_check::StartGate::OpenLog => {
+                            shared.open_dialog(crate::ui::DialogKind::Logs);
+                        }
+                        super::start_check::StartGate::Cancel => {}
+                    }
+                });
             }
             PendingAction::Stop => {
                 stop_backend(&self.shared);
@@ -2337,9 +2350,21 @@ fn daemon_spawn(children: &mut Vec<DaemonChild>, kind: DialogKind) {
 fn daemon_execute(shared: &Shared, action: PendingAction) {
     match action {
         PendingAction::Start => {
-            if let Err(e) = start_backend(shared) {
-                super::start_remedy::report_start_error(shared.clone(), e);
-            }
+            // Pre-start gate (user request 02.01.2027) on a worker thread.
+            let sh = shared.clone();
+            std::thread::spawn(move || {
+                match super::start_check::gate_start(&sh) {
+                    super::start_check::StartGate::Start => {
+                        if let Err(e) = start_backend(&sh) {
+                            super::start_remedy::report_start_error(sh.clone(), e);
+                        }
+                    }
+                    super::start_check::StartGate::OpenLog => {
+                        sh.open_dialog(crate::ui::DialogKind::Logs);
+                    }
+                    super::start_check::StartGate::Cancel => {}
+                }
+            });
         }
         PendingAction::Stop => {
             stop_backend(shared);

@@ -950,6 +950,9 @@
     "Engine dependencies": "Engine-Abhängigkeiten",
     "Installing missing engine dependencies…": "Fehlende Engine-Abhängigkeiten werden installiert…",
     "Engine dependencies installed.": "Engine-Abhängigkeiten installiert.",
-    "Engine dependencies install failed: {err}": "Engine-Abhängigkeiten konnten nicht installiert werden: {err}"
+    "Engine dependencies install failed: {err}": "Engine-Abhängigkeiten konnten nicht installiert werden: {err}",
+    "uv not found": "uv nicht gefunden",
+    "The engine is not installed. Install it on the Versions tab first.": "Die Engine ist nicht installiert. Installieren Sie sie zuerst im Tab „Versionen“.",
+    "The engine was not started: required components are missing.": "Engine wurde nicht gestartet: erforderliche Komponenten fehlen."
   }
 }

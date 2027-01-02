@@ -926,6 +926,9 @@
     "Engine dependencies": "引擎依赖项",
     "Installing missing engine dependencies…": "正在安装缺失的引擎依赖项…",
     "Engine dependencies installed.": "引擎依赖项已安装。",
-    "Engine dependencies install failed: {err}": "引擎依赖项安装失败：{err}"
+    "Engine dependencies install failed: {err}": "引擎依赖项安装失败：{err}",
+    "uv not found": "未找到 uv",
+    "The engine is not installed. Install it on the Versions tab first.": "引擎未安装。请先在“版本”标签页安装。",
+    "The engine was not started: required components are missing.": "引擎未启动：缺少必要的组件。"
   }
 }

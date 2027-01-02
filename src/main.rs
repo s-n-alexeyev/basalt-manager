@@ -586,6 +586,22 @@ fn autostart_engine(shared: &ui::Shared) {
         );
         return;
     }
+    // Pre-start readiness (user request 02.01.2027): autostart shows no
+    // dialog, but a start that cannot work (engine not installed / uv
+    // missing) is skipped with a notification instead of a doomed spawn.
+    {
+        let uv_ok = basalt_manager::engine_deps::uv_status().is_some();
+        let engine_ok =
+            basalt_manager::engine_diag::resolve_engine_binary(&cfg, &shared.sudo).0.is_some();
+        if !uv_ok || !engine_ok {
+            basalt_manager::util::warn("[autostart] engine not started: missing components");
+            basalt_manager::notify::notify(
+                &service,
+                &i18n::tr("The engine was not started: required components are missing."),
+            );
+            return;
+        }
+    }
     // start_backend handles the mode dispatch (daemon: service start, unix
     // needs a cached sudo password — skipped otherwise; command:
     // spawn + track the process group).

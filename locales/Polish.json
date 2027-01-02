@@ -959,6 +959,9 @@
     "Engine dependencies": "Zależności silnika",
     "Installing missing engine dependencies…": "Instalowanie brakujących zależności silnika…",
     "Engine dependencies installed.": "Zależności silnika zainstalowane.",
-    "Engine dependencies install failed: {err}": "Nie udało się zainstalować zależności silnika: {err}"
+    "Engine dependencies install failed: {err}": "Nie udało się zainstalować zależności silnika: {err}",
+    "uv not found": "nie znaleziono uv",
+    "The engine is not installed. Install it on the Versions tab first.": "Silnik nie jest zainstalowany. Najpierw zainstaluj go na karcie Wersje.",
+    "The engine was not started: required components are missing.": "Silnik nie został uruchomiony: brakuje wymaganych komponentów."
   }
 }

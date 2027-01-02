@@ -926,6 +926,9 @@
     "Engine dependencies": "Motor bağımlılıkları",
     "Installing missing engine dependencies…": "Eksik motor bağımlılıkları kuruluyor…",
     "Engine dependencies installed.": "Motor bağımlılıkları kuruldu.",
-    "Engine dependencies install failed: {err}": "Motor bağımlılıkları kurulamadı: {err}"
+    "Engine dependencies install failed: {err}": "Motor bağımlılıkları kurulamadı: {err}",
+    "uv not found": "uv bulunamadı",
+    "The engine is not installed. Install it on the Versions tab first.": "Motor yüklü değil. Önce «Sürümler» sekmesinden yükleyin.",
+    "The engine was not started: required components are missing.": "Motor başlatılamadı: gerekli bileşenler eksik."
   }
 }

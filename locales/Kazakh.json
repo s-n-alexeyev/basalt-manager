@@ -926,6 +926,9 @@
     "Engine dependencies": "Қозғалтқыш тәуелділіктері",
     "Installing missing engine dependencies…": "Қозғалтқыштың кем тәуелділіктері орнатылуда…",
     "Engine dependencies installed.": "Қозғалтқыш тәуелділіктері орнатылды.",
-    "Engine dependencies install failed: {err}": "Қозғалтқыш тәуелділіктерін орнату сәтсіз: {err}"
+    "Engine dependencies install failed: {err}": "Қозғалтқыш тәуелділіктерін орнату сәтсіз: {err}",
+    "uv not found": "uv табылмады",
+    "The engine is not installed. Install it on the Versions tab first.": "Қозғалтқыш орнатылмаған. Алдымен «Нұсқалар» қойындысынан орнатыңыз.",
+    "The engine was not started: required components are missing.": "Қозғалтқыш іске қосылмады: қажетті компоненттер жоқ."
   }
 }
